@@ -524,12 +524,9 @@ pub unsafe extern "system" fn SQLExecDirect(
                 return SQL_ERROR;
             }
         };
-        // Normalize the validated CP_ACP bytes to ANSI when the connected
-        // sidecar advertised normalized SQL; otherwise forward them unchanged.
-        let normalized = match handles::get_env(dbc.env) {
-            Some(env) if env.supports_normalized_sql() => mappings::normalize_ansi(&bytes),
-            _ => bytes,
-        };
+        // Normalize the validated CP_ACP bytes to ANSI before the wire.
+        // Normalization is unconditional (ADR 0017 §7).
+        let normalized = mappings::normalize_ansi(&bytes);
         let query = decode_ansi(&normalized);
 
         exec_direct(&dbc, &stmt, stmt_id, query)
@@ -590,12 +587,9 @@ pub unsafe extern "system" fn SQLExecDirectW(
                 return SQL_ERROR;
             }
         };
-        // Normalize the validated code units when the connected sidecar
-        // advertised normalized SQL; the lossy UTF-8 conversion is unchanged.
-        let normalized = match handles::get_env(dbc.env) {
-            Some(env) if env.supports_normalized_sql() => mappings::normalize_units(&units),
-            _ => units,
-        };
+        // Normalize the validated code units unconditionally (ADR 0017 §7);
+        // the lossy UTF-8 conversion is unchanged.
+        let normalized = mappings::normalize_units(&units);
         let query = String::from_utf16_lossy(&normalized);
 
         exec_direct(&dbc, &stmt, stmt_id, query)
@@ -744,12 +738,9 @@ pub unsafe extern "system" fn SQLPrepare(
             return SQL_ERROR;
         }
 
-        // Normalize the validated CP_ACP bytes to ANSI when the connected
-        // sidecar advertised normalized SQL; otherwise forward them unchanged.
-        let normalized = match handles::get_env(dbc.env) {
-            Some(env) if env.supports_normalized_sql() => mappings::normalize_ansi(&bytes),
-            _ => bytes,
-        };
+        // Normalize the validated CP_ACP bytes to ANSI before the wire.
+        // Normalization is unconditional (ADR 0017 §7).
+        let normalized = mappings::normalize_ansi(&bytes);
         let query = decode_ansi(&normalized);
 
         prepare(&dbc, &stmt, stmt_id, query)
@@ -823,12 +814,9 @@ pub unsafe extern "system" fn SQLPrepareW(
             return SQL_ERROR;
         }
 
-        // Normalize the validated code units when the connected sidecar
-        // advertised normalized SQL; the lossy UTF-8 conversion is unchanged.
-        let normalized = match handles::get_env(dbc.env) {
-            Some(env) if env.supports_normalized_sql() => mappings::normalize_units(&units),
-            _ => units,
-        };
+        // Normalize the validated code units unconditionally (ADR 0017 §7);
+        // the lossy UTF-8 conversion is unchanged.
+        let normalized = mappings::normalize_units(&units);
         let query = String::from_utf16_lossy(&normalized);
 
         prepare(&dbc, &stmt, stmt_id, query)

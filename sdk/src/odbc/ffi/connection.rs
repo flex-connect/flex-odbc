@@ -1282,19 +1282,16 @@ pub unsafe extern "system" fn SQLNativeSql(
 
         // SAFETY: the caller guarantees the input pointer/length pair is
         // readable.
-        let mut text = match unsafe { read_bytes(in_statement_text, text_length_1) } {
+        let text = match unsafe { read_bytes(in_statement_text, text_length_1) } {
             Ok(bytes) => bytes,
             Err(_) => {
                 dbc.diags.set("HY090", 0, "Invalid string or buffer length");
                 return SQL_ERROR;
             }
         };
-        // Return the text the host would put on the wire: normalized ANSI when
-        // the connected sidecar advertised normalized SQL, the application's
-        // CP_ACP bytes otherwise.
-        if handles::get_env(dbc.env).is_some_and(|env| env.supports_normalized_sql()) {
-            text = mappings::normalize_ansi(&text);
-        }
+        // Return the text the host would put on the wire: the normalized ANSI
+        // form of the application's CP_ACP bytes (ADR 0017 §7).
+        let text = mappings::normalize_ansi(&text);
 
         let full_length = text.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
         if !text_length_2.is_null() {
@@ -1387,19 +1384,17 @@ pub unsafe extern "system" fn SQLNativeSqlW(
         // SAFETY: the caller guarantees the input pointer/length pair is
         // readable. The units are kept as supplied so a lone surrogate is
         // preserved, matching the captured unit-boundary behavior.
-        let mut units = match unsafe { read_wide_units(in_statement_text, text_length_1) } {
+        let units = match unsafe { read_wide_units(in_statement_text, text_length_1) } {
             Ok(units) => units,
             Err(_) => {
                 dbc.diags.set("HY090", 0, "Invalid string or buffer length");
                 return SQL_ERROR;
             }
         };
-        // Return the units the host would put on the wire: normalized ANSI when
-        // the connected sidecar advertised normalized SQL, the application's
-        // units otherwise. Normalization preserves lone surrogates.
-        if handles::get_env(dbc.env).is_some_and(|env| env.supports_normalized_sql()) {
-            units = mappings::normalize_units(&units);
-        }
+        // Return the units the host would put on the wire: the normalized ANSI
+        // form of the application's units (ADR 0017 §7). Normalization
+        // preserves lone surrogates.
+        let units = mappings::normalize_units(&units);
 
         let full_length = units.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
         if !text_length_2.is_null() {

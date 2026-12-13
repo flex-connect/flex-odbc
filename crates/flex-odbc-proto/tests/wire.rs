@@ -569,21 +569,21 @@ fn operation_response_carries_result_and_page() {
 
 #[test]
 fn hello_response_capability_bytes_are_pinned() {
-    // Field 12, wire type 0: tag = (12 << 3) | 0 = 96 (0x60).
-    // Field 13, wire type 2: tag = (13 << 3) | 2 = 106 (0x6A).
+    // Field 13, wire type 2: tag = (13 << 3) | 2 = 106 (0x6A). Field 12 is
+    // reserved and must not appear.
     let hello = HelloResponse {
         version: 1,
         implementation: "x".to_owned(),
-        supports_normalized_sql: true,
         unimplemented_functions: vec!["SQLColumns".to_owned(), "SQLGetData".to_owned()],
         ..Default::default()
     };
+    let encoded = hello.encode_to_vec();
+    assert!(!encoded.contains(&0x60), "field 12 is reserved");
     assert_eq!(
-        hello.encode_to_vec(),
+        encoded,
         [
             0x08, 0x01, // version = 1
             0x12, 0x01, b'x', // implementation = "x"
-            0x60, 0x01, // supports_normalized_sql = true
             0x6A, 0x0A, b'S', b'Q', b'L', b'C', b'o', b'l', b'u', b'm', b'n', b's', 0x6A, 0x0A,
             b'S', b'Q', b'L', b'G', b'e', b't', b'D', b'a', b't', b'a',
         ]
@@ -592,25 +592,23 @@ fn hello_response_capability_bytes_are_pinned() {
 
 #[test]
 fn hello_response_absent_capability_fields_decode_defaults() {
-    // The minimum version-1 reply: version only. Both additive fields are
+    // The minimum version-1 reply: version only. The additive field is
     // absent, so a pre-capability sidecar keeps working.
     let decoded = HelloResponse::decode(&[0x08u8, 0x01][..]).expect("decode");
     assert_eq!(decoded.version, 1);
-    assert!(!decoded.supports_normalized_sql);
     assert!(decoded.unimplemented_functions.is_empty());
 
-    // A default-valued capability response does not put fields 12/13 on the
-    // wire, so existing encodings are unchanged.
+    // A default-valued capability response does not put field 13 on the wire,
+    // so existing encodings are unchanged.
     let defaulted = HelloResponse {
         version: 1,
         implementation: "x".to_owned(),
-        supports_normalized_sql: false,
         unimplemented_functions: Vec::new(),
         ..Default::default()
     };
     assert_eq!(
         defaulted.encode_to_vec(),
         [0x08, 0x01, 0x12, 0x01, b'x'],
-        "absent capabilities must not add field 12 or 13"
+        "an empty capability list must not add field 13"
     );
 }

@@ -5596,14 +5596,6 @@ impl MockState {
                         supports_output_parameters: mode != "no-output-parameters",
                         // Only the `set-pos` mode mutates its static snapshot.
                         supports_set_pos: mode == "set-pos",
-                        // Advertised by default; a present control value opts
-                        // out with anything but its truthy spellings (ADR 0017).
-                        supports_normalized_sql: match env_var(
-                            "MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL",
-                        ) {
-                            None => true,
-                            Some(_) => env_flag("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL"),
-                        },
                         // Advertised only when a test opts in (ADR 0015).
                         unimplemented_functions: env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS"),
                     }),
