@@ -424,6 +424,51 @@ mod tests {
     }
 
     #[test]
+    fn hello_declares_the_starter_gaps() {
+        let mut backend = backend();
+        let routed = RequestRouter::route(
+            request(1, request::Body::Hello(HelloRequest::default())),
+            &mut backend,
+            CancelFlag::default(),
+        );
+
+        match routed.response.body {
+            Some(response::Body::Hello(hello)) => {
+                assert_eq!(
+                    hello.unimplemented_functions,
+                    vec![
+                        "SQLColumnPrivileges",
+                        "SQLColumns",
+                        "SQLForeignKeys",
+                        "SQLGetConnectAttr",
+                        "SQLGetStmtAttr",
+                        "SQLPrimaryKeys",
+                        "SQLProcedureColumns",
+                        "SQLProcedures",
+                        "SQLSetConnectAttr",
+                        "SQLSetStmtAttr",
+                        "SQLSpecialColumns",
+                        "SQLStatistics",
+                        "SQLTablePrivileges",
+                        "SQLTables",
+                    ]
+                );
+                assert!(!hello.supports_normalized_sql);
+                assert!(hello.supports_cancel);
+                assert!(hello.supports_auth_material);
+                assert!(hello.supports_auth_config);
+                assert!(hello.supports_static_cursor);
+                assert!(hello.supports_bookmarks);
+                assert!(hello.supports_auth_refresh);
+                assert!(hello.supports_output_parameters);
+                assert!(hello.supports_integrated_auth);
+                assert!(hello.supports_set_pos);
+            }
+            other => panic!("expected a hello reply, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn hello_advertises_supports_integrated_auth() {
         let mut backend = backend();
         let routed = RequestRouter::route(

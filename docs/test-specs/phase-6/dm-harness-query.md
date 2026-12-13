@@ -463,7 +463,7 @@ Notes on the table:
   `.\scripts\test.ps1` are green. `scripts/test.ps1` does not invoke the DM.
 - `.\scripts\test-dm.ps1 -Provision` passes the lifecycle, the query
   coverage, and the eleven wide-entrypoint scenarios through `odbc32.dll`
-  against the staged Rust sample sidecar, prints the three wide-entrypoint
+  against the staged mock sidecar, prints the three wide-entrypoint
   `PASS` lines, and removes every registry key and value it created. No probe
   DBC or attribute statement is live at `PASS  SQLDisconnect`.
 - `.\scripts\test-dm.ps1 -Provision -RequireRun` fails when any required

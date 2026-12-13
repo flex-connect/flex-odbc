@@ -6,9 +6,9 @@
 //! unchanged over the remote transport.
 //!
 //! Two handler kinds cover the matrix: a CSV session that routes through the
-//! Rust sample's unchanged `RequestRouter`/`CsvBackend`, and a stub that
-//! answers canned replies and injects delay, block, mismatched-id, wrong-body,
-//! and oversize faults.
+//! Rust starter's `RequestRouter`/`CsvBackend` (one all-types query plus the
+//! declared `HYC00` gaps), and a stub that answers canned replies and injects
+//! delay, block, mismatched-id, wrong-body, and oversize faults.
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;

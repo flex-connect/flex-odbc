@@ -1,11 +1,30 @@
 use flex_odbc_proto::{
     AttributeResponse, AuthConfigResponse, AuthMethod, CancelResponse, DescribeParamResponse,
     GetInfoResponse, HelloResponse, OperationResponse, OperationStatus, Page, ParameterMetadata,
-    RefreshAuthResponse, Response, Result as ResultMeta, attribute_response, get_info_response,
-    response,
+    RefreshAuthResponse, Response, Result as ResultMeta, get_info_response, response,
 };
 
 use crate::PROTOCOL_VERSION;
+
+/// The sidecar-attributed calls the reduced starter does not implement
+/// (ADR 0015). Every name is a pure sidecar forward; a host-local or
+/// pre-round-trip call must never appear here.
+pub const UNIMPLEMENTED_FUNCTIONS: [&str; 14] = [
+    "SQLColumnPrivileges",
+    "SQLColumns",
+    "SQLForeignKeys",
+    "SQLGetConnectAttr",
+    "SQLGetStmtAttr",
+    "SQLPrimaryKeys",
+    "SQLProcedureColumns",
+    "SQLProcedures",
+    "SQLSetConnectAttr",
+    "SQLSetStmtAttr",
+    "SQLSpecialColumns",
+    "SQLStatistics",
+    "SQLTablePrivileges",
+    "SQLTables",
+];
 
 /// Builds operation responses and response envelopes.
 pub struct ResponseFactory;
@@ -27,10 +46,6 @@ impl ResponseFactory {
         Self::success_with(connection_id, Some(result), Some(page))
     }
 
-    pub fn success_with_result_only(connection_id: u64, result: ResultMeta) -> OperationResponse {
-        Self::success_with(connection_id, Some(result), None)
-    }
-
     fn success_with(
         connection_id: u64,
         result: Option<ResultMeta>,
@@ -46,39 +61,6 @@ impl ResponseFactory {
             status: OperationStatus::Success as i32,
             affected_rows: None,
             affected_rows_unavailable: None,
-            output_parameters: Vec::new(),
-        }
-    }
-
-    /// A searched-DML success that reports how many rows it affected.
-    pub fn success_with_affected_rows(connection_id: u64, affected_rows: u64) -> OperationResponse {
-        OperationResponse {
-            success: true,
-            sql_state: String::new(),
-            error_message: String::new(),
-            connection_id,
-            result: None,
-            page: None,
-            status: OperationStatus::Success as i32,
-            affected_rows: Some(affected_rows),
-            affected_rows_unavailable: None,
-            output_parameters: Vec::new(),
-        }
-    }
-
-    /// A searched-DML success whose affected-row count the backend suppressed
-    /// (for example under `SET NOCOUNT ON`): the count is unavailable.
-    pub fn success_with_unavailable_affected_rows(connection_id: u64) -> OperationResponse {
-        OperationResponse {
-            success: true,
-            sql_state: String::new(),
-            error_message: String::new(),
-            connection_id,
-            result: None,
-            page: None,
-            status: OperationStatus::Success as i32,
-            affected_rows: None,
-            affected_rows_unavailable: Some(true),
             output_parameters: Vec::new(),
         }
     }
@@ -162,7 +144,11 @@ impl ResponseFactory {
         }
     }
 
-    /// A successful `describe_param` reply for one marker.
+    pub fn describe_param_response(request_id: u64, parameter: DescribeParamResponse) -> Response {
+        Self::response(request_id, response::Body::DescribeParam(parameter))
+    }
+
+    /// A successful `describe_param` reply with one parameter record.
     pub fn describe_param_metadata(
         data_type: i32,
         column_size: u64,
@@ -179,54 +165,6 @@ impl ResponseFactory {
                 decimal_digits,
                 nullable,
             }),
-        }
-    }
-
-    pub fn describe_param_response(request_id: u64, parameter: DescribeParamResponse) -> Response {
-        Self::response(request_id, response::Body::DescribeParam(parameter))
-    }
-
-    /// A successful `attribute` reply, carrying a get value when there is one.
-    pub fn attribute_success(value: Option<u64>) -> AttributeResponse {
-        AttributeResponse {
-            success: true,
-            sql_state: String::new(),
-            error_message: String::new(),
-            status: OperationStatus::Success as i32,
-            value: value.map(attribute_response::Value::Integer),
-        }
-    }
-
-    /// A successful `attribute` reply carrying a character get value.
-    pub fn attribute_text_success(text: String) -> AttributeResponse {
-        AttributeResponse {
-            success: true,
-            sql_state: String::new(),
-            error_message: String::new(),
-            status: OperationStatus::Success as i32,
-            value: Some(attribute_response::Value::Text(text)),
-        }
-    }
-
-    /// An `attribute` reply reporting that the attribute holds no value.
-    pub fn attribute_no_data() -> AttributeResponse {
-        AttributeResponse {
-            success: false,
-            sql_state: String::new(),
-            error_message: String::new(),
-            status: OperationStatus::NoData as i32,
-            value: None,
-        }
-    }
-
-    /// A successful `attribute` reply that substituted a value (`01S02`).
-    pub fn attribute_warning(value: u64) -> AttributeResponse {
-        AttributeResponse {
-            success: true,
-            sql_state: "01S02".to_owned(),
-            error_message: "Option value changed: the keyset size is substituted with 0".to_owned(),
-            status: OperationStatus::SuccessWithInfo as i32,
-            value: Some(attribute_response::Value::Integer(value)),
         }
     }
 
@@ -268,9 +206,13 @@ impl ResponseFactory {
             supports_integrated_auth: true,
             // The CSV backend can update, delete, and refresh a snapshot row.
             supports_set_pos: true,
-            // The sample forwards raw SQL and advertises no function gaps.
+            // The sample forwards raw SQL and declares its unimplemented
+            // sidecar-attributed calls.
             supports_normalized_sql: false,
-            unimplemented_functions: Vec::new(),
+            unimplemented_functions: UNIMPLEMENTED_FUNCTIONS
+                .iter()
+                .map(|function| (*function).to_owned())
+                .collect(),
         }
     }
 

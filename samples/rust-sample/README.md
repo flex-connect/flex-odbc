@@ -6,6 +6,12 @@ channel per ODBC environment and creates one application session per accepted
 channel. The implementer-facing contract is
 [docs/sidecar-guide.md](../../docs/sidecar-guide.md).
 
+This is a reduced starter sample (ADR 0015). It answers the `customer_types`
+all-types fixture query and returns `HYC00` for every other statement, catalog
+call, and forwarded attribute, declaring those gaps in its `hello` reply.
+`prepare` accepts any text and `describe_param` reports `VARCHAR(10 * n)` for
+its markers, which keeps the shared lifecycle tier runnable.
+
 ## Build
 
 ```powershell
@@ -103,14 +109,15 @@ cargo run -p flex-odbc-test-harness -- --library --sidecar `
   "target\debug\rust-sidecar.exe"
 cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
   --sidecar "target\debug\rust-sidecar.exe"
-cargo run -p flex-odbc-test-harness -- --library --replay --queries `
+cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types `
   --sidecar "target\debug\rust-sidecar.exe"
 ```
 
 The harness appends its own `--tls-cert`, `--tls-key`, `--bind 127.0.0.1:0`,
 and `--token-file` flags to each `--sidecar` command, so pass a bare command
 line. `scripts/test.ps1` builds all three samples, runs the lifecycle against
-this one, and runs `--replay --queries` against the Rust, C#, and Java samples.
+this one, runs `--queries --case customer_types` against it, and runs
+`--replay --queries` against the C# and Java samples.
 
 ## Extend it
 
@@ -123,7 +130,7 @@ main -> server -> controller -> backend -> model
 ```
 
 - `model` — fixture entities, result metadata, row values, cursor and page
-  policy, and normalized-query dispatch. No protobuf.
+  policy, the fixture query matcher, and the `?` marker scan. No protobuf.
 - `data` — reads `customers.csv` and `orders.csv` from
   `FLEX_ODBC_SAMPLE_DATA` and validates every row. No protobuf.
 - `view` — projects the model onto protobuf `Result`/`Page`/`Row`/`Cell` and
@@ -141,11 +148,13 @@ main -> server -> controller -> backend -> model
     object, mapping failures to `(sql_state, message)`. `connect` receives the
     optional `AuthMaterial`; when it is present it is authoritative and the
     backend must not parse credentials from the string.
-  - `prepare`, `describe_param`, `execute`, `exec_direct`, `fetch`,
-    `free_stmt` — statement state, typed parameter substitution, result
-    metadata, and bounded pages.
-  - `get_info` and the catalog methods — connection information and catalog
-    results with their filter semantics.
+  - `prepare` / `describe_param` — record the statement's `?` markers and
+    report `VARCHAR(10 * n)`, nullable, for each one.
+  - `exec_direct`, `fetch`, `free_stmt`, `free_cursor`, `more_results` —
+    the `customer_types` query's result metadata and bounded pages; every
+    other statement text, and `execute`, are `HYC00`.
+  - `get_info` — the DBMS name and version; other information types are
+    `HYC00`. The catalog methods forward their `HYC00` gap.
 - `controller` — `RequestRouter` in `src/controller/mod.rs` routes the envelope
   and delegates to the handlers.
 - `server` — `src/grpc.rs` serves the router through the `flex-odbc-server`

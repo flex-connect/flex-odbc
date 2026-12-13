@@ -312,7 +312,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
           & "${{ github.workspace }}\target\debug\flex-odbc-test-harness.exe" `
-              --dll "${{ github.workspace }}\artifacts\flex_odbc_test.dll" --queries
+              --dll "${{ github.workspace }}\artifacts\flex_odbc_test.dll" --queries --case customer_types
           if ($LASTEXITCODE -ne 0) { throw "the DLL query tier failed" }
 
       - name: Check for pre-existing ODBC registrations
@@ -450,6 +450,8 @@ jobs:
         uses: ./.github/actions/sample-conformance
         with:
           sidecar-path: 'target\debug\rust-sidecar.exe'
+          allow-unsupported: 'true'
+          case: 'customer_types'
 
   samples_csharp:
     name: C# sample

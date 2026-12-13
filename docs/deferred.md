@@ -28,6 +28,26 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-12 — ADR 0015 starter tier wording conflicts with the skip rule — open
+- Found by: architect, while `0-rust-starter`
+- Observed: ADR 0015 §4 lets `--allow-unsupported` skip only a declared,
+  sidecar-attributed `HYC00`; `SQLExecDirect`, `SQLExecute`, `SQLFetch`,
+  `SQLGetInfo`, and the connect entrypoints are `HostPreRoundTrip` and never
+  skippable (pinned by `cli_undeclared_hyc00_fails_even_with_the_flag`). The
+  Consequences in §8 say CI runs the C#/Rust starters with
+  `--allow-unsupported` plus their `--case` selection, which reads as the full
+  function-replay wave. A minimal starter that returns `HYC00` for every other
+  statement cannot pass that wave.
+- Expected: the §8 Consequences state that the function-replay tier gates the
+  mock and Java only; the starters are gated on lifecycle plus their selected
+  query case, and the full wave stays their implementer to-do list. §1 already
+  says the SDK's conformance obligation is tested against the mock, not every
+  sample.
+- Needed: owner confirmation of the ADR wording amendment. `0-rust-starter`
+  implements the corrected reading (lifecycle plus `--queries --case
+  customer_types`, no replay wave); `0-csharp-starter` follows it. No code or
+  baseline change beyond that.
+
 ### 2026-12-12 — Wire rule for negotiated normalization is still unstated — open
 - Found by: architect, while `0-normalization-docs`
 - Observed: the task updates `docs/sidecar-guide.md` and

@@ -28,8 +28,8 @@
 #   .\scripts\test-dm.ps1 -SelfTest       # unprivileged self-test of the HKCU provisioning/cleanup path
 #
 # -Provision requires mandatory TLS. It mints a self-signed leaf for
-# `localhost`/`127.0.0.1`, a private key, and a random token; starts the Rust
-# sample's gRPC server once for the tier on an ephemeral port; writes
+# `localhost`/`127.0.0.1`, a private key, and a random token; starts the mock
+# sidecar's gRPC server once for the tier on an ephemeral port; writes
 # TransportEndpoint, ProtocolType, TransportTlsServerName,
 # TransportTokenFile, and SetupSchema into the system-scope driver key; and
 # stops and reaps the server in `finally`. Server trust is the Windows system
@@ -133,33 +133,22 @@ function New-TlsMaterial {
     }
 }
 
-# Start the Rust sample's gRPC server on an ephemeral port and wait (bounded)
-# for its listening line. The sample reads FLEX_ODBC_SAMPLE_DATA when it opens
-# a channel, so pass it to the child and restore the parent immediately.
+# Start the mock sidecar's gRPC server on an ephemeral port and wait (bounded)
+# for its listening line.
 function Start-GrpcSidecar {
     param($Material)
     if (-not (Test-Path $Sidecar)) {
-        throw "the sample sidecar $Sidecar is missing; run cargo build -p flex-odbc-rust-sample."
+        throw "the mock sidecar $Sidecar is missing; run cargo build -p flex-odbc-test-harness to build it."
     }
 
     $stdout = Join-Path $Material.Directory "sidecar.out.log"
     $stderr = Join-Path $Material.Directory "sidecar.err.log"
-    $env:FLEX_ODBC_SAMPLE_DATA = $SampleData
-    try {
-        $process = Start-Process -FilePath $Sidecar -ArgumentList @(
-            "--tls-cert", "`"$($Material.CertPath)`"",
-            "--tls-key", "`"$($Material.KeyPath)`"",
-            "--bind", "127.0.0.1:0",
-            "--token-file", "`"$($Material.TokenPath)`""
-        ) -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-    }
-    finally {
-        if ($null -eq $script:SavedSampleData) {
-            Remove-Item Env:FLEX_ODBC_SAMPLE_DATA -ErrorAction SilentlyContinue
-        } else {
-            $env:FLEX_ODBC_SAMPLE_DATA = $script:SavedSampleData
-        }
-    }
+    $process = Start-Process -FilePath $Sidecar -ArgumentList @(
+        "--tls-cert", "`"$($Material.CertPath)`"",
+        "--tls-key", "`"$($Material.KeyPath)`"",
+        "--bind", "127.0.0.1:0",
+        "--token-file", "`"$($Material.TokenPath)`""
+    ) -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     $script:SidecarProcess = $process
 
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
@@ -169,7 +158,7 @@ function Start-GrpcSidecar {
             throw "the gRPC sidecar exited before listening (exit $($process.ExitCode)): $details"
         }
         if (Test-Path $stderr) {
-            $match = Select-String -Path $stderr -Pattern 'rust-sidecar: grpc listening on (?<address>\S+)' |
+            $match = Select-String -Path $stderr -Pattern 'mock-sidecar: grpc listening on (?<address>\S+)' |
                 Select-Object -First 1
             if ($match) {
                 return "https://" + $match.Matches[0].Groups["address"].Value
@@ -376,15 +365,13 @@ $TestDll = Join-Path $RepoRoot "target\test-dll\debug\flex_odbc.dll"
 $Dll = if (Test-Path $TestDll) { $TestDll } else { Join-Path $RepoRoot "target\release\flex_odbc.dll" }
 $SetupDll = Join-Path $RepoRoot "target\release\flex_odbc_setup.dll"
 $StagedSchema = Join-Path $RepoRoot "target\release\config\setup-schema.json"
-$Sidecar = Join-Path $RepoRoot "target\debug\rust-sidecar.exe"
-$SampleData = Join-Path $RepoRoot "test-data"
+$Sidecar = Join-Path $RepoRoot "target\debug\flex-odbc-mock-sidecar.exe"
 
 # Resources -Provision creates and the enclosing function's `finally` releases.
 $script:SidecarProcess = $null
 $script:MintedDirectory = $null
 # The minted certificate PEM, injected into the registered DLL by each child.
 $script:TrustRoots = $null
-$script:SavedSampleData = [Environment]::GetEnvironmentVariable("FLEX_ODBC_SAMPLE_DATA")
 
 # --- Registry keys ---------------------------------------------------------
 # The Driver Manager resolves driver names from HKLM ODBCINST.INI; user DSNs

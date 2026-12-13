@@ -150,11 +150,11 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfreehandle-functi
 ### Diagnostics coverage
 
 Trigger: allocate a statement on the connected DBC and call
-`SQLExecDirect` with the ANSI statement `select * from no_such_table`
-(`SQL_NTS`). The Rust sample's CSV backend rejects an unrecognized query with
-SQLSTATE `HY000` and message `unknown query`, so the call returns `SQL_ERROR`
-with a driver diagnostic on the statement. Do not depend on the exact message
-text: the Driver Manager may prefix or reorder records.
+`SQLExecDirect` with the ANSI statement `select * from FAIL` (`SQL_NTS`). The
+mocked backend used by the DM tier rejects a statement containing `FAIL` with
+SQLSTATE `HY000` and message `mock execute failure`, so the call returns
+`SQL_ERROR` with a driver diagnostic on the statement. Do not depend on the
+exact message text: the Driver Manager may prefix or reorder records.
 
 Walk the records instead of assuming the count:
 
@@ -289,7 +289,7 @@ check a freed handle.
   `.\scripts\test.ps1` are green. `scripts/test.ps1` does not invoke the DM.
 - `.\scripts\test-dm.ps1 -Provision` passes the lifecycle, query coverage,
   diagnostics, and disconnect/cleanup checks through `odbc32.dll` against the
-  staged Rust sample sidecar, and removes every registry key and value it
+  staged mock sidecar, and removes every registry key and value it
   created.
 - A second `.\scripts\test-dm.ps1` with those keys removed prints `SKIP:` and
   exits 0; so does `flex-odbc-test-harness --dm --dsn <unregistered>`.

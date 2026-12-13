@@ -217,8 +217,9 @@ That script builds the release driver, the mock sidecar, and the samples, runs
 `cargo test --workspace -- --test-threads=1`, and verifies with
 `dumpbin /exports` that all 91 ODBC entrypoints listed in
 `sdk/abi-tests/exported-symbols.txt` are exported. It then runs the harness
-golden tiers: the lifecycle against the Rust sample, and `--replay` and
-`--queries` against all three samples.
+golden tiers: the lifecycle against the Rust sample, `--queries --case
+customer_types` against the Rust starter, and `--replay`/`--queries` against
+C# and Java.
 
 The gRPC TLS tiers need the fixture's minted CA to be trusted. The release
 driver is system-store-only (ADR 0008 decision 2), so the gate builds a

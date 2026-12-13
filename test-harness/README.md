@@ -263,15 +263,17 @@ against the driver and asserts them with the baseline matcher:
   against the mock in `test-harness/tests/function_baseline_replay.rs`.
 
 ```powershell
-cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
-  --replay --sidecar "target\debug\rust-sidecar.exe"
+cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types `
+  --sidecar "target\debug\rust-sidecar.exe"
 ```
 
 When a function is implemented, its scenarios move out of `PENDING_REPLAY`
 into the replayed set in the same commit as the implementation. `--replay`,
 `--queries`, and `--parameters` together are the golden suite: they run
-against the mock in `test-harness/tests` and unchanged against the Rust, C#,
-and Java samples here.
+against the mock in `test-harness/tests` and unchanged against the C# and Java
+samples here. The Rust sample is a reduced starter (ADR 0015): it runs the
+lifecycle plus `--queries --case customer_types` and takes no part in the
+function-replay wave.
 
 The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
 `odbc-tester` agent follows it.

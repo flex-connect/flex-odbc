@@ -1,16 +1,14 @@
 use crate::model::{Decimal, Timestamp};
 
-/// One result cell: a typed SQL value or NULL.
+/// One result cell: a typed SQL value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DataCell {
-    Null,
     Integer(i64),
     Decimal(Decimal),
     Double(f64),
     Bit(bool),
     Text(String),
     Timestamp(Timestamp),
-    Binary(Vec<u8>),
 }
 
 impl DataCell {
@@ -36,10 +34,6 @@ impl DataCell {
 
     pub fn timestamp(value: Timestamp) -> Self {
         Self::Timestamp(value)
-    }
-
-    pub fn binary(value: impl Into<Vec<u8>>) -> Self {
-        Self::Binary(value.into())
     }
 }
 

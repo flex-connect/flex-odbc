@@ -16,7 +16,7 @@ use crate::model::{
 };
 use crate::view::ResponseFactory;
 
-pub use csv_backend::CsvBackend;
+pub use csv_backend::{CUSTOMER_TYPES_SQL, CsvBackend};
 
 /// The implementer surface. [`CsvBackend`] answers the fixture queries.
 pub trait Backend {
@@ -64,8 +64,8 @@ pub trait Backend {
         ResponseFactory::refresh_auth_failure("HY000", "refresh_auth is not supported")
     }
 
-    /// Prepare SQL text on a statement, returning its result metadata when the
-    /// catalog knows the query.
+    /// Prepare SQL text on a statement. The starter accepts any text and
+    /// records its `?` markers; `describe_param` reads them back.
     fn prepare(&mut self, connection_id: u64, statement_id: u64, query: &str) -> OperationResponse;
 
     /// Return one parameter marker's SQL metadata for the prepared statement.
@@ -76,8 +76,8 @@ pub trait Backend {
         parameter_number: u32,
     ) -> DescribeParamResponse;
 
-    /// Execute SQL text directly on a statement, substituting the bound input
-    /// parameters into the text first.
+    /// Execute SQL text directly on a statement. The starter answers only its
+    /// fixture query and returns `HYC00` for any other text.
     fn exec_direct(
         &mut self,
         connection_id: u64,

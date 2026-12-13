@@ -46,8 +46,9 @@ const SQL_DIAG_MESSAGE_TEXT: SQLSMALLINT = 6;
 /// An identifier the reference does not define.
 const SQL_DIAG_UNKNOWN_IDENTIFIER: SQLSMALLINT = 9999;
 
-/// The trigger: the Rust CSV sample rejects an unknown query with `HY000`.
-const NO_SUCH_TABLE: &[u8] = b"select * from no_such_table";
+/// The trigger: the mocked backend rejects a statement containing `FAIL` with
+/// `HY000`.
+const MOCK_FAILURE_TRIGGER: &[u8] = b"select * from FAIL";
 
 /// One step of the frozen disconnect/cleanup sequence and its expectation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,8 +99,8 @@ pub fn run_diagnostics(
     let stmt = Statement::allocate(manager, dbc)?;
     let handle = stmt.handle;
 
-    let step = "SQLExecDirect(no_such_table)";
-    let return_code = manager.exec_direct(handle, NO_SUCH_TABLE);
+    let step = "SQLExecDirect(FAIL)";
+    let return_code = manager.exec_direct(handle, MOCK_FAILURE_TRIGGER);
     if return_code != SQL_ERROR {
         return Err(Failure {
             step: step.to_owned(),
