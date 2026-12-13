@@ -77,7 +77,7 @@ Facts found:
 7. `.claude/settings.json` has no `env` block. Model pinning is said to live in
    the git-ignored `.claude/settings.local.json`, which I cannot see. I cannot
    tell which models the queue really uses. The log will show it.
-8. `odbc-reviewer` is `opus`. `architecture-evaluator` is `opus`. The
+8. `task-reviewer` is `opus`. `architecture-evaluator` is `opus`. The
    `task-architect` has **no `model:` line**, so it uses the main session's
    model. Since `claude -p` starts it, that is whatever `model` is in your
    settings (the DEVELOPMENT.md example uses `"model": "opus"`). The architect
@@ -259,11 +259,11 @@ Format for each: Evidence, File, Saving (estimate), Risk.
   each re-sending the full context.
 - **Log check:** find bursts with very many calls on one model, or repeated
   similar calls. Cost per task outlier = a runaway loop.
-- **File:** `.claude/agents/odbc-coder.md`, `odbc-tester.md`, `odbc-reviewer.md`.
+- **File:** `.claude/agents/task-coder.md`, `task-tester.md`, `task-reviewer.md`.
   Example for the reviewer:
   ```yaml
   ---
-  name: odbc-reviewer
+  name: task-reviewer
   model: sonnet        # opus only for wire or guarded-rule changes (see item 10)
   effort: medium
   maxTurns: 60
@@ -278,11 +278,11 @@ Format for each: Evidence, File, Saving (estimate), Risk.
   with `effort` / `CLAUDE_CODE_EFFORT_LEVEL`, not `MAX_THINKING_TOKENS`.
 
 ### 10. Route the reviewer by risk (Opus only when needed)
-- **Evidence:** `odbc-reviewer.md` is `opus` for every function. Its job:
+- **Evidence:** `task-reviewer.md` is `opus` for every function. Its job:
   verify fixture-before-code, no baseline edits, scenario replay, fetch the
   Microsoft page itself, run the gate once. Most of that is checklist work.
 - **Log check:** Opus share of cost. If Opus is under ~15% of cost, skip this.
-- **File:** `odbc-reviewer.md` (`model: sonnet`), plus a rule in
+- **File:** `task-reviewer.md` (`model: sonnet`), plus a rule in
   `task-architect.md`: "For a task that touches `proto/`, `sdk/src/ipc/`, or
   an ADR, spawn the reviewer with `model: opus`." The docs say a spawn-time model
   beats the agent's `model`.

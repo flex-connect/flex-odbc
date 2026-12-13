@@ -131,13 +131,13 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
 - Tests come first. See `.claude/skills/odbc-test-author/SKILL.md`.
 
 Roles: scheduler (main session), `task-architect` (one queued task, launched
-as a fresh process), `queue-proposer`, `odbc-tester`, `odbc-coder`,
-`odbc-reviewer`.
+as a fresh process), `queue-proposer`, `task-tester`, `task-coder`,
+`task-reviewer`.
 Sequence and artifacts: `docs/roadmap.md` — read the section for the target
 phase.
 
 **Role boundary (strict).** Every change under `sdk/`, `proto/`, the mock
-(`test-harness/src/bin/`), and `samples/` is implemented by `odbc-coder`, not by
+(`test-harness/src/bin/`), and `samples/` is implemented by `task-coder`, not by
 the architect. The architect orchestrates, settles protocol/spine shape, writes
 plans, ADRs, docs, and counts, commits, merges, and edits documentation; it does
 not implement a slice itself. If a coder run fails or a one-line fallout fix is
@@ -156,13 +156,18 @@ task; the main session is only the scheduler.
   disjoint shared files, or read-only reviewer fan-out. Same-tree
   `cargo`/`dotnet`/`mvn`, the harness's process-global environment, and the
   SQL Server capture share make parallel builds flaky.
-- Keep the tester resumable. The coder routes capture or spec questions
-  through the architect, who resumes the tester. The tester does not edit
-  implementation. The coder does not edit the spec or baseline, and never asks
-  for an expectation change so code can pass.
-- After implementation starts, the fixture commit is frozen. A real
-  capture/spec defect stops the work until a new fixture commit. Never
-  hand-edit the baseline.
+- Keep the tester resumable. The coder routes capture or spec questions through
+  the architect, who resumes the tester. The coder and tester may revise the
+  spec/test code and scenarios; the architect commits the new fixture and
+  re-checkpoints `fixture-committed`. The tester does not edit implementation.
+  The coder does not hand-edit the spec or baseline to make code pass.
+- After implementation starts, the fixture is frozen unless a real capture/spec
+  defect surfaces; that defect is resolved by a new fixture commit from the
+  tester, with the reason recorded. Never hand-edit the baseline.
+- Iteration is bounded: at most 3 rounds of coder↔tester spec/test revision
+  and 3 rounds of coder↔reviewer finding resolution. After 3, the architect
+  decides; if human input is needed, checkpoint `architect-blocked` and the
+  runner blocks the task.
 
 Guardrails:
 
@@ -206,7 +211,7 @@ prefix. The main session never implements: it proposes with
 (`/queue init|next|status|unblock`), relaying the result. The runner starts a
 fresh `claude -p` process per task, so
 the model context resets every task; that process is the task's architect and
-spawns only `odbc-tester`, `odbc-coder`, and `odbc-reviewer`. Depth stops
+spawns only `task-tester`, `task-coder`, and `task-reviewer`. Depth stops
 there — no grand-subagents. The architect stops at `stage: reviewed`; the
 runner performs the mechanical push, PR, checks, and squash merge. Every stage
 is checkpointed to the queue, a stale claim is reclaimed after

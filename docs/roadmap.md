@@ -751,11 +751,14 @@ scrollable fetch, and wide entrypoints.
   variables, and the SQL Server capture/test share make parallel runs flaky
   (D5). Keep the tester resumable as a consultant: the coder routes questions
   through the architect, who resumes the tester and relays the answer. The
-  tester does not edit implementation; the coder does not edit the spec or
-  baseline and never asks for an expectation change to make code pass. Once
-  implementation starts the fixture commit is frozen; a genuine capture/spec
-  defect stops the work and is resolved by a new fixture commit/re-capture
-  before implementation continues.
+  tester does not edit implementation; the coder does not hand-edit the spec or
+  baseline to make code pass. Once implementation starts the fixture is frozen
+  unless a genuine capture/spec defect surfaces; the coder raises it through
+  the architect, the tester revises the spec/test code and re-captures, and a
+  new fixture commit is made before implementation continues. Iteration is
+  bounded: at most 3 rounds of coder-tester spec/test revision and 3 rounds of
+  coder-reviewer finding resolution; then the architect decides, and
+  checkpoints `architect-blocked` if human input is needed.
 - **Delivery overlap and the review gate.** The runner watches the record and
   submits the PR as soon as the architect checkpoints `implemented`: it pushes
   the branch, opens or finds the PR, records `pr-submitted`, and leaves the
@@ -777,7 +780,7 @@ the handoff reports.
 ```text
 Target: <function> (Phase <n>).
 Read the section for the target phase in docs/roadmap.md. Do not read that file whole.
-Read .claude/agents/odbc-tester.md and follow
+Read .claude/agents/task-tester.md and follow
 .claude/skills/odbc-test-author/SKILL.md exactly.
 Reference: <ODBC reference URL(s) for the function>. Fetch the page once and
 write the spec's verbatim Reference digest (Returns, SQLSTATE, argument rules).
@@ -799,7 +802,7 @@ No plan recap, logs, or diffs.
 ```text
 Target: <function> (Phase <n>).
 Read the section for the target phase in docs/roadmap.md. Do not read that file whole.
-Read .claude/agents/odbc-coder.md and the spec at
+Read .claude/agents/task-coder.md and the spec at
 docs/test-specs/<phase>/<function>.md, including its Reference digest.
 Extract only this function's scenarios from
 test-data/expected/function-baselines.json (do not read the file whole).
@@ -840,7 +843,7 @@ and pass/fail; deferred items as {title, body, rationale}. No logs or diffs.
 ```text
 Review the diff for <function> (Phase <n>): <commit range>.
 Read the section for the target phase in docs/roadmap.md. Do not read that file whole.
-Read .claude/agents/odbc-reviewer.md and fetch the ODBC reference page(s)
+Read .claude/agents/task-reviewer.md and fetch the ODBC reference page(s)
 yourself: <ODBC reference URL(s) for the function>.
 Verify: the fixture commit precedes the implementation commit; no baseline
 was hand-edited; replay assertions come from captured Step data and

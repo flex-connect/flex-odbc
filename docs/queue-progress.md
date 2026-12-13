@@ -18,30 +18,61 @@ Every entry is one object:
 {
   "at": "2026-12-06T05:18:27.5814899Z",
   "event": "coder-start",
-  "detail": "spawned odbc-coder at stage fixture_committed"
+  "detail": "spawned task-coder at stage fixture_committed"
 }
 ```
 
 - `at` is UTC ISO-8601 (`Get-Date -AsUTC -Format o`). The runner stamps the
-  printed line with local time.
+  printed line with local time in `HH:mm:ss`.
 - `event` is one of the slugs below.
 - `detail` is one human-readable line without newlines.
+
+## Log format
+
+The lane console and the attempt log use a log4j-style line. The timestamp is
+time-only; the actor column is padded, and the status follows immediately, so
+there is no gap before the message:
+
+```text
+14:02:32 architect: start - task 0-perf-core in .worktrees/lane1, branch feat/perf-core
+14:02:50 tester   : start - start writing test fixtures
+14:05:00 tester   : done - test fixtures committed
+14:06:00 coder    : start - start coding
+14:10:00 coder    : done - implementation committed
+14:18:00 reviewer : start - start reviewing
+14:19:00 reviewer : done - review provided: 2 finding(s)
+14:19:30 coder    : fix - start fixing finding 1
+14:24:00 coder    : done - fix committed; gate pass
+14:25:00 architect: pr - PR #559 submitted (https://github.com/...)
+14:40:00 architect: merged - PR #559 merged
+14:40:01 runner   : total - 00:37:29
+```
+
+The status is an action or state (`start`, `done`, `step`, `gate`, `fix`,
+`pr`, `merged`, `claim`, `checks`, `blocked`, `total`, ...), not a duplicate of
+the message. The task record keeps the event slugs in the table below; the
+runner maps them to the actor and status. A `claimed` event at a delivery stage
+logs `runner: start`. Lane-level messages use `runner: lane`, and every attempt
+ends with `runner: total`.
 
 | Event | Written by | When |
 |---|---|---|
 | `claimed` | runner | the runnable task is claimed for an attempt |
 | `rebalanced` | runner | an idle lane moved the task from the other lane and claimed it |
-| `tester-start` | architect | right after spawning `odbc-tester` |
-| `coder-start` | architect | right after spawning `odbc-coder` |
-| `sdk-implemented` | odbc-coder | host FFI, proto/dispatch, and replay wiring are done |
-| `mock-implemented` | odbc-coder | the mock handler and its failure modes are done |
-| `sample-rust` | odbc-coder | the Rust sample dispatcher is updated |
-| `sample-csharp` | odbc-coder | the C# sample dispatcher is updated |
-| `sample-java` | odbc-coder | the Java sample dispatcher is updated |
-| `gate-start` | odbc-coder | right before the D3 gate (`.\scripts\gate.ps1`) |
-| `gate-done` | odbc-coder | the D3 gate is green |
-| `reviewer-start` | architect | right after spawning `odbc-reviewer` |
-| `review-fix-start` | architect | right after respawning a coder or reviewer to resolve findings |
+| `tester-start` | architect | right after spawning `task-tester` |
+| `fixture-committed` | architect | after the tester's fixture is reviewed and committed; may be recorded again after a coder-raised spec/test revision |
+| `coder-start` | architect | right after spawning `task-coder` |
+| `sdk-implemented` | task-coder | host FFI, proto/dispatch, and replay wiring are done |
+| `mock-implemented` | task-coder | the mock handler and its failure modes are done |
+| `sample-rust` | task-coder | the Rust sample dispatcher is updated |
+| `sample-csharp` | task-coder | the C# sample dispatcher is updated |
+| `sample-java` | task-coder | the Java sample dispatcher is updated |
+| `gate-start` | task-coder | right before the D3 gate (`.\scripts\gate.ps1`) |
+| `gate-done` | task-coder | the D3 gate is green |
+| `reviewer-start` | architect | right after spawning `task-reviewer` |
+| `reviewer-done` | architect | when `task-reviewer` returns; `detail` is `review provided: clean` or `review provided: <n> finding(s)` |
+| `review-fix-start` | architect | right after respawning a coder or reviewer to resolve findings; `detail` names the fixer (`task-coder` or `architect`) |
+| `review-fix-done` | architect | after the fix commit and gate; `detail` names the fixer and the gate result |
 | `pr-submitted` | runner | the PR number is known (created or already open) |
 | `pr-conflict` | runner | the PR conflicts with `origin/main`; `detail` names the paths |
 | `pr-repair` | runner | a bounded conflict-repair agent succeeded, failed, or was exhausted; when the task had a known deterministic failure and a CI excerpt, the success detail says it pushed a replay plus the known failure fix |
@@ -56,6 +87,7 @@ Every entry is one object:
 | `triage-invalid` | runner | a triage child timed out or returned no parseable verdict; `detail` starts with `triage invalid:`, the status is unchanged, and the task stays eligible for triage; credential-shaped text is scrubbed |
 | `delivery-blocked-identical` | runner | before claiming, two trailing `checks-failed` events had the same deterministic fingerprint on the unchanged branch tip; the task is blocked and no attempt is spent |
 | `architect-repair` | runner | a triage `repair` verdict routed a delivery-stage block back to the architect; `detail` is `architect repair <n>/3: <reason>`; the event may carry `fingerprint`, `tip`, `kind`, `diagnosis`, and `substantive` |
+| `architect-blocked` | architect | the architect needs a human decision; `detail` is the one-line question. The runner turns a trailing event into an operator block (`operator block: architect needs human input: ...`) |
 | `tooling-fix-queued` | runner | a triage `tooling` verdict queued a `fix/` hotfix task; `detail` names the fix task id and the original task stays blocked |
 | `tooling-fix-merged` | runner | a tooling hotfix merged and its original task was reset to `pending`; `detail` names the fix PR and original task id |
 | `blocked` | queue-control | `-Block` records an operator block; `detail` is `operator: <reason>` |
@@ -70,7 +102,7 @@ shared by two lane runners, so every write takes the queue lock; see
 
 ## Coder sub-stage events
 
-odbc-coder writes the seven sub-stage events through the same locked command as
+task-coder writes the seven sub-stage events through the same locked command as
 each sub-stage completes (pass `-QueuePath` with the absolute shared queue path
 when the coder runs in a lane worktree):
 
@@ -97,7 +129,7 @@ the previous event is that sub-stage's duration. Every checkpoint refreshes
 
 ```powershell
 .\scripts\queue-control.ps1 -Checkpoint <task-id> -Event coder-start `
-    -Detail 'spawned odbc-coder at stage fixture_committed' `
+    -Detail 'spawned task-coder at stage fixture_committed' `
     -Stage fixture_committed -QueuePath '<absolute queue path>'
 ```
 
@@ -112,7 +144,7 @@ Do not hand-edit `tasks.json`.
 
 On a triage `repair` route the runner claims the task at stage `implemented` and
 runs the delivery-repair brief instead of the fixture flow. That architect
-merge-forwards `origin/main`, spawns one `odbc-coder` for the minimal
+merge-forwards `origin/main`, spawns one `task-coder` for the minimal
 compile/test fix, runs the full D3 gate once, commits, and checkpoints
 `reviewed` with `-Notes` recording the repair and the gate result. It does not
 push, open a PR, or merge; the runner delivers after `reviewed`.
@@ -221,8 +253,8 @@ is not in local history, prints `unknown`.
 ```text
 sample-full  done/merged  pr https://github.com/flex-connect/flex-odbc/pull/149  samples=yes
   12-06 10:00:00Z  claimed
-  +02:00  tester-start       spawning odbc-tester
-  +10:00  coder-start        fixture frozen; spawning odbc-coder
+  +02:00  tester-start       spawning task-tester
+  +10:00  coder-start        fixture frozen; spawning task-coder
   +10:00  sdk-implemented    host FFI, proto/dispatch, replay wiring
   ...
   summary: setup 02:00 | fixture 10:00 | coder 36:00 | review 15:00 | delivery 17:00 | coder-events 7/7
@@ -431,7 +463,7 @@ temp-file-plus-move keeps each read valid while the architect writes.
 ## Agent files
 
 `.claude/agents/task-architect.md`, `.claude/agents/queue-proposer.md`,
-`.claude/agents/odbc-coder.md`, and `.claude/commands/queue.md` are
+`.claude/agents/task-coder.md`, and `.claude/commands/queue.md` are
 harness-guarded, so the runner brief in `scripts/queue-runner.ps1` and the
 coder brief in `docs/roadmap.md` carry the instruction to the agents, and this
 file is the contract. `docs/agent-changes/agent-progress-contract.md` records

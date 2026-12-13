@@ -12,7 +12,7 @@ query case, or export-table entry.
 `-SelfTestCheckWait` switch and no `Get-CheckWaitMinutes` /
 `Wait-ForCheckRegistration` helpers yet, so the self-test mode fails with an
 unknown-parameter error and the case file cannot resolve its helpers. The
-fixture turns green when odbc-coder adds those in the same PR.
+fixture turns green when task-coder adds those in the same PR.
 
 ## Problem
 

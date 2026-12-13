@@ -11,7 +11,7 @@ Normative sources: ADR 0009 decision 6 (**Cache** and **Persistent cache
 decision 6 is frozen; this spec adds no behavior and weakens none.
 
 There is no ODBC entrypoint and no SQL Server capture for this task.
-`odbc-tester` baselines are not applicable: there is no `ScenarioDefinition`,
+`task-tester` baselines are not applicable: there is no `ScenarioDefinition`,
 no `REQUIRED_SCENARIOS` change, no `function-baselines.json` /
 `query-baselines.json` change, no `PENDING_REPLAY` entry, and no export-table
 change. The oracle is the host tests named below. Persistence failure has no

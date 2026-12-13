@@ -12,7 +12,7 @@ This fixture is host-internal: there is no SQL Server oracle and no new driver
 behavior. The architect writes the contract from the roadmap, the ODBC Driver
 Manager pages, and the existing DM evidence in `docs/deferred.md`. No capture,
 scenario, `REQUIRED_SCENARIOS`, baseline, `PENDING_REPLAY`, mock-sidecar, or
-`tools/sqlserver-baseline` change; no odbc-tester.
+`tools/sqlserver-baseline` change; no task-tester.
 
 Normative sources, in order: the roadmap DM section, the ODBC reference pages
 for the lifecycle calls

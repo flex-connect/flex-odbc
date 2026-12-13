@@ -414,6 +414,6 @@ retry and no reconnect after any of these failures.
 ## Documentation follow-ups
 
 - `docs/architecture/code-map.md` and `docs/architecture/design-review.md` are
-  git-ignored generated snapshots. Refresh them with the `code-cartographer`
+  git-ignored generated snapshots. Refresh them with the `architecture-cartographer`
   and `architecture-evaluator` agents after a structural change; this guide is
   the tracked operator reference.
