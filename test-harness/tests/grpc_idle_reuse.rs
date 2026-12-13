@@ -23,8 +23,8 @@ const TOKEN: &str = "idle-reuse-token";
 /// The driver-key value under test; read at `SQLAllocHandle(ENV)`.
 const IDLE_TIMEOUT: &str = "TransportIdleTimeoutMs";
 
-/// The query the CSV sample answers with at least one row.
-const QUERY: &str = "select customer_id from customers order by customer_id";
+/// The query the CSV starter answers with its full fixture row set.
+const QUERY: &str = flex_odbc_rust_sample::CUSTOMER_TYPES_SQL;
 
 fn options(ca_pem: &str) -> GrpcConfigOptions<'_> {
     GrpcConfigOptions {

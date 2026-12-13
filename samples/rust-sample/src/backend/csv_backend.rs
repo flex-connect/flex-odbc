@@ -24,7 +24,7 @@ use super::held_token::HeldToken;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 
 /// The one all-types fixture query the starter implements.
-const CUSTOMER_TYPES_SQL: &str = "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id";
+pub const CUSTOMER_TYPES_SQL: &str = "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id";
 
 /// The diagnostic every unimplemented data operation carries.
 const STARTER_GAP: &str = "the Rust starter sample implements only the customer_types query";
@@ -360,8 +360,8 @@ impl Backend for CsvBackend {
         query: &str,
         _parameters: &[Parameter],
         max_rows: u32,
-        _static_cursor: bool,
-        _row_limit: u64,
+        static_cursor: bool,
+        row_limit: u64,
     ) -> OperationResponse {
         if !self.is_connected(connection_id) {
             return ResponseFactory::failure("08003", "connection not open");
@@ -374,11 +374,20 @@ impl Backend for CsvBackend {
         }
         // Scan and build the page before committing the cursor, so a cancel
         // leaves the prior state untouched.
-        let Some(rows) = customer_types_rows(&self.data, &self.cancel) else {
+        let Some(mut rows) = customer_types_rows(&self.data, &self.cancel) else {
             return ResponseFactory::cancelled();
         };
+        if static_cursor && row_limit > 0 {
+            rows.truncate(usize::try_from(row_limit).unwrap_or(usize::MAX));
+        }
         let mut cursor = RowCursor::new(rows);
-        let Some(page) = cursor.try_take_page(max_rows, &self.cancel) else {
+        let total = cursor.row_count() as u64;
+        let page = if static_cursor {
+            cursor.try_take_static_page(max_rows, 0, total, &self.cancel)
+        } else {
+            cursor.try_take_page(max_rows, &self.cancel)
+        };
+        let Some(page) = page else {
             return ResponseFactory::cancelled();
         };
         self.cursors.insert((connection_id, statement_id), cursor);
@@ -781,6 +790,51 @@ mod tests {
         let exhausted = backend.fetch(id, 1, 0).page.expect("the empty page");
         assert!(exhausted.rows.is_empty());
         assert!(!exhausted.has_more);
+    }
+
+    #[test]
+    fn static_exec_direct_returns_a_static_page() {
+        let (mut backend, id) = connected();
+        let reply = backend.exec_direct_with(id, 1, CUSTOMER_TYPES_SQL, &[], 0, true, 0);
+        assert!(reply.success, "{}", reply.error_message);
+        let page = reply.page.expect("the static initial page");
+        assert_eq!(page.first_row, 1);
+        assert_eq!(page.row_count, 6);
+        assert_eq!(page.rows.len(), 2);
+        assert!(page.has_more);
+
+        let limited = backend.exec_direct_with(id, 2, CUSTOMER_TYPES_SQL, &[], 0, true, 3);
+        assert!(limited.success, "{}", limited.error_message);
+        let page = limited.page.expect("the limited static page");
+        assert_eq!(page.first_row, 1);
+        assert_eq!(page.row_count, 3);
+        assert_eq!(page.rows.len(), 2);
+        assert!(page.has_more);
+        let next = backend
+            .fetch(id, 2, 0)
+            .page
+            .expect("the second limited page");
+        assert_eq!(next.rows.len(), 1);
+        assert!(!next.has_more);
+    }
+
+    #[test]
+    fn describe_param_excludes_nested_comments_and_bracket_escapes() {
+        let (mut backend, id) = connected();
+        let cases = [
+            ("select ? -- and a ?\nfrom t /* ? /* nested ? */ ? */", true),
+            ("select 'it''s ?' , \"a\"\"?\" , [a]]?] , ?", true),
+            ("select /* unterminated ?", false),
+        ];
+        for (index, (text, has_marker)) in cases.iter().enumerate() {
+            let statement = index as u64 + 1;
+            assert!(backend.prepare(id, statement, text).success);
+            let reply = backend.describe_param(id, statement, 1);
+            assert_eq!(reply.success, *has_marker, "{text}");
+            if !has_marker {
+                assert_eq!(reply.sql_state, "07009", "{text}");
+            }
+        }
     }
 
     #[test]

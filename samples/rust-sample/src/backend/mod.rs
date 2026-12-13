@@ -16,7 +16,7 @@ use crate::model::{
 };
 use crate::view::ResponseFactory;
 
-pub use csv_backend::CsvBackend;
+pub use csv_backend::{CUSTOMER_TYPES_SQL, CsvBackend};
 
 /// The implementer surface. [`CsvBackend`] answers the fixture queries.
 pub trait Backend {

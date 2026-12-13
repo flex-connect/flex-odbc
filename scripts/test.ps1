@@ -321,7 +321,7 @@ function Invoke-HarnessMatrix {
         @{ Name = 'library-lifecycle';    FilePath = $harness; Args = @('--library', '--sidecar', $rust) },
         @{ Name = 'dll-replay-rust';      FilePath = $harness; Args = @('--dll', $Dll, '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
         @{ Name = 'in-process-lifecycle'; FilePath = $harness; Args = @('--library') },
-        @{ Name = 'in-process-replay';    FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $caseArgs }
+        @{ Name = 'in-process-query';     FilePath = $harness; Args = @('--library', '--queries') + $rustCaseArgs }
     )
     $null = Invoke-ParallelJobs -Jobs $jobs -Throttle $Throttle -RepoRoot $RepoRoot
 }
@@ -620,10 +620,10 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 throw "In-process lifecycle failed with exit code $LASTEXITCODE"
             }
-            $inProcessExtra = @('--library', '--replay', '--queries', '--parameters') + $sequentialCaseArgs
+            $inProcessExtra = @('--library', '--queries', '--case', 'customer_types')
             cargo run -q -p flex-odbc-test-harness -- @inProcessExtra
             if ($LASTEXITCODE -ne 0) {
-                throw "In-process replay/query/parameter tier failed with exit code $LASTEXITCODE"
+                throw "In-process query tier failed with exit code $LASTEXITCODE"
             }
         }
         Complete-Stage 'replay-queries' $replayTimer

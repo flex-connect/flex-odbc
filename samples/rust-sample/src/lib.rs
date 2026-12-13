@@ -28,7 +28,7 @@ mod test_support;
 
 use std::io;
 
-pub use backend::{Backend, CsvBackend};
+pub use backend::{Backend, CUSTOMER_TYPES_SQL, CsvBackend};
 pub use controller::RequestRouter;
 pub use model::{CancelCheck, CancelFlag};
 

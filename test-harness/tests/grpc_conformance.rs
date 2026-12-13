@@ -15,6 +15,7 @@ use flex_odbc_proto::{
     FreeEnvRequest, HelloRequest, OAuth2Auth, RefreshAuthRequest, Request, Response, request,
     response,
 };
+use flex_odbc_rust_sample::CUSTOMER_TYPES_SQL;
 use flex_odbc_test_harness::function_baseline_replay::{
     CallAttribution, baseline_expects_success, call_attribution, skip_for_unsupported,
 };
@@ -23,14 +24,31 @@ use flex_odbc_test_harness::grpc_conformance::{
     wait_for_live,
 };
 use flex_odbc_test_harness::{
-    DriverApi, LibraryDriver, SQL_ATTR_LOGIN_TIMEOUT, SQL_ATTR_ODBC_VERSION,
+    DriverApi, FilterArg, LibraryDriver, SQL_ATTR_LOGIN_TIMEOUT, SQL_ATTR_ODBC_VERSION,
     SQL_ATTR_QUERY_TIMEOUT, SQL_C_CHAR, SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
     SQL_NO_DATA, SQL_NTS, SQL_NULL_DATA, SQL_OV_ODBC3, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
-    SQLSetConnectAttr, SQLSetStmtAttr, function_baseline_replay, function_baselines,
-    query_baseline_replay, query_baselines,
+    SQLSetConnectAttr, SQLSetStmtAttr, query_baseline_replay, query_baselines,
 };
 
 const TOKEN: &str = "matrix-token";
+
+/// The starter's declared sidecar-attributed gaps, lexicographically sorted.
+const EXPECTED_STARTER_GAPS: [&str; 14] = [
+    "SQLColumnPrivileges",
+    "SQLColumns",
+    "SQLForeignKeys",
+    "SQLGetConnectAttr",
+    "SQLGetStmtAttr",
+    "SQLPrimaryKeys",
+    "SQLProcedureColumns",
+    "SQLProcedures",
+    "SQLSetConnectAttr",
+    "SQLSetStmtAttr",
+    "SQLSpecialColumns",
+    "SQLStatistics",
+    "SQLTablePrivileges",
+    "SQLTables",
+];
 
 fn options<'a>(ca_pem: &'a str, token: Option<&'a str>) -> GrpcConfigOptions<'a> {
     GrpcConfigOptions {
@@ -200,11 +218,7 @@ fn grpc_lifecycle_and_free_env_close() {
     );
     let stmt = allocate_stmt(&driver, dbc);
     assert_eq!(
-        exec_query(
-            &driver,
-            stmt,
-            "select customer_id from customers order by customer_id"
-        ),
+        exec_query(&driver, stmt, CUSTOMER_TYPES_SQL),
         SQL_SUCCESS,
         "{}",
         driver.diagnostics(SQL_HANDLE_STMT, stmt)
@@ -230,37 +244,78 @@ fn grpc_query_tier_matches_the_captured_baselines() {
     let _config = GrpcConfig::new(server.local_addr(), options(&pki.server_cert, Some(TOKEN)));
 
     let driver = driver();
-    let cases = query_baselines::query_cases().expect("query baselines load");
-    let outcomes = query_baseline_replay::run_query_cases(&driver, &cases);
-    let failures: Vec<_> = outcomes
-        .iter()
-        .filter_map(|outcome| {
-            outcome
-                .result
-                .as_ref()
-                .err()
-                .map(|error| format!("{}: {error}", outcome.name))
-        })
+    let cases: Vec<_> = query_baselines::query_cases()
+        .expect("query baselines load")
+        .into_iter()
+        .filter(|case| case.name == "customer_types")
         .collect();
-    assert!(failures.is_empty(), "{failures:#?}");
-    assert_eq!(outcomes.len(), cases.len());
+    assert_eq!(cases.len(), 1, "the starter implements one query case");
+    let outcomes = query_baseline_replay::run_query_cases(&driver, &cases);
+    assert_eq!(outcomes.len(), 1, "only the starter case runs");
+    assert!(
+        outcomes[0].result.is_ok(),
+        "{}: {:?}",
+        outcomes[0].name,
+        outcomes[0].result
+    );
 }
 
 #[test]
-fn grpc_function_replay_runs_against_the_server() {
+fn grpc_starter_transport_contract() {
     let pki = Pki::generate();
     let server = start_csv_server(&pki, Some(TOKEN), None);
     let _config = GrpcConfig::new(server.local_addr(), options(&pki.server_cert, Some(TOKEN)));
 
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut client = open_client(&pki, server.local_addr().port()).await;
+        let hello = call_sidecar(
+            &mut client,
+            TOKEN,
+            envelope(1, request::Body::Hello(HelloRequest::default())),
+        )
+        .await;
+        let declared = match hello.body {
+            Some(response::Body::Hello(hello)) => hello.unimplemented_functions,
+            other => panic!("expected a hello reply, got {other:?}"),
+        };
+        let expected: Vec<String> = EXPECTED_STARTER_GAPS
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        assert_eq!(declared, expected, "the starter's declared gaps");
+    });
+
     let driver = driver();
-    let document = function_baselines::load(&function_baselines::baselines_path())
-        .expect("function baselines load");
-    let summary = function_baseline_replay::replay_document(&driver, &document);
-    assert!(
-        summary.failed.is_empty(),
-        "replay failures: {:#?}",
-        summary.failed
+    let (env, dbc) = allocate_and_connect(&driver);
+    let stmt = allocate_stmt(&driver, dbc);
+    assert_eq!(
+        exec_query(&driver, stmt, "select * from nowhere"),
+        SQL_ERROR
     );
+    flex_odbc_test_harness::expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HYC00",
+        "non-fixture SQLExecDirect",
+    );
+    assert_eq!(
+        driver.tables(
+            stmt,
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::null()
+        ),
+        SQL_ERROR
+    );
+    flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "SQLTables");
+    free_quietly(&driver, SQL_HANDLE_STMT, stmt);
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
 }
 
 #[test]
@@ -884,23 +939,14 @@ fn cli_lifecycle_and_query_waves_pass() {
         "the in-process lifecycle should pass: {output}"
     );
 
-    let (success, output) = run_cli(&["--library", "--replay", "--queries"]);
-    assert!(success, "the in-process waves failed: {output}");
-    let summaries: Vec<&str> = output
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.ends_with(" failed"))
-        .collect();
+    let (success, output) = run_cli(&["--library", "--queries", "--case", "customer_types"]);
+    assert!(success, "the in-process query wave failed: {output}");
     assert!(
-        summaries
-            .iter()
-            .any(|line| line.contains(" pending, 0 failed")),
-        "the replay summary should end 0 failed: {output}"
+        output.contains("PASS  customer_types"),
+        "the starter case should pass: {output}"
     );
     assert!(
-        summaries
-            .iter()
-            .any(|line| !line.contains("pending") && line.ends_with(" passed, 0 failed")),
+        output.contains("1 passed, 0 failed"),
         "the query summary should end 0 failed: {output}"
     );
 }
@@ -1078,7 +1124,7 @@ fn csv_sample_drives_the_refresh_wire_contract() {
                     request::Body::ExecDirect(ExecDirectRequest {
                         connection_id,
                         statement_id: 1,
-                        query: "select customer_id from customers order by customer_id".to_owned(),
+                        query: CUSTOMER_TYPES_SQL.to_owned(),
                         max_rows: 0,
                         ..Default::default()
                     }),
@@ -1256,17 +1302,29 @@ fn cli_case_selects_one_query_case() {
     );
     let first = cases[0].name.clone();
     let second = cases[1].name.clone();
+    // The in-process server is the reduced starter, so selection and fixture
+    // order are proved against the strict mock.
+    let sidecar = mock_sidecar();
 
-    let (success, output) = run_cli(&["--library", "--queries", "--case", &first]);
-    assert!(success, "one selected case failed: {output}");
-    assert_eq!(
-        output.matches("PASS  ").count(),
-        1,
-        "only the selected case runs: {output}"
+    let (success, output) = run_cli_with_env(
+        &[
+            "--library",
+            "--sidecar",
+            &sidecar,
+            "--queries",
+            "--case",
+            &first,
+        ],
+        &[],
     );
+    assert!(success, "one selected case failed: {output}");
     assert!(
         output.contains(&format!("PASS  {first}")),
         "the selected case should pass: {output}"
+    );
+    assert!(
+        !output.contains(&format!("PASS  {second}")),
+        "only the selected case runs: {output}"
     );
     assert!(
         output.contains("1 passed, 0 failed"),
@@ -1274,14 +1332,19 @@ fn cli_case_selects_one_query_case() {
     );
 
     // Argument order does not change fixture order.
-    let (success, output) = run_cli(&[
-        "--library",
-        "--queries",
-        "--case",
-        &second,
-        "--case",
-        &first,
-    ]);
+    let (success, output) = run_cli_with_env(
+        &[
+            "--library",
+            "--sidecar",
+            &sidecar,
+            "--queries",
+            "--case",
+            &second,
+            "--case",
+            &first,
+        ],
+        &[],
+    );
     assert!(success, "the reversed selection failed: {output}");
     let second_at = output
         .find(&format!("PASS  {second}"))
@@ -1317,8 +1380,7 @@ fn cli_unknown_case_is_an_error_naming_it() {
 
 #[test]
 fn cli_case_requires_the_query_wave() {
-    let cases = query_baselines::query_cases().expect("query cases");
-    let name = cases[0].name.as_str();
+    let name = "customer_types";
 
     for args in [
         vec!["--library", "--case", name],
@@ -1345,22 +1407,6 @@ fn cli_allow_unsupported_requires_a_replayed_function_wave() {
     assert!(
         output.contains("PASS  grpc lifecycle"),
         "the lifecycle still runs: {output}"
-    );
-
-    // The in-process CSV server is strict, so a function wave rejects the flag.
-    let (success, output) =
-        run_cli_with_env(&["--library", "--replay", "--allow-unsupported"], &[]);
-    assert!(
-        !success,
-        "the strict in-process server must reject the flag"
-    );
-    assert!(
-        output.contains("declares no unimplemented functions"),
-        "the error must name the strict sidecar: {output}"
-    );
-    assert!(
-        output.contains("--allow-unsupported"),
-        "the error must name the flag: {output}"
     );
 }
 
