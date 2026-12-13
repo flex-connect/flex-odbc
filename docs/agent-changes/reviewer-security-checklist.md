@@ -1,6 +1,6 @@
 # Reviewer security checklist wiring — applyable proposal
 
-- Target: `.claude/agents/odbc-reviewer.md`
+- Target: `.claude/agents/task-reviewer.md`
 - Status: applied 2026-12-11 by the main session.
 - Source of the checklist: `docs/security-review.md` (the five points and the
   automated checks). The `docs/roadmap.md` reviewer brief already requires
@@ -11,7 +11,7 @@
 
 ## Apply step
 
-In `.claude/agents/odbc-reviewer.md`, find the bullet that begins "Check wire
+In `.claude/agents/task-reviewer.md`, find the bullet that begins "Check wire
 neutrality when proto files move or change." and insert the bullet below
 immediately after it, before the bullet that begins "Verify placement and
 object ownership against ADR 0003 and `CLAUDE.md`."
@@ -67,7 +67,7 @@ no security surface reports no security finding.
 - `docs/security-review.md:10-31` lists exactly the five points the inserted
   bullet names, and `docs/security-review.md:33-56` records the automated
   checks (`cargo deny`, `gate.ps1 -Security`, CodeQL, fuzz targets).
-- `.claude/agents/odbc-reviewer.md:23` is "Check wire neutrality when proto
+- `.claude/agents/task-reviewer.md:23` is "Check wire neutrality when proto
   files move or change." and `:24` is "Verify placement and object ownership
   against ADR 0003 and `CLAUDE.md`." The inserted bullet sits between them and
   adds reporting requirements only; the agent stays read/test-only, so its

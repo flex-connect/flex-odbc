@@ -11,7 +11,7 @@ a named CI job on a GitHub-hosted Windows runner. The local D3 gate
 This fixture is host-internal: there is no SQL Server capture and no driver
 behavior change. No scenario, `REQUIRED_SCENARIOS`, baseline,
 `PENDING_REPLAY`, mock-sidecar, or `tools/sqlserver-baseline` change; no
-odbc-tester. The oracle is the roadmap's DM section, the deferred item's
+task-tester. The oracle is the roadmap's DM section, the deferred item's
 acceptance (`docs/deferred.md`), the existing `scripts/test-dm.ps1`
 provisioning/cleanup contract, and the frozen decisions below.
 

@@ -34,9 +34,9 @@ regression.
   covered by the pending `7-rules-doc-sweep` proposal and requiring the
   interactive `.claude/` apply recorded in `docs/deferred.md`. No finding was
   found fixed, withdrawn, or no longer reproducing.
-- Role note: the queue brief permits only `odbc-tester`, `odbc-coder`, and
-  `odbc-reviewer` children. The cartographer and evaluator stages therefore ran
-  as read-only `odbc-tester` instances against the same briefs, and the
+- Role note: the queue brief permits only `task-tester`, `task-coder`, and
+  `task-reviewer` children. The cartographer and evaluator stages therefore ran
+  as read-only `task-tester` instances against the same briefs, and the
   architect performed the counter-round and wrote this deliverable; no
   implementation code changed.
 - Line numbers below are at base `c83a601b`. The later docs-only #482 moved

@@ -69,13 +69,13 @@ roles that are not checked-in agent files: triage and conflict repair.
 |---|---|---|
 | Scheduler (main session) | Reads the roadmap, chooses the next work, runs the queue proposer, applies its proposal through queue control, runs the queue runner, relays results. | No |
 | `queue-proposer` | Turns the roadmap ledger, deferred log, and phase specs into an ordered proposal of add/update/remove operations; never writes the live queue. | No |
-| `task-architect` | Owns exactly one queued task end to end. Runs the tester, coder, and reviewer in order, commits the fixture and the implementation, records stages. It is the task's truth authority: it receives the runner's full context, may apply a minimal targeted repair itself (especially in a delivery repair), and may pass that context to its subagents. | Yes, minimally; substantive implementation goes to `odbc-coder` |
-| `odbc-tester` | Fetches the reference, writes the verbatim digest and spec, adds SQL Server baseline scenarios, captures, and writes the replay spec. | No |
-| `odbc-coder` | Implements the function and its tests against the frozen spec and baselines. | Yes |
-| `odbc-reviewer` | Reviews the diff for correctness, wire neutrality, test-first compliance, and reference conformance. Read-only, and fetches the reference independently. | No |
+| `task-architect` | Owns exactly one queued task end to end. Runs the tester, coder, and reviewer in order, commits the fixture and the implementation, records stages. It is the task's truth authority: it receives the runner's full context, may apply a minimal targeted repair itself (especially in a delivery repair), and may pass that context to its subagents. | Yes, minimally; substantive implementation goes to `task-coder` |
+| `task-tester` | Fetches the reference, writes the verbatim digest and spec, adds SQL Server baseline scenarios, captures, and writes the replay spec. | No |
+| `task-coder` | Implements the function and its tests against the frozen spec and baselines. | Yes |
+| `task-reviewer` | Reviews the diff for correctness, wire neutrality, test-first compliance, and reference conformance. Read-only, and fetches the reference independently. | No |
 | `triage first responder` (runner-spawned prompt) | Diagnoses a blocked task with the runner's task record, timeline, git state, and failed-CI excerpt. For a delivery-stage block it may fix a mechanical failure itself and commit it (the runner validates the commit, tree, paths, and runs the gate), or return `repair` with a diagnosis for the architect. | Yes, delivery-stage fixes only |
 | `conflict-repair agent` (runner-spawned prompt) | Replays the reviewed commits onto `origin/main` while preserving every reviewed subject. When the task also has a known deterministic failure and a bounded CI excerpt, it adds one fix commit on top of the replay; the runner validates and gates it, then force-pushes. | Yes, replay plus one known-failure fix |
-| `code-cartographer` / `architecture-evaluator` | Periodic architecture audit: inventory the code, evaluate anti-patterns, reconcile into one tracked findings file. | No |
+| `architecture-cartographer` / `architecture-evaluator` | Periodic architecture audit: inventory the code, evaluate anti-patterns, reconcile into one tracked findings file. | No |
 
 Two conventions make the cast work:
 
@@ -101,10 +101,10 @@ roadmap / deferred log
         v
   lane runner  ->  fresh task-architect process per task
         |
-        |-- odbc-tester: reference digest + spec + capture
+        |-- task-tester: reference digest + spec + capture
         |        -> fixture commit  (frozen)
-        |-- odbc-coder: implementation + tests
-        |-- odbc-reviewer: independent review + gate
+        |-- task-coder: implementation + tests
+        |-- task-reviewer: independent review + gate
         |
         v
   stage: reviewed
@@ -133,9 +133,9 @@ flowchart TD
 
     subgraph AGENTS["Model agents — no push · no PR · no merge · no queue mutation"]
         A["task-architect<br/>truth authority"]
-        TEST["odbc-tester"]
-        COD["odbc-coder"]
-        REV["odbc-reviewer"]
+        TEST["task-tester"]
+        COD["task-coder"]
+        REV["task-reviewer"]
         TRI["triage first responder<br/>fix or diagnose"]
         CR["conflict-repair agent<br/>replay + optional one fix"]
     end
@@ -173,12 +173,12 @@ the architect to apply a minimal repair), the brief wins.
 |---|---|---|---|---|---|
 | Human operator | Anything, including `.claude/**`, settings, and policy | Anything | Yes | All `queue-control` commands | Nothing except changing a documented invariant without an ADR |
 | Runner | No code edits | `git`, `gh`, the gate, the test tiers | **Yes — the only actor** | **Yes — the only actor** | Editing task code or bypassing the gate |
-| `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `odbc-tester`/`odbc-coder`/`odbc-reviewer` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**` |
+| `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**` |
 | Triage first responder | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol/`scripts/` |
 | Conflict-repair agent | Replay commits; at most one fix commit on top | Cherry-pick, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
-| `odbc-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
-| `odbc-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
-| `odbc-reviewer` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write |
+| `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
+| `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
+| `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write |
 | `queue-proposer` | One proposal file under `target/queue/proposals/` | Roadmap/spec reads | No | No live queue writes | Implementation, applying its own proposal |
 
 The queue is mutated only through `scripts/queue-control.ps1` or the runner's
@@ -283,7 +283,13 @@ Bounded autonomy is part of the design:
   human `-Unblock` is only for substantive or budget-exhausted blocks.
 
 The runner writes every log under `target/queue/logs/`, so a failure is
-diagnosable after the fact instead of being lost with the process.
+diagnosable after the fact instead of being lost with the process. Lane console
+and attempt logs use a log4j-style line, `<HH:mm:ss> <actor (padded)>: <status>
+- <message>` (for example `14:02:32 architect: start - ...`); the actor column
+is padded and the status (`start`, `done`, `fix`, `pr`, `merged`, `total`, ...)
+sits immediately before the message. `runner: total` closes each attempt. The
+event slugs in the task record are unchanged; the runner maps them to the
+actor/status labels. See `docs/queue-progress.md` for the full mapping.
 
 ## 7. Running the workflow
 

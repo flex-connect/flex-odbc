@@ -20,7 +20,7 @@ checked-in `customer_types` query baseline
 and SQLSTATE rules for the three calls below, and the frozen decisions here.
 No scenario, `REQUIRED_SCENARIOS`, baseline, `PENDING_REPLAY`, mock-sidecar,
 `tools/sqlserver-baseline`, `sdk/`, `proto/`, `samples/`, `scripts/`, or
-`test-data` change; no `odbc-tester` capture.
+`test-data` change; no `task-tester` capture.
 
 The Driver Manager's internal classification and ANSI/Unicode thunking are
 driver-defined/DM-defined. The reference is silent on them, so this spec does

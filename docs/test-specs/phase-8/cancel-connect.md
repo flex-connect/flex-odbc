@@ -11,7 +11,7 @@ SQLSTATE; ADR 0009 decides the host policy where the reference leaves the
 driver a choice.
 
 There is no SQL Server capture for this contract and no baseline change.
-`odbc-tester` is not applicable: no scenario, `REQUIRED_SCENARIOS` entry, or
+`task-tester` is not applicable: no scenario, `REQUIRED_SCENARIOS` entry, or
 replay assertion exists. The oracle is the host unit, ABI, and SDK-conformance
 tests named under [Required tests](#required-tests). No
 `function-baselines.json` / `query-baselines.json`, `test-data/expected/*`,

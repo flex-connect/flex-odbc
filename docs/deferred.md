@@ -88,7 +88,7 @@ driver behavior to resolve an item silently.
   `0-drop-normalized-capability`
 - Observed: the tasks update `docs/sidecar-guide.md` and
   `.claude/rules/wire-protocol.md`. The guide change is delivered; the harness
-  denies the rule edit to the architect and `odbc-coder` ("requested
+  denies the rule edit to the architect and `task-coder` ("requested
   permissions to edit ... which is a sensitive file"), and the lane may not
   write under `.claude/`. The current wire rule still says nothing about SQL
   normalization.
@@ -342,7 +342,7 @@ driver behavior to resolve an item silently.
   it was.
 
 ### 2026-12-10 — Token-cache redaction clause names `DriverConfig`, which holds no OAuth2 tokens — resolved (2026-12-11, task `7-token-cache-redaction-spec-type`)
-- Found by: odbc-coder, while closing an `odbc-reviewer` finding on task
+- Found by: task-coder, while closing an `task-reviewer` finding on task
   `8-oauth-protected-cache`
 - Observed: `docs/test-specs/phase-8/oauth-token-cache.md` requires
   `sentinel_token_is_absent_from_debug_diagnostics_and_file_bytes` to assert
@@ -362,7 +362,7 @@ driver behavior to resolve an item silently.
   `CacheKey`, and `OAuth2Config` `Debug`. Documentation-only.
 
 ### 2026-12-10 — `docs/sidecar-guide.md` still describes the removed `-TlsCa` registration — resolved (2026-12-11, document audit D34)
-- Found by: `odbc-reviewer`, task `8-auth-docs-reconcile`
+- Found by: `task-reviewer`, task `8-auth-docs-reconcile`
 - Observed: `docs/sidecar-guide.md` (the registration section, the paragraph
   after the driver-key example) still says the queued `7-grpc-system-trust`
   makes `scripts\build-sdk.ps1 -Register` take the endpoint and credential
@@ -447,7 +447,7 @@ driver behavior to resolve an item silently.
   `Certificate*` key and never builds certificate material.
 
 ### 2026-12-11 — Integrated HYC00 (no `supports_cancel`) ABI case is infrastructure-bound — open
-- Found by: odbc-coder, task `8-oauth-integrated-auth`; confirmed by the
+- Found by: task-coder, task `8-oauth-integrated-auth`; confirmed by the
   architect after the reviewer flagged the missing test.
 - Observed: the frozen spec names
   `cancel_handle_without_supports_cancel_reports_hyc00`, but the shared server
@@ -505,7 +505,7 @@ driver behavior to resolve an item silently.
   decision and the existing tests that pin it.
 
 ### 2026-12-09 — `.claude/rules/odbc-behavior.md` still calls statement cancel an advisory no-op — resolved (2026-12-09 closeout)
-- Found by: odbc-coder, while implementing `7-sqlcancel-statement` (Phase 7)
+- Found by: task-coder, while implementing `7-sqlcancel-statement` (Phase 7)
 - Observed: the path-scoped rule ends its cancellation bullet with "A statement
   cancel is an advisory no-op `SQL_SUCCESS` until sidecar workers can
   interrupt" and says a transport failure "kills the sidecar". The host now
@@ -568,8 +568,8 @@ driver behavior to resolve an item silently.
   descriptor/row-wise/array binding, statement cancel, `SQLEndTran`, cursor
   fetch, `SQL_ATTR_ROW_NUMBER`, current catalog surface) current. It also
   applies the pending spec-precedence and OS-code rule updates to the
-  architecture-evaluator, code-cartographer, odbc-tester, odbc-coder,
-  odbc-reviewer, and task-architect agent files and the test-author skill,
+  architecture-evaluator, architecture-cartographer, task-tester, task-coder,
+  task-reviewer, and task-architect agent files and the test-author skill,
   records the resolution status in `docs/architecture/agreed-findings.md` and
   `docs/architecture/doc-code-audit.md`, and corrects the replay `--sidecar`
   path in `CLAUDE.md`. The older rule-file entries below are superseded by this
@@ -600,7 +600,7 @@ driver behavior to resolve an item silently.
 - Needed: none. Slice 5 removes any remaining current-facing references.
 
 ### 2026-12-09 — The three sample READMEs still describe the pipe and `--grpc` surface — resolved
-- Found by: odbc-reviewer, while reviewing `7-grpc-only-slice5-docs` (Phase 7)
+- Found by: task-reviewer, while reviewing `7-grpc-only-slice5-docs` (Phase 7)
 - Observed: `samples/rust-sample/README.md`, `samples/csharp-sample/README.md`,
   and `samples/java-sample/README.md` predate slice 4: they document
   `--grpc`, a `grpc` feature, and pipe/frame server layers, while the samples
@@ -611,7 +611,7 @@ driver behavior to resolve an item silently.
   for the TLS gRPC server surface and linked them to `docs/sidecar-guide.md`.
 
 ### 2026-12-08 — gRPC `cancel-hang` cannot produce the cancel report line — resolved
-- Found by: odbc-coder, while implementing `7-grpc-only-slice3-fixtures` (Phase 7)
+- Found by: task-coder, while implementing `7-grpc-only-slice3-fixtures` (Phase 7)
 - Observed: with `MOCK_SIDECAR_MODE=cancel-hang`, the gRPC server SDK intercepts
   `CancelRequest` before the mock handler, so the mock never appends the
   `request cancel` report line the pipe writes.
@@ -624,7 +624,7 @@ driver behavior to resolve an item silently.
   `flex-odbc-server` cancel observer is added.
 
 ### 2026-12-08 — Slice-3 spec matrix omits the gRPC host-only establish-failure branch — resolved
-- Found by: odbc-reviewer, while reviewing `7-grpc-only-slice3-fixtures` (Phase 7)
+- Found by: task-reviewer, while reviewing `7-grpc-only-slice3-fixtures` (Phase 7)
 - Observed: `test-harness/tests/transport_failures.rs` branches on
   `!config.uses_pipe()` for the handshake modes. ADR 0008 §5 keeps a host-only
   environment with `08001` stored after a gRPC establish failure, while the pipe
@@ -652,7 +652,7 @@ driver behavior to resolve an item silently.
   removed when this merges. ADR 0007 decisions 6 and 7 are frozen.
 
 ### 2026-12-08 — Catalog/info deadline SQLSTATE: `HYT01` vs `SQLSetConnectAttr`'s `HYT00` — resolved (deviation)
-- Found by: odbc-reviewer, while reviewing `7-grpc-only-slice1-contract`
+- Found by: task-reviewer, while reviewing `7-grpc-only-slice1-contract`
   (Phase 7)
 - Observed: the frozen table in
   `docs/test-specs/phase-7/grpc-only-transport.md` §3.2 and ADR 0007 decision 7
@@ -673,7 +673,7 @@ driver behavior to resolve an item silently.
   `7-grpc-only-slice2-deadlines`.
 
 ### 2026-12-08 — gRPC-only contract slice count reads as four and as five — resolved
-- Found by: odbc-reviewer, while reviewing `7-grpc-only-slice1-contract`
+- Found by: task-reviewer, while reviewing `7-grpc-only-slice1-contract`
   (Phase 7)
 - Observed: the split entry above and ADR 0007's implementation status say
   "four slices"/"all four", counting only the implementation slices, while
@@ -757,7 +757,7 @@ driver behavior to resolve an item silently.
   `docs/architecture/design-review.md` are git-ignored generated snapshots and
   were not refreshed by this docs task. The tracked layout in `DEVELOPMENT.md`
   now names `src/transport.rs`, `src/secret.rs`, and `src/ipc/grpc.rs`.
-- Expected: refresh both snapshots with the `code-cartographer` and
+- Expected: refresh both snapshots with the `architecture-cartographer` and
   `architecture-evaluator` agents after the gRPC transport, authentication, and
   deployment work.
 - Resolved (2026-12-09, task `7-code-map-evaluation`): both snapshots were
@@ -800,7 +800,7 @@ driver behavior to resolve an item silently.
   `docs/deferred.md`, `docs/test-specs/README.md`, `DEVELOPMENT.md`, and ADR
   0006, but four `.claude/` statements still say a reference/capture conflict
   stops the task. Apply these in an interactive session, outside the queue:
-  - `.claude/agents/odbc-tester.md:29` — replace "If the reference and a
+  - `.claude/agents/task-tester.md:29` — replace "If the reference and a
     capture conflict, stop and report it. Do not choose." with: "The ODBC
     reference decides behavior and SQLSTATEs; a capture is the oracle only
     where the reference is silent or explicitly driver-defined. If a capture
@@ -811,7 +811,7 @@ driver behavior to resolve an item silently.
     reference/capture conflict, set `status: blocked` and stop; do not choose."
     with: "If the tester records a reference/capture deviation, keep it in
     `docs/deferred.md`; block only when the reference is genuinely ambiguous."
-  - `.claude/agents/odbc-reviewer.md:16-18` — keep the independent fetch and
+  - `.claude/agents/task-reviewer.md:16-18` — keep the independent fetch and
     add: "The reference decides behavior and SQLSTATEs; a contradicting
     capture is a documented deviation, not the expectation."
   - `.claude/skills/odbc-test-author/SKILL.md:21-28` — replace "captures are
@@ -820,7 +820,7 @@ driver behavior to resolve an item silently.
     silent or driver-defined; a contradiction is a documented deviation and
     may be an explicit `PENDING_REPLAY` entry; record and proceed, escalating
     only on genuine ambiguity.
-  - `.claude/agents/odbc-coder.md:27` ("If a captured expectation looks wrong,
+  - `.claude/agents/task-coder.md:27` ("If a captured expectation looks wrong,
     stop and escalate.") should point at the same rule if it covers reference
     conflicts.
   - `.claude/rules/odbc-behavior.md` has no matching statement; no change.
@@ -837,7 +837,7 @@ The v1 implementation landed in Phase 8 (ADR 0009; `sdk/src/odbc/auth.rs`,
 v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ### 2026-12-10 — Auth-config deadline reports `HYT00`, frozen spec says `08001` — resolved (deviation)
-- Found by: odbc-reviewer on lane-1 task `8-auth-bare-value-impl`, folded in
+- Found by: task-reviewer on lane-1 task `8-auth-bare-value-impl`, folded in
   by task `8-auth-docs-reconcile`
 - Observed: the mock's `auth-config-hang` mode drives the auth-config exchange
   past `SQL_ATTR_LOGIN_TIMEOUT`. `test-harness/tests/auth_wire.rs::auth_config_expiry_is_hyt00`
@@ -1544,7 +1544,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   workflow change was needed.
 
 ### 2026-12-10 — Rust CodeQL workflow is manual-only and unverified — resolved (2026-12-10, PR #404)
-- Found by: odbc-coder, while implementing `7-security-scanning-ci` (Phase 7)
+- Found by: task-coder, while implementing `7-security-scanning-ci` (Phase 7)
 - Observed: `.github/workflows/codeql.yml` analyzes Rust on `windows-latest` with
   `github/codeql-action` autobuild, but it was added without a workflow run.
   The queue cannot push a branch or dispatch Actions, and the agent environment
@@ -1563,20 +1563,20 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   analysis succeeds on `windows-latest`. It stays out of the required checks.
 
 ### 2026-12-10 — Security reviewer checklist is not wired into the reviewer agent — resolved (2026-12-11, main session)
-- Found by: odbc-coder, while implementing `7-security-scanning-ci` (Phase 7)
+- Found by: task-coder, while implementing `7-security-scanning-ci` (Phase 7)
 - Observed: `docs/security-review.md` records the reviewer checklist (no
   secrets in logs, SQLSTATE text, or error strings; zeroize token paths; TLS
   verification never disabled; length validation before allocation;
-  registry/config values untrusted), but `.claude/agents/odbc-reviewer.md` does
+  registry/config values untrusted), but `.claude/agents/task-reviewer.md` does
   not reference it. The queue brief forbids writes under `.claude/`, and the
   harness denies them.
 - Proposal: `docs/agent-changes/reviewer-security-checklist.md` holds the exact
-  `.claude/agents/odbc-reviewer.md` bullet and the driver-diff applicability
+  `.claude/agents/task-reviewer.md` bullet and the driver-diff applicability
   map. The `docs/roadmap.md` reviewer brief now requires the five points and
   the `security:` finding line.
 - Resolved (2026-12-11, main session): the five-point checklist bullet from
   `docs/agent-changes/reviewer-security-checklist.md` is in
-  `.claude/agents/odbc-reviewer.md`. No driver or wire change.
+  `.claude/agents/task-reviewer.md`. No driver or wire change.
 
 ### 2026-12-09 — Repair replay can force-push over a remote-only branch commit — resolved (2026-12-10, task `7-queue-runner-repair-safe-push`)
 - Found by: reviewer, while splitting the repair push out of the agent
@@ -1658,13 +1658,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   in the same locked write as `-Event`, `-Stage`, and the `claimed_at` refresh;
   `-SelfTestTooling` covers the field update and the omit case.
 
-### 2026-12-06 — `.claude/agents/odbc-coder.md` does not name the coder sub-stage checkpoints — resolved (2026-12-11, main session)
+### 2026-12-06 — `.claude/agents/task-coder.md` does not name the coder sub-stage checkpoints — resolved (2026-12-11, main session)
 - Found by: coder, while adding coder sub-stage progress events
   (`5-runner-coder-stages`)
-- Observed: `.claude/agents/odbc-coder.md` does not mention the `progress`
+- Observed: `.claude/agents/task-coder.md` does not mention the `progress`
   array or the runner checkpoint. The roadmap coder brief and
   `docs/queue-progress.md` carry the instruction instead.
-- Expected: the coder agent file should tell odbc-coder to checkpoint
+- Expected: the coder agent file should tell task-coder to checkpoint
   `sdk-implemented`, `mock-implemented`, `sample-rust`, `sample-csharp`,
   `sample-java`, `gate-start`, and `gate-done` through
   `.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event <slug> -QueuePath
@@ -1673,7 +1673,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Update (2026-12-11): the exact edit is the coder section of
   `docs/agent-changes/agent-progress-contract.md`.
 - Resolved (2026-12-11, main session): the coder bullet is applied to
-  `.claude/agents/odbc-coder.md`. No code change.
+  `.claude/agents/task-coder.md`. No code change.
 
 ### 2026-12-06 — The architect and planner agent files do not name the progress contract — resolved (2026-12-11, main session)
 - Found by: architect, while implementing runner progress events
@@ -1701,7 +1701,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   the top and repeats that range in its docs section. The file is git-ignored,
   so the ADR 0007 link cannot be committed with the ADR even though the
   reviewer's cross-check used the map.
-- Expected: the next code-cartographer refresh links ADR 0007 and updates the
+- Expected: the next architecture-cartographer refresh links ADR 0007 and updates the
   range to `0001`...`0007`.
 - Resolved (2026-12-09, task `7-code-map-evaluation`): the refreshed map links
   ADRs `0001`...`0010`, including 0007–0010.
@@ -1715,7 +1715,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   command (`:262`, `:597`), and omits `InvalidTransportType` /
   `InapplicableTransportProperty` (`:101-102`). The file is git-ignored, so the
   refresh cannot be committed with this change.
-- Expected: the next code-cartographer refresh records `TransportType` (default
+- Expected: the next architecture-cartographer refresh records `TransportType` (default
   `pipe`), the conditional pipe/grpc values, the grpc host-only `IM001` branch,
   and the two new config error variants. The registry-only change
   (`5-config-registry-only`) also removes the property files and
@@ -1772,7 +1772,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ### 2026-12-10 — Reviewer and architect agent files still require a duplicate full gate — resolved (2026-12-11, main session)
 - Found by: architect, while implementing the delivery overlap and the
   review-gate policy (`7-dev-flow-timing`)
-- Observed: `.claude/agents/odbc-reviewer.md` tells the reviewer to run the D3
+- Observed: `.claude/agents/task-reviewer.md` tells the reviewer to run the D3
   gate once unconditionally, and `.claude/agents/task-architect.md` does not
   describe the runner's early PR submission at `implemented`. The new policy
   (D3, the orchestration protocol, and the runner-installed architect brief)
@@ -1787,7 +1787,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `reviewed`) and `docs/roadmap.md` (D3, the orchestration protocol, and the
   reviewer brief) already carry the contract and need no change.
 - Resolved (2026-12-11, main session): the reviewer skip condition and the
-  re-run rule are in `.claude/agents/odbc-reviewer.md`; the early
+  re-run rule are in `.claude/agents/task-reviewer.md`; the early
   `pr-submitted` event, the unchanged stage, and the merge gate on `reviewed`
   are in `.claude/agents/task-architect.md`. No driver or wire change.
 
@@ -2012,7 +2012,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: none.
 
 ### 2026-12-10 — `.claude/rules/odbc-behavior.md` SQLGetInfo bullet is stale — resolved (2026-12-10, main session)
-- Found by: odbc-reviewer, reviewing `4-docs-hy096-closeout` (Phase 4)
+- Found by: task-reviewer, reviewing `4-docs-hy096-closeout` (Phase 4)
 - Observed: the SQLGetInfo bullet still says every other InfoType is
   `SQL_ERROR`/`HYC00` and lists `SQL_DRIVER_ODBC_VER` as `"03.52"`. The host
   returns `"03.50"` (`sdk/src/odbc/info.rs`) and classifies ODBC-reserved
@@ -2026,7 +2026,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   No code change.
 
 ### 2026-12-08 — `SQL_ODBC_VER` requires an open connection — resolved
-- Found by: odbc-coder, while implementing the `SQLGetInfo` defaults (Phase 4)
+- Found by: task-coder, while implementing the `SQLGetInfo` defaults (Phase 4)
 - Observed: after the default-value slice, InfoType 10 (`SQL_ODBC_VER`) returns
   the empty-string default only on an open connection. On an
   allocated-but-never-connected DBC and after a later disconnect it is
@@ -3951,7 +3951,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQLNativeSqlW` scenarios.
 
 ### 2026-12-05 — SQLNativeSqlW truncation splits a straddling surrogate pair — resolved
-- Found by: odbc-tester, while capturing `SQLNativeSqlW` (Phase 5)
+- Found by: task-tester, while capturing `SQLNativeSqlW` (Phase 5)
 - Observed: the legacy SQL Server driver (SQLSRV32.DLL 10.00.26100) truncates
   `SELECT '😀'` (11 SQLWCHAR units) to `BufferLength` 10 by keeping the eight
   ASCII units plus the high surrogate, returning `01004` and 11 units; the lone
@@ -3966,7 +3966,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   SQLWCHAR units even when the last one is a lone high surrogate.
 
 ### 2026-12-05 — the wide DM path access-violates on a non-null invalid DBC — open
-- Found by: odbc-tester, while capturing `SQLNativeSqlW`
+- Found by: task-tester, while capturing `SQLNativeSqlW`
 - Observed: `SQLNativeSqlW` through `odbc32.dll` with a disconnected-then-freed
   DBC, or a token it never issued, crashes with `0xC0000005` during a full
   capture; the ANSI `SQLNativeSql` returns `SQL_INVALID_HANDLE` for the same
@@ -3979,7 +3979,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ## SQLGetDescField (Phase 5)
 
 ### 2026-12-05 — Binding an explicit descriptor as APP_ROW_DESC/APP_PARAM_DESC — resolved
-- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
+- Found by: task-tester, while capturing `SQLGetDescField` (Phase 5)
 - Observed: `SQLSetStmtAttr(SQL_ATTR_APP_ROW_DESC/APP_PARAM_DESC)` with an
   explicitly allocated descriptor returns `SQL_SUCCESS` from SQLSRV32
   (`set_stmt_attr_app_descriptor_assignment`), but the host rejected the
@@ -3997,7 +3997,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `PENDING_REPLAY`.
 
 ### 2026-12-05 — SQLSRV32 reports UTF-16 byte lengths from ANSI SQLGetDescField — open
-- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
+- Found by: task-tester, while capturing `SQLGetDescField` (Phase 5)
 - Observed: `SQLGetDescField` for an IRD `SQL_DESC_TYPE_NAME` truncation
   (`get_desc_field_character_truncation`, BufferLength 4) writes the ANSI text
   `"nva"` but returns `StringLengthPtr` 16 for `"nvarchar"` (8 ANSI bytes).
@@ -4015,7 +4015,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   recommended.
 
 ### 2026-12-05 — Descriptor diagnostics are posted on the statement handle — resolved (reference-first)
-- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
+- Found by: task-tester, while capturing `SQLGetDescField` (Phase 5)
 - Observed: SQLSRV32 posts `SQLGetDescField` SQLSTATEs on
   `SQL_HANDLE_DESC`/the descriptor handle; the reference says to read them with
   `SQL_HANDLE_STMT`/the statement.
@@ -4033,7 +4033,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `PENDING_REPLAY` entry is added.
 
 ### 2026-12-05 — Header-field RecNumber is ignored for header fields — resolved in the reference's favor
-- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
+- Found by: task-tester, while capturing `SQLGetDescField` (Phase 5)
 - Observed: `SQLGetDescField(ARD, 7, SQL_DESC_COUNT)` returns `SQL_NO_DATA`
   (`get_desc_field_header_with_rec_number` and the wide
   `get_desc_field_w_header_with_rec_number`) although the reference states that
@@ -4050,7 +4050,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   read path, host unit test and ABI test; the capture stays frozen).
 
 ### 2026-12-05 — IRD reads before prepare or after close return SQL_NO_DATA with HY007 — resolved
-- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
+- Found by: task-tester, while capturing `SQLGetDescField` (Phase 5)
 - Observed: SQLSRV32 returns `SQL_NO_DATA` and posts `HY007` for an IRD record
   read before prepare (`get_desc_field_ird_before_prepare`) and after a
   directly executed statement's cursor is closed
@@ -4062,8 +4062,8 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: none.
 
 ### 2026-12-05 — IPD rejects SQL_DESC_ROWS_PROCESSED_PTR and SET on IMP_* is HY017 — resolved (reference-first; capture is a deviation)
-- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5); corrected
-  by odbc-reviewer
+- Found by: task-tester, while capturing `SQLGetDescField` (Phase 5); corrected
+  by task-reviewer
 - Observed: SQLSRV32 returns `HY091` for `SQL_DESC_ROWS_PROCESSED_PTR` on the
   IPD and `HY017` for `SQLSetStmtAttr` on `SQL_ATTR_IMP_ROW_DESC` /
   `SQL_ATTR_IMP_PARAM_DESC`. ADR 0006 had expected a null pointer and
@@ -4086,7 +4086,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   reference-derived and covered by a host unit test.
 
 ### 2026-12-05 — Unknown non-null descriptor handles cannot be captured — open
-- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
+- Found by: task-tester, while capturing `SQLGetDescField` (Phase 5)
 - Observed: an unknown non-null `SQLHDESC` access-violates in `odbc32.dll`
   (`0xC0000005`), so only the null and wrong-type probes are captured
   (`get_desc_field_invalid_handle`, `get_desc_field_wrong_handle_type`, both
@@ -4111,7 +4111,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   in the SQLNativeSqlW item above.
 
 ### 2026-12-06 — SQLGetDescFieldW truncation splits a surrogate pair — resolved (follow the capture)
-- Found by: odbc-tester, while capturing `SQLGetDescFieldW` (Phase 5)
+- Found by: task-tester, while capturing `SQLGetDescFieldW` (Phase 5)
 - Observed: `SQLGetDescFieldW` for an IRD `SQL_DESC_NAME` whose alias is
   `"😀ab"` (first code point U+1F600) with `BufferLength` 4 writes only the
   high surrogate: `get_desc_field_w_truncation_across_surrogate` returns
@@ -4128,7 +4128,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: none.
 
 ### 2026-12-06 — SQLGetDescFieldW odd BufferLength: reference requires even, SQLSRV32 tolerates — resolved (follow the capture)
-- Found by: odbc-tester, while capturing `SQLGetDescFieldW` (Phase 5)
+- Found by: task-tester, while capturing `SQLGetDescFieldW` (Phase 5)
 - Observed: the reference says a Unicode value's `BufferLength` "must be an
   even number" but defines no error for an odd value; its SQLSTATE table
   defines `HY090` only for a negative `BufferLength`. SQLSRV32/odbc32 with
@@ -4148,7 +4148,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ## SQLSetDescField (Phase 5)
 
 ### 2026-12-06 — SQLSetDescField reference/capture conflicts — resolved (follow the reference)
-- Found by: odbc-tester, while capturing `SQLSetDescField` (Phase 5)
+- Found by: task-tester, while capturing `SQLSetDescField` (Phase 5)
 - Observed: three writes differ between the reference and SQLSRV32.
   (1) IPD `SQL_DESC_NAME`: the reference classifies it IPD R/W; SQLSRV32
   returns `SQL_ERROR`/`HY092` for every length, `SQL_NTS`, and state probed
@@ -4178,7 +4178,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   test for the record-0 rule. The fixture is frozen and coding proceeds.
 
 ### 2026-12-06 — SQLSetDescField does not enforce `22001` for an over-long IPD `SQL_DESC_NAME` — resolved (reference-derived)
-- Found by: odbc-reviewer, while reviewing `SQLSetDescField` (Phase 5)
+- Found by: task-reviewer, while reviewing `SQLSetDescField` (Phase 5)
 - Observed: the reference's SQLSTATE table returns `22001` when
   `FieldIdentifier` is `SQL_DESC_NAME` and `BufferLength` exceeds the driver's
   `SQL_MAX_IDENTIFIER_LEN`, but the host stored any accepted name and modeled
@@ -4199,7 +4199,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   change); 128 is the value a later implementation must report.
 
 ### 2026-12-06 — SQLSetDescField writable record field set — resolved (2026-12-09)
-- Found by: odbc-coder, while implementing `SQLSetDescField` (Phase 5)
+- Found by: task-coder, while implementing `SQLSetDescField` (Phase 5)
 - Observed: only `SQL_DESC_CONCISE_TYPE`/`TYPE`, `OCTET_LENGTH`, the
   data/indicator/octet-length pointers, IPD `SQL_DESC_NAME`, and the header
   fields are writable. Other reference R/W record fields (`SQL_DESC_PRECISION`,
@@ -4230,7 +4230,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   stay explicit `PENDING_REPLAY` entries because the capture is the deviation.
 
 ### 2026-12-08 — SQLSetDescField DATA_PTR consistency check (`HY021`) — resolved for SQLSetDescField and SQLSetDescRec; SQLCopyDesc reuse open
-- Found by: odbc-coder, while implementing `SQLSetDescField` (Phase 5)
+- Found by: task-coder, while implementing `SQLSetDescField` (Phase 5)
 - Observed: the reference runs a descriptor consistency check when
   `SQL_DESC_DATA_PTR` is set on an APD, ARD, or IPD and returns `HY021` on an
   invalid type or inconsistent length; an IPD `DATA_PTR` only forces the check
@@ -4279,7 +4279,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ## SQLSetDescFieldW (Phase 5)
 
 ### 2026-12-06 — SQLSetDescFieldW BufferLength is a byte count and the page defines no even rule — resolved (follow the reference and the read precedent)
-- Found by: odbc-tester, while capturing `SQLSetDescFieldW` (Phase 5)
+- Found by: task-tester, while capturing `SQLSetDescFieldW` (Phase 5)
 - Observed: the SQLSetDescField page states "For character string data, this
   argument should contain the number of bytes in the string" and defines no
   `SQLWCHAR`-unit or even-length rule for a wide call, unlike
@@ -4296,7 +4296,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   storage and terminator handling; no `PENDING_REPLAY` entry for this.
 
 ### 2026-12-06 — SQLSetDescFieldW rejects wide IPD SQL_DESC_NAME with HY092 — resolved (follow the reference; ANSI precedent)
-- Found by: odbc-tester, while capturing `SQLSetDescFieldW` (Phase 5)
+- Found by: task-tester, while capturing `SQLSetDescFieldW` (Phase 5)
 - Observed: SQLSRV32 returns `SQL_ERROR`/`HY092` for wide IPD
   `SQL_DESC_NAME` for BMP text, an astral surrogate pair, `SQL_NTS`, an odd
   byte length, and a length including the terminator. The captured negative
@@ -4316,7 +4316,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ## SQLCopyDesc (Phase 5)
 
 ### 2026-12-06 — SQLCopyDesc does not run the DATA_PTR consistency check (`HY021`) — resolved for SQLCopyDesc (capture deviation)
-- Found by: odbc-tester, while capturing `SQLCopyDesc` (Phase 5)
+- Found by: task-tester, while capturing `SQLCopyDesc` (Phase 5)
 - Observed: the reference runs a target descriptor consistency check when
   `SQL_DESC_DATA_PTR` is copied and returns `HY021` on a mismatch. No probe
   reproduced it: an APD-to-IPD copy of a bound parameter returns `SQL_SUCCESS`
@@ -4347,7 +4347,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQL_DESC_DATA_PTR` (`2-sql-copy-desc-usable-binding`).
 
 ### 2026-12-06 — A copied ARD-to-APD descriptor is not usable for execution — resolved (2-sql-copy-desc-usable-binding)
-- Found by: odbc-reviewer, while reviewing `SQLCopyDesc` (Phase 5)
+- Found by: task-reviewer, while reviewing `SQLCopyDesc` (Phase 5)
 - Observed: `Descriptor::copy_from` copies the source record state, but an
   ARD record carries a `ColumnBinding`, not the APD `ParameterBinding`. A copy
   from the ARD to the APD reads back the expected `SQL_DESC_*` fields (the
@@ -4392,7 +4392,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ## SQLSetDescRec (Phase 5)
 
 ### 2026-12-06 — SQLSetDescRec implicit-APD RecNumber 0 returns `07006`, not `07009` — resolved (follow the reference)
-- Found by: odbc-tester, while capturing `SQLSetDescRec` (Phase 5)
+- Found by: task-tester, while capturing `SQLSetDescRec` (Phase 5)
 - Observed: the reference's `07009` row says RecNumber 0 on an implicitly
   allocated APD is `SQL_ERROR`/`07009`, for every pointer combination. SQLSRV32
   returns `SQL_ERROR`/`07006` ("Restricted data type attribute violation") for
@@ -4408,7 +4408,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   implementation is added by the fixture.
 
 ### 2026-12-06 — SQLSetDescRec SubType, bookmark records, and HY021 are uncaptured — captured 2026-12-08; models deferred
-- Found by: odbc-tester (capture) and odbc-reviewer (implicit ARD), while
+- Found by: task-tester (capture) and task-reviewer (implicit ARD), while
   delivering `SQLSetDescRec` (Phase 5)
 - Observed (2026-12-06): the fixture covered Type, Length, Precision, Scale,
   the three deferred pointers, count growth, and the captured error paths. It
@@ -4473,7 +4473,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ## SQLGetDescRec (Phase 5)
 
 ### 2026-12-06 — SQLGetDescRec `LengthPtr` returns SQL_DESC_LENGTH on the IRD — resolved
-- Found by: odbc-tester, while capturing `SQLGetDescRec` (Phase 5)
+- Found by: task-tester, while capturing `SQLGetDescRec` (Phase 5)
 - Observed: the reference says `LengthPtr` returns SQL_DESC_OCTET_LENGTH, but
   SQLSRV32 returns SQL_DESC_LENGTH for IRD records (`get_desc_rec_ird_after_prepare`:
   10 for INT record 1, where SQLGetDescField reports LENGTH 10 and
@@ -4491,7 +4491,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   (10, 10, 23, 10). The capture is unchanged.
 
 ### 2026-12-06 — SQLGetDescRec posts no HY007 for an unpopulated IRD — resolved
-- Found by: odbc-tester, while capturing `SQLGetDescRec` (Phase 5)
+- Found by: task-tester, while capturing `SQLGetDescRec` (Phase 5)
 - Observed: the reference's SQLSTATE table lists HY007 when the IRD's statement
   has not been prepared or executed. SQLSRV32 returns SQL_NO_DATA and posts no
   SQLSTATE for `get_desc_rec_ird_before_prepare` and
@@ -4505,7 +4505,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   succeeds (conflict 6 in the spec), consistent with SQLGetDescField.
 
 ### 2026-12-06 — SQLGetDescRec negative `BufferLength` is HY009 — resolved
-- Found by: odbc-tester, while capturing `SQLGetDescRec` (Phase 5)
+- Found by: task-tester, while capturing `SQLGetDescRec` (Phase 5)
 - Observed: the SQLGetDescRec page states no rule for a negative `BufferLength`
   and lists neither HY090 nor HY009. SQLSRV32/the Driver Manager returns
   SQL_ERROR/HY009 ("Invalid argument value") for `get_desc_rec_negative_buffer_length`
@@ -4541,7 +4541,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `set_attribute`/`get_attribute` forward, and the sidecar-owned policy.
 
 ### 2026-12-11 — `.claude/rules` still say connection attributes are host-local — resolved
-- Found by: odbc-tester while freezing the connection attribute pass-through
+- Found by: task-tester while freezing the connection attribute pass-through
   (`5-sql-connect-attr-sidecar-passthrough`), Phase 5
 - Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetConnectAttr`/
   `SQLGetConnectAttr` bullet says both are host-local and send nothing to the
@@ -4566,7 +4566,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   forward, and the sidecar-owned policy and error mapping.
 
 ### 2026-12-11 — Connection spec overstates cross-implementation harness coverage — resolved (2026-12-12 closeout)
-- Found by: odbc-reviewer while reviewing
+- Found by: task-reviewer while reviewing
   `5-sql-connect-attr-sidecar-passthrough` (Phase 5)
 - Observed: `docs/test-specs/phase-5/sql-attributes.md` ("Conformance tests")
   says "Cross-implementation runs cover the connection forms against each
@@ -4588,7 +4588,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   connection-attribute entrypoint.
 
 ### 2026-12-11 — Connection spec claims a rejected-set deadline-mirror test — resolved (2026-12-12 closeout)
-- Found by: odbc-reviewer while reviewing
+- Found by: task-reviewer while reviewing
   `5-sql-connect-attr-sidecar-passthrough` (Phase 5)
 - Observed: `docs/test-specs/phase-5/sql-attributes.md` ("Conformance tests")
   says the `attributes.rs` unit tests pin the deadline mirror "a rejected set
@@ -4610,7 +4610,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ### 2026-12-08 — `.claude/rules/odbc-behavior.md` still says explicit descriptors are HYC00 — resolved (2026-12-09 closeout)
 
-- Found by: odbc-tester, while capturing the explicit application-descriptor
+- Found by: task-tester, while capturing the explicit application-descriptor
   assignment (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetStmtAttr` bullet says the
   explicit-descriptor attributes are `HYC00` and that
@@ -4802,7 +4802,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ## IPC and concurrency (cross-cutting)
 
 ### 2026-12-11 — C# listener setup leaks TLS material when a pre-start step throws — resolved (2026-12-12, task `7-csharp-listener-tls-disposal`)
-- Found by: odbc-reviewer, while reviewing `7-grpc-server-chain-loading` (Phase 7)
+- Found by: task-reviewer, while reviewing `7-grpc-server-chain-loading` (Phase 7)
 - Observed: `samples/csharp-sample/src/Server/GrpcServer.cs` `Bind` creates the
   leaf certificate, the intermediate chain, and the client-CA collection
   before the only catch, which wraps `app.StartAsync()`. A throw from
@@ -4847,7 +4847,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `docs/test-specs/phase-7/teardown-deadline.md`).
 
 ### 2026-12-09 — `dropped_channel_fails_fast` can observe `Aborted` instead of `Closed` — resolved (2026-12-10, task `7-dropped-channel-fails-fast`)
-- Found by: odbc-reviewer, while reviewing `arch-f3-server-panic` (Phase 7)
+- Found by: task-reviewer, while reviewing `arch-f3-server-panic` (Phase 7)
 - Observed: `sdk/src/ipc/grpc.rs` `dropped_channel_fails_fast` failed once with
   `got Aborted` after `server.shutdown()` and passed on rerun; a shutting-down
   channel can surface `Code::Cancelled` rather than `Unavailable`, so the
@@ -4866,7 +4866,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   mapping are unchanged.
 
 ### 2026-12-09 — The Rust, C#, and Java CSV backends remain non-interruptible under statement cancel — resolved (2026-12-11, task `2-sample-cancel-interruptible`)
-- Found by: odbc-coder, while implementing `7-sqlcancel-statement` (Phase 7)
+- Found by: task-coder, while implementing `7-sqlcancel-statement` (Phase 7)
 - Observed: a matching statement cancel now sends `CancelRequest`. The gRPC
   server SDK intercepts it, answers the in-flight execute/fetch with `HY008`,
   and the CSV backends ran the whole query; the late result was discarded.

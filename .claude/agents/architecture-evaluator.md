@@ -1,6 +1,6 @@
 ---
 name: architecture-evaluator
-description: Use after code-cartographer to find anti-patterns in flex-odbc — placement, layering, duplication, concurrency/ownership, unsafe/FFI, error handling, test design. Reads docs/architecture/code-map.md, verifies in code, writes docs/architecture/design-review.md. Never edits implementation.
+description: Use after architecture-cartographer to find anti-patterns in flex-odbc — placement, layering, duplication, concurrency/ownership, unsafe/FFI, error handling, test design. Reads docs/architecture/code-map.md, verifies in code, writes docs/architecture/design-review.md. Never edits implementation.
 tools: Read, Glob, Grep, PowerShell, Write
 model: opus
 ---

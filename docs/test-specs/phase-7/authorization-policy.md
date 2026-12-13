@@ -1,6 +1,6 @@
 # Server-side authorization decision point (Phase 7)
 
-Task: `7-grpc-authorization-policy`. Branch: `feat/grpc-authorization-policy`. Frozen contract for the coder; the architect owns this file. No ODBC entrypoint and no SQL Server capture exist: `odbc-tester` adds no `tools/sqlserver-baseline/` scenario, no `REQUIRED_SCENARIOS` entry, no replay assertion, and no `test-data/expected/*` change. Normative sources, committed at `0a869e09`: ADR 0007 §4a, ADR 0008 decision 9, `docs/sidecar-guide.md` §5a. The oracle is the tests below.
+Task: `7-grpc-authorization-policy`. Branch: `feat/grpc-authorization-policy`. Frozen contract for the coder; the architect owns this file. No ODBC entrypoint and no SQL Server capture exist: `task-tester` adds no `tools/sqlserver-baseline/` scenario, no `REQUIRED_SCENARIOS` entry, no replay assertion, and no `test-data/expected/*` change. Normative sources, committed at `0a869e09`: ADR 0007 §4a, ADR 0008 decision 9, `docs/sidecar-guide.md` §5a. The oracle is the tests below.
 
 ## Reference
 

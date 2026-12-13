@@ -1,5 +1,5 @@
 ---
-name: odbc-coder
+name: task-coder
 description: Use to implement a planned flex-odbc entrypoint or phase against captured SQL Server baselines and the tester's spec. Do not change expectations or behavior beyond the plan.
 tools: Bash, PowerShell, Read, Write, Edit, Glob, Grep
 model: sonnet

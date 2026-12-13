@@ -36,7 +36,7 @@ repeated earlier in the proposal; `update` and `remove` refuse an unknown id;
 `branch` and `queue` when the live task is not `pending`.
 
 .EXAMPLE
-.\scripts\queue-control.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder'
+.\scripts\queue-control.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned task-coder'
 .\scripts\queue-control.ps1 -AddTask .\target\queue\new-task.json
 .\scripts\queue-control.ps1 -ApplyProposal .\target\queue\proposals\20261212-101500.json
 .\scripts\queue-control.ps1 -ApplyProposal .\target\queue\proposals\20261212-101500.json -AddsOnly

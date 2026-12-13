@@ -12,7 +12,7 @@ mid-session credential refresh; ADR 0009 decides it, and the SQLSTATE meanings
 `SQLConnect`/`SQLDriverConnect` pages cited in `README.md`.
 
 There is no ODBC entrypoint and no SQL Server capture for this contract.
-`odbc-tester` is not applicable: no baseline scenario, `REQUIRED_SCENARIOS`
+`task-tester` is not applicable: no baseline scenario, `REQUIRED_SCENARIOS`
 change, or replay assertion exists. The oracle is the host tests named below and
 the mock-sidecar modes. No `function-baselines.json` / `query-baselines.json`,
 `test-data/expected/*`, `REQUIRED_SCENARIOS`, or export-table change is part of

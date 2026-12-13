@@ -11,7 +11,7 @@ error response shape), RFC 8414 / OpenID Connect Discovery 1.0 (the
 is normative for the connect entrypoints and the SQLSTATE meanings; it is
 silent on the device flow, so ADR 0009 decides the flow and the mapping.
 
-There is no ODBC entrypoint and no SQL Server capture. `odbc-tester` is not
+There is no ODBC entrypoint and no SQL Server capture. `task-tester` is not
 applicable: no baseline scenario, `REQUIRED_SCENARIOS` change, or replay
 assertion exists. The oracle is the host tests named below and the
 `ScriptedTransport` seam. No `function-baselines.json` /
