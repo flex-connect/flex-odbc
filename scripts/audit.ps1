@@ -3,8 +3,9 @@
 Run one flex-odbc audit with a cumulative-ledger guard.
 
 .DESCRIPTION
-Starts one `claude -p` process that invokes the document-audit or
-architecture-audit skill. Before the run it snapshots the tracked deliverable;
+Starts one `claude -p` process that invokes the document-audit,
+architecture-audit, or security-audit skill. Before the run it snapshots the
+tracked deliverable;
 after the run it verifies with `scripts/check-audit-deliverable.ps1` that every
 prior finding ID is still present. On a timeout, a nonzero exit, or a lost
 finding, it restores the snapshot and fails, so a repeated or scheduled run
@@ -17,6 +18,7 @@ the guard passes. Review the commit before handing it off.
 .PARAMETER Kind
 `document` writes `docs/architecture/doc-code-audit.md` with `D` finding IDs.
 `architecture` writes `docs/architecture/agreed-findings.md` with `F` IDs.
+`security` writes `docs/security/agreed-findings.md` with `S` IDs.
 
 .PARAMETER Queue
 The default: accepted code findings are added with
@@ -34,12 +36,13 @@ audit runs, and no document, log, snapshot, or queue changes.
 .EXAMPLE
 .\scripts\audit.ps1 -Kind document
 .\scripts\audit.ps1 -Kind architecture -TimeoutMinutes 180
+.\scripts\audit.ps1 -Kind security -TimeoutMinutes 180
 .\scripts\audit.ps1 -Kind document -NoQueue
 .\scripts\audit.ps1 -Kind document -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('document', 'architecture')][string]$Kind = 'document',
+    [ValidateSet('document', 'architecture', 'security')][string]$Kind = 'document',
     [string]$ClaudePath = '',
     [int]$TimeoutMinutes = 120,
     [switch]$Queue,
@@ -61,12 +64,16 @@ $auditQueue = -not [bool]$NoQueue
 $script:RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $script:ClaudePath = $auditClaudePath
 
-$deliverable = if ($auditKind -eq 'document') {
-    'docs\architecture\doc-code-audit.md'
-} else {
-    'docs\architecture\agreed-findings.md'
+$deliverable = switch ($auditKind) {
+    'document' { 'docs\architecture\doc-code-audit.md' }
+    'architecture' { 'docs\architecture\agreed-findings.md' }
+    'security' { 'docs\security\agreed-findings.md' }
 }
-$prefix = if ($auditKind -eq 'document') { 'D' } else { 'F' }
+$prefix = switch ($auditKind) {
+    'document' { 'D' }
+    'architecture' { 'F' }
+    'security' { 'S' }
+}
 $skill = "$auditKind-audit"
 $deliverablePath = Join-Path $script:RepoRoot $deliverable
 
