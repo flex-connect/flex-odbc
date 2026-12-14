@@ -31,6 +31,7 @@ import dev.flexconnect.odbc.model.ProceduresCatalog;
 import dev.flexconnect.odbc.model.ProceduresFilters;
 import dev.flexconnect.odbc.model.QueryCatalog;
 import dev.flexconnect.odbc.model.QueryNormalizer;
+import dev.flexconnect.odbc.model.QuerySelection;
 import dev.flexconnect.odbc.model.ResultSchema;
 import dev.flexconnect.odbc.model.RowCursor;
 import dev.flexconnect.odbc.model.SampleData;
@@ -43,6 +44,7 @@ import dev.flexconnect.odbc.model.TableFilters;
 import dev.flexconnect.odbc.model.TablePrivilegeFilters;
 import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
 import dev.flexconnect.odbc.model.TimestampValue;
+import dev.flexconnect.odbc.proto.OperationResponse;
 import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.sql.DriverManager;
@@ -57,14 +59,18 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * A named in-memory H2 database seeded once from the CSV fixture, implementing
  * the sample {@link ConnectionFactory} seam (ADR 0015 section 2, ADR 0018
- * sections 1, 3, 5, and 7). The connection is held for the instance's life;
- * {@link #close()} drops the database. JDBC lives only in this class.
+ * sections 1, 3, 5, and 7). It extends {@link CsvBackend}, so the same instance
+ * also serves the wire {@code SidecarBackend} surface the gRPC router
+ * dispatches on; the inherited wire layer evaluates every result-set query
+ * through this class's seam-backed hook. The connection is held for the
+ * instance's life; {@link #close()} drops the database. JDBC lives only in this
+ * class.
  *
  * <p>The backend executes the host-normalized ANSI text exactly as received.
  * Result metadata and every catalog row come from the checked-in catalog model,
  * never from JDBC metadata or {@code INFORMATION_SCHEMA}.
  */
-public final class H2Backend implements ConnectionFactory {
+public final class H2Backend extends CsvBackend implements ConnectionFactory {
     private static final String NAME_PREFIX = "flex_odbc_";
     private static final String USER = "sa";
     private static final String PASSWORD = "";
@@ -75,7 +81,8 @@ public final class H2Backend implements ConnectionFactory {
     private final String url;
     private java.sql.Connection connection;
 
-    private H2Backend(String url, java.sql.Connection connection) {
+    private H2Backend(SampleData data, String url, java.sql.Connection connection) {
+        super(data);
         this.url = url;
         this.connection = connection;
     }
@@ -123,6 +130,44 @@ public final class H2Backend implements ConnectionFactory {
         }
     }
 
+    /** Free the wire environment and drop the database; {@link #close()} is idempotent. */
+    @Override
+    public OperationResponse freeEnv() {
+        OperationResponse response = super.freeEnv();
+        close();
+        return response;
+    }
+
+    /**
+     * Execute one catalog query through the seam and drain every page. A null
+     * return means the evaluation was cancelled between pages.
+     */
+    @Override
+    protected QuerySelection evaluate(
+            QueryCatalog.Spec spec, String sql, CancelToken cancel)
+            throws BackendException {
+        try (Connection connection = connect("");
+             Statement statement = connection.createStatement()) {
+            QueryResult result = statement.execute(sql, 0);
+            List<DataRow> rows = new ArrayList<>(result.page().rows());
+            DataPage page = result.page();
+            while (page.hasMore()) {
+                if (cancel.isCancelled()) {
+                    return null;
+                }
+                page = statement.fetch(0);
+                rows.addAll(page.rows());
+            }
+            return new QuerySelection(result.schema(), rows);
+        }
+    }
+
+    /** The DBMS name this backend reports for wire {@code getInfo} type 17. */
+    @Override
+    protected String sampleName() {
+        return SAMPLE_NAME;
+    }
+
     private static H2Backend build(SampleData data) {
         String url = "jdbc:h2:mem:" + NAME_PREFIX + NEXT_NAME.incrementAndGet()
             + ";DATABASE_TO_LOWER=TRUE";
@@ -142,7 +187,7 @@ public final class H2Backend implements ConnectionFactory {
             closeQuietly(connection);
             throw new IllegalStateException("failed to seed " + url, ex);
         }
-        return new H2Backend(url, connection);
+        return new H2Backend(data, url, connection);
     }
 
     private static void createSchema(java.sql.Connection connection) throws SQLException {

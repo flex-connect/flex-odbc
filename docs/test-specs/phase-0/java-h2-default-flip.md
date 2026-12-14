@@ -141,7 +141,8 @@ ambiguity is involved.
    `SessionFactory` to `GrpcOptions.run(args, factory)`. Selection:
    unset/blank/`h2` -> H2 (the shipped default); `csv` (case-insensitive,
    trimmed) -> CSV; any other value -> stderr message and exit 2. `GrpcOptions`
-   exposes package-private `sessionFactory(String)` plus a data-injected
+   exposes public `sessionFactory(String)` (callable from `Main`, which is in a
+   different package) plus a package-private data-injected
    `sessionFactory(String, Path)` used by the tests; the one-argument form
    delegates with the environment. A bad value throws the existing
    `GrpcOptions.GrpcUsageException`. No new CLI flag.
@@ -248,8 +249,10 @@ stays pinned by `java-h2-query-path.md`), and the T-SQL-only/binary/GUID probes
    seam schema plus every row. `sampleName()` is `"flex-odbc H2 sample"`.
    `freeEnv()` calls the inherited `freeEnv()` and then drops the database;
    `close()` stays idempotent.
-3. **Selector.** `GrpcOptions.sessionFactory(String)` and
-   `sessionFactory(String, Path)` are package-private. The value is trimmed and
+3. **Selector.** `GrpcOptions.sessionFactory(String)` is public because `Main`
+   lives in `dev.flexconnect.odbc` while `GrpcOptions` is in
+   `dev.flexconnect.odbc.server`; the data-injected
+   `sessionFactory(String, Path)` stays package-private for the tests. The value is trimmed and
    lower-cased; null/blank/`h2` selects the H2 factory, `csv` selects the CSV
    factory, and anything else throws `GrpcUsageException` with the value in the
    message. The returned factory resolves its fixture lazily inside `create()`

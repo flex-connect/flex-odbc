@@ -28,7 +28,7 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
-### 2026-12-14 — Java seam does not yet carry wire control operations — open
+### 2026-12-14 — Java seam does not yet carry wire control operations — resolved (2026-12-14, java-h2-default-flip)
 - Found by: architect, while `java-csv-backend-seam`
 - Observed: `CsvBackend` now implements the sample seam
   (`ConnectionFactory` → `Connection` → `Statement`, ADR 0018) for direct
@@ -39,16 +39,30 @@ driver behavior to resolve an item silently.
   attributes, `freeCursor`, `moreResults`, `setPos`, `describeParam`, or
   environment/authentication, so `RequestRouter` and the handlers still
   dispatch those on `SidecarBackend`.
-- Expected: ADR 0018 §7 puts full seam-based controller routing later in the
-  Java epic (with the H2 slices and default flip). The prior
-  `java-sample-interfaces` fixture had noted that prepared execution and
-  non-query outcomes moved into `java-csv-backend-seam`; this re-scopes them to
-  the routing slice, since the seam cannot carry them without new seam types.
-- Needed: when controller dispatch moves onto the seam, extend
-  `Statement`/`Connection` (and `QueryResult`) with the remaining operations
-  and a sample-owned attribute/parameter-metadata result, then route the
-  handlers through seam `Connection`/`Statement` objects instead of the wire
-  `SidecarBackend`. No wire change is implied.
+- Resolution: `java-h2-default-flip` routes the wire surface without growing
+  the seam. `H2Backend` extends `CsvBackend` and inherits the proven
+  `SidecarBackend` implementation; `CsvBackend` exposes a protected
+  `evaluate(spec, sql, cancel)` hook that the H2 backend overrides to drain its
+  seam. The wire layer therefore serves H2 by default while CSV keeps its exact
+  behavior, and the handlers stay on `SidecarBackend` (ADR 0018 §1 permits the
+  two surfaces to coexist). A future slice may still move the handlers onto
+  seam objects; no wire change is implied by doing so.
+
+### 2026-12-14 — H2 wire execution does not serve the ODBC escapes — open (sample gap)
+- Found by: architect, while `java-h2-default-flip`
+- Observed: the H2 backend serves `{call ...}`, `{escape ...}`, and
+  `{guid '...'}` from the catalog through its seam, but the inherited wire
+  layer resolves a query through `QueryCatalog` before the `evaluate` hook
+  runs, so those texts are `HYC00` when they arrive over the wire. No
+  function-replay or query fixture executes them, so the required strict tiers
+  are unaffected; the seam behavior stays pinned by
+  `docs/test-specs/phase-0/java-h2-procedures-escapes.md`.
+- Expected: a later sample slice may let the wire layer consult the
+  catalog-owned escape model (or let `H2Backend` override the direct/prepared
+  execute paths) so a sidecar client sees the same deterministic escape
+  records the seam serves. No wire, host, or SDK change is implied.
+- Needed: none for the Java epic's current acceptance bar; owner scheduling
+  only.
 
 ### 2026-12-13 — Java epic — scheduled
 - Found by: architect, while `0-java-normalized-catalog` (owner decision 2026-12-13)

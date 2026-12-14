@@ -263,9 +263,10 @@ main / Program / Main  ->  server  ->  controller  ->  backend  ->  model
 - `view` — projects the model onto protobuf `Result`/`Page`/`Row`/`Cell` and
   builds the response envelopes. The model's typed cells become `Value`; sidecars
   send typed values rather than preformatted text.
-- `backend` — the implementer surface plus the CSV-backed backend (the reduced
-  C# starter has the CSV backend only); owns connection/cursor state and
-  SQLSTATE decisions.
+- `backend` — the implementer surface plus the sample backends (the reduced C#
+  starter has the CSV backend only). The Java sample ships H2 by default and
+  keeps CSV behind the same seam; JDBC stays confined to `H2Backend`. Owns
+  connection/cursor state and SQLSTATE decisions.
 - `controller` — `RequestRouter` and the environment/connection/statement
   handlers; owns version, missing-body, and close decisions.
 - `server` — the gRPC `Sidecar.Call` service: decodes the request envelope,
@@ -273,7 +274,10 @@ main / Program / Main  ->  server  ->  controller  ->  backend  ->  model
 - the entry point is the composition root: backend selection, data load, stderr
   diagnostics, and exit code. For Rust that is `run` in `src/lib.rs` (the thin
   `src/main.rs` only maps its result to an exit code); for C# and Java it is
-  `Program.cs` and `Main.java`.
+  `Program.cs` and `Main.java`. The Java `Main` reads
+  `FLEX_ODBC_SAMPLE_BACKEND` (unset/blank/`h2` is H2; `csv` selects CSV) and
+  passes the selected factory to `GrpcOptions.run`; the fixture is loaded
+  lazily per accepted channel.
 
 ## Layers
 
@@ -381,7 +385,7 @@ The test tiers are:
 | Client simulator | `tools/client-simulator/src/**` | 52 | Trace parsing, fixture building, scenario manifest, bind extraction, dispatch, SQL selection, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 10 | Synthetic interleaved trace and hermetic Power BI Import and DirectQuery fixture replays |
 | C# sample | `samples/csharp-sample/test` | 90 | Envelope routing, the reduced CSV starter and marker scan, and the gRPC server |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 140 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 214 | Envelope routing, the CSV and H2 backends, backend selection, parameter substitution, and the gRPC server |
 
 `docs/conformance-matrix.md` maps each of the 92 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
@@ -819,18 +823,21 @@ layers as the Rust sample:
   `test/Model`, and `test/Server`.
 - `samples/java-sample/src/main/java/dev/flexconnect/odbc/Main.java` is the
   composition root with the same packages (`model`, `data`, `view`, `backend`,
-  `controller`, `server`). `server/Grpc*.java` is the gRPC server loop, service,
-  and session surface. Its JUnit tests live in
+  `controller`, `server`). It selects H2 (the default) or CSV from
+  `FLEX_ODBC_SAMPLE_BACKEND`. `server/Grpc*.java` is the gRPC server loop,
+  service, and session surface. Its JUnit tests live in
   `src/test/java/dev/flexconnect/odbc/{backend,controller,server,support}`.
   `mvn package` produces the executable `target/java-sidecar.jar` whose manifest
   class is `dev.flexconnect.odbc.Main`.
 - The Rust sample is a library (`src/lib.rs`) plus a thin `src/main.rs`; its
   modules are `model`, `data`, `view`, `backend`, `controller`, and `grpc` (the
   gRPC server).
-- The Rust, C#, and Java CSV backends load the source `customers.csv` and
-  `orders.csv` from `FLEX_ODBC_SAMPLE_DATA` at startup and answer the fixture
-  queries with two-row pages. The expected JSON/CSV views are tooling-only;
-  the samples never read them.
+- The Rust and C# CSV backends, and the Java CSV backend when selected, load the
+  source `customers.csv` and `orders.csv` from `FLEX_ODBC_SAMPLE_DATA` at
+  startup and answer the fixture queries with two-row pages. The Java default is
+  H2: it seeds a named in-memory database from the same CSVs and executes the
+  normalized ANSI text, with the catalog supplying metadata and escape results.
+  The expected JSON/CSV views are tooling-only; the samples never read them.
 
 The query baselines under `test-data/expected/` are SQL Server
 captures. `query-baselines.json` is the machine oracle the tests read where

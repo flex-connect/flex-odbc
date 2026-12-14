@@ -1,7 +1,7 @@
 package dev.flexconnect.odbc.server;
 
 import dev.flexconnect.odbc.backend.CsvBackend;
-import dev.flexconnect.odbc.backend.seam.ConnectionFactory;
+import dev.flexconnect.odbc.backend.H2Backend;
 import dev.flexconnect.odbc.controller.RequestRouter;
 import dev.flexconnect.odbc.controller.RoutingResult;
 import dev.flexconnect.odbc.controller.SessionBackend;
@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 
 /** The parsed command line and the sample server glue. */
 public final class GrpcOptions {
@@ -118,7 +119,7 @@ public final class GrpcOptions {
     }
 
     /** Serve the sample over gRPC until the process ends. */
-    public static int run(String[] args) {
+    public static int run(String[] args, SessionFactory factory) {
         try {
             Options options = parse(args);
             byte[] certPem = readFile(options.tlsCert());
@@ -138,7 +139,7 @@ public final class GrpcOptions {
                 null,
                 options.principal());
             try (GrpcServer.BoundServer bound =
-                    GrpcServer.bind(config, new CsvSessionFactory())) {
+                    GrpcServer.bind(config, factory)) {
                 System.err.println(
                     "java-sidecar: grpc listening on " + bound.localAddress());
                 bound.serve();
@@ -190,6 +191,36 @@ public final class GrpcOptions {
         return new InetSocketAddress(host, port);
     }
 
+    /**
+     * Select the backend factory from {@code FLEX_ODBC_SAMPLE_BACKEND}: unset,
+     * blank, or {@code h2} is H2 (the shipped default); {@code csv} is CSV;
+     * anything else is a usage error. The fixture is read lazily in
+     * {@code create()}, never here.
+     */
+    public static SessionFactory sessionFactory(String backend) {
+        return sessionFactory(backend, null);
+    }
+
+    /**
+     * The data-injected selector used by the tests. A null {@code dataDir}
+     * reads the environment inside {@code create()}.
+     */
+    static SessionFactory sessionFactory(String backend, Path dataDir) {
+        String selected = backend == null ? "" : backend.trim().toLowerCase(Locale.ROOT);
+        if (selected.isEmpty() || selected.equals("h2")) {
+            return () -> new RouterSession(dataDir == null
+                ? H2Backend.loadFromEnvironment()
+                : H2Backend.load(dataDir));
+        }
+        if (selected.equals("csv")) {
+            return () -> new RouterSession(dataDir == null
+                ? CsvBackend.loadFromEnvironment()
+                : CsvBackend.load(dataDir));
+        }
+        throw new GrpcUsageException(
+            "unknown FLEX_ODBC_SAMPLE_BACKEND value: " + backend);
+    }
+
     /** A command-line usage error: a stderr message and a non-zero exit. */
     public static final class GrpcUsageException extends RuntimeException {
         public GrpcUsageException(String message) {
@@ -214,15 +245,6 @@ public final class GrpcOptions {
         @Override
         public void close() {
             backend.freeEnv();
-        }
-    }
-
-    /** Loads the fixture data per accepted channel. */
-    private static final class CsvSessionFactory implements SessionFactory {
-        @Override
-        public SessionHandler create() {
-            ConnectionFactory factory = CsvBackend.loadFromEnvironment();
-            return new RouterSession((SessionBackend) factory);
         }
     }
 }

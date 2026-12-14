@@ -66,8 +66,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** A backend that answers the fixture queries from the source CSVs. */
-public final class CsvBackend implements SessionBackend {
+/**
+ * A backend that answers the fixture queries from the source CSVs. The wire
+ * surface and its SQLSTATE policy are shared; a subclass such as
+ * {@link H2Backend} replaces the query-evaluation hook and the sample name
+ * without changing the wire behavior.
+ */
+public class CsvBackend implements SessionBackend {
     private static final int SQL_ATTR_ODBC_VERSION = 200;
 
     @Override
@@ -189,8 +194,24 @@ public final class CsvBackend implements SessionBackend {
         }
     }
 
-    private CsvBackend(SampleData data) {
+    protected CsvBackend(SampleData data) {
         this.evaluator = new QueryEvaluator(data);
+    }
+
+    /**
+     * Evaluate one catalog query. The CSV default scans the loaded fixture and
+     * ignores {@code sql}; a subclass may execute {@code sql} through another
+     * data source. A null return means the evaluation was cancelled.
+     */
+    protected QuerySelection evaluate(
+            QueryCatalog.Spec spec, String sql, CancelToken cancel)
+            throws BackendException {
+        return evaluator.evaluate(spec, cancel);
+    }
+
+    /** The DBMS name this backend reports for wire {@code getInfo} type 17. */
+    protected String sampleName() {
+        return "flex-odbc CSV sample";
     }
 
     /** Load from {@code FLEX_ODBC_SAMPLE_DATA} at startup. */
@@ -599,7 +620,12 @@ public final class CsvBackend implements SessionBackend {
         }
         // Scan and build the page before replacing any statement state, so a
         // cancel leaves the prior cursor and text untouched.
-        QuerySelection selection = evaluator.evaluate(selected, cancel);
+        QuerySelection selection;
+        try {
+            selection = evaluate(selected, substituted, cancel);
+        } catch (BackendException error) {
+            return ResponseFactory.failure(error.sqlState(), error.getMessage());
+        }
         if (selection == null) {
             return ResponseFactory.cancelled();
         }
@@ -705,7 +731,12 @@ public final class CsvBackend implements SessionBackend {
         }
         // Scan and build the page before replacing the cursor, so a cancel
         // leaves the prior cursor and prepared text untouched.
-        QuerySelection selection = evaluator.evaluate(selected, cancel);
+        QuerySelection selection;
+        try {
+            selection = evaluate(selected, substituted, cancel);
+        } catch (BackendException error) {
+            return ResponseFactory.failure(error.sqlState(), error.getMessage());
+        }
         if (selection == null) {
             return ResponseFactory.cancelled();
         }
@@ -858,7 +889,12 @@ public final class CsvBackend implements SessionBackend {
             }
             // Build the next result before consuming the batch item, so a
             // cancel leaves the prior result and the batch untouched.
-            QuerySelection selection = evaluator.evaluate(spec, cancel);
+            QuerySelection selection;
+            try {
+                selection = evaluate(spec, item.query(), cancel);
+            } catch (BackendException error) {
+                return ResponseFactory.failure(error.sqlState(), error.getMessage());
+            }
             if (selection == null) {
                 return ResponseFactory.cancelled();
             }
@@ -1204,7 +1240,7 @@ public final class CsvBackend implements SessionBackend {
             return ResponseFactory.infoFailure("08003", "connection not open");
         }
         return switch (infoType) {
-            case 17 -> ResponseFactory.infoText("flex-odbc CSV sample");
+            case 17 -> ResponseFactory.infoText(sampleName());
             case 18 -> ResponseFactory.infoText("0.1.0");
             default -> ResponseFactory.infoFailure("HYC00", "unsupported information type");
         };
@@ -1305,7 +1341,12 @@ public final class CsvBackend implements SessionBackend {
         }
         // Scan and build the first page before opening the batch, so a cancel
         // leaves the prior cursor and batch state untouched.
-        QuerySelection selection = evaluator.evaluate(spec, cancel);
+        QuerySelection selection;
+        try {
+            selection = evaluate(spec, statements.get(0), cancel);
+        } catch (BackendException error) {
+            return ResponseFactory.failure(error.sqlState(), error.getMessage());
+        }
         if (selection == null) {
             return ResponseFactory.cancelled();
         }
