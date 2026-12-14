@@ -4783,7 +4783,31 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
             [void]$grids.Add($grid)
         }
 
-        # Risers first, then horizontal runs, so a crossing reads as a run.
+        # Three passes keep painting loss-free when two edges share a row: no
+        # drawn edge loses an arrowhead or a + corner to a run painted later.
+        # Pass 1 paints every horizontal - run, pass 2 every | riser, and pass 3
+        # last paints every + corner and every < / > arrowhead.
+        foreach ($edge in $drawn) {
+            $providerRow = [int]$edge.ProviderRow
+            $dependentRow = [int]$edge.DependentRow
+            $column = [int]$edge.Column
+            if ($edge.ProviderLane -eq 1) {
+                if ($providerRow -eq $dependentRow) {
+                    # One row: a single run from the left cell to the arrowhead.
+                    for ($x = $colWidth; $x -lt $rightStart - 1; $x++) { $grids[$dependentRow][$x] = '-' }
+                } else {
+                    for ($x = $colWidth; $x -lt $column; $x++) { $grids[$providerRow][$x] = '-' }
+                    for ($x = $column + 1; $x -lt $rightStart - 1; $x++) { $grids[$dependentRow][$x] = '-' }
+                }
+            } else {
+                if ($providerRow -eq $dependentRow) {
+                    for ($x = $colWidth + 1; $x -lt $rightStart; $x++) { $grids[$dependentRow][$x] = '-' }
+                } else {
+                    for ($x = $column + 1; $x -lt $rightStart; $x++) { $grids[$providerRow][$x] = '-' }
+                    for ($x = $colWidth + 1; $x -lt $column; $x++) { $grids[$dependentRow][$x] = '-' }
+                }
+            }
+        }
         foreach ($edge in $drawn) {
             $providerRow = [int]$edge.ProviderRow
             $dependentRow = [int]$edge.DependentRow
@@ -4798,25 +4822,18 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
             $column = [int]$edge.Column
             if ($edge.ProviderLane -eq 1) {
                 if ($providerRow -eq $dependentRow) {
-                    # One row: a single run from the left cell to the arrowhead.
-                    for ($x = $colWidth; $x -lt $rightStart - 1; $x++) { $grids[$dependentRow][$x] = '-' }
                     $grids[$dependentRow][$rightStart - 1] = '>'
                 } else {
-                    for ($x = $colWidth; $x -lt $column; $x++) { $grids[$providerRow][$x] = '-' }
                     $grids[$providerRow][$column] = '+'
                     $grids[$dependentRow][$column] = '+'
-                    for ($x = $column + 1; $x -lt $rightStart - 1; $x++) { $grids[$dependentRow][$x] = '-' }
                     $grids[$dependentRow][$rightStart - 1] = '>'
                 }
             } else {
                 if ($providerRow -eq $dependentRow) {
                     $grids[$dependentRow][$colWidth] = '<'
-                    for ($x = $colWidth + 1; $x -lt $rightStart; $x++) { $grids[$dependentRow][$x] = '-' }
                 } else {
                     $grids[$providerRow][$column] = '+'
-                    for ($x = $column + 1; $x -lt $rightStart; $x++) { $grids[$providerRow][$x] = '-' }
                     $grids[$dependentRow][$colWidth] = '<'
-                    for ($x = $colWidth + 1; $x -lt $column; $x++) { $grids[$dependentRow][$x] = '-' }
                     $grids[$dependentRow][$column] = '+'
                 }
             }
@@ -5562,6 +5579,34 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue (-not $text.Contains('consumer (lane 1) -> provider (lane 2)')) 'diagram-cross-lane-reverse' 'a drawn edge is not repeated as a text edge'
     Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-cross-lane-reverse' 'no text section when every cross-lane edge is drawn'
     Write-Host 'PASS diagram-cross-lane-reverse'
+
+    # --- diagram-cross-lane-reverse-riser ----------------------------------
+    $tasks = @(
+        (New-DgTask 'consumer' 1 'pending' 'fixture' 0 @('p2')),
+        (New-DgTask 'p1' 2 'pending' 'fixture' 0),
+        (New-DgTask 'p2' 2 'pending' 'fixture' 0 @('p1'))
+    )
+    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
+    Assert-TlTrue ($text -match '(?m)^[ \t]*\[pending\] consumer[^\r\n]*<-+') 'diagram-cross-lane-reverse-riser' ('the consumer row carries a left arrowhead and a run toward the riser; got: ' + $text)
+    Assert-TlTrue ($text -match '(?m)^[ \t]+\|') 'diagram-cross-lane-reverse-riser' ('an intermediate row carries a gutter riser; got: ' + $text)
+    Assert-TlTrue ($text -match '(?m)^[ \t]*\+-*[ \t]+\[pending\] p2') 'diagram-cross-lane-reverse-riser' ('the provider row carries the + source marker with a rightward run into its cell; got: ' + $text)
+    Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-cross-lane-reverse-riser' 'a drawn edge is not repeated as a text edge'
+    Write-Host 'PASS diagram-cross-lane-reverse-riser'
+
+    # --- diagram-cross-lane-mixed ------------------------------------------
+    $tasks = @(
+        (New-DgTask 't1' 1 'pending' 'fixture' 0 @('t3')),
+        (New-DgTask 't2' 2 'pending' 'fixture' 0 @('t1')),
+        (New-DgTask 't3' 2 'pending' 'fixture' 0)
+    )
+    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
+    $t1Row = @($text -split "`n" | Where-Object { $_ -match '\[pending\] t1' })[0]
+    $t2Row = @($text -split "`n" | Where-Object { $_ -match '\[pending\] t2' })[0]
+    Assert-TlTrue ($t1Row.Contains('<')) 'diagram-cross-lane-mixed' ('the [pending] t1 row carries a left arrowhead in the gutter; got: ' + $t1Row)
+    Assert-TlTrue ($t2Row -match '>[ \t]*\[pending\] t2') 'diagram-cross-lane-mixed' ('the lane-2 dependent carries a right arrowhead beside its cell; got: ' + $t2Row)
+    Assert-TlTrue ($text.Contains('>') -and $text.Contains('<')) 'diagram-cross-lane-mixed' 'both arrowheads survive on the shared row'
+    Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-cross-lane-mixed' 'no text section when every cross-lane edge is drawn'
+    Write-Host 'PASS diagram-cross-lane-mixed'
 
     # --- diagram-connectors -------------------------------------------------
     $tasks = @(

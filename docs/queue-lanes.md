@@ -363,7 +363,9 @@ where the later task transitively depends on the earlier one; independent tasks
 are listed with no connector, so adjacency alone never implies a dependency.
 A cross-lane dependency is drawn as an ASCII connector from its provider row to
 its dependent row: a `+` source marker on the provider, `|` risers through the
-rows between them, and a `>`/`<` arrowhead beside the dependent. The
+rows between them, and a `>`/`<` arrowhead beside the dependent; when both
+endpoints share one output row the connector is a single bare `-` run with no
+marker or riser. The
 `CROSS-LANE` text section survives only for an edge whose other endpoint is not
 rendered, for example a dependency that `-QueueNumber` left out of the chains.
 By default the diagram shows unfinished tasks plus the dependencies they
