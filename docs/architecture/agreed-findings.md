@@ -14,9 +14,11 @@ evaluated: **F22–F25 are accepted (low)**. Nothing is disputed.
 - Counts: **1 carried open** (F15), **3 closed this run** (F16, F19, F21),
   **4 new** (F22–F25), **0 disputed**, **0 withdrawn this run**.
   Cumulative: **17 fixed, 2 withdrawn, 1 rejected, 5 accepted-open.**
-- Intake: deferred to the dependent task `7-arch-findings-intake-r5-20261214`,
-  which converts the accepted findings into queue tasks. F15 stays
-  interactive-only because a queue task cannot write `.claude/`.
+- Intake: `7-arch-findings-intake-r5-20261214` re-verified F22–F25 at
+  `origin/main` (`68013557`) and queued each as one task; F15 stays
+  interactive-only because its fix edits `.claude/rules/`, which a
+  non-interactive lane cannot write. Counts: **4 queued, 1 skipped**. See
+  "Intake — queue mapping" below.
 - Audit date: 2026-12-14. Audit-start base: `98983e42` (`origin/main` at run
   start, #610); re-verified at `4b2f09a0` (#611). Prior audit base:
   `b86ae758` (#587). Branch `feat/architecture-audit-r5-20261214`.
@@ -87,10 +89,13 @@ wire bullets. One drift class remains.
   `.claude/`); the guard edit can ride the same change.
 - Classification: documented-rule violation. Counter-round: accepted as still
   open; #611 reduced it to the wire bullet.
-- Status: open (medium). Carried from round 4, reduced by #611. Intake: keep
-  interactive-only; the residual edit can extend the existing
-  `docs/agent-changes/rules-doc-sweep.md` proposal, and the 2026-12-12
-  `docs/deferred.md` F15 entry should be narrowed when it is next touched.
+- Status: open (medium). Carried from round 4, reduced by #611.
+- Not queued — operator-applied: the residual `.claude/rules/wire-protocol.md:53`
+  edit is a sensitive deliverable, so no lane task can apply it. The exact
+  before/after text is already in `docs/agent-changes/rules-doc-sweep.md`
+  §16–§17; apply it together with `scripts/check-docs-export-surface.ps1:251-257`
+  adding `.claude/rules/` to `$CountFiles`. The 2026-12-12 `docs/deferred.md`
+  F15 entry should be narrowed when it is next touched.
 
 ### F22 — low — module-wide dead-code suppression in production host code
 
@@ -106,6 +111,8 @@ wire bullets. One drift class remains.
 - Scope: one PR in `sdk/src/platform/winhttp.rs` plus a build/clippy check.
 - Classification: judgment call. Counter-round: accepted.
 - Status: open (low).
+- Queued as `arch-f22-winhttp-dead-code`, branch
+  `feat/winhttp-scoped-dead-code`, lane 1.
 
 ### F23 — low — harness ANSI execute path encodes UTF-8, not the active code page
 
@@ -130,6 +137,8 @@ wire bullets. One drift class remains.
 - Classification: documented-rule violation (test device). Counter-round:
   accepted.
 - Status: open (low).
+- Queued as `arch-f23-harness-ansi-codepage`, branch
+  `fix/harness-ansi-codepage`, lane 2.
 
 ### F24 — low — shared DM provisioning helper lacks a mutating-path self-test
 
@@ -149,6 +158,8 @@ wire bullets. One drift class remains.
 - Classification: judgment call (D2 concentrated the logic into one shared
   file). Counter-round: accepted.
 - Status: open (low).
+- Queued as `arch-f24-dm-provision-selftest`, branch
+  `fix/dm-provisioning-selftest`, lane 1.
 
 ### F25 — low — history wording in Java comments
 
@@ -164,6 +175,34 @@ wire bullets. One drift class remains.
 - Scope: one PR in the two Java files.
 - Classification: documented-rule violation. Counter-round: accepted.
 - Status: open (low).
+- Queued as `arch-f25-java-comment-wording`, branch
+  `feat/java-comment-convention`, lane 2.
+
+## Intake — queue mapping (2026-12-14)
+
+`7-arch-findings-intake-r5-20261214` re-verified each accepted finding at
+`origin/main` (`68013557`) and mapped every accepted, actionable,
+still-reproducing one. F15's residual fix edits `.claude/rules/`, which a
+non-interactive lane cannot write, so it stays operator-applied. F22–F25 all
+reproduce and each became exactly one queue task.
+
+| ID | Disposition | Task / branch / lane |
+|---|---|---|
+| F22 | Queued | `arch-f22-winhttp-dead-code` — `feat/winhttp-scoped-dead-code` — lane 1 |
+| F23 | Queued | `arch-f23-harness-ansi-codepage` — `fix/harness-ansi-codepage` — lane 2 |
+| F24 | Queued | `arch-f24-dm-provision-selftest` — `fix/dm-provisioning-selftest` — lane 1 |
+| F25 | Queued | `arch-f25-java-comment-wording` — `feat/java-comment-convention` — lane 2 |
+| F15 | Not queued — operator-applied | residual rule-direction text in `docs/agent-changes/rules-doc-sweep.md` §16–§17 plus the `scripts/check-docs-export-surface.ps1:251-257` `.claude/rules/` scan |
+
+Counts: **4 queued, 1 skipped** (F15, operator-applied sensitive deliverable).
+All four tasks are pending on their lane with no `depends_on` edge and no
+cycle, confirmed with `queue-runner.ps1 -Status`. F25 sits on lane 2 because
+lane 2 already owns the in-flight `samples/java-sample/` tasks
+(`java-h2-arbitrary-sql`, `java-catalog-identity`, `java-power-bi-gaps`,
+`java-power-bi-demo`), whose `touches` cover its two files, so
+`docs/queue-lanes.md` keeps them on the same lane; F23 is test-harness
+test-device code, which the same file keeps on lane 2. No source, test, spec,
+baseline, or configuration changed in this task.
 
 ## Prior findings status (F1–F21)
 
