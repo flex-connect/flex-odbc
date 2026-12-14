@@ -12,6 +12,13 @@ disputed.
 - Counts: **2 carried open** (F15, F16), **2 closed this run** (F17, F18),
   **3 new** (F19, F20, F21), **0 disputed**, **1 withdrawn this run** (F20).
   Cumulative: **14 fixed, 2 withdrawn, 1 rejected, 4 accepted-open.**
+- Intake (2026-12-14, re-verified at `ef8eada4`): **3 queued**, **1 skipped**.
+  Queued F16 → `arch-f16-connect-domain-ffi` (`feat/connect-domain-ffi`, lane 1),
+  F19 → `arch-f19-dm-provisioning-helper` (`fix/dm-provisioning-helper`, lane 1),
+  and F21 → `arch-f21-default-c-type-interval` (`feat/default-c-type-interval`,
+  lane 1). Skipped F15: the completed `7-rules-doc-sweep` already delivered the
+  applyable `.claude/rules` proposal at `docs/agent-changes/rules-doc-sweep.md`,
+  and applying it is an interactive main-session step a lane cannot run.
 - Audit date: 2026-12-14. Base commit: `b86ae758` (`origin/main` at audit
   start). Prior audit base: `c83a601b` (2026-12-12). Branch
   `feat/architecture-audit-20261214`.
@@ -99,8 +106,10 @@ rule text changed. The proposal self-describes as "proposal only; not applied".
   C-target, count, and sample sentences). The stale
   `docs/architecture/doc-code-audit.md:99` row can ride the same change.
 - Classification: documented-rule violation. Counter-round: accepted.
-- Status: open. Not queued as a separate task: the pending `7-rules-doc-sweep`
-  already covers it and its apply needs the interactive `.claude/` session.
+- Status: open. Skipped by intake (not queued): the completed
+  `7-rules-doc-sweep` already delivered the applyable `.claude/rules` proposal
+  at `docs/agent-changes/rules-doc-sweep.md`, and applying it is an interactive
+  main-session step that a non-interactive lane cannot run.
 
 ### F16 — medium — the ADR 0003 §4 reverse dependency survived the fix
 
@@ -147,7 +156,8 @@ so the finding stands unless the ADR is amended.
   accepted.
 - Status: open (partially fixed by #501). Prior evidence for the adapter
   placement no longer holds; the refreshed evidence is the inversion at
-  `connect.rs:33`.
+  `connect.rs:33`. Queued as `arch-f16-connect-domain-ffi`
+  (`feat/connect-domain-ffi`, lane 1); re-verified at `ef8eada4`.
 
 ### F19 — medium — duplicate privileged Driver Manager provisioning in two scripts
 
@@ -178,7 +188,8 @@ so the finding stands unless the ADR is amended.
 - Classification: judgment call (duplication), with F10's accepted resolution
   as direct precedent. Counter-round: accepted (same hives, key/value set, and
   cleanup model; differences are tier switches, not the registry algorithm).
-- Status: open.
+- Status: open. Queued as `arch-f19-dm-provisioning-helper`
+  (`fix/dm-provisioning-helper`, lane 1); re-verified at `ef8eada4`.
 
 ### F21 — low — `default_c_type` matches SQL type codes against C interval identifiers
 
@@ -203,7 +214,8 @@ so the finding stands unless the ADR is amended.
 - Scope: one PR in `sdk/src/odbc/convert/to_c.rs` plus a unit test.
 - Classification: judgment call (naming drift). Counter-round: accepted as low
   (naming only).
-- Status: open.
+- Status: open. Queued as `arch-f21-default-c-type-interval`
+  (`feat/default-c-type-interval`, lane 1); re-verified at `ef8eada4`.
 
 ## Prior findings status (F1–F18)
 
