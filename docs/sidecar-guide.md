@@ -660,7 +660,7 @@ failure on `set_env_attr` or `alloc_connect` also reports `08001`.
 `08003` reply also marks the connection closed), maps a connection-timeout
 expiry to `HYT01` and leaves the connection active, and reports `08S01` only
 for a non-server transport failure. Teardown notifications
-(`release_connection`, `notify_free_stmt`) discard their errors.
+(`Connection::release`, `notify_free_stmt`) discard their errors.
 `SQLFreeHandle(ENV)` drops a `free_env` error and succeeds.
 
 Cancellation is capability-negotiated, not a protocol version bump:

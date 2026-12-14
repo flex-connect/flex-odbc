@@ -241,7 +241,7 @@ reply posts its own `sql_state`. The full table is ADR 0009 decision 8.
   the reduced Rust and C# starters implement none, ADR 0015).
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
-  they do (`connect`, `release_connection`, `alloc_env`).
+  they do (`connect`, `Connection::release`, `Environment::establish_sidecar`).
 - Test modules use `<domain>_<aspect>.rs`: `process_lifecycle.rs`,
   `statement_exec_direct.rs`, `function_baseline_replay.rs`. The harness splits
   baseline I/O from execution: `function_baselines.rs`/`query_baselines.rs`
