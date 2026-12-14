@@ -576,8 +576,9 @@ establishment is `08001`.
   `Certificate*` key is `IM001`, and an integrated selector together with a
   certificate key is `IM001` (the peer-selector rule). The certificate
   contract in decisions 3, 6, 7, and 10 remains the target for that follow-up.
-- The three samples are CSV-backed and do not run real SSPI; they accept and
-  route `IntegratedAuth`. A real data-source backend owns the SSPI exchange.
+- The Rust and C# samples are CSV-backed and the Java sample defaults to H2
+  seeded from the same CSVs; none runs real SSPI. They accept and route
+  `IntegratedAuth`. A real data-source backend owns the SSPI exchange.
   The mock scripts the exchange outcomes, so the default gate stays hermetic.
 - ADR 0008 and the gRPC transport are unchanged; this ADR does not add
   certificate-store support to the host→sidecar transport.

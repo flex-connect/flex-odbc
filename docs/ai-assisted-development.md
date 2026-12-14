@@ -646,7 +646,7 @@ Rust or a test. It is the system around the model:
   delivery repair inside `task-coder`, for a native
   ODBC driver with three sidecar
   implementations (Rust, C#, Java).
-- **Built a durable, deterministic scheduler** (about 4,400 lines of
+- **Built a durable, deterministic scheduler** (about 7,300 lines of
   PowerShell) with two worktree lanes, dependency-aware selection, locked
   state transitions, leases, stage and task timeouts, bounded retries, CI
   waiting, coder delivery repair, architect-led recovery, and PR follow-up.
@@ -664,8 +664,8 @@ Rust or a test. It is the system around the model:
   agent permissions, no self-merge, no hand-edited baselines or queue state,
   no credential or captured-data leakage, and no permission laundering between
   agents.
-- **Documented the operating model** in `CLAUDE.md`, fourteen ADRs, path-scoped
-  rules, four project skills, and this guide, so the workflow is reproducible
+- **Documented the operating model** in `CLAUDE.md`, eighteen ADRs, path-scoped
+  rules, six project skills, and this guide, so the workflow is reproducible
   by someone other than its author.
 
 *Last updated: 2026-12-14.*

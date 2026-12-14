@@ -36,7 +36,7 @@ connect.
 
 ## Decisions
 
-- **Value names:** PascalCase `REG_SZ` values, read from
+- **Value names:** PascalCase string values (`REG_SZ` or `REG_EXPAND_SZ`), read from
   `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<DriverName>` in the 64-bit view. The current
   set is in ADR 0007 decision 1a: `ProtocolType`, `TransportEndpoint`,
   `TransportTls*`, `TransportTokenFile`, `SetupSchema`, and `SetupProvider`;

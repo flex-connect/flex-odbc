@@ -28,6 +28,64 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-14 — Doc-audit round 4: `.claude/rules` drift (D54–D58) — open
+- Found by: document-audit round 4, while auditing docs against code at
+  `9468c314`. These edits are doc-behind fixes to files under `.claude/`, which
+  a queue task may not write; apply them in the main session.
+- Observed and needed (each is doc-behind; the code/ADR is the contract):
+  - **D54** `.claude/rules/odbc-behavior.md:492` says "61 supported ids (89
+    exported symbols, 30 of them wide forms ...)"; the table has 64 supported
+    ids (`sdk/src/odbc/functions.rs`) and 92 exported symbols. Edit to "64
+    supported ids (92 exported symbols, 30 of them wide forms ...)".
+  - **D55 (high)** `.claude/rules/odbc-behavior.md:330-335` says
+    `SQL_PARAM_INPUT` is the only implemented kind and output/input-output are
+    `HYC00`; `sdk/src/odbc/convert/parameter.rs` and
+    `sdk/src/odbc/ffi/statement.rs:1646-1658` implement INPUT/OUTPUT/INPUT_OUTPUT
+    (only the ODBC 3.8 streamed kinds are `HYC00`), per ADR 0004. Replace the
+    sentence accordingly.
+  - **D56 (high)** `.claude/rules/odbc-behavior.md:618-620` (and the
+    `SQLBindCol` bullet at `:314-316`) calls `SQL_C_DEFAULT`/`NUMERIC`/
+    `BINARY`/`GUID`/interval targets "deferred" and `HYC00`;
+    `sdk/src/odbc/convert/to_c.rs:4,97-99,116-141` implements them
+    (`SQL_C_BINARY` for binary sources only). State they are implemented, keep
+    `HYC00` for a genuinely unimplemented target and `HY003` for an unknown C
+    id.
+  - **D57** `.claude/rules/wire-protocol.md` has no normalization bullet; the
+    `query` field always carries host-normalized ANSI, `SQLNativeSql` returns
+    it, and `HelloResponse` field 12 is reserved
+    (`sdk/src/odbc/ffi/statement.rs:755-765,841-848`;
+    `proto/driver.proto:115-117`; already written in
+    `docs/deferred.md:166-190`). Add those bullets.
+  - **D58** `.claude/rules/wire-protocol.md:155` says the three samples are
+    CSV-backed; the Java sample defaults to H2
+    (`samples/java-sample/.../server/GrpcOptions.java:195-221`). Edit to: "The
+    Rust and C# samples are CSV-backed; the Java sample ships H2 by default and
+    loads the same CSV fixture to seed it."
+- Expected: the operator applies these five rule edits in the main checkout;
+  they are documentation only and change no behavior.
+- Needed: operator action (queue tasks cannot write `.claude/`).
+
+### 2026-12-14 — Doc-audit round 4: sample/test-harness README drift (D77, D81) — open
+- Found by: document-audit round 4, while auditing docs against code at
+  `9468c314`. Both files are outside this task's `touches`, so the edits are
+  recorded here rather than applied.
+- Observed and needed (doc-behind):
+  - **D77** `test-harness/README.md:200-205` says the reduced Rust/C#/Java
+    samples implement the three legacy cases and `:313-318` says the golden
+    suite runs unchanged against C# and Java; `scripts/test.ps1:305-331` gives
+    Rust and C# `--queries --case customer_types` only (no `--replay`) and Java
+    `--replay --queries --parameters` over the full eight cases. State that
+    Rust/C# implement `customer_types` and run the query tier, while Java runs
+    the eight cases and the replay wave.
+  - **D81** `samples/rust-sample/README.md:120-122` says `test.ps1` runs
+    `--replay --queries` against the C# and Java samples; `scripts/test.ps1:326-327`
+    shows C# is queries-only and Java runs `--replay --queries --parameters`.
+    Edit to: "runs the lifecycle and `--queries --case customer_types` against
+    this one, `--queries --case customer_types` against the C# starter, and
+    `--replay --queries --parameters` against Java."
+- Expected: apply in a docs change that includes `test-harness/` and `samples/`.
+- Needed: none blocking; operator or a follow-up docs task.
+
 ### 2026-12-14 — Java query wave covers the extended fixture locally; the required CI bar stays pinned — resolved (2026-12-14, `java-strict-acceptance`)
 - Found by: architect, while `java-query-fixture-coverage`
 - Observed: the Java sample's `QueryCatalog` now answers all eight checked-in
@@ -145,6 +203,9 @@ driver behavior to resolve an item silently.
   scheduled epic. The 2026-12-12 "Performance-gate promotion to a required CI
   check" item is resolved in `0-perf-core` (ADR 0016 §4/§5); only the nightly
   DM perf job is scheduled inside the epic.
+- Resolved in part 2026-12-14: the seam ADR, sample interfaces, `CsvBackend`
+  seam, H2 backend, and H2 default flip landed (see the 2026-12-14 entries
+  above); only `java-strict-acceptance` remains.
 
 ### 2026-12-12 — ADR 0015 starter tier wording conflicts with the skip rule — open
 - Found by: architect, while `0-rust-starter`

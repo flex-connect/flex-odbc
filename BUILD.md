@@ -216,7 +216,7 @@ No build flag or extra dependency is needed: the OAuth2 HTTP client uses the
 That script builds the release driver, the mock sidecar, and the samples, runs
 `cargo test --workspace --exclude flex-odbc-perf -- --test-threads=1`, and
 verifies with
-`dumpbin /exports` that all 91 ODBC entrypoints listed in
+`dumpbin /exports` that all 92 ODBC entrypoints listed in
 `sdk/abi-tests/exported-symbols.txt` are exported. It then runs the harness
 golden tiers: the lifecycle plus `--queries --case customer_types` against the
 Rust starter, the strict tiers against Java, and the unified-versus-alias
@@ -501,13 +501,15 @@ every file must be passed to codegen, not just `driver.proto`.
 - `samples/csharp-sample` — a working C# sidecar (requires .NET 10). It is the
   reduced CSV starter: one `customer_types` query and `HYC00` elsewhere.
   `src/Program.cs` is the entry point, and `Server/Grpc*.cs` is the gRPC server.
-- `samples/java-sample` — a working Java sidecar with a CSV-backed backend
-  (requires JDK 21 and Maven). `dev.flexconnect.odbc.Main` is the shaded jar's
+- `samples/java-sample` — a working Java sidecar whose default backend is H2
+  seeded from the CSV fixture (CSV remains selectable; requires JDK 21 and
+  Maven). `dev.flexconnect.odbc.Main` is the shaded jar's
   entry point, and `server/Grpc*.java` is the gRPC server.
 
 All three sample sources share one layout: `model` (protobuf-free domain and
 query evaluation), `data` (CSV loading), `view` (protobuf projection and
-response construction), `backend` (the implementer surface and CSV backend),
+response construction), `backend` (the implementer surface, seam, and CSV/H2
+backends),
 `controller` (request routing and handlers), and `server` (the gRPC service).
 Each language's entry point only wires these together, and each sample serves
 gRPC over TLS. The harness starts each sample as a gRPC server with minted PKI;

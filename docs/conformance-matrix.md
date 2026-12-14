@@ -166,7 +166,7 @@ differ from a strict reading or are not exercised by a capture; each is in
   information. ADR 0005 §6 keeps the merge; recorded in `docs/deferred.md`.
 - Parameter conversions outside the implemented matrix (approximate-to-decimal,
   date/time targets, binary values) are `HYC00`.
-- `SQL_C_WCHAR` in `SQLBindCol` is Phase 5; thirty wide entrypoints —
+- `SQL_C_WCHAR` in `SQLBindCol` is implemented; thirty wide entrypoints —
   `SQLDriverConnectW`, `SQLConnectW`,
   `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
   `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
