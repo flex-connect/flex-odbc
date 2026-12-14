@@ -163,8 +163,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
   blocked task"; `docs/queue-progress.md:172-180` says only `-Unblock` returns
   an operator block to the queue and resets attempts. `scripts/queue-control.ps1:775-791`
   sets `status=pending` for any task with no `done` or `claimed` check, unlike
-  `Set-TaskBlocked:608-613`, `Set-TaskDone:622-627`, and `-Remove:831-833`; the
-  self-test (`:708-714`) unblocks only a blocked task.
+  `scripts/queue-runner.ps1:608-613` (`Set-TaskBlocked`), `:621-627`
+  (`Set-TaskDone`), and `scripts/queue-control.ps1:831-833` (`-Remove`); the
+  self-test (`scripts/queue-control.ps1:708-714`) unblocks only a blocked task.
 - Problem: `-Unblock` can reopen a `done` task or clear a live `claimed` task
   out from under an in-flight runner, producing a double claim. No document
   states this bound.
@@ -210,9 +211,11 @@ through the normal roles; this task does not queue follow-ups (the dependent
 
 - Evidence: `docs/agent-changes/queue-checkpoint-command.md:96-109` (§2b) gives
   a "before" block for `.claude/agents/task-architect.md:70-71`, but that range
-  now holds the `reviewed` bullet; the `blocked` text is at `:82-85`. The inline
-  `:58-67` reference is stale (reviewed is `:70-79`), and the `:33-36` anchor
-  points at `task-coder.md`, not `task-architect.md`.
+  now holds the `reviewed` bullet; the `blocked` text is at `:82-85`. The record
+  is stale in three more places: the inline `:58-67` reference (reviewed is
+  `:70-79`); §1's `task-coder.md:33-36` "before" block, which now sits at
+  `:38-45`; and §2's `task-architect.md:17-28` "before" block, which is already
+  applied (the tree now uses `queue-control.ps1`).
 - Problem: applying the record verbatim will fail to match and leave the host
   text unretargeted.
 - Smallest fix: refresh the "before" blocks and line anchors in the record when
