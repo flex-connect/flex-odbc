@@ -47,9 +47,16 @@ SQL that a replayed call carries — scenario step text and a query case's
 - ODBC escapes (`{d ...}`, `{t ...}`, `{ts ...}`, `{fn ...}`, `{oj ...}`) are
   the standard form for their constructs and are in scope; sidecars must accept
   them. Do not unwrap or spell around them.
-- A SQL Server type name is allowed only where it is the server's only way to
-  produce the ODBC type under test (`BIT` for `SQL_BIT`, `DATETIME` for
-  `SQL_TIMESTAMP`). Say why in the spec.
+- Spell a type in its ANSI/ODBC form, not the server's. `BOOLEAN` is the ANSI
+  name for ODBC `SQL_BIT`, and `TIMESTAMP` for `SQL_TIMESTAMP`; `SQL_BIT` is an
+  ODBC type code, not a SQL type name. Where the capture server has no ANSI
+  spelling — SQL Server has no `BOOLEAN`, and its `TIMESTAMP` is `ROWVERSION`
+  (binary) — use the ODBC escape: `{fn CONVERT(expr, SQL_BIT)}` normalizes to
+  `CAST(expr AS BOOLEAN)`, and `{ts '...'}` or `{fn CONVERT(expr,
+  SQL_TIMESTAMP)}` gives the timestamp form.
+- A server type name is allowed only in capture-side setup/DDL (a table column
+  cannot be declared with an escape) or where the server has no ANSI/ODBC
+  spelling at all. Say why in the spec.
 - T-SQL is allowed in a `role: "setup"` step that establishes capture state:
   the matcher skips it, so it is never replayed.
 
