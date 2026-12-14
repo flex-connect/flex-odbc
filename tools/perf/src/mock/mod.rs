@@ -18,6 +18,7 @@ use flex_odbc::ipc::trust_roots::TrustRootsGuard;
 use flex_odbc_test_support::{DllTrustRootsGuard, DriverConfigFixture, GrpcCommandServer};
 
 use crate::cli::{Options, TransportChoice};
+use crate::dm;
 use crate::machine;
 use crate::report::{self, PhaseReport, PhaseSamples};
 
@@ -51,6 +52,14 @@ pub fn run(options: &Options) -> Result<u8, String> {
         return Err("--target mock requires a transport".to_owned());
     };
 
+    // The trust seam names the registered driver DLL; a missing value is an
+    // error before the sidecar child is spawned or a certificate is minted.
+    let is_dm = matches!(transport_choice, TransportChoice::Dm);
+    if is_dm {
+        dm::require_environment_dll()?;
+    }
+    let connection_text = workload::connection_text(transport_choice, options.dsn.as_deref());
+
     let exe = std::env::current_exe()
         .map_err(|error| format!("could not locate the benchmark binary: {error}"))?;
     let command = format!("\"{}\" --serve", exe.display());
@@ -78,6 +87,10 @@ pub fn run(options: &Options) -> Result<u8, String> {
             dll_trust = Some(DllTrustRootsGuard::install_for(path, &certificate)?);
             Box::new(client::Dll::load(path)?)
         }
+        TransportChoice::Dm => {
+            dll_trust = Some(DllTrustRootsGuard::for_environment(&certificate)?);
+            Box::new(dm::client::Dm::load()?)
+        }
     };
 
     let fixture = DriverConfigFixture::new();
@@ -92,17 +105,28 @@ pub fn run(options: &Options) -> Result<u8, String> {
     let mut machine_tag = machine::detect();
     machine_tag.target = Some("mock".to_owned());
     machine_tag.transport = Some(transport_choice.name().to_owned());
+    if is_dm {
+        machine_tag.dm_version = Some(dm::registry::dm_version());
+        machine_tag.driver_registered = Some(dm::registry::driver_registered(
+            options.dsn.as_deref().expect("--dm requires --dsn"),
+        ));
+    }
 
     // A failed ODBC call aborts the phase run as an error, not an unwind, so
     // the process exits 1 and the guards below still drop to reap the child.
     let samples = capture_panic(|| {
         let mut samples = workload::run(
             transport.as_ref(),
+            &connection_text,
             options.iterations,
             options.warmup,
             options.environments,
         );
-        samples.extend(scan::run(transport.as_ref(), options.scan_rows));
+        samples.extend(scan::run(
+            transport.as_ref(),
+            &connection_text,
+            options.scan_rows,
+        ));
         samples
     })?;
     debug_assert_eq!(samples.len(), PHASES.len());

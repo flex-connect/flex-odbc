@@ -115,11 +115,15 @@ fn scan_bindcol_page(transport: &dyn Transport, dbc: SQLHDBC, scan_rows: usize) 
 }
 
 /// Run the four scan phases in report order on a fresh connection.
-pub fn run(transport: &dyn Transport, scan_rows: usize) -> Vec<PhaseSamples> {
+pub fn run(
+    transport: &dyn Transport,
+    connection_text: &[u8],
+    scan_rows: usize,
+) -> Vec<PhaseSamples> {
     let env = alloc_env(transport);
     set_odbc3(transport, env);
     let dbc = alloc_dbc(transport, env);
-    driver_connect(transport, dbc);
+    driver_connect(transport, dbc, connection_text);
 
     let phases = vec![
         scan_getdata_call(transport, dbc, scan_rows),

@@ -4,10 +4,11 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-/// The fields recorded for every run. `dm_version` and `driver_registered`
-/// are reserved for the later Driver Manager transport and stay absent in
-/// local mode; `target` and `transport` are present only for a mock or sidecar
-/// run, and `sidecar` only for a sidecar run.
+/// The fields recorded for every run. `target` and `transport` are present only
+/// for a mock or sidecar run, and `sidecar` only for a sidecar run. A
+/// Driver Manager (`--dm`) run adds `dm_version`, the loaded `odbc32.dll` file
+/// version, and `driver_registered`, whether the real ODBC keys resolve the
+/// DSN's driver to an existing DLL; both stay absent for every other transport.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineTag {
     pub os: String,

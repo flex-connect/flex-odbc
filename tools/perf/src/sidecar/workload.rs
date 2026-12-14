@@ -212,6 +212,7 @@ fn phase_handshake(transport: &dyn Transport, iterations: usize, warmup: usize) 
 fn phase_connect(
     transport: &dyn Transport,
     env: SQLHENV,
+    connection_text: &[u8],
     iterations: usize,
     warmup: usize,
 ) -> PhaseSamples {
@@ -221,7 +222,7 @@ fn phase_connect(
         || {},
         || {
             let dbc = alloc_dbc(transport, env);
-            driver_connect(transport, dbc);
+            driver_connect(transport, dbc, connection_text);
             check(transport.disconnect(dbc), "SQLDisconnect");
             check(
                 transport.free_handle(SQL_HANDLE_DBC, dbc),
@@ -462,11 +463,11 @@ fn phase_wide_info(
     }
 }
 
-fn one_env_cycle(transport: &dyn Transport) {
+fn one_env_cycle(transport: &dyn Transport, connection_text: &[u8]) {
     let env = alloc_env(transport);
     set_odbc3(transport, env);
     let dbc = alloc_dbc(transport, env);
-    driver_connect(transport, dbc);
+    driver_connect(transport, dbc, connection_text);
     check(transport.disconnect(dbc), "SQLDisconnect (parallel)");
     check(
         transport.free_handle(SQL_HANDLE_DBC, dbc),
@@ -480,6 +481,7 @@ fn one_env_cycle(transport: &dyn Transport) {
 
 fn phase_env_parallel(
     transport: &dyn Transport,
+    connection_text: &[u8],
     iterations: usize,
     warmup: usize,
     environments: usize,
@@ -492,7 +494,7 @@ fn phase_env_parallel(
             std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(environments);
                 for _ in 0..environments {
-                    handles.push(scope.spawn(|| one_env_cycle(transport)));
+                    handles.push(scope.spawn(|| one_env_cycle(transport, connection_text)));
                 }
                 for handle in handles {
                     if let Err(payload) = handle.join() {
@@ -513,6 +515,7 @@ fn phase_env_parallel(
 /// Run the eleven phases in report order.
 pub fn run(
     transport: &dyn Transport,
+    connection_text: &[u8],
     iterations: usize,
     warmup: usize,
     environments: usize,
@@ -522,11 +525,11 @@ pub fn run(
     let shared_env = alloc_env(transport);
     set_odbc3(transport, shared_env);
     let dbc = alloc_dbc(transport, shared_env);
-    driver_connect(transport, dbc);
+    driver_connect(transport, dbc, connection_text);
 
     let phases = vec![
         handshake,
-        phase_connect(transport, shared_env, iterations, warmup),
+        phase_connect(transport, shared_env, connection_text, iterations, warmup),
         phase_prepare(transport, dbc, iterations, warmup),
         phase_execute(transport, dbc, iterations, warmup),
         phase_getdata_row(transport, dbc, iterations, warmup),
@@ -535,7 +538,7 @@ pub fn run(
         phase_info_dbms(transport, dbc, iterations, warmup),
         phase_wide_exec_direct(transport, dbc, iterations, warmup),
         phase_wide_info(transport, dbc, iterations, warmup),
-        phase_env_parallel(transport, iterations, warmup, environments),
+        phase_env_parallel(transport, connection_text, iterations, warmup, environments),
     ];
 
     check(transport.disconnect(dbc), "SQLDisconnect (shared)");
