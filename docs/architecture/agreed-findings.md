@@ -185,11 +185,11 @@ so the finding stands unless the ADR is amended.
 - Evidence: `sdk/src/odbc/convert/to_c.rs:106-140` documents this as "The
   appendix's default C type for a concise SQL type" and is called with
   `column.type_code` (`:77-86`), yet the interval arms at `:125-137` are
-  `SQL_C_INTERVAL_*`. In ODBC 3.x `SQL_C_INTERVAL_*` is defined as an alias of
-  `SQL_INTERVAL_*` (=101–113); negative interval ids were ODBC 2.x. In this
-  tree the SQL interval ids (`sdk/src/odbc/convert/types.rs:43-55`) and the C
-  interval ids (`:80-92`) are both 101–113, so the match is behaviorally
-  correct, and unit tests assert those values (`:250,262`).
+  `SQL_C_INTERVAL_*`. ODBC 3.x pairs each interval SQL identifier with a
+  matching interval C identifier, and in this tree the SQL interval ids
+  (`sdk/src/odbc/convert/types.rs:43-55`) and the C interval ids (`:80-92`) are
+  both 101–113, so the match is behaviorally correct; unit tests assert those
+  values (`:250,262`).
 - Problem: the SQL-to-C default map is written in the C namespace and silently
   relies on the two namespaces sharing values (they legitimately do in ODBC
   3.x). A reader can mistake an SQL-code switch for a C-target switch, and a
