@@ -2644,7 +2644,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   the Import fixture reports 226 PASS (53 unasserted: the lost EXIT record),
   0 DIFF, 0 FAIL, and 2 PENDING; the PENDING set is only the two DM-screened
   `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)` calls. The DirectQuery fixture
-  reports 396 PASS / 0 unasserted / 2 PENDING the same way. The fixtures stay
+  reports 396 PASS (1 unasserted) / 2 PENDING the same way; the unasserted step
+  is the trailing fetch (`349-fetch`) of a parameterized statement whose row
+  count depends on bound values the trace does not record (curated
+  2026-12-14, task `java-power-bi-gaps`). The fixtures stay
   frozen and `knownMissingFunctions` still names the wide calls; both trace
   specs pin the counts. The catalog-thread follow-up below remains open.
 - Option B outline (if taken): (1) let `extract` take the catalog-thread ids
@@ -6166,3 +6169,25 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   the `special-columns-fail` mapping through the DLL. The ANSI host code path
   is unchanged.
 
+
+## Power BI replay gaps (Phase 0)
+
+### 2026-12-14 — Java sample decimal scale and SQL_ALL_CATALOGS; host-normalizer hypothesis ruled out
+- Found by: tester, while pinning the remaining gaps after `java-h2-arbitrary-sql`
+  (#614) and `java-catalog-identity` (#618), task `java-power-bi-gaps`.
+- Observed: DirectQuery replay against the Java sidecar reported four
+  `SQLGetData(SQL_C_DOUBLE)` DIFFs on C2 (`HY000` decimal scale `-1`) and one
+  catalog DIFF (`SQLTablesW("%", "", "", "")` returned `SQL_NO_DATA`); see
+  `docs/test-specs/phase-0/java-power-bi-gaps.md`.
+- Diagnosis: the C2 type difference was initially suspected to be a host
+  normalizer gap, where `SQLExecDirectW` with
+  `sum({ fn convert("quantity", SQL_FLOAT) })` would forward the nested escape
+  unchanged. That is not the behavior on this branch:
+  `sdk/src/odbc/sql_normalize/mappings.rs` maps `fn convert(expr, sql_float)`
+  to `CAST(expr AS DOUBLE PRECISION)` recursively, and H2's `SUM` over that
+  expression returns a `DECIMAL` column with `decimal_digits` 0 and a value
+  scale of `-1`. The sample's decimal normalization is the fix.
+- Decision: no host change and no lane-1 host-normalizer task. The sample
+  normalizes every decimal cell to its column's `decimal_digits`, its
+  `TableCatalog` returns the SQL_ALL_CATALOGS row, and the DirectQuery fixture
+  unasserts the parameter-dependent `349-fetch` tail. No item is deferred.

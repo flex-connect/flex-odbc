@@ -6014,10 +6014,6 @@
           "call": "SQLFetch",
           "args": {
             "handle": "stmt"
-          },
-          "expect": {
-            "returnCode": 100,
-            "returnName": "SQL_NO_DATA_FOUND"
           }
         },
         {

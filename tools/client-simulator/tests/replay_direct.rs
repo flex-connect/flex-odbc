@@ -251,7 +251,7 @@ fn checked_in_power_bi_direct_query_fixture_replays_against_the_mock() {
     );
     assert_eq!(counts.pass, 396, "the documented PASS count drifted");
     assert_eq!(
-        counts.unasserted, 0,
+        counts.unasserted, 1,
         "the documented unasserted count drifted"
     );
     assert_eq!(counts.pending, 2, "the documented PENDING count drifted");

@@ -75,6 +75,48 @@ class CatalogIdentityTest {
         assertTrue(TableCatalog.rows(new TableFilters(null, null, "", null)).isEmpty());
     }
 
+    /**
+     * The reference's SQL_ALL_CATALOGS enumeration: the catalog filter is
+     * {@code "%"} and the schema and table filters are empty strings. The
+     * result lists the data source's catalogs, and every column except
+     * TABLE_CAT is NULL.
+     */
+    @Test
+    void allCatalogsReturnsTheSingleCatalogRow() {
+        // TableType is not part of the reference's enumeration condition.
+        for (String tableType : new String[] {"", "TABLE", null}) {
+            List<DataRow> rows = TableCatalog.rows(
+                new TableFilters("%", "", "", tableType));
+
+            assertEquals(1, rows.size(), "tableType [" + tableType + "]");
+            assertEquals(CATALOG, text(rows.get(0).cells().get(0)));
+            assertEquals(DataCell.NULL, rows.get(0).cells().get(1));
+            assertEquals(DataCell.NULL, rows.get(0).cells().get(2));
+            assertEquals(DataCell.NULL, rows.get(0).cells().get(3));
+            assertEquals(DataCell.NULL, rows.get(0).cells().get(4));
+        }
+    }
+
+    /**
+     * The enumeration needs the exact catalog/schema/table names: the catalog
+     * {@code "%"}, an empty-string schema, and an empty-string table. Any
+     * other shape keeps the ordinary pattern/value-list semantics already
+     * pinned above.
+     */
+    @Test
+    void catalogEnumerationNeedsTheEmptySchemaAndTableNames() {
+        assertEquals(2, TableCatalog.rows(
+            new TableFilters("%", null, null, null)).size());
+        assertEquals(2, TableCatalog.rows(
+            new TableFilters("%", "dbo", null, "")).size());
+        assertTrue(TableCatalog.rows(
+            new TableFilters("%", "", "customers", "")).isEmpty());
+        assertTrue(TableCatalog.rows(
+            new TableFilters("", "", "", "")).isEmpty());
+        assertTrue(TableCatalog.rows(
+            new TableFilters("flex%", "", "", "")).isEmpty());
+    }
+
     // SQLColumns
 
     @Test
