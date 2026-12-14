@@ -1,23 +1,36 @@
 package dev.flexconnect.odbc.backend;
 
+import dev.flexconnect.odbc.backend.seam.BackendException;
+import dev.flexconnect.odbc.backend.seam.Connection;
+import dev.flexconnect.odbc.backend.seam.ConnectionFactory;
+import dev.flexconnect.odbc.backend.seam.InfoValue;
+import dev.flexconnect.odbc.backend.seam.QueryResult;
+import dev.flexconnect.odbc.backend.seam.Statement;
 import dev.flexconnect.odbc.controller.SessionBackend;
 import dev.flexconnect.odbc.model.ColumnFilters;
 import dev.flexconnect.odbc.model.ColumnPrivilegeFilters;
+import dev.flexconnect.odbc.model.DataPage;
+import dev.flexconnect.odbc.model.DataRow;
 import dev.flexconnect.odbc.model.ForeignKeyFilters;
 import dev.flexconnect.odbc.model.PrimaryKeyFilters;
 import dev.flexconnect.odbc.model.ProcedureColumnsFilters;
 import dev.flexconnect.odbc.model.ProceduresFilters;
+import dev.flexconnect.odbc.model.QueryCatalog;
+import dev.flexconnect.odbc.model.ResultSchema;
 import dev.flexconnect.odbc.model.SpecialColumnFilters;
 import dev.flexconnect.odbc.model.StatisticsFilters;
 import dev.flexconnect.odbc.model.TableFilters;
 import dev.flexconnect.odbc.model.TablePrivilegeFilters;
 import dev.flexconnect.odbc.proto.AnonymousAuth;
+import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.BasicAuth;
 import dev.flexconnect.odbc.proto.Cell;
+import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.IntegratedAuth;
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.OperationStatus;
 import dev.flexconnect.odbc.proto.Parameter;
 import dev.flexconnect.odbc.proto.Value;
 import dev.flexconnect.odbc.support.TestData;
@@ -26,15 +39,17 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Wire parity for the H2 default flip (ADR 0015 section 2, ADR 0018 sections 1
- * and 7). {@link H2Backend} extends {@link CsvBackend}, so one constructed H2
- * backend serves the unchanged {@code SidecarBackend} surface the gRPC router
- * dispatches on. Every request sequence below runs through a fresh CSV backend
- * and a fresh H2 backend; the full protobuf replies must match except for the
- * one intentional sample-name difference.
+ * Seam-versus-wire parity and wire policy for the H2-only Java sample (ADR 0015
+ * section 2, ADR 0018 sections 1, 5, and 7). {@link H2Backend} serves both the
+ * sample {@link ConnectionFactory} seam and the unchanged {@code SidecarBackend}
+ * surface the gRPC router dispatches on. Query and catalog results are compared
+ * across the two surfaces of one H2 instance; the wire-only behaviors (prepare,
+ * attributes, batches, static cursors, DML counts, connect/authentication, and
+ * get_info) keep their exact SQLSTATE and reply policy.
  */
 class WireBackendParityTest {
     private static final String CONNECTION_STRING = "DSN=mock";
@@ -64,7 +79,7 @@ class WireBackendParityTest {
     private static final ColumnPrivilegeFilters CUSTOMERS_COLUMN_PRIVILEGES =
         new ColumnPrivilegeFilters(null, null, "customers", null);
 
-    /** The normalized ANSI text both backends answer identically. */
+    /** The normalized ANSI text the seam and the wire answer identically. */
     private static final List<String> PARITY_QUERIES = List.of(
         "select customer_id from customers order by customer_id",
         "select name from customers order by customer_id",
@@ -99,381 +114,473 @@ class WireBackendParityTest {
             + " update customers set name = name where customer_id <= 2;"
             + " select name from customers order by customer_id";
 
-    /**
-     * The H2 backend as the wire surface. Until it extends {@link CsvBackend},
-     * test compilation fails only on this conversion and on the selector in
-     * {@code BackendSelectionTest}.
-     */
-    private static SessionBackend wire(H2Backend backend) {
-        return backend;
-    }
-
-    @FunctionalInterface
-    private interface Scenario {
-        List<Object> run(SessionBackend backend);
-    }
-
-    private static void assertParity(Scenario scenario) {
-        CsvBackend csv = CsvBackend.load(TestData.dataDir());
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
-        SessionBackend h2Wire = wire(h2);
-        try {
-            assertEquals(scenario.run(csv), scenario.run(h2Wire));
-        } finally {
-            csv.freeEnv();
-            h2Wire.freeEnv();
-            h2.close();
-        }
-    }
-
     @Test
-    void execDirectMatchesTheCsvWireAcrossAcceptedQueries() {
-        assertParity(WireBackendParityTest::execDirectScenario);
-    }
-
-    @Test
-    void catalogCallsMatchTheCsvWire() {
-        assertParity(WireBackendParityTest::catalogScenario);
-    }
-
-    @Test
-    void prepareExecuteAndDescribeParamMatchTheCsvWire() {
-        assertParity(WireBackendParityTest::prepareExecuteScenario);
-    }
-
-    @Test
-    void statementAndConnectionAttributesMatchTheCsvWire() {
-        assertParity(WireBackendParityTest::attributeScenario);
-    }
-
-    @Test
-    void moreResultsMatchesTheCsvWireForDirectAndPreparedBatches() {
-        assertParity(WireBackendParityTest::moreResultsScenario);
-    }
-
-    @Test
-    void staticCursorAndStartRowMatchTheCsvWire() {
-        assertParity(WireBackendParityTest::staticCursorScenario);
-    }
-
-    @Test
-    void searchedDmlAndNonQueryMatchTheCsvWire() {
-        assertParity(WireBackendParityTest::dmlScenario);
-    }
-
-    @Test
-    void connectAndAuthValidationMatchTheCsvWire() {
-        assertParity(WireBackendParityTest::connectScenario);
-    }
-
-    @Test
-    void getInfoMatchesExceptTheSampleName() {
-        CsvBackend csv = CsvBackend.load(TestData.dataDir());
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
-        SessionBackend h2Wire = wire(h2);
-        try {
-            Wire csvWire = new Wire(csv);
-            Wire h2Connection = new Wire(h2Wire);
-            try {
-                GetInfoResponse csvName = csv.getInfo(csvWire.connectionId, 17);
-                GetInfoResponse h2Name = h2Wire.getInfo(h2Connection.connectionId, 17);
-                assertEquals(csvName.getSuccess(), h2Name.getSuccess());
-                assertEquals(csvName.getSqlState(), h2Name.getSqlState());
-                assertEquals("flex-odbc CSV sample", csvName.getText());
-                assertEquals("flex-odbc H2 sample", h2Name.getText());
-
-                GetInfoResponse csvVersion = csv.getInfo(csvWire.connectionId, 18);
-                GetInfoResponse h2Version = h2Wire.getInfo(h2Connection.connectionId, 18);
-                assertEquals(csvVersion, h2Version);
-                assertEquals("0.1.0", h2Version.getText());
-
-                GetInfoResponse csvUnsupported = csv.getInfo(csvWire.connectionId, 9999);
-                GetInfoResponse h2Unsupported = h2Wire.getInfo(h2Connection.connectionId, 9999);
-                assertEquals(csvUnsupported, h2Unsupported);
-                assertEquals("HYC00", h2Unsupported.getSqlState());
-            } finally {
-                csvWire.close();
-                h2Connection.close();
-            }
-        } finally {
-            csv.freeEnv();
-            h2Wire.freeEnv();
-            h2.close();
-        }
-    }
-
-    private static List<Object> execDirectScenario(SessionBackend backend) {
-        List<Object> replies = new ArrayList<>();
-        Wire wire = new Wire(backend);
+    void execDirectMatchesTheSeamAcrossAcceptedQueries() throws BackendException {
+        H2Backend backend = H2Backend.load(TestData.dataDir());
         try {
             for (String sql : PARITY_QUERIES) {
-                OperationResponse page = backend.execDirect(
-                    wire.connectionId, STATEMENT_ID, sql, List.of(), MAX_ROWS, false, 0);
-                replies.add(page);
-                while (page.getSuccess() && page.getPage().getHasMore()) {
-                    page = backend.fetch(
-                        wire.connectionId, STATEMENT_ID, MAX_ROWS, 0, 0, 0);
-                    replies.add(page);
-                }
+                Collected seam = collectSeam(backend, sql);
+                Collected wire = collectWire(backend, sql);
+
+                assertEquals(QueryCatalog.lookup(sql).schema(), seam.schema(), sql);
+                assertEquals(seam.schema(), wire.schema(), sql);
+                assertEquals(seam.rows(), wire.rows(), sql);
+                assertEquals(seam.hasMore(), wire.hasMore(), sql);
+                assertEquals(seam.firstRows(), wire.firstRows(), sql);
+                assertEquals(seam.rowCounts(), wire.rowCounts(), sql);
             }
-            replies.add(backend.freeStmt(wire.connectionId, STATEMENT_ID));
         } finally {
-            wire.close();
+            backend.close();
         }
-        return replies;
     }
 
-    private static List<Object> catalogScenario(SessionBackend backend) {
-        List<Object> replies = new ArrayList<>();
-        Wire wire = new Wire(backend);
-        long connectionId = wire.connectionId;
+    @Test
+    void catalogCallsMatchTheSeam() throws BackendException {
+        H2Backend backend = H2Backend.load(TestData.dataDir());
         try {
-            replies.addAll(drain(backend, connectionId, backend.getTables(
-                connectionId, STATEMENT_ID,
-                TABLES.catalog(), TABLES.schema(), TABLES.table(), TABLES.tableType(),
-                MAX_ROWS)));
-            replies.addAll(drain(backend, connectionId, backend.getColumns(
-                connectionId, STATEMENT_ID,
-                CUSTOMERS_COLUMNS.catalog(), CUSTOMERS_COLUMNS.schema(),
-                CUSTOMERS_COLUMNS.table(), CUSTOMERS_COLUMNS.column(), MAX_ROWS)));
-            replies.addAll(drain(backend, connectionId, backend.getPrimaryKeys(
-                connectionId, STATEMENT_ID,
-                CUSTOMERS_PRIMARY_KEY.catalog(), CUSTOMERS_PRIMARY_KEY.schema(),
-                CUSTOMERS_PRIMARY_KEY.table(), MAX_ROWS)));
-            replies.addAll(drain(backend, connectionId, backend.getForeignKeys(
-                connectionId, STATEMENT_ID,
-                ORDERS_TO_CUSTOMERS.pkCatalog(), ORDERS_TO_CUSTOMERS.pkSchema(),
-                ORDERS_TO_CUSTOMERS.pkTable(), ORDERS_TO_CUSTOMERS.fkCatalog(),
-                ORDERS_TO_CUSTOMERS.fkSchema(), ORDERS_TO_CUSTOMERS.fkTable(), MAX_ROWS)));
-            replies.addAll(drain(backend, connectionId, backend.getStatistics(
-                connectionId, STATEMENT_ID,
-                CUSTOMERS_STATISTICS.catalog(), CUSTOMERS_STATISTICS.schema(),
-                CUSTOMERS_STATISTICS.table(), CUSTOMERS_STATISTICS.unique(),
-                CUSTOMERS_STATISTICS.reserved(), MAX_ROWS)));
-            replies.addAll(drain(backend, connectionId, backend.getSpecialColumns(
-                connectionId, STATEMENT_ID,
-                CUSTOMERS_SPECIAL_COLUMNS.catalog(), CUSTOMERS_SPECIAL_COLUMNS.schema(),
-                CUSTOMERS_SPECIAL_COLUMNS.table(), CUSTOMERS_SPECIAL_COLUMNS.identifierType(),
-                CUSTOMERS_SPECIAL_COLUMNS.scope(), CUSTOMERS_SPECIAL_COLUMNS.nullable(),
-                MAX_ROWS)));
-            replies.addAll(drain(backend, connectionId, backend.getProcedures(
-                connectionId, STATEMENT_ID,
-                PROCEDURES.catalog(), PROCEDURES.schema(), PROCEDURES.proc(), MAX_ROWS)));
-            replies.addAll(drain(backend, connectionId, backend.getProcedureColumns(
-                connectionId, STATEMENT_ID,
-                PROCEDURE_COLUMNS.catalog(), PROCEDURE_COLUMNS.schema(),
-                PROCEDURE_COLUMNS.proc(), PROCEDURE_COLUMNS.column(), MAX_ROWS)));
-            replies.addAll(drain(backend, connectionId, backend.getTablePrivileges(
-                connectionId, STATEMENT_ID,
-                TABLE_PRIVILEGES.catalog(), TABLE_PRIVILEGES.schema(),
-                TABLE_PRIVILEGES.table(), MAX_ROWS)));
-            replies.addAll(drain(backend, connectionId, backend.getColumnPrivileges(
-                connectionId, STATEMENT_ID,
-                CUSTOMERS_COLUMN_PRIVILEGES.catalog(), CUSTOMERS_COLUMN_PRIVILEGES.schema(),
-                CUSTOMERS_COLUMN_PRIVILEGES.table(), CUSTOMERS_COLUMN_PRIVILEGES.column(),
-                MAX_ROWS)));
+            assertCatalogParity(backend, "tables",
+                statement -> statement.tables(TABLES, MAX_ROWS),
+                (wire, connectionId) -> wire.getTables(
+                    connectionId, STATEMENT_ID,
+                    TABLES.catalog(), TABLES.schema(), TABLES.table(),
+                    TABLES.tableType(), MAX_ROWS),
+                2);
+            assertCatalogParity(backend, "columns",
+                statement -> statement.columns(CUSTOMERS_COLUMNS, MAX_ROWS),
+                (wire, connectionId) -> wire.getColumns(
+                    connectionId, STATEMENT_ID,
+                    CUSTOMERS_COLUMNS.catalog(), CUSTOMERS_COLUMNS.schema(),
+                    CUSTOMERS_COLUMNS.table(), CUSTOMERS_COLUMNS.column(), MAX_ROWS),
+                7);
+            assertCatalogParity(backend, "primaryKeys",
+                statement -> statement.primaryKeys(CUSTOMERS_PRIMARY_KEY, MAX_ROWS),
+                (wire, connectionId) -> wire.getPrimaryKeys(
+                    connectionId, STATEMENT_ID,
+                    CUSTOMERS_PRIMARY_KEY.catalog(), CUSTOMERS_PRIMARY_KEY.schema(),
+                    CUSTOMERS_PRIMARY_KEY.table(), MAX_ROWS),
+                1);
+            assertCatalogParity(backend, "foreignKeys",
+                statement -> statement.foreignKeys(ORDERS_TO_CUSTOMERS, MAX_ROWS),
+                (wire, connectionId) -> wire.getForeignKeys(
+                    connectionId, STATEMENT_ID,
+                    ORDERS_TO_CUSTOMERS.pkCatalog(), ORDERS_TO_CUSTOMERS.pkSchema(),
+                    ORDERS_TO_CUSTOMERS.pkTable(), ORDERS_TO_CUSTOMERS.fkCatalog(),
+                    ORDERS_TO_CUSTOMERS.fkSchema(), ORDERS_TO_CUSTOMERS.fkTable(), MAX_ROWS),
+                1);
+            assertCatalogParity(backend, "statistics",
+                statement -> statement.statistics(CUSTOMERS_STATISTICS, MAX_ROWS),
+                (wire, connectionId) -> wire.getStatistics(
+                    connectionId, STATEMENT_ID,
+                    CUSTOMERS_STATISTICS.catalog(), CUSTOMERS_STATISTICS.schema(),
+                    CUSTOMERS_STATISTICS.table(), CUSTOMERS_STATISTICS.unique(),
+                    CUSTOMERS_STATISTICS.reserved(), MAX_ROWS),
+                2);
+            assertCatalogParity(backend, "specialColumns",
+                statement -> statement.specialColumns(CUSTOMERS_SPECIAL_COLUMNS, MAX_ROWS),
+                (wire, connectionId) -> wire.getSpecialColumns(
+                    connectionId, STATEMENT_ID,
+                    CUSTOMERS_SPECIAL_COLUMNS.catalog(), CUSTOMERS_SPECIAL_COLUMNS.schema(),
+                    CUSTOMERS_SPECIAL_COLUMNS.table(),
+                    CUSTOMERS_SPECIAL_COLUMNS.identifierType(),
+                    CUSTOMERS_SPECIAL_COLUMNS.scope(), CUSTOMERS_SPECIAL_COLUMNS.nullable(),
+                    MAX_ROWS),
+                1);
+            assertCatalogParity(backend, "procedures",
+                statement -> statement.procedures(PROCEDURES, MAX_ROWS),
+                (wire, connectionId) -> wire.getProcedures(
+                    connectionId, STATEMENT_ID,
+                    PROCEDURES.catalog(), PROCEDURES.schema(), PROCEDURES.proc(), MAX_ROWS),
+                2);
+            assertCatalogParity(backend, "procedureColumns",
+                statement -> statement.procedureColumns(PROCEDURE_COLUMNS, MAX_ROWS),
+                (wire, connectionId) -> wire.getProcedureColumns(
+                    connectionId, STATEMENT_ID,
+                    PROCEDURE_COLUMNS.catalog(), PROCEDURE_COLUMNS.schema(),
+                    PROCEDURE_COLUMNS.proc(), PROCEDURE_COLUMNS.column(), MAX_ROWS),
+                2);
+            assertCatalogParity(backend, "tablePrivileges",
+                statement -> statement.tablePrivileges(TABLE_PRIVILEGES, MAX_ROWS),
+                (wire, connectionId) -> wire.getTablePrivileges(
+                    connectionId, STATEMENT_ID,
+                    TABLE_PRIVILEGES.catalog(), TABLE_PRIVILEGES.schema(),
+                    TABLE_PRIVILEGES.table(), MAX_ROWS),
+                10);
+            assertCatalogParity(backend, "columnPrivileges",
+                statement -> statement.columnPrivileges(CUSTOMERS_COLUMN_PRIVILEGES, MAX_ROWS),
+                (wire, connectionId) -> wire.getColumnPrivileges(
+                    connectionId, STATEMENT_ID,
+                    CUSTOMERS_COLUMN_PRIVILEGES.catalog(),
+                    CUSTOMERS_COLUMN_PRIVILEGES.schema(),
+                    CUSTOMERS_COLUMN_PRIVILEGES.table(),
+                    CUSTOMERS_COLUMN_PRIVILEGES.column(), MAX_ROWS),
+                28);
         } finally {
-            wire.close();
+            backend.close();
         }
-        return replies;
     }
 
-    private static List<Object> prepareExecuteScenario(SessionBackend backend) {
-        List<Object> replies = new ArrayList<>();
-        Wire wire = new Wire(backend);
-        long connectionId = wire.connectionId;
-        try {
-            replies.add(backend.prepare(
-                connectionId, STATEMENT_ID,
-                "select customer_id, name from customers order by customer_id"));
-            replies.addAll(drain(backend, connectionId, backend.execute(
-                connectionId, STATEMENT_ID, List.of(), MAX_ROWS)));
+    @Test
+    void prepareExecuteAndDescribeParamKeepTheWirePolicy() {
+        onWire(wire -> {
+            long connectionId = wire.connectionId;
+            assertTrue(wire.backend().prepare(connectionId, STATEMENT_ID,
+                "select customer_id, name from customers order by customer_id").getSuccess());
+            OperationResponse first = wire.backend().execute(
+                connectionId, STATEMENT_ID, List.of(), MAX_ROWS);
+            assertTrue(first.getSuccess());
+            assertEquals(2, first.getResult().getColumnsCount());
+            assertEquals(MAX_ROWS, first.getPage().getRowsCount());
+            drain(wire.backend(), connectionId, first);
 
-            replies.add(backend.prepare(
-                connectionId, STATEMENT_ID,
-                "select name from customers where customer_id = ?"));
-            replies.add(backend.describeParam(connectionId, STATEMENT_ID, 1));
-            replies.add(backend.describeParam(connectionId, STATEMENT_ID, 2));
-            replies.add(backend.describeParam(connectionId, UNPREPARED_STATEMENT_ID, 1));
-            replies.addAll(drain(backend, connectionId, backend.execute(
-                connectionId, STATEMENT_ID, List.of(integerParameter(2)), MAX_ROWS)));
-        } finally {
-            wire.close();
-        }
-        return replies;
+            assertTrue(wire.backend().prepare(connectionId, STATEMENT_ID,
+                "select name from customers where customer_id = ?").getSuccess());
+            DescribeParamResponse marker =
+                wire.backend().describeParam(connectionId, STATEMENT_ID, 1);
+            assertTrue(marker.getSuccess());
+            assertEquals(12, marker.getParameter().getDataType());
+            assertEquals(10L, marker.getParameter().getColumnSize());
+            assertEquals(0, marker.getParameter().getDecimalDigits());
+            assertEquals(1, marker.getParameter().getNullable());
+            assertEquals("07009",
+                wire.backend().describeParam(connectionId, STATEMENT_ID, 2).getSqlState());
+            assertEquals("HY010",
+                wire.backend().describeParam(
+                    connectionId, UNPREPARED_STATEMENT_ID, 1).getSqlState());
+
+            OperationResponse executed = wire.backend().execute(
+                connectionId, STATEMENT_ID, List.of(integerParameter(2)), MAX_ROWS);
+            assertTrue(executed.getSuccess());
+            assertEquals("Bob",
+                executed.getPage().getRows(0).getCells(0).getValue().getText());
+            return List.of();
+        });
     }
 
-    private static List<Object> attributeScenario(SessionBackend backend) {
-        List<Object> replies = new ArrayList<>();
-        Wire wire = new Wire(backend);
-        long connectionId = wire.connectionId;
-        try {
-            replies.add(backend.setAttribute(
-                connectionId, STATEMENT_ID, SQL_ATTR_NOSCAN, 1L));
-            replies.add(backend.getAttribute(
-                connectionId, STATEMENT_ID, SQL_ATTR_NOSCAN));
-            replies.add(backend.setAttribute(
-                connectionId, STATEMENT_ID, SQL_ATTR_MAX_ROWS, 100L));
-            replies.add(backend.setAttribute(
-                connectionId, STATEMENT_ID, SQL_ATTR_NOSCAN, 7L));
-            replies.add(backend.getAttribute(
-                connectionId, STATEMENT_ID, SQL_ATTR_NOSCAN));
-            replies.add(backend.setAttribute(
-                connectionId, STATEMENT_ID, UNKNOWN_ATTRIBUTE, 0L));
-            replies.add(backend.getAttribute(
-                connectionId, STATEMENT_ID, UNKNOWN_ATTRIBUTE));
-            replies.add(backend.setAttribute(
-                connectionId, STATEMENT_ID, SQL_ATTR_NOSCAN, null));
-            replies.add(backend.setConnectionAttribute(
-                connectionId, SQL_ATTR_ACCESS_MODE, 1L, null));
-            replies.add(backend.getConnectionAttribute(
-                connectionId, SQL_ATTR_ACCESS_MODE));
-            replies.add(backend.setConnectionAttribute(
-                connectionId, SQL_ATTR_ACCESS_MODE, 2L, null));
-            replies.add(backend.setConnectionAttribute(
-                connectionId, SQL_ATTR_ACCESS_MODE, null, null));
-            replies.add(backend.getConnectionAttribute(
-                connectionId, UNKNOWN_ATTRIBUTE));
-        } finally {
-            wire.close();
-        }
-        return replies;
+    @Test
+    void statementAndConnectionAttributesKeepTheWirePolicy() {
+        onWire(wire -> {
+            long connectionId = wire.connectionId;
+            assertTrue(wire.backend().setAttribute(
+                connectionId, STATEMENT_ID, SQL_ATTR_NOSCAN, 1L).getSuccess());
+            AttributeResponse noscan =
+                wire.backend().getAttribute(connectionId, STATEMENT_ID, SQL_ATTR_NOSCAN);
+            assertTrue(noscan.getSuccess());
+            assertEquals(1L, noscan.getInteger());
+
+            assertEquals("HY092", wire.backend().setAttribute(
+                connectionId, STATEMENT_ID, SQL_ATTR_MAX_ROWS, 100L).getSqlState());
+            assertEquals("HY024", wire.backend().setAttribute(
+                connectionId, STATEMENT_ID, SQL_ATTR_NOSCAN, 7L).getSqlState());
+            assertEquals(1L, wire.backend().getAttribute(
+                connectionId, STATEMENT_ID, SQL_ATTR_NOSCAN).getInteger());
+            assertEquals("HY092", wire.backend().setAttribute(
+                connectionId, STATEMENT_ID, UNKNOWN_ATTRIBUTE, 0L).getSqlState());
+            assertEquals("HY092", wire.backend().getAttribute(
+                connectionId, STATEMENT_ID, UNKNOWN_ATTRIBUTE).getSqlState());
+            assertEquals("HY024", wire.backend().setAttribute(
+                connectionId, STATEMENT_ID, SQL_ATTR_NOSCAN, null).getSqlState());
+
+            assertTrue(wire.backend().setConnectionAttribute(
+                connectionId, SQL_ATTR_ACCESS_MODE, 1L, null).getSuccess());
+            assertEquals(1L, wire.backend().getConnectionAttribute(
+                connectionId, SQL_ATTR_ACCESS_MODE).getInteger());
+            assertEquals("HY024", wire.backend().setConnectionAttribute(
+                connectionId, SQL_ATTR_ACCESS_MODE, 2L, null).getSqlState());
+            assertEquals("HY024", wire.backend().setConnectionAttribute(
+                connectionId, SQL_ATTR_ACCESS_MODE, null, null).getSqlState());
+            assertEquals("HY092", wire.backend().getConnectionAttribute(
+                connectionId, UNKNOWN_ATTRIBUTE).getSqlState());
+            return List.of();
+        });
     }
 
-    private static List<Object> moreResultsScenario(SessionBackend backend) {
-        List<Object> replies = new ArrayList<>();
-        Wire wire = new Wire(backend);
-        long connectionId = wire.connectionId;
-        try {
-            replies.add(backend.execDirect(
+    @Test
+    void moreResultsKeepsTheBatchPolicy() {
+        onWire(wire -> {
+            long connectionId = wire.connectionId;
+            OperationResponse first = wire.backend().execDirect(
                 connectionId, STATEMENT_ID, TWO_RESULT_BATCH,
-                List.of(), MAX_ROWS, false, 0));
-            OperationResponse second = backend.moreResults(
-                connectionId, STATEMENT_ID, MAX_ROWS);
-            replies.add(second);
-            while (second.getSuccess() && second.getPage().getHasMore()) {
-                second = backend.fetch(
-                    connectionId, STATEMENT_ID, MAX_ROWS, 0, 0, 0);
-                replies.add(second);
-            }
-            replies.add(backend.moreResults(connectionId, STATEMENT_ID, MAX_ROWS));
-            replies.add(backend.moreResults(connectionId, STATEMENT_ID, MAX_ROWS));
+                List.of(), MAX_ROWS, false, 0);
+            assertTrue(first.getSuccess());
+            assertEquals(MAX_ROWS, first.getPage().getRowsCount());
+            assertTrue(first.getPage().getHasMore());
 
-            replies.add(backend.execDirect(
+            OperationResponse second = wire.backend().moreResults(
+                connectionId, STATEMENT_ID, MAX_ROWS);
+            assertTrue(second.getSuccess());
+            assertEquals(MAX_ROWS, second.getPage().getRowsCount());
+            drain(wire.backend(), connectionId, second);
+            assertEquals(OperationStatus.OPERATION_STATUS_NO_DATA,
+                wire.backend().moreResults(
+                    connectionId, STATEMENT_ID, MAX_ROWS).getStatus());
+            assertEquals(OperationStatus.OPERATION_STATUS_NO_DATA,
+                wire.backend().moreResults(
+                    connectionId, STATEMENT_ID, MAX_ROWS).getStatus());
+
+            OperationResponse rowCountBatch = wire.backend().execDirect(
                 connectionId, STATEMENT_ID, ROW_COUNT_BATCH,
-                List.of(), MAX_ROWS, false, 0));
-            replies.add(backend.moreResults(connectionId, STATEMENT_ID, MAX_ROWS));
-            OperationResponse third = backend.moreResults(
+                List.of(), MAX_ROWS, false, 0);
+            assertTrue(rowCountBatch.getSuccess());
+            OperationResponse count = wire.backend().moreResults(
                 connectionId, STATEMENT_ID, MAX_ROWS);
-            replies.add(third);
-            while (third.getSuccess() && third.getPage().getHasMore()) {
-                third = backend.fetch(
-                    connectionId, STATEMENT_ID, MAX_ROWS, 0, 0, 0);
-                replies.add(third);
-            }
-            replies.add(backend.moreResults(connectionId, STATEMENT_ID, MAX_ROWS));
+            assertTrue(count.getSuccess());
+            assertEquals(2L, count.getAffectedRows());
+            assertFalse(count.hasResult());
+            assertFalse(count.hasPage());
+            OperationResponse third = wire.backend().moreResults(
+                connectionId, STATEMENT_ID, MAX_ROWS);
+            assertTrue(third.getSuccess());
+            assertEquals(MAX_ROWS, third.getPage().getRowsCount());
+            drain(wire.backend(), connectionId, third);
+            assertEquals(OperationStatus.OPERATION_STATUS_NO_DATA,
+                wire.backend().moreResults(
+                    connectionId, STATEMENT_ID, MAX_ROWS).getStatus());
 
-            replies.add(backend.prepare(connectionId, STATEMENT_ID, TWO_RESULT_BATCH));
-            replies.add(backend.execute(
-                connectionId, STATEMENT_ID, List.of(), MAX_ROWS));
-            OperationResponse preparedSecond = backend.moreResults(
+            assertTrue(wire.backend().prepare(
+                connectionId, STATEMENT_ID, TWO_RESULT_BATCH).getSuccess());
+            OperationResponse preparedFirst = wire.backend().execute(
+                connectionId, STATEMENT_ID, List.of(), MAX_ROWS);
+            assertTrue(preparedFirst.getSuccess());
+            OperationResponse preparedSecond = wire.backend().moreResults(
                 connectionId, STATEMENT_ID, MAX_ROWS);
-            replies.add(preparedSecond);
-            while (preparedSecond.getSuccess() && preparedSecond.getPage().getHasMore()) {
-                preparedSecond = backend.fetch(
-                    connectionId, STATEMENT_ID, MAX_ROWS, 0, 0, 0);
-                replies.add(preparedSecond);
-            }
-            replies.add(backend.moreResults(connectionId, STATEMENT_ID, MAX_ROWS));
-        } finally {
-            wire.close();
-        }
-        return replies;
+            assertTrue(preparedSecond.getSuccess());
+            drain(wire.backend(), connectionId, preparedSecond);
+            assertEquals(OperationStatus.OPERATION_STATUS_NO_DATA,
+                wire.backend().moreResults(
+                    connectionId, STATEMENT_ID, MAX_ROWS).getStatus());
+            return List.of();
+        });
     }
 
-    private static List<Object> staticCursorScenario(SessionBackend backend) {
-        List<Object> replies = new ArrayList<>();
-        Wire wire = new Wire(backend);
-        long connectionId = wire.connectionId;
-        try {
-            replies.add(backend.execDirect(
+    @Test
+    void staticCursorAndStartRowKeepTheSnapshotPolicy() {
+        onWire(wire -> {
+            long connectionId = wire.connectionId;
+            OperationResponse first = wire.backend().execDirect(
                 connectionId, STATEMENT_ID,
                 "select customer_id from customers order by customer_id",
-                List.of(), MAX_ROWS, true, 4));
-            replies.add(backend.fetch(connectionId, STATEMENT_ID, MAX_ROWS, 2, 0, 0));
-            replies.add(backend.fetch(connectionId, STATEMENT_ID, MAX_ROWS, 4, 0, 0));
-        } finally {
-            wire.close();
-        }
-        return replies;
+                List.of(), MAX_ROWS, true, 4);
+            assertTrue(first.getSuccess());
+            assertEquals(MAX_ROWS, first.getPage().getRowsCount());
+            assertEquals(1L, first.getPage().getFirstRow());
+            assertEquals(4L, first.getPage().getRowCount());
+            assertTrue(first.getPage().getHasMore());
+
+            OperationResponse second = wire.backend().fetch(
+                connectionId, STATEMENT_ID, MAX_ROWS, 2, 0, 0);
+            assertTrue(second.getSuccess());
+            assertEquals(2L, second.getPage().getFirstRow());
+            assertEquals(4L, second.getPage().getRowCount());
+
+            OperationResponse third = wire.backend().fetch(
+                connectionId, STATEMENT_ID, MAX_ROWS, 4, 0, 0);
+            assertTrue(third.getSuccess());
+            assertEquals(4L, third.getPage().getFirstRow());
+            assertEquals(4L, third.getPage().getRowCount());
+            assertFalse(third.getPage().getHasMore());
+            return List.of();
+        });
     }
 
-    private static List<Object> dmlScenario(SessionBackend backend) {
-        List<Object> replies = new ArrayList<>();
-        Wire wire = new Wire(backend);
-        long connectionId = wire.connectionId;
-        try {
-            OperationResponse update = backend.execDirect(
+    @Test
+    void searchedDmlAndNonQueryKeepTheWirePolicy() {
+        onWire(wire -> {
+            long connectionId = wire.connectionId;
+            OperationResponse update = wire.backend().execDirect(
                 connectionId, STATEMENT_ID,
                 "update customers set name = name where customer_id <= 2",
                 List.of(), MAX_ROWS, false, 0);
-            replies.add(update);
             assertTrue(update.getSuccess());
             assertEquals(2L, update.getAffectedRows());
-            replies.add(backend.execDirect(
+            assertFalse(update.hasResult());
+            assertFalse(update.hasPage());
+
+            OperationResponse nonQuery = wire.backend().execDirect(
                 connectionId, STATEMENT_ID, "set nocount on",
-                List.of(), MAX_ROWS, false, 0));
+                List.of(), MAX_ROWS, false, 0);
+            assertTrue(nonQuery.getSuccess());
+            assertFalse(nonQuery.hasResult());
+            assertFalse(nonQuery.hasPage());
+            return List.of();
+        });
+    }
+
+    @Test
+    void connectAndAuthValidationKeepTheWirePolicy() {
+        onWire(wire -> {
+            SessionBackend backend = wire.backend();
+            OperationResponse alloc = backend.allocConnect();
+            long connectionId = alloc.getConnectionId();
+            try {
+                assertEquals("08001", backend.connect(connectionId, "").getSqlState());
+                assertEquals("28000",
+                    backend.connect(connectionId, "DSN=mock;FAIL").getSqlState());
+                assertTrue(backend.connect(connectionId, "DSN=mock",
+                    AuthMaterial.newBuilder()
+                        .setAnonymous(AnonymousAuth.getDefaultInstance())
+                        .build()).getSuccess());
+                assertTrue(backend.disconnect(connectionId).getSuccess());
+                assertTrue(backend.connect(connectionId, "DSN=mock",
+                    AuthMaterial.newBuilder()
+                        .setBasic(BasicAuth.newBuilder().setUser("user"))
+                        .build()).getSuccess());
+                assertTrue(backend.disconnect(connectionId).getSuccess());
+                assertTrue(backend.connect(connectionId, "DSN=mock",
+                    AuthMaterial.newBuilder()
+                        .setIntegrated(IntegratedAuth.newBuilder().setAllowUi(false))
+                        .build()).getSuccess());
+                assertTrue(backend.disconnect(connectionId).getSuccess());
+                assertEquals("HY000", backend.connect(connectionId, "DSN=mock",
+                    AuthMaterial.newBuilder()
+                        .setBasic(BasicAuth.newBuilder().setUser(""))
+                        .build()).getSqlState());
+                assertEquals("HY000", backend.connect(
+                    connectionId, "DSN=mock", AuthMaterial.getDefaultInstance()).getSqlState());
+            } finally {
+                backend.freeConnect(connectionId);
+            }
+            return List.of();
+        });
+    }
+
+    @Test
+    void getInfoMatchesTheSeam() throws BackendException {
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try {
+            SessionBackend wire = backend;
+            long connectionId = wire.allocConnect().getConnectionId();
+            try {
+                assertTrue(wire.connect(connectionId, CONNECTION_STRING).getSuccess());
+                try (Connection seam = backend.connect(CONNECTION_STRING)) {
+                    assertEquals(new InfoValue.Text("flex-odbc H2 sample"), seam.info(17));
+                    GetInfoResponse name = wire.getInfo(connectionId, 17);
+                    assertTrue(name.getSuccess());
+                    assertEquals("flex-odbc H2 sample", name.getText());
+
+                    assertEquals(new InfoValue.Text("0.1.0"), seam.info(18));
+                    assertEquals("0.1.0", wire.getInfo(connectionId, 18).getText());
+
+                    assertEquals("HYC00", wire.getInfo(connectionId, UNKNOWN_ATTRIBUTE)
+                        .getSqlState());
+                }
+            } finally {
+                wire.disconnect(connectionId);
+                wire.freeConnect(connectionId);
+            }
+        } finally {
+            backend.close();
+        }
+    }
+
+    /** Run a wire-only scenario over one fresh H2 backend and free it. */
+    private static void onWire(WireScenario scenario) {
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        Wire wire = new Wire(backend);
+        try {
+            scenario.run(wire);
         } finally {
             wire.close();
+            backend.freeEnv();
+            backend.close();
         }
-        return replies;
     }
 
-    private static List<Object> connectScenario(SessionBackend backend) {
-        List<Object> replies = new ArrayList<>();
-        OperationResponse alloc = backend.allocConnect();
-        replies.add(alloc);
-        long connectionId = alloc.getConnectionId();
+    /** Collect a query through the seam. */
+    private static Collected collectSeam(H2Backend backend, String sql) throws BackendException {
+        ConnectionFactory factory = backend;
+        try (Connection connection = factory.connect(CONNECTION_STRING);
+                Statement statement = connection.createStatement()) {
+            QueryResult first = statement.execute(sql, MAX_ROWS);
+            Collected collected = new Collected(first.schema());
+            collected.add(first.page());
+            while (collected.lastHasMore()) {
+                collected.add(statement.fetch(MAX_ROWS));
+            }
+            return collected;
+        }
+    }
+
+    /** Collect the same query through the wire surface. */
+    private static Collected collectWire(H2Backend backend, String sql) {
+        SessionBackend wire = backend;
+        long connectionId = wire.allocConnect().getConnectionId();
         try {
-            replies.add(backend.connect(connectionId, ""));
-            replies.add(backend.connect(connectionId, "DSN=mock;FAIL"));
-            replies.add(backend.connect(connectionId, "DSN=mock",
-                AuthMaterial.newBuilder()
-                    .setAnonymous(AnonymousAuth.getDefaultInstance())
-                    .build()));
-            replies.add(backend.disconnect(connectionId));
-            replies.add(backend.connect(connectionId, "DSN=mock",
-                AuthMaterial.newBuilder()
-                    .setBasic(BasicAuth.newBuilder().setUser("user"))
-                    .build()));
-            replies.add(backend.disconnect(connectionId));
-            replies.add(backend.connect(connectionId, "DSN=mock",
-                AuthMaterial.newBuilder()
-                    .setIntegrated(IntegratedAuth.newBuilder().setAllowUi(false))
-                    .build()));
-            replies.add(backend.disconnect(connectionId));
-            replies.add(backend.connect(connectionId, "DSN=mock",
-                AuthMaterial.newBuilder()
-                    .setBasic(BasicAuth.newBuilder().setUser(""))
-                    .build()));
-            replies.add(backend.connect(
-                connectionId, "DSN=mock", AuthMaterial.getDefaultInstance()));
+            assertTrue(wire.connect(connectionId, CONNECTION_STRING).getSuccess());
+            OperationResponse first = wire.execDirect(
+                connectionId, STATEMENT_ID, sql, List.of(), MAX_ROWS, false, 0);
+            assertTrue(first.getSuccess(), first.getSqlState());
+            Collected collected = new Collected(SeamAdapter.schemaOf(first));
+            collected.add(SeamAdapter.pageOf(first));
+            while (collected.lastHasMore()) {
+                collected.add(SeamAdapter.pageOf(wire.fetch(
+                    connectionId, STATEMENT_ID, MAX_ROWS, 0, 0, 0)));
+            }
+            return collected;
         } finally {
-            backend.freeConnect(connectionId);
+            wire.freeStmt(connectionId, STATEMENT_ID);
+            wire.disconnect(connectionId);
+            wire.freeConnect(connectionId);
         }
-        return replies;
     }
 
-    private static List<Object> drain(
-            SessionBackend backend, long connectionId, OperationResponse first) {
-        List<Object> replies = new ArrayList<>();
-        replies.add(first);
+    /** Compare one catalog call across the seam and the wire, and pin its count. */
+    private static void assertCatalogParity(
+            H2Backend backend, String name, SeamCatalog seamCall, WireCatalog wireCall,
+            int expectedRows)
+            throws BackendException {
+        Collected seam = collectSeamCatalog(backend, seamCall);
+        Collected wire = collectWireCatalog(backend, wireCall);
+
+        assertEquals(seam.schema(), wire.schema(), name);
+        assertEquals(seam.rows(), wire.rows(), name);
+        assertEquals(seam.hasMore(), wire.hasMore(), name);
+        assertEquals(seam.firstRows(), wire.firstRows(), name);
+        assertEquals(seam.rowCounts(), wire.rowCounts(), name);
+        assertEquals(expectedRows, seam.rows().size(), name);
+    }
+
+    private static Collected collectSeamCatalog(H2Backend backend, SeamCatalog call)
+            throws BackendException {
+        ConnectionFactory factory = backend;
+        try (Connection connection = factory.connect(CONNECTION_STRING);
+                Statement statement = connection.createStatement()) {
+            QueryResult first = call.call(statement);
+            Collected collected = new Collected(first.schema());
+            collected.add(first.page());
+            while (collected.lastHasMore()) {
+                collected.add(statement.fetch(MAX_ROWS));
+            }
+            return collected;
+        }
+    }
+
+    private static Collected collectWireCatalog(H2Backend backend, WireCatalog call) {
+        SessionBackend wire = backend;
+        long connectionId = wire.allocConnect().getConnectionId();
+        try {
+            assertTrue(wire.connect(connectionId, CONNECTION_STRING).getSuccess());
+            OperationResponse first = call.call(wire, connectionId);
+            assertTrue(first.getSuccess(), first.getSqlState());
+            Collected collected = new Collected(SeamAdapter.schemaOf(first));
+            collected.add(SeamAdapter.pageOf(first));
+            while (collected.lastHasMore()) {
+                collected.add(SeamAdapter.pageOf(wire.fetch(
+                    connectionId, STATEMENT_ID, MAX_ROWS, 0, 0, 0)));
+            }
+            return collected;
+        } finally {
+            wire.freeStmt(connectionId, STATEMENT_ID);
+            wire.disconnect(connectionId);
+            wire.freeConnect(connectionId);
+        }
+    }
+
+    private static void drain(SessionBackend backend, long connectionId, OperationResponse first) {
         OperationResponse page = first;
         while (page.getSuccess() && page.getPage().getHasMore()) {
             page = backend.fetch(connectionId, STATEMENT_ID, MAX_ROWS, 0, 0, 0);
-            replies.add(page);
+            assertTrue(page.getSuccess(), page.getSqlState());
         }
-        return replies;
     }
 
     private static Parameter integerParameter(long value) {
@@ -484,6 +591,21 @@ class WireBackendParityTest {
                 .setNull(false)
                 .setValue(Value.newBuilder().setInteger(value)))
             .build();
+    }
+
+    @FunctionalInterface
+    private interface WireScenario {
+        List<Object> run(Wire wire);
+    }
+
+    @FunctionalInterface
+    private interface SeamCatalog {
+        QueryResult call(Statement statement) throws BackendException;
+    }
+
+    @FunctionalInterface
+    private interface WireCatalog {
+        OperationResponse call(SessionBackend backend, long connectionId);
     }
 
     /** One allocated and connected wire session over a backend. */
@@ -501,9 +623,57 @@ class WireBackendParityTest {
             }
         }
 
+        SessionBackend backend() {
+            return backend;
+        }
+
         void close() {
             backend.disconnect(connectionId);
             backend.freeConnect(connectionId);
+        }
+    }
+
+    /** One route's full result: descriptor, every row, and every page's fields. */
+    private static final class Collected {
+        private final ResultSchema schema;
+        private final List<DataRow> rows = new ArrayList<>();
+        private final List<Boolean> hasMore = new ArrayList<>();
+        private final List<Long> firstRows = new ArrayList<>();
+        private final List<Long> rowCounts = new ArrayList<>();
+
+        Collected(ResultSchema schema) {
+            this.schema = schema;
+        }
+
+        void add(DataPage page) {
+            rows.addAll(page.rows());
+            hasMore.add(page.hasMore());
+            firstRows.add(page.firstRow());
+            rowCounts.add(page.rowCount());
+        }
+
+        ResultSchema schema() {
+            return schema;
+        }
+
+        List<DataRow> rows() {
+            return rows;
+        }
+
+        List<Boolean> hasMore() {
+            return hasMore;
+        }
+
+        List<Long> firstRows() {
+            return firstRows;
+        }
+
+        List<Long> rowCounts() {
+            return rowCounts;
+        }
+
+        boolean lastHasMore() {
+            return !hasMore.isEmpty() && hasMore.get(hasMore.size() - 1);
         }
     }
 }

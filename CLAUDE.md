@@ -67,11 +67,11 @@ Test tiers:
 - cross-implementation — `flex-odbc-test-harness` with `--library` or `--dll <path>` and
   `FLEX_ODBC_CONFORMANCE_SIDECARS`. Samples compile first and never depend on the harness.
 - C# — xunit in `samples/csharp-sample/test` (router, the CSV backend, and the gRPC server)
-- Java — JUnit in `samples/java-sample/src/test/java/dev/flexconnect/odbc` (router, CSV and H2 backends, backend selection, and the gRPC server)
+- Java — JUnit in `samples/java-sample/src/test/java/dev/flexconnect/odbc` (router, the H2 backend, backend selection, and the gRPC server)
 
 Rust is pinned by `rust-toolchain.toml` (1.100.1, with rustfmt and clippy).
 Samples implement protocol v1. C# needs .NET 10 (CSV-only starter; the removed `--odbc` flag is a usage error). Java needs JDK 21 and Maven (`java-sidecar.jar`).
-CSV samples need `FLEX_ODBC_SAMPLE_DATA`; the harness sets it on every spawn.
+Samples need `FLEX_ODBC_SAMPLE_DATA`; the harness sets it on every spawn.
 
 ## Architecture and invariants
 

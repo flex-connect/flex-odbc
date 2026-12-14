@@ -57,20 +57,18 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * A named in-memory H2 database seeded once from the CSV fixture, implementing
- * the sample {@link ConnectionFactory} seam (ADR 0015 section 2, ADR 0018
- * sections 1, 3, 5, and 7). It extends {@link CsvBackend}, so the same instance
- * also serves the wire {@code SidecarBackend} surface the gRPC router
- * dispatches on; the inherited wire layer evaluates every result-set query
- * through this class's seam-backed hook. The connection is held for the
- * instance's life; {@link #close()} drops the database. JDBC lives only in this
- * class.
+ * The sample's backend: a named in-memory H2 database seeded once from the CSV
+ * fixture (ADR 0015 section 2, ADR 0018 sections 1, 3, 5, and 7). It implements
+ * the sample {@link ConnectionFactory} seam and, through {@link WireBackend},
+ * the wire {@code SidecarBackend} surface the gRPC router dispatches on; both
+ * surfaces read the one H2 database. The connection is held for the instance's
+ * life; {@link #close()} drops the database. JDBC lives only in this class.
  *
  * <p>The backend executes the host-normalized ANSI text exactly as received.
  * Result metadata and every catalog row come from the checked-in catalog model,
  * never from JDBC metadata or {@code INFORMATION_SCHEMA}.
  */
-public final class H2Backend extends CsvBackend implements ConnectionFactory {
+public final class H2Backend extends WireBackend implements ConnectionFactory {
     private static final String NAME_PREFIX = "flex_odbc_";
     private static final String USER = "sa";
     private static final String PASSWORD = "";
@@ -81,8 +79,8 @@ public final class H2Backend extends CsvBackend implements ConnectionFactory {
     private final String url;
     private java.sql.Connection connection;
 
-    private H2Backend(SampleData data, String url, java.sql.Connection connection) {
-        super(data);
+    private H2Backend(String url, java.sql.Connection connection) {
+        super();
         this.url = url;
         this.connection = connection;
     }
@@ -187,7 +185,7 @@ public final class H2Backend extends CsvBackend implements ConnectionFactory {
             closeQuietly(connection);
             throw new IllegalStateException("failed to seed " + url, ex);
         }
-        return new H2Backend(data, url, connection);
+        return new H2Backend(url, connection);
     }
 
     private static void createSchema(java.sql.Connection connection) throws SQLException {

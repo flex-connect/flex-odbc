@@ -18,7 +18,7 @@ import java.util.List;
 /**
  * Shared proto-to-model mapping helpers for the seam parity tests (ADR 0018).
  *
- * <p>The seam is a production surface on {@code CsvBackend}; these helpers map
+ * <p>The seam is a production surface on {@link H2Backend}; these helpers map
  * the wire shape so the direct {@link SidecarBackend} route and the production
  * seam route compare through one projection.
  */

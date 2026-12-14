@@ -1,6 +1,6 @@
 package dev.flexconnect.odbc.support;
 
-import dev.flexconnect.odbc.backend.CsvBackend;
+import dev.flexconnect.odbc.backend.H2Backend;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -22,7 +22,8 @@ public final class TestData {
             "test-data not found above " + System.getProperty("user.dir"));
     }
 
-    public static CsvBackend backend() {
-        return CsvBackend.load(dataDir());
+    /** A fresh H2 backend seeded from {@link #dataDir()}, one per call. */
+    public static H2Backend backend() {
+        return H2Backend.load(dataDir());
     }
 }

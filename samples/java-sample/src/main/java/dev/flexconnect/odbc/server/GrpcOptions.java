@@ -1,6 +1,5 @@
 package dev.flexconnect.odbc.server;
 
-import dev.flexconnect.odbc.backend.CsvBackend;
 import dev.flexconnect.odbc.backend.H2Backend;
 import dev.flexconnect.odbc.controller.RequestRouter;
 import dev.flexconnect.odbc.controller.RoutingResult;
@@ -193,9 +192,9 @@ public final class GrpcOptions {
 
     /**
      * Select the backend factory from {@code FLEX_ODBC_SAMPLE_BACKEND}: unset,
-     * blank, or {@code h2} is H2 (the shipped default); {@code csv} is CSV;
-     * anything else is a usage error. The fixture is read lazily in
-     * {@code create()}, never here.
+     * blank, or {@code h2} (trimmed, case-insensitive) is H2, the sample's only
+     * backend and shipped default; anything else is a usage error. The fixture
+     * is read lazily in {@code create()}, never here.
      */
     public static SessionFactory sessionFactory(String backend) {
         return sessionFactory(backend, null);
@@ -211,11 +210,6 @@ public final class GrpcOptions {
             return () -> new RouterSession(dataDir == null
                 ? H2Backend.loadFromEnvironment()
                 : H2Backend.load(dataDir));
-        }
-        if (selected.equals("csv")) {
-            return () -> new RouterSession(dataDir == null
-                ? CsvBackend.loadFromEnvironment()
-                : CsvBackend.load(dataDir));
         }
         throw new GrpcUsageException(
             "unknown FLEX_ODBC_SAMPLE_BACKEND value: " + backend);

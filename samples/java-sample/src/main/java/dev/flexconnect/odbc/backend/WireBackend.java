@@ -2,17 +2,12 @@ package dev.flexconnect.odbc.backend;
 
 import dev.flexconnect.odbc.backend.seam.BackendException;
 import dev.flexconnect.odbc.backend.seam.Connection;
-import dev.flexconnect.odbc.backend.seam.InfoValue;
-import dev.flexconnect.odbc.backend.seam.QueryResult;
-import dev.flexconnect.odbc.backend.seam.Statement;
 import dev.flexconnect.odbc.controller.SessionBackend;
-import dev.flexconnect.odbc.data.CsvDataSource;
 import dev.flexconnect.odbc.model.CancelToken;
 import dev.flexconnect.odbc.model.ColumnCatalog;
 import dev.flexconnect.odbc.model.ColumnFilters;
 import dev.flexconnect.odbc.model.ColumnPrivilegeFilters;
 import dev.flexconnect.odbc.model.ColumnPrivilegesCatalog;
-import dev.flexconnect.odbc.model.ColumnSpec;
 import dev.flexconnect.odbc.model.DataCell;
 import dev.flexconnect.odbc.model.DataPage;
 import dev.flexconnect.odbc.model.DataRow;
@@ -27,12 +22,9 @@ import dev.flexconnect.odbc.model.ProcedureColumnsFilters;
 import dev.flexconnect.odbc.model.ProceduresCatalog;
 import dev.flexconnect.odbc.model.ProceduresFilters;
 import dev.flexconnect.odbc.model.QueryCatalog;
-import dev.flexconnect.odbc.model.QueryEvaluator;
 import dev.flexconnect.odbc.model.QueryNormalizer;
 import dev.flexconnect.odbc.model.QuerySelection;
-import dev.flexconnect.odbc.model.ResultSchema;
 import dev.flexconnect.odbc.model.RowCursor;
-import dev.flexconnect.odbc.model.SampleData;
 import dev.flexconnect.odbc.model.SpecialColumnFilters;
 import dev.flexconnect.odbc.model.SpecialColumnsCatalog;
 import dev.flexconnect.odbc.model.StatisticsCatalog;
@@ -43,22 +35,17 @@ import dev.flexconnect.odbc.model.TablePrivilegeFilters;
 import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
 import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AuthMaterial;
-import dev.flexconnect.odbc.proto.Cell;
-import dev.flexconnect.odbc.proto.Column;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.OperationResponse;
-import dev.flexconnect.odbc.proto.Page;
 import dev.flexconnect.odbc.proto.Parameter;
 import dev.flexconnect.odbc.proto.RefreshAuthResponse;
-import dev.flexconnect.odbc.proto.Row;
 import dev.flexconnect.odbc.proto.SetPosOperation;
 import dev.flexconnect.odbc.proto.SetPosRequest;
 import dev.flexconnect.odbc.proto.SetPosValue;
 import dev.flexconnect.odbc.view.ResponseFactory;
 import dev.flexconnect.odbc.view.ResultProjection;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -67,12 +54,11 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * A backend that answers the fixture queries from the source CSVs. The wire
- * surface and its SQLSTATE policy are shared; a subclass such as
- * {@link H2Backend} replaces the query-evaluation hook and the sample name
- * without changing the wire behavior.
+ * The sample's wire layer: it implements the gRPC sidecar surface and its
+ * SQLSTATE policy over a seam-backed query evaluation and sample name supplied
+ * by a subclass. {@link H2Backend} is the sample's backend.
  */
-public class CsvBackend implements SessionBackend {
+abstract class WireBackend implements SessionBackend {
     private static final int SQL_ATTR_ODBC_VERSION = 200;
 
     @Override
@@ -140,7 +126,6 @@ public class CsvBackend implements SessionBackend {
     private static final long SQL_UB_ON = 1;
     private static final long SQL_UB_VARIABLE = 2;
 
-    private final QueryEvaluator evaluator;
     // The token the current request observes between scanned rows.
     private CancelToken cancel = CancelToken.never();
     private final Map<Long, Boolean> connections = new HashMap<>();
@@ -194,40 +179,19 @@ public class CsvBackend implements SessionBackend {
         }
     }
 
-    protected CsvBackend(SampleData data) {
-        this.evaluator = new QueryEvaluator(data);
+    protected WireBackend() {
     }
 
     /**
-     * Evaluate one catalog query. The CSV default scans the loaded fixture and
-     * ignores {@code sql}; a subclass may execute {@code sql} through another
-     * data source. A null return means the evaluation was cancelled.
+     * Evaluate one catalog query through the subclass's data source. A null
+     * return means the evaluation was cancelled.
      */
-    protected QuerySelection evaluate(
+    protected abstract QuerySelection evaluate(
             QueryCatalog.Spec spec, String sql, CancelToken cancel)
-            throws BackendException {
-        return evaluator.evaluate(spec, cancel);
-    }
+            throws BackendException;
 
     /** The DBMS name this backend reports for wire {@code getInfo} type 17. */
-    protected String sampleName() {
-        return "flex-odbc CSV sample";
-    }
-
-    /** Load from {@code FLEX_ODBC_SAMPLE_DATA} at startup. */
-    public static CsvBackend loadFromEnvironment() {
-        return new CsvBackend(CsvDataSource.loadFromEnvironment());
-    }
-
-    /** Load from an explicit directory (also used by unit tests). */
-    public static CsvBackend load(Path directory) {
-        return new CsvBackend(CsvDataSource.load(directory));
-    }
-
-    /** Build over explicit data (unit tests). */
-    static CsvBackend fromData(SampleData data) {
-        return new CsvBackend(data);
-    }
+    protected abstract String sampleName();
 
     @Override
     public void setCancel(CancelToken cancel) {
@@ -274,17 +238,11 @@ public class CsvBackend implements SessionBackend {
         return ResponseFactory.success(connectionId);
     }
 
-    @Override
-    public Connection connect(String connectionString) throws BackendException {
-        long connectionId = requireSuccess(allocConnect()).getConnectionId();
-        try {
-            requireSuccess(connect(connectionId, connectionString));
-        } catch (BackendException error) {
-            freeConnect(connectionId);
-            throw error;
-        }
-        return new SeamConnection(this, connectionId);
-    }
+    /**
+     * Open a seam connection over the subclass's data source. The subclass
+     * owns the seam implementation.
+     */
+    public abstract Connection connect(String connectionString) throws BackendException;
 
     @Override
     public OperationResponse connect(
@@ -305,7 +263,7 @@ public class CsvBackend implements SessionBackend {
                     "the sample accepts only anonymous, Basic, or integrated authentication");
             }
             if (auth.getKindCase() == AuthMaterial.KindCase.INTEGRATED) {
-                // Recorded only: the CSV backend never prompts or runs SSPI.
+                // Recorded only: the backend never prompts or runs SSPI.
                 integratedAllowUi.put(connectionId, auth.getIntegrated().getAllowUi());
             }
             connections.put(connectionId, Boolean.TRUE);
@@ -413,16 +371,6 @@ public class CsvBackend implements SessionBackend {
         if (token != null) {
             token.clear();
         }
-    }
-
-    /** The held token for a connection; used by tests. */
-    HeldToken heldToken(long connectionId) {
-        return tokens.get(connectionId);
-    }
-
-    /** The recorded integrated allow_ui value; used by tests. */
-    public Boolean integratedAllowUi(long connectionId) {
-        return integratedAllowUi.get(connectionId);
     }
 
     @Override
@@ -1672,271 +1620,6 @@ public class CsvBackend implements SessionBackend {
             default:
                 return ResponseFactory.attributeFailure(
                         "HY092", "invalid attribute/option identifier");
-        }
-    }
-
-    /** Map a failed operation reply to the seam's checked failure channel. */
-    private static OperationResponse requireSuccess(OperationResponse response)
-            throws BackendException {
-        if (!response.getSuccess()) {
-            throw new BackendException(response.getSqlState(), response.getErrorMessage());
-        }
-        return response;
-    }
-
-    /** Project one operation reply's result descriptor onto the sample model. */
-    private static ResultSchema schemaOf(OperationResponse response) {
-        List<ColumnSpec> columns = new ArrayList<>();
-        for (Column column : response.getResult().getColumnsList()) {
-            columns.add(new ColumnSpec(
-                column.getName(),
-                column.getTypeCode(),
-                column.getColumnSize(),
-                column.getDecimalDigits(),
-                column.getNullable()));
-        }
-        return new ResultSchema(columns);
-    }
-
-    /** Project one operation reply's bounded page onto the sample model. */
-    private static DataPage pageOf(OperationResponse response) {
-        Page page = response.getPage();
-        List<DataRow> rows = new ArrayList<>();
-        for (Row row : page.getRowsList()) {
-            List<DataCell> cells = new ArrayList<>();
-            for (Cell cell : row.getCellsList()) {
-                cells.add(ResultProjection.toDataCell(cell));
-            }
-            rows.add(new DataRow(cells));
-        }
-        return new DataPage(rows, page.getHasMore(), page.getFirstRow(), page.getRowCount());
-    }
-
-    /** A seam connection over one backend connection id. */
-    private static final class SeamConnection implements Connection {
-        private final CsvBackend backend;
-        private final long connectionId;
-        private final List<SeamStatement> statements = new ArrayList<>();
-        private long nextStatementId = 1;
-        private boolean closed;
-
-        SeamConnection(CsvBackend backend, long connectionId) {
-            this.backend = backend;
-            this.connectionId = connectionId;
-        }
-
-        @Override
-        public Statement createStatement() {
-            SeamStatement statement =
-                new SeamStatement(backend, connectionId, nextStatementId);
-            nextStatementId++;
-            statements.add(statement);
-            return statement;
-        }
-
-        @Override
-        public InfoValue info(int infoType) throws BackendException {
-            GetInfoResponse response = backend.getInfo(connectionId, infoType);
-            if (!response.getSuccess()) {
-                throw new BackendException(response.getSqlState(), response.getErrorMessage());
-            }
-            return switch (response.getValueCase()) {
-                case TEXT -> new InfoValue.Text(response.getText());
-                case NUMBER -> new InfoValue.Numeric(response.getNumber());
-                default -> throw new BackendException(
-                    "HY000", "the info reply carries no value");
-            };
-        }
-
-        @Override
-        public void close() {
-            if (closed) {
-                return;
-            }
-            closed = true;
-            for (SeamStatement statement : List.copyOf(statements)) {
-                statement.close();
-            }
-            backend.disconnect(connectionId);
-            backend.freeConnect(connectionId);
-        }
-    }
-
-    /** A seam statement over one backend statement id. */
-    private static final class SeamStatement implements Statement {
-        private final CsvBackend backend;
-        private final long connectionId;
-        private final long statementId;
-        private ResultSchema schema = ResultSchema.empty();
-        private boolean closed;
-
-        SeamStatement(CsvBackend backend, long connectionId, long statementId) {
-            this.backend = backend;
-            this.connectionId = connectionId;
-            this.statementId = statementId;
-        }
-
-        @Override
-        public QueryResult execute(String sql, int maxRows) throws BackendException {
-            return catalog(backend.execDirect(
-                connectionId, statementId, sql, List.of(), maxRows, false, 0));
-        }
-
-        @Override
-        public DataPage fetch(int maxRows) throws BackendException {
-            return pageOf(requireSuccess(backend.fetch(
-                connectionId, statementId, maxRows, 0, 0, 0)));
-        }
-
-        @Override
-        public ResultSchema schema() {
-            return schema;
-        }
-
-        @Override
-        public QueryResult tables(TableFilters filters, int maxRows) throws BackendException {
-            return catalog(backend.getTables(
-                connectionId,
-                statementId,
-                filters.catalog(),
-                filters.schema(),
-                filters.table(),
-                filters.tableType(),
-                maxRows));
-        }
-
-        @Override
-        public QueryResult columns(ColumnFilters filters, int maxRows) throws BackendException {
-            return catalog(backend.getColumns(
-                connectionId,
-                statementId,
-                filters.catalog(),
-                filters.schema(),
-                filters.table(),
-                filters.column(),
-                maxRows));
-        }
-
-        @Override
-        public QueryResult primaryKeys(PrimaryKeyFilters filters, int maxRows)
-                throws BackendException {
-            return catalog(backend.getPrimaryKeys(
-                connectionId,
-                statementId,
-                filters.catalog(),
-                filters.schema(),
-                filters.table(),
-                maxRows));
-        }
-
-        @Override
-        public QueryResult foreignKeys(ForeignKeyFilters filters, int maxRows)
-                throws BackendException {
-            return catalog(backend.getForeignKeys(
-                connectionId,
-                statementId,
-                filters.pkCatalog(),
-                filters.pkSchema(),
-                filters.pkTable(),
-                filters.fkCatalog(),
-                filters.fkSchema(),
-                filters.fkTable(),
-                maxRows));
-        }
-
-        @Override
-        public QueryResult statistics(StatisticsFilters filters, int maxRows)
-                throws BackendException {
-            return catalog(backend.getStatistics(
-                connectionId,
-                statementId,
-                filters.catalog(),
-                filters.schema(),
-                filters.table(),
-                filters.unique(),
-                filters.reserved(),
-                maxRows));
-        }
-
-        @Override
-        public QueryResult specialColumns(SpecialColumnFilters filters, int maxRows)
-                throws BackendException {
-            return catalog(backend.getSpecialColumns(
-                connectionId,
-                statementId,
-                filters.catalog(),
-                filters.schema(),
-                filters.table(),
-                filters.identifierType(),
-                filters.scope(),
-                filters.nullable(),
-                maxRows));
-        }
-
-        @Override
-        public QueryResult procedures(ProceduresFilters filters, int maxRows)
-                throws BackendException {
-            return catalog(backend.getProcedures(
-                connectionId,
-                statementId,
-                filters.catalog(),
-                filters.schema(),
-                filters.proc(),
-                maxRows));
-        }
-
-        @Override
-        public QueryResult procedureColumns(ProcedureColumnsFilters filters, int maxRows)
-                throws BackendException {
-            return catalog(backend.getProcedureColumns(
-                connectionId,
-                statementId,
-                filters.catalog(),
-                filters.schema(),
-                filters.proc(),
-                filters.column(),
-                maxRows));
-        }
-
-        @Override
-        public QueryResult tablePrivileges(TablePrivilegeFilters filters, int maxRows)
-                throws BackendException {
-            return catalog(backend.getTablePrivileges(
-                connectionId,
-                statementId,
-                filters.catalog(),
-                filters.schema(),
-                filters.table(),
-                maxRows));
-        }
-
-        @Override
-        public QueryResult columnPrivileges(ColumnPrivilegeFilters filters, int maxRows)
-                throws BackendException {
-            return catalog(backend.getColumnPrivileges(
-                connectionId,
-                statementId,
-                filters.catalog(),
-                filters.schema(),
-                filters.table(),
-                filters.column(),
-                maxRows));
-        }
-
-        @Override
-        public void close() {
-            if (closed) {
-                return;
-            }
-            closed = true;
-            backend.freeStmt(connectionId, statementId);
-        }
-
-        /** Map a backend catalog reply to the descriptor and first page. */
-        private QueryResult catalog(OperationResponse response) throws BackendException {
-            OperationResponse success = requireSuccess(response);
-            schema = schemaOf(success);
-            return new QueryResult(schema, pageOf(success));
         }
     }
 

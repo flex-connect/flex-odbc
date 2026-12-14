@@ -3,10 +3,9 @@
 A working Java sidecar for the flex-odbc host (requires JDK 21 and Maven). It
 speaks protocol version 1 over the unary `Sidecar.Call` gRPC method on a TLS
 listener. The host opens one channel per ODBC environment and creates one
-application session per accepted channel. The shipped default is the H2
-backend: it seeds a named in-memory H2 database from the source CSVs and
-executes the host-normalized ANSI text. The CSV backend remains available. The
-implementer-facing contract is
+application session per accepted channel. H2 is the backend: it seeds a named
+in-memory H2 database from the source CSVs and executes the host-normalized
+ANSI text. The implementer-facing contract is
 [docs/sidecar-guide.md](../../docs/sidecar-guide.md).
 
 The catalog keys are the host normalizer's ANSI output; the host normalizes
@@ -52,9 +51,9 @@ java-sidecar --tls-cert <PEM> --tls-key <PEM>
 - Each accepted channel gets one session; a `free_env` reply, channel close,
   idle close, or shutdown runs its cleanup exactly once. Log to stderr only. A
   successful bind writes `java-sidecar: grpc listening on <addr>` to stderr.
-- `FLEX_ODBC_SAMPLE_BACKEND` selects the backend: unset, blank, or `h2` is the
-  H2 default; `csv` runs the CSV backend; any other value is a stderr usage
-  error and exit 2. It is an environment variable, not a command-line flag.
+- `FLEX_ODBC_SAMPLE_BACKEND` selects the backend: unset, blank, or `h2` is H2;
+  any other value is a stderr usage error and exit 2. It is an environment
+  variable, not a command-line flag.
 
 ## Use it with the driver
 
@@ -74,13 +73,13 @@ A loopback deployment may use `TransportTokenFile = sidecar.token` instead of
 `FLEX_ODBC_CONFIG`; the process current directory is never searched. Paths are
 absolute or relative to the DLL directory.
 
-Both backends load `customers.csv` and `orders.csv` from the directory named by
-`FLEX_ODBC_SAMPLE_DATA` when they create a channel's session; an unset variable
-or a missing or malformed file rejects that channel and is reported on stderr.
-The H2 backend seeds a named in-memory database with a `dbo` schema and
-lower-cased identifiers, and executes the normalized ANSI text it receives
-without translating T-SQL. The CSV backend answers the same catalog from the
-source CSVs.
+The H2 backend loads `customers.csv` and `orders.csv` from the directory named
+by `FLEX_ODBC_SAMPLE_DATA` when it creates a channel's session; an unset
+variable or a missing or malformed file rejects that channel and is reported on
+stderr. It seeds a named in-memory database with a `dbo` schema and lower-cased
+identifiers, and executes the normalized ANSI text it receives without
+translating T-SQL. The catalog and result metadata come from the checked-in
+catalog model.
 
 ## Data-source authentication
 
@@ -89,7 +88,7 @@ The sidecar advertises `supports_auth_material`, `supports_auth_config`, and
 `auth_config` with anonymous, Basic, and integrated as the accepted methods and
 no required family, and `connect` accepts `AnonymousAuth`, `BasicAuth`, or
 `IntegratedAuth`; any other received family is rejected with `28000`. The
-integrated marker is acknowledged only: the CSV backend records its `allow_ui`
+integrated marker is acknowledged only: the sample records its `allow_ui`
 value and performs no real SSPI exchange or credential prompt (ADR 0011
 decision 2). A malformed `AuthMaterial` (no single kind, an empty required
 field, or a non-`Bearer` token type) is `HY000`. When the host sends no `auth`
@@ -128,9 +127,9 @@ Main -> server -> controller -> backend -> model
 - `data` — CSV discovery, headers, parsing, and validation. No protobuf.
 - `view` — protobuf `Result`/`Page`/`Row`/`Cell` projection and response
   factories.
-- `backend` — `SidecarBackend` and the two backends: `CsvBackend` (CSV wire and
-  seam) and `H2Backend` (H2 wire and seam, with JDBC confined to that class).
-  Owns connection/cursor state and SQLSTATE decisions.
+- `backend` — `SidecarBackend`, `H2Backend` (the sample's H2 wire and seam, with
+  JDBC confined to that class), and the shared `WireBackend` wire layer. Owns
+  connection/cursor state and SQLSTATE decisions.
 - `controller` — `RequestRouter` and the environment/connection/statement
   handlers.
 - `server` — `GrpcServer` owns the TLS listener and per-channel lifecycle;

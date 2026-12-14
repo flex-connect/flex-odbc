@@ -105,17 +105,16 @@ driver behavior to resolve an item silently.
   `scripts/sample-conformance.ps1 -StrictAcceptance` and the required Java
   job, and adds the empty `JAVA_PENDING` visibility list with coverage tests.
 
-### 2026-12-14 — Java CSV evaluator does not serve the five extended query cases — open
+### 2026-12-14 — Java CSV evaluator does not serve the five extended query cases — resolved (2026-12-14, java-backend-rename)
 - Found by: architect, while `java-query-fixture-coverage`
 - Observed: the five new `QueryCatalog` kinds (`empty_result`, `many_rows`,
-  `scalar_edge_values`, `unicode_wchar`, `wide_text`) are served by `H2Backend`
-  only; `QueryEvaluator`'s default arm returns zero rows for them, so the
-  optional `--csv` backend answers the five cases with an empty (or mismatched)
-  result. The shipped default and every required/local tier use H2
-  (`java-query-fixture-coverage.md` records the exclusion).
-- Expected: ADR 0015 §2 and ADR 0018 §5 keep metadata catalog-owned; a later
-  sample slice adds the CSV row models if `--csv` must match H2.
-- Needed: none for the current acceptance bar; owner scheduling only.
+  `scalar_edge_values`, `unicode_wchar`, `wide_text`) were served by `H2Backend`
+  only; `QueryEvaluator`'s default arm returned zero rows for them, so the
+  optional CSV backend answered the five cases with an empty (or mismatched)
+  result. The shipped default and every required/local tier used H2.
+- Resolution: `java-backend-rename` removes `CsvBackend`, its `QueryEvaluator`,
+  and the `csv` selector value. H2 is the only Java backend, so it is the only
+  path for every query case; no CSV row models are needed.
 
 ### 2026-12-14 — Java seam does not yet carry wire control operations — resolved (2026-12-14, java-h2-default-flip)
 - Found by: architect, while `java-csv-backend-seam`

@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Parity test for the catalog and metadata extension of the sample connection
  * seam (ADR 0018 section 5). Every catalog operation runs through the production
- * {@link ConnectionFactory} on {@link CsvBackend} and directly through the same
+ * {@link ConnectionFactory} on {@link H2Backend} and directly through the same
  * backend as a {@link SidecarBackend}; the descriptor, the full row list
  * collected across pages, and every page field must match. The backend route is
  * the oracle; no catalog cell value is hand-written beyond the explicit shape
@@ -268,7 +268,7 @@ class CatalogSeamParityTest {
     void infoReturnsSampleOwnedValues() throws BackendException {
         ConnectionFactory factory = TestData.backend();
         try (Connection connection = factory.connect(CONNECTION_STRING)) {
-            assertEquals(new InfoValue.Text("flex-odbc CSV sample"), connection.info(17));
+            assertEquals(new InfoValue.Text("flex-odbc H2 sample"), connection.info(17));
             assertEquals(new InfoValue.Text("0.1.0"), connection.info(18));
 
             BackendException error =

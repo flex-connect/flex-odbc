@@ -1,6 +1,6 @@
 package dev.flexconnect.odbc.controller;
 
-import dev.flexconnect.odbc.backend.CsvBackend;
+import dev.flexconnect.odbc.backend.H2Backend;
 import dev.flexconnect.odbc.proto.AllocConnectRequest;
 import dev.flexconnect.odbc.proto.AllocEnvRequest;
 import dev.flexconnect.odbc.proto.AuthConfigRequest;
@@ -49,7 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RequestRouterTest {
     @Test
     void helloUsesProtocolVersionOne() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(5)
@@ -67,7 +67,7 @@ class RequestRouterTest {
 
     @Test
     void helloAdvertisesSupportsIntegratedAuth() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(18)
@@ -82,7 +82,7 @@ class RequestRouterTest {
 
     @Test
     void authConfigListsIntegrated() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(19)
@@ -98,7 +98,7 @@ class RequestRouterTest {
 
     @Test
     void routesIntegratedConnectRequest() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
@@ -114,12 +114,11 @@ class RequestRouterTest {
 
         assertEquals(Response.BodyCase.OPERATION, result.response().getBodyCase());
         assertTrue(result.response().getOperation().getSuccess());
-        assertEquals(true, backend.integratedAllowUi(connectionId));
     }
 
     @Test
     void dispatchesRefreshAuthToItsOwnReplyBody() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         Request request = Request.newBuilder()
@@ -141,7 +140,7 @@ class RequestRouterTest {
 
     @Test
     void refreshAuthReplyCarriesTheRejectionState() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         Request request = Request.newBuilder()
@@ -164,7 +163,7 @@ class RequestRouterTest {
 
     @Test
     void rejectsWrongProtocolVersionAndCloses() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         Request request = Request.newBuilder()
             .setProtocolVersion(2)
             .setRequestId(6)
@@ -181,7 +180,7 @@ class RequestRouterTest {
 
     @Test
     void freeEnvClosesTheSidecar() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(7)
@@ -196,7 +195,7 @@ class RequestRouterTest {
 
     @Test
     void dispatchesAllocEnv() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(8)
@@ -211,7 +210,7 @@ class RequestRouterTest {
 
     @Test
     void dispatchesExecDirect() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         Request request = Request.newBuilder()
@@ -235,7 +234,7 @@ class RequestRouterTest {
 
     @Test
     void dispatchesExecDirectParameters() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         Request request = Request.newBuilder()
@@ -266,7 +265,7 @@ class RequestRouterTest {
 
     @Test
     void dispatchesFetch() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         Request request = Request.newBuilder()
@@ -287,7 +286,7 @@ class RequestRouterTest {
 
     @Test
     void dispatchesGetTables() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         Request request = Request.newBuilder()
@@ -313,7 +312,7 @@ class RequestRouterTest {
 
     @Test
     void dispatchesGetColumns() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         Request request = Request.newBuilder()
@@ -341,7 +340,7 @@ class RequestRouterTest {
 
     @Test
     void dispatchesGetInfo() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         Request request = Request.newBuilder()
@@ -362,7 +361,7 @@ class RequestRouterTest {
 
     @Test
     void dispatchesExecute() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         assertTrue(backend.prepare(
@@ -388,7 +387,7 @@ class RequestRouterTest {
 
     @Test
     void dispatchesExecuteParameters() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         assertTrue(backend.prepare(
@@ -422,7 +421,7 @@ class RequestRouterTest {
 
     @Test
     void dispatchesPrepare() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         Request request = Request.newBuilder()
@@ -444,7 +443,7 @@ class RequestRouterTest {
 
     @Test
     void dispatchesDescribeParam() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         assertTrue(backend.prepare(
@@ -472,7 +471,7 @@ class RequestRouterTest {
 
     @Test
     void dispatchesEveryProtocolV1Body() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         assertTrue(backend.prepare(

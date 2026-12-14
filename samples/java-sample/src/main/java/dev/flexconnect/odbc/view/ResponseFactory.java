@@ -125,11 +125,11 @@ public final class ResponseFactory {
                 .setSupportsStaticCursor(true)
                 .setSupportsBookmarks(true)
                 .setSupportsSetPos(true)
-                // The CSV backend returns deterministic output-parameter records.
+                // The sample backend returns deterministic output-parameter records.
                 .setSupportsOutputParameters(true)
                 // The backend holds and replaces one access token per connection.
                 .setSupportsAuthRefresh(true)
-                // The CSV backend acknowledges the integrated marker; it does
+                // The sample backend acknowledges the integrated marker; it does
                 // not run real SSPI (ADR 0011 decision 2).
                 .setSupportsIntegratedAuth(true))
             .build();

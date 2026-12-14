@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * Golden parity test for the sample connection seam (ADR 0018). The same
  * scenario runs through the production {@link ConnectionFactory} on
- * {@link CsvBackend} and directly through the same backend as a
+ * {@link H2Backend} and directly through the same backend as a
  * {@link SidecarBackend}; every descriptor, row, and page field must match. The
  * scenario spans three pages so the fetch path is compared.
  */
