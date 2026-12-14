@@ -39,7 +39,7 @@ In scope:
 - the comparison-fence extension for the DM tag;
 - the `scripts/perf.ps1` additions `-Target mock`, `-Dm`, `-Dll`, `-Dsn`,
   `-DriverName`, `-Provision`, and `-VerifyCleanup`, with DM driver and DSN
-  provisioning modeled on `scripts/test-dm.ps1`;
+  provisioning in the shared `scripts/dm-provisioning.ps1`;
 - the nightly CI job `Driver Manager perf (nightly)`, the second cron, and the
   `dependency_scan` schedule guard;
 - the tests and acceptance commands below.
@@ -481,8 +481,9 @@ keys, not the fixture override.
 
 ## Driver Manager provisioning (`scripts/perf.ps1 -Provision`)
 
-Modeled on `scripts/test-dm.ps1`. The script's defaults avoid the DM tier's
-`flex-odbc` driver and `flex-odbc Test` DSN so the two never collide.
+The shared `scripts/dm-provisioning.ps1` helper (also used by
+`scripts/test-dm.ps1`) owns the registration. The script's defaults avoid the DM
+tier's `flex-odbc` driver and `flex-odbc Test` DSN so the two never collide.
 
 - `-Provision` requires `-Dm` (otherwise usage error, exit 2), an elevated
   64-bit PowerShell (otherwise exit 1 naming elevation), a non-empty

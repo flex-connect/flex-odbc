@@ -19,6 +19,9 @@
 
     `-Target java/h2` exports `FLEX_ODBC_SAMPLE_DATA` (default
     `<RepoRoot>/test-data`). `-Target local` exports nothing.
+
+    The privileged HKLM/HKCU registration, its cleanup, and the survivor check
+    live in `scripts/dm-provisioning.ps1`, shared with `scripts/test-dm.ps1`.
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -40,15 +43,13 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# The HKLM/HKCU registration, cleanup, and survivor check are shared with
+# scripts/test-dm.ps1.
+. (Join-Path $PSScriptRoot "dm-provisioning.ps1")
+
 function Write-UsageError([string]$Message) {
     [Console]::Error.WriteLine("perf.ps1: $Message")
     exit 2
-}
-
-function Test-Elevated {
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
-    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
 function Test-RegistryName([string]$Name) {
@@ -56,24 +57,6 @@ function Test-RegistryName([string]$Name) {
     # separator or an attribute delimiter, and a wildcard would let the
     # tracked path expand across other keys during cleanup.
     return ($Name -notmatch '[\\/;*?\[\]]') -and ($Name -notin @(".", ".."))
-}
-
-function Test-RegistryValue {
-    param([string]$Path, [string]$Name)
-    if (-not (Test-Path -LiteralPath $Path)) { return $false }
-    $item = Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction SilentlyContinue
-    return ($null -ne $item)
-}
-
-function Test-KeyEmpty {
-    param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) { return $false }
-    $children = @(Get-ChildItem -LiteralPath $Path -ErrorAction SilentlyContinue)
-    if ($children.Count -gt 0) { return $false }
-    $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
-    if ($null -eq $item) { return $true }
-    $values = @($item.Property)
-    return ($values.Count -eq 0)
 }
 
 # Register the driver and user DSN, tracking every key and value this run
@@ -84,129 +67,31 @@ function New-PerfProvisioning {
 
     $installerRoot = "HKLM:\SOFTWARE\ODBC\ODBCINST.INI"
     $iniRoot = "HKCU:\SOFTWARE\ODBC\ODBC.INI"
-    $state = [pscustomobject]@{
-        DriverKey             = Join-Path $installerRoot $DriverName
-        DriverListKey         = Join-Path $installerRoot "ODBC Drivers"
-        IniRoot               = $iniRoot
-        SourcesKey            = Join-Path $iniRoot "ODBC Data Sources"
-        DsnKey                = Join-Path $iniRoot $Dsn
-        Parents               = @(
-            "HKLM:\SOFTWARE\ODBC\ODBCINST.INI",
-            "HKLM:\SOFTWARE\ODBC",
-            "HKLM:\SOFTWARE",
-            "HKCU:\SOFTWARE\ODBC\ODBC.INI",
-            "HKCU:\SOFTWARE\ODBC",
-            "HKCU:\SOFTWARE"
-        )
-        ExistedBefore         = @{}
-        CreatedDriverKey      = $false
-        CreatedDriverListKey  = $false
-        CreatedDriverListValue = $false
-        CreatedIniRoot        = $false
-        CreatedSourcesKey     = $false
-        CreatedSourcesValue   = $false
-        CreatedDsnKey         = $false
-    }
-    foreach ($key in $state.Parents) {
-        $state.ExistedBefore[$key] = Test-Path -LiteralPath $key
-    }
-
-    $existing = @()
-    if (Test-Path -LiteralPath $state.DriverKey) { $existing += $state.DriverKey }
-    if (Test-RegistryValue -Path $state.DriverListKey -Name $DriverName) {
-        $existing += "$($state.DriverListKey)\$DriverName"
-    }
-    if (Test-Path -LiteralPath $state.DsnKey) { $existing += $state.DsnKey }
-    if (Test-RegistryValue -Path $state.SourcesKey -Name $Dsn) {
-        $existing += "$($state.SourcesKey)\$Dsn"
-    }
-    if ($existing.Count -gt 0) {
-        throw "refusing to modify a pre-existing registration: $($existing -join ', ')"
-    }
-
-    try {
-        New-Item -Path $state.DriverKey -Force | Out-Null
-        $state.CreatedDriverKey = $true
-        New-ItemProperty -Path $state.DriverKey -Name "Driver" -Value $Dll -PropertyType String -Force | Out-Null
-
-        if (-not (Test-Path -LiteralPath $state.DriverListKey)) {
-            New-Item -Path $state.DriverListKey -Force | Out-Null
-            $state.CreatedDriverListKey = $true
-        }
-        New-ItemProperty -Path $state.DriverListKey -Name $DriverName -Value "Installed" -PropertyType String -Force | Out-Null
-        $state.CreatedDriverListValue = $true
-
-        if (-not (Test-Path -LiteralPath $state.IniRoot)) {
-            New-Item -Path $state.IniRoot -Force | Out-Null
-            $state.CreatedIniRoot = $true
-        }
-        if (-not (Test-Path -LiteralPath $state.SourcesKey)) {
-            New-Item -Path $state.SourcesKey -Force | Out-Null
-            $state.CreatedSourcesKey = $true
-        }
-        New-ItemProperty -Path $state.SourcesKey -Name $Dsn -Value $DriverName -PropertyType String -Force | Out-Null
-        $state.CreatedSourcesValue = $true
-
-        New-Item -Path $state.DsnKey -Force | Out-Null
-        $state.CreatedDsnKey = $true
-        New-ItemProperty -Path $state.DsnKey -Name "DSN" -Value $Dsn -PropertyType String -Force | Out-Null
-        New-ItemProperty -Path $state.DsnKey -Name "Driver" -Value $DriverName -PropertyType String -Force | Out-Null
-    }
-    catch {
-        Remove-PerfProvisioning -State $state
-        throw
-    }
-
-    return $state
+    $parents = @(
+        "HKLM:\SOFTWARE\ODBC\ODBCINST.INI",
+        "HKLM:\SOFTWARE\ODBC",
+        "HKLM:\SOFTWARE",
+        "HKCU:\SOFTWARE\ODBC\ODBC.INI",
+        "HKCU:\SOFTWARE\ODBC",
+        "HKCU:\SOFTWARE"
+    )
+    return New-DmRegistryProvisioning -DriverRegistration -CreateUserDsn -RefusePreExisting `
+        -Dll $Dll -DriverName $DriverName -DsnName $Dsn `
+        -IniRootPath $iniRoot -ParentKeys $parents `
+        -DriverKeyPath (Join-Path $installerRoot $DriverName) `
+        -DriverListKeyPath (Join-Path $installerRoot "ODBC Drivers")
 }
 
 # Remove exactly the tracked resources, deepest first; a parent key and a
 # shared key are removed only when this run created them and they are empty.
 function Remove-PerfProvisioning {
     param($State)
-    if ($null -eq $State) { return }
-
-    if ($State.CreatedDsnKey) {
-        Remove-Item -Path $State.DsnKey -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    if ($State.CreatedSourcesValue -and (Test-RegistryValue -Path $State.SourcesKey -Name $script:Dsn)) {
-        Remove-ItemProperty -Path $State.SourcesKey -Name $script:Dsn -ErrorAction SilentlyContinue
-    }
-    if ($State.CreatedSourcesKey -and (Test-KeyEmpty -Path $State.SourcesKey)) {
-        Remove-Item -Path $State.SourcesKey -Force -ErrorAction SilentlyContinue
-    }
-    if ($State.CreatedDriverKey) {
-        Remove-Item -Path $State.DriverKey -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    if ($State.CreatedDriverListValue -and (Test-RegistryValue -Path $State.DriverListKey -Name $script:DriverName)) {
-        Remove-ItemProperty -Path $State.DriverListKey -Name $script:DriverName -ErrorAction SilentlyContinue
-    }
-    if ($State.CreatedDriverListKey -and (Test-KeyEmpty -Path $State.DriverListKey)) {
-        Remove-Item -Path $State.DriverListKey -Force -ErrorAction SilentlyContinue
-    }
-    foreach ($key in @($State.IniRoot) + @($State.Parents)) {
-        if (-not $State.ExistedBefore[$key] -and (Test-KeyEmpty -Path $key)) {
-            Remove-Item -Path $key -Force -ErrorAction SilentlyContinue
-        }
-    }
+    Remove-DmRegistryProvisioning -State $State -DriverName $DriverName -DsnName $Dsn
 }
 
 function Assert-PerfCleanup {
     param($State)
-    if ($null -eq $State) { return }
-
-    $survivors = @()
-    if (Test-Path -LiteralPath $State.DriverKey) { $survivors += $State.DriverKey }
-    if (Test-RegistryValue -Path $State.DriverListKey -Name $script:DriverName) {
-        $survivors += "$($State.DriverListKey)\$script:DriverName"
-    }
-    if (Test-Path -LiteralPath $State.DsnKey) { $survivors += $State.DsnKey }
-    if (Test-RegistryValue -Path $State.SourcesKey -Name $script:Dsn) {
-        $survivors += "$($State.SourcesKey)\$script:Dsn"
-    }
-    if ($survivors.Count -gt 0) {
-        throw "the Driver Manager registration survived cleanup: $($survivors -join ', ')"
-    }
+    Test-DmRegistryProvisioningClean -State $State -DriverName $DriverName -DsnName $Dsn
 }
 
 if ($Target -notin @("local", "java/h2", "mock")) {
