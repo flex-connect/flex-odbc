@@ -218,7 +218,9 @@ where
             return Err("--scan-rows is valid only with --target mock".to_owned());
         }
         if environments.is_some() {
-            return Err("--environments is valid only with --target mock".to_owned());
+            return Err(
+                "--environments is valid only with --target mock or --target sidecar".to_owned(),
+            );
         }
         return Ok(Parsed::Run(Options {
             iterations: iterations.unwrap_or(DEFAULT_ITERATIONS),
