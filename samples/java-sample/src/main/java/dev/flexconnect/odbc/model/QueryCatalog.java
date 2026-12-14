@@ -219,11 +219,11 @@ public final class QueryCatalog {
         return result(new ColumnSpec("customer_id", 4, 10, 0, false));
     }
 
-    private static ResultSchema nameResult() {
+    static ResultSchema nameResult() {
         return result(new ColumnSpec("name", -9, 64, 0, false));
     }
 
-    private static ResultSchema customerIdNameResult() {
+    static ResultSchema customerIdNameResult() {
         return result(
             new ColumnSpec("customer_id", 4, 10, 0, false),
             new ColumnSpec("name", -9, 64, 0, false));
@@ -233,7 +233,7 @@ public final class QueryCatalog {
         return result(new ColumnSpec("order_id", 4, 10, 0, false));
     }
 
-    private static ResultSchema orderIdCustomerIdRevenueResult() {
+    static ResultSchema orderIdCustomerIdRevenueResult() {
         return result(
             new ColumnSpec("order_id", 4, 10, 0, false),
             new ColumnSpec("customer_id", 4, 10, 0, false),
@@ -311,7 +311,7 @@ public final class QueryCatalog {
         return result(new ColumnSpec("bin_value", -2, 3, 0, false));
     }
 
-    private static ResultSchema guidResult() {
+    static ResultSchema guidResult() {
         return result(new ColumnSpec("guid_value", -11, 36, 0, false));
     }
 
