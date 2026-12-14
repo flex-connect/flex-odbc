@@ -1901,7 +1901,8 @@ class H2WireBackendTest {
         assertTrue(response.getSuccess(),
             response.getSqlState() + " " + response.getErrorMessage());
         var columns = response.getResult().getColumnsList();
-        var rows = response.getPage().getRowsList();
+        List<Row> rows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, response);
         for (int index = 0; index < columns.size(); index++) {
             var column = columns.get(index);
             if (column.getTypeCode() != 3) {

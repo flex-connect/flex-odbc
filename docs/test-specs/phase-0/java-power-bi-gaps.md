@@ -276,6 +276,17 @@ green before and after; it pins unchanged ordinary-filter behavior. With the
 implementation in place, the focused suite (118 tests) and the full JUnit
 suite are green.
 
+### Review revisions
+
+Round 1 (coder↔tester) corrected test mechanics only:
+
+- **Page size.** `PagePolicy.PAGE_ROWS` is 2, so the first page of the decimal
+  aggregate holds 2 rows. The scenario now drains the result with
+  `collectColumns(...)` before asserting 4 rows and the values; the
+  decimal-scale assertions still cover every decimal column and cell. The
+  identity strings, the scale rule, and the original red capture are
+  unchanged.
+
 ## Replay acceptance plan
 
 Run from the lane worktree root in PowerShell.
