@@ -63,7 +63,9 @@ exists to make the model's work checkable.
 
 The project defines thirteen agents in `.claude/agents/`. Each has a narrow tool
 surface and a written boundary. The runner also spawns two prompt-defined
-roles that are not checked-in agent files: triage and conflict repair.
+roles that are not checked-in agent files: triage and conflict repair. Both are
+dispatched by the runner, not by `task-architect`; the architect spawns only the
+tester, coder, and reviewer.
 
 | Role | Responsibility | May it edit implementation? |
 |---|---|---|
@@ -74,7 +76,7 @@ roles that are not checked-in agent files: triage and conflict repair.
 | `task-coder` | Implements the function and its tests against the frozen spec and baselines. | Yes |
 | `task-reviewer` | Reviews the diff for correctness, wire neutrality, test-first compliance, and reference conformance. Read-only, and fetches the reference independently. | No |
 | `triage first responder` (runner-spawned prompt) | Diagnoses a blocked task with the runner's task record, timeline, git state, and failed-CI excerpt. For a delivery-stage block it may fix a mechanical failure itself and commit it (the runner validates the commit, tree, paths, and runs the gate), or return `repair` with a diagnosis for the architect. | Yes, delivery-stage fixes only |
-| `conflict-repair agent` (runner-spawned prompt) | Replays the reviewed commits onto `origin/main` while preserving every reviewed subject. When the task also has a known deterministic failure and a bounded CI excerpt, it adds one fix commit on top of the replay; the runner validates and gates it, then force-pushes. | Yes, replay plus one known-failure fix |
+| `conflict-repair prompt` (runner-spawned) | Replays the reviewed commits onto `origin/main` while preserving every reviewed subject. When the task also has a known deterministic failure and a bounded CI excerpt, it adds one fix commit on top of the replay; the runner validates and gates it, then force-pushes. | Yes, replay plus one known-failure fix |
 | `architecture-cartographer` / `architecture-evaluator` | Periodic architecture audit: inventory the code, evaluate anti-patterns, reconcile into one tracked findings file. | No |
 | `security-cartographer` / `security-evaluator` | Periodic security audit: re-review every dismissed CodeQL alert against the policy and the code, check `docs/security-review.md` against the implementation and tests in both directions, and reconcile into `docs/security/agreed-findings.md`. Read-only for source and policy. | No |
 | `workflow-cartographer` / `workflow-evaluator` | Periodic workflow audit: map every documented role, boundary, invariant, rule, stage, status, and log mapping to code and a self-test, find drift in both directions between this guide and the queue code, and reconcile into the cumulative ledger `docs/workflow/agreed-findings.md`. Read-only for source, tests, specs, baselines, configuration, and queue state. | No |
@@ -125,42 +127,68 @@ apply.
 flowchart TD
     H["Human operator<br/>roadmap · ADRs · policy · .claude · unblock"]
 
-    subgraph QUEUE["Durable queue (git-ignored)"]
+    subgraph QUEUE["Durable queue — git-ignored"]
         T[("target/queue/tasks.json")]
     end
 
-    subgraph RUNNER["Runner — user shell · sole queue mutator and delivery authority"]
-        R["claim · spawn · checkpoint<br/>push · PR · CI wait · gate · squash merge"]
+    subgraph RUNNER["Runner — user shell<br/>sole queue mutator · sole push / PR / merge actor"]
+        R["claim · spawn · checkpoint<br/>gate · push · PR · CI wait · squash merge"]
     end
 
     subgraph AGENTS["Model agents — no push · no PR · no merge · no queue mutation"]
-        A["task-architect<br/>truth authority"]
-        TEST["task-tester"]
-        COD["task-coder"]
-        REV["task-reviewer"]
+        A["task-architect<br/>truth authority · owns one task"]
+        TEST["task-tester<br/>reference digest · spec · capture"]
+        COD["task-coder<br/>implementation · tests"]
+        REV["task-reviewer<br/>independent, read-only review"]
+    end
+
+    subgraph RECOVERY["Runner-spawned prompts — not checked-in agent files, not architect subagents"]
         TRI["triage first responder<br/>fix or diagnose"]
-        CR["conflict-repair agent<br/>replay + optional one fix"]
+        CR["conflict-repair prompt<br/>replay + optional one fix"]
     end
 
     subgraph CI["GitHub / CI"]
         G["PR checks · DM tier · protected merge"]
     end
 
-    H -->|propose / add| T
-    T -->|claim| R
-    R -->|spawn + context + CI excerpt| A
-    A --> TEST
-    A --> COD
-    A --> REV
-    A -->|checkpoint| R
-    R -->|reviewed| G
-    G -->|checks failed| TRI
-    TRI -->|fix commit| R
-    TRI -->|repair + diagnosis| A
-    R -->|conflict + known failure| CR
-    CR -->|verified replay| R
-    R -->|squash merge| G
+    %% solid = forward flow
+    H -->|"propose / add"| T
+    T -->|"claim"| R
+    R -->|"spawn + full context"| A
+    A -->|"1 spawn"| TEST
+    A -->|"2 spawn"| COD
+    A -->|"3 spawn"| REV
+    R -->|"blocked task"| TRI
+    R -->|"conflict + known failure"| CR
+    R -->|"implemented: push + open PR"| G
+    R -->|"reviewed + green: squash merge"| G
+
+    %% dotted = feedback and state written back to the queue
+    A -.->|"checkpoint via queue-control"| T
+    R -.->|"claim · progress · PR URL"| T
+    REV -.->|"findings"| A
+    G -.->|"check rollup"| R
+    G -.->|"checks failed"| TRI
+    TRI -.->|"fix commit"| R
+    TRI -.->|"repair + diagnosis"| A
+    CR -.->|"verified replay"| R
+
+    classDef human fill:#fef9c3,stroke:#ca8a04,color:#111
+    classDef queue fill:#dbeafe,stroke:#2563eb,color:#111
+    classDef runner fill:#dcfce7,stroke:#16a34a,color:#111
+    classDef agent fill:#f3e8ff,stroke:#9333ea,color:#111
+    classDef prompt fill:#fce7f3,stroke:#db2777,color:#111
+    classDef ci fill:#fee2e2,stroke:#dc2626,color:#111
+    class H human
+    class T queue
+    class R runner
+    class A,TEST,COD,REV agent
+    class TRI,CR prompt
+    class G ci
 ```
+
+Solid arrows are forward flow; dotted arrows are feedback and state written
+back to the queue.
 
 The runner is the only **automated** actor that pushes, opens or merges a PR,
 or mutates `tasks.json`; the human operator is the other authority and may do
@@ -177,7 +205,7 @@ the architect to apply a minimal repair), the brief wins.
 | Runner | No code edits | `git`, `gh`, the gate, the test tiers | **Yes — the only actor** | **Yes — the only actor** | Editing task code or bypassing the gate |
 | `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**` |
 | Triage first responder | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, and `scripts/` outside the task's declared `touches` |
-| Conflict-repair agent | Replay commits; at most one fix commit on top | Cherry-pick, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
+| Conflict-repair prompt | Replay commits; at most one fix commit on top | Cherry-pick, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
 | `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
 | `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
 | `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write |
@@ -467,7 +495,7 @@ keyed by this fingerprint: one repair per distinct failure, hard cap 3.
 A delivery can need two things at once: a textual replay onto `origin/main` and
 a fix for a known deterministic failure. When the task has both a conflict and a
 known fingerprint with a bounded CI excerpt, and the evidence is not
-substantive, the conflict-repair agent does both in one pass:
+substantive, the conflict-repair prompt does both in one pass:
 
 1. replay the reviewed commits onto `origin/main`, preserving every reviewed
    subject;
