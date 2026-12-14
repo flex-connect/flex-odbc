@@ -1873,6 +1873,63 @@ class H2WireBackendTest {
             response.getPage().getRows(0).getCells(0).getValue().getInteger());
     }
 
+    /**
+     * Every decimal cell on the wire carries its column descriptor's
+     * decimal_digits. The host normalizer turns the captured
+     * {@code sum({ fn convert("quantity", SQL_FLOAT) })} into
+     * {@code sum(cast("quantity" as double precision))}, which H2 reports as a
+     * DECIMAL aggregate whose value has a negative scale (10 as {@code 1E+1})
+     * while the descriptor's decimal_digits is 0. The sample must rescale the
+     * value exactly, without rounding.
+     */
+    @Test
+    void decimalCellsCarryTheColumnDecimalDigits() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select \"ITBL\".\"country\","
+                + " sum(\"revenue\") as \"C1\","
+                + " sum(cast(\"quantity\" as double precision)) as \"C2\""
+                + " from \"flex_odbc_test\".\"dbo\".\"orders\" as \"OTBL\""
+                + " left outer join \"flex_odbc_test\".\"dbo\".\"customers\" as \"ITBL\""
+                + " on (\"OTBL\".\"customer_id\" = \"ITBL\".\"customer_id\")"
+                + " group by \"ITBL\".\"country\" order by \"ITBL\".\"country\"",
+            0);
+
+        assertTrue(response.getSuccess(),
+            response.getSqlState() + " " + response.getErrorMessage());
+        var columns = response.getResult().getColumnsList();
+        var rows = response.getPage().getRowsList();
+        for (int index = 0; index < columns.size(); index++) {
+            var column = columns.get(index);
+            if (column.getTypeCode() != 3) {
+                continue;
+            }
+            assertTrue(column.getDecimalDigits() >= 0,
+                column.getName() + " decimal_digits " + column.getDecimalDigits());
+            for (var row : rows) {
+                var cell = row.getCells(index);
+                assertFalse(cell.getNull(), column.getName() + " is NULL");
+                assertEquals(column.getDecimalDigits(),
+                    cell.getValue().getDecimalValue().getScale(),
+                    column.getName() + " wire decimal scale");
+            }
+        }
+
+        // The normalization is exact: CA 5, DE 10, FR 2, US 6.
+        assertEquals(4, rows.size());
+        assertEquals(List.of("CA", "DE", "FR", "US"),
+            rows.stream().map(row -> row.getCells(0).getValue().getText()).toList());
+        assertEquals(0, columns.get(2).getDecimalDigits());
+        assertEquals(List.of(5L, 10L, 2L, 6L),
+            rows.stream()
+                .map(row -> row.getCells(2).getValue().getDecimalValue().getUnscaled())
+                .toList());
+        assertEquals(2, columns.get(1).getDecimalDigits());
+    }
+
     @Test
     void getColumnsAppliesTheTableAndColumnFilters() {
         Connected fixture = connected();

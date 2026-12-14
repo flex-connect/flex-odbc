@@ -573,8 +573,9 @@ the reference.
   `sdk/abi-tests/exported-symbols.txt`; direct replay normalizes the wide call
   to the ANSI export like the other character-bearing calls.
 - Replay test: `tools/client-simulator/tests/replay_direct.rs` asserts
-  DirectQuery 396 PASS / 0 unasserted / 0 DIFF / 0 FAIL / 2 PENDING and keeps
-  the frozen `knownMissingFunctions` assertions.
+  DirectQuery 396 PASS / 1 unasserted / 0 DIFF / 0 FAIL / 2 PENDING and keeps
+  the frozen `knownMissingFunctions` assertions. The unasserted step is the
+  parameterized statement's trailing fetch; see **Deviations**.
 - `PENDING_REPLAY` entries this spec adds or removes: none in the
   function-baseline harness; the two DM-only pooling calls stay PENDING in the
   simulator report.
@@ -584,13 +585,18 @@ the reference.
 ## Replay result
 
 Direct replay of the checked-in fixture against the mock sidecar reports 396
-PASS, 0 unasserted, 0 DIFF, 0 FAIL, and 2 PENDING (the two
-`SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)` calls). The twelve attribute calls
-moved from PENDING to PASS: 3 `SQLSetConnectAttrW` (`SQL_ATTR_LOGIN_TIMEOUT`)
-and 9 `SQLSetStmtAttrW` (`SQL_ATTR_ROWS_FETCHED_PTR`). Every captured return
-was asserted; unlike the Import trace, this capture lost no `ENTER`/`EXIT`
-records. `tools/client-simulator/tests/replay_direct.rs` asserts these counts
-and the PENDING function set.
+PASS, 1 unasserted, 0 DIFF, 0 FAIL, and 2 PENDING (the two
+`SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)` calls). The unasserted step is
+the trailing `SQLFetch` (`349-fetch`) of the last rating-filtered
+parameterized statement: its row count depends on bound values the trace does
+not record, so the model reproduces the captured row counts rather than
+re-evaluating the SQL. The step still executes; only its return is
+unasserted. The twelve attribute calls moved from PENDING to PASS: 3
+`SQLSetConnectAttrW` (`SQL_ATTR_LOGIN_TIMEOUT`) and 9 `SQLSetStmtAttrW`
+(`SQL_ATTR_ROWS_FETCHED_PTR`). Every other captured return was asserted;
+unlike the Import trace, this capture lost no `ENTER`/`EXIT` records.
+`tools/client-simulator/tests/replay_direct.rs` asserts these counts and the
+PENDING function set.
 
 The fixture's `knownMissingFunctions` still names `SQLSetConnectAttrW` and
 `SQLSetStmtAttrW` because it is frozen at extraction time; direct replay now
@@ -871,5 +877,9 @@ instead.
 - Numeric `SQLGetData` values are not captured (the DM trace prints only
   character buffers and fixed values as pointers), so integer and double cells
   use the values the sample CSVs produce for the same aggregates.
+- A parameterized statement's trailing fetch return is unasserted when it
+  depends on bound values the trace does not record. The step stays in the
+  fixture and still executes; the executions and the non-tail steps stay
+  asserted. `349-fetch` is the one such step in this fixture.
 - The catalog/preview sessions are not part of this query fixture. Their
   distilled fixture and deviations are in **Catalog replay** above.
