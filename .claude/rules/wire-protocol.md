@@ -144,6 +144,20 @@ paths:
 - Protobuf `string` fields are UTF-8. ANSI ODBC entrypoints receive characters
   in the active code page; use `platform::decode_ansi`/`encode_ansi` (`CP_ACP`)
   instead of assuming UTF-8.
+- SQL text is normalized host-side before it reaches the wire:
+  `ExecDirectRequest.query` and `PrepareRequest.query` carry the normalized
+  ANSI subset in `docs/sidecar-guide.md` §5b, not the application's original
+  text. There is no capability negotiation; `HelloResponse` field 12 (the
+  former `supports_normalized_sql`) is reserved. `SQLNativeSql` returns that
+  same normalized text host-locally, and text the normalizer does not
+  recognize is forwarded unchanged. Normalized SQL stays a UTF-8 `string`:
+  ANSI entrypoints normalize decoded `CP_ACP` characters, and wide entrypoints
+  preserve lone surrogates.
+- A starter declares its gaps in `HelloResponse.unimplemented_functions`. The
+  harness skips only a declared function whose call returns `HYC00`/`IM001`,
+  never attributes a host-generated `HYC00` to a backend, and fails an
+  undeclared `HYC00` even under `--allow-unsupported`. The mock and Java
+  declare nothing and reject the flag (ADR 0015).
 - The gRPC channel is the only protocol path; sidecars must log to stderr, not
   stdout.
 - The schema is the flat `proto/*.proto` set: `driver.proto` holds the
@@ -152,9 +166,11 @@ paths:
   implementation generates its bindings at build time and none are checked in:
   Rust via `crates/flex-odbc-proto/build.rs`, C# via `Grpc.Tools`, Java via
   `protobuf-maven-plugin`.
-- The three samples are CSV-backed: they read `customers.csv` and `orders.csv`
-  from the directory named by `FLEX_ODBC_SAMPLE_DATA` at startup and fail with
-  a stderr message and non-zero exit if it is unset, missing, or malformed.
+- The Rust and C# samples are CSV-backed: they read `customers.csv` and
+  `orders.csv` from the directory named by `FLEX_ODBC_SAMPLE_DATA` at startup
+  and fail with a stderr message and non-zero exit if it is unset, missing, or
+  malformed. The Java sample ships H2 by default and loads the same CSV
+  fixture to seed it.
   `test-harness` sets the variable for every sidecar it spawns. The harness
   `--queries` tier drives execute → fetch → `SQLGetData` for
   `query_baselines::query_cases()` and compares the rows with
