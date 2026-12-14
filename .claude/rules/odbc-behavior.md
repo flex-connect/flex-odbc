@@ -311,9 +311,11 @@ defines no wide form (`SQLSetDescRec`).
   are `07009`;
   an unknown C target is `HY003`; a negative `BufferLength` is `HY090`; a stale
   handle or disconnected connection is `SQL_INVALID_HANDLE`. Before an execute
-  the column check is deferred. Known-but-deferred C targets
-  (`SQL_C_DEFAULT`/`BINARY`/`NUMERIC`/`GUID`/interval) bind successfully but
-  their fetch conversion is `HYC00`. A failed bind leaves the earlier binding
+  the column check is deferred. `SQL_C_DEFAULT`, `SQL_C_NUMERIC`,
+  `SQL_C_BINARY`, `SQL_C_GUID`, and the interval C targets bind successfully
+  and their fetch conversion is implemented; `SQL_C_BINARY` accepts a binary
+  source only and reports `HYC00` for another source family. A failed bind
+  leaves the earlier binding
   unchanged and does not grow `SQL_DESC_COUNT`. `SQL_DESC_COUNT` is the highest
   bound column; unbinding that column lowers the count to the highest remaining
   binding. Bindings survive `SQLPrepare`, `SQLExecDirect`, `SQLCloseCursor`, and
@@ -329,12 +331,12 @@ defines no wide form (`SQLSetDescRec`).
   by the block-rowset fetch path.
 - `SQLBindParameter` is host-local APD state and sends nothing to the sidecar
   at bind time. A `ParameterNumber` below
-  1 is `07009`. `SQL_PARAM_INPUT` is the only implemented kind:
-  `SQL_PARAM_OUTPUT`, `SQL_PARAM_INPUT_OUTPUT`, and the ODBC 3.8 streamed kinds
-  (the Windows SDK values are 1/2/4/8/16) are defined but unsupported
+  1 is `07009`. `SQL_PARAM_INPUT`, `SQL_PARAM_INPUT_OUTPUT`, and
+  `SQL_PARAM_OUTPUT` are implemented (ADR 0004); only the ODBC 3.8 streamed
+  kinds (the Windows SDK values 8 and 16) are defined but unsupported
   (`HYC00`), and any other value is `HY105`. An unknown `ValueType` is `HY003`
-  (known-but-deferred C targets such as `SQL_C_DEFAULT`/`BINARY`/`NUMERIC` bind
-  successfully) and an invalid `ParameterType` is `HY004`; a null
+  (the C targets above bind successfully) and an invalid `ParameterType` is
+  `HY004`; a null
   `StrLen_or_IndPtr` is `HY009`; a negative `BufferLength` is `HY090`; a
   `ColumnSize` that does not fit the descriptor's `SQLLEN`, or a negative
   `DecimalDigits`, is `HY104`. A null
@@ -489,7 +491,7 @@ defines no wide form (`SQLSetDescRec`).
   text and succeeds.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is 61 supported ids (89 exported symbols, 30 of
+  ids; the supported column is 64 supported ids (92 exported symbols, 30 of
   them wide forms that share ids with their ANSI forms), including the Driver
   Manager's always-supported `SQLDataSources` and `SQLDrivers`. An individual
   `FunctionId` returns `SQL_SUCCESS` with
@@ -616,9 +618,9 @@ defines no wide form (`SQLSetDescRec`).
   canonical ODBC: bit `0`/`1`, decimals at their exact scale, doubles in
   shortest round-trip form, and timestamps `YYYY-MM-DD HH:MM:SS[.f...]` using
   the column's fractional digits. Error precedence: an unknown C identifier is
-  `HY003`; a known but deferred target (`SQL_C_DEFAULT`, `SQL_C_NUMERIC`,
-  `SQL_C_BINARY`, `SQL_C_GUID`, the interval C types) is `HYC00`; an
-  implemented target with no conversion for the source family is `07006`;
+  `HY003`; `SQL_C_BINARY` on a non-binary source is `HYC00` (the appendix
+  defines the pair but this driver implements no byte layout); a source/target
+  pair the appendix does not define is `07006`;
   whole-part loss is `22003`; fractional truncation is `01S07`; right
   truncation is `01004`. A negative buffer length is `HY090` and a null target
   is `HY009`. Read state is keyed by `(column, target type)`: fixed targets are

@@ -28,7 +28,7 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
-### 2026-12-14 — Doc-audit round 4: `.claude/rules` drift (D54–D58) — open
+### 2026-12-14 — Doc-audit round 4: `.claude/rules` drift (D54–D58) — resolved (2026-12-14, `fix/rules-drift-d54-d58`)
 - Found by: document-audit round 4, while auditing docs against code at
   `9468c314`. These edits are doc-behind fixes to files under `.claude/`, which
   a queue task may not write; apply them in the main session.
@@ -64,8 +64,10 @@ driver behavior to resolve an item silently.
 - Expected: the operator applies these five rule edits in the main checkout;
   they are documentation only and change no behavior.
 - Needed: operator action (queue tasks cannot write `.claude/`).
+- Resolution: all five edits applied in the main session on
+  `fix/rules-drift-d54-d58`; no behavior changed.
 
-### 2026-12-14 — Doc-audit round 4: sample/test-harness README drift (D77, D81) — open
+### 2026-12-14 — Doc-audit round 4: sample/test-harness README drift (D77, D81) — resolved (2026-12-14, #608, #610)
 - Found by: document-audit round 4, while auditing docs against code at
   `9468c314`. Both files are outside this task's `touches`, so the edits are
   recorded here rather than applied.
@@ -85,6 +87,8 @@ driver behavior to resolve an item silently.
     `--replay --queries --parameters` against Java."
 - Expected: apply in a docs change that includes `test-harness/` and `samples/`.
 - Needed: none blocking; operator or a follow-up docs task.
+- Resolution: the intake queued both as `doc-d77-harness-readme-sample-waves`
+  (#608) and `doc-d81-rust-sample-readme-invocations` (#610).
 
 ### 2026-12-14 — Java query wave covers the extended fixture locally; the required CI bar stays pinned — resolved (2026-12-14, `java-strict-acceptance`)
 - Found by: architect, while `java-query-fixture-coverage`
