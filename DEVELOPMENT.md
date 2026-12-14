@@ -264,9 +264,10 @@ main / Program / Main  ->  server  ->  controller  ->  backend  ->  model
   builds the response envelopes. The model's typed cells become `Value`; sidecars
   send typed values rather than preformatted text.
 - `backend` — the implementer surface plus the sample backends (the reduced C#
-  starter has the CSV backend only). The Java sample ships H2 by default and
-  keeps CSV behind the same seam; JDBC stays confined to `H2Backend`. Owns
-  connection/cursor state and SQLSTATE decisions.
+  starter has the CSV backend only). The Java sample's backend is H2: its wire
+  layer is the shared package-private `WireBackend`, and `H2Backend` adds the
+  JDBC execution and keeps JDBC confined to itself. Owns connection/cursor
+  state and SQLSTATE decisions.
 - `controller` — `RequestRouter` and the environment/connection/statement
   handlers; owns version, missing-body, and close decisions.
 - `server` — the gRPC `Sidecar.Call` service: decodes the request envelope,
@@ -275,7 +276,8 @@ main / Program / Main  ->  server  ->  controller  ->  backend  ->  model
   diagnostics, and exit code. For Rust that is `run` in `src/lib.rs` (the thin
   `src/main.rs` only maps its result to an exit code); for C# and Java it is
   `Program.cs` and `Main.java`. The Java `Main` reads
-  `FLEX_ODBC_SAMPLE_BACKEND` (unset/blank/`h2` is H2; `csv` selects CSV) and
+  `FLEX_ODBC_SAMPLE_BACKEND` (unset, blank, or `h2` selects H2; any other value
+  is a usage error) and
   passes the selected factory to `GrpcOptions.run`; the fixture is loaded
   lazily per accepted channel.
 
@@ -386,7 +388,7 @@ The test tiers are:
 | Client simulator | `tools/client-simulator/src/**` | 52 | Trace parsing, fixture building, scenario manifest, bind extraction, dispatch, SQL selection, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 10 | Synthetic interleaved trace and hermetic Power BI Import and DirectQuery fixture replays |
 | C# sample | `samples/csharp-sample/test` | 90 | Envelope routing, the reduced CSV starter and marker scan, and the gRPC server |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 216 | Envelope routing, the CSV and H2 backends, backend selection, parameter substitution, and the gRPC server |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 210 | Envelope routing, the H2 backend, backend selection, parameter substitution, and the gRPC server |
 
 `docs/conformance-matrix.md` maps each of the 92 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
@@ -420,8 +422,9 @@ rejected as an unknown argument.
 
 The C# and Java samples carry the same server contract natively. Each sample's
 gRPC server tests run in its normal suite (no feature gate): a real TLS
-loopback listener with a generated client driving the real `CsvBackend` and
-`RequestRouter` for the handshake/`alloc_env`/`free_env` path, per-channel
+loopback listener with a generated client driving the sample backend
+(`CsvBackend` in C#, `H2Backend` in Java) and `RequestRouter` for the
+handshake/`alloc_env`/`free_env` path, per-channel
 session creation and exactly-once cleanup, bearer-token auth before dispatch,
 cancel/`HY008`, configuration validation and redaction, and server flag
 parsing. The tests mint their TLS material at run time; no private key is
@@ -568,7 +571,7 @@ the accumulated text rows with `test-data/expected/query-baselines.json`. It der
 the column count from the captured column descriptor (metadata functions do
 not exist yet), allocates a fresh environment per case, and reports PASS/FAIL
 per case. The harness sets `FLEX_ODBC_SAMPLE_DATA` for every sidecar it starts,
-so the CSV-backed samples read `test-data/customers.csv` and
+so every sample reads `test-data/customers.csv` and
 `orders.csv` without manual environment setup. The same cases run in
 `test-harness/tests` against the mock, whose hard-coded rows mirror the JSON;
 drift fails that test.
@@ -579,7 +582,7 @@ each `test-data/expected/parameter-baselines.json` case's typed values with
 the query tier's fetch/`SQLGetData` loop and row comparison. The fixture is
 hand-authored, not a SQL Server capture: its `customer_lookup_carol` and
 `customer_lookup_frank` cases target the parameterized customer lookup the mock
-and every CSV sample substitute, and the expected names come from the captured
+and every sample sidecar implement, and the expected names come from the captured
 `customer_types` case. The same cases run in `test-harness/tests` against the
 mock and in the unified run against each sidecar.
 
@@ -824,8 +827,9 @@ layers as the Rust sample:
   `test/Model`, and `test/Server`.
 - `samples/java-sample/src/main/java/dev/flexconnect/odbc/Main.java` is the
   composition root with the same packages (`model`, `data`, `view`, `backend`,
-  `controller`, `server`). It selects H2 (the default) or CSV from
-  `FLEX_ODBC_SAMPLE_BACKEND`. `server/Grpc*.java` is the gRPC server loop,
+  `controller`, `server`). H2 is its backend; `FLEX_ODBC_SAMPLE_BACKEND`
+  accepts unset, blank, or `h2`, and any other value is a usage error.
+  `server/Grpc*.java` is the gRPC server loop,
   service, and session surface. Its JUnit tests live in
   `src/test/java/dev/flexconnect/odbc/{backend,controller,server,support}`.
   `mvn package` produces the executable `target/java-sidecar.jar` whose manifest
@@ -833,9 +837,9 @@ layers as the Rust sample:
 - The Rust sample is a library (`src/lib.rs`) plus a thin `src/main.rs`; its
   modules are `model`, `data`, `view`, `backend`, `controller`, and `grpc` (the
   gRPC server).
-- The Rust and C# CSV backends, and the Java CSV backend when selected, load the
+- The Rust and C# samples' CSV backends load the
   source `customers.csv` and `orders.csv` from `FLEX_ODBC_SAMPLE_DATA` at
-  startup and answer the fixture queries with two-row pages. The Java default is
+  startup and answer the fixture queries with two-row pages. The Java backend is
   H2: it seeds a named in-memory database from the same CSVs and executes the
   normalized ANSI text, with the catalog supplying metadata and escape results.
   The expected JSON/CSV views are tooling-only; the samples never read them.

@@ -1,7 +1,10 @@
 # 0018 — Sample connection seam (`ConnectionFactory` → `Connection` → `Statement`)
 
 - **Status:** accepted (2026-12-13, task architect; project-owner direction
-  recorded in `docs/deferred.md` as the Java epic's first slice)
+  recorded in `docs/deferred.md` as the Java epic's first slice). **Current
+  state (2026-12-14):** the Java sample ships H2 only; `H2Backend` implements
+  the seam and the package-private `WireBackend` carries its wire layer, with
+  JDBC confined to `H2Backend`.
 - **Date:** 2026-12-13
 - **Deciders:** project owner (direction), task architect
 - **Wire impact:** none. The seam is sample-owned code: it changes neither
@@ -16,15 +19,16 @@ contract, then the sample interfaces including catalog and metadata
 operations, then `CsvBackend` behind them, then H2 implementing the seam with
 JDBC confined to the backend, then routing and the H2 default flip.
 
-Today the Java sidecar has one implementer surface, `SidecarBackend`. It is
+When this decision was taken, the Java sidecar had one implementer surface,
+`SidecarBackend`. It is
 wire-shaped: every method is keyed by the raw `(connectionId, statementId)`
 pair and returns protobuf messages (`OperationResponse`, `GetInfoResponse`,
-`AttributeResponse`). `CsvBackend` implements it and `RequestRouter` calls it.
+`AttributeResponse`). `CsvBackend` implemented it and `RequestRouter` called it.
 That surface is the right one for the gRPC server, but it is the wrong one for
 the sample's own code: it exposes protocol ids and wire messages, and it gives
 the H2 backend no database-neutral contract to implement.
 
-The epic needs two backends, CSV and H2, behind one sample-level API, with
+The epic needed two backends, CSV and H2, behind one sample-level API, with
 `java.sql` confined to the H2 backend. The seam is that API. It organizes
 sample code only; it is not a protocol change, and the wire envelope is
 untouched.
@@ -40,11 +44,11 @@ Add the seam interfaces under
 - `QueryResult`, the result pair the seam returns;
 - `BackendException`, the seam's failure channel.
 
-The gRPC router keeps using `SidecarBackend` until the routing slice moves
-controller construction through `ConnectionFactory`; the two surfaces coexist
-during the migration. `CsvBackend` and the future H2 backend implement the
-seam. JDBC, if used, stays inside the H2 backend implementation and never
-appears in a seam signature or in `SidecarBackend`.
+The gRPC router constructs sessions through `SessionBackend`, which combines
+`SidecarBackend` with `ConnectionFactory`; `H2Backend` implements the seam and
+the package-private `WireBackend` implements the wire surface it shares.
+JDBC stays inside `H2Backend` and never appears in a seam signature or in
+`SidecarBackend`.
 
 ### 2. Type rules
 
@@ -121,7 +125,7 @@ test stays valid because it exercises a result set.
 ### 4. Ownership and concurrency
 
 - A `ConnectionFactory` is created once per data source by the composition
-  root, as `CsvBackend.load` is today.
+  root, as `H2Backend.load` is today.
 - A `Connection` owns its statements. Connection and statement ids are
   backend-internal and never appear in the seam.
 - The seam is not thread-safe: one call runs at a time per connection,
@@ -149,12 +153,10 @@ fixture) through the seam and directly through `SidecarBackend`, and asserts
 the result descriptors and every row are identical. The scenario definition
 and comparison are shared by both paths.
 
-In this slice the seam path uses a test-local adapter that implements the
-three interfaces over a `SidecarBackend`. The adapter is contract scaffolding,
-not production behavior: it proves the seam can carry a real scenario and
-gives the parity oracle. `java-csv-backend-seam` and the H2 slices replace the
-adapter with the real factories while keeping the scenario and comparison, so
-the test remains the parity guard when the implementations land.
+In the current state the seam path uses the production factory on `H2Backend`
+and the direct path uses the same `H2Backend` as a `SidecarBackend`; the
+scenario and comparison stay shared, so the test remains the parity guard for
+the implementation.
 
 ### 7. Phasing
 
@@ -165,23 +167,23 @@ the test remains the parity guard when the implementations land.
 | `java-csv-backend-seam` | `CsvBackend` implements the seam; controller construction routes through `ConnectionFactory` |
 | `java-h2-*` | H2 bootstrap, normalized ANSI query path, procedures and escapes, all behind the seam with JDBC confined to the backend |
 | `java-h2-default-flip`, `java-strict-acceptance` | Routing and the shipped default flip; the strict acceptance bar |
+| `java-backend-rename` | H2 is the only backend: the package-private `WireBackend` carries the wire layer and the CSV execution path and selector are removed |
 
 No conformance tier changes in this task; the current Java strict tiers stay
 green.
 
 ## Consequences
 
-- The Java sample gains a database-neutral surface. CSV and H2 become
-  interchangeable behind it, and the H2 performance target is reachable
-  without exposing JDBC to sample code.
-- The sample grows a proto↔model conversion boundary at the seam adapter's
-  edge. Keeping that conversion out of the seam signatures is the point of
-  the type rule.
-- `SidecarBackend` and the gRPC router coexist with the seam until the
-  routing slice; no wire behavior changes in the meantime.
-- The golden test becomes the parity guard: once a real factory lands, the
-  same scenario must produce the same descriptor and rows it produces through
-  `SidecarBackend`.
+- The Java sample has a database-neutral surface. H2 is the shipped
+  implementation behind it, and the H2 performance target is reachable without
+  exposing JDBC to sample code.
+- The sample has a proto↔model conversion boundary at the seam adapter's edge.
+  Keeping that conversion out of the seam signatures is the point of the type
+  rule.
+- `SidecarBackend` and the gRPC router share the seam through `SessionBackend`;
+  no wire behavior changes.
+- The golden test is the parity guard: the same scenario must produce the same
+  descriptor and rows through the seam and through `SidecarBackend`.
 
 ## Alternatives considered
 
