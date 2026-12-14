@@ -13,8 +13,8 @@ This is sample-internal, behind the sample seam. No ODBC entrypoint, wire
 message, or SQLSTATE surface changes. Nothing under `tools/sqlserver-baseline/`,
 `test-data/expected/`, `sdk/`, `proto/`, or `test-harness/` changes; no
 `ScenarioDefinition`, `REQUIRED_SCENARIOS`, or `PENDING_REPLAY` entry is added.
-The only `docs/deferred.md` change is the architect's record of the pinned CI
-bar (see "Acceptance commands").
+The `docs/deferred.md` entries record the pinned CI bar (see "Acceptance
+commands") and the H2-only CSV gap.
 
 ## Reference
 

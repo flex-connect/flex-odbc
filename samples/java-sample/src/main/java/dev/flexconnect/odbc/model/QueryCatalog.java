@@ -229,9 +229,10 @@ public final class QueryCatalog {
                 return new Spec(Kind.INTERVAL_INVALID_TEXT, textResult("iv_text", 22));
             case INTERVAL_LITERALS_SQL:
                 return new Spec(Kind.INTERVAL_LITERALS, intervalLiteralsResult());
-            // The extended query-fixture cases. The keys are the host
-            // normalizer's lowercase, whitespace-collapsed output (ADR 0017
-            // §7); H2 executes the same normalized text verbatim.
+            // The extended query-fixture cases. The keys are the host-normalized
+            // text (ADR 0017 §7) passed through this sample's QueryNormalizer
+            // (lowercase, whitespace-collapsed); H2 executes the received text
+            // verbatim.
             case "select customer_id, name, country from customers where 1 = 0":
                 return new Spec(Kind.EMPTY_RESULT, emptyResultSchema());
             case "select c.customer_id as customer_ref, o1.order_id as order_ref,"
