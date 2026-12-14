@@ -46,6 +46,12 @@ public final class QueryCatalog {
         INTERVAL_OVERFLOW_TEXT,
         INTERVAL_INVALID_TEXT,
         INTERVAL_LITERALS,
+        /** The extended query-fixture cases owned by the catalog. */
+        EMPTY_RESULT,
+        MANY_ROWS,
+        SCALAR_EDGE_VALUES,
+        UNICODE_WCHAR,
+        WIDE_TEXT,
     }
 
     /** A matched query's kind and result descriptor. */
@@ -76,6 +82,23 @@ public final class QueryCatalog {
         "caf" + (char) 0x00E9 + (char) 0xD83D + (char) 0xDE00;
     private static final String EMOJI_AB_NAME =
         "" + (char) 0xD83D + (char) 0xDE00 + "ab";
+
+    // The extended fixture keys' non-ASCII payloads. Built from char constants
+    // so the source stays pure ASCII and compiles under any platform encoding:
+    // U+00E9 and U+1F600 (a surrogate pair). The 300-character lowercase literal
+    // is a constant concatenation so it may label a `case` arm.
+    private static final String FIXTURE_CAFE = "caf" + (char) 0x00E9;
+    private static final String FIXTURE_EMOJI =
+        "" + (char) 0xD83D + (char) 0xDE00;
+    private static final String FIXTURE_WIDE_TEXT =
+        "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij"
+            + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij"
+            + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij"
+            + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij"
+            + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij"
+            + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij"
+            + "abcdefghij" + "abcdefghij" + "abcdefghij" + "abcdefghij"
+            + "abcdefghij";
 
     private QueryCatalog() {
     }
@@ -206,6 +229,36 @@ public final class QueryCatalog {
                 return new Spec(Kind.INTERVAL_INVALID_TEXT, textResult("iv_text", 22));
             case INTERVAL_LITERALS_SQL:
                 return new Spec(Kind.INTERVAL_LITERALS, intervalLiteralsResult());
+            // The extended query-fixture cases. The keys are the host
+            // normalizer's lowercase, whitespace-collapsed output (ADR 0017
+            // §7); H2 executes the same normalized text verbatim.
+            case "select customer_id, name, country from customers where 1 = 0":
+                return new Spec(Kind.EMPTY_RESULT, emptyResultSchema());
+            case "select c.customer_id as customer_ref, o1.order_id as order_ref,"
+                    + " o2.order_id as pair_ref from customers c cross join orders o1"
+                    + " cross join orders o2 where c.customer_id <= 3"
+                    + " order by customer_ref, order_ref, pair_ref":
+                return new Spec(Kind.MANY_ROWS, manyRowsSchema());
+            case "select cast(-2147483648 as int) as int_min,"
+                    + " cast(2147483647 as int) as int_max,"
+                    + " cast(0 as int) as int_zero, cast(null as int) as int_null,"
+                    + " cast('' as varchar(10)) as text_empty,"
+                    + " cast(null as varchar(10)) as text_null,"
+                    + " cast(12345.67 as decimal(10,2)) as decimal_value,"
+                    + " cast(null as decimal(10,2)) as decimal_null,"
+                    + " cast(0.0 as double precision) as double_zero,"
+                    + " cast(null as double precision) as double_null,"
+                    + " cast(1 as bit) as bit_true, cast(null as bit) as bit_null,"
+                    + " timestamp '2024-01-02 03:04:05.123' as ts_value,"
+                    + " case when 1 = 0 then timestamp '2024-01-02 03:04:05.123' end"
+                    + " as ts_null":
+                return new Spec(Kind.SCALAR_EDGE_VALUES, scalarEdgeValuesSchema());
+            case "select n'" + FIXTURE_CAFE + "' as accented_text, n'"
+                    + FIXTURE_EMOJI + "' as emoji_text":
+                return new Spec(Kind.UNICODE_WCHAR, unicodeWcharSchema());
+            case "select '" + FIXTURE_WIDE_TEXT + "' as long_text, n'"
+                    + FIXTURE_CAFE + "' as accented_text":
+                return new Spec(Kind.WIDE_TEXT, wideTextSchema());
             default:
                 return null;
         }
@@ -327,6 +380,50 @@ public final class QueryCatalog {
                 new ColumnSpec("c" + (index + 1), 12, sizes[index], 0, false);
         }
         return result(columns);
+    }
+
+    private static ResultSchema emptyResultSchema() {
+        return result(
+            new ColumnSpec("customer_id", 4, 10, 0, false),
+            new ColumnSpec("name", -9, 64, 0, false),
+            new ColumnSpec("country", 12, 2, 0, false));
+    }
+
+    private static ResultSchema manyRowsSchema() {
+        return result(
+            new ColumnSpec("customer_ref", 4, 10, 0, false),
+            new ColumnSpec("order_ref", 4, 10, 0, false),
+            new ColumnSpec("pair_ref", 4, 10, 0, false));
+    }
+
+    private static ResultSchema scalarEdgeValuesSchema() {
+        return result(
+            new ColumnSpec("int_min", 4, 10, 0, true),
+            new ColumnSpec("int_max", 4, 10, 0, true),
+            new ColumnSpec("int_zero", 4, 10, 0, true),
+            new ColumnSpec("int_null", 4, 10, 0, true),
+            new ColumnSpec("text_empty", 12, 10, 0, true),
+            new ColumnSpec("text_null", 12, 10, 0, true),
+            new ColumnSpec("decimal_value", 3, 10, 2, true),
+            new ColumnSpec("decimal_null", 3, 10, 2, true),
+            new ColumnSpec("double_zero", 6, 53, 0, true),
+            new ColumnSpec("double_null", 6, 53, 0, true),
+            new ColumnSpec("bit_true", -7, 1, 0, true),
+            new ColumnSpec("bit_null", -7, 1, 0, true),
+            new ColumnSpec("ts_value", 93, 23, 3, false),
+            new ColumnSpec("ts_null", 93, 23, 3, true));
+    }
+
+    private static ResultSchema unicodeWcharSchema() {
+        return result(
+            new ColumnSpec("accented_text", -9, 4, 0, false),
+            new ColumnSpec("emoji_text", -9, 2, 0, false));
+    }
+
+    private static ResultSchema wideTextSchema() {
+        return result(
+            new ColumnSpec("long_text", 12, 300, 0, false),
+            new ColumnSpec("accented_text", -9, 4, 0, false));
     }
 
     /** The thirteen interval literals the capture reads as one row. */

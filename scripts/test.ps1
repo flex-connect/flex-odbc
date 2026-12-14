@@ -308,12 +308,17 @@ function Invoke-HarnessMatrix {
     $rustCaseArgs = if ($Case.Count -gt 0) { $caseArgs } else { @('--case', 'customer_types') }
     $csharpCaseArgs = if ($Case.Count -gt 0) { $caseArgs } else { @('--case', 'customer_types') }
 
-    # The Java sample's legacy catalog covers the three original query cases;
-    # its wave selects those unless the caller names cases.
+    # The Java sample's catalog covers the full extended query fixture; its
+    # wave selects every case unless the caller names cases.
     $javaCaseArgs = if ($Case.Count -gt 0) {
         $caseArgs
     } else {
-        @('--case', 'country_revenue', '--case', 'customer_types', '--case', 'order_types')
+        @(
+            '--case', 'country_revenue', '--case', 'customer_types',
+            '--case', 'order_types', '--case', 'empty_result',
+            '--case', 'many_rows', '--case', 'scalar_edge_values',
+            '--case', 'unicode_wchar', '--case', 'wide_text'
+        )
     }
 
     $jobs = @(
@@ -600,10 +605,17 @@ try {
             foreach ($name in $Case) { $sequentialCaseArgs += @('--case', $name) }
             $rustCaseArgs = if ($Case.Count -gt 0) { $sequentialCaseArgs } else { @('--case', 'customer_types') }
             $csharpCaseArgs = if ($Case.Count -gt 0) { $sequentialCaseArgs } else { @('--case', 'customer_types') }
+            # The Java sample's catalog covers the full extended query fixture;
+            # its wave selects every case unless the caller names cases.
             $javaCaseArgs = if ($Case.Count -gt 0) {
                 $sequentialCaseArgs
             } else {
-                @('--case', 'country_revenue', '--case', 'customer_types', '--case', 'order_types')
+                @(
+                    '--case', 'country_revenue', '--case', 'customer_types',
+                    '--case', 'order_types', '--case', 'empty_result',
+                    '--case', 'many_rows', '--case', 'scalar_edge_values',
+                    '--case', 'unicode_wchar', '--case', 'wide_text'
+                )
             }
 
             Write-Host "Running the cross-language host lifecycle and tiers through the DLL against all samples..." -ForegroundColor Cyan
