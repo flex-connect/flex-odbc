@@ -1,0 +1,264 @@
+package dev.flexconnect.odbc.model;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The sample catalog's identity and filter semantics: {@code flex_odbc_test} is
+ * the catalog and {@code dbo} the schema for the table, column, primary-key,
+ * and foreign-key catalogs. Each function's filters follow the reference:
+ * {@code SQLTables} treats all three names as search patterns, {@code
+ * SQLColumns} treats the catalog as a literal and the rest as patterns, and
+ * {@code SQLPrimaryKeys}/{@code SQLForeignKeys} treat every name as a literal.
+ * A null filter is unconstrained and a zero-length filter matches only the
+ * empty name.
+ */
+class CatalogIdentityTest {
+    private static final String CATALOG = "flex_odbc_test";
+    private static final String SCHEMA = "dbo";
+
+    private static String text(DataCell cell) {
+        return cell instanceof DataCell.TextCell text ? text.value() : null;
+    }
+
+    // SQLTables
+
+    @Test
+    void tableRowsReportTheCatalogAndSchema() {
+        List<DataRow> rows = TableCatalog.rows(TableFilters.NONE);
+
+        assertEquals(2, rows.size());
+        assertEquals(CATALOG, text(rows.get(0).cells().get(0)));
+        assertEquals(SCHEMA, text(rows.get(0).cells().get(1)));
+        assertEquals("customers", text(rows.get(0).cells().get(2)));
+        assertEquals("TABLE", text(rows.get(0).cells().get(3)));
+        assertEquals(DataCell.NULL, rows.get(0).cells().get(4));
+        assertEquals("orders", text(rows.get(1).cells().get(2)));
+    }
+
+    @Test
+    void tableFiltersMatchTheIdentity() {
+        assertEquals(2,
+            TableCatalog.rows(new TableFilters(CATALOG, SCHEMA, null, null)).size());
+        assertEquals(1,
+            TableCatalog.rows(new TableFilters(CATALOG, SCHEMA, "customers", null)).size());
+        assertTrue(TableCatalog.rows(
+            new TableFilters("other_catalog", SCHEMA, null, null)).isEmpty());
+        assertTrue(TableCatalog.rows(
+            new TableFilters(CATALOG, "other_schema", null, null)).isEmpty());
+    }
+
+    @Test
+    void tableFiltersAreSearchPatterns() {
+        assertEquals(2, TableCatalog.rows(
+            new TableFilters("flex%", "d%", "%", null)).size());
+        assertEquals(1, TableCatalog.rows(
+            new TableFilters(null, null, "_ustomers", null)).size());
+        assertTrue(TableCatalog.rows(
+            new TableFilters(null, null, "customers_", null)).isEmpty());
+        assertEquals(2, TableCatalog.rows(
+            new TableFilters(null, null, null, "TABLE")).size());
+        assertTrue(TableCatalog.rows(
+            new TableFilters(null, null, null, "VIEW")).isEmpty());
+        assertEquals(2, TableCatalog.rows(
+            new TableFilters(null, null, null, "")).size());
+    }
+
+    @Test
+    void tableZeroLengthFiltersMatchOnlyTheEmptyName() {
+        assertTrue(TableCatalog.rows(new TableFilters("", null, null, null)).isEmpty());
+        assertTrue(TableCatalog.rows(new TableFilters(null, "", null, null)).isEmpty());
+        assertTrue(TableCatalog.rows(new TableFilters(null, null, "", null)).isEmpty());
+    }
+
+    // SQLColumns
+
+    @Test
+    void columnRowsReportTheCatalogAndSchema() {
+        List<DataRow> rows = ColumnCatalog.rows(ColumnFilters.NONE);
+
+        assertEquals(14, rows.size());
+        assertEquals(CATALOG, text(rows.get(0).cells().get(0)));
+        assertEquals(SCHEMA, text(rows.get(0).cells().get(1)));
+        assertEquals("customers", text(rows.get(0).cells().get(2)));
+        assertEquals("customer_id", text(rows.get(0).cells().get(3)));
+    }
+
+    @Test
+    void columnFiltersMatchTheIdentity() {
+        assertEquals(14, ColumnCatalog.rows(
+            new ColumnFilters(CATALOG, SCHEMA, null, null)).size());
+        assertEquals(7, ColumnCatalog.rows(
+            new ColumnFilters(CATALOG, SCHEMA, "customers", null)).size());
+        assertTrue(ColumnCatalog.rows(
+            new ColumnFilters("other_catalog", SCHEMA, null, null)).isEmpty());
+        assertTrue(ColumnCatalog.rows(
+            new ColumnFilters(CATALOG, "other_schema", null, null)).isEmpty());
+    }
+
+    @Test
+    void columnSchemaTableAndColumnAreSearchPatterns() {
+        assertEquals(14, ColumnCatalog.rows(
+            new ColumnFilters(null, "d%", null, null)).size());
+        assertEquals(7, ColumnCatalog.rows(
+            new ColumnFilters(null, null, "c%", null)).size());
+        assertEquals(5, ColumnCatalog.rows(
+            new ColumnFilters(null, null, "customers", "%e%")).size());
+    }
+
+    @Test
+    void columnCatalogIsLiteral() {
+        assertTrue(ColumnCatalog.rows(
+            new ColumnFilters("flex%", null, null, null)).isEmpty());
+        assertTrue(ColumnCatalog.rows(
+            new ColumnFilters("FLEX_ODBC_TEST", null, null, null)).isEmpty());
+    }
+
+    @Test
+    void columnZeroLengthFiltersMatchOnlyTheEmptyName() {
+        assertTrue(ColumnCatalog.rows(
+            new ColumnFilters("", null, null, null)).isEmpty());
+        assertTrue(ColumnCatalog.rows(
+            new ColumnFilters(null, "", null, null)).isEmpty());
+        assertTrue(ColumnCatalog.rows(
+            new ColumnFilters(null, null, "", null)).isEmpty());
+        assertTrue(ColumnCatalog.rows(
+            new ColumnFilters(null, null, "customers", "")).isEmpty());
+    }
+
+    // SQLPrimaryKeys
+
+    @Test
+    void primaryKeyRowsReportTheCatalogAndSchema() {
+        List<DataRow> rows = PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters(null, null, "customers"));
+
+        assertEquals(1, rows.size());
+        assertEquals(CATALOG, text(rows.get(0).cells().get(0)));
+        assertEquals(SCHEMA, text(rows.get(0).cells().get(1)));
+        assertEquals("customers", text(rows.get(0).cells().get(2)));
+    }
+
+    @Test
+    void primaryKeyExactFiltersMatch() {
+        assertEquals(1, PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters(CATALOG, SCHEMA, "customers")).size());
+        assertTrue(PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters("other_catalog", SCHEMA, "customers")).isEmpty());
+        assertTrue(PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters(CATALOG, "other_schema", "customers")).isEmpty());
+        assertTrue(PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters(CATALOG, SCHEMA, "orders_extra")).isEmpty());
+    }
+
+    @Test
+    void primaryKeyFiltersAreLiteral() {
+        assertTrue(PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters("flex%", null, "customers")).isEmpty());
+        assertTrue(PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters(null, "d%", "customers")).isEmpty());
+        assertTrue(PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters(null, null, "c%")).isEmpty());
+        assertTrue(PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters(null, null, "_ustomers")).isEmpty());
+    }
+
+    @Test
+    void primaryKeyZeroLengthFiltersMatchOnlyTheEmptyName() {
+        assertTrue(PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters("", null, "customers")).isEmpty());
+        assertTrue(PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters(null, "", "customers")).isEmpty());
+        assertTrue(PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters(null, null, "")).isEmpty());
+        assertTrue(PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters(null, null, null)).isEmpty());
+    }
+
+    @Test
+    void primaryKeyNullCatalogAndSchemaAreUnconstrained() {
+        assertEquals(1, PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters(null, null, "customers")).size());
+        assertEquals(1, PrimaryKeyCatalog.rows(
+            new PrimaryKeyFilters(null, null, "orders")).size());
+    }
+
+    // SQLForeignKeys
+
+    @Test
+    void foreignKeyRowsReportTheCatalogAndSchema() {
+        List<DataRow> rows = ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(null, null, "customers", null, null, null));
+
+        assertEquals(1, rows.size());
+        assertEquals(CATALOG, text(rows.get(0).cells().get(0)));
+        assertEquals(SCHEMA, text(rows.get(0).cells().get(1)));
+        assertEquals("customers", text(rows.get(0).cells().get(2)));
+        assertEquals(CATALOG, text(rows.get(0).cells().get(4)));
+        assertEquals(SCHEMA, text(rows.get(0).cells().get(5)));
+        assertEquals("orders", text(rows.get(0).cells().get(6)));
+    }
+
+    @Test
+    void foreignKeyExactFiltersMatch() {
+        assertEquals(1, ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(CATALOG, SCHEMA, "customers", null, null, null)).size());
+        assertEquals(1, ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(null, null, null, CATALOG, SCHEMA, "orders")).size());
+        assertEquals(1, ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(
+                CATALOG, SCHEMA, "customers", CATALOG, SCHEMA, "orders")).size());
+    }
+
+    @Test
+    void foreignKeyFiltersAreLiteral() {
+        assertTrue(ForeignKeyCatalog.rows(
+            new ForeignKeyFilters("flex%", null, "customers", null, null, null)).isEmpty());
+        assertTrue(ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(null, "d%", "customers", null, null, null)).isEmpty());
+        assertTrue(ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(null, null, "c%", null, null, null)).isEmpty());
+        assertTrue(ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(null, null, null, null, "d%", "orders")).isEmpty());
+        assertTrue(ForeignKeyCatalog.rows(
+            new ForeignKeyFilters("other_catalog", SCHEMA, "customers", null, null, null))
+            .isEmpty());
+        assertTrue(ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(null, null, null, "other_catalog", SCHEMA, "orders"))
+            .isEmpty());
+    }
+
+    @Test
+    void foreignKeyZeroLengthFiltersMatchOnlyTheEmptyName() {
+        assertTrue(ForeignKeyCatalog.rows(
+            new ForeignKeyFilters("", null, "customers", null, null, null)).isEmpty());
+        assertTrue(ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(null, "", "customers", null, null, null)).isEmpty());
+        assertTrue(ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(null, null, null, "", null, "orders")).isEmpty());
+        assertTrue(ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(null, null, null, null, "", "orders")).isEmpty());
+    }
+
+    @Test
+    void foreignKeyNullCatalogAndSchemaAreUnconstrained() {
+        assertEquals(1, ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(null, null, "customers", null, null, null)).size());
+        assertEquals(1, ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(null, null, null, null, null, "orders")).size());
+    }
+
+    @Test
+    void foreignKeyRequiresAtLeastOneTableName() {
+        assertTrue(ForeignKeyCatalog.rows(ForeignKeyFilters.NONE).isEmpty());
+        assertTrue(ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(null, null, "orders", null, null, "customers")).isEmpty());
+        assertTrue(ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(CATALOG, SCHEMA, "orders", null, null, "customers"))
+            .isEmpty());
+    }
+}
