@@ -598,6 +598,29 @@ class H2WireBackendTest {
     }
 
     @Test
+    void arbitraryDmlUnderNocountReportsUnavailableCount() {
+        Connected fixture = connected();
+
+        OperationResponse nocount = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "set nocount on",
+            0);
+        assertTrue(nocount.getSuccess(), nocount.getSqlState());
+
+        OperationResponse update = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "update customers set name = name where customer_id <= 2",
+            0);
+        assertTrue(update.getSuccess(), update.getSqlState());
+        assertTrue(update.hasAffectedRowsUnavailable());
+        assertFalse(update.hasAffectedRows());
+        assertFalse(update.hasResult());
+        assertFalse(update.hasPage());
+    }
+
+    @Test
     void arbitraryDdlSucceedsWithoutACount() {
         Connected fixture = connected();
 
@@ -661,8 +684,8 @@ class H2WireBackendTest {
         OperationResponse prepared = fixture.backend().prepare(
             fixture.connectionId(), 1, sql);
         assertTrue(prepared.getSuccess());
-        // Prepare keeps today's behaviour: unrecognised SQL prepares with no
-        // metadata and defers validation to execute.
+        // Prepare returns no metadata for unrecognised SQL and defers
+        // validation to execute.
         assertFalse(prepared.hasResult());
 
         OperationResponse executed =

@@ -270,8 +270,8 @@ class H2QueryPathTest {
             assertTrue(result.page().rows().isEmpty());
 
             // The raw bracketed spelling is not a catalog key, so it executes on
-            // H2 as received; H2 parses `[...]` as array indexing and rejects it
-            // with its own SQLSTATE, never the old catalog-miss HYC00.
+            // H2 as received; H2 parses `[...]` as array indexing and reports
+            // its own SQLSTATE.
             assertRejectedByH2(statement,
                 "select name as [" + alias + "] from customers where 1 = 0");
         } finally {
@@ -335,8 +335,8 @@ class H2QueryPathTest {
         H2Backend backend = H2Backend.load(TestData.dataDir());
         try (Connection connection = factory(backend).connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
-            // The unknown table is not a catalog miss any more: the text reaches
-            // H2 and reports H2's table-not-found SQLSTATE, not HYC00.
+            // An unknown table executes on H2 as received, which reports its
+            // table-not-found SQLSTATE.
             BackendException error = assertThrows(BackendException.class,
                 () -> statement.execute("select * from nowhere", MAX_ROWS));
             assertEquals("42S02", error.sqlState());
@@ -386,7 +386,7 @@ class H2QueryPathTest {
     @Test
     void arbitrarySelectMapsJdbcTypesToWireTypes() throws BackendException {
         String sql = "select cast(1 as bigint) as big, cast(1 as smallint) as small,"
-            + " cast(1 as tinyint) as tiny, cast(1.5 as real) as r,"
+            + " cast(-1 as tinyint) as tiny, cast(1.5 as real) as r,"
             + " cast('ab' as char(2)) as ch, cast(1 as numeric(10,2)) as num,"
             + " cast(x'0102' as varbinary(2)) as vb,"
             + " timestamp '2024-01-02 03:04:05.123' as ts,"
@@ -399,7 +399,7 @@ class H2QueryPathTest {
             assertEquals(new ResultSchema(List.of(
                 new ColumnSpec("big", -5, 64, 0, true),
                 new ColumnSpec("small", 5, 16, 0, true),
-                new ColumnSpec("tiny", -6, 8, 0, true),
+                new ColumnSpec("tiny", 5, 8, 0, true),
                 new ColumnSpec("r", 7, 24, 0, true),
                 new ColumnSpec("ch", 1, 2, 0, true),
                 new ColumnSpec("num", 3, 10, 2, true),
@@ -411,7 +411,7 @@ class H2QueryPathTest {
             DataRow row = result.page().rows().get(0);
             assertEquals(DataCell.integer(1), row.cells().get(0));
             assertEquals(DataCell.integer(1), row.cells().get(1));
-            assertEquals(DataCell.integer(1), row.cells().get(2));
+            assertEquals(DataCell.integer(-1), row.cells().get(2));
             assertEquals(DataCell.real(1.5), row.cells().get(3));
             assertEquals(DataCell.text("ab"), row.cells().get(4));
             assertEquals(DataCell.decimal(new DecimalValue(100, 2)), row.cells().get(5));
