@@ -1,110 +1,16 @@
 //! Environment entrypoints.
 
-use std::sync::Arc;
-use std::time::Duration;
-
 use flex_odbc_proto::{SetEnvAttrRequest, request, response};
 
-use crate::config::DriverConfig;
-use crate::odbc::handles::{self, Environment};
+use crate::odbc::handles;
 use crate::odbc::*;
-use crate::sidecar::{self, EstablishFailure, Sidecar};
-
-pub(super) use crate::sidecar::env_handshake_deadline;
+use crate::sidecar::env_handshake_deadline;
 #[cfg(test)]
-pub(super) use crate::sidecar::{ENV_HANDSHAKE_TIMEOUT, ENV_HANDSHAKE_TIMEOUT_OVERRIDE};
+use crate::sidecar::{ENV_HANDSHAKE_TIMEOUT, ENV_HANDSHAKE_TIMEOUT_OVERRIDE};
 
 use super::common::{
     guard, guard_with_handle, handle_operation, handle_operation_ref, operation_succeeded,
 };
-
-/// The fixed host deadline for notification-only teardown frees (`free_stmt`,
-/// and the `disconnect`/`free_connect` pair sent while freeing a DBC).
-///
-/// No ODBC attribute applies: the application never observes these replies, and
-/// a user-set `SQL_ATTR_CONNECTION_TIMEOUT` of 0 must not make the notification
-/// unbounded (ADR 0007 decision 7; architecture finding F1).
-pub(super) const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// Connect the sidecar for an environment and run the handshake and
-/// `alloc_env`.
-///
-/// A configuration discovery failure does not fail the allocation: the
-/// environment is returned host-only with the failure stored for the connect
-/// entrypoints. A configuration that loaded but cannot be used also returns a
-/// host-only environment with a stored `IM001`, including local TLS material
-/// and credential defects. A TLS handshake, trust, or hostname failure is an
-/// establish-time transport failure and stores `08001`. `alloc_env`
-/// rejections are errors with no handle.
-pub(crate) fn alloc_env(env: &Arc<Environment>) -> Result<(), String> {
-    let loaded = match DriverConfig::load() {
-        Ok(loaded) => loaded,
-        Err(error) => {
-            env.record_config_failure(&error);
-            return Ok(());
-        }
-    };
-
-    let plan = match loaded.config.grpc_client_plan(&loaded.base) {
-        Ok(plan) => plan,
-        Err(error) => {
-            // Local material and credential defects are IM001, not an
-            // authentication failure.
-            env.record_config_failure(&error);
-            return Ok(());
-        }
-    };
-    let sidecar = match Sidecar::connect_grpc(&plan) {
-        Ok(sidecar) => sidecar,
-        Err(crate::error::SidecarError::Config(error)) => {
-            env.record_config_failure(&error);
-            return Ok(());
-        }
-        Err(error) => {
-            // A TLS handshake, trust, or hostname failure is an establish-time
-            // transport failure (ADR 0008 §5).
-            env.record_config_state("08001", format!("Cannot connect to the sidecar: {error}"));
-            return Ok(());
-        }
-    };
-    finish_alloc_env(sidecar, plan, env)
-}
-
-/// Run the `hello` and `alloc_env` handshake and install the session.
-///
-/// Any transport-level failure before the session exists leaves a host-only
-/// environment with `08001` stored for the connect entrypoints (ADR 0008 §5).
-/// A server-reported per-request failure leaves a host-only environment with
-/// `HY000`: the channel was intact, but no session was installed. An
-/// `alloc_env` rejection is an allocation error with no handle.
-fn finish_alloc_env(
-    sidecar: Sidecar,
-    plan: crate::transport::GrpcClientPlan,
-    env: &Arc<Environment>,
-) -> Result<(), String> {
-    match sidecar::run_handshake(&sidecar, 0, env_handshake_deadline()) {
-        Ok(next_request_id) => {
-            env.install_sidecar(Arc::new(sidecar), plan, next_request_id);
-            Ok(())
-        }
-        Err(EstablishFailure::Transport(message) | EstablishFailure::Timeout(message)) => {
-            sidecar.shutdown();
-            env.record_config_state("08001", message);
-            Ok(())
-        }
-        Err(EstablishFailure::Server(message)) => {
-            // The uninstalled transport is cleaned up; there is no environment
-            // session to keep alive.
-            sidecar.shutdown();
-            env.record_config_state("HY000", message);
-            Ok(())
-        }
-        Err(EstablishFailure::Rejected(message)) => {
-            sidecar.shutdown();
-            Err(message)
-        }
-    }
-}
 
 /// Set an environment attribute.
 ///
@@ -1078,7 +984,10 @@ mod tests {
 
     #[test]
     fn teardown_timeout_is_one_second() {
-        assert_eq!(TEARDOWN_TIMEOUT, Duration::from_secs(1));
+        assert_eq!(
+            crate::odbc::handles::TEARDOWN_TIMEOUT,
+            Duration::from_secs(1)
+        );
     }
 
     /// Holds every `hello` for an hour; only the host's handshake deadline

@@ -30,8 +30,6 @@ use super::response::{
 use std::collections::BTreeMap;
 
 #[cfg(windows)]
-use super::ffi::{alloc_env, release_connection};
-#[cfg(windows)]
 use crate::config::{DriverConfig, select_driver_identifier};
 #[cfg(windows)]
 use crate::setup_engine::dialog::{ConnectionTester, TestOutcome, TestRequest, Win32Dialog};
@@ -799,7 +797,7 @@ impl ConnectionTester for HostConnectionTester {
         let Some(env) = handles::get_env(env_id) else {
             return test_failed(None, "could not allocate the test environment");
         };
-        if let Err(error) = alloc_env(&env) {
+        if let Err(error) = env.establish_sidecar() {
             free_test_environment(env_id);
             return test_failed(None, error);
         }
@@ -898,7 +896,7 @@ fn test_outcome_from_diagnostics(diags: &crate::odbc::diag::DiagSink) -> TestOut
 #[cfg(windows)]
 fn free_test_connection(dbc_id: usize, env_id: usize) {
     if let Some(dbc) = handles::get_dbc(dbc_id) {
-        release_connection(&dbc);
+        dbc.release();
     }
     let _ = handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id));
     free_test_environment(env_id);
