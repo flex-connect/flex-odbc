@@ -4798,12 +4798,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ### 2026-12-14 — `scalar_edge_values` adapted to the SQL Server/H2 common dialect — resolved (2026-12-14, query-fixture-portable-sql)
 - Found by: tester, while rewriting the query cases for H2 execution
-- Observed: the checked-in `scalar_edge_values` SQL used SQL Server type
-  spellings that H2 2.3.232 in regular mode does not accept: `CAST(x AS
-  DATETIME)` (H2 has `TIMESTAMP`; `DATETIME` is MSSQL/MySQL compatibility-mode
-  only) and `CAST(x AS FLOAT)` (kept but spelled as the ANSI common form).
-  `CAST(x AS BIT)` stays: H2 treats `BIT` as a `BOOLEAN` alias, so both servers
-  accept it.
+- Observed: the checked-in `scalar_edge_values` SQL used the SQL Server type
+  spelling `CAST(x AS DATETIME)`, which H2 2.3.232 in regular mode does not
+  accept (H2 has `TIMESTAMP`; `DATETIME` is MSSQL/MySQL compatibility-mode
+  only). `CAST(x AS FLOAT)` is accepted by both engines but was respelled as the
+  explicit ANSI `DOUBLE PRECISION` so one text serves both. `CAST(x AS BIT)`
+  stays: H2 treats `BIT` as a `BOOLEAN` alias, so both servers accept it.
 - Expected: every cross-implementation case must execute verbatim against the
   H2 sidecar database as well as SQL Server, with one SQL text, not a second
   dialect.
