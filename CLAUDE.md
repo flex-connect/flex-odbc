@@ -66,12 +66,11 @@ Test tiers:
   including the golden tiers. Fault-injection and host-only tests stay here.
 - cross-implementation — `flex-odbc-test-harness` with `--library` or `--dll <path>` and
   `FLEX_ODBC_CONFORMANCE_SIDECARS`. Samples compile first and never depend on the harness.
-- C# — xunit in `samples/csharp-sample/test` (router and both backends)
-- Java — JUnit in `samples/java-sample/src/test/java/dev/flexconnect/odbc` (router and `CsvBackend`)
+- C# — xunit in `samples/csharp-sample/test` (router, the CSV backend, and the gRPC server)
+- Java — JUnit in `samples/java-sample/src/test/java/dev/flexconnect/odbc` (router, CSV and H2 backends, backend selection, and the gRPC server)
 
 Rust is pinned by `rust-toolchain.toml` (1.100.1, with rustfmt and clippy).
-Samples implement protocol v1. C# needs .NET 10 (CSV by default; `--odbc`
-selects `OdbcBackend`). Java needs JDK 21 and Maven (`java-sidecar.jar`).
+Samples implement protocol v1. C# needs .NET 10 (CSV-only starter; the removed `--odbc` flag is a usage error). Java needs JDK 21 and Maven (`java-sidecar.jar`).
 CSV samples need `FLEX_ODBC_SAMPLE_DATA`; the harness sets it on every spawn.
 
 ## Architecture and invariants
@@ -269,7 +268,7 @@ library/DLL, or opt-in `--dm`). Power BI scenarios live in
 mock by `direct-query-cases.json`), specified by
 `docs/test-specs/phase-4/power-bi-import-trace.md` and
 `docs/test-specs/phase-4/power-bi-directquery-trace.md`. Samples share `model` /
-`data` / `view` / `backend` / `controller` / `transport` / `server`. Rust is a
+`data` / `view` / `backend` / `controller` / `server`. Rust is a
 `src/lib.rs` plus `src/main.rs` (`Program.cs` and the Java `Main` are the other
 entry points); the harness CLI drives the compiled Rust sample. C# tests are in
 `samples/csharp-sample/test`; Java tests are in `samples/java-sample/src/test`.

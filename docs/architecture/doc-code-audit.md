@@ -639,3 +639,189 @@ baseline, or configuration changed.
 - **Rationale:** extracting a type would be a no-behavior refactor across the
   execute/fetch paths; the reviewed split already keeps query lifecycle,
   result behavior, and descriptor state in separate objects.
+
+# Documentation-versus-code audit — round 4 (2026-12-14)
+
+Base: `origin/main` @ `9468c314`, branch `feat/document-audit-20261214`, working
+tree clean at run start. Inputs: `docs/architecture/doc-map.md` (300 claims,
+C1–C300, across 38 current-facing documents) and
+`docs/architecture/doc-review.md` (stage 2). Scope: the root docs, ADRs
+0001–0018 plus the grill notes, the roadmap and deferred ledgers, the
+conformance/support/deployment/sidecar/queue/AI-guide docs, the two path-scoped
+rules, and the three sample READMEs. Docs only; no driver, wire, sample, test,
+spec, baseline, or configuration was changed.
+
+Counts: **0 carried open, 6 re-drifted prior findings (D31, D42, D44, D49, D51,
+D52) re-reported under new IDs, 29 new, 0 disputed, 1 historical (D14)** — 29
+doc-behind (22 applied here, 7 recorded in `docs/deferred.md`), 0 code issues.
+No finding was withdrawn or rejected. The counter-round accepted all 29 with one
+fix addition to D56 and introduced no new finding. No high or medium finding was
+left disputed, and no code finding was accepted, so no task was queued.
+
+## Prior findings (D1–D52)
+
+`fixed` means the prior edit still holds on this tree; `re-drifted` names the new
+finding that supersedes it. Evidence is at base `9468c314`.
+
+| ID | Prior status | Current status | Evidence / check |
+|---|---|---|---|
+| D1 | fixed | fixed | `README.md:35-59` is gRPC/TLS only. |
+| D2 | resolved | fixed | `exported-symbols.txt`: 92 SQL symbols, 30 wide; `README.md:22` says 92/30. |
+| D3 | fixed | fixed | `BUILD.md:109-110` treats `TransportType`/`SidecarCommand`/`IpcTimeoutMs` as ignored. |
+| D4 | fixed | fixed | `BUILD.md:67`; `.github/workflows/ci.yml:411` defines `dm-tier`. |
+| D5 | fixed | fixed | No `sdk/src/supervisor.rs`; gRPC in `sdk/src/ipc`. |
+| D6 | fixed | fixed | `DEVELOPMENT.md:78` lists the three stale keys as ignored. |
+| D7 | fixed | fixed | `test-harness/tests/cli_usage.rs` exists; `DEVELOPMENT.md:384` says `--grpc` is rejected. |
+| D8 | fixed | fixed | `exported-symbols.txt:42-43` `SQLCancel`/`SQLCancelHandle`. |
+| D9 | fixed | fixed | No sidecar Job Object/reuse text; idle reuse covered (D48). |
+| D10 | fixed | fixed | No 4-byte framing or spawn-at-alloc text in the current-facing docs. |
+| D11 | fixed | fixed | `CLAUDE.md:256-258` channel/`free_env` lifecycle. |
+| D12 | fixed | fixed | `docs/grpc-deployment.md` is gRPC-only. |
+| D13 | fixed | fixed | `docs/architecture/agreed-findings.md:3-10` is the 2026-12-14 re-run. |
+| D14 | historical | historical | `docs/architecture/grpc-runtime-spike.md:3-5`, dated 2026-12-07. |
+| D15 | fixed | fixed | `wire-protocol.md` states no frame prefix. |
+| D16 | fixed | fixed | `odbc-behavior.md:33-44` lists 30 wide forms (the 89/92 count is D54). |
+| D17 | fixed | fixed | `roadmap.md:11` states 92. |
+| D18 | fixed | fixed | `roadmap.md:11-25` includes descriptor and row-wise/array work. |
+| D19 | fixed | fixed | `roadmap.md:501-505` records Phase 9 implemented. |
+| D20 | fixed | fixed | `roadmap.md:925` records gRPC-only Phase 7. |
+| D21 | fixed | fixed | No pipe-era transport bullets remain. |
+| D22 | current | current | Queue docs match the runner/control scripts (lanes, sleep 10 s, defaults). |
+| D23 | not-reproduced | not-reproduced | `code-map.md`/`design-review.md` exist on disk but are ignored (`.gitignore:84-85`); not tracked. |
+| D24 | fixed | fixed | `README.md:51-53` removed keys `IM001`; `sdk/src/odbc/auth.rs`. |
+| D25 | fixed | fixed | `sidecar-guide.md:177,298,459` `supports_auth_refresh`. |
+| D26 | fixed | fixed | Wire rule has `refresh_auth = 37`, reply 15, capability. |
+| D27 | fixed | fixed | `proto/driver.proto:198` `affected_rows_unavailable`. |
+| D28 | fixed | fixed | `sdk/src/odbc/ffi/env.rs` CP_MATCH setter/getter `HYC00`. |
+| D29 | fixed | fixed | `docs/deferred.md:638`; ADR 0009:1379-1420 implemented. |
+| D30 | fixed | fixed | `BUILD.md:75-77` key follows `lpszDriver`/`DRIVER`/DSN `Driver=`. |
+| D31 | fixed (re-drifted) | re-drifted | Round-3 table present but counts stale again; **D73**. |
+| D32 | fixed | fixed | `sidecar-guide.md:659-661` `HYT01`/`08S01` split. |
+| D33 | fixed | fixed | `proto/driver.proto:198-199`. |
+| D34 | fixed | fixed | `scripts/build-sdk.ps1` has no `-TlsCa`. |
+| D35 | fixed | fixed | `odbc-support.md:109` `SQL_GETDATA_EXTENSIONS` host-local. |
+| D36 | fixed | fixed | No pipe-wire bullet in `grpc-deployment.md`. |
+| D37 | fixed | fixed | 15 agents; `ai-assisted-development.md:64` says fifteen; `gate.ps1` is the gate. |
+| D38 | decided/fixed | fixed | `BUILD.md:85-88`, `DEVELOPMENT.md:70`, ADR 0007:82,120, ADR 0008:66, `grpc-deployment.md:58` all state `REG_SZ`/`REG_EXPAND_SZ`; `platform.rs` expands. Still holds. |
+| D39 | fixed | fixed | `odbcinst-config-plan.md:9-12` superseded note present. |
+| D40 | fixed | fixed | `roadmap.md:22-24` lists the four catalog families with `W`. |
+| D41 | decided/fixed | fixed | ADR 0003:29 past tense, decision 2 statement-owned (`:70-99`), amendment at `:95`; no `Query` type in `sdk/src`. |
+| D42 | fixed (re-drifted) | re-drifted | Agent/skill list now omits two skills; **D76**. |
+| D43 | fixed | fixed | Wire rule lists `set_attribute`/`get_attribute`/`free_cursor`/`more_results` and reply `attribute`. |
+| D44 | fixed (re-drifted) | re-drifted | `free_cursor`, `SQLMoreResults`, and 61 ids hold, but the export count is 92; **D54**. |
+| D45 | fixed | fixed | `odbc-behavior.md:197,353-354,397-398` states the ADR 0012 split. |
+| D46 | fixed | fixed | `sidecar-guide.md:630-631` malformed catalog → `HY000`. |
+| D47 | fixed | fixed | `conformance-matrix.md:148-166` has no "not yet hardened" bullet. |
+| D48 | fixed | fixed | `README.md:108` says idle reuse is SDK-conformance, not `--replay`. |
+| D49 | fixed (re-drifted) | re-drifted | Test counts stale again; **D73**. |
+| D50 | fixed | fixed | `tools/client-simulator/README.md:311` says "62 of 92" (current). |
+| D51 | fixed (re-drifted) | re-drifted | `ai-assisted-development.md:667` says fourteen ADRs; **D75**. |
+| D52 | fixed (re-drifted) | re-drifted | `ai-assisted-development.md:649` says about 4,400 lines; **D75**. |
+
+D38 and D41 doc updates still hold (checked above). No prior ID was renumbered,
+reused, or dropped.
+
+## Doc updates applied
+
+| ID | Doc file:line | Stale claim | Code evidence | Fix applied |
+|---|---|---|---|---|
+| D53 | `BUILD.md:219` | "all 91 ODBC entrypoints" | `sdk/abi-tests/exported-symbols.txt`: 92 symbols, 30 wide | "92" |
+| D59 | `CLAUDE.md:73-74` | C# `--odbc` selects `OdbcBackend` | no `OdbcBackend`; `samples/csharp-sample/README.md:46` lists `--odbc` removed; test asserts rejection | "CSV-only starter; the removed `--odbc` flag is a usage error" |
+| D60 | `CLAUDE.md:69` | C# tests cover "both backends" | single `samples/csharp-sample/src/Backend/CsvBackend.cs` | "(router, the CSV backend, and the gRPC server)" |
+| D61 | `CLAUDE.md:70` | Java tests cover only `CsvBackend` | `H2BackendTest`, `server/BackendSelectionTest.java`, and other Java tests | "(router, CSV and H2 backends, backend selection, and the gRPC server)" |
+| D62 | `CLAUDE.md:271-272` | samples share a `transport` layer | no `transport` package under `samples/` | removed `/ transport` |
+| D63 | `README.md:49-55` | auth families omit Windows integrated | `docs/odbc-support.md:56`; integrated implemented, certificate keys `IM001` | added Windows integrated (`Trusted_Connection`/`Integrated Security`; certificate `IM001`) |
+| D64 | `BUILD.md:504,508-511` | Java sample is CSV-backed | `Main.java:15-16`, `GrpcOptions.java:195-221` select H2; `backend/seam/` exists | "default backend is H2 seeded from the CSV fixture"; "seam, and CSV/H2 backends" |
+| D65 | `docs/adr/0013:38,210` | ADR 0011 "(proposed)" | `docs/adr/0011:3` "Accepted (2026-12-11)" | "accepted 2026-12-11" at both lines |
+| D66 | `docs/adr/0011:579` | "The three samples are CSV-backed" | Java default H2; Rust/C# CSV | split the sentence: Rust/C# CSV, Java H2 seeded from the same CSVs |
+| D67 | `docs/adr/0001:200-202` | C# uses `--odbc` for a real data source | no `OdbcBackend`; ADR 0015 reduced starter | "C# sample is a CSV-only starter and the Java sample defaults to H2" |
+| D68 | `docs/adr/0015:101-102` | 72 `PENDING_REPLAY`, 722 runnable | `PENDING_REPLAY` has 97 entries (`test-harness/src/function_baseline_replay.rs:297-686`) | "97 ... leaving 697 runnable; 25 are the interim host-rejection entries" |
+| D69 | `docs/adr/0015:206-212` | Java stays CSV-catalog-backed until the epic lands | H2 default landed 2026-12-14 (`docs/deferred.md:59-77`) | "landed 2026-12-14 ... Until `java-strict-acceptance` lands" |
+| D70 | `docs/deferred.md:111-144` | 2026-12-13 entry says H2/default are future work | 2026-12-14 entries (`:31-45`, `:59-77`) record the seam, H2, and default flip landed | appended "Resolved in part 2026-12-14 ... only `java-strict-acceptance` remains" |
+| D71 | `docs/roadmap.md:923`; `docs/conformance-matrix.md:169` | Phase 5 "in progress"; `SQL_C_WCHAR` in `SQLBindCol` "is Phase 5" | wide forms and `SQL_C_WCHAR` landed (`to_c.rs:26-33,298,355`); roadmap `:487` defines Phase 5 as attributes/wide | Phase 5 → `done`; conformance-matrix "implemented" |
+| D72 | `docs/roadmap.md:927` | Branch `feat/cursor-bookmarks`; defers positioned updates and `SQL_RD_OFF` | `statement.rs:2398-2625` positioned ops, `:2828+` `SQL_RD_OFF`; ADR 0010:3-10 | branch → `main`; removed "positioned updates" and "`SQL_RD_OFF`" |
+| D73 | `DEVELOPMENT.md:322-328` | Unit 880, rust-sample 37, six-file ABI 102 | measured: 980 / 41 / 112; `auth_integrated_abi` 13 absent | regenerated rows and added the `auth_integrated_abi.rs` row |
+| D74 | `DEVELOPMENT.md:388` | Java suite 213 | 216 `@Test` methods | "216" |
+| D75 | `docs/ai-assisted-development.md:649,667-668` | "about 4,400 lines"; "fourteen ADRs"; "four project skills" | queue-runner 7,317 non-blank lines; 18 ADRs; 6 skills | "about 7,300 lines"; "eighteen ADRs"; "six project skills" |
+| D76 | `DEVELOPMENT.md:1137-1138` | four skills | `.claude/skills/` has six | listed all six |
+| D78 | `docs/grpc-deployment.md:71-74` | "no `~` or environment-variable expansion" | `platform.rs` expands `REG_EXPAND_SZ`; D38 decision | "no `~` expansion; a path value stored in a `REG_EXPAND_SZ` value has its `%VAR%` references expanded" |
+| D79 | `docs/odbc-support.md:198` | driver-key `REG_SZ` decimal milliseconds | `platform.rs:832` accepts both | "`REG_SZ` or `REG_EXPAND_SZ`" |
+| D80 | `docs/odbcinst-config-plan.md:39` | PascalCase `REG_SZ` values | D38 decision; `grpc-deployment.md:58` | "PascalCase string values (`REG_SZ` or `REG_EXPAND_SZ`)" |
+
+## Doc updates deferred (outside the task's touches)
+
+These are accepted doc-behind fixes to files a queue task may not write; each is
+recorded with its proposed edit in `docs/deferred.md` (2026-12-14, doc-audit
+round 4).
+
+| ID | Doc file:line | Proposed fix | Why deferred |
+|---|---|---|---|
+| D54 | `.claude/rules/odbc-behavior.md:492` | 61/89 → 64 supported ids / 92 exports | `.claude/` is operator-applied |
+| D55 | `.claude/rules/odbc-behavior.md:330-335` | state INPUT/OUTPUT/INPUT_OUTPUT are implemented; only streamed kinds `HYC00` | `.claude/` |
+| D56 | `.claude/rules/odbc-behavior.md:618-620` and `:314-316` | state the listed C targets are implemented (`SQL_C_BINARY` for binary sources only) | `.claude/` |
+| D57 | `.claude/rules/wire-protocol.md` | add the normalization bullets (normalized ANSI on the wire, `SQLNativeSql`, field 12 reserved) | `.claude/` |
+| D58 | `.claude/rules/wire-protocol.md:155` | Rust/C# CSV, Java H2 default seeded from CSVs | `.claude/` |
+| D77 | `test-harness/README.md:200-205,313-318` | Rust/C# run `customer_types` query tier; Java runs eight cases and replay | outside `touches` |
+| D81 | `samples/rust-sample/README.md:120-122` | C# is queries-only; Java runs `--replay --queries --parameters` | outside `touches` |
+
+## Code issues (accepted)
+
+None. Every finding is doc-behind: the code and the accepted ADRs agree, and the
+stale side is the document. No code-deviation survived verification, so no task
+was queued. D79/D80 depend on the D38 `REG_EXPAND_SZ` decision, which
+`sdk/src/platform.rs` honors, so the code is not the deviating side.
+
+## Disputed — human decision required
+
+None. All 29 findings were accepted in the counter-round; none was rejected,
+withdrawn, or left disputed.
+
+## Withdrawn (low, with evidence)
+
+None. No finding was withdrawn.
+
+## Rejected / historical
+
+- D14 remains historical: `docs/architecture/grpc-runtime-spike.md:3-5` is an
+  explicitly dated 2026-12-07 spike; no action.
+
+## Not audited
+
+Dated snapshots, plans, and generated artifacts stay out of scope:
+`docs/architecture/grpc-runtime-spike.md`, `agreed-findings.md`, `code-map.md`,
+`design-review.md`, `doc-map.md`, `doc-review.md`, and this deliverable itself;
+`docs/claude-code-token-tuning*.md`, `docs/token-usage-baseline.md`,
+`docs/security-review.md`, `docs/ipc-spine-fixes-plan.md`,
+`docs/setup-dialog-plan.md`, `docs/spec-precedence-audit.md`, and
+`docs/power-bi-connector-oauth-discovery.md`; `docs/agent-changes/*`; the frozen
+test specs under `docs/test-specs/`, `test-data/**`, and
+`tools/sqlserver-baseline/**`. `docs/architecture/code-map.md` and
+`design-review.md` remain untracked and ignored (D23).
+
+## Suggested order
+
+1. **D55 and D56** — high: the rule misstates shipped parameter and C-target
+   behavior; operator-applied (`.claude/rules`).
+2. **D54, D57, D58** — medium: rule counts, the missing normalization rule, and
+   the sample-backend sentence; operator-applied (`.claude/rules`).
+3. **D63, D64, D69, D70, D71, D72, D73, D75, D77, D78, D81** — medium:
+   user-facing status/count/README drift; most are fixed here, D77/D81 deferred
+   to a `test-harness`/`samples` docs change.
+4. **D53, D59–D62, D65–D68, D74, D76, D79, D80** — low/medium: fixed here.
+
+## Changes in this round
+
+- Applied 22 accepted doc-behind fixes across `README.md`, `CLAUDE.md`,
+  `BUILD.md`, `DEVELOPMENT.md`, and `docs/{adr/0001,adr/0011,adr/0013,adr/0015,
+  conformance-matrix,grpc-deployment,odbc-support,odbcinst-config-plan,roadmap,
+  deferred,ai-assisted-development}`.
+- Recorded 7 accepted doc-behind fixes that touch `.claude/rules/*`,
+  `test-harness/README.md`, and `samples/rust-sample/README.md` in
+  `docs/deferred.md` for the operator / a follow-up docs change.
+- Re-verified D1–D52: 44 fixed/decided and still hold, 6 re-drifted (re-reported
+  as D54/D73/D75/D76), D14 historical, D22 current, D23 not-reproduced.
+- The counter-round accepted all 29 new findings and added the `SQLBindCol`
+  bullet and the `SQL_C_BINARY` qualification to D56; no second round was
+  needed.
+- Changed no source code, test, spec, baseline, or configuration.
+

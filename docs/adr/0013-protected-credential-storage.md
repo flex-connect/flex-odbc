@@ -35,7 +35,7 @@ lifetime:
 - ADR 0008 decision 10 accepts only an unencrypted PEM private key for
   host-to-sidecar mutual TLS; there is no passphrase source and no
   certificate-store selection.
-- ADR 0011 (proposed) owns certificate-based **data-source** authentication,
+- ADR 0011 (accepted 2026-12-11) owns certificate-based **data-source** authentication,
   including its own certificate-store questions. It is a separate layer.
 
 ADR 0009 decision 10 and `docs/deferred.md` (2026-12-08) left open whether v1
@@ -207,6 +207,6 @@ dialog continues to mask secret fields and to write none of them.
 - ADR 0009 — data-source authentication, decision 6 (persistent cache and
   threat model), decision 9 (redaction), decision 10 (deferred items).
 - ADR 0011 — Windows integrated and certificate data-source authentication
-  (proposed; owns certificate-store selection for data-source auth).
+  (accepted 2026-12-11; owns certificate-store selection for data-source auth).
 - DPAPI: https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata,
   https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptunprotectdata

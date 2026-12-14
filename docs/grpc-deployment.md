@@ -69,7 +69,8 @@ its `%VAR%` references expanded by the host.
 | `TransportIdleTimeoutMs` | no | decimal milliseconds; absent or empty is 300000, `0` disables the host idle close |
 
 Paths are absolute, or relative to the DLL directory. The CWD is never the
-base, and there is no `~` or environment-variable expansion. `TransportTokenFile`
+base, and there is no `~` expansion; a path value stored in a `REG_EXPAND_SZ`
+value has its `%VAR%` references expanded as stated above. `TransportTokenFile`
 is the only token source; a driver key carrying `transport.token` or
 `transport.token.env` is ignored.
 

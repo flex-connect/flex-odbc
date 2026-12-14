@@ -195,7 +195,7 @@ character argument.
 
 The host keeps one channel per environment and applies an idle lifecycle to
 it. With no request in flight and no connected connection, the channel closes
-after `TransportIdleTimeoutMs` (driver-key `REG_SZ` decimal milliseconds;
+after `TransportIdleTimeoutMs` (driver-key `REG_SZ` or `REG_EXPAND_SZ` decimal milliseconds;
 absent or empty is 300000, `0` disables the close, and an unusable value makes
 the environment present-but-unusable so a connect entrypoint reports `IM001`).
 An idle close sends no `free_env`; the next sidecar-backed call reopens the

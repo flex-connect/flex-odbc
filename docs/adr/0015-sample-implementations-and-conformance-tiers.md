@@ -98,8 +98,9 @@ transitional bar before the epic landed.
 No tier flag means one harness run, in order:
 
 1. lifecycle checks (step 0);
-2. the function-baseline scenarios (794 flex/portable scenarios, of which 72
-   are global `PENDING_REPLAY`, leaving 722 runnable);
+2. the function-baseline scenarios (794 flex/portable scenarios, of which 97
+   are global `PENDING_REPLAY`, leaving 697 runnable; 25 are the interim
+   host-rejection entries, see `docs/deferred.md`);
 3. the parameterized query cases folded in from the parameter tier;
 4. the remaining query cases.
 
@@ -203,13 +204,12 @@ the wire protocol.
 The sample and harness changes ship as a dual-path transition, not a one-shot
 replacement:
 
-- **Java H2 dispatch.** The H2 backend and the default flip are the follow-on
-  Java epic's work, recorded in `docs/deferred.md`. The epic's acceptance run
-  covers every replayable function scenario plus the query fixture, its
-  parameter cases, and lifecycle step 0 with zero skips, and H2 executes the
-  host-normalized ANSI text as §2 describes. Until the epic lands, the Java
-  sample stays CSV-catalog-backed and its required job keeps its current
-  strict tiers.
+- **Java H2 dispatch.** The H2 backend and the default flip landed 2026-12-14,
+  recorded in `docs/deferred.md`. The epic's acceptance run covers every
+  replayable function scenario plus the query fixture, its parameter cases, and
+  lifecycle step 0 with zero skips, and H2 executes the host-normalized ANSI
+  text as §2 describes. Until `java-strict-acceptance` lands, the required Java
+  job keeps its current strict tiers.
 - **Acceptance bar.** The Java epic accepts when every replayable function
   scenario passes, plus the query fixture, its parameter cases, and lifecycle
   step 0 with zero skips. There is no literal scenario count in the bar: the

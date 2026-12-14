@@ -319,11 +319,12 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 880 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 980 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 22 | Attribute grammar, scope resolution |
-| Unit | `samples/rust-sample/src/**` | 37 | Reduced starter: CSV backend, data parsing, envelope handling, the one fixture query, and its `HYC00` gaps |
-| Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 102 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
+| Unit | `samples/rust-sample/src/**` | 41 | Reduced starter: CSV backend, data parsing, envelope handling, the one fixture query, and its `HYC00` gaps |
+| Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 112 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
 | Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 14 | Static and bare-value auth material, connect-cancel, echo redaction, and the auth-config exchange through the DLL |
+| Integration / ABI | `sdk/abi-tests/tests/auth_integrated_abi.rs` | 13 | Windows integrated selectors, the dual capability gate, certificate fail-closed `IM001`, and prompt outcomes through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/oauth_abi.rs` | 15 | OAuth2 NOPROMPT, discovery and sidecar discovery, device-code, refresh, and establish-failure SQLSTATEs through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/setup_exports.rs` | 3 | The built `flex_odbc_setup.dll` exports, the request-error post, and the high-code `GENERAL_ERR` fallback |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
@@ -385,7 +386,7 @@ The test tiers are:
 | Client simulator | `tools/client-simulator/src/**` | 52 | Trace parsing, fixture building, scenario manifest, bind extraction, dispatch, SQL selection, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 10 | Synthetic interleaved trace and hermetic Power BI Import and DirectQuery fixture replays |
 | C# sample | `samples/csharp-sample/test` | 90 | Envelope routing, the reduced CSV starter and marker scan, and the gRPC server |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 213 | Envelope routing, the CSV and H2 backends, backend selection, parameter substitution, and the gRPC server |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 216 | Envelope routing, the CSV and H2 backends, backend selection, parameter substitution, and the gRPC server |
 
 `docs/conformance-matrix.md` maps each of the 92 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
@@ -1135,7 +1136,8 @@ process on every machine:
   architecture-cartographer, architecture-evaluator, document-cartographer, and
   document-evaluator roles, each with its tool list and a `model` alias.
 - `.claude/rules/` and `.claude/skills/` — path-scoped rules and the test
-  authoring, architecture-audit, document-audit, and CodeQL-triage skills.
+  authoring, architecture-audit, document-audit, CodeQL-triage, security-audit,
+  and workflow-audit skills.
 - `.claude/skills/architecture-audit/` and `.claude/skills/document-audit/` —
   each spawns a cartographer/evaluator pair, reconciles at most two
   counter-rounds, and writes a cumulative deliverable

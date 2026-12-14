@@ -197,9 +197,8 @@ under `samples/`; `test-harness` provides the shared harness and the reusable
 `flex-odbc-test-harness` CLI. The C# and Java samples implement the same
 interface and have their own xunit/JUnit tests, and CI builds and tests all
 three samples. Cross-implementation conformance runs through the harness at
-both the linked-library and DLL levels (the C# sample defaults to its demo
-backend and uses `--odbc` for a real data source, and the Java sample runs from
-its executable jar).
+both the linked-library and DLL levels (the C# sample is a CSV-only starter
+and the Java sample defaults to H2, both running from their build artifacts).
 
 ## Implementation phases
 
