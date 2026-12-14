@@ -140,7 +140,7 @@ driver behavior to resolve an item silently.
   two surfaces to coexist). A future slice may still move the handlers onto
   seam objects; no wire change is implied by doing so.
 
-### 2026-12-14 — H2 wire execution does not serve the ODBC escapes — open (sample gap)
+### 2026-12-14 — H2 wire execution does not serve the ODBC escapes — resolved (2026-12-14, java-h2-arbitrary-sql)
 - Found by: architect, while `java-h2-default-flip`
 - Observed: the H2 backend serves `{call ...}`, `{escape ...}`, and
   `{guid '...'}` from the catalog through its seam, but the inherited wire
@@ -149,12 +149,32 @@ driver behavior to resolve an item silently.
   function-replay or query fixture executes them, so the required strict tiers
   are unaffected; the seam behavior stays pinned by
   `docs/test-specs/phase-0/java-h2-procedures-escapes.md`.
-- Expected: a later sample slice may let the wire layer consult the
-  catalog-owned escape model (or let `H2Backend` override the direct/prepared
-  execute paths) so a sidecar client sees the same deterministic escape
-  records the seam serves. No wire, host, or SDK change is implied.
-- Needed: none for the Java epic's current acceptance bar; owner scheduling
-  only.
+- Resolution: `java-h2-arbitrary-sql` removes the wire layer's
+  `QueryCatalog` admission gate for ordinary SQL and delegates the catalog miss
+  to the seam, whose `EscapeCatalog` runs first. A recognized escape spelling
+  now serves the same catalog-owned records over the wire, and an unrecognized
+  escape spelling stays `HYC00` with the escape layer; see
+  `docs/test-specs/phase-0/java-h2-arbitrary-sql.md`.
+
+### 2026-12-14 — Java arbitrary-SQL metadata is JDBC-shaped — open (sample gap)
+- Found by: architect, while `java-h2-arbitrary-sql`
+- Observed: a catalog-miss query now executes on H2 and describes its result
+  from `java.sql.ResultSetMetaData`, because the checked-in catalog cannot
+  enumerate arbitrary SQL. H2's shapes differ from the SQL Server captures for
+  the same logical types (for example `INTEGER` `getPrecision` is 32 and
+  `SMALLINT` 16, where the ODBC display sizes are 10 and 5), and `DATE`/`TIME`
+  have no wire `Cell` variant, so a query projecting them cannot be served.
+  None of this is a `HYC00` reject: the text reaches H2.
+- Scope decision: the catalog stays authoritative for every recognized fixture
+  query and every catalog/metadata operation; only the arbitrary fallback is
+  JDBC-described. This narrows ADR 0015 §2's blanket "does not derive metadata
+  from JDBC" sentence without editing the ADR, per the
+  `java-h2-arbitrary-sql` task goal.
+- Expected: `java-power-bi-gaps` triages the residual metadata/value diffs and
+  fixes the sample-owned mappings (display-size shaping, date/time carriage).
+  If a missing host or wire capability surfaces, that task reports the exact
+  call rather than editing `sdk/`, `proto/`, or `test-harness/`.
+- Needed: none for this slice; it is the scheduled follow-up.
 
 ### 2026-12-13 — Nightly Driver Manager perf job starts report-only — open
 - Found by: architect, while `0-perf-dm` (nightly Driver Manager perf job)

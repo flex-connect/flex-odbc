@@ -50,7 +50,9 @@ import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -65,8 +67,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * life; {@link #close()} drops the database. JDBC lives only in this class.
  *
  * <p>The backend executes the host-normalized ANSI text exactly as received.
- * Result metadata and every catalog row come from the checked-in catalog model,
- * never from JDBC metadata or {@code INFORMATION_SCHEMA}.
+ * A recognised catalog query keeps its checked-in catalog descriptor, and
+ * every catalog function reads the catalog model. Ordinary SQL with no catalog
+ * entry executes on H2 and describes its result set from
+ * {@code ResultSetMetaData}; it never uses {@code DatabaseMetaData} or
+ * {@code INFORMATION_SCHEMA}.
  */
 public final class H2Backend extends WireBackend implements ConnectionFactory {
     private static final String NAME_PREFIX = "flex_odbc_";
@@ -137,7 +142,9 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
     }
 
     /**
-     * Execute one catalog query through the seam and drain every page. A null
+     * Execute one statement through the seam and drain every page. A null
+     * {@code spec} means the wire fallback is evaluating arbitrary SQL; the
+     * seam statement decides between the catalog fast path and H2. A null
      * return means the evaluation was cancelled between pages.
      */
     @Override
@@ -156,7 +163,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 page = statement.fetch(0);
                 rows.addAll(page.rows());
             }
-            return new QuerySelection(result.schema(), rows);
+            return new QuerySelection(result.schema(), rows, result.updateCount());
         }
     }
 
@@ -301,12 +308,87 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         }
     }
 
+    /** Close a JDBC result set, ignoring a close failure. */
+    private static void closeQuietly(ResultSet rows) {
+        if (rows == null) {
+            return;
+        }
+        try {
+            rows.close();
+        } catch (SQLException ignored) {
+            // The derivation failure is the error worth reporting.
+        }
+    }
+
     /** Map a JDBC failure to the seam's checked failure channel. */
     private static BackendException backendException(SQLException error) {
         String state = error.getSQLState();
         String sqlState = state != null && state.length() == 5 ? state : "HY000";
         String message = error.getMessage();
         return new BackendException(sqlState, message == null ? error.toString() : message);
+    }
+
+    /** Whether the normalized text is an ODBC escape the catalog layer owns. */
+    private static boolean isEscapeShaped(String normalized) {
+        return normalized.contains("{call")
+            || normalized.contains("{escape")
+            || normalized.contains("{guid");
+    }
+
+    /** Whether the normalized text opens with a searched-DML keyword. */
+    private static boolean isSearchedDmlText(String normalized) {
+        int space = normalized.indexOf(' ');
+        String keyword = space < 0 ? normalized : normalized.substring(0, space);
+        return keyword.equals("insert")
+            || keyword.equals("update")
+            || keyword.equals("delete")
+            || keyword.equals("merge");
+    }
+
+    /**
+     * Derive a result descriptor from JDBC metadata for the arbitrary path.
+     * An unmapped JDBC type has no representable ODBC code and fails with
+     * {@code HY000}.
+     */
+    private static ResultSchema deriveSchema(ResultSet rows)
+            throws SQLException, BackendException {
+        ResultSetMetaData meta = rows.getMetaData();
+        int count = meta.getColumnCount();
+        List<ColumnSpec> columns = new ArrayList<>(count);
+        for (int index = 1; index <= count; index++) {
+            int typeCode = wireType(meta.getColumnType(index));
+            int decimalDigits = typeCode == 3 ? meta.getScale(index) : 0;
+            columns.add(new ColumnSpec(
+                meta.getColumnLabel(index),
+                typeCode,
+                meta.getPrecision(index),
+                decimalDigits,
+                meta.isNullable(index) != ResultSetMetaData.columnNoNulls));
+        }
+        return new ResultSchema(columns);
+    }
+
+    /** Map a {@code java.sql.Types} code to its ODBC SQL type. */
+    private static int wireType(int jdbcType) throws BackendException {
+        return switch (jdbcType) {
+            case Types.DECIMAL, Types.NUMERIC -> 3;
+            case Types.INTEGER -> 4;
+            case Types.BIGINT -> -5;
+            case Types.SMALLINT -> 5;
+            case Types.TINYINT -> 5;
+            case Types.REAL -> 7;
+            case Types.FLOAT -> 6;
+            case Types.DOUBLE -> 8;
+            case Types.BIT, Types.BOOLEAN -> -7;
+            case Types.CHAR -> 1;
+            case Types.VARCHAR -> 12;
+            case Types.LONGVARCHAR -> -1;
+            case Types.BINARY -> -2;
+            case Types.VARBINARY -> -3;
+            case Types.TIMESTAMP -> 93;
+            default -> throw new BackendException(
+                "HY000", "unsupported result type " + jdbcType);
+        };
     }
 
     /** Map one JDBC value by the catalog column's type code. */
@@ -317,22 +399,29 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         switch (typeCode) {
             case 4:
             case 5:
+            case -5:
+            case -6:
                 return DataCell.integer(((Number) value).longValue());
+            case 2:
             case 3:
                 BigDecimal decimal = (BigDecimal) value;
                 return DataCell.decimal(new DecimalValue(
                     decimal.unscaledValue().longValue(), decimal.scale()));
             case 6:
+            case 7:
             case 8:
                 return DataCell.real(((Number) value).doubleValue());
             case -7:
                 return DataCell.bit((Boolean) value);
             case -9:
             case 12:
+            case 1:
+            case -1:
                 return DataCell.text(value.toString());
             case 93:
                 return DataCell.timestamp(toTimestamp(value));
             case -2:
+            case -3:
             case -11:
                 return DataCell.binary((byte[]) value);
             default:
@@ -435,9 +524,21 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 return new QueryResult(schema, page);
             }
             QueryCatalog.Spec spec = QueryCatalog.lookup(normalized);
-            if (spec == null) {
+            if (spec != null) {
+                return executeCatalog(sql, spec, maxRows);
+            }
+            // The escape layer owns escape-shaped text: an unrecognised
+            // `{call}`/`{escape}`/`{guid}` spelling never reaches H2. Only
+            // ordinary SQL falls through to the arbitrary path.
+            if (isEscapeShaped(normalized)) {
                 throw new BackendException("HYC00", "unknown query");
             }
+            return executeArbitrary(sql, normalized, maxRows);
+        }
+
+        /** Execute a recognised catalog query and keep its catalog descriptor. */
+        private QueryResult executeCatalog(String sql, QueryCatalog.Spec spec, int maxRows)
+                throws BackendException {
             closeQueryCursor();
             catalogCursor = null;
             schema = spec.schema();
@@ -455,6 +556,58 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 return new QueryResult(schema, DataPage.EMPTY);
             }
             cursorSchema = schema;
+            return new QueryResult(schema, takeQueryPage(maxRows));
+        }
+
+        /**
+         * Execute ordinary SQL that has no catalog entry. A result set derives
+         * its descriptor from JDBC metadata; a searched DML reports its update
+         * count; any other non-result statement is a plain non-query.
+         */
+        private QueryResult executeArbitrary(String sql, String normalized, int maxRows)
+                throws BackendException {
+            closeQueryCursor();
+            catalogCursor = null;
+            boolean hasResultSet;
+            try {
+                hasResultSet = jdbcStatement.execute(sql);
+            } catch (SQLException error) {
+                throw backendException(error);
+            }
+            if (!hasResultSet) {
+                Long updateCount = null;
+                if (isSearchedDmlText(normalized)) {
+                    try {
+                        updateCount = (long) jdbcStatement.getUpdateCount();
+                    } catch (SQLException error) {
+                        throw backendException(error);
+                    }
+                }
+                schema = ResultSchema.empty();
+                return new QueryResult(ResultSchema.empty(), DataPage.EMPTY, updateCount);
+            }
+            // Derive the descriptor from a local result set and assign the
+            // cursor only on success, so a failed execute leaves no open cursor
+            // for a later fetch.
+            ResultSet rows = null;
+            ResultSchema derived;
+            try {
+                rows = jdbcStatement.getResultSet();
+                if (rows == null) {
+                    schema = ResultSchema.empty();
+                    return new QueryResult(ResultSchema.empty(), DataPage.EMPTY);
+                }
+                derived = deriveSchema(rows);
+            } catch (SQLException error) {
+                closeQuietly(rows);
+                throw backendException(error);
+            } catch (BackendException error) {
+                closeQuietly(rows);
+                throw error;
+            }
+            resultSet = rows;
+            cursorSchema = derived;
+            schema = derived;
             return new QueryResult(schema, takeQueryPage(maxRows));
         }
 

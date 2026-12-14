@@ -163,7 +163,7 @@ abstract class WireBackend implements SessionBackend {
 
     /**
      * One remaining batch result: a statement to evaluate when it is reached
-     * ({@code query} non-null), or a row-count-only searched DML.
+     * ({@code query} non-null), or an already-known row count.
      */
     private record BatchItem(String query, long affectedRows) {
         static BatchItem ofSelect(String query) {
@@ -183,8 +183,10 @@ abstract class WireBackend implements SessionBackend {
     }
 
     /**
-     * Evaluate one catalog query through the subclass's data source. A null
-     * return means the evaluation was cancelled.
+     * Evaluate one statement through the subclass's data source. A recognised
+     * catalog {@code spec} selects that catalog fast path; a {@code null} spec
+     * means the wire fallback is evaluating arbitrary SQL. A null return means
+     * the evaluation was cancelled.
      */
     protected abstract QuerySelection evaluate(
             QueryCatalog.Spec spec, String sql, CancelToken cancel)
@@ -521,10 +523,34 @@ abstract class WireBackend implements SessionBackend {
         }
         QueryCatalog.Spec selected = QueryCatalog.lookup(normalized);
         if (selected == null) {
+            // No catalog entry: evaluate the text through the seam, which
+            // executes ordinary SQL on H2 and owns the escape-shaped misses.
+            if (isBusy(connectionId, statementId)) {
+                return busyFailure();
+            }
+            QuerySelection selection;
+            try {
+                selection = evaluate(null, substituted, cancel);
+            } catch (BackendException error) {
+                return ResponseFactory.failure(error.sqlState(), error.getMessage());
+            }
+            if (selection == null) {
+                return ResponseFactory.cancelled();
+            }
+            OperationResponse reply =
+                arbitraryReply(connectionId, key, selection, maxRows, staticCursor, rowLimit);
+            if (reply == null) {
+                return ResponseFactory.cancelled();
+            }
             batchResults.remove(key);
             prepared.remove(key);
-            directExecuted.remove(key);
-            return ResponseFactory.failure("HYC00", "unknown query");
+            directExecuted.put(key, query);
+            if (selection.schema().columns().isEmpty()) {
+                deactivate(connectionId, statementId);
+            } else {
+                activate(connectionId, statementId);
+            }
+            return ParameterSubstitution.attachOutputParameters(reply, query, parameters);
         }
         // A searched DML reports its affected-row outcome, or NO_DATA when no
         // row matched; its cursor is replaced by no result.
@@ -637,9 +663,31 @@ abstract class WireBackend implements SessionBackend {
         }
         QueryCatalog.Spec selected = QueryCatalog.lookup(normalized);
         if (selected == null) {
+            // No catalog entry: evaluate the prepared text through the seam.
+            if (isBusy(connectionId, statementId)) {
+                return busyFailure();
+            }
+            QuerySelection selection;
+            try {
+                selection = evaluate(null, substituted, cancel);
+            } catch (BackendException error) {
+                return ResponseFactory.failure(error.sqlState(), error.getMessage());
+            }
+            if (selection == null) {
+                return ResponseFactory.cancelled();
+            }
+            OperationResponse reply =
+                arbitraryReply(connectionId, key, selection, maxRows, staticCursor, rowLimit);
+            if (reply == null) {
+                return ResponseFactory.cancelled();
+            }
             batchResults.remove(key);
-            cursors.remove(key);
-            return ResponseFactory.failure("HYC00", "unknown query");
+            if (selection.schema().columns().isEmpty()) {
+                deactivate(connectionId, statementId);
+            } else {
+                activate(connectionId, statementId);
+            }
+            return ParameterSubstitution.attachOutputParameters(reply, query, parameters);
         }
         // A searched DML reports its affected-row outcome, or NO_DATA when no
         // row matched; the prepared query is kept for re-execution.
@@ -832,9 +880,6 @@ abstract class WireBackend implements SessionBackend {
                 : ResponseFactory.successWithAffectedRows(connectionId, item.affectedRows());
         } else {
             QueryCatalog.Spec spec = QueryCatalog.lookup(QueryNormalizer.normalize(item.query()));
-            if (spec == null) {
-                return ResponseFactory.failure("HYC00", "unknown query");
-            }
             // Build the next result before consuming the batch item, so a
             // cancel leaves the prior result and the batch untouched.
             QuerySelection selection;
@@ -846,19 +891,30 @@ abstract class WireBackend implements SessionBackend {
             if (selection == null) {
                 return ResponseFactory.cancelled();
             }
-            RowCursor cursor = new RowCursor(selection.rows());
-            DataPage page = cursor.tryTakePage(maxRows, cancel);
-            if (page == null) {
-                return ResponseFactory.cancelled();
+            if (spec == null) {
+                reply = arbitraryReply(connectionId, key, selection, maxRows, false, 0);
+                if (reply == null) {
+                    return ResponseFactory.cancelled();
+                }
+                items.remove(0);
+                if (!selection.schema().columns().isEmpty()) {
+                    activate(connectionId, statementId);
+                }
+            } else {
+                RowCursor cursor = new RowCursor(selection.rows());
+                DataPage page = cursor.tryTakePage(maxRows, cancel);
+                if (page == null) {
+                    return ResponseFactory.cancelled();
+                }
+                items.remove(0);
+                // Advancing discards the current result set and its fetch state.
+                cursors.remove(key);
+                cursors.put(key, cursor);
+                reply = ResponseFactory.success(
+                    connectionId,
+                    ResultProjection.toResult(selection.schema()),
+                    ResultProjection.toPage(page));
             }
-            items.remove(0);
-            // Advancing discards the current result set and its fetch state.
-            cursors.remove(key);
-            cursors.put(key, cursor);
-            reply = ResponseFactory.success(
-                connectionId,
-                ResultProjection.toResult(selection.schema()),
-                ResultProjection.toPage(page));
         }
         if (exhausted) {
             batchResults.remove(key);
@@ -1216,7 +1272,8 @@ abstract class WireBackend implements SessionBackend {
 
     /**
      * Classify the non-first statements of a batch into the results
-     * {@link #moreResults} serves in order. Unknown SQL is null.
+     * {@link #moreResults} serves in order. A statement with no catalog entry
+     * is evaluated when it is reached.
      */
     private static List<BatchItem> planBatch(List<String> statements) {
         List<BatchItem> items = new ArrayList<>();
@@ -1224,7 +1281,8 @@ abstract class WireBackend implements SessionBackend {
             QueryCatalog.Spec spec =
                 QueryCatalog.lookup(QueryNormalizer.normalize(statements.get(index)));
             if (spec == null) {
-                return null;
+                items.add(BatchItem.ofSelect(statements.get(index)));
+                continue;
             }
             switch (spec.kind()) {
                 case AFFECTED_ROWS:
@@ -1256,14 +1314,31 @@ abstract class WireBackend implements SessionBackend {
             return busyFailure();
         }
         List<BatchItem> items = planBatch(statements);
-        if (items == null) {
-            return ResponseFactory.failure("HYC00", "unknown query");
-        }
         QueryCatalog.Spec spec = QueryCatalog.lookup(QueryNormalizer.normalize(statements.get(0)));
-        if (spec == null) {
-            return ResponseFactory.failure("HYC00", "unknown query");
-        }
         Key key = new Key(connectionId, statementId);
+        if (spec == null) {
+            // The first statement has no catalog entry: evaluate it literally,
+            // then serve the retained statements on advance.
+            QuerySelection selection;
+            try {
+                selection = evaluate(null, statements.get(0), cancel);
+            } catch (BackendException error) {
+                return ResponseFactory.failure(error.sqlState(), error.getMessage());
+            }
+            if (selection == null) {
+                return ResponseFactory.cancelled();
+            }
+            OperationResponse reply =
+                arbitraryReply(connectionId, key, selection, maxRows, false, 0);
+            if (reply == null) {
+                return ResponseFactory.cancelled();
+            }
+            batchResults.put(key, items);
+            // The retained statements keep the connection's result slot held
+            // until they are advanced, whatever the first statement returned.
+            activate(connectionId, statementId);
+            return reply;
+        }
         switch (spec.kind()) {
             case AFFECTED_ROWS:
                 cursors.remove(key);
@@ -1311,6 +1386,48 @@ abstract class WireBackend implements SessionBackend {
             connectionId,
             ResultProjection.toResult(selection.schema()),
             ResultProjection.toPage(page));
+    }
+
+    /**
+     * Build the reply for an arbitrary-path selection. A result set stores its
+     * cursor and returns the success reply with the first page; a count is
+     * reported as affected rows (suppressed under {@code nocount}); a plain
+     * non-query succeeds with no payload. A null return means the page scan was
+     * cancelled.
+     */
+    private OperationResponse arbitraryReply(
+            long connectionId,
+            Key key,
+            QuerySelection selection,
+            int maxRows,
+            boolean staticCursor,
+            long rowLimit) {
+        if (!selection.schema().columns().isEmpty()) {
+            RowCursor cursor = new RowCursor(selection.rows());
+            if (staticCursor) {
+                cursor.truncate(rowLimit);
+            }
+            DataPage page = staticCursor
+                ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
+                : cursor.tryTakePage(maxRows, cancel);
+            if (page == null) {
+                return null;
+            }
+            cursors.remove(key);
+            cursors.put(key, cursor);
+            return ResponseFactory.success(
+                connectionId,
+                ResultProjection.toResult(selection.schema()),
+                ResultProjection.toPage(page));
+        }
+        cursors.remove(key);
+        Long count = selection.updateCount();
+        if (count == null) {
+            return ResponseFactory.success(connectionId);
+        }
+        return nocount.contains(connectionId)
+            ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
+            : ResponseFactory.successWithAffectedRows(connectionId, count);
     }
 
     private void dropCursors(long connectionId) {
