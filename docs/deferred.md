@@ -28,6 +28,34 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-14 — Java query wave covers the extended fixture locally; the required CI bar stays pinned — open
+- Found by: architect, while `java-query-fixture-coverage`
+- Observed: the Java sample's `QueryCatalog` now answers all eight checked-in
+  query cases and `scripts/test.ps1` passes all eight to the local
+  `replay-java`/`lifecycle-java` query waves. The required `samples_java`
+  sample-conformance job still pins
+  `case: country_revenue,customer_types,order_types` in
+  `.github/workflows/ci.yml`, so CI does not yet run `empty_result`,
+  `many_rows`, `scalar_edge_values`, `unicode_wchar`, or `wide_text` against the
+  Java sidecar.
+- Expected: the Java epic's `java-strict-acceptance` slice removes the pinned
+  `case:` list so the required job runs the full extended fixture (ADR 0015
+  §1/§8).
+- Needed: owner scheduling of `java-strict-acceptance`; until then the local
+  `test.ps1` wave is the full-eight acceptance and CI stays pinned.
+
+### 2026-12-14 — Java CSV evaluator does not serve the five extended query cases — open
+- Found by: architect, while `java-query-fixture-coverage`
+- Observed: the five new `QueryCatalog` kinds (`empty_result`, `many_rows`,
+  `scalar_edge_values`, `unicode_wchar`, `wide_text`) are served by `H2Backend`
+  only; `QueryEvaluator`'s default arm returns zero rows for them, so the
+  optional `--csv` backend answers the five cases with an empty (or mismatched)
+  result. The shipped default and every required/local tier use H2
+  (`java-query-fixture-coverage.md` records the exclusion).
+- Expected: ADR 0015 §2 and ADR 0018 §5 keep metadata catalog-owned; a later
+  sample slice adds the CSV row models if `--csv` must match H2.
+- Needed: none for the current acceptance bar; owner scheduling only.
+
 ### 2026-12-14 — Java seam does not yet carry wire control operations — resolved (2026-12-14, java-h2-default-flip)
 - Found by: architect, while `java-csv-backend-seam`
 - Observed: `CsvBackend` now implements the sample seam
