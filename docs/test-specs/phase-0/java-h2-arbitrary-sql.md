@@ -166,10 +166,11 @@ H2 with zero `HYC00` — is the authority for the fallback.
    H2 through JDBC. This applies to the seam and, through it, to wire
    `execDirect`, prepared `execute`, `moreResults`, and batches.
 3. **Escapes stay first and unchanged.** `EscapeCatalog` hits serve the
-   catalog-owned records exactly as today. Escape-shaped text that the model
-   does not recognise (`{call ...}`, `{escape ...}`, `{guid ...}`) keeps today's
-   `HYC00`: the escape layer owns that shape, so it never reaches H2. Only
-   ordinary SQL falls through to H2.
+   catalog-owned records exactly as today. Escape-shaped text is any normalized
+   text containing `{call`, `{escape`, or `{guid`, wherever it occurs; text the
+   model does not recognise keeps `HYC00`: the escape layer owns that shape, so
+   it never reaches H2. This preserves the pre-slice outcome for an escape
+   prefix inside a string literal. Only ordinary SQL falls through to H2.
 4. **Arbitrary-path metadata from `ResultSetMetaData`.** On a result set:
    - `name` = `getColumnLabel(i)`;
    - `type_code` = the `java.sql.Types` → ODBC SQL type map below;
@@ -243,6 +244,7 @@ never leaks between tests.
 | 13 | `arbitraryBatchServesEachResultOnAdvance` (new) | `H2WireBackendTest` | an arbitrary aggregate + update + DDL batch serves count 6, then 4, then none, then `NO_DATA` |
 | 14 | `preparedUnknownSelectReturnsJdbcMetadata` (new) | `H2WireBackendTest` | unknown SQL prepares with no metadata (unchanged) and execute returns the JDBC descriptor and rows |
 | 15 | `wireCallEscapeServesTheCatalogRows` (new) | `H2WireBackendTest` | wire `{call usp_customers}` returns the catalog-owned 2-column/6-row escape result, paged |
+| 16 | `arbitraryDmlUnderNocountReportsUnavailableCount` (review revision) | `H2WireBackendTest` | after `set nocount on`, an arbitrary DML reports `affected_rows_unavailable`, not a count |
 
 Unchanged and kept green: `resultMetadataComesFromTheCatalog`,
 `allTypesMetadataComesFromTheCatalog`, the catalog-method and parity tests,
@@ -271,14 +273,15 @@ Unchanged and kept green: `resultMetadataComesFromTheCatalog`,
 | 13 | first result `(n -5/64/0/true)` one row `6`; `moreResults` -> `affectedRows` 4; next -> success with no count/result; next -> `NO_DATA` |
 | 14 | prepare success with no result; execute success with `(customer_ref 4/32/0/false, customer_name 12/64/0/false)`, 2 rows, first `(1,Alice)` |
 | 15 | `(customer_id 4/10, name -9/64)`, first page `(1,Alice),(2,Bob)`, `hasMore`; collected 6 rows ending `(6,Frank)` |
+| 16 | `set nocount on` succeeds; the arbitrary update succeeds with `affected_rows_unavailable` set, no `affected_rows`, no result, no page |
 
 ## Test pin (normative)
 
 1. **Fallback boundary.** Only ordinary SQL with no `QueryCatalog` entry takes
    the arbitrary path; a recognised query keeps its catalog `ResultSchema`, a
-   catalog/metadata call keeps its model rows, and escape-shaped text stays
-   with the escape layer (a recognised spelling serves its record, any other
-   spelling is `HYC00`).
+   catalog/metadata call keeps its model rows, and escape-shaped text (any
+   occurrence of `{call`, `{escape`, or `{guid`) stays with the escape layer (a
+   recognised spelling serves its record, any other spelling is `HYC00`).
 2. **Metadata map.** The map, sizes, and decimal-digit rule are exactly §4
    above. `column_size` is `getPrecision`, so an H2 `INTEGER` reports 32 and a
    `VARCHAR(64)` reports 64; `decimal_digits` is `getScale` only for a mapped
@@ -306,13 +309,16 @@ This fixture is **test-first**. With the fixture in place and before the
 implementation, `test-compile` passes and the focused run is red only on the
 scenarios below.
 
-Captured on this branch:
+Captured on this branch before the implementation:
 
 ```text
 H2QueryFixtureCoverageTest: Tests run: 3, Failures: 0, Errors: 0
 H2QueryPathTest:            Tests run: 17, Failures: 2, Errors: 4
 H2WireBackendTest:          Tests run: 91, Failures: 9, Errors: 0
 ```
+
+The review revision adds scenario 16 (`H2WireBackendTest` now runs 92 tests);
+it is red before the arbitrary path exists and green after.
 
 Red scenarios and their first error line:
 
@@ -356,16 +362,18 @@ classes pass.
 
 - `DriverApi` methods needed: none; this task does not touch the harness.
 - New `ScenarioDefinition`s: none. Every scenario is an in-process JUnit test,
-  so none carries a `replay`/`portability` value. Classification for all 15
+  so none carries a `replay`/`portability` value. Classification for all 16
   scenarios is **n/a** (not `flex`, not `portable`, not `dm`, not `server`);
   nothing enters the golden replay set or `PENDING_REPLAY`.
 - `REQUIRED_SCENARIOS` entries added or removed: none.
 - `PENDING_REPLAY` entries added or removed: none. `docs/deferred.md` records
   the JDBC-shaped metadata residual for `java-power-bi-gaps` and closes the
   open "H2 wire execution does not serve the ODBC escapes" item.
-- Per-scenario outcome: after implementation, all 15 run green. Before
-  implementation, the six seam scenarios and nine wire scenarios are red as
-  recorded above; `H2QueryFixtureCoverageTest` and every unchanged test are
+- Per-scenario outcome: after implementation, all 16 run green. Before
+  implementation, the six seam scenarios and the nine wire scenarios in the
+  recorded run were red; `arbitraryDmlUnderNocountReportsUnavailableCount`
+  joined the fixture in the review revision and is green once the arbitrary
+  path exists. `H2QueryFixtureCoverageTest` and every unchanged test are
   green.
 - Assertions: the Java tests are the oracle; no capture, mock, SQL Server
   baseline, or ODBC reference is involved. `test-data/expected/*` is
@@ -384,7 +392,7 @@ mvn -B -q -f samples\java-sample\pom.xml test
 ```
 
 Before implementation, the first command passes and the focused run fails only
-on the 15 scenarios above. After implementation, all three commands pass.
+on the scenarios above. After implementation, all three commands pass.
 
 ## Conflicts resolved
 

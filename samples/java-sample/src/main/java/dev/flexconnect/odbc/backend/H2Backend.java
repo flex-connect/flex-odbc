@@ -330,9 +330,9 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
 
     /** Whether the normalized text is an ODBC escape the catalog layer owns. */
     private static boolean isEscapeShaped(String normalized) {
-        return normalized.startsWith("{call")
-            || normalized.startsWith("{guid")
-            || normalized.contains("{escape");
+        return normalized.contains("{call")
+            || normalized.contains("{escape")
+            || normalized.contains("{guid");
     }
 
     /** Whether the normalized text opens with a searched-DML keyword. */
