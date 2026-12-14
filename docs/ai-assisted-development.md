@@ -135,75 +135,17 @@ the PR number back to the architect, which spawns `task-pr-watcher` and
 returns a verdict. The runner re-verifies every check and performs the merge.
 A model never pushes, merges, or approves its own work.
 
-```mermaid
-flowchart TD
-    H["Human operator<br/>roadmap · ADRs · policy · .claude · unblock"]
+![Agent pipeline: human → queue → runner → model agents → CI](assets/agent-pipeline.svg)
 
-    subgraph QUEUE["Durable queue — git-ignored"]
-        T[("target/queue/tasks.json")]
-    end
-
-    subgraph RUNNER["Runner — user shell<br/>sole queue mutator · sole push / PR / merge actor"]
-        R["claim · spawn · checkpoint<br/>gate · push · PR · CI wait · squash merge"]
-    end
-
-    subgraph AGENTS["Model agents — no push · no PR · no merge · no queue mutation"]
-        TEST["task-tester<br/>reference digest · spec · capture"]
-        COD["task-coder<br/>implementation · tests<br/>delivery repair: replay + one fix"]
-        REV["task-reviewer<br/>independent, read-only review"]
-        TRI["task-triage<br/>fix or diagnose"]
-        WATCH["task-pr-watcher<br/>read-only PR state"]
-        A["task-architect<br/>truth authority · owns one task"]
-    end
-
-    subgraph CI["GitHub / CI"]
-        G["PR checks · DM tier · protected merge"]
-    end
-
-    %% solid = forward flow
-    H -->|"propose / add"| T
-    T -->|"claim"| R
-    R -->|"spawn + full context"| A
-    A -->|"1 spawn"| TEST
-    A -->|"2 spawn"| COD
-    A -->|"3 spawn"| REV
-    A -->|"blocked: diagnose"| TRI
-    A -->|"conflict: delivery repair"| COD
-    R -->|"PR submitted: spawn with PR #"| A
-    A -->|"follow-up: watch"| WATCH
-    R -->|"implemented: push + open PR"| G
-    R -->|"reviewed + green: squash merge"| G
-
-    %% dotted = agent-to-agent communication and feedback to the queue
-    TEST <-.-> COD
-    COD <-.-> REV
-    A -.->|"checkpoint via queue-control"| T
-    R -.->|"claim · progress · PR URL"| T
-    REV -.->|"findings"| A
-    WATCH -.->|"check / conflict state"| A
-    A -.->|"merge / pending / repair / blocked"| R
-    G -.->|"check rollup"| WATCH
-    TRI -.->|"fix commit"| R
-    COD -.->|"delivery-repair replay"| R
-
-    classDef human fill:#fef9c3,stroke:#ca8a04,color:#111
-    classDef queue fill:#dbeafe,stroke:#2563eb,color:#111
-    classDef runner fill:#dcfce7,stroke:#16a34a,color:#111
-    classDef agent fill:#f3e8ff,stroke:#9333ea,color:#111
-    classDef ci fill:#fee2e2,stroke:#dc2626,color:#111
-    class H human
-    class T queue
-    class R runner
-    class A,TEST,COD,REV,TRI,WATCH agent
-    class G ci
-```
-
-Solid arrows are forward flow; dotted arrows are agent-to-agent
-communication and feedback written back to the queue. The runner submits the
-PR and then starts the architect again with the PR number; the architect
-watches through `task-pr-watcher` and
-returns a verdict, and the runner executes the merge. No model pushes or
-merges.
+Solid arrows are dispatch and forward progress; dotted arrows are
+communication and feedback. The runner connects to the model-agent group as a
+whole, never to a peer box: one line in carries the task and, after submission,
+the PR number; one line back carries the architect's verdict. Inside the
+group, the architect spawns every peer, and the tester ↔ coder and
+coder ↔ reviewer exchanges are drawn directly because they are the tightest
+loops. The runner submits the PR and then starts the architect again with the
+PR number; the architect watches through `task-pr-watcher` and returns a
+verdict, and the runner executes the merge. No model pushes or merges.
 
 The runner is the only **automated** actor that pushes, opens or merges a PR,
 or mutates `tasks.json`; the human operator is the other authority and may do
