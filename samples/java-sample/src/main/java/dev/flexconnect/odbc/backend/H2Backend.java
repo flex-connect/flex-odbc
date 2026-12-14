@@ -1,38 +1,80 @@
 package dev.flexconnect.odbc.backend;
 
+import dev.flexconnect.odbc.backend.seam.BackendException;
+import dev.flexconnect.odbc.backend.seam.Connection;
+import dev.flexconnect.odbc.backend.seam.ConnectionFactory;
+import dev.flexconnect.odbc.backend.seam.InfoValue;
+import dev.flexconnect.odbc.backend.seam.QueryResult;
+import dev.flexconnect.odbc.backend.seam.Statement;
 import dev.flexconnect.odbc.data.CsvDataSource;
+import dev.flexconnect.odbc.model.CancelToken;
+import dev.flexconnect.odbc.model.ColumnCatalog;
+import dev.flexconnect.odbc.model.ColumnFilters;
+import dev.flexconnect.odbc.model.ColumnPrivilegeFilters;
+import dev.flexconnect.odbc.model.ColumnPrivilegesCatalog;
+import dev.flexconnect.odbc.model.ColumnSpec;
 import dev.flexconnect.odbc.model.Customer;
+import dev.flexconnect.odbc.model.DataCell;
+import dev.flexconnect.odbc.model.DataPage;
+import dev.flexconnect.odbc.model.DataRow;
 import dev.flexconnect.odbc.model.DecimalValue;
+import dev.flexconnect.odbc.model.ForeignKeyCatalog;
+import dev.flexconnect.odbc.model.ForeignKeyFilters;
 import dev.flexconnect.odbc.model.Order;
+import dev.flexconnect.odbc.model.PagePolicy;
+import dev.flexconnect.odbc.model.PrimaryKeyCatalog;
+import dev.flexconnect.odbc.model.PrimaryKeyFilters;
+import dev.flexconnect.odbc.model.ProcedureColumnsCatalog;
+import dev.flexconnect.odbc.model.ProcedureColumnsFilters;
+import dev.flexconnect.odbc.model.ProceduresCatalog;
+import dev.flexconnect.odbc.model.ProceduresFilters;
+import dev.flexconnect.odbc.model.QueryCatalog;
+import dev.flexconnect.odbc.model.QueryNormalizer;
+import dev.flexconnect.odbc.model.ResultSchema;
+import dev.flexconnect.odbc.model.RowCursor;
 import dev.flexconnect.odbc.model.SampleData;
+import dev.flexconnect.odbc.model.SpecialColumnFilters;
+import dev.flexconnect.odbc.model.SpecialColumnsCatalog;
+import dev.flexconnect.odbc.model.StatisticsCatalog;
+import dev.flexconnect.odbc.model.StatisticsFilters;
+import dev.flexconnect.odbc.model.TableCatalog;
+import dev.flexconnect.odbc.model.TableFilters;
+import dev.flexconnect.odbc.model.TablePrivilegeFilters;
+import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
 import dev.flexconnect.odbc.model.TimestampValue;
 import java.math.BigDecimal;
 import java.nio.file.Path;
-import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * A named in-memory H2 database seeded once from the CSV fixture. The
- * connection is held for the instance's life; {@link #close()} drops the
- * database. JDBC lives only in this class (ADR 0015 section 2, ADR 0018
- * section 7).
+ * A named in-memory H2 database seeded once from the CSV fixture, implementing
+ * the sample {@link ConnectionFactory} seam (ADR 0015 section 2, ADR 0018
+ * sections 1, 3, 5, and 7). The connection is held for the instance's life;
+ * {@link #close()} drops the database. JDBC lives only in this class.
+ *
+ * <p>The backend executes the host-normalized ANSI text exactly as received.
+ * Result metadata and every catalog row come from the checked-in catalog model,
+ * never from JDBC metadata or {@code INFORMATION_SCHEMA}.
  */
-public final class H2Backend {
+public final class H2Backend implements ConnectionFactory {
     private static final String NAME_PREFIX = "flex_odbc_";
     private static final String USER = "sa";
     private static final String PASSWORD = "";
+    private static final String SAMPLE_NAME = "flex-odbc H2 sample";
+    private static final String SAMPLE_VERSION = "0.1.0";
     private static final AtomicLong NEXT_NAME = new AtomicLong();
 
     private final String url;
-    private Connection connection;
+    private java.sql.Connection connection;
 
-    private H2Backend(String url, Connection connection) {
+    private H2Backend(String url, java.sql.Connection connection) {
         this.url = url;
         this.connection = connection;
     }
@@ -52,9 +94,23 @@ public final class H2Backend {
         return url;
     }
 
+    /**
+     * Open a fresh seam connection over the held JDBC connection. The
+     * connection string is accepted and ignored; no second JDBC connection is
+     * opened.
+     */
+    @Override
+    public Connection connect(String connectionString) throws BackendException {
+        java.sql.Connection current = connection;
+        if (current == null) {
+            throw new BackendException("08003", "the database is closed");
+        }
+        return new SeamConnection(current);
+    }
+
     /** Close the connection, dropping the in-memory database; idempotent. */
     public void close() {
-        Connection current = connection;
+        java.sql.Connection current = connection;
         if (current == null) {
             return;
         }
@@ -69,7 +125,7 @@ public final class H2Backend {
     private static H2Backend build(SampleData data) {
         String url = "jdbc:h2:mem:" + NAME_PREFIX + NEXT_NAME.incrementAndGet()
             + ";DATABASE_TO_LOWER=TRUE";
-        Connection connection;
+        java.sql.Connection connection;
         try {
             connection = DriverManager.getConnection(url, USER, PASSWORD);
         } catch (SQLException ex) {
@@ -79,6 +135,7 @@ public final class H2Backend {
             createSchema(connection);
             seedCustomers(connection, data.customers());
             seedOrders(connection, data.orders());
+            setDefaultSchema(connection);
         } catch (SQLException ex) {
             closeQuietly(connection);
             throw new IllegalStateException("failed to seed " + url, ex);
@@ -86,8 +143,8 @@ public final class H2Backend {
         return new H2Backend(url, connection);
     }
 
-    private static void createSchema(Connection connection) throws SQLException {
-        try (Statement statement = connection.createStatement()) {
+    private static void createSchema(java.sql.Connection connection) throws SQLException {
+        try (java.sql.Statement statement = connection.createStatement()) {
             statement.execute("create schema dbo");
             statement.execute("create table dbo.customers ("
                 + "customer_id INTEGER NOT NULL, "
@@ -108,7 +165,15 @@ public final class H2Backend {
         }
     }
 
-    private static void seedCustomers(Connection connection, List<Customer> customers)
+    /** Make {@code dbo} the held connection's default schema so unqualified
+     * catalog text resolves. */
+    private static void setDefaultSchema(java.sql.Connection connection) throws SQLException {
+        try (java.sql.Statement statement = connection.createStatement()) {
+            statement.execute("set schema dbo");
+        }
+    }
+
+    private static void seedCustomers(java.sql.Connection connection, List<Customer> customers)
             throws SQLException {
         String sql = "insert into dbo.customers (customer_id, name, country, created_at,"
             + " credit_limit, active, rating) values (?, ?, ?, ?, ?, ?, ?)";
@@ -127,7 +192,7 @@ public final class H2Backend {
         }
     }
 
-    private static void seedOrders(Connection connection, List<Order> orders)
+    private static void seedOrders(java.sql.Connection connection, List<Order> orders)
             throws SQLException {
         String sql = "insert into dbo.orders (order_id, customer_id, revenue, order_ts,"
             + " discount_rate, quantity, paid) values (?, ?, ?, ?, ?, ?, ?)";
@@ -161,11 +226,332 @@ public final class H2Backend {
             value.nanosecond());
     }
 
-    private static void closeQuietly(Connection connection) {
+    private static void closeQuietly(java.sql.Connection connection) {
         try {
             connection.close();
         } catch (SQLException ignored) {
             // The seed failure is the error worth reporting.
+        }
+    }
+
+    /** Map a JDBC failure to the seam's checked failure channel. */
+    private static BackendException backendException(SQLException error) {
+        String state = error.getSQLState();
+        String sqlState = state != null && state.length() == 5 ? state : "HY000";
+        String message = error.getMessage();
+        return new BackendException(sqlState, message == null ? error.toString() : message);
+    }
+
+    /** Map one JDBC value by the catalog column's type code. */
+    private static DataCell toCell(int typeCode, Object value) throws BackendException {
+        if (value == null) {
+            return DataCell.NULL;
+        }
+        switch (typeCode) {
+            case 4:
+            case 5:
+                return DataCell.integer(((Number) value).longValue());
+            case 3:
+                BigDecimal decimal = (BigDecimal) value;
+                return DataCell.decimal(new DecimalValue(
+                    decimal.unscaledValue().longValue(), decimal.scale()));
+            case 6:
+            case 8:
+                return DataCell.real(((Number) value).doubleValue());
+            case -7:
+                return DataCell.bit((Boolean) value);
+            case -9:
+            case 12:
+                return DataCell.text(value.toString());
+            case 93:
+                return DataCell.timestamp(toTimestamp(value));
+            case -2:
+            case -11:
+                return DataCell.binary((byte[]) value);
+            default:
+                throw new BackendException("HY000", "unsupported result type " + typeCode);
+        }
+    }
+
+    private static TimestampValue toTimestamp(Object value) throws BackendException {
+        if (value instanceof LocalDateTime local) {
+            return new TimestampValue(
+                local.getYear(),
+                local.getMonthValue(),
+                local.getDayOfMonth(),
+                local.getHour(),
+                local.getMinute(),
+                local.getSecond(),
+                local.getNano());
+        }
+        if (value instanceof java.sql.Timestamp timestamp) {
+            return toTimestamp(timestamp.toLocalDateTime());
+        }
+        throw new BackendException("HY000", "unsupported timestamp value");
+    }
+
+    /** A seam connection over the instance's held JDBC connection. */
+    private static final class SeamConnection implements Connection {
+        private final java.sql.Connection jdbcConnection;
+        private final List<SeamStatement> statements = new ArrayList<>();
+        private boolean closed;
+
+        SeamConnection(java.sql.Connection jdbcConnection) {
+            this.jdbcConnection = jdbcConnection;
+        }
+
+        @Override
+        public Statement createStatement() {
+            try {
+                SeamStatement statement = new SeamStatement(jdbcConnection.createStatement());
+                statements.add(statement);
+                return statement;
+            } catch (SQLException error) {
+                throw new IllegalStateException("failed to create a statement", error);
+            }
+        }
+
+        @Override
+        public InfoValue info(int infoType) throws BackendException {
+            return switch (infoType) {
+                case 17 -> new InfoValue.Text(SAMPLE_NAME);
+                case 18 -> new InfoValue.Text(SAMPLE_VERSION);
+                default -> throw new BackendException(
+                    "HYC00", "unsupported information type");
+            };
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            for (SeamStatement statement : List.copyOf(statements)) {
+                statement.close();
+            }
+            statements.clear();
+        }
+    }
+
+    /** A seam statement over one JDBC statement on the held connection. */
+    private static final class SeamStatement implements Statement {
+        private final java.sql.Statement jdbcStatement;
+        private ResultSchema schema = ResultSchema.empty();
+        // The live query cursor, or null when there is none or it is exhausted.
+        private ResultSet resultSet;
+        private ResultSchema cursorSchema;
+        // One row read to decide hasMore, returned by the next page.
+        private DataRow pendingRow;
+        // The live catalog cursor, or null when there is none or it is exhausted.
+        private RowCursor catalogCursor;
+        private boolean closed;
+
+        SeamStatement(java.sql.Statement jdbcStatement) {
+            this.jdbcStatement = jdbcStatement;
+        }
+
+        @Override
+        public QueryResult execute(String sql, int maxRows) throws BackendException {
+            QueryCatalog.Spec spec = QueryCatalog.lookup(QueryNormalizer.normalize(sql));
+            if (spec == null) {
+                throw new BackendException("HYC00", "unknown query");
+            }
+            closeQueryCursor();
+            catalogCursor = null;
+            schema = spec.schema();
+            if (schema.columns().isEmpty()) {
+                executeWithoutRows(sql);
+                return new QueryResult(ResultSchema.empty(), DataPage.EMPTY);
+            }
+            try {
+                jdbcStatement.execute(sql);
+                resultSet = jdbcStatement.getResultSet();
+            } catch (SQLException error) {
+                throw backendException(error);
+            }
+            if (resultSet == null) {
+                return new QueryResult(schema, DataPage.EMPTY);
+            }
+            cursorSchema = schema;
+            return new QueryResult(schema, takeQueryPage(maxRows));
+        }
+
+        /** Execute text whose catalog schema has no columns; discard any rows. */
+        private void executeWithoutRows(String sql) throws BackendException {
+            try {
+                jdbcStatement.execute(sql);
+                ResultSet rows = jdbcStatement.getResultSet();
+                if (rows != null) {
+                    try {
+                        rows.close();
+                    } catch (SQLException ignored) {
+                        // Best-effort close; the text already executed.
+                    }
+                }
+            } catch (SQLException error) {
+                throw backendException(error);
+            }
+        }
+
+        @Override
+        public DataPage fetch(int maxRows) throws BackendException {
+            if (resultSet != null) {
+                return takeQueryPage(maxRows);
+            }
+            RowCursor cursor = catalogCursor;
+            if (cursor == null) {
+                return DataPage.EMPTY;
+            }
+            DataPage page = cursor.tryTakePage(maxRows, CancelToken.never());
+            if (!page.hasMore()) {
+                catalogCursor = null;
+            }
+            return page;
+        }
+
+        /** Read one JDBC row into the catalog-owned cell shape. */
+        private static DataRow readRow(ResultSet rows, ResultSchema resultSchema)
+                throws SQLException, BackendException {
+            List<ColumnSpec> columns = resultSchema.columns();
+            List<DataCell> cells = new ArrayList<>(columns.size());
+            for (int index = 0; index < columns.size(); index++) {
+                cells.add(toCell(columns.get(index).typeCode(), rows.getObject(index + 1)));
+            }
+            return new DataRow(cells);
+        }
+
+        /** Read the next forward-only page from the live JDBC result set. */
+        private DataPage takeQueryPage(int maxRows) throws BackendException {
+            ResultSet rows = resultSet;
+            if (rows == null) {
+                return DataPage.EMPTY;
+            }
+            int size = PagePolicy.pageSize(maxRows);
+            List<DataRow> page = new ArrayList<>();
+            try {
+                if (pendingRow != null) {
+                    page.add(pendingRow);
+                    pendingRow = null;
+                }
+                while (page.size() < size && rows.next()) {
+                    page.add(readRow(rows, cursorSchema));
+                }
+                boolean hasMore = false;
+                if (page.size() == size && rows.next()) {
+                    pendingRow = readRow(rows, cursorSchema);
+                    hasMore = true;
+                }
+                if (!hasMore) {
+                    closeQueryCursor();
+                }
+                return new DataPage(page, hasMore);
+            } catch (SQLException error) {
+                throw backendException(error);
+            }
+        }
+
+        private void closeQueryCursor() {
+            ResultSet rows = resultSet;
+            resultSet = null;
+            cursorSchema = null;
+            pendingRow = null;
+            if (rows != null) {
+                try {
+                    rows.close();
+                } catch (SQLException ignored) {
+                    // Best-effort close.
+                }
+            }
+        }
+
+        @Override
+        public ResultSchema schema() {
+            return schema;
+        }
+
+        @Override
+        public QueryResult tables(TableFilters filters, int maxRows) {
+            return catalog(TableCatalog.schema(), TableCatalog.rows(filters), maxRows);
+        }
+
+        @Override
+        public QueryResult columns(ColumnFilters filters, int maxRows) {
+            return catalog(ColumnCatalog.schema(), ColumnCatalog.rows(filters), maxRows);
+        }
+
+        @Override
+        public QueryResult primaryKeys(PrimaryKeyFilters filters, int maxRows) {
+            return catalog(
+                PrimaryKeyCatalog.schema(), PrimaryKeyCatalog.rows(filters), maxRows);
+        }
+
+        @Override
+        public QueryResult foreignKeys(ForeignKeyFilters filters, int maxRows) {
+            return catalog(
+                ForeignKeyCatalog.schema(), ForeignKeyCatalog.rows(filters), maxRows);
+        }
+
+        @Override
+        public QueryResult statistics(StatisticsFilters filters, int maxRows) {
+            return catalog(
+                StatisticsCatalog.schema(), StatisticsCatalog.rows(filters), maxRows);
+        }
+
+        @Override
+        public QueryResult specialColumns(SpecialColumnFilters filters, int maxRows) {
+            return catalog(
+                SpecialColumnsCatalog.schema(), SpecialColumnsCatalog.rows(filters), maxRows);
+        }
+
+        @Override
+        public QueryResult procedures(ProceduresFilters filters, int maxRows) {
+            return catalog(
+                ProceduresCatalog.schema(), ProceduresCatalog.rows(filters), maxRows);
+        }
+
+        @Override
+        public QueryResult procedureColumns(ProcedureColumnsFilters filters, int maxRows) {
+            return catalog(
+                ProcedureColumnsCatalog.schema(), ProcedureColumnsCatalog.rows(filters), maxRows);
+        }
+
+        @Override
+        public QueryResult tablePrivileges(TablePrivilegeFilters filters, int maxRows) {
+            return catalog(
+                TablePrivilegesCatalog.schema(), TablePrivilegesCatalog.rows(filters), maxRows);
+        }
+
+        @Override
+        public QueryResult columnPrivileges(ColumnPrivilegeFilters filters, int maxRows) {
+            return catalog(
+                ColumnPrivilegesCatalog.schema(), ColumnPrivilegesCatalog.rows(filters), maxRows);
+        }
+
+        /** Serve one catalog call from the checked-in model catalog. */
+        private QueryResult catalog(
+                ResultSchema resultSchema, List<DataRow> rows, int maxRows) {
+            closeQueryCursor();
+            schema = resultSchema;
+            RowCursor cursor = new RowCursor(rows);
+            DataPage page = cursor.tryTakeCatalogPage(maxRows, CancelToken.never());
+            catalogCursor = page.hasMore() ? cursor : null;
+            return new QueryResult(resultSchema, page);
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            closeQueryCursor();
+            catalogCursor = null;
+            try {
+                jdbcStatement.close();
+            } catch (SQLException ignored) {
+                // Best-effort close.
+            }
         }
     }
 }
