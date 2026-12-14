@@ -5586,10 +5586,34 @@ function Invoke-ToolingSelfTests {
         (New-DgTask 'p1' 2 'pending' 'fixture' 0),
         (New-DgTask 'p2' 2 'pending' 'fixture' 0 @('p1'))
     )
-    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
+    $lines = @(Get-DiagramLines $tasks 0 $false)
+    $text = $lines -join "`n"
     Assert-TlTrue ($text -match '(?m)^[ \t]*\[pending\] consumer[^\r\n]*<-+') 'diagram-cross-lane-reverse-riser' ('the consumer row carries a left arrowhead and a run toward the riser; got: ' + $text)
-    Assert-TlTrue ($text -match '(?m)^[ \t]+\|') 'diagram-cross-lane-reverse-riser' ('an intermediate row carries a gutter riser; got: ' + $text)
     Assert-TlTrue ($text -match '(?m)^[ \t]*\+-*[ \t]+\[pending\] p2') 'diagram-cross-lane-reverse-riser' ('the provider row carries the + source marker with a rightward run into its cell; got: ' + $text)
+    # Bind the riser to the edge, not to lane 2's own within-lane | connector at
+    # the right column start: the + source column on the provider row and the +
+    # corner column on the dependent row must agree, and a row between them must
+    # carry | at exactly that column.
+    $providerRow = -1
+    $dependentRow = -1
+    for ($r = 0; $r -lt $lines.Count; $r++) {
+        if ($providerRow -lt 0 -and $lines[$r] -match '\[pending\] p2') { $providerRow = $r }
+        if ($dependentRow -lt 0 -and $lines[$r] -match '\[pending\] consumer') { $dependentRow = $r }
+    }
+    $providerLine = if ($providerRow -ge 0) { $lines[$providerRow] } else { '' }
+    $dependentLine = if ($dependentRow -ge 0) { $lines[$dependentRow] } else { '' }
+    $sourceCol = $providerLine.IndexOf('+')
+    $cornerCol = $dependentLine.IndexOf('+')
+    Assert-TlTrue ($sourceCol -ge 0 -and $cornerCol -ge 0 -and $sourceCol -eq $cornerCol) 'diagram-cross-lane-reverse-riser' ('the + source column on the provider must equal the + corner column on the dependent; source col {0}, corner col {1}, provider row: [{2}], dependent row: [{3}]' -f $sourceCol, $cornerCol, $providerLine, $dependentLine)
+    $top = [Math]::Min($providerRow, $dependentRow)
+    $bottom = [Math]::Max($providerRow, $dependentRow)
+    $betweenRows = @()
+    $riserRow = ''
+    for ($r = $top + 1; $r -lt $bottom; $r++) {
+        $betweenRows += $lines[$r]
+        if ([string]::IsNullOrEmpty($riserRow) -and $lines[$r].Length -gt $sourceCol -and $lines[$r][$sourceCol] -eq '|') { $riserRow = $lines[$r] }
+    }
+    Assert-TlTrue (-not [string]::IsNullOrEmpty($riserRow)) 'diagram-cross-lane-reverse-riser' ('an intermediate row must carry the riser | at the edge column {0}; between rows: [{1}], provider row: [{2}], dependent row: [{3}]' -f $sourceCol, ($betweenRows -join '] ['), $providerLine, $dependentLine)
     Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-cross-lane-reverse-riser' 'a drawn edge is not repeated as a text edge'
     Write-Host 'PASS diagram-cross-lane-reverse-riser'
 
