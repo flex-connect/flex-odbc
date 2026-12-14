@@ -764,7 +764,7 @@ round 4).
 | D56 | `.claude/rules/odbc-behavior.md:618-620` and `:314-316` | state the listed C targets are implemented (`SQL_C_BINARY` for binary sources only) | `.claude/` |
 | D57 | `.claude/rules/wire-protocol.md` | add the normalization bullets (normalized ANSI on the wire, `SQLNativeSql`, field 12 reserved) | `.claude/` |
 | D58 | `.claude/rules/wire-protocol.md:155` | Rust/C# CSV, Java H2 default seeded from CSVs | `.claude/` |
-| D77 | `test-harness/README.md:200-205,313-318` | Rust/C# run `customer_types` query tier; Java runs eight cases and replay | outside `touches` |
+| D77 | `test-harness/README.md:208-210,319-321` | Rust/C# run `customer_types` query tier; Java runs eight cases and replay | outside `touches` |
 | D81 | `samples/rust-sample/README.md:120-122` | C# is queries-only; Java runs `--replay --queries --parameters` | outside `touches` |
 
 ## Intake — queue mapping (2026-12-14)
