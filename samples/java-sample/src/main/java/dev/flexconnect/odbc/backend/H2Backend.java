@@ -308,6 +308,18 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         }
     }
 
+    /** Close a JDBC result set, ignoring a close failure. */
+    private static void closeQuietly(ResultSet rows) {
+        if (rows == null) {
+            return;
+        }
+        try {
+            rows.close();
+        } catch (SQLException ignored) {
+            // The derivation failure is the error worth reporting.
+        }
+    }
+
     /** Map a JDBC failure to the seam's checked failure channel. */
     private static BackendException backendException(SQLException error) {
         String state = error.getSQLState();
@@ -318,9 +330,9 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
 
     /** Whether the normalized text is an ODBC escape the catalog layer owns. */
     private static boolean isEscapeShaped(String normalized) {
-        return normalized.contains("{call")
-            || normalized.contains("{escape")
-            || normalized.contains("{guid");
+        return normalized.startsWith("{call")
+            || normalized.startsWith("{guid")
+            || normalized.contains("{escape");
     }
 
     /** Whether the normalized text opens with a searched-DML keyword. */
@@ -363,7 +375,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             case Types.INTEGER -> 4;
             case Types.BIGINT -> -5;
             case Types.SMALLINT -> 5;
-            case Types.TINYINT -> -6;
+            case Types.TINYINT -> 5;
             case Types.REAL -> 7;
             case Types.FLOAT -> 6;
             case Types.DOUBLE -> 8;
@@ -574,13 +586,28 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 schema = ResultSchema.empty();
                 return new QueryResult(ResultSchema.empty(), DataPage.EMPTY, updateCount);
             }
+            // Derive the descriptor from a local result set and assign the
+            // cursor only on success, so a failed execute leaves no open cursor
+            // for a later fetch.
+            ResultSet rows = null;
+            ResultSchema derived;
             try {
-                resultSet = jdbcStatement.getResultSet();
-                cursorSchema = deriveSchema(resultSet);
-                schema = cursorSchema;
+                rows = jdbcStatement.getResultSet();
+                if (rows == null) {
+                    schema = ResultSchema.empty();
+                    return new QueryResult(ResultSchema.empty(), DataPage.EMPTY);
+                }
+                derived = deriveSchema(rows);
             } catch (SQLException error) {
+                closeQuietly(rows);
                 throw backendException(error);
+            } catch (BackendException error) {
+                closeQuietly(rows);
+                throw error;
             }
+            resultSet = rows;
+            cursorSchema = derived;
+            schema = derived;
             return new QueryResult(schema, takeQueryPage(maxRows));
         }
 
