@@ -800,8 +800,11 @@ detected conflicting paths.
 - `repair` — return a delivery-stage block to the architect for a dedicated
   repair run with the diagnosis, the CI excerpt, and the full task context.
   Allowed only
-  when the task is blocked at `reviewed` or `pr_open`, its branch merges
-  `origin/main` textually cleanly, and the merged tree fails to build or test.
+  when the task is blocked at `reviewed` or `pr_open` and records a
+  machine-checkable failure signal: a `pr-conflict` event (the branch does not
+  merge `origin/main` cleanly) or a delivery-failure fingerprint from a
+  `checks-failed` event (the merged tree fails to build or test). A verdict
+  with neither signal is refused, so a bogus `repair` spends no budget.
   The runner resets the task to `pending` at stage `implemented` with
   `attempts = 0`, clears the claim and `last_error`, and records an
   `architect-repair` event with detail
