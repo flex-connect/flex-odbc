@@ -240,3 +240,275 @@ function Test-DmRegistryProvisioningClean {
         throw "the Driver Manager registration survived cleanup: $($survivors -join ', ')"
     }
 }
+
+# Capture a registry key and its subtree (values, value kinds, and data) so the
+# self-test can assert the real ODBC trees are state-for-state unchanged. Only
+# the paths the caller names are enumerated.
+function Get-RegistrySnapshot {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) {
+        return [pscustomobject]@{ Exists = $false; Values = @(); Children = @{} }
+    }
+
+    $item = Get-Item -LiteralPath $Path
+    $values = @()
+    foreach ($name in @($item.GetValueNames())) {
+        $data = $item.GetValue($name)
+        if ($null -eq $data) {
+            $text = "<null>"
+        }
+        elseif ($data -is [byte[]]) {
+            $text = ($data | ForEach-Object { $_.ToString("X2") }) -join ""
+        }
+        elseif ($data -is [array]) {
+            $text = $data -join ([char]0x1F)
+        }
+        else {
+            $text = [string]$data
+        }
+        $values += [pscustomobject]@{
+            Name = $name
+            Kind = $item.GetValueKind($name).ToString()
+            Data = $text
+        }
+    }
+
+    $children = @{}
+    foreach ($child in @(Get-ChildItem -LiteralPath $Path)) {
+        $children[$child.PSChildName] = Get-RegistrySnapshot -Path $child.PSPath
+    }
+
+    return [pscustomobject]@{ Exists = $true; Values = @($values); Children = $children }
+}
+
+# Flatten a snapshot to a canonical, order-insensitive string for equality.
+function Get-RegistryStateText {
+    param($Snapshot)
+    if (-not $Snapshot.Exists) {
+        return "<absent>"
+    }
+
+    $parts = @()
+    foreach ($value in @($Snapshot.Values | Sort-Object -Property Name)) {
+        $parts += ("value|{0}|{1}|{2}" -f $value.Name, $value.Kind, $value.Data)
+    }
+    foreach ($name in @($Snapshot.Children.Keys | Sort-Object)) {
+        $parts += ("key|{0}|{1}" -f $name, (Get-RegistryStateText -Snapshot $Snapshot.Children[$name]))
+    }
+    return $parts -join "`n"
+}
+
+# Unprivileged self-test of the shared provisioning helper's mutating branches.
+# It drives New/Remove-DmRegistryProvisioning and the survivor check directly
+# against a unique HKCU throwaway tree: never Test-Elevated, never HKLM, never
+# the real ODBC.INI, and never -DriverRegistration. Each case owns its
+# exception; the finally removes the per-run tree and the base keys this helper
+# created itself, then reports the residue.
+function Invoke-DmRegistryProvisioningSelfTest {
+    param(
+        [string]$BasePath = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmProvisioningSelfTest",
+        [string]$DriverName = "flex-odbc",
+        [string]$DsnName = "flex-odbc SelfTest"
+    )
+
+    $results = [System.Collections.Generic.List[object]]::new()
+    $flexTestsKey = "HKCU:\SOFTWARE\FlexOdbcTests"
+    $baseExistedBefore = Test-Path -LiteralPath $BasePath
+    $flexTestsExistedBefore = Test-Path -LiteralPath $flexTestsKey
+
+    $runId = [guid]::NewGuid().ToString("N")
+    $runKey = Join-Path $BasePath $runId
+    $root = Join-Path $runKey "ODBC.INI"
+    $driverKey = Join-Path $runKey "ODBCINST.INI\$DriverName"
+    $driverListKey = Join-Path $runKey "ODBCINST.INI\ODBC Drivers"
+    $parents = @($runKey, $BasePath, $flexTestsKey)
+    $parentExistedBefore = @{}
+    foreach ($parent in $parents) {
+        $parentExistedBefore[$parent] = Test-Path -LiteralPath $parent
+    }
+
+    $sourcesKey = Join-Path $root "ODBC Data Sources"
+    $dsnKey = Join-Path $root $DsnName
+    $state = $null
+    $createSucceeded = $false
+
+    try {
+        # provisioning-create: create the user DSN tree without a driver
+        # registration and verify exactly the tracked parts.
+        try {
+            $state = New-DmRegistryProvisioning -CreateUserDsn -IniRootPath $root `
+                -ParentKeys $parents -DriverName $DriverName -DsnName $DsnName `
+                -DriverKeyPath $driverKey -DriverListKeyPath $driverListKey
+
+            foreach ($path in @($root, $sourcesKey, $dsnKey)) {
+                if (-not (Test-Path -LiteralPath $path)) {
+                    throw "provisioning did not create $path"
+                }
+            }
+            foreach ($flag in @("CreatedIniRoot", "CreatedSourcesKey", "CreatedSourcesValue", "CreatedDsnKey")) {
+                if (-not $state.$flag) {
+                    throw "$flag is false"
+                }
+            }
+            foreach ($flag in @("CreatedDriverKey", "CreatedDriverListKey", "CreatedDriverListValue")) {
+                if ($state.$flag) {
+                    throw "$flag is true"
+                }
+            }
+            $dsnItem = Get-ItemProperty -LiteralPath $dsnKey
+            if ($dsnItem.DSN -ne $DsnName) {
+                throw "the DSN key DSN value is '$($dsnItem.DSN)', expected '$DsnName'"
+            }
+            if ($dsnItem.Driver -ne $DriverName) {
+                throw "the DSN key Driver value is '$($dsnItem.Driver)', expected '$DriverName'"
+            }
+            $sourceValue = (Get-ItemProperty -LiteralPath $sourcesKey).$DsnName
+            if ($sourceValue -ne $DriverName) {
+                throw "the ODBC Data Sources value is '$sourceValue', expected '$DriverName'"
+            }
+            foreach ($path in @($driverKey, $driverListKey)) {
+                if (Test-Path -LiteralPath $path) {
+                    throw "the unprivileged self-test created $path"
+                }
+            }
+
+            $createSucceeded = $true
+            $results.Add([pscustomobject]@{ Name = "provisioning-create"; Status = "pass"; Detail = $null })
+        }
+        catch {
+            $results.Add([pscustomobject]@{ Name = "provisioning-create"; Status = "fail"; Detail = $_.Exception.Message })
+        }
+
+        # provisioning-refuse: a second call with -RefusePreExisting throws and
+        # leaves the canonical snapshot byte-identical.
+        try {
+            if (-not $createSucceeded) {
+                throw "requires a successful provisioning-create"
+            }
+            $beforeText = Get-RegistryStateText -Snapshot (Get-RegistrySnapshot -Path $runKey)
+            $refused = $false
+            try {
+                $null = New-DmRegistryProvisioning -CreateUserDsn -IniRootPath $root `
+                    -ParentKeys $parents -DriverName $DriverName -DsnName $DsnName `
+                    -DriverKeyPath $driverKey -DriverListKeyPath $driverListKey -RefusePreExisting
+            }
+            catch {
+                $refused = $true
+            }
+            if (-not $refused) {
+                throw "the -RefusePreExisting provisioning did not throw"
+            }
+            $afterText = Get-RegistryStateText -Snapshot (Get-RegistrySnapshot -Path $runKey)
+            if ($beforeText -ne $afterText) {
+                throw "the refused call mutated an existing registration"
+            }
+            $results.Add([pscustomobject]@{ Name = "provisioning-refuse"; Status = "pass"; Detail = $null })
+        }
+        catch {
+            $results.Add([pscustomobject]@{ Name = "provisioning-refuse"; Status = "fail"; Detail = $_.Exception.Message })
+        }
+
+        # provisioning-clean: removal leaves no part of the tree behind and the
+        # survivor check stays quiet.
+        try {
+            if (-not $createSucceeded) {
+                throw "requires a successful provisioning-create"
+            }
+            Remove-DmRegistryProvisioning -State $state -DriverName $DriverName -DsnName $DsnName
+            foreach ($path in @($runKey, $root, $sourcesKey, $dsnKey)) {
+                if (Test-Path -LiteralPath $path) {
+                    throw "$path survived cleanup"
+                }
+            }
+            foreach ($parent in $parents) {
+                if (-not $parentExistedBefore[$parent] -and (Test-Path -LiteralPath $parent)) {
+                    throw "the tracked parent $parent survived cleanup"
+                }
+            }
+            Test-DmRegistryProvisioningClean -State $state -DriverName $DriverName -DsnName $DsnName
+            $results.Add([pscustomobject]@{ Name = "provisioning-clean"; Status = "pass"; Detail = $null })
+        }
+        catch {
+            $results.Add([pscustomobject]@{ Name = "provisioning-clean"; Status = "fail"; Detail = $_.Exception.Message })
+        }
+
+        # provisioning-survivor: a recreated DSN key makes the survivor check
+        # throw; remove it so the finally starts from a clean tree.
+        try {
+            if (-not $createSucceeded) {
+                throw "requires a successful provisioning-create"
+            }
+            New-Item -Path $state.DsnKeyPath -Force | Out-Null
+            New-ItemProperty -Path $state.DsnKeyPath -Name "DSN" -Value $DsnName -PropertyType String -Force | Out-Null
+            $caught = $false
+            try {
+                Test-DmRegistryProvisioningClean -State $state -DriverName $DriverName -DsnName $DsnName
+            }
+            catch {
+                $caught = $true
+            }
+            Remove-Item -Path $state.DsnKeyPath -Recurse -Force -ErrorAction SilentlyContinue
+            if (-not $caught) {
+                throw "the survivor check did not throw for a recreated DSN key"
+            }
+            $results.Add([pscustomobject]@{ Name = "provisioning-survivor"; Status = "pass"; Detail = $null })
+        }
+        catch {
+            $results.Add([pscustomobject]@{ Name = "provisioning-survivor"; Status = "fail"; Detail = $_.Exception.Message })
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $runKey) {
+            Remove-Item -Path $runKey -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if (-not $baseExistedBefore -and (Test-Path -LiteralPath $BasePath)) {
+            # Non-recursive: a key another process populated meanwhile survives.
+            Remove-Item -Path $BasePath -Force -ErrorAction SilentlyContinue
+        }
+        if (-not $flexTestsExistedBefore -and (Test-Path -LiteralPath $flexTestsKey)) {
+            Remove-Item -Path $flexTestsKey -Force -ErrorAction SilentlyContinue
+        }
+
+        $basePresent = Test-Path -LiteralPath $BasePath
+        if ($baseExistedBefore -eq $basePresent) {
+            $results.Add([pscustomobject]@{ Name = "provisioning-residue"; Status = "pass"; Detail = $null })
+        }
+        elseif ($baseExistedBefore) {
+            $results.Add([pscustomobject]@{ Name = "provisioning-residue"; Status = "fail"; Detail = "the pre-existing base path $BasePath was removed" })
+        }
+        else {
+            $results.Add([pscustomobject]@{ Name = "provisioning-residue"; Status = "fail"; Detail = "the base path $BasePath survived cleanup" })
+        }
+    }
+
+    return @($results)
+}
+
+# Standalone unprivileged self-test entry. scripts/test-dm.ps1 and
+# scripts/perf.ps1 dot-source this file, so no param() block is added (it would
+# rebind the caller's variables); the switch is read from $args, and
+# dot-sourcing executes none of this.
+if ($MyInvocation.InvocationName -ne '.') {
+    if ($args -contains '-SelfTest') {
+        $ErrorActionPreference = 'Stop'
+        $selfTestResults = @(Invoke-DmRegistryProvisioningSelfTest)
+        $selfTestFailed = 0
+        foreach ($result in $selfTestResults) {
+            if ($result.Status -eq 'pass') {
+                Write-Output ("self-test {0}: pass" -f $result.Name)
+            }
+            else {
+                Write-Output ("self-test {0}: fail - {1}" -f $result.Name, $result.Detail)
+                $selfTestFailed++
+            }
+        }
+        if ($selfTestFailed -gt 0) {
+            Write-Output ("self-test: {0} failed" -f $selfTestFailed)
+            exit 1
+        }
+        Write-Output ("self-test: {0} passed" -f $selfTestResults.Count)
+        exit 0
+    }
+    Write-Output "usage: dm-provisioning.ps1 -SelfTest"
+    exit 1
+}
