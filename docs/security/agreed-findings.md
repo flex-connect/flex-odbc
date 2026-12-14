@@ -63,8 +63,9 @@ through the normal roles.
   `sdk/abi-tests/tests/**`, `sdk/**`, or the perf-tool file). The current
   decision code refuses both and empties the dismissal set
   (`scripts/queue-runner.ps1:2906-2915`; self-tests `:6702-6709`, `:6737`).
-- Problem: both alerts were dismissed on 2026-12-11, before the 2026-12-12
-  approval, and neither sits in an approved rule/path class. The code at both
+- Problem: both alerts were created 2026-12-11, before the 2026-12-12
+  approval (their dismissal dates are unverified), and neither sits in an
+  approved rule/path class. The code at both
   locations is benign: #6's recorded line is a function parameter and the file
   has no logging macro; #26 is a usage/IO `eprintln!` carrying no credential.
   This is a governance and audit-trail gap, not a live secret leak. Whether an
