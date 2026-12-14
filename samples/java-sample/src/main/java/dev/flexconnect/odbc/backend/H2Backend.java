@@ -18,6 +18,7 @@ import dev.flexconnect.odbc.model.DataCell;
 import dev.flexconnect.odbc.model.DataPage;
 import dev.flexconnect.odbc.model.DataRow;
 import dev.flexconnect.odbc.model.DecimalValue;
+import dev.flexconnect.odbc.model.EscapeCatalog;
 import dev.flexconnect.odbc.model.ForeignKeyCatalog;
 import dev.flexconnect.odbc.model.ForeignKeyFilters;
 import dev.flexconnect.odbc.model.Order;
@@ -136,6 +137,7 @@ public final class H2Backend implements ConnectionFactory {
             seedCustomers(connection, data.customers());
             seedOrders(connection, data.orders());
             setDefaultSchema(connection);
+            createAliases(connection);
         } catch (SQLException ex) {
             closeQuietly(connection);
             throw new IllegalStateException("failed to seed " + url, ex);
@@ -171,6 +173,28 @@ public final class H2Backend implements ConnectionFactory {
         try (java.sql.Statement statement = connection.createStatement()) {
             statement.execute("set schema dbo");
         }
+    }
+
+    /** Register the two sample stored procedures as H2 {@code CREATE ALIAS}
+     * routines so {@code {call ...}} has a deterministic model. */
+    private static void createAliases(java.sql.Connection connection) throws SQLException {
+        String className = H2Backend.class.getName();
+        try (java.sql.Statement statement = connection.createStatement()) {
+            statement.execute("create alias dbo.usp_customers for \""
+                + className + ".uspCustomers\"");
+            statement.execute("create alias dbo.usp_orders for \""
+                + className + ".uspOrders\"");
+        }
+    }
+
+    /** The fixture customer count the {@code dbo.usp_customers} alias returns. */
+    public static int uspCustomers() {
+        return 6;
+    }
+
+    /** The fixture order count the {@code dbo.usp_orders} alias returns. */
+    public static int uspOrders() {
+        return 7;
     }
 
     private static void seedCustomers(java.sql.Connection connection, List<Customer> customers)
@@ -345,6 +369,9 @@ public final class H2Backend implements ConnectionFactory {
         private DataRow pendingRow;
         // The live catalog cursor, or null when there is none or it is exhausted.
         private RowCursor catalogCursor;
+        // The live escape-result cursor, or null when there is none or it is
+        // exhausted.
+        private RowCursor escapeCursor;
         private boolean closed;
 
         SeamStatement(java.sql.Statement jdbcStatement) {
@@ -353,7 +380,18 @@ public final class H2Backend implements ConnectionFactory {
 
         @Override
         public QueryResult execute(String sql, int maxRows) throws BackendException {
-            QueryCatalog.Spec spec = QueryCatalog.lookup(QueryNormalizer.normalize(sql));
+            String normalized = QueryNormalizer.normalize(sql);
+            EscapeCatalog.Selection escape = EscapeCatalog.lookup(normalized);
+            if (escape != null) {
+                closeQueryCursor();
+                catalogCursor = null;
+                schema = escape.schema();
+                RowCursor cursor = new RowCursor(escape.rows());
+                DataPage page = cursor.tryTakePage(maxRows, CancelToken.never());
+                escapeCursor = page.hasMore() ? cursor : null;
+                return new QueryResult(schema, page);
+            }
+            QueryCatalog.Spec spec = QueryCatalog.lookup(normalized);
             if (spec == null) {
                 throw new BackendException("HYC00", "unknown query");
             }
@@ -396,6 +434,14 @@ public final class H2Backend implements ConnectionFactory {
 
         @Override
         public DataPage fetch(int maxRows) throws BackendException {
+            RowCursor escape = escapeCursor;
+            if (escape != null) {
+                DataPage page = escape.tryTakePage(maxRows, CancelToken.never());
+                if (!page.hasMore()) {
+                    escapeCursor = null;
+                }
+                return page;
+            }
             if (resultSet != null) {
                 return takeQueryPage(maxRows);
             }
@@ -456,6 +502,7 @@ public final class H2Backend implements ConnectionFactory {
             resultSet = null;
             cursorSchema = null;
             pendingRow = null;
+            escapeCursor = null;
             if (rows != null) {
                 try {
                     rows.close();

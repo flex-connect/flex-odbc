@@ -347,7 +347,7 @@ public final class QueryEvaluator {
     }
 
     /** The canonical 16 GUID bytes the fixture's `uniqueidentifier` literal names. */
-    private static final byte[] GUID_BYTES = {
+    static final byte[] GUID_BYTES = {
         0x6f, (byte) 0x96, 0x19, (byte) 0xff, (byte) 0x8b, (byte) 0x86, (byte) 0xd0, 0x11,
         (byte) 0xb4, 0x2d, 0x00, (byte) 0xc0, 0x4f, (byte) 0xc9, 0x64, (byte) 0xff,
     };
