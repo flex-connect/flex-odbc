@@ -128,9 +128,11 @@ tree is clean, and the paths are allowed, then runs the full gate itself and
 delivers). It may also
 return `retry` (hard budget of two), `skip`, `defer` (prints a ready-to-paste
 docs/deferred.md entry), `escalate` (operator note; the lane continues),
-`repair` (routes a delivery-stage block back to the architect with the
-diagnosis and context; the architect fixes it itself or spawns subagents), or
-`tooling` (queues one fix/ task). The architect repair budget is one per
+`repair` (routes a delivery-stage block with a recorded `pr-conflict` event
+or delivery-failure fingerprint back to the architect with the diagnosis and
+context; the architect fixes it itself or spawns subagents; without such a
+signal it is refused), or `tooling` (queues one fix/ task). The architect
+repair budget is one per
 distinct failure signature with a hard cap of three, independent of
 `conflict_repair_attempts`; the same fingerprint is refused, and a verdict
 naming a substantive spec, baseline, or protocol item is refused unless the
@@ -195,8 +197,9 @@ local branch, an amended reviewed tip, a genuine divergence, and a stale lease,
 `-SelfTestTooling` covers the diagram, attempt-summary, delivery-checks
 classification, CodeQL test-alert dismissal, conflict-path, conflict-state,
 task-branch-gate, replay-subject-gate, architect-repair distinct-signature
-budget, triage-fix gate, identical-delivery guard, runner-script reload,
-sensitive-deliverable, and credential-hygiene helpers.
+budget and failure-signal precondition, triage-fix gate, identical-delivery
+guard, runner-script reload, sensitive-deliverable, and credential-hygiene
+helpers.
 `-SelfTestTriage` runs the blocked-task-recovery and PR-follow-up self-tests
 (the triage budget guard, verdict parsing, repair and fix routing, the
 follow-up brief and verdict, and the triage log path) the same way,
@@ -1827,8 +1830,9 @@ function Get-ArchitectBriefKind($Task) {
 }
 
 # Empty string means the architect repair is allowed; otherwise a one-line
-# refusal reason. Only a delivery-stage block with budget left and no
-# substantive spec/baseline/protocol evidence qualifies.
+# refusal reason. Only a delivery-stage block with budget left, no substantive
+# spec/baseline/protocol evidence, and a recorded failure signal (a verified
+# `pr-conflict` event or a delivery-failure fingerprint) qualifies.
 function Get-ArchitectRepairRefusal($Task, $Verdict) {
     if ([string]$Task.stage -notin @('reviewed', 'pr_open')) {
         return ('not a delivery-stage block (stage {0})' -f $Task.stage)
@@ -1878,10 +1882,23 @@ function Get-ArchitectRepairRefusal($Task, $Verdict) {
             }
         }
     }
+    # A repair needs a machine-checkable failure signal on the task record: a
+    # verified `pr-conflict` event or a delivery-failure fingerprint. A clean,
+    # healthily merging tree has nothing to repair. A fingerprint carried only
+    # by the triage verdict does not count; only the task record does.
+    $current = Get-DeliveryFailureInfo $Task
+    $hasConflict = $false
+    if ($Task.PSObject.Properties['progress'] -and $Task.progress) {
+        foreach ($entry in @($Task.progress)) {
+            if ([string]$entry.event -eq 'pr-conflict') { $hasConflict = $true; break }
+        }
+    }
+    if (-not $hasConflict -and -not $current.Fingerprint) {
+        return 'no machine-checkable failure signal (no pr-conflict event or delivery failure fingerprint)'
+    }
     # A failure with the same fingerprint as an earlier repair is not a new
     # defect: refuse so the same failure cannot loop. A newly revealed,
     # distinct failure is allowed within the hard cap.
-    $current = Get-DeliveryFailureInfo $Task
     $fingerprint = if ($current.Fingerprint) { $current.Fingerprint }
         elseif ($Verdict -and $Verdict.PSObject.Properties['Fingerprint'] -and $Verdict.Fingerprint) { [string]$Verdict.Fingerprint }
         else { '' }
@@ -6431,7 +6448,10 @@ function Invoke-ToolingSelfTests {
         )
     }
     Assert-TlTrue ((Get-ArchitectRepairRefusal $exhausted ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) -like 'architect repair budget spent*') 'architect-repair-budget' 'a spent budget is refused'
-    $allowed = [pscustomobject]@{ stage = 'pr_open'; last_error = 'build failed'; progress = @() }
+    $allowed = [pscustomobject]@{
+        stage = 'pr_open'; last_error = 'build failed'
+        progress = @([pscustomobject]@{ event = 'checks-failed'; detail = 'build'; fingerprint = 'fp-x'; tip = 't'; kind = 'deterministic' })
+    }
     Assert-TlEqual (Get-ArchitectRepairRefusal $allowed ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) '' 'architect-repair-budget' 'a delivery-stage block with budget is allowed'
     $sameFingerprint = [pscustomobject]@{
         stage = 'pr_open'; last_error = 'build failed'; failure_signature = 'fp-a'
@@ -6443,8 +6463,14 @@ function Invoke-ToolingSelfTests {
         progress = @([pscustomobject]@{ event = 'architect-repair'; detail = 'architect repair 1/3: a'; fingerprint = 'fp-a' })
     }
     Assert-TlEqual (Get-ArchitectRepairRefusal $newFingerprint ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) '' 'architect-repair-budget' 'a distinct failure signature gets a repair'
-    $negated = [pscustomobject]@{ stage = 'pr_open'; last_error = 'build failed'; progress = @() }
+    $negated = [pscustomobject]@{ stage = 'pr_open'; last_error = 'build failed'; failure_signature = 'fp-negated'; progress = @() }
     Assert-TlEqual (Get-ArchitectRepairRefusal $negated ([pscustomobject]@{ Reason = 'this is CI wiring, not a spec/baseline/protocol conflict'; Evidence = 'Build FAILURE'; Substantive = $false })) '' 'architect-repair-budget' 'a negated marker is not substantive'
+    $conflictSignal = [pscustomobject]@{
+        stage = 'pr_open'; progress = @([pscustomobject]@{ event = 'pr-conflict'; detail = 'PR #1 conflicts in sdk/x.rs' })
+    }
+    Assert-TlEqual (Get-ArchitectRepairRefusal $conflictSignal ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) '' 'architect-repair-budget' 'a recorded pr-conflict event is a failure signal'
+    $noSignal = [pscustomobject]@{ stage = 'pr_open'; last_error = 'build failed'; progress = @() }
+    Assert-TlTrue ((Get-ArchitectRepairRefusal $noSignal ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) -like 'no machine-checkable failure signal*') 'architect-repair-budget' 'a healthy tree with no recorded failure is refused'
     Assert-TlTrue (-not (Test-SubstantiveMarker 'this is not a protocol conflict' 'protocol conflict')) 'architect-repair-budget' 'a negated marker does not match'
     Assert-TlTrue (Test-SubstantiveMarker 'this is a protocol conflict' 'protocol conflict') 'architect-repair-budget' 'an asserted marker matches'
     $nullSubstantive = [pscustomobject]@{ stage = 'pr_open'; last_error = 'build failed'; progress = @() }
@@ -7133,6 +7159,7 @@ function Invoke-TriageSelfTests {
         id = 'rep1'; status = 'blocked'; stage = 'pr_open'; attempts = 2
         claimed_at = '2026-12-10T00:00:00Z'; claimed_by_pid = 999
         last_error = 'PR #1 checks failed: Build FAILURE'; queue = 1
+        failure_signature = 'fp-rep1'
     } @{ Action = 'repair'; Reason = 'merged tree does not build'; Evidence = 'Build FAILURE' }
     Assert-TrEqual $record.status 'pending' 'triage-repair-routing' 'an allowed repair goes pending'
     Assert-TrEqual $record.stage 'implemented' 'triage-repair-routing' 'an allowed repair restarts at implemented'
@@ -7197,6 +7224,15 @@ function Invoke-TriageSelfTests {
     Assert-TrEqual $record.status 'blocked' 'triage-repair-routing' 'a non-delivery stage is refused'
     Assert-TrTrue ([string]$record.last_error -like '*not a delivery-stage*') 'triage-repair-routing' 'the non-delivery refusal is recorded'
     Assert-TrEqual (Get-ArchitectRepairCount $record) 0 'triage-repair-routing' 'a non-delivery refusal spends no budget'
+
+    $record = Invoke-RepairTriageCase @{
+        id = 'rep6'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; last_error = 'checks failed'; queue = 1
+    } @{ Action = 'repair'; Reason = 'build failed'; Evidence = 'e' }
+    Assert-TrEqual $record.status 'blocked' 'triage-repair-routing' 'a repair with no recorded failure signal keeps the task blocked'
+    Assert-TrTrue ([string]$record.last_error -like '*architect repair refused: *failure signal*') 'triage-repair-routing' 'the missing-signal refusal is recorded'
+    Assert-TrEqual (Get-ArchitectRepairCount $record) 0 'triage-repair-routing' 'a missing-signal refusal spends no budget'
+    Assert-TrEqual (@($record.progress | Where-Object { [string]$_.event -eq 'triage' }).Count) 1 'triage-repair-routing' 'a missing-signal refusal records one settling triage event'
     Write-Host 'PASS triage-repair-routing'
 
     # --- triage-tooling-routing --------------------------------------------
