@@ -656,7 +656,10 @@ D52) re-reported under new IDs, 29 new, 0 disputed, 1 historical (D14)** — 29
 doc-behind (22 applied here, 7 recorded in `docs/deferred.md`), 0 code issues.
 No finding was withdrawn or rejected. The counter-round accepted all 29 with one
 fix addition to D56 and introduced no new finding. No high or medium finding was
-left disputed, and no code finding was accepted, so no task was queued.
+left disputed, and no code finding was accepted. The dependent intake task
+`7-doc-findings-intake-20261214` then mapped the round: **2 queued, 27
+skipped** — D77 and D81 queued, 22 fixes already applied here, and D54–D58
+operator-applied under `.claude/`.
 
 ## Prior findings (D1–D52)
 
@@ -761,14 +764,44 @@ round 4).
 | D56 | `.claude/rules/odbc-behavior.md:618-620` and `:314-316` | state the listed C targets are implemented (`SQL_C_BINARY` for binary sources only) | `.claude/` |
 | D57 | `.claude/rules/wire-protocol.md` | add the normalization bullets (normalized ANSI on the wire, `SQLNativeSql`, field 12 reserved) | `.claude/` |
 | D58 | `.claude/rules/wire-protocol.md:155` | Rust/C# CSV, Java H2 default seeded from CSVs | `.claude/` |
-| D77 | `test-harness/README.md:200-205,313-318` | Rust/C# run `customer_types` query tier; Java runs eight cases and replay | outside `touches` |
+| D77 | `test-harness/README.md:208-210,319-321` | Rust/C# run `customer_types` query tier; Java runs eight cases and replay | outside `touches` |
 | D81 | `samples/rust-sample/README.md:120-122` | C# is queries-only; Java runs `--replay --queries --parameters` | outside `touches` |
+
+## Intake — queue mapping (2026-12-14)
+
+`7-doc-findings-intake-20261214` re-verified the round's findings at
+`origin/main` (`395c5f16`) and mapped every accepted, actionable,
+still-reproducing one. The round produced no accepted code-deviation, so no
+code task exists; the two deferred doc-behind README fixes are queueable and
+were queued, and the five `.claude/rules` fixes remain operator-applied because
+a non-interactive lane may not write under `.claude/`.
+
+| ID | Disposition | Task / branch / lane or reason |
+|---|---|---|
+| D77 | Queued | `doc-d77-harness-readme-sample-waves` — `feat/doc-d77-harness-readme-sample-waves` — lane 2 |
+| D81 | Queued | `doc-d81-rust-sample-readme-invocations` — `feat/doc-d81-rust-sample-readme-invocations` — lane 2 |
+| D54 | Not queued — operator-applied | `.claude/rules/odbc-behavior.md:492` count fix; exact edit in `docs/deferred.md` (sensitive deliverable) |
+| D55 | Not queued — operator-applied | `.claude/rules/odbc-behavior.md:330-335` parameter-kind fix; exact edit in `docs/deferred.md` (sensitive deliverable) |
+| D56 | Not queued — operator-applied | `.claude/rules/odbc-behavior.md:618-620,314-316` C-target fix; exact edit in `docs/deferred.md` (sensitive deliverable) |
+| D57 | Not queued — operator-applied | `.claude/rules/wire-protocol.md` normalization bullets; exact edit in `docs/deferred.md` (sensitive deliverable) |
+| D58 | Not queued — operator-applied | `.claude/rules/wire-protocol.md:155` sample-backend sentence; exact edit in `docs/deferred.md` (sensitive deliverable) |
+| D53, D59–D76, D78–D80 | Skipped — already applied | 22 doc-behind fixes committed in the audit PR |
+
+Prior IDs D1–D52 keep the status recorded in their tables and were not
+re-queued; the six re-drifts are mapped by their new IDs above (D31/D49 → D73,
+D42 → D76, D44 → D54, D51/D52 → D75).
+
+Counts: **2 queued, 27 skipped** (22 applied in the audit PR, 5 operator-applied
+rule fixes), 0 accepted code issues. Both added tasks are pending on lane 2
+with no dependency edge and no cycle, confirmed with
+`queue-runner.ps1 -Status`.
 
 ## Code issues (accepted)
 
 None. Every finding is doc-behind: the code and the accepted ADRs agree, and the
-stale side is the document. No code-deviation survived verification, so no task
-was queued. D79/D80 depend on the D38 `REG_EXPAND_SZ` decision, which
+stale side is the document. No code-deviation survived verification, so no code
+task was queued; the intake queued the two deferred doc-behind README fixes
+(D77, D81). D79/D80 depend on the D38 `REG_EXPAND_SZ` decision, which
 `sdk/src/platform.rs` honors, so the code is not the deviating side.
 
 ## Disputed — human decision required
@@ -823,5 +856,7 @@ test specs under `docs/test-specs/`, `test-data/**`, and
 - The counter-round accepted all 29 new findings and added the `SQLBindCol`
   bullet and the `SQL_C_BINARY` qualification to D56; no second round was
   needed.
+- The dependent intake queued D77 and D81 on lane 2 and left the five
+  `.claude/rules` fixes with the operator; it changed only this deliverable.
 - Changed no source code, test, spec, baseline, or configuration.
 
