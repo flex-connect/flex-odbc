@@ -15,6 +15,18 @@ public interface Connection extends AutoCloseable {
     Statement createStatement();
 
     /**
+     * Report one connection-scoped {@code SQLGetInfo} value.
+     *
+     * <p>The value is a sample-owned type, not the wire reply. A backend
+     * failure is a {@link BackendException} carrying the SQLSTATE.
+     *
+     * @param infoType the {@code SQL_INFO_*} identifier
+     * @return the sample-owned information value
+     * @throws BackendException when the backend rejects or fails the call
+     */
+    InfoValue info(int infoType) throws BackendException;
+
+    /**
      * Close this connection, freeing its live statements first.
      *
      * <p>Close is best-effort and throws no checked exception.
