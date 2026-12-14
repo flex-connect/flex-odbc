@@ -373,16 +373,6 @@ abstract class WireBackend implements SessionBackend {
         }
     }
 
-    /** The held token for a connection; used by tests. */
-    HeldToken heldToken(long connectionId) {
-        return tokens.get(connectionId);
-    }
-
-    /** The recorded integrated allow_ui value; used by tests. */
-    public Boolean integratedAllowUi(long connectionId) {
-        return integratedAllowUi.get(connectionId);
-    }
-
     @Override
     public OperationResponse freeCursor(long connectionId, long statementId) {
         // A cursor close discards the cursor and pending results but keeps the
