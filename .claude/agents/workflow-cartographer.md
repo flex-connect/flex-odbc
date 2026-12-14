@@ -24,6 +24,7 @@ Scope and method:
 - Read the role contracts: `.claude/agents/task-architect.md`,
   `.claude/agents/task-tester.md`, `.claude/agents/task-coder.md`,
   `.claude/agents/task-reviewer.md`, `.claude/agents/task-triage.md`,
+  `.claude/agents/task-pr-watcher.md`,
   `.claude/agents/queue-planner.md` (or `queue-proposer.md` where present), and
   the runner briefs in `scripts/queue-runner.ps1`.
 - Read the implementation and its test suites: `scripts/queue-runner.ps1`,
@@ -44,9 +45,15 @@ Typical mappings to confirm and cite:
   `-SelfTestTriage`, `-SelfTestTooling`;
 - failure fingerprints and the identical-delivery guard →
   `Get-CiFailureFingerprint`, `Get-IdenticalDeliveryBlock` → `-SelfTestTooling`;
-- combined replay and known-failure fix (`task-coder` delivery repair) →
-  `Invoke-CoderConflictRepair`, `Build-CoderConflictRepairBrief`,
+- combined replay and known-failure fix (`task-architect` starts `task-coder`
+  delivery repair) →
+  `Invoke-ArchitectConflictRepair`, `Build-ArchitectConflictRepairBrief`,
   `Get-CombinedReplayFixRefusal` → `-SelfTestRepair`, `-SelfTestTooling`;
+- blocked-task recovery (`task-architect` spawns `task-triage`) and PR
+  follow-up (`task-architect` spawns `task-pr-watcher`) →
+  `Invoke-TriageTask`, `Build-ArchitectRecoveryBrief`,
+  `Invoke-ArchitectPrFollowUp`, `Build-ArchitectPrFollowUpBrief`,
+  `ConvertFrom-PrFollowUpVerdict` → `-SelfTestTriage`;
 - the `.claude/` guard → `Get-SensitiveDeliverableReason`, the pre-claim guard,
   and `queue-control.ps1` intake validation → `-SelfTestTooling`,
   `queue-control.ps1 -SelfTest`;

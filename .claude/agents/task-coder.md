@@ -59,7 +59,7 @@ You are the coder for flex-odbc.
 
 ## Delivery conflict repair
 
-The queue runner starts you in this mode when the task's PR conflicts with
+`task-architect` starts you in this mode when the task's PR conflicts with
 `origin/main` and the blocked task is still at the delivery stage. The brief
 names the task, replay source, conflict paths, and any known deterministic CI
 failure; those override the normal fixture/implementation flow.

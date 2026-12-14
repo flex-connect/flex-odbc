@@ -131,9 +131,10 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
 - Tests come first. See `.claude/skills/odbc-test-author/SKILL.md`.
 
 Roles: scheduler (main session), `task-architect` (one queued task, launched
-as a fresh process), `queue-proposer`, `task-tester`, `task-coder`,
-`task-reviewer`, and `task-triage` (runner-dispatched for a blocked task).
-Conflict repair is a `task-coder` delivery mode, not a separate role.
+as a fresh process, and started again for blocked-task recovery and PR
+follow-up), `queue-proposer`, `task-tester`, `task-coder`, `task-reviewer`,
+`task-triage` and `task-pr-watcher` (architect-dispatched leaves). Conflict
+repair is a `task-coder` delivery mode, not a separate role.
 Sequence and artifacts: `docs/roadmap.md` — read the section for the target
 phase.
 
@@ -210,11 +211,13 @@ prefix. The main session never implements: it proposes with
 `.\scripts\queue-proposer.ps1`, applies the proposal and every mutation with
 `.\scripts\queue-control.ps1`, and runs lanes with `.\scripts\queue-runner.ps1`
 (`/queue init|next|status|unblock`), relaying the result. The runner starts a
-fresh `claude -p` process per task, so
+fresh `claude -p` process per task with `--agent task-architect`, so
 the model context resets every task; that process is the task's architect and
-spawns only `task-tester`, `task-coder`, and `task-reviewer`. Depth stops
-there — no grand-subagents. The architect stops at `stage: reviewed`; the
-runner performs the mechanical push, PR, checks, and squash merge. Every stage
+spawns only `task-tester`, `task-coder`, `task-reviewer`, `task-triage`, and
+`task-pr-watcher`. Depth stops there — `task-triage` and `task-pr-watcher` are
+leaves. The architect stops at `stage: reviewed`; the runner performs the
+mechanical push, PR, checks, and squash merge, and after PR submission starts
+the architect again with the PR number to direct follow-up. Every stage
 is checkpointed to the queue, a stale claim is reclaimed after
 `lease_minutes`, a task is killed after `task_timeout_minutes` (default 90),
 a stage with no queue checkpoint for `stage_timeout_minutes` (default 40) is

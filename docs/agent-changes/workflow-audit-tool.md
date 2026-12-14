@@ -71,9 +71,12 @@ Write; writes only `docs/workflow/workflow-map.md`):
     `Get-ArchitectRepairRefusal` → `-SelfTestTriage`, `-SelfTestTooling`;
   - fingerprints and identical guard → `Get-CiFailureFingerprint`,
     `Get-IdenticalDeliveryBlock` → `-SelfTestTooling`;
-  - combined replay (`task-coder` delivery repair) →
-    `Invoke-CoderConflictRepair`, `Build-CoderConflictRepairBrief`,
+  - combined replay (`task-architect` starts `task-coder` delivery repair) →
+    `Invoke-ArchitectConflictRepair`, `Build-ArchitectConflictRepairBrief`,
     `Get-CombinedReplayFixRefusal` → `-SelfTestRepair`, `-SelfTestTooling`;
+  - PR follow-up (`task-architect` starts `task-pr-watcher`) →
+    `Invoke-ArchitectPrFollowUp`, `Build-ArchitectPrFollowUpBrief`,
+    `ConvertFrom-PrFollowUpVerdict` → `-SelfTestTriage`;
   - `.claude/` guard → `Get-SensitiveDeliverableReason`, pre-claim guard →
     `-SelfTestTooling`, `queue-control -SelfTest`;
   - iteration limits and architect block → agent files, runner brief,
