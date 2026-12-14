@@ -566,9 +566,9 @@ One line per scenario. All are in-process JUnit 5 tests; none is a captured
 | 21 | `getTablesReturnsTheSampleCatalog` (revised) | `backend/H2WireBackendTest` | wire `SQLTables` cells 0/1 are `flex_odbc_test`/`dbo` |
 | 22 | `getTablesCatalogAndSchemaAreSearchPatterns` (new) | `backend/H2WireBackendTest` | wire `SQLTables` honors the exact and `%` catalog/schema filters and rejects a wrong name |
 | 23 | `getTablesTreatsAnEmptyFilterAsTheEmptyString` (revised) | `backend/H2WireBackendTest` | `""` catalog selects nothing; `%` schema selects both tables |
-| 24 | `getColumnsReturnsTheSampleCatalog` (revised) | `backend/H2WireBackendTest` | wire `SQLColumns` cells 0/1 are the identity |
-| 25 | `getColumnsCatalogIsLiteralAndSchemaIsAPattern` (new) | `backend/H2WireBackendTest` | wire `SQLColumns` matches the literal catalog, the `d%` schema pattern, and rejects `flex%` |
-| 26 | `getColumnsTreatsAnEmptyFilterAsTheEmptyString` (revised) | `backend/H2WireBackendTest` | `""` catalog selects nothing; `%` schema selects all 14 columns |
+| 24 | `getColumnsReturnsTheSampleCatalog` (revised) | `backend/H2WireBackendTest` | wire `SQLColumns` cells 0/1 are the identity; the drained result is all 14 rows |
+| 25 | `getColumnsCatalogIsLiteralAndSchemaIsAPattern` (new) | `backend/H2WireBackendTest` | wire `SQLColumns` matches the literal catalog and the `d%` schema pattern (drained totals), and rejects `flex%` |
+| 26 | `getColumnsTreatsAnEmptyFilterAsTheEmptyString` (revised) | `backend/H2WireBackendTest` | `""` catalog selects nothing; `%` schema drains to all 14 columns |
 | 27 | `getPrimaryKeysReturnsTheSampleKeys` (revised) | `backend/H2WireBackendTest` | wire `SQLPrimaryKeys` cells 0/1 are the identity |
 | 28 | `getPrimaryKeyTableIsLiteral` (revised) | `backend/H2WireBackendTest` | exact identity filters return the key; `flex%`, `d%`, `""`, and a wrong literal select nothing |
 | 29 | `getForeignKeysReturnsTheSamplePair` (revised) | `backend/H2WireBackendTest` | wire `SQLForeignKeys` cells 0/1/4/5 are the identity |
@@ -612,9 +612,9 @@ independence invariants), `H2QueryPathTest`, `H2ProceduresEscapesTest`,
 | 21 | cells 0/1 are `flex_odbc_test` and `dbo` |
 | 22 | exact and `flex%`/`d%` filters return 2; a wrong catalog/schema returns 0 |
 | 23 | `""` catalog returns 0; `%` schema returns 2 rows |
-| 24 | cells 0/1 are the identity; all 14 rows |
-| 25 | exact identity and `d%` return 14; `flex%` and a wrong schema return 0 |
-| 26 | `""` catalog returns 0; `%` schema returns 14 |
+| 24 | cells 0/1 are the identity; the drained result is all 14 rows |
+| 25 | exact identity and `d%` drain to 14 rows; `flex%` and a wrong schema return 0 |
+| 26 | `""` catalog returns 0; `%` schema drains to 14 rows |
 | 27 | cells 0/1 are the identity |
 | 28 | exact identity returns 1; `c%`, `""`, `flex%`, `d%`, and wrong literals return 0 |
 | 29 | cells 0/1/4/5 are the identity |
@@ -627,7 +627,8 @@ This fixture is **test-first**. With the fixture in place and before the
 implementation, `test-compile` passes and the focused run is red only on the
 scenarios below.
 
-Measured on this branch before the implementation:
+Measured on this branch before the implementation (fixture commit
+`bc9525ed`; the review revision does not change the oracle or this capture):
 
 ```text
 mvn -B -q -f samples\java-sample\pom.xml test-compile
@@ -688,8 +689,28 @@ CatalogIdentityTest.foreignKeyExactFiltersMatch
   expected: <1> but was: <0>
 ```
 
-Every other test in the two classes (84 wire and 10 model) passes. After
-implementation, both classes and the full JUnit suite pass.
+Every other test in the two classes (84 wire and 10 model) passes. The
+21-failure capture above is the test-first pin recorded against the fixture
+commit; it is not regenerated.
+
+### Review revisions
+
+Round 1 kept the oracle unchanged and corrected test mechanics only:
+
+- **Page size.** `PagePolicy.PAGE_ROWS` is 2, so a catalog first page holds at
+  most 2 rows. The two `SQLColumns` identity/pattern scenarios now drain the
+  result with `collectColumns(...)` before asserting the 14-row total instead
+  of reading a single page.
+- **Active-statement gate.** A catalog call leaves its statement slot active,
+  and a different statement id is rejected while it is held. Every scenario
+  that uses more than one statement id now calls `freeStmt` after each catalog
+  call, matching the unchanged `getColumnsAppliesTheTableAndColumnFilters`
+  pattern. The gate itself is unchanged.
+- The identity strings, per-function filter semantics, totals (2 tables,
+  14 columns, 1 key, 1 FK), null/zero-length behavior, and the red capture are
+  unchanged. With the implementation in place, the focused suite
+  (`CatalogIdentityTest,H2WireBackendTest`, 115 tests) and the full JUnit suite
+  are green.
 
 ## Replay plan
 
