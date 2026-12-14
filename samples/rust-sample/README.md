@@ -117,9 +117,10 @@ cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types
 
 The harness appends its own `--tls-cert`, `--tls-key`, `--bind 127.0.0.1:0`,
 and `--token-file` flags to each `--sidecar` command, so pass a bare command
-line. `scripts/test.ps1` builds all three samples, runs the lifecycle against
-this one, runs `--queries --case customer_types` against it, and runs
-`--replay --queries` against the C# and Java samples.
+line. `scripts/test.ps1` builds all three samples and runs the lifecycle plus
+`--queries --case customer_types` against this sample and the C# starter; only
+the Java sample runs the replay/query/parameter wave, and its default wave is
+`--strict-acceptance`.
 
 ## Extend it
 
