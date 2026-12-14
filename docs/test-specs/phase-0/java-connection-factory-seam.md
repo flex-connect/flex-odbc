@@ -153,16 +153,21 @@ File:
    scaffolding in test code only.
 3. **Route B (direct).** The same `CsvBackend` calls with no seam, same
    constants, same mapping, same close order.
-4. **Assertions.** Schemas are equal field by field (record equality over
-   `ColumnSpec`); the full `DataRow` lists are equal (record equality; every
-   `DataCell` here is `IntegerCell`, so structural equality applies — this
-   scenario has no `BinaryCell`, the only cell that compares by array
-   identity); the `hasMore` sequence is equal; the `firstRow` sequence is
-   equal; the `rowCount` sequence is equal. The test additionally pins the
-   non-vacuous shape: 3 pages and 6 rows. It compares the seam result with
-   `SidecarBackend`; it never compares with a hard-coded expected row list.
+4. **Assertions.** Route A asserts `statement.schema()` equals the
+   `QueryResult.schema()` returned by `execute`, so the `Statement` descriptor
+   accessor is exercised (an implementation whose `schema()` always returns
+   `ResultSchema.empty()` fails this assertion). Schemas are equal field by
+   field (record equality over `ColumnSpec`); the full `DataRow` lists are
+   equal (record equality; every `DataCell` here is `IntegerCell`, so
+   structural equality applies — this scenario has no `BinaryCell`, the only
+   cell that compares by array identity); the `hasMore` sequence is equal; the
+   `firstRow` sequence is equal; the `rowCount` sequence is equal. The test
+   additionally pins the non-vacuous shape: 3 pages and 6 rows. It compares the
+   seam result with `SidecarBackend`; it never compares with a hard-coded
+   expected row list.
 5. **Ownership.** `Connection` and `Statement` are used with
-   try-with-resources.
+   try-with-resources; the `statement.schema()` assertion runs while the
+   statement is still open, before any close.
 
 No production class is added by this fixture. The test does not compile until
 `task-coder` declares the `dev.flexconnect.odbc.backend.seam` types; the

@@ -90,6 +90,8 @@ public record QueryResult(ResultSchema schema, DataPage page) {
 }
 
 public class BackendException extends Exception {
+    public BackendException(String sqlState, String message);
+
     public String sqlState();
 }
 ```

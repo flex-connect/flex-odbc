@@ -60,6 +60,7 @@ class ConnectionFactoryGoldenTest {
         try (Connection connection = factory.connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
             QueryResult first = statement.execute(SQL, MAX_ROWS);
+            assertEquals(first.schema(), statement.schema());
             Outcome outcome = new Outcome(first.schema());
             outcome.add(first.page());
             while (outcome.lastHasMore()) {
