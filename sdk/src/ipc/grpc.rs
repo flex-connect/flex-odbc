@@ -29,6 +29,7 @@ use prost::Message;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_util::sync::CancellationToken;
+use zeroize::Zeroize;
 
 use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::ipc::{
@@ -188,8 +189,10 @@ fn token_metadata(plan: &GrpcClientPlan) -> Result<Option<AsciiMetadataValue>, S
     let Some(token) = &plan.token else {
         return Ok(None);
     };
-    let value = format!("Bearer {}", token.expose());
-    AsciiMetadataValue::from_str(&value).map(Some).map_err(|_| {
+    let mut value = format!("Bearer {}", token.expose());
+    let parsed = AsciiMetadataValue::from_str(&value);
+    value.zeroize();
+    parsed.map(Some).map_err(|_| {
         SidecarError::Config(ConfigError::InvalidTokenValue {
             property: plan
                 .token_property
@@ -241,6 +244,11 @@ struct Shared {
     results_tx: Sender<Result<Response, IpcError>>,
     /// `authorization: Bearer <token>`, inserted on every unary call, including
     /// the out-of-band cancel.
+    ///
+    /// `AsciiMetadataValue` is a third-party tonic type with no `Zeroize`
+    /// implementation, so this session-lifetime copy is an accepted
+    /// limitation; the per-connect `String` it was parsed from is wiped at
+    /// parse time.
     token: Option<AsciiMetadataValue>,
 }
 
@@ -1132,6 +1140,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn token_metadata_carries_the_bearer_header() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let token = write(dir.path(), "token", b"test-token\n");
+        let auth = GrpcAuthKeys {
+            token_file: Some(token),
+            ..GrpcAuthKeys::default()
+        };
+        let plan = plan_for("https://localhost:443", dir.path(), auth);
+
+        let metadata = token_metadata(&plan)
+            .expect("the token is a valid header value")
+            .expect("a token file yields metadata");
+        assert_eq!(
+            metadata.to_str().expect("the header is ASCII"),
+            "Bearer test-token"
+        );
     }
 
     #[test]
