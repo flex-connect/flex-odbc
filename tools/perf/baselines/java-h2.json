@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "mode": "sidecar",
+  "target": "sidecar",
+  "transport": "library",
+  "sidecar": "java -jar samples/java-sample/target/java-sidecar.jar",
+  "generated_at": "2026-12-14T03:59:04Z",
+  "iterations": 30,
+  "warmup": 5,
+  "tolerance_percent": 50.0,
+  "cargo_profile": "debug",
+  "machine_tag": {
+    "os": "windows",
+    "os_build": "26300",
+    "arch": "x86_64",
+    "cpu": "AMD64 Family 25 Model 117 Stepping 2, AuthenticAMD",
+    "logical_cores": 16,
+    "ram_bytes": 51307216896,
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cargo_profile": "debug",
+    "target": "sidecar",
+    "transport": "library",
+    "sidecar": "java -jar samples/java-sample/target/java-sidecar.jar"
+  },
+  "phases": [
+    {
+      "name": "sidecar.env.handshake",
+      "samples": 30,
+      "p50_ns": 17902000.0,
+      "p95_ns": 23548100.0,
+      "p99_ns": 23734800.0,
+      "throughput_per_sec": 55.85968048262764
+    },
+    {
+      "name": "sidecar.connect",
+      "samples": 30,
+      "p50_ns": 4085500.0,
+      "p95_ns": 6278000.0,
+      "p99_ns": 6486000.0,
+      "throughput_per_sec": 244.76808224207562
+    },
+    {
+      "name": "sidecar.prepare",
+      "samples": 30,
+      "p50_ns": 919500.0,
+      "p95_ns": 1220500.0,
+      "p99_ns": 1270200.0,
+      "throughput_per_sec": 1087.547580206634
+    },
+    {
+      "name": "sidecar.execute",
+      "samples": 30,
+      "p50_ns": 1119500.0,
+      "p95_ns": 1671800.0,
+      "p99_ns": 1901900.0,
+      "throughput_per_sec": 893.2559178204556
+    },
+    {
+      "name": "sidecar.getdata.row",
+      "samples": 30,
+      "p50_ns": 28500.0,
+      "p95_ns": 58700.0,
+      "p99_ns": 60500.0,
+      "throughput_per_sec": 35087.71929824561
+    },
+    {
+      "name": "sidecar.bindcol.row",
+      "samples": 30,
+      "p50_ns": 33200.0,
+      "p95_ns": 47700.0,
+      "p99_ns": 48100.0,
+      "throughput_per_sec": 30120.481927710844
+    },
+    {
+      "name": "sidecar.catalog.tables",
+      "samples": 30,
+      "p50_ns": 909800.0,
+      "p95_ns": 1282800.0,
+      "p99_ns": 2021700.0,
+      "throughput_per_sec": 1099.1426687183996
+    },
+    {
+      "name": "sidecar.info.dbms",
+      "samples": 30,
+      "p50_ns": 959500.0,
+      "p95_ns": 1397400.0,
+      "p99_ns": 2308700.0,
+      "throughput_per_sec": 1042.2094841063054
+    },
+    {
+      "name": "sidecar.wide.exec_direct",
+      "samples": 30,
+      "p50_ns": 973500.0,
+      "p95_ns": 1241100.0,
+      "p99_ns": 1341900.0,
+      "throughput_per_sec": 1027.221366204417
+    },
+    {
+      "name": "sidecar.wide.info",
+      "samples": 30,
+      "p50_ns": 626500.0,
+      "p95_ns": 741000.0,
+      "p99_ns": 773800.0,
+      "throughput_per_sec": 1596.1691939345571
+    },
+    {
+      "name": "sidecar.env.parallel",
+      "samples": 30,
+      "p50_ns": 24291300.0,
+      "p95_ns": 28582200.0,
+      "p99_ns": 29666300.0,
+      "throughput_per_sec": 41.16700217773442
+    }
+  ]
+}

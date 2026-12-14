@@ -5,8 +5,8 @@
 //! page at a time.
 
 use flex_odbc::odbc::convert::types::{
-    SQL_BIT, SQL_DECIMAL, SQL_DOUBLE, SQL_INTEGER, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR,
-    SQL_WVARCHAR,
+    SQL_BIT, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER, SQL_TYPE_TIMESTAMP, SQL_VARBINARY,
+    SQL_VARCHAR, SQL_WVARCHAR,
 };
 use flex_odbc_proto::value;
 use flex_odbc_proto::{
@@ -24,6 +24,12 @@ pub const QUERY_SMALL: &str = "select n from perf_small";
 pub const QUERY_PAGES: &str = "select n from perf_pages";
 pub const QUERY_ROW: &str = "select n from perf_row";
 pub const QUERY_SCAN: &str = "select n from perf_scan";
+
+/// The Java/H2 sample's `QueryCatalog.Kind.CUSTOMER_IDS` query.
+pub const QUERY_CUSTOMERS_SMALL: &str = "select customer_id from customers order by customer_id";
+/// The Java/H2 sample's `QueryCatalog.Kind.CUSTOMER_TYPES` query.
+pub const QUERY_CUSTOMERS_ROW: &str = "select customer_id, name, country, created_at, \
+credit_limit, active, rating from customers order by customer_id";
 
 fn text(value: &str) -> Cell {
     Cell {
@@ -119,6 +125,16 @@ pub fn result(query: &str) -> Option<ResultMeta> {
     let query = query.trim().to_lowercase();
     let columns = match query.as_str() {
         QUERY_SMALL | QUERY_PAGES => vec![column("n", SQL_INTEGER, 10, 0)],
+        QUERY_CUSTOMERS_SMALL => vec![column("customer_id", SQL_INTEGER, 10, 0)],
+        QUERY_CUSTOMERS_ROW => vec![
+            column("customer_id", SQL_INTEGER, 10, 0),
+            column("name", SQL_WVARCHAR, 64, 0),
+            column("country", SQL_VARCHAR, 2, 0),
+            column("created_at", SQL_TYPE_TIMESTAMP, 23, 3),
+            column("credit_limit", SQL_DECIMAL, 10, 2),
+            column("active", SQL_BIT, 1, 0),
+            column("rating", SQL_FLOAT, 53, 0),
+        ],
         QUERY_ROW | QUERY_SCAN => vec![
             column("varchar_col", SQL_VARCHAR, 32, 0),
             column("wvarchar_col", SQL_WVARCHAR, 32, 0),
@@ -141,9 +157,33 @@ pub fn row_count(query: &str, scan_rows: usize) -> Option<u64> {
         QUERY_SMALL => Some(10),
         QUERY_PAGES => Some(250),
         QUERY_ROW => Some(1),
+        QUERY_CUSTOMERS_SMALL | QUERY_CUSTOMERS_ROW => Some(6),
         QUERY_SCAN => Some(scan_rows as u64),
         _ => None,
     }
+}
+
+/// The six customers rows, in `customer_id` order.
+fn customer_row(index: u64) -> Option<Vec<Cell>> {
+    let (name, country, (year, month, day, hour, minute, second), unscaled, active, rating) =
+        match index {
+            1 => ("Alice", "US", (2023, 1, 15, 10, 30, 0), 500_000, true, 4.5),
+            2 => ("Bob", "US", (2023, 2, 20, 8, 0, 0), 250_050, true, 3.8),
+            3 => ("Carol", "CA", (2023, 3, 5, 12, 15, 30), 750_000, false, 4.9),
+            4 => ("Dan", "DE", (2023, 4, 10, 16, 45, 0), 100_000, true, 2.5),
+            5 => ("Eve", "FR", (2023, 5, 25, 9, 5, 10), 300_075, true, 4.2),
+            6 => ("Frank", "US", (2023, 6, 30, 23, 59, 59), 0, false, 1.0),
+            _ => return None,
+        };
+    Some(vec![
+        integer(index as i64),
+        text(name),
+        text(country),
+        timestamp(year, month, day, hour, minute, second, 0),
+        decimal(unscaled, 2),
+        bit(active),
+        double(rating),
+    ])
 }
 
 /// One 1-based row of a known query.
@@ -151,6 +191,8 @@ pub fn row(query: &str, index: u64) -> Option<Row> {
     let query = query.trim().to_lowercase();
     let cells = match query.as_str() {
         QUERY_SMALL | QUERY_PAGES => vec![integer(index as i64)],
+        QUERY_CUSTOMERS_SMALL => vec![integer(index as i64)],
+        QUERY_CUSTOMERS_ROW => customer_row(index)?,
         QUERY_ROW | QUERY_SCAN => {
             let i = index;
             vec![
@@ -358,5 +400,174 @@ mod tests {
             (third.first_row, third.row_count, third.has_more),
             (201, 50, false)
         );
+    }
+
+    const CUSTOMERS_SMALL: &str = "select customer_id from customers order by customer_id";
+    const CUSTOMERS_ROW: &str = "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id";
+
+    fn integer_of(cell: &Cell) -> i64 {
+        match cell.value.as_ref().and_then(|value| value.kind.as_ref()) {
+            Some(value::Kind::Integer(value)) => *value,
+            other => panic!("expected an integer cell, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn server_customers_queries() {
+        // SMALL: one integer column and six rows in customer_id order.
+        let small = result(CUSTOMERS_SMALL).expect("SMALL result");
+        assert_eq!(small.columns.len(), 1);
+        let column = &small.columns[0];
+        assert_eq!(
+            (
+                column.name.as_str(),
+                column.type_code,
+                column.column_size,
+                column.decimal_digits,
+                column.nullable,
+            ),
+            ("customer_id", i32::from(SQL_INTEGER), 10, 0, false)
+        );
+        assert_eq!(row_count(CUSTOMERS_SMALL, 0), Some(6));
+        let small_page = page(CUSTOMERS_SMALL, 1, PAGE_SIZE, 0).expect("SMALL page");
+        assert_eq!(
+            (
+                small_page.first_row,
+                small_page.row_count,
+                small_page.has_more,
+            ),
+            (1, 6, false)
+        );
+        assert_eq!(small_page.rows.len(), 6);
+        assert_eq!(integer_of(&small_page.rows[0].cells[0]), 1);
+        assert_eq!(integer_of(&small_page.rows[5].cells[0]), 6);
+
+        // ROW: the seven columns of the Java/H2 CUSTOMER_TYPES result.
+        let row_meta = result(CUSTOMERS_ROW).expect("ROW result");
+        let expected: [(&str, i32, u64, i32, bool); 7] = [
+            ("customer_id", 4, 10, 0, false),
+            ("name", -9, 64, 0, false),
+            ("country", 12, 2, 0, false),
+            ("created_at", 93, 23, 3, false),
+            ("credit_limit", 3, 10, 2, false),
+            ("active", -7, 1, 0, false),
+            ("rating", 6, 53, 0, false),
+        ];
+        assert_eq!(row_meta.columns.len(), expected.len());
+        for (column, (name, type_code, size, digits, nullable)) in
+            row_meta.columns.iter().zip(expected)
+        {
+            assert_eq!(
+                (
+                    column.name.as_str(),
+                    column.type_code,
+                    column.column_size,
+                    column.decimal_digits,
+                    column.nullable,
+                ),
+                (name, type_code, size, digits, nullable),
+                "column {name}"
+            );
+        }
+        assert_eq!(row_count(CUSTOMERS_ROW, 0), Some(6));
+        let row_page = page(CUSTOMERS_ROW, 1, PAGE_SIZE, 0).expect("ROW page");
+        assert_eq!(
+            (row_page.first_row, row_page.row_count, row_page.has_more),
+            (1, 6, false)
+        );
+        assert_eq!(row_page.rows.len(), 6);
+
+        // Row 1 cells.
+        let first = &row_page.rows[0];
+        assert_eq!(integer_of(&first.cells[0]), 1);
+        match kind(first, 1) {
+            value::Kind::Text(text) => assert_eq!(text, "Alice"),
+            other => panic!("name is not text: {other:?}"),
+        }
+        match kind(first, 2) {
+            value::Kind::Text(text) => assert_eq!(text, "US"),
+            other => panic!("country is not text: {other:?}"),
+        }
+        match kind(first, 3) {
+            value::Kind::Timestamp(stamp) => {
+                assert_eq!(
+                    (
+                        stamp.year,
+                        stamp.month,
+                        stamp.day,
+                        stamp.hour,
+                        stamp.minute,
+                        stamp.second,
+                        stamp.nanosecond,
+                    ),
+                    (2023, 1, 15, 10, 30, 0, 0)
+                );
+            }
+            other => panic!("created_at is not a timestamp: {other:?}"),
+        }
+        match kind(first, 4) {
+            value::Kind::DecimalValue(decimal) => {
+                assert_eq!((decimal.unscaled, decimal.scale), (500_000, 2));
+            }
+            other => panic!("credit_limit is not a decimal: {other:?}"),
+        }
+        match kind(first, 5) {
+            value::Kind::Bit(bit) => assert!(*bit),
+            other => panic!("active is not a bit: {other:?}"),
+        }
+        match kind(first, 6) {
+            value::Kind::DoubleValue(double) => assert_eq!(*double, 4.5),
+            other => panic!("rating is not a double: {other:?}"),
+        }
+
+        // Row 6 cells.
+        let last = &row_page.rows[5];
+        assert_eq!(integer_of(&last.cells[0]), 6);
+        match kind(last, 1) {
+            value::Kind::Text(text) => assert_eq!(text, "Frank"),
+            other => panic!("name is not text: {other:?}"),
+        }
+        match kind(last, 2) {
+            value::Kind::Text(text) => assert_eq!(text, "US"),
+            other => panic!("country is not text: {other:?}"),
+        }
+        match kind(last, 3) {
+            value::Kind::Timestamp(stamp) => {
+                assert_eq!(
+                    (
+                        stamp.year,
+                        stamp.month,
+                        stamp.day,
+                        stamp.hour,
+                        stamp.minute,
+                        stamp.second,
+                        stamp.nanosecond,
+                    ),
+                    (2023, 6, 30, 23, 59, 59, 0)
+                );
+            }
+            other => panic!("created_at is not a timestamp: {other:?}"),
+        }
+        match kind(last, 4) {
+            value::Kind::DecimalValue(decimal) => {
+                assert_eq!((decimal.unscaled, decimal.scale), (0, 2));
+            }
+            other => panic!("credit_limit is not a decimal: {other:?}"),
+        }
+        match kind(last, 5) {
+            value::Kind::Bit(bit) => assert!(!*bit),
+            other => panic!("active is not a bit: {other:?}"),
+        }
+        match kind(last, 6) {
+            value::Kind::DoubleValue(double) => assert_eq!(*double, 1.0),
+            other => panic!("rating is not a double: {other:?}"),
+        }
+
+        // The existing perf queries still answer.
+        for query in [QUERY_SMALL, QUERY_PAGES, QUERY_ROW, QUERY_SCAN] {
+            assert!(result(query).is_some(), "result {query}");
+            assert!(row_count(query, 250).is_some(), "row_count {query}");
+            assert!(row(query, 1).is_some(), "row {query}");
+        }
     }
 }
