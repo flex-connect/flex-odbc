@@ -23,20 +23,39 @@ fn run(arguments: &[&str]) -> Output {
         .unwrap_or_else(|error| panic!("spawn {HARNESS} with {arguments:?}: {error}"))
 }
 
+/// Spawn the harness with no ambient configured-sidecar list, so a test that
+/// proves the in-process server is not acceptance cannot be satisfied by
+/// `FLEX_ODBC_CONFORMANCE_SIDECARS`.
+fn run_without_sidecar_env(arguments: &[&str]) -> Output {
+    Command::new(HARNESS)
+        .args(arguments)
+        .env_remove("FLEX_ODBC_CONFORMANCE_SIDECARS")
+        .output()
+        .unwrap_or_else(|error| panic!("spawn {HARNESS} with {arguments:?}: {error}"))
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// The unified usage line must offer `--case` and `--scenario`; the deprecated
-/// tier aliases are accepted but hidden from `usage()`.
+/// The unified usage line must offer `--strict-acceptance`, `--case`, and
+/// `--scenario`; the deprecated tier aliases are accepted but hidden from
+/// `usage()`.
 #[test]
 fn help_hides_deprecated_aliases() {
     let output = run(&["--help"]);
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "--help must exit 0: {stdout}");
+    // The first blank-line-separated block is the usage synopsis; the new
+    // modifier belongs there, beside the existing selectors.
+    let synopsis = stdout.split("\n\n").next().unwrap_or_default();
     assert!(
-        stdout.contains("[--case <name>]... [--scenario <name>]..."),
-        "the unified usage line must offer --case and --scenario: {stdout}"
+        synopsis.contains("--strict-acceptance"),
+        "the usage synopsis must offer --strict-acceptance: {stdout}"
+    );
+    assert!(
+        synopsis.contains("--case <name>") && synopsis.contains("--scenario <name>"),
+        "the usage synopsis must offer --case and --scenario: {stdout}"
     );
     for alias in ["--replay", "--queries", "--parameters"] {
         assert!(
@@ -139,6 +158,116 @@ fn deprecated_alias_still_runs() {
     );
 }
 
+/// Assert that a `--strict-acceptance` combination is rejected for a
+/// recognized reason: the flag is parsed (not an unknown argument), the message
+/// names the flag and every conflicting option, and, when given, states the
+/// requirement.
+fn assert_strict_acceptance_rejected(
+    arguments: &[&str],
+    conflicting: &[&str],
+    requirement: Option<&str>,
+) {
+    let output = run_without_sidecar_env(arguments);
+    let stderr = text(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "--strict-acceptance with {arguments:?} must fail: {stderr}"
+    );
+    assert!(
+        !stderr.contains("unknown argument '--strict-acceptance'"),
+        "--strict-acceptance must be a recognized flag: {stderr}"
+    );
+    assert!(
+        stderr.contains("--strict-acceptance"),
+        "the error must name --strict-acceptance: {stderr}"
+    );
+    for option in conflicting {
+        assert!(
+            stderr.contains(option),
+            "the error must name the conflicting {option}: {stderr}"
+        );
+    }
+    if let Some(requirement) = requirement {
+        assert!(
+            stderr.contains(requirement),
+            "the error must state the {requirement:?} requirement: {stderr}"
+        );
+    }
+}
+
+/// `--strict-acceptance` is valid only for the unified run: every deprecated
+/// tier alias is a usage error naming the alias and the unified-run requirement.
+#[test]
+fn strict_acceptance_rejects_tier_aliases() {
+    for alias in ["--replay", "--queries", "--parameters"] {
+        assert_strict_acceptance_rejected(
+            &["--library", "--strict-acceptance", alias],
+            &[alias],
+            Some("unified"),
+        );
+    }
+}
+
+/// A `--case` selection is bisection, not acceptance: strict acceptance rejects
+/// it and states the unified-run requirement.
+#[test]
+fn strict_acceptance_rejects_case_selection() {
+    assert_strict_acceptance_rejected(
+        &[
+            "--library",
+            "--strict-acceptance",
+            "--case",
+            "customer_types",
+        ],
+        &["--case"],
+        Some("unified"),
+    );
+}
+
+/// A `--scenario` selection is bisection, not acceptance: strict acceptance
+/// rejects it and states the unified-run requirement.
+#[test]
+fn strict_acceptance_rejects_scenario_selection() {
+    assert_strict_acceptance_rejected(
+        &["--library", "--strict-acceptance", "--scenario", "x"],
+        &["--scenario"],
+        Some("unified"),
+    );
+}
+
+/// The mock and the Java sample are strict and advertise nothing, so
+/// `--allow-unsupported` is never valid with strict acceptance.
+#[test]
+fn strict_acceptance_rejects_allow_unsupported() {
+    assert_strict_acceptance_rejected(
+        &["--library", "--strict-acceptance", "--allow-unsupported"],
+        &["--allow-unsupported"],
+        Some("unified"),
+    );
+}
+
+/// The Driver Manager flow is its own opt-in run, not the acceptance run, so
+/// strict acceptance cannot be combined with `--dm`.
+#[test]
+fn strict_acceptance_rejects_driver_manager() {
+    assert_strict_acceptance_rejected(
+        &["--dm", "--dsn", "flex-odbc Test", "--strict-acceptance"],
+        &["--dm"],
+        None,
+    );
+}
+
+/// The in-process CSV server is not acceptance: strict acceptance requires an
+/// explicit `--sidecar` and says so.
+#[test]
+fn strict_acceptance_requires_an_explicit_sidecar() {
+    assert_strict_acceptance_rejected(
+        &["--library", "--strict-acceptance"],
+        &["--sidecar"],
+        Some("explicit"),
+    );
+}
+
 /// The required conformance job must use the parity script, not a tier alias,
 /// and the script must compare the replay summaries of the unified and
 /// `--replay` runs.
@@ -148,7 +277,7 @@ fn required_conformance_job_uses_parity_not_alias() {
 
     let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml"))
         .expect("read .github/workflows/ci.yml");
-    let block = conformance_job_block(&ci);
+    let block = job_block(&ci, "conformance");
     assert!(
         block.contains("harness-parity.ps1"),
         "the conformance job must run scripts/harness-parity.ps1:\n{block}"
@@ -181,14 +310,76 @@ fn required_conformance_job_uses_parity_not_alias() {
     );
 }
 
-/// The text from the `conformance:` job header through the line before the
+/// The required Java job runs strict acceptance: it drops its `case:` pin and
+/// passes the action's `strict-acceptance` input, and the scripts carry the new
+/// switch/flag.
+#[test]
+fn required_java_job_uses_strict_acceptance() {
+    let root = repo_root();
+
+    let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml"))
+        .expect("read .github/workflows/ci.yml");
+    let block = job_block(&ci, "samples_java");
+    assert!(
+        block.contains("./.github/actions/sample-conformance"),
+        "the Java job must use the sample-conformance action:\n{block}"
+    );
+    assert!(
+        block.contains("strict-acceptance: 'true'"),
+        "the Java job must pass strict-acceptance: 'true':\n{block}"
+    );
+    assert!(
+        !block.contains("case:"),
+        "the Java job must not pin a case list:\n{block}"
+    );
+
+    let action =
+        std::fs::read_to_string(root.join(".github/actions/sample-conformance/action.yml"))
+            .expect("read .github/actions/sample-conformance/action.yml");
+    assert!(
+        action.contains("strict-acceptance:"),
+        "the sample-conformance action must declare the strict-acceptance input:\n{action}"
+    );
+    assert!(
+        action.contains("default: 'false'"),
+        "the strict-acceptance input must default to 'false':\n{action}"
+    );
+
+    let script = std::fs::read_to_string(root.join("scripts/sample-conformance.ps1"))
+        .expect("read scripts/sample-conformance.ps1");
+    assert!(
+        script.contains("StrictAcceptance"),
+        "sample-conformance.ps1 must gain a -StrictAcceptance switch"
+    );
+    assert!(
+        script.contains("--strict-acceptance"),
+        "sample-conformance.ps1 must forward --strict-acceptance to the harness"
+    );
+
+    let parity = std::fs::read_to_string(root.join("scripts/harness-parity.ps1"))
+        .expect("read scripts/harness-parity.ps1");
+    assert!(
+        parity.contains("--strict-acceptance"),
+        "harness-parity.ps1 must add --strict-acceptance to its unified mock run"
+    );
+
+    let test_script =
+        std::fs::read_to_string(root.join("scripts/test.ps1")).expect("read scripts/test.ps1");
+    assert!(
+        test_script.contains("--strict-acceptance"),
+        "test.ps1 must use --strict-acceptance for the Java replay/lifecycle waves"
+    );
+}
+
+/// The text from the named top-level job header through the line before the
 /// next top-level job header (a two-space-indented `name:` line).
-fn conformance_job_block(ci: &str) -> String {
+fn job_block(ci: &str, job: &str) -> String {
+    let header = format!("  {job}:");
     let lines: Vec<&str> = ci.lines().collect();
     let start = lines
         .iter()
-        .position(|line| line.trim_end() == "  conformance:")
-        .expect("ci.yml has a top-level conformance job");
+        .position(|line| line.trim_end() == header)
+        .unwrap_or_else(|| panic!("ci.yml has a top-level {job} job"));
     let mut block = String::new();
     for line in &lines[start..] {
         if !block.is_empty() && is_top_level_job_header(line) {

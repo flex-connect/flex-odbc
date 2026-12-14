@@ -4872,4 +4872,79 @@ mod tests {
              move newly implemented scenarios out of PENDING_REPLAY"
         );
     }
+
+    #[test]
+    fn java_pending_entries_name_real_flex_portable_scenarios() {
+        let document = document();
+        for (name, reason) in JAVA_PENDING {
+            let scenario = document
+                .scenarios
+                .iter()
+                .find(|scenario| scenario.name == *name)
+                .unwrap_or_else(|| panic!("JAVA_PENDING entry '{name}' is not in the catalog"));
+            assert!(
+                replay_policy_allows(scenario),
+                "JAVA_PENDING entry '{name}' is not flex/portable"
+            );
+            assert!(
+                !reason.is_empty(),
+                "JAVA_PENDING entry '{name}' has no reason"
+            );
+        }
+    }
+
+    #[test]
+    fn java_pending_entries_do_not_cover_replayable_scenarios() {
+        let document = document();
+        for (name, _) in JAVA_PENDING {
+            let scenario = document
+                .scenarios
+                .iter()
+                .find(|scenario| scenario.name == *name)
+                .expect("JAVA_PENDING entry must name a catalog scenario");
+            assert_ne!(
+                classify_scenario(scenario),
+                Ok(ReplayStatus::Replayable),
+                "JAVA_PENDING entry '{name}' covers a replayable scenario; a Java \
+                 deviation must be owner-approved, not a silent skip"
+            );
+        }
+    }
+
+    #[test]
+    fn java_pending_is_empty() {
+        assert!(
+            JAVA_PENDING.is_empty(),
+            "JAVA_PENDING starts empty; adding an entry is a deliberate owner-approved deviation (ADR 0015 §8)"
+        );
+    }
+
+    #[test]
+    fn replay_coverage_matches_the_pinned_replayable_set() {
+        let document = document();
+        let coverage = replay_coverage(&document);
+        // `replayable_scenarios_are_the_expected_set` pins this same
+        // classify-derived set to the checked-in literal list, so its length is
+        // the pinned replayable count without restating a literal here.
+        let replayable = document
+            .scenarios
+            .iter()
+            .filter(|scenario| replay_policy_allows(scenario))
+            .filter(|scenario| classify_scenario(scenario) == Ok(ReplayStatus::Replayable))
+            .count();
+        assert_eq!(
+            coverage.replayable, replayable,
+            "replay_coverage must count exactly the pinned replayable set"
+        );
+        let flex_portable = document
+            .scenarios
+            .iter()
+            .filter(|scenario| replay_policy_allows(scenario))
+            .count();
+        assert_eq!(
+            coverage.replayable + coverage.pending,
+            flex_portable,
+            "every flex/portable scenario must be replayable or pending"
+        );
+    }
 }
