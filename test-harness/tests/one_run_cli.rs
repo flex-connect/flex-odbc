@@ -336,12 +336,13 @@ fn required_java_job_uses_strict_acceptance() {
     let action =
         std::fs::read_to_string(root.join(".github/actions/sample-conformance/action.yml"))
             .expect("read .github/actions/sample-conformance/action.yml");
+    let strict_at = action
+        .find("strict-acceptance:")
+        .expect("the sample-conformance action must declare the strict-acceptance input");
+    let strict_block = &action[strict_at..];
+    let strict_block = &strict_block[..strict_block.find("\nruns:").unwrap_or(strict_block.len())];
     assert!(
-        action.contains("strict-acceptance:"),
-        "the sample-conformance action must declare the strict-acceptance input:\n{action}"
-    );
-    assert!(
-        action.contains("default: 'false'"),
+        strict_block.contains("default: 'false'"),
         "the strict-acceptance input must default to 'false':\n{action}"
     );
 
