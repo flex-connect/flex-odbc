@@ -20,11 +20,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Backend selection for the H2 default flip (ADR 0015 section 2, ADR 0018
- * section 7). {@code FLEX_ODBC_SAMPLE_BACKEND} is unset, blank, or {@code h2}
- * for the shipped H2 default; {@code csv} selects CSV; anything else is a
- * usage error. The data-injected selector overload lets the mapping and the
- * created session be asserted without the environment variable.
+ * Backend selection (ADR 0015 section 2, ADR 0018 section 7). H2 is the only
+ * production backend: {@code FLEX_ODBC_SAMPLE_BACKEND} is unset, blank, or
+ * {@code h2} for the shipped H2 default. Every other value, including
+ * {@code csv}, is a usage error and exit 2. The data-injected selector overload
+ * lets the mapping and the created session be asserted without the environment
+ * variable.
  */
 class BackendSelectionTest {
     private static final Path DATA_DIR = TestData.dataDir();
@@ -40,12 +41,18 @@ class BackendSelectionTest {
         }
     }
 
+    /** The {@code csv} spelling is an unknown value. */
     @Test
-    void csvSelectsTheCsvFactory() {
+    void csvIsAUsageError() {
         for (String value : new String[] {"csv", "CSV", " Csv "}) {
-            assertEquals(
-                "flex-odbc CSV sample",
-                dbmsName(GrpcOptions.sessionFactory(value, DATA_DIR)),
+            GrpcOptions.GrpcUsageException error = assertThrows(
+                GrpcOptions.GrpcUsageException.class,
+                () -> GrpcOptions.sessionFactory(value, DATA_DIR),
+                "backend value " + value);
+            assertTrue(error.getMessage().contains(value), error.getMessage());
+            assertThrows(
+                GrpcOptions.GrpcUsageException.class,
+                () -> GrpcOptions.sessionFactory(value),
                 "backend value " + value);
         }
     }
@@ -67,7 +74,6 @@ class BackendSelectionTest {
         assertNotNull(GrpcOptions.sessionFactory(null));
         assertNotNull(GrpcOptions.sessionFactory(""));
         assertNotNull(GrpcOptions.sessionFactory("h2"));
-        assertNotNull(GrpcOptions.sessionFactory("csv"));
         assertThrows(
             GrpcOptions.GrpcUsageException.class,
             () -> GrpcOptions.sessionFactory("bogus"));

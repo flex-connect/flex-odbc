@@ -1,6 +1,6 @@
 package dev.flexconnect.odbc.controller;
 
-import dev.flexconnect.odbc.backend.CsvBackend;
+import dev.flexconnect.odbc.backend.H2Backend;
 import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AttributeScope;
 import dev.flexconnect.odbc.proto.GetAttributeRequest;
@@ -26,18 +26,18 @@ class AttributePolicyTest {
     private static final int SQL_ATTR_PARAMSET_SIZE = 22;
     private static final int SQL_ATTR_METADATA_ID = 10014;
 
-    private record Connected(CsvBackend backend, long connectionId) {
+    private record Connected(H2Backend backend, long connectionId) {
     }
 
     private static Connected connectedBackend() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         return new Connected(backend, connectionId);
     }
 
     private static AttributeResponse set(
-            CsvBackend backend, long connectionId, int attribute, long value) {
+            H2Backend backend, long connectionId, int attribute, long value) {
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(21)
@@ -56,7 +56,7 @@ class AttributePolicyTest {
     }
 
     private static AttributeResponse get(
-            CsvBackend backend, long connectionId, int attribute) {
+            H2Backend backend, long connectionId, int attribute) {
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(22)
@@ -76,7 +76,7 @@ class AttributePolicyTest {
     @Test
     void statementAttributePolicyMatchesTheReferenceTable() {
         Connected connected = connectedBackend();
-        CsvBackend backend = connected.backend();
+        H2Backend backend = connected.backend();
         long connectionId = connected.connectionId();
 
         assertTrue(set(backend, connectionId, SQL_ATTR_NOSCAN, 1).getSuccess());
@@ -139,7 +139,7 @@ class AttributePolicyTest {
 
     @Test
     void unspecifiedScopeIsRejected() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(23)
@@ -160,7 +160,7 @@ class AttributePolicyTest {
     @Test
     void freeStatementDropsStoredAttributes() {
         Connected connected = connectedBackend();
-        CsvBackend backend = connected.backend();
+        H2Backend backend = connected.backend();
         long connectionId = connected.connectionId();
         assertTrue(set(backend, connectionId, SQL_ATTR_NOSCAN, 1).getSuccess());
         assertTrue(backend.freeStmt(connectionId, 1).getSuccess());

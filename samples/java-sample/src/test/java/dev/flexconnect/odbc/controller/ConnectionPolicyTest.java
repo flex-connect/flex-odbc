@@ -1,6 +1,6 @@
 package dev.flexconnect.odbc.controller;
 
-import dev.flexconnect.odbc.backend.CsvBackend;
+import dev.flexconnect.odbc.backend.H2Backend;
 import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AttributeScope;
 import dev.flexconnect.odbc.proto.GetAttributeRequest;
@@ -29,18 +29,18 @@ class ConnectionPolicyTest {
     private static final int SQL_ATTR_AUTO_IPD = 10001;
     private static final int SQL_ATTR_METADATA_ID = 10014;
 
-    private record Connected(CsvBackend backend, long connectionId) {
+    private record Connected(H2Backend backend, long connectionId) {
     }
 
     private static Connected connectedBackend() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         return new Connected(backend, connectionId);
     }
 
     private static AttributeResponse set(
-            CsvBackend backend, long connectionId, int attribute, long value) {
+            H2Backend backend, long connectionId, int attribute, long value) {
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(31)
@@ -59,7 +59,7 @@ class ConnectionPolicyTest {
     }
 
     private static AttributeResponse setText(
-            CsvBackend backend, long connectionId, int attribute, String text) {
+            H2Backend backend, long connectionId, int attribute, String text) {
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(32)
@@ -74,7 +74,7 @@ class ConnectionPolicyTest {
     }
 
     private static AttributeResponse setNull(
-            CsvBackend backend, long connectionId, int attribute) {
+            H2Backend backend, long connectionId, int attribute) {
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(33)
@@ -89,7 +89,7 @@ class ConnectionPolicyTest {
     }
 
     private static AttributeResponse get(
-            CsvBackend backend, long connectionId, int attribute) {
+            H2Backend backend, long connectionId, int attribute) {
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(34)
@@ -108,7 +108,7 @@ class ConnectionPolicyTest {
     @Test
     void connectionAttributePolicyMatchesTheReferenceTable() {
         Connected connected = connectedBackend();
-        CsvBackend backend = connected.backend();
+        H2Backend backend = connected.backend();
         long connectionId = connected.connectionId();
 
         assertEquals(0L, get(backend, connectionId, SQL_ATTR_ACCESS_MODE).getInteger());
@@ -145,7 +145,7 @@ class ConnectionPolicyTest {
     @Test
     void currentCatalogRoundTripsAndReportsNoData() {
         Connected connected = connectedBackend();
-        CsvBackend backend = connected.backend();
+        H2Backend backend = connected.backend();
         long connectionId = connected.connectionId();
 
         AttributeResponse unset = get(backend, connectionId, SQL_ATTR_CURRENT_CATALOG);
@@ -162,7 +162,7 @@ class ConnectionPolicyTest {
 
     @Test
     void connectionStoreIsPerConnectionAndSurvivesDisconnect() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long first = backend.allocConnect().getConnectionId();
         long second = backend.allocConnect().getConnectionId();
 

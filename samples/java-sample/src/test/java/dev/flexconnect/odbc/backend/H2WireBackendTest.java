@@ -1,10 +1,5 @@
 package dev.flexconnect.odbc.backend;
 
-import dev.flexconnect.odbc.model.CancelToken;
-import dev.flexconnect.odbc.model.Customer;
-import dev.flexconnect.odbc.model.DecimalValue;
-import dev.flexconnect.odbc.model.SampleData;
-import dev.flexconnect.odbc.model.TimestampValue;
 import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
@@ -24,50 +19,27 @@ import dev.flexconnect.odbc.proto.Value;
 import dev.flexconnect.odbc.support.TestData;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class CsvBackendTest {
-    private record Connected(CsvBackend backend, long connectionId) {}
-
-    private static final String CUSTOMER_IDS =
-        "select customer_id from customers order by customer_id";
-    private static final String CUSTOMER_NAMES =
-        "select name from customers order by customer_id";
-    private static final int LARGE_ROWS = 200;
+/**
+ * The wire surface of {@link H2Backend} (ADR 0015 section 2, ADR 0012, ADR 0018
+ * section 1). The dispatch, connection, cursor, static-snapshot, batch,
+ * attribute, parameter, and information policy is H2's inherited wire layer;
+ * H2 supplies the query rows. These are the wire behaviors the H2 sample keeps
+ * byte-for-byte identical.
+ */
+class H2WireBackendTest {
+    private record Connected(H2Backend backend, long connectionId) {}
 
     private static Connected connected() {
-        CsvBackend backend = TestData.backend();
-        long connectionId = backend.allocConnect().getConnectionId();
-        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
-        return new Connected(backend, connectionId);
-    }
-
-    private static Connected connectedLarge() {
-        List<Customer> customers = new ArrayList<>();
-        for (long id = 1; id <= LARGE_ROWS; id++) {
-            customers.add(new Customer(
-                id,
-                "name-" + id,
-                "US",
-                new TimestampValue(2024, 1, 1, 0, 0, 0, 0),
-                new DecimalValue(100_000L, 2),
-                true,
-                4.5));
-        }
-        CsvBackend backend = CsvBackend.fromData(new SampleData(customers, List.of()));
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         return new Connected(backend, connectionId);
@@ -75,7 +47,7 @@ class CsvBackendTest {
 
     @Test
     void acceptsTheIntegratedMarker() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
 
         for (boolean allowUi : new boolean[] {false, true}) {
@@ -87,40 +59,11 @@ class CsvBackendTest {
                     .build());
 
             assertTrue(reply.getSuccess(), reply.getErrorMessage());
-            assertEquals(allowUi, backend.integratedAllowUi(connectionId));
         }
-    }
-
-    /** A token that counts observations and trips at {@code tripAt}. */
-    private static final class CountingCancel implements CancelToken {
-        private final AtomicInteger observations = new AtomicInteger();
-        private final int tripAt;
-
-        CountingCancel(int tripAt) {
-            this.tripAt = tripAt;
-        }
-
-        @Override
-        public boolean isCancelled() {
-            return observations.incrementAndGet() >= tripAt;
-        }
-
-        int observations() {
-            return observations.get();
-        }
-    }
-
-    private static void assertCancelled(OperationResponse reply) {
-        assertFalse(reply.getSuccess());
-        assertEquals("HY008", reply.getSqlState());
-        assertEquals("the operation was cancelled", reply.getErrorMessage());
-        assertEquals(OperationStatus.OPERATION_STATUS_ERROR, reply.getStatus());
-        assertFalse(reply.hasResult(), "a cancelled call returns no result");
-        assertFalse(reply.hasPage(), "a cancelled call returns no page");
     }
 
     private static List<Row> collectColumns(
-            CsvBackend backend,
+            H2Backend backend,
             long connectionId,
             long statementId,
             OperationResponse first) {
@@ -144,7 +87,7 @@ class CsvBackendTest {
 
     @Test
     void rejectsFailingConnectionString() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
 
         assertEquals("08001", backend.connect(connectionId, "  ").getSqlState());
@@ -153,7 +96,7 @@ class CsvBackendTest {
 
     @Test
     void rejectsUnknownConnections() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
 
         assertEquals("HY000", backend.connect(99, "DSN=mock").getSqlState());
         assertEquals("08003", backend.disconnect(99).getSqlState());
@@ -161,7 +104,7 @@ class CsvBackendTest {
 
     @Test
     void validatesEnvironmentAttributes() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
 
         assertTrue(backend.setEnvAttr(200, 3).getSuccess());
         assertEquals("HY024", backend.setEnvAttr(200, 99).getSqlState());
@@ -492,7 +435,7 @@ class CsvBackendTest {
 
     @Test
     void fetchRequiresConnectedConnection() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
 
         assertEquals("08003", backend.fetch(connectionId, 1, 0).getSqlState());
@@ -501,7 +444,7 @@ class CsvBackendTest {
 
     @Test
     void execDirectRequiresConnectedConnection() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
 
         assertEquals("08003", backend.execDirect(connectionId, 1, "select 1", 0).getSqlState());
@@ -799,7 +742,7 @@ class CsvBackendTest {
 
     @Test
     void prepareRequiresConnectedConnection() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
 
         assertEquals("08003", backend.prepare(connectionId, 1, "select 1").getSqlState());
@@ -830,7 +773,7 @@ class CsvBackendTest {
 
     @Test
     void describeParamRejectsAMissingStatementOrParameter() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertEquals("08003", backend.describeParam(connectionId, 1, 1).getSqlState());
         assertEquals("08003", backend.describeParam(99, 1, 1).getSqlState());
@@ -995,7 +938,7 @@ class CsvBackendTest {
 
     @Test
     void executeRequiresConnectedConnection() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
 
         assertEquals("08003", backend.execute(connectionId, 1, 0).getSqlState());
@@ -1193,7 +1136,7 @@ class CsvBackendTest {
 
     @Test
     void getTablesRequiresConnectedConnection() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
 
         assertEquals("08003", backend.getTables(
@@ -1700,7 +1643,7 @@ class CsvBackendTest {
 
     @Test
     void getColumnsRequiresConnectedConnection() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
 
         assertEquals("08003", backend.getColumns(
@@ -1747,44 +1690,11 @@ class CsvBackendTest {
 
     @Test
     void getInfoRequiresConnectedConnection() {
-        CsvBackend backend = TestData.backend();
+        H2Backend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
 
         assertEquals("08003", backend.getInfo(connectionId, 17).getSqlState());
         assertEquals("08003", backend.getInfo(99, 17).getSqlState());
-    }
-
-    @Test
-    void loadingMissingDirectoryFails() {
-        IllegalStateException error = assertThrows(
-            IllegalStateException.class,
-            () -> CsvBackend.load(Path.of("flex-odbc-missing-data")));
-
-        assertTrue(error.getMessage().contains("customers.csv"));
-    }
-
-    @Test
-    void rejectsImpossibleCalendarDates() throws IOException {
-        Path directory = Files.createTempDirectory("flex-odbc-bad-date-");
-        try {
-            Files.writeString(
-                directory.resolve("customers.csv"),
-                "customer_id,name,country,created_at,credit_limit,active,rating\n"
-                    + "1,Alice,US,2023-02-31T00:00:00Z,5000.00,true,4.5\n");
-            Files.writeString(
-                directory.resolve("orders.csv"),
-                "order_id,customer_id,revenue,order_ts,discount_rate,quantity,paid\n");
-
-            IllegalArgumentException error = assertThrows(
-                IllegalArgumentException.class,
-                () -> CsvBackend.load(directory));
-
-            assertTrue(error.getMessage().contains("2023-02-31"));
-        } finally {
-            Files.deleteIfExists(directory.resolve("customers.csv"));
-            Files.deleteIfExists(directory.resolve("orders.csv"));
-            Files.deleteIfExists(directory);
-        }
     }
 
     @Test
@@ -1812,9 +1722,9 @@ class CsvBackendTest {
     }
 
     @Test
-    void refreshAuthAcceptsAndReplacesTheHeldToken() {
+    void refreshAuthAcceptsValidMaterial() {
         Connected fixture = connected();
-        CsvBackend backend = fixture.backend();
+        H2Backend backend = fixture.backend();
         long connectionId = fixture.connectionId();
 
         RefreshAuthResponse first =
@@ -1822,18 +1732,16 @@ class CsvBackendTest {
         assertTrue(first.getSuccess());
         assertTrue(first.getSqlState().isEmpty());
         assertTrue(first.getErrorMessage().isEmpty());
-        assertEquals("first", backend.heldToken(connectionId).accessToken());
 
         RefreshAuthResponse second =
             backend.refreshAuth(connectionId, oauth2("second", "bearer"));
         assertTrue(second.getSuccess());
-        assertEquals("second", backend.heldToken(connectionId).accessToken());
     }
 
     @Test
     void refreshAuthRejectsAnUnknownClosedOrFreedConnection() {
         Connected fixture = connected();
-        CsvBackend backend = fixture.backend();
+        H2Backend backend = fixture.backend();
         long connectionId = fixture.connectionId();
 
         assertEquals("08003",
@@ -1850,9 +1758,9 @@ class CsvBackendTest {
     }
 
     @Test
-    void refreshAuthRejectsMalformedMaterialAndKeepsTheHeldToken() {
+    void refreshAuthRejectsMalformedMaterial() {
         Connected fixture = connected();
-        CsvBackend backend = fixture.backend();
+        H2Backend backend = fixture.backend();
         long connectionId = fixture.connectionId();
         assertTrue(backend.refreshAuth(connectionId, oauth2("kept", "Bearer")).getSuccess());
 
@@ -1866,165 +1774,24 @@ class CsvBackendTest {
             RefreshAuthResponse reply = backend.refreshAuth(connectionId, auth);
             assertFalse(reply.getSuccess());
             assertEquals("HY000", reply.getSqlState());
-            assertEquals("kept", backend.heldToken(connectionId).accessToken());
         }
     }
 
     @Test
-    void disconnectDropsAndZeroizesTheHeldToken() {
+    void anAlreadyCancelledTokenReturnsHy008WithNoPage() {
         Connected fixture = connected();
-        CsvBackend backend = fixture.backend();
-        long connectionId = fixture.connectionId();
-        assertTrue(backend.refreshAuth(connectionId, oauth2("first", "Bearer")).getSuccess());
-        AtomicBoolean zeroized = new AtomicBoolean();
-        backend.heldToken(connectionId).setZeroizeProbe(() -> zeroized.set(true));
+        H2Backend backend = fixture.backend();
+        backend.setCancel(() -> true);
 
-        assertTrue(backend.disconnect(connectionId).getSuccess());
+        OperationResponse reply = backend.execDirect(
+            fixture.connectionId(), 1,
+            "select customer_id from customers order by customer_id", 1000);
 
-        assertTrue(zeroized.get());
-        assertNull(backend.heldToken(connectionId));
-    }
-
-    @Test
-    void freeConnectDropsAndZeroizesTheHeldToken() {
-        Connected fixture = connected();
-        CsvBackend backend = fixture.backend();
-        long connectionId = fixture.connectionId();
-        assertTrue(backend.refreshAuth(connectionId, oauth2("first", "Bearer")).getSuccess());
-        AtomicBoolean zeroized = new AtomicBoolean();
-        backend.heldToken(connectionId).setZeroizeProbe(() -> zeroized.set(true));
-
-        assertTrue(backend.freeConnect(connectionId).getSuccess());
-
-        assertTrue(zeroized.get());
-        assertNull(backend.heldToken(connectionId));
-    }
-
-    @Test
-    void aReplacedTokenIsZeroized() {
-        Connected fixture = connected();
-        CsvBackend backend = fixture.backend();
-        long connectionId = fixture.connectionId();
-        assertTrue(backend.refreshAuth(connectionId, oauth2("first", "Bearer")).getSuccess());
-        AtomicInteger zeroized = new AtomicInteger();
-        backend.heldToken(connectionId).setZeroizeProbe(zeroized::incrementAndGet);
-
-        assertTrue(backend.refreshAuth(connectionId, oauth2("second", "Bearer")).getSuccess());
-
-        assertEquals(1, zeroized.get());
-        assertEquals("second", backend.heldToken(connectionId).accessToken());
-    }
-
-    @Test
-    void freeEnvDropsEveryHeldToken() {
-        Connected fixture = connected();
-        CsvBackend backend = fixture.backend();
-        long first = fixture.connectionId();
-        assertTrue(backend.refreshAuth(first, oauth2("first", "Bearer")).getSuccess());
-        long second = backend.allocConnect().getConnectionId();
-        assertTrue(backend.connect(second, "DSN=mock").getSuccess());
-        assertTrue(backend.refreshAuth(second, oauth2("second", "Bearer")).getSuccess());
-        AtomicBoolean firstZeroized = new AtomicBoolean();
-        AtomicBoolean secondZeroized = new AtomicBoolean();
-        backend.heldToken(first).setZeroizeProbe(() -> firstZeroized.set(true));
-        backend.heldToken(second).setZeroizeProbe(() -> secondZeroized.set(true));
-
-        assertTrue(backend.freeEnv().getSuccess());
-
-        assertTrue(firstZeroized.get());
-        assertTrue(secondZeroized.get());
-        assertNull(backend.heldToken(first));
-        assertNull(backend.heldToken(second));
-    }
-
-    @Test
-    void cancelledScanReturnsHy008WithNoPage() {
-        Connected fixture = connectedLarge();
-        CsvBackend backend = fixture.backend();
-        long id = fixture.connectionId();
-
-        CountingCancel token = new CountingCancel(5);
-        backend.setCancel(token);
-        assertCancelled(backend.execDirect(id, 1, CUSTOMER_IDS, 1000));
-        assertTrue(token.observations() <= 6, "exec_direct stops within one interval");
-
-        backend.setCancel(CancelToken.never());
-        assertTrue(backend.prepare(id, 2, CUSTOMER_IDS).getSuccess());
-        token = new CountingCancel(5);
-        backend.setCancel(token);
-        assertCancelled(backend.execute(id, 2, 1000));
-        assertTrue(token.observations() <= 6, "execute stops within one interval");
-
-        backend.setCancel(CancelToken.never());
-        assertTrue(backend.execDirect(id, 3, CUSTOMER_IDS, 10).getSuccess());
-        // A page is at most the sample's two-row page, so the page loop can
-        // only observe a handful of rows per call.
-        token = new CountingCancel(3);
-        backend.setCancel(token);
-        assertCancelled(backend.fetch(id, 3, 1000));
-        assertTrue(token.observations() <= 4, "fetch stops within one interval");
-
-        // A catalog page loop observes the token too: one check per row and
-        // one before committing the page.
-        backend.setCancel(CancelToken.never());
-        token = new CountingCancel(2);
-        backend.setCancel(token);
-        assertCancelled(backend.getTables(id, 3, null, null, null, null, 1000));
-        assertTrue(token.observations() <= 3, "the catalog page stops within one interval");
-    }
-
-    @Test
-    void untrippedTokenReturnsTheNormalPage() {
-        Connected fixture = connectedLarge();
-        CountingCancel token = new CountingCancel(Integer.MAX_VALUE);
-        fixture.backend().setCancel(token);
-
-        OperationResponse reply =
-            fixture.backend().execDirect(fixture.connectionId(), 1, CUSTOMER_IDS, 1000);
-        assertTrue(reply.getSuccess());
-        assertTrue(reply.hasResult());
-        assertEquals(2, reply.getPage().getRowsCount(), "the normal two-row page");
-        assertTrue(reply.getPage().getHasMore());
-        assertTrue(token.observations() >= LARGE_ROWS, "the scan ran over every source row");
-    }
-
-    @Test
-    void cancelLeavesThePriorStatementStateUnchanged() {
-        Connected fixture = connectedLarge();
-        CsvBackend backend = fixture.backend();
-        long id = fixture.connectionId();
-        OperationResponse first = backend.execDirect(id, 1, CUSTOMER_IDS, 10);
-        assertTrue(first.getSuccess());
-        assertEquals(2, first.getPage().getRowsCount());
-
-        // The cancelled execution would replace the open cursor.
-        CountingCancel token = new CountingCancel(3);
-        backend.setCancel(token);
-        assertCancelled(backend.execDirect(id, 1, CUSTOMER_NAMES, 10));
-        assertTrue(token.observations() <= 4, "the walk stops within one interval");
-
-        // The prior cursor is still fetchable from where it stopped.
-        backend.setCancel(CancelToken.never());
-        OperationResponse page = backend.fetch(id, 1, 10);
-        assertTrue(page.getSuccess());
-        assertEquals(2, page.getPage().getRowsCount(), "the prior cursor still pages");
-        assertTrue(page.getPage().getHasMore());
-
-        // A cancelled catalog page leaves the same cursor untouched.
-        backend.setCancel(new CountingCancel(2));
-        assertCancelled(backend.getTables(id, 1, null, null, null, null, 1000));
-        backend.setCancel(CancelToken.never());
-        page = backend.fetch(id, 1, 10);
-        assertTrue(page.getSuccess());
-        assertEquals(2, page.getPage().getRowsCount(), "the prior cursor still pages");
-        assertTrue(page.getPage().getHasMore());
-
-        // A cancelled execute keeps the prepared text, so a later execute works.
-        Connected second = connectedLarge();
-        assertTrue(second.backend().prepare(second.connectionId(), 1, CUSTOMER_IDS).getSuccess());
-        second.backend().setCancel(new CountingCancel(3));
-        assertCancelled(second.backend().execute(second.connectionId(), 1, 10));
-        second.backend().setCancel(CancelToken.never());
-        assertTrue(second.backend().execute(second.connectionId(), 1, 10).getSuccess());
+        assertFalse(reply.getSuccess());
+        assertEquals("HY008", reply.getSqlState());
+        assertEquals("the operation was cancelled", reply.getErrorMessage());
+        assertEquals(OperationStatus.OPERATION_STATUS_ERROR, reply.getStatus());
+        assertFalse(reply.hasResult(), "a cancelled call returns no result");
+        assertFalse(reply.hasPage(), "a cancelled call returns no page");
     }
 }

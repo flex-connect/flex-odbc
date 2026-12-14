@@ -6,22 +6,34 @@ import dev.flexconnect.odbc.backend.seam.ConnectionFactory;
 import dev.flexconnect.odbc.backend.seam.InfoValue;
 import dev.flexconnect.odbc.backend.seam.QueryResult;
 import dev.flexconnect.odbc.backend.seam.Statement;
+import dev.flexconnect.odbc.controller.SessionBackend;
+import dev.flexconnect.odbc.model.ColumnCatalog;
 import dev.flexconnect.odbc.model.ColumnFilters;
 import dev.flexconnect.odbc.model.ColumnPrivilegeFilters;
+import dev.flexconnect.odbc.model.ColumnPrivilegesCatalog;
 import dev.flexconnect.odbc.model.ColumnSpec;
 import dev.flexconnect.odbc.model.DataCell;
 import dev.flexconnect.odbc.model.DataPage;
 import dev.flexconnect.odbc.model.DataRow;
+import dev.flexconnect.odbc.model.ForeignKeyCatalog;
 import dev.flexconnect.odbc.model.ForeignKeyFilters;
+import dev.flexconnect.odbc.model.PrimaryKeyCatalog;
 import dev.flexconnect.odbc.model.PrimaryKeyFilters;
+import dev.flexconnect.odbc.model.ProcedureColumnsCatalog;
 import dev.flexconnect.odbc.model.ProcedureColumnsFilters;
+import dev.flexconnect.odbc.model.ProceduresCatalog;
 import dev.flexconnect.odbc.model.ProceduresFilters;
 import dev.flexconnect.odbc.model.QueryCatalog;
 import dev.flexconnect.odbc.model.ResultSchema;
 import dev.flexconnect.odbc.model.SpecialColumnFilters;
+import dev.flexconnect.odbc.model.SpecialColumnsCatalog;
+import dev.flexconnect.odbc.model.StatisticsCatalog;
 import dev.flexconnect.odbc.model.StatisticsFilters;
+import dev.flexconnect.odbc.model.TableCatalog;
 import dev.flexconnect.odbc.model.TableFilters;
 import dev.flexconnect.odbc.model.TablePrivilegeFilters;
+import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
+import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.support.TestData;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,15 +49,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Normalized ANSI query path for {@link H2Backend} behind the sample seam
  * (ADR 0015 section 2, ADR 0018 sections 1, 3, 5, and 7).
  *
- * <p>The CSV seam is the parity oracle: the same normalized text returns the
- * same catalog-owned descriptor, every row, and the same forward-only page
- * fields through both factories. H2 executes the text exactly as received; a
- * catalog key H2 cannot parse is a backend failure, not a model fallback.
+ * <p>The checked-in catalog model is the oracle for descriptors and catalog
+ * rows, and {@link QueryCatalog} is the oracle for a query's descriptor. The
+ * seam and the unchanged wire surface are served by H2 itself, so the same
+ * normalized text returns the same rows and page fields through both routes.
+ * H2 executes the text exactly as received; a catalog key H2 cannot parse is a
+ * backend failure, not a model fallback.
  */
 class H2QueryPathTest {
     private static final String CONNECTION_STRING = "DSN=mock";
     private static final int MAX_ROWS = 2;
     private static final int CUSTOMER_ROWS = 6;
+    private static final long STATEMENT_ID = 1;
 
     private static final TableFilters TABLES = TableFilters.NONE;
     private static final ColumnFilters CUSTOMERS_COLUMNS =
@@ -65,7 +80,7 @@ class H2QueryPathTest {
     private static final ColumnPrivilegeFilters CUSTOMERS_COLUMN_PRIVILEGES =
         new ColumnPrivilegeFilters(null, null, "customers", null);
 
-    /** The normalized ANSI text H2 accepts, compared row for row with the CSV seam. */
+    /** The normalized ANSI text H2 accepts, compared seam-to-wire. */
     private static final List<String> PARITY_QUERIES = List.of(
         "select customer_id from customers order by customer_id",
         "select name from customers order by customer_id",
@@ -91,38 +106,37 @@ class H2QueryPathTest {
         "select cast('2023-13-45' as varchar(20)) as bad_text",
         "select 1 + 1");
 
-    /**
-     * The seam type {@link H2Backend} must implement (ADR 0018 section 1).
-     * Until it does, test compilation fails only here.
-     */
+    /** The seam type {@link H2Backend} implements (ADR 0018 section 1). */
     private static ConnectionFactory factory(H2Backend backend) {
         return backend;
     }
 
     @Test
-    void executeMatchesTheCsvSeamAcrossAcceptedQueries() throws BackendException {
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
+    void executeMatchesTheWireAcrossAcceptedQueries() throws BackendException {
+        H2Backend backend = H2Backend.load(TestData.dataDir());
         try {
             for (String sql : PARITY_QUERIES) {
-                Collected expected = collect(TestData.backend(), sql, MAX_ROWS);
-                Collected actual = collect(factory(h2), sql, MAX_ROWS);
+                Collected seam = collect(factory(backend), sql, MAX_ROWS);
+                Collected wire = collectWire(backend, sql, MAX_ROWS);
+                ResultSchema catalogSchema = QueryCatalog.lookup(sql).schema();
 
-                assertEquals(expected.schema(), actual.schema(), sql);
-                assertEquals(expected.rows(), actual.rows(), sql);
-                assertEquals(expected.hasMore(), actual.hasMore(), sql);
-                assertEquals(expected.firstRows(), actual.firstRows(), sql);
-                assertEquals(expected.rowCounts(), actual.rowCounts(), sql);
+                assertEquals(catalogSchema, seam.schema(), sql);
+                assertEquals(catalogSchema, wire.schema(), sql);
+                assertEquals(seam.rows(), wire.rows(), sql);
+                assertEquals(seam.hasMore(), wire.hasMore(), sql);
+                assertEquals(seam.firstRows(), wire.firstRows(), sql);
+                assertEquals(seam.rowCounts(), wire.rowCounts(), sql);
             }
         } finally {
-            h2.close();
+            backend.close();
         }
     }
 
     @Test
-    void executePagesLikeTheCsvSeam() throws BackendException {
+    void executePagesThroughTheSeam() throws BackendException {
         String sql = "select customer_id from customers order by customer_id";
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
-        try (Connection connection = factory(h2).connect(CONNECTION_STRING);
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
             QueryResult first = statement.execute(sql, MAX_ROWS);
             assertEquals(MAX_ROWS, first.page().rows().size());
@@ -140,19 +154,19 @@ class H2QueryPathTest {
             assertEquals(DataPage.EMPTY, statement.fetch(MAX_ROWS));
             assertEquals(DataPage.EMPTY, statement.fetch(MAX_ROWS));
 
-            Collected collected = collect(factory(h2), sql, MAX_ROWS);
+            Collected collected = collect(factory(backend), sql, MAX_ROWS);
             assertEquals(CUSTOMER_ROWS, collected.rows().size());
             assertEquals(List.of(true, true, false), collected.hasMore());
         } finally {
-            h2.close();
+            backend.close();
         }
     }
 
     @Test
     void resultMetadataComesFromTheCatalog() throws BackendException {
         String sql = "select name from customers order by customer_id";
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
-        try (Connection connection = factory(h2).connect(CONNECTION_STRING);
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
             QueryResult result = statement.execute(sql, MAX_ROWS);
 
@@ -162,7 +176,7 @@ class H2QueryPathTest {
             assertEquals(QueryCatalog.lookup(sql).schema(), result.schema());
             assertEquals(result.schema(), statement.schema());
         } finally {
-            h2.close();
+            backend.close();
         }
     }
 
@@ -170,8 +184,8 @@ class H2QueryPathTest {
     void allTypesMetadataComesFromTheCatalog() throws BackendException {
         String sql = "select customer_id, name, country, created_at, credit_limit,"
             + " active, rating from customers order by customer_id";
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
-        try (Connection connection = factory(h2).connect(CONNECTION_STRING);
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
             QueryResult result = statement.execute(sql, MAX_ROWS);
 
@@ -185,36 +199,53 @@ class H2QueryPathTest {
                 new ColumnSpec("rating", 6, 53, 0, false))), result.schema());
             assertEquals(QueryCatalog.lookup(sql).schema(), result.schema());
         } finally {
-            h2.close();
+            backend.close();
         }
     }
 
     @Test
     void catalogFunctionsComeFromTheCatalog() throws BackendException {
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
+        H2Backend backend = H2Backend.load(TestData.dataDir());
         try {
-            assertCatalogParity(h2, "tables",
-                statement -> statement.tables(TABLES, MAX_ROWS), 2);
-            assertCatalogParity(h2, "columns",
-                statement -> statement.columns(CUSTOMERS_COLUMNS, MAX_ROWS), 7);
-            assertCatalogParity(h2, "primaryKeys",
-                statement -> statement.primaryKeys(CUSTOMERS_PRIMARY_KEY, MAX_ROWS), 1);
-            assertCatalogParity(h2, "foreignKeys",
-                statement -> statement.foreignKeys(ORDERS_TO_CUSTOMERS, MAX_ROWS), 1);
-            assertCatalogParity(h2, "statistics",
-                statement -> statement.statistics(CUSTOMERS_STATISTICS, MAX_ROWS), 2);
-            assertCatalogParity(h2, "specialColumns",
-                statement -> statement.specialColumns(CUSTOMERS_SPECIAL_COLUMNS, MAX_ROWS), 1);
-            assertCatalogParity(h2, "procedures",
-                statement -> statement.procedures(PROCEDURES, MAX_ROWS), 2);
-            assertCatalogParity(h2, "procedureColumns",
-                statement -> statement.procedureColumns(PROCEDURE_COLUMNS, MAX_ROWS), 2);
-            assertCatalogParity(h2, "tablePrivileges",
-                statement -> statement.tablePrivileges(TABLE_PRIVILEGES, MAX_ROWS), 10);
-            assertCatalogParity(h2, "columnPrivileges",
-                statement -> statement.columnPrivileges(CUSTOMERS_COLUMN_PRIVILEGES, MAX_ROWS), 28);
+            assertCatalogMatchesModel(backend, "tables",
+                statement -> statement.tables(TABLES, MAX_ROWS),
+                TableCatalog.schema(), TableCatalog.rows(TABLES), 2);
+            assertCatalogMatchesModel(backend, "columns",
+                statement -> statement.columns(CUSTOMERS_COLUMNS, MAX_ROWS),
+                ColumnCatalog.schema(), ColumnCatalog.rows(CUSTOMERS_COLUMNS), 7);
+            assertCatalogMatchesModel(backend, "primaryKeys",
+                statement -> statement.primaryKeys(CUSTOMERS_PRIMARY_KEY, MAX_ROWS),
+                PrimaryKeyCatalog.schema(),
+                PrimaryKeyCatalog.rows(CUSTOMERS_PRIMARY_KEY), 1);
+            assertCatalogMatchesModel(backend, "foreignKeys",
+                statement -> statement.foreignKeys(ORDERS_TO_CUSTOMERS, MAX_ROWS),
+                ForeignKeyCatalog.schema(),
+                ForeignKeyCatalog.rows(ORDERS_TO_CUSTOMERS), 1);
+            assertCatalogMatchesModel(backend, "statistics",
+                statement -> statement.statistics(CUSTOMERS_STATISTICS, MAX_ROWS),
+                StatisticsCatalog.schema(),
+                StatisticsCatalog.rows(CUSTOMERS_STATISTICS), 2);
+            assertCatalogMatchesModel(backend, "specialColumns",
+                statement -> statement.specialColumns(CUSTOMERS_SPECIAL_COLUMNS, MAX_ROWS),
+                SpecialColumnsCatalog.schema(),
+                SpecialColumnsCatalog.rows(CUSTOMERS_SPECIAL_COLUMNS), 1);
+            assertCatalogMatchesModel(backend, "procedures",
+                statement -> statement.procedures(PROCEDURES, MAX_ROWS),
+                ProceduresCatalog.schema(), ProceduresCatalog.rows(PROCEDURES), 2);
+            assertCatalogMatchesModel(backend, "procedureColumns",
+                statement -> statement.procedureColumns(PROCEDURE_COLUMNS, MAX_ROWS),
+                ProcedureColumnsCatalog.schema(),
+                ProcedureColumnsCatalog.rows(PROCEDURE_COLUMNS), 2);
+            assertCatalogMatchesModel(backend, "tablePrivileges",
+                statement -> statement.tablePrivileges(TABLE_PRIVILEGES, MAX_ROWS),
+                TablePrivilegesCatalog.schema(),
+                TablePrivilegesCatalog.rows(TABLE_PRIVILEGES), 10);
+            assertCatalogMatchesModel(backend, "columnPrivileges",
+                statement -> statement.columnPrivileges(CUSTOMERS_COLUMN_PRIVILEGES, MAX_ROWS),
+                ColumnPrivilegesCatalog.schema(),
+                ColumnPrivilegesCatalog.rows(CUSTOMERS_COLUMN_PRIVILEGES), 28);
         } finally {
-            h2.close();
+            backend.close();
         }
     }
 
@@ -224,8 +255,8 @@ class H2QueryPathTest {
         // ANSI identifier. Built from char constants so the source stays ASCII.
         String alias = "caf" + (char) 0x00E9 + (char) 0xD83D + (char) 0xDE00;
         String sql = "select name as \"" + alias + "\" from customers where 1 = 0";
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
-        try (Connection connection = factory(h2).connect(CONNECTION_STRING);
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
             QueryResult result = statement.execute(sql, MAX_ROWS);
 
@@ -240,28 +271,28 @@ class H2QueryPathTest {
                     "select name as [" + alias + "] from customers where 1 = 0", MAX_ROWS));
             assertEquals("HYC00", raw.sqlState());
         } finally {
-            h2.close();
+            backend.close();
         }
     }
 
     @Test
     void tsqlOnlyCatalogTextIsRejectedByH2() throws BackendException {
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
-        try (Connection connection = factory(h2).connect(CONNECTION_STRING);
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
             assertRejectedByH2(statement, "set nocount on");
             assertRejectedByH2(statement,
                 "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier)"
                     + " as guid_value");
         } finally {
-            h2.close();
+            backend.close();
         }
     }
 
     @Test
     void plainAnsiDmlExecutesOnH2() throws BackendException {
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
-        try (Connection connection = factory(h2).connect(CONNECTION_STRING);
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
             QueryResult result = statement.execute(
                 "update customers set name = name where customer_id <= 2", MAX_ROWS);
@@ -274,14 +305,14 @@ class H2QueryPathTest {
             assertEquals(MAX_ROWS, after.page().rows().size());
             assertTrue(after.page().hasMore());
         } finally {
-            h2.close();
+            backend.close();
         }
     }
 
     @Test
     void emptyCatalogSchemaReturnsAnEmptyResult() throws BackendException {
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
-        try (Connection connection = factory(h2).connect(CONNECTION_STRING);
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
             QueryResult result = statement.execute("select 1", MAX_ROWS);
             assertEquals(ResultSchema.empty(), result.schema());
@@ -291,28 +322,28 @@ class H2QueryPathTest {
             QueryResult next = statement.execute("select 1 + 1", MAX_ROWS);
             assertEquals(DataCell.integer(2), next.page().rows().get(0).cells().get(0));
         } finally {
-            h2.close();
+            backend.close();
         }
     }
 
     @Test
     void unknownQueryIsHyc00() throws BackendException {
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
-        try (Connection connection = factory(h2).connect(CONNECTION_STRING);
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
             BackendException error = assertThrows(BackendException.class,
                 () -> statement.execute("select * from nowhere", MAX_ROWS));
             assertEquals("HYC00", error.sqlState());
             assertFalse(error.getMessage().isEmpty());
         } finally {
-            h2.close();
+            backend.close();
         }
     }
 
     @Test
     void infoReturnsSampleOwnedValues() throws BackendException {
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
-        try (Connection connection = factory(h2).connect(CONNECTION_STRING)) {
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING)) {
             assertEquals(new InfoValue.Text("flex-odbc H2 sample"), connection.info(17));
             assertEquals(new InfoValue.Text("0.1.0"), connection.info(18));
 
@@ -321,16 +352,16 @@ class H2QueryPathTest {
             assertEquals("HYC00", error.sqlState());
             assertFalse(error.getMessage().isEmpty());
         } finally {
-            h2.close();
+            backend.close();
         }
     }
 
     @Test
     void connectionStringIsAcceptedAndIgnored() throws BackendException {
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
+        H2Backend backend = H2Backend.load(TestData.dataDir());
         try {
             for (String connectionString : new String[] {CONNECTION_STRING, ""}) {
-                try (Connection connection = factory(h2).connect(connectionString);
+                try (Connection connection = factory(backend).connect(connectionString);
                         Statement statement = connection.createStatement()) {
                     QueryResult result = statement.execute(
                         "select customer_id from customers order by customer_id", MAX_ROWS);
@@ -338,14 +369,14 @@ class H2QueryPathTest {
                 }
             }
         } finally {
-            h2.close();
+            backend.close();
         }
     }
 
     @Test
     void closeIsIdempotentAndKeepsTheDatabaseQueryable() throws BackendException {
-        H2Backend h2 = H2Backend.load(TestData.dataDir());
-        Connection first = factory(h2).connect(CONNECTION_STRING);
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        Connection first = factory(backend).connect(CONNECTION_STRING);
         Statement statement = first.createStatement();
         try {
             QueryResult result = statement.execute(
@@ -359,7 +390,7 @@ class H2QueryPathTest {
         }
 
         // A connection close frees its statements but keeps the database.
-        try (Connection second = factory(h2).connect(CONNECTION_STRING);
+        try (Connection second = factory(backend).connect(CONNECTION_STRING);
                 Statement secondStatement = second.createStatement()) {
             QueryResult result = secondStatement.execute(
                 "select customer_id from customers order by customer_id", MAX_ROWS);
@@ -367,10 +398,10 @@ class H2QueryPathTest {
         }
 
         // The factory close drops the database; both calls are idempotent.
-        h2.close();
-        h2.close();
+        backend.close();
+        backend.close();
         assertThrows(BackendException.class,
-            () -> factory(h2).connect(CONNECTION_STRING));
+            () -> factory(backend).connect(CONNECTION_STRING));
     }
 
     /** Collect the descriptor, every row, and every page field across the cursor. */
@@ -389,18 +420,43 @@ class H2QueryPathTest {
         }
     }
 
-    /** Compare one catalog call through the H2 and CSV seam factories. */
-    private static void assertCatalogParity(
-            H2Backend h2, String name, CatalogCall call, int expectedRows)
+    /** The same query through the unchanged wire surface, mapped to model values. */
+    private static Collected collectWire(H2Backend backend, String sql, int maxRows)
             throws BackendException {
-        Collected expected = collectCatalog(TestData.backend(), call, MAX_ROWS);
-        Collected actual = collectCatalog(factory(h2), call, MAX_ROWS);
+        SessionBackend wire = backend;
+        long connectionId = wire.allocConnect().getConnectionId();
+        try {
+            assertTrue(wire.connect(connectionId, CONNECTION_STRING).getSuccess());
+            OperationResponse first = wire.execDirect(
+                connectionId, STATEMENT_ID, sql, List.of(), maxRows, false, 0);
+            assertTrue(first.getSuccess(), first.getSqlState());
+            Collected collected = new Collected(SeamAdapter.schemaOf(first));
+            collected.add(SeamAdapter.pageOf(first));
+            while (collected.lastHasMore()) {
+                collected.add(SeamAdapter.pageOf(wire.fetch(
+                    connectionId, STATEMENT_ID, maxRows, 0, 0, 0)));
+            }
+            return collected;
+        } finally {
+            wire.freeStmt(connectionId, STATEMENT_ID);
+            wire.disconnect(connectionId);
+            wire.freeConnect(connectionId);
+        }
+    }
 
-        assertEquals(expected.schema(), actual.schema(), name);
-        assertEquals(expected.rows(), actual.rows(), name);
-        assertEquals(expected.hasMore(), actual.hasMore(), name);
-        assertEquals(expected.firstRows(), actual.firstRows(), name);
-        assertEquals(expected.rowCounts(), actual.rowCounts(), name);
+    /** Compare one seam catalog call with the checked-in catalog model. */
+    private static void assertCatalogMatchesModel(
+            H2Backend backend,
+            String name,
+            CatalogCall call,
+            ResultSchema modelSchema,
+            List<DataRow> modelRows,
+            int expectedRows)
+            throws BackendException {
+        Collected actual = collectCatalog(factory(backend), call, MAX_ROWS);
+
+        assertEquals(modelSchema, actual.schema(), name);
+        assertEquals(modelRows, actual.rows(), name);
         assertEquals(expectedRows, actual.rows().size(), name);
     }
 
