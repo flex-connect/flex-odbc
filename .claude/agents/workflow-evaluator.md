@@ -41,7 +41,9 @@ Verify explicitly:
 - every invariant in `docs/ai-assisted-development.md` §10.1 against the code
   and its self-test, one line each;
 - every role boundary in §4.1 against `.claude/agents/task-*.md`,
-  `.claude/agents/queue-*.md`, and the runner briefs;
+  `.claude/agents/queue-*.md`, and the runner briefs, including the
+  runner-dispatched `task-triage` file and the `task-coder` delivery-repair
+  section against their disallowed-tool lists;
 - the triage action table, budgets, and refusal conditions in §9.1 and §9.2
   against `Invoke-TriageVerdict`, `Invoke-TriageFixVerdict`,
   `Get-TriageFixRefusal`, `Get-ArchitectRepairRefusal`, and
@@ -51,7 +53,8 @@ Verify explicitly:
 - the identical-delivery guard and repair budget against
   `Get-CiFailureFingerprint`, `Get-IdenticalDeliveryBlock`, and
   `Get-ArchitectRepairRefusal`;
-- the combined replay and known-failure fix against `Invoke-ConflictRepair` and
+- the combined replay and known-failure fix (`task-coder` delivery repair)
+  against `Invoke-CoderConflictRepair`, `Build-CoderConflictRepairBrief`, and
   `Get-CombinedReplayFixRefusal`;
 - the `.claude/` guard against `Get-SensitiveDeliverableReason`, the pre-claim
   guard, and `queue-control.ps1` intake validation.

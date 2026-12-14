@@ -71,7 +71,8 @@ Write; writes only `docs/workflow/workflow-map.md`):
     `Get-ArchitectRepairRefusal` → `-SelfTestTriage`, `-SelfTestTooling`;
   - fingerprints and identical guard → `Get-CiFailureFingerprint`,
     `Get-IdenticalDeliveryBlock` → `-SelfTestTooling`;
-  - combined replay → `Invoke-ConflictRepair`,
+  - combined replay (`task-coder` delivery repair) →
+    `Invoke-CoderConflictRepair`, `Build-CoderConflictRepairBrief`,
     `Get-CombinedReplayFixRefusal` → `-SelfTestRepair`, `-SelfTestTooling`;
   - `.claude/` guard → `Get-SensitiveDeliverableReason`, pre-claim guard →
     `-SelfTestTooling`, `queue-control -SelfTest`;

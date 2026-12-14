@@ -23,9 +23,9 @@ Scope and method:
   `docs/queue-progress.md`, `CLAUDE.md`, and `.claude/commands/queue.md`.
 - Read the role contracts: `.claude/agents/task-architect.md`,
   `.claude/agents/task-tester.md`, `.claude/agents/task-coder.md`,
-  `.claude/agents/task-reviewer.md`, `.claude/agents/queue-planner.md` (or
-  `queue-proposer.md` where present), and the runner briefs in
-  `scripts/queue-runner.ps1`.
+  `.claude/agents/task-reviewer.md`, `.claude/agents/task-triage.md`,
+  `.claude/agents/queue-planner.md` (or `queue-proposer.md` where present), and
+  the runner briefs in `scripts/queue-runner.ps1`.
 - Read the implementation and its test suites: `scripts/queue-runner.ps1`,
   `scripts/queue-control.ps1`, `scripts/queue-proposer.ps1`, and the
   `-SelfTestCheckWait`, `-SelfTestRebalance`, `-SelfTestLaneWorktree`,
@@ -44,7 +44,8 @@ Typical mappings to confirm and cite:
   `-SelfTestTriage`, `-SelfTestTooling`;
 - failure fingerprints and the identical-delivery guard →
   `Get-CiFailureFingerprint`, `Get-IdenticalDeliveryBlock` → `-SelfTestTooling`;
-- combined replay and known-failure fix → `Invoke-ConflictRepair`,
+- combined replay and known-failure fix (`task-coder` delivery repair) →
+  `Invoke-CoderConflictRepair`, `Build-CoderConflictRepairBrief`,
   `Get-CombinedReplayFixRefusal` → `-SelfTestRepair`, `-SelfTestTooling`;
 - the `.claude/` guard → `Get-SensitiveDeliverableReason`, the pre-claim guard,
   and `queue-control.ps1` intake validation → `-SelfTestTooling`,

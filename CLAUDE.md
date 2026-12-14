@@ -132,7 +132,8 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
 
 Roles: scheduler (main session), `task-architect` (one queued task, launched
 as a fresh process), `queue-proposer`, `task-tester`, `task-coder`,
-`task-reviewer`.
+`task-reviewer`, and `task-triage` (runner-dispatched for a blocked task).
+Conflict repair is a `task-coder` delivery mode, not a separate role.
 Sequence and artifacts: `docs/roadmap.md` — read the section for the target
 phase.
 
