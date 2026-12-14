@@ -4,10 +4,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The sample data source's column catalog. It has no catalog or schema, so
- * {@code TABLE_CAT}, {@code TABLE_SCHEM}, {@code REMARKS}, and
- * {@code COLUMN_DEF} are NULL; the {@code customers} and {@code orders}
- * columns carry the metadata their SQL type implies.
+ * The sample data source's column catalog. Both tables report the
+ * {@code flex_odbc_test} catalog and the {@code dbo} schema; {@code REMARKS}
+ * and {@code COLUMN_DEF} are NULL, and each column carries the metadata its
+ * SQL type implies. The catalog filter is a literal value and the schema,
+ * table, and column filters are SQL search patterns.
  */
 public final class ColumnCatalog {
     private static final int SQL_INTEGER = 4;
@@ -73,8 +74,8 @@ public final class ColumnCatalog {
 
     /** Apply the filters to the sample catalog. */
     public static List<DataRow> rows(ColumnFilters filters) {
-        // The sample has no catalog or schema, so only a null filter matches.
-        if (filters.catalog() != null || filters.schema() != null) {
+        if (!literalMatches(filters.catalog(), TableCatalog.CATALOG)
+            || !patternMatches(filters.schema(), TableCatalog.SCHEMA)) {
             return List.of();
         }
 
@@ -87,8 +88,8 @@ public final class ColumnCatalog {
                 ordinal = 0;
             }
             ordinal++;
-            if (!nameMatches(filters.table(), column.table())
-                || !nameMatches(filters.column(), column.name())) {
+            if (!patternMatches(filters.table(), column.table())
+                || !patternMatches(filters.column(), column.name())) {
                 continue;
             }
             rows.add(row(column, ordinal));
@@ -96,14 +97,18 @@ public final class ColumnCatalog {
         return rows;
     }
 
-    private static boolean nameMatches(String pattern, String name) {
+    private static boolean literalMatches(String filter, String name) {
+        return filter == null || filter.equals(name);
+    }
+
+    private static boolean patternMatches(String pattern, String name) {
         return pattern == null || TableCatalog.like(pattern, name);
     }
 
     private static DataRow row(SampleColumn column, long ordinal) {
         return DataRow.of(
-            DataCell.NULL,
-            DataCell.NULL,
+            DataCell.text(TableCatalog.CATALOG),
+            DataCell.text(TableCatalog.SCHEMA),
             DataCell.text(column.table()),
             DataCell.text(column.name()),
             DataCell.integer(column.typeCode()),
