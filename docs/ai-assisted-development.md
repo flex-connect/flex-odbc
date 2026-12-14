@@ -220,7 +220,11 @@ The tester's output is the contract:
   the applicable argument rules, with the URL cited;
 - a **spec** that states the behavior and the error paths;
 - a **capture** under `test-data/expected/`, regenerated from SQL Server
-  scenarios under `tools/sqlserver-baseline/Scenarios/`.
+  scenarios under `tools/sqlserver-baseline/Scenarios/`. Replayed SQL is
+  ANSI/ODBC standard, not the SQL Server dialect: a server spelling with an
+  ANSI/ODBC form is converted before capture, and a construct with no such form
+  is not captured — its host pass-through is a unit test plus a mock-sidecar
+  wire test.
 
 Tests read the JSON baselines, never the generated CSV views. Nobody
 hand-edits a baseline to make a test pass; a wrong expectation is fixed by

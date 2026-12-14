@@ -128,6 +128,10 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
   the host expectation. Record it in `docs/deferred.md`; the tester records
   the deviation and proceeds, escalating only when the reference is genuinely
   ambiguous.
+- Captured SQL is ANSI/ODBC standard, not the SQL Server dialect. The tester
+  converts a server spelling to its ANSI/ODBC form before capture; a construct
+  with no such form is not captured, and its host pass-through is proven by a
+  unit test plus a mock-sidecar wire test.
 - Tests come first. See `.claude/skills/odbc-test-author/SKILL.md`.
 
 Roles: scheduler (main session), `task-architect` (one queued task, launched
