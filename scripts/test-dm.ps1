@@ -64,6 +64,9 @@
 # success, and removes the DSN. odbcad32.exe loads the driver without the test
 # seam, so this smoke needs a server certificate the Windows system store
 # already trusts; -Provision's minted self-signed certificate cannot be used.
+#
+# The HKLM/HKCU registration and its cleanup live in
+# scripts/dm-provisioning.ps1, shared with scripts/perf.ps1.
 param(
     [switch]$SelfTest,
     [switch]$Provision,
@@ -78,6 +81,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# The HKLM/HKCU registration and its cleanup are shared with scripts/perf.ps1.
+. (Join-Path $PSScriptRoot "dm-provisioning.ps1")
+
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $StateRoot = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "flex-odbc-dm" } else { $null }
 $StateRequiredFields = @(
@@ -102,14 +109,7 @@ function Fail([string]$Message) {
 }
 
 function Test-Value([string]$Key, [string]$Name) {
-    $item = Get-ItemProperty -Path $Key -ErrorAction SilentlyContinue
-    return ($null -ne $item -and $null -ne $item.PSObject.Properties[$Name])
-}
-
-function Test-Elevated {
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
-    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    return Test-RegistryValue -Path $Key -Name $Name
 }
 
 # Reject a driver name that cannot be a directory name before any path is
@@ -167,23 +167,6 @@ function Assert-MaterialPath {
         -not [string]::Equals($parent, $expected, [StringComparison]::OrdinalIgnoreCase)) {
         throw "the persisted material path $Path points outside the state directory; refusing to modify it"
     }
-}
-
-# True when a registry key exists, has no child keys, and has no values, so a key
-# this run created is only removed when a foreign process left nothing in it.
-function Test-KeyEmpty {
-    param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) {
-        return $false
-    }
-    $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
-    if ($null -eq $item) {
-        return $false
-    }
-    if (@($item.GetValueNames()).Count -gt 0) {
-        return $false
-    }
-    return (@(Get-ChildItem -LiteralPath $Path -ErrorAction SilentlyContinue).Count -eq 0)
 }
 
 function Save-ProvisioningState {
@@ -662,94 +645,40 @@ function New-DmProvisioning {
         [string]$DriverListKeyPath = $DriverListKey
     )
 
-    $sourcesKeyPath = Join-Path $IniRootPath "ODBC Data Sources"
-    $dsnKeyPath = Join-Path $IniRootPath $DsnName
-    $state = [pscustomobject]@{
-        ParentKeys             = @($ParentKeys)
-        IniRootPath            = $IniRootPath
-        SourcesKeyPath         = $sourcesKeyPath
-        DsnKeyPath             = $dsnKeyPath
-        DriverKeyPath          = $DriverKeyPath
-        DriverListKeyPath      = $DriverListKeyPath
-        ExistedBefore          = @{}
-        CreatedDriverKey       = $false
-        CreatedDriverListKey   = $false
-        CreatedDriverListValue = $false
-        CreatedIniRoot         = $false
-        CreatedSourcesKey      = $false
-        CreatedSourcesValue    = $false
-        CreatedDsnKey          = $false
-    }
-    foreach ($key in @($ParentKeys) + @($IniRootPath, $DriverKeyPath, $DriverListKeyPath)) {
-        $state.ExistedBefore[$key] = Test-Path $key
+    if ($DriverRegistration -and -not (Test-Elevated)) {
+        Fail "HKLM driver registration requires an elevated shell; rerun from an elevated 64-bit PowerShell."
     }
 
     try {
-        if ($DriverRegistration) {
-            if (-not (Test-Elevated)) {
-                Fail "HKLM driver registration requires an elevated shell; rerun from an elevated 64-bit PowerShell."
-            }
-
-            # Populate only a driver key this invocation created; an existing
-            # registration is never modified. If it exists, it must point at the
-            # staged DLLs so the harness does not test a stale install.
-            if (Test-Path $DriverKeyPath) {
-                $existing = Get-ItemProperty -Path $DriverKeyPath -ErrorAction SilentlyContinue
-                if ($null -eq $existing -or $existing.Driver -ne $Dll -or $existing.Setup -ne $SetupDll) {
-                    $existingDriver = if ($null -ne $existing) { $existing.Driver } else { '<missing>' }
-                    $existingSetup = if ($null -ne $existing) { $existing.Setup } else { '<missing>' }
-                    Fail "the pre-existing driver key $DriverKeyPath points at '$existingDriver' / '$existingSetup', not the staged DLLs; remove it or run on a clean machine."
+        return New-DmRegistryProvisioning -DriverRegistration:$DriverRegistration -EnsureIniRoot:$EnsureIniRoot `
+            -CreateUserDsn:$CreateUserDsn -Dll $Dll -DriverName $DriverName -DsnName $DsnName `
+            -IniRootPath $IniRootPath -ParentKeys $ParentKeys -DriverKeyPath $DriverKeyPath `
+            -DriverListKeyPath $DriverListKeyPath `
+            -TestExistingDriverKey {
+                param($Existing, [string]$KeyPath)
+                # An existing registration is never modified. If it exists, it
+                # must point at the staged DLLs so the harness does not test a
+                # stale install.
+                if ($null -eq $Existing -or $Existing.Driver -ne $Dll -or $Existing.Setup -ne $SetupDll) {
+                    $existingDriver = if ($null -ne $Existing) { $Existing.Driver } else { '<missing>' }
+                    $existingSetup = if ($null -ne $Existing) { $Existing.Setup } else { '<missing>' }
+                    Fail "the pre-existing driver key $KeyPath points at '$existingDriver' / '$existingSetup', not the staged DLLs; remove it or run on a clean machine."
                 }
-            } else {
+            } `
+            -WriteDriverValues {
+                param([string]$KeyPath)
                 $material = New-TlsMaterial
                 $endpoint = Start-GrpcSidecar -Material $material
-                $state.CreatedDriverKey = $true
-                Set-DriverValues -Endpoint $endpoint -Material $material -KeyPath $DriverKeyPath
+                Set-DriverValues -Endpoint $endpoint -Material $material -KeyPath $KeyPath
                 $script:TrustRoots = $material.CertPath
             }
-
-            if (-not (Test-Path $DriverListKeyPath)) {
-                New-Item -Path $DriverListKeyPath -Force | Out-Null
-                $state.CreatedDriverListKey = $true
-            }
-            if (-not (Test-Value $DriverListKeyPath $DriverName)) {
-                New-ItemProperty -Path $DriverListKeyPath -Name $DriverName -Value "Installed" -PropertyType String -Force | Out-Null
-                $state.CreatedDriverListValue = $true
-            }
-        }
-
-        if ($EnsureIniRoot -or $CreateUserDsn) {
-            if (-not (Test-Path $IniRootPath)) {
-                New-Item -Path $IniRootPath -Force | Out-Null
-                $state.CreatedIniRoot = $true
-            }
-        }
-        if ($CreateUserDsn) {
-            if (-not (Test-Path $sourcesKeyPath)) {
-                New-Item -Path $sourcesKeyPath -Force | Out-Null
-                $state.CreatedSourcesKey = $true
-            }
-            if (-not (Test-Value $sourcesKeyPath $DsnName)) {
-                New-ItemProperty -Path $sourcesKeyPath -Name $DsnName -Value $DriverName -PropertyType String -Force | Out-Null
-                $state.CreatedSourcesValue = $true
-            }
-
-            if (-not (Test-Path $dsnKeyPath)) {
-                New-Item -Path $dsnKeyPath -Force | Out-Null
-                $state.CreatedDsnKey = $true
-                New-ItemProperty -Path $dsnKeyPath -Name "DSN" -Value $DsnName -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $dsnKeyPath -Name "Driver" -Value $DriverName -PropertyType String -Force | Out-Null
-            }
-        }
     }
     catch {
-        # Clean up whatever this helper created before the failure, then let the
-        # caller report it.
-        Remove-DmProvisioning -State $state
+        # The shared removal already ran for the registry; release the tier's
+        # gRPC server and minted TLS material, then let the caller report it.
+        Stop-TlsMaterial
         throw
     }
-
-    return $state
 }
 
 # Remove exactly the resources New-DmProvisioning recorded, deepest first.
@@ -758,37 +687,7 @@ function New-DmProvisioning {
 function Remove-DmProvisioning {
     param($State)
 
-    if ($null -ne $State) {
-        if ($State.CreatedSourcesValue -and (Test-Value $State.SourcesKeyPath $DsnName)) {
-            Remove-ItemProperty -Path $State.SourcesKeyPath -Name $DsnName -ErrorAction SilentlyContinue
-        }
-        if ($State.CreatedSourcesKey) {
-            $remaining = Get-ChildItem -Path $State.SourcesKeyPath -ErrorAction SilentlyContinue
-            if (-not $remaining) {
-                Remove-Item -Path $State.SourcesKeyPath -Force -ErrorAction SilentlyContinue
-            }
-        }
-        if ($State.CreatedDsnKey) {
-            Remove-Item -Path $State.DsnKeyPath -Recurse -Force -ErrorAction SilentlyContinue
-        }
-        if ($State.CreatedDriverListValue) {
-            Remove-ItemProperty -Path $State.DriverListKeyPath -Name $DriverName -ErrorAction SilentlyContinue
-        }
-        if ($State.CreatedDriverKey) {
-            Remove-Item -Path $State.DriverKeyPath -Recurse -Force -ErrorAction SilentlyContinue
-        }
-        if ($State.CreatedDriverListKey) {
-            $remaining = Get-ChildItem -Path $State.DriverListKeyPath -ErrorAction SilentlyContinue
-            if (-not $remaining) {
-                Remove-Item -Path $State.DriverListKeyPath -Force -ErrorAction SilentlyContinue
-            }
-        }
-        foreach ($key in @($State.IniRootPath) + @($State.ParentKeys)) {
-            if (-not $State.ExistedBefore[$key]) {
-                Remove-Item -Path $key -Force -ErrorAction SilentlyContinue
-            }
-        }
-    }
+    Remove-DmRegistryProvisioning -State $State -DriverName $DriverName -DsnName $DsnName
 
     # Stop and reap the tier's gRPC server, then remove the minted TLS
     # material and token.
