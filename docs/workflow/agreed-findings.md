@@ -24,6 +24,10 @@ roles, opened by the operator.
   evaluator rebuttal and no second round were needed
 - Counts: **10 accepted, 0 rejected, 0 disputed, 0 withdrawn** (10 new this
   run, 10 open; nothing carried in from a prior run)
+- Intake (task `7-workflow-findings-intake-20261214`): every open finding was
+  re-verified against `origin/main` (`856bb527`). **9 queued, 1 not queued**
+  (0 not-reproduced, 0 decision). Each `Queued as` line names the task, branch,
+  and lane; W5 is operator-applied because its fix touches `.claude/`.
 
 This is run 1 of the workflow audit. The queue code and its self-tests were
 treated as the authority; this run changed no source, tests, specs, baselines,
@@ -69,6 +73,8 @@ through the normal roles; this task does not queue follow-ups (the dependent
   the normal architect too, and add a self-test assertion for it.
 - Scope: one PR in `scripts/queue-runner.ps1` plus its self-test.
 - Status: open (new, W1).
+- Queued as: `wf-w1-normal-mode-denylist` (branch `fix/normal-mode-denylist`,
+  lane 1).
 
 ### W2 — medium — stale poll interval and log line
 
@@ -89,6 +95,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Scope: one docs-only PR touching `docs/queue-progress.md` and
   `docs/queue-lanes.md`.
 - Status: open (new, W2).
+- Queued as: `wf-w2-poll-log-docs` (branch `feat/poll-log-docs`, lane 2).
 
 ### W3 — medium — `repair` preconditions are documented but not enforced
 
@@ -110,6 +117,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Scope: one PR (`Get-ArchitectRepairRefusal` plus a self-test, or the doc
   wording alone).
 - Status: open (new, W3).
+- Queued as: `wf-w3-repair-preconditions` (branch `fix/repair-preconditions`,
+  lane 1); the task enforces a machine-checkable failure signal and reconciles
+  the doc sentence.
 
 ### W4 — medium — documented denylist entries missing from `--disallowedTools`
 
@@ -129,6 +139,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Scope: one PR in `scripts/queue-runner.ps1` plus self-test, or a docs-only
   reword.
 - Status: open (new, W4).
+- Queued as: `wf-w4-denylist-rewrite-entries` (branch
+  `fix/denylist-rewrite-entries`, lane 1); the task takes the code-enforcement
+  option.
 
 ### W5 — medium — stale command surfaces name switches and scripts the tree lacks
 
@@ -156,6 +169,19 @@ through the normal roles; this task does not queue follow-ups (the dependent
   applies the `.claude/` edits outside the lane), plus the queued
   `agent-changes` record.
 - Status: open (new, W5).
+- Not queued - operator-applied: the fix touches `.claude/`, which a lane
+  cannot write, and the finding cannot be split. Exact edits:
+  - Apply the pending record `docs/agent-changes/queue-checkpoint-command.md`
+    (after `wf-w9-agent-changes-anchors` refreshes its anchors). It retargets
+    `task-coder.md`, `task-architect.md`, and `queue.md` at
+    `queue-control.ps1`/`queue-proposer.ps1`, and fixes `queue.md`'s
+    `queue-planner.ps1` and `queue-runner.ps1 -Unblock` lines.
+  - `docs/ai-assisted-development.md:312`: change `/queue next` to
+    `/queue next <lane>`.
+  - `scripts/queue-proposer.ps1:7` and `:358`: change
+    `.claude/agents/queue-proposer.md` to `.claude/agents/queue-planner.md`.
+  - Order: land W9, then apply the record and the two in-repo edits in one
+    operator change.
 
 ### W6 — low — `-Unblock` has no status or claim guard
 
@@ -174,6 +200,8 @@ through the normal roles; this task does not queue follow-ups (the dependent
   self-test.
 - Scope: one PR in `scripts/queue-control.ps1` plus self-test and doc note.
 - Status: open (new, W6).
+- Queued as: `wf-w6-unblock-status-guard` (branch
+  `fix/unblock-status-guard`, lane 1).
 
 ### W7 — low — event table incomplete and a documented event has no writer
 
@@ -195,6 +223,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Scope: one PR (event-table docs, plus an emit-or-remove decision in
   `scripts/queue-runner.ps1` if chosen).
 - Status: open (new, W7).
+- Queued as: `wf-w7-event-table-sync` (branch `feat/event-table-sync`,
+  lane 2); the task chooses the docs-only reconcile (remove the writerless
+  event) rather than adding a code writer.
 
 ### W8 — low — §10.2 validating-command list omits `-SelfTestRebalance`
 
@@ -206,6 +237,8 @@ through the normal roles; this task does not queue follow-ups (the dependent
 - Smallest fix: add `.\scripts\queue-runner.ps1 -SelfTestRebalance` to §10.2.
 - Scope: docs-only PR.
 - Status: open (new, W8).
+- Queued as: `wf-w8-selftest-rebalance-docs` (branch
+  `feat/selftest-rebalance-docs`, lane 2).
 
 ### W9 — low — the pending `.claude/` apply-record is itself stale
 
@@ -222,6 +255,9 @@ through the normal roles; this task does not queue follow-ups (the dependent
   the operator applies it.
 - Scope: one docs-only PR (`docs/agent-changes/queue-checkpoint-command.md`).
 - Status: open (new, W9).
+- Queued as: `wf-w9-agent-changes-anchors` (branch
+  `feat/agent-changes-anchors`, lane 2); this must land before the operator
+  applies W5's record.
 
 ### W10 — low — `tooling` refusal is not negation-aware, unlike `repair`
 
@@ -237,6 +273,8 @@ through the normal roles; this task does not queue follow-ups (the dependent
   and note the behavior in the `tooling` bullet.
 - Scope: one PR in `scripts/queue-runner.ps1` plus self-test and doc note.
 - Status: open (new, W10).
+- Queued as: `wf-w10-tooling-negation-aware` (branch
+  `fix/tooling-negation-aware`, lane 1).
 
 ## Disputed — human decision required
 
