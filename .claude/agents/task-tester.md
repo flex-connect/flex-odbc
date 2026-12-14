@@ -21,6 +21,11 @@ You are the tester for flex-odbc. Follow
 - Classify every scenario's `replay` / `portability` per the skill. Every
   flex/portable scenario is replayed green or in `PENDING_REPLAY` with a
   reason. State each scenario's outcome in the replay plan.
+- Capture only ANSI/ODBC-standard SQL (skill: "Captured SQL is ANSI / ODBC
+  standard"). Convert a SQL Server spelling to its ANSI/ODBC form before
+  capturing. A construct with no such form is never captured: record it for the
+  architect, who routes it to a host unit test and a mock-sidecar wire test
+  proving the text passes through unchanged.
 - When the coder raises a spec/test defect through the architect, revise the
   spec, scenarios, and capture as needed, and report the changed files. The
   architect commits the revised fixture and re-checkpoints `fixture-committed`.

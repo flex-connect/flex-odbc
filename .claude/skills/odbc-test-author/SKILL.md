@@ -29,10 +29,53 @@ SQLSTATEs. If a capture contradicts the reference, record the deviation in
 `docs/deferred.md` and proceed — an explicit `PENDING_REPLAY` entry, never the
 host expectation — escalating only when the reference is genuinely ambiguous.
 
+## Captured SQL is ANSI / ODBC standard
+
+Replay runs against ANSI-only sidecars: the mock and the Rust, C#, and Java
+samples implement standard SQL plus the ODBC escape sequences, never the SQL
+Server dialect. A scenario or query case written in T-SQL therefore captures
+SQL Server's behavior, not the behavior the sidecar must reproduce. Author the
+SQL that a replayed call carries — scenario step text and a query case's
+`# query:` line — in ANSI SQL and ODBC-standard syntax:
+
+- Convert a SQL Server spelling to its ANSI/ODBC equivalent before capturing.
+  For example: `SELECT TOP n` → `SELECT ... ORDER BY ... OFFSET 0 ROWS FETCH
+  FIRST n ROWS ONLY`; `[identifier]` → `"identifier"`; `ISNULL(a, b)` →
+  `COALESCE(a, b)`; `GETDATE()` → `CURRENT_TIMESTAMP`. ADR 0017 §3 is the
+  concrete map of the rewrites the host itself performs; author the ANSI output
+  it defines, not the T-SQL input.
+- ODBC escapes (`{d ...}`, `{t ...}`, `{ts ...}`, `{fn ...}`, `{oj ...}`) are
+  the standard form for their constructs and are in scope; sidecars must accept
+  them. Do not unwrap or spell around them.
+- A SQL Server type name is allowed only where it is the server's only way to
+  produce the ODBC type under test (`BIT` for `SQL_BIT`, `DATETIME` for
+  `SQL_TIMESTAMP`). Say why in the spec.
+- T-SQL is allowed in a `role: "setup"` step that establishes capture state:
+  the matcher skips it, so it is never replayed.
+
+A construct with no ANSI/ODBC equivalent that the capture server accepts is not
+captured at all. Its behavior is host pass-through, which ADR 0017 §2 makes the
+host's contract: text the normalizer does not recognize is forwarded unchanged.
+Record it under "Conflicts / pending" with the exact statement and hand it to
+the architect for two tests instead of a baseline:
+
+- a host unit test showing the normalizer leaves the text unchanged; and
+- a mock-sidecar wire test showing the query reaches the sidecar byte for byte.
+
+Never capture a non-convertible statement and list it in `PENDING_REPLAY`; that
+entry means "the host deviates from a valid capture," which is a different
+claim.
+
+This applies to new and revised scenarios and query cases. Existing captures
+stay as they are until their scenario is touched; do not launch a recapture
+sweep on your own.
+
 ## Non-negotiables
 
 - Never hand-edit `function-baselines.json`, `query-baselines.json`, or the
   `test-data/expected/*.csv` rows.
+- Captured SQL is ANSI/ODBC standard; a non-convertible construct is a
+  pass-through unit/mock test, never a capture (see above).
 - Do not edit `sdk/`, `proto/`, `samples/`, or `scripts/`; those belong to the
   coder. You may edit `tools/sqlserver-baseline/` — the `Scenarios/` domain
   files, and, when the architect's plan for the phase requires it, the P/Invoke
