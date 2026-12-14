@@ -356,14 +356,16 @@ sets the status to `done`, the stage to `merged`, clears `last_error` and the
 claim, sets `finished_at`, and appends a `done` progress event.
 
 `-Status -Diagram` draws lane 1 and lane 2 as side-by-side columns on one
-shared row grid. Each lane keeps its `depends_on` order and places its tasks on
+shared row grid. Each lane keeps its dependency order and places its tasks on
 the grid: a lane's first task at row 0, each next task one row below the
-previous one, or three rows below when it transitively depends on it. A
-cross-lane dependent then shares its provider's row when that row is free in
-its own lane, otherwise it takes the nearest free row below, so no dependent
-ever sits above a dependency and a multi-row edge keeps a free row between its
-endpoints. Every task carries a `[done]`/`[claimed]`/`[pending]`/`[blocked]`
-badge with the stage and attempt count. A same-lane `|`/`v` connector appears
+previous one, or three rows below when it transitively depends on it. Placement
+is monotonic: a cross-lane dependent that would otherwise sit above its
+provider is pushed down to the provider's row when that row is free in its own
+lane, otherwise to the nearest free row below; one already below stays below. So
+no dependent ever sits above a dependency and a multi-row edge keeps a free row
+between its endpoints. Every task carries a
+`[done]`/`[claimed]`/`[pending]`/`[blocked]` badge with the stage and attempt
+count. A same-lane `|`/`v` connector appears
 only between consecutive entries where the later task transitively depends on
 the earlier one; independent tasks are listed with no connector, so adjacency
 alone never implies a dependency. A cross-lane dependency is drawn in the

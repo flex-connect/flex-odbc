@@ -61,9 +61,10 @@ A run resolves lane N under `.worktrees\lane<N>` of the primary checkout.
 include finished tasks. `-Status -QueueNumber N` filters to one lane;
 `-Progress -QueueNumber N` filters the report the same way. Add `-Diagram` to
 draw lane 1 and lane 2 as side-by-side columns on one shared row grid: each lane
-keeps its dependency order, a cross-lane dependent shares its provider's row
-when that row is free in its own lane and otherwise takes the nearest free row
-below, so its ASCII connector is a short run or bend (only `|`, `+`, `-`, `<`,
+keeps its dependency order, a cross-lane dependent that would otherwise sit above
+its provider is pushed down to the provider's row when that row is free in its
+own lane, otherwise to the nearest free row below (one already below stays
+below), so its ASCII connector is a short run or bend (only `|`, `+`, `-`, `<`,
 and `>`); a within-lane dependency keeps the `|`/`v` connector. Status badges
 stay on each task. A cross-lane edge is listed as text only when one endpoint is
 not rendered. Without `-All` it shows unfinished tasks and the dependencies they
@@ -4639,6 +4640,36 @@ function Test-TransitivelyDepends([string]$DependentId, [string]$AncestorId, $By
     $false
 }
 
+# One lane's tasks in an order where every transitive provider in the lane comes
+# first, including a dependency that routes through the other lane. The existing
+# selection order is kept among tasks no dependency constrains against each
+# other. A task is pickable only when no other remaining task in the lane is its
+# transitive provider; a cycle falls back to the first remaining, as
+# Get-DependencyOrder does. Only the two-column grid uses this.
+function Get-DiagramLaneOrder($Tasks, $ById) {
+    $remaining = [System.Collections.Generic.List[object]]::new()
+    foreach ($task in @($Tasks)) { [void]$remaining.Add($task) }
+    $ordered = [System.Collections.Generic.List[object]]::new()
+    while ($remaining.Count -gt 0) {
+        $picked = $null
+        foreach ($task in $remaining) {
+            $blocked = $false
+            foreach ($other in $remaining) {
+                if ([string]$task.id -eq [string]$other.id) { continue }
+                if (Test-TransitivelyDepends ([string]$task.id) ([string]$other.id) $ById) {
+                    $blocked = $true
+                    break
+                }
+            }
+            if (-not $blocked) { $picked = $task; break }
+        }
+        if (-not $picked) { $picked = $remaining[0] }
+        [void]$ordered.Add($picked)
+        [void]$remaining.Remove($picked)
+    }
+    $ordered
+}
+
 # One lane's rendered cell: the LANE header is separate, so the cell holds the
 # task rows, their within-lane |/v connectors, and a trailing blank line.
 # LineById maps a task id to the index of its row so a cross-lane edge can find
@@ -4759,7 +4790,7 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
         foreach ($lane in @(1, 2)) {
             $laneTasks = @($selectedIds | ForEach-Object { $byId[$_] } |
                 Where-Object { $null -ne $_ -and (Get-TaskLane $_) -eq $lane })
-            $ordered = @(Get-DependencyOrder $laneTasks)
+            $ordered = @(Get-DiagramLaneOrder $laneTasks $byId)
             $laneOrder[$lane] = @($ordered | ForEach-Object { [string]$_.id })
             $laneSpacing[$lane] = @{}
             for ($i = 1; $i -lt $ordered.Count; $i++) {
@@ -4779,15 +4810,20 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
                 $rowById[$ids[$i]] = $row
             }
         }
+        $naturalRowById = @{}
+        foreach ($id in @($rowById.Keys)) { $naturalRowById[$id] = [int]$rowById[$id] }
 
         $drawn = @($crossEdges | Where-Object { $_.Drawn })
 
         # Rows only ever increase. Repeat the within-lane spacing and the
         # cross-lane placement until no row moves: no dependent sits above its
-        # provider, a dependent shares the provider's row when that row is free
-        # in its own lane, otherwise it drops to the nearest free row below,
-        # and a multi-row edge keeps a free row between its endpoints.
-        for ($iter = 0; $iter -lt 1000; $iter++) {
+        # provider, a dependent that would otherwise sit above its provider is
+        # pushed down to the provider's row when that row is free in its own
+        # lane, otherwise to the nearest free row below; one already below stays
+        # below, and a multi-row edge keeps a free row between its endpoints.
+        $converged = $false
+        $maxIter = 4 * $allTasks.Count + 8
+        for ($iter = 0; $iter -lt $maxIter; $iter++) {
             $changed = $false
             foreach ($lane in @(1, 2)) {
                 $ids = @($laneOrder[$lane])
@@ -4830,7 +4866,14 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
                     $changed = $true
                 }
             }
-            if (-not $changed) { break }
+            if (-not $changed) { $converged = $true; break }
+        }
+        if (-not $converged) {
+            # Only a cyclic or invalid queue (the normalizer rejects cycles)
+            # can make the rows climb without settling. Fall back to each
+            # lane's natural row so the grid stays bounded and a spanning
+            # riser still renders instead of a truncated runaway column.
+            foreach ($id in @($naturalRowById.Keys)) { $rowById[$id] = [int]$naturalRowById[$id] }
         }
 
         foreach ($edge in $drawn) {
