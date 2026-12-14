@@ -14,6 +14,7 @@ use flex_odbc::odbc::{
 };
 
 use super::client::Transport;
+use crate::cli::TransportChoice;
 use crate::local::TimestampStruct;
 use crate::report::PhaseSamples;
 
@@ -71,12 +72,25 @@ pub fn alloc_dbc(transport: &dyn Transport, env: SQLHENV) -> SQLHDBC {
     handle
 }
 
-pub fn driver_connect(transport: &dyn Transport, dbc: SQLHDBC) {
-    let mut text = b"DSN=mock;\0".to_vec();
+pub fn driver_connect(transport: &dyn Transport, dbc: SQLHDBC, text: &[u8]) {
     check(
-        transport.driver_connect(dbc, text.as_mut_ptr(), SQL_NTS, SQL_DRIVER_NOPROMPT),
+        transport.driver_connect(dbc, text.as_ptr().cast_mut(), SQL_NTS, SQL_DRIVER_NOPROMPT),
         "SQLDriverConnect",
     );
+}
+
+/// The NUL-terminated connection text: `DSN=<dsn>;` for `--dm`, `DSN=mock;`
+/// for the linked or built DLL.
+pub fn connection_text(choice: &TransportChoice, dsn: Option<&str>) -> Vec<u8> {
+    let mut text = match choice {
+        TransportChoice::Dm => {
+            let dsn = dsn.expect("--dm requires --dsn");
+            format!("DSN={dsn};").into_bytes()
+        }
+        TransportChoice::Library | TransportChoice::Dll(_) => b"DSN=mock;".to_vec(),
+    };
+    text.push(0);
+    text
 }
 
 pub(crate) fn alloc_stmt(transport: &dyn Transport, dbc: SQLHDBC) -> SQLHSTMT {
@@ -314,6 +328,7 @@ fn phase_handshake(transport: &dyn Transport, iterations: usize, warmup: usize) 
 fn phase_connect(
     transport: &dyn Transport,
     env: SQLHENV,
+    connection_text: &[u8],
     iterations: usize,
     warmup: usize,
 ) -> PhaseSamples {
@@ -323,7 +338,7 @@ fn phase_connect(
         || {},
         || {
             let dbc = alloc_dbc(transport, env);
-            driver_connect(transport, dbc);
+            driver_connect(transport, dbc, connection_text);
             check(transport.disconnect(dbc), "SQLDisconnect");
             check(
                 transport.free_handle(SQL_HANDLE_DBC, dbc),
@@ -591,11 +606,11 @@ fn phase_wide_info(
     }
 }
 
-fn one_env_cycle(transport: &dyn Transport) {
+fn one_env_cycle(transport: &dyn Transport, connection_text: &[u8]) {
     let env = alloc_env(transport);
     set_odbc3(transport, env);
     let dbc = alloc_dbc(transport, env);
-    driver_connect(transport, dbc);
+    driver_connect(transport, dbc, connection_text);
     check(transport.disconnect(dbc), "SQLDisconnect (parallel)");
     check(
         transport.free_handle(SQL_HANDLE_DBC, dbc),
@@ -609,6 +624,7 @@ fn one_env_cycle(transport: &dyn Transport) {
 
 fn phase_env_parallel(
     transport: &dyn Transport,
+    connection_text: &[u8],
     iterations: usize,
     warmup: usize,
     environments: usize,
@@ -621,7 +637,7 @@ fn phase_env_parallel(
             std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(environments);
                 for _ in 0..environments {
-                    handles.push(scope.spawn(|| one_env_cycle(transport)));
+                    handles.push(scope.spawn(|| one_env_cycle(transport, connection_text)));
                 }
                 for handle in handles {
                     if let Err(payload) = handle.join() {
@@ -642,6 +658,7 @@ fn phase_env_parallel(
 /// Run the non-scan phases in report order.
 pub fn run(
     transport: &dyn Transport,
+    connection_text: &[u8],
     iterations: usize,
     warmup: usize,
     environments: usize,
@@ -651,11 +668,11 @@ pub fn run(
     let shared_env = alloc_env(transport);
     set_odbc3(transport, shared_env);
     let dbc = alloc_dbc(transport, shared_env);
-    driver_connect(transport, dbc);
+    driver_connect(transport, dbc, connection_text);
 
     let phases = vec![
         handshake,
-        phase_connect(transport, shared_env, iterations, warmup),
+        phase_connect(transport, shared_env, connection_text, iterations, warmup),
         phase_prepare(transport, dbc, iterations, warmup),
         phase_execute(transport, dbc, iterations, warmup),
         phase_fetch_page(transport, dbc, iterations, warmup),
@@ -665,7 +682,7 @@ pub fn run(
         phase_info_dbms(transport, dbc, iterations, warmup),
         phase_wide_exec_direct(transport, dbc, iterations, warmup),
         phase_wide_info(transport, dbc, iterations, warmup),
-        phase_env_parallel(transport, iterations, warmup, environments),
+        phase_env_parallel(transport, connection_text, iterations, warmup, environments),
     ];
 
     check(transport.disconnect(dbc), "SQLDisconnect (shared)");
@@ -689,3 +706,176 @@ pub fn run(
 const _: fn(SQLCHAR) = |_| {};
 const _: fn(SQLINTEGER) = |_| {};
 const _: fn(SQLLEN) = |_| {};
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    use flex_odbc::odbc::{SQLUSMALLINT, SQLWCHAR};
+
+    use super::*;
+
+    /// Records the one `SQLDriverConnect` call the workload makes.
+    #[derive(Default)]
+    struct Recorder(Mutex<(Vec<u8>, SQLSMALLINT, SQLUSMALLINT)>);
+
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    impl Transport for Recorder {
+        fn driver_connect(
+            &self,
+            _dbc: SQLHDBC,
+            text: *mut SQLCHAR,
+            length: SQLSMALLINT,
+            completion: SQLUSMALLINT,
+        ) -> SQLRETURN {
+            let mut units = 0usize;
+            // SAFETY: `driver_connect` passes a NUL-terminated text buffer.
+            while unsafe { *text.add(units) } != 0 {
+                units += 1;
+            }
+            // SAFETY: the text buffer holds `units` bytes plus the terminator.
+            let bytes = unsafe { std::slice::from_raw_parts(text, units + 1) }.to_vec();
+            *self.0.lock().expect("the recorder lock") = (bytes, length, completion);
+            SQL_SUCCESS
+        }
+
+        fn alloc_handle(
+            &self,
+            _handle_type: SQLSMALLINT,
+            _input_handle: SQLHANDLE,
+            _output_handle: *mut SQLHANDLE,
+        ) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn free_handle(&self, _handle_type: SQLSMALLINT, _handle: SQLHANDLE) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn set_env_attr(
+            &self,
+            _env: SQLHENV,
+            _attribute: SQLINTEGER,
+            _value: SQLPOINTER,
+            _string_length: SQLINTEGER,
+        ) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn disconnect(&self, _dbc: SQLHDBC) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn prepare(&self, _stmt: SQLHSTMT, _text: *mut SQLCHAR, _length: SQLINTEGER) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn execute(&self, _stmt: SQLHSTMT) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn exec_direct(
+            &self,
+            _stmt: SQLHSTMT,
+            _text: *mut SQLCHAR,
+            _length: SQLINTEGER,
+        ) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn exec_direct_w(
+            &self,
+            _stmt: SQLHSTMT,
+            _text: *mut SQLWCHAR,
+            _length: SQLINTEGER,
+        ) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn fetch(&self, _stmt: SQLHSTMT) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn get_data(
+            &self,
+            _stmt: SQLHSTMT,
+            _column: SQLUSMALLINT,
+            _target_type: SQLSMALLINT,
+            _target: SQLPOINTER,
+            _buffer_length: SQLLEN,
+            _indicator: *mut SQLLEN,
+        ) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn bind_col(
+            &self,
+            _stmt: SQLHSTMT,
+            _column: SQLUSMALLINT,
+            _target_type: SQLSMALLINT,
+            _target: SQLPOINTER,
+            _buffer_length: SQLLEN,
+            _indicator: *mut SQLLEN,
+        ) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn tables(
+            &self,
+            _stmt: SQLHSTMT,
+            _catalog: *mut SQLCHAR,
+            _length1: SQLSMALLINT,
+            _schema: *mut SQLCHAR,
+            _length2: SQLSMALLINT,
+            _table: *mut SQLCHAR,
+            _length3: SQLSMALLINT,
+            _table_type: *mut SQLCHAR,
+            _length4: SQLSMALLINT,
+        ) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn get_info(
+            &self,
+            _dbc: SQLHDBC,
+            _info_type: SQLUSMALLINT,
+            _value: SQLPOINTER,
+            _buffer_length: SQLSMALLINT,
+            _string_length: *mut SQLSMALLINT,
+        ) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn get_info_w(
+            &self,
+            _dbc: SQLHDBC,
+            _info_type: SQLUSMALLINT,
+            _value: SQLPOINTER,
+            _buffer_length: SQLSMALLINT,
+            _string_length: *mut SQLSMALLINT,
+        ) -> SQLRETURN {
+            unimplemented!()
+        }
+        fn free_stmt(&self, _stmt: SQLHSTMT, _option: SQLUSMALLINT) -> SQLRETURN {
+            unimplemented!()
+        }
+    }
+
+    #[test]
+    fn dm_connection_text() {
+        assert_eq!(
+            connection_text(&TransportChoice::Dm, Some("flex-odbc-perf Test")).as_slice(),
+            b"DSN=flex-odbc-perf Test;\0"
+        );
+        assert_eq!(
+            connection_text(&TransportChoice::Library, None).as_slice(),
+            b"DSN=mock;\0"
+        );
+        assert_eq!(
+            connection_text(&TransportChoice::Dll(PathBuf::from("driver.dll")), None).as_slice(),
+            b"DSN=mock;\0"
+        );
+
+        // The phase tables and their order are unchanged.
+        assert_eq!(PHASES.len(), 12);
+        assert_eq!(crate::mock::PHASES.len(), 16);
+        assert_eq!(crate::sidecar::PHASES.len(), 11);
+
+        let recorder = Recorder::default();
+        let text = connection_text(&TransportChoice::Dm, Some("perf"));
+        driver_connect(&recorder, std::ptr::null_mut(), &text);
+        let recorded = recorder.0.lock().expect("the recorder lock");
+        let (ref bytes, length, completion) = *recorded;
+        assert_eq!(bytes.as_slice(), b"DSN=perf;\0");
+        assert_eq!(length, SQL_NTS);
+        assert_eq!(completion, SQL_DRIVER_NOPROMPT);
+    }
+}

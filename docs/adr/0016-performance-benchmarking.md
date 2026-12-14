@@ -111,9 +111,10 @@ machine-tag runs exist; the CI `perf` job is the authoritative gate, and local
 runs are report-only by default and never tune the CI baselines.
 
 The machine tag records at least the OS build, CPU model, logical core count,
-RAM, rustc version, cargo profile, and, for `--dm`, the Driver Manager version
-and driver registration. A baseline only compares against a tag with the same
-fields; a mismatch is a report, not a gate failure.
+RAM, rustc version, cargo profile, and, for `--dm`, `dm_version` (the loaded
+`odbc32.dll` file version) and `driver_registered` (the DSN resolves through
+the ODBC registry to a driver DLL). A baseline only compares against a tag with
+the same fields; a mismatch is a report, not a gate failure.
 
 Checked-in baselines are machine-tagged. The direct-DLL numbers gate; the
 Driver Manager numbers are reported and compared but not gated, because they
@@ -125,9 +126,11 @@ direct commits to `main` stay forbidden.
 ### 5. Cadence and staged gating
 
 - Per push: `--local` and `--target mock --dll`.
-- Nightly: `--target mock --dm` and `--target sidecar --sidecar "java -jar ..." --dm`.
-  The sidecar target lands over `--library`/`--dll`; the `--dm` transport for it
-  is added by the follow-on `0-perf-dm` task.
+- Nightly: `--target mock --dm --dsn <name>` and `--target sidecar
+  --sidecar "java -jar ..." --dm --dsn <name>`, in the non-required
+  `Driver Manager perf (nightly)` job. `scripts/perf.ps1 -Dm -Provision`
+  provisions a throwaway driver and DSN, runs both, and removes exactly what it
+  created.
 - On demand: the full matrix and comparison report.
 
 The benchmark is not part of `scripts/gate.ps1`. It runs from
@@ -141,9 +144,11 @@ The nightly Driver Manager run is not permanently report-only: it may be
 promoted to a gate under the same evidence-based rule once its machine tag
 (including the Driver Manager version and driver registration) matches across
 20 consecutive green enforced nightly runs. Until promoted, DM numbers are
-reported and compared only. The nightly DM job (`0-perf-dm`) is scheduled as
-part of the follow-on Java epic after the starters and the SDK/harness chain;
-it is not built by the core benchmark task.
+reported and compared only. The nightly DM job (`0-perf-dm`) exists: it runs on
+the nightly schedule, is non-required, and publishes machine-tagged reports
+(`dm_version` and `driver_registered`) and artifacts. It starts report-only; a
+reviewed DM baseline and promotion under the evidence rule remain owner
+decisions recorded in `docs/deferred.md`.
 
 ### 6. Dependency policy
 
@@ -156,11 +161,16 @@ and tests it explicitly.
 
 ### 7. Driver Manager provisioning
 
-`--dm` needs a provisioned driver and DSN. A script modeled on
-`scripts/test-dm.ps1` registers the built DLL and creates a throwaway DSN
-under a test-only registry root. The tool loads `odbc32.dll` with `libloading`
-in its own process; the SDK never imports the Driver Manager. DM runs are
-reported and compared but not gated.
+`--dm` needs a provisioned driver and DSN. `scripts/perf.ps1 -Dm -Provision`
+models `scripts/test-dm.ps1`: it registers the built `test-trust-roots` DLL
+under `ODBCINST.INI\<driver>` in HKLM and creates a user DSN under `ODBC.INI` in
+HKCU, refuses to modify a registration it did not create, and removes exactly
+what it created in `finally` (`-VerifyCleanup` asserts the removal). The tool
+loads `odbc32.dll` with `libloading` in its own process; the SDK never imports
+the Driver Manager. The `--dm` connection text is `DSN=<dsn>;` with
+`SQL_DRIVER_NOPROMPT`, and the minted test certificate reaches the DM-loaded
+driver through the `FLEX_ODBC_DLL` trust seam. DM runs are reported and
+compared but not gated.
 
 ### 8. Migration and compatibility
 

@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 mod cli;
+mod dm;
 mod local;
 mod machine;
 pub mod mock;
@@ -27,12 +28,12 @@ pub use machine::MachineTag;
 /// `--serve` mode is deliberately absent.
 pub const USAGE: &str = "usage: flex-odbc-perf --local [--iterations N] [--warmup N] \
 [--out PATH] [--compare BASELINE] [--enforce]
-       flex-odbc-perf --target mock (--library | --dll PATH) [--iterations N] \
-[--warmup N] [--out PATH] [--compare BASELINE] [--enforce] [--scan-rows N] \
-[--environments N]
-       flex-odbc-perf --target sidecar --sidecar \"<COMMAND>\" (--library | --dll PATH) \
+       flex-odbc-perf --target mock (--library | --dll PATH | --dm --dsn NAME) \
 [--iterations N] [--warmup N] [--out PATH] [--compare BASELINE] [--enforce] \
-[--environments N]";
+[--scan-rows N] [--environments N]
+       flex-odbc-perf --target sidecar --sidecar \"<COMMAND>\" \
+(--library | --dll PATH | --dm --dsn NAME) [--iterations N] [--warmup N] \
+[--out PATH] [--compare BASELINE] [--enforce] [--environments N]";
 
 /// Run the benchmark with the process arguments (the first is the program).
 pub fn run<I>(args: I) -> ExitCode

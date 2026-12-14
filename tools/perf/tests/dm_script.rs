@@ -1,0 +1,91 @@
+//! The `scripts/perf.ps1` usage matrix and its report-only mock run.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+fn script() -> PathBuf {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("scripts")
+        .join("perf.ps1")
+        .canonicalize()
+        .expect("the perf script exists");
+    // `canonicalize` yields a `\\?\` extended path, which `Push-Location`
+    // rejects; strip the prefix.
+    let text = path.to_string_lossy();
+    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new("pwsh")
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(script())
+        .args(args)
+        .output()
+        .expect("PowerShell runs")
+}
+
+fn assert_usage_error(args: &[&str], named: &str) {
+    let output = run(args);
+    assert_eq!(output.status.code(), Some(2), "args {args:?}");
+    assert!(output.stdout.is_empty(), "stdout is empty for {args:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(named),
+        "stderr {stderr:?} names {named} for {args:?}"
+    );
+}
+
+#[test]
+fn perf_script_validation() {
+    assert_usage_error(&["-Provision"], "-Provision");
+    assert_usage_error(&["-VerifyCleanup"], "-VerifyCleanup");
+    assert_usage_error(&["-Dm", "-Target", "local"], "-Dm");
+    assert_usage_error(&["-Dm", "-Dsn", ""], "-Dsn");
+    assert_usage_error(&["-Dm", "-Dsn", "flex*"], "-Dsn");
+    assert_usage_error(&["-Dm", "-DriverName", "flex*"], "-DriverName");
+    assert_usage_error(&["-Dsn", "x"], "-Dsn");
+    assert_usage_error(&["-Dll", "p"], "-Dll");
+    assert_usage_error(&["-DriverName", "x"], "-DriverName");
+    assert_usage_error(&["-Enforce"], "-Enforce");
+    assert_usage_error(&["-Iterations", "0"], "-Iterations");
+    assert_usage_error(&["-Warmup", "-1"], "-Warmup");
+    assert_usage_error(&["-Target", "bogus"], "-Target");
+    assert_usage_error(&["-Target", "java/h2", "-Sidecar", ""], "-Sidecar");
+
+    // A plain mock run is report-only, unprivileged, and names the linked SDK.
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let out = directory.path().join("mock.json");
+    let output = run(&[
+        "-Target",
+        "mock",
+        "-Iterations",
+        "1",
+        "-Warmup",
+        "0",
+        "-Out",
+        &out.display().to_string(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "stdout is empty");
+    let text = fs::read_to_string(&out).expect("the report is written");
+    let report: Value = serde_json::from_str(&text).expect("the report parses");
+    assert_eq!(report["mode"], "mock");
+    assert_eq!(report["transport"], "library");
+    assert_eq!(report["machine_tag"]["transport"], "library");
+    assert!(
+        !report["machine_tag"]
+            .as_object()
+            .expect("a machine tag")
+            .contains_key("dm_version")
+    );
+}

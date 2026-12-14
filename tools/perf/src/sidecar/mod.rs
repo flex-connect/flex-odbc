@@ -16,9 +16,11 @@ use flex_odbc::ipc::trust_roots::TrustRootsGuard;
 use flex_odbc_test_support::{DllTrustRootsGuard, DriverConfigFixture, GrpcCommandServer};
 
 use crate::cli::{Options, TransportChoice};
+use crate::dm;
 use crate::machine;
 use crate::mock::capture_panic;
 use crate::mock::client;
+use crate::mock::workload::connection_text;
 use crate::report::{self, PhaseReport, PhaseSamples};
 
 /// Every sidecar phase name, in report order.
@@ -49,6 +51,14 @@ pub fn run(options: &Options) -> Result<u8, String> {
         return Err("--target sidecar requires --sidecar".to_owned());
     };
 
+    // The trust seam names the registered driver DLL; a missing value is an
+    // error before the sidecar child is spawned or a certificate is minted.
+    let is_dm = matches!(transport_choice, TransportChoice::Dm);
+    if is_dm {
+        dm::require_environment_dll()?;
+    }
+    let connection_text = connection_text(transport_choice, options.dsn.as_deref());
+
     // The command server appends the TLS flags and waits for the child's
     // listening line; a spawn or startup failure is a runtime error.
     let server = GrpcCommandServer::start(command)?;
@@ -75,6 +85,10 @@ pub fn run(options: &Options) -> Result<u8, String> {
             dll_trust = Some(DllTrustRootsGuard::install_for(path, &certificate)?);
             Box::new(client::Dll::load(path)?)
         }
+        TransportChoice::Dm => {
+            dll_trust = Some(DllTrustRootsGuard::for_environment(&certificate)?);
+            Box::new(dm::client::Dm::load()?)
+        }
     };
 
     let fixture = DriverConfigFixture::new();
@@ -90,12 +104,19 @@ pub fn run(options: &Options) -> Result<u8, String> {
     machine_tag.target = Some("sidecar".to_owned());
     machine_tag.transport = Some(transport_choice.name().to_owned());
     machine_tag.sidecar = Some(command.to_owned());
+    if is_dm {
+        machine_tag.dm_version = Some(dm::registry::dm_version());
+        machine_tag.driver_registered = Some(dm::registry::driver_registered(
+            options.dsn.as_deref().expect("--dm requires --dsn"),
+        ));
+    }
 
     // A failed ODBC call aborts the phase run as an error, not an unwind, so
     // the process exits 1 and the guards below still drop to reap the child.
     let samples = capture_panic(|| {
         workload::run(
             transport.as_ref(),
+            &connection_text,
             options.iterations,
             options.warmup,
             options.environments,

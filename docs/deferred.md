@@ -64,6 +64,22 @@ driver behavior to resolve an item silently.
 - Needed: none for the Java epic's current acceptance bar; owner scheduling
   only.
 
+### 2026-12-13 — Nightly Driver Manager perf job starts report-only — open
+- Found by: architect, while `0-perf-dm` (nightly Driver Manager perf job)
+- Observed: `docs/adr/0016-performance-benchmarking.md` §5 now schedules a
+  non-required `Driver Manager perf (nightly)` job that runs `--target mock
+  --dm` and `--target sidecar --dm` with `scripts/perf.ps1 -Dm -Provision`,
+  machine-tagged with `dm_version` and `driver_registered`. This task checks in
+  no `tools/perf/baselines/<target>-dm.json` and passes no `-Compare`/`-Enforce`
+  (the lane has no driver registration), so the job runs report-only and
+  publishes the JSON reports and stderr logs as artifacts.
+- Expected: ADR 0016 §4/§5 and the 20-consecutive-green-enforced-run promotion
+  rule; a DM baseline is reviewed like any other machine-tagged baseline, and
+  `dm_version` follows the `windows-latest` image.
+- Needed: the owner decides when to check in reviewed DM baselines and whether
+  the nightly job is promoted to an enforced or required check. Until then the
+  job stays report-only and no DM number gates.
+
 ### 2026-12-13 — Java epic — scheduled
 - Found by: architect, while `0-java-normalized-catalog` (owner decision 2026-12-13)
 - Observed: the Java sample is the strict showcase and performance target

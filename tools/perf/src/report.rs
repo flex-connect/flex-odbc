@@ -214,7 +214,8 @@ pub fn parse_baseline(text: &str) -> Result<Baseline, String> {
 ///
 /// `matched` is true only when every key the baseline tag records equals the
 /// current tag's value and every optional key the current tag records
-/// (`target`, `transport`, `sidecar`) is present and equal in the baseline tag.
+/// (`target`, `transport`, `sidecar`, `dm_version`, `driver_registered`) is
+/// present and equal in the baseline tag.
 /// A mismatch produces no phase entries and never gates.
 pub fn compare(current: &MachineTag, phases: &[PhaseReport], baseline: &Baseline) -> Comparison {
     let current_tag = serde_json::to_value(current).expect("the machine tag serializes");
@@ -223,13 +224,18 @@ pub fn compare(current: &MachineTag, phases: &[PhaseReport], baseline: &Baseline
             .get(key)
             .is_some_and(|actual| actual == expected)
     });
-    let optional_matches =
-        ["target", "transport", "sidecar"]
-            .iter()
-            .all(|key| match current_tag.get(*key) {
-                Some(actual) => baseline.machine_tag.get(*key) == Some(actual),
-                None => true,
-            });
+    let optional_matches = [
+        "target",
+        "transport",
+        "sidecar",
+        "dm_version",
+        "driver_registered",
+    ]
+    .iter()
+    .all(|key| match current_tag.get(*key) {
+        Some(actual) => baseline.machine_tag.get(*key) == Some(actual),
+        None => true,
+    });
     if !(keys_match && optional_matches) {
         return Comparison {
             matched: false,
@@ -794,6 +800,153 @@ mod tests {
         mock_current.transport = Some("library".to_owned());
         assert!(!compare(&mock_current, &phases, &sidecar_baseline).matched);
         assert!(!compare(&tag(), &phases, &sidecar_baseline).matched);
+    }
+
+    fn dm_tag(target: &str) -> MachineTag {
+        let mut tag = tag();
+        tag.target = Some(target.to_owned());
+        tag.transport = Some("dm".to_owned());
+        tag.dm_version = Some("10.0.19041.1".to_owned());
+        tag.driver_registered = Some(true);
+        tag
+    }
+
+    #[test]
+    fn dm_report_round_trip() {
+        let mut report = sample_report();
+        report.mode = "mock".to_owned();
+        report.target = Some("mock".to_owned());
+        report.transport = Some("dm".to_owned());
+        report.machine_tag = dm_tag("mock");
+
+        let value = serde_json::to_value(&report).expect("report serializes");
+        let object = value.as_object().expect("an object");
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "cargo_profile",
+                "generated_at",
+                "iterations",
+                "machine_tag",
+                "mode",
+                "phases",
+                "schema",
+                "target",
+                "transport",
+                "warmup",
+            ]
+        );
+        assert_eq!(value["transport"], "dm");
+        assert_eq!(value["machine_tag"]["target"], "mock");
+        assert_eq!(value["machine_tag"]["transport"], "dm");
+        assert_eq!(value["machine_tag"]["dm_version"], "10.0.19041.1");
+        assert_eq!(value["machine_tag"]["driver_registered"], true);
+        assert!(!object.contains_key("sidecar"));
+
+        let decoded: Report = serde_json::from_value(value).expect("report deserializes");
+        assert_eq!(decoded.transport.as_deref(), Some("dm"));
+        assert_eq!(
+            decoded.machine_tag.dm_version.as_deref(),
+            Some("10.0.19041.1")
+        );
+        assert_eq!(decoded.machine_tag.driver_registered, Some(true));
+
+        // A sidecar DM report adds the `sidecar` members.
+        let mut side = report.clone();
+        side.mode = "sidecar".to_owned();
+        side.target = Some("sidecar".to_owned());
+        side.sidecar = Some(SIDECAR_COMMAND.to_owned());
+        side.machine_tag = dm_tag("sidecar");
+        side.machine_tag.sidecar = Some(SIDECAR_COMMAND.to_owned());
+        let value = serde_json::to_value(&side).expect("report serializes");
+        assert_eq!(value["sidecar"], SIDECAR_COMMAND);
+        assert_eq!(value["machine_tag"]["sidecar"], SIDECAR_COMMAND);
+        assert_eq!(value["machine_tag"]["dm_version"], "10.0.19041.1");
+
+        // A linked or built DLL report carries neither DM member.
+        for transport in ["library", "dll"] {
+            let mut report = sample_report();
+            report.mode = "mock".to_owned();
+            report.target = Some("mock".to_owned());
+            report.transport = Some(transport.to_owned());
+            report.machine_tag.target = Some("mock".to_owned());
+            report.machine_tag.transport = Some(transport.to_owned());
+            let value = serde_json::to_value(&report).expect("report serializes");
+            let machine_tag = value["machine_tag"].as_object().expect("a machine tag");
+            assert!(!machine_tag.contains_key("dm_version"));
+            assert!(!machine_tag.contains_key("driver_registered"));
+        }
+
+        // A local report has no `transport` member.
+        let local = serde_json::to_value(sample_report()).expect("report serializes");
+        assert!(
+            !local
+                .as_object()
+                .expect("an object")
+                .contains_key("transport")
+        );
+    }
+
+    #[test]
+    fn comparison_dm_fence() {
+        let phases = vec![phase("mock.connect", 1.0)];
+        let current = dm_tag("mock");
+
+        let mut dm_baseline = baseline(50.0, 100.0);
+        dm_baseline
+            .machine_tag
+            .insert("target".to_owned(), Value::String("mock".to_owned()));
+        dm_baseline
+            .machine_tag
+            .insert("transport".to_owned(), Value::String("dm".to_owned()));
+        dm_baseline.machine_tag.insert(
+            "dm_version".to_owned(),
+            Value::String("10.0.19041.1".to_owned()),
+        );
+        dm_baseline
+            .machine_tag
+            .insert("driver_registered".to_owned(), Value::Bool(true));
+        assert!(compare(&current, &phases, &dm_baseline).matched);
+
+        let mut library_baseline = dm_baseline.clone();
+        library_baseline
+            .machine_tag
+            .insert("transport".to_owned(), Value::String("library".to_owned()));
+
+        let mut sidecar_baseline = dm_baseline.clone();
+        sidecar_baseline
+            .machine_tag
+            .insert("target".to_owned(), Value::String("sidecar".to_owned()));
+        sidecar_baseline.machine_tag.insert(
+            "sidecar".to_owned(),
+            Value::String(SIDECAR_COMMAND.to_owned()),
+        );
+
+        let mut old_version = dm_baseline.clone();
+        old_version.machine_tag.insert(
+            "dm_version".to_owned(),
+            Value::String("10.0.17763.1".to_owned()),
+        );
+
+        let mut not_registered = dm_baseline.clone();
+        not_registered
+            .machine_tag
+            .insert("driver_registered".to_owned(), Value::Bool(false));
+
+        for baseline in [
+            baseline(50.0, 100.0),
+            library_baseline,
+            sidecar_baseline,
+            old_version,
+            not_registered,
+        ] {
+            let comparison = compare(&current, &phases, &baseline);
+            assert!(!comparison.matched);
+            assert!(comparison.phases.is_empty());
+            assert_eq!(enforced_exit(&comparison, true), 0);
+        }
     }
 
     #[test]

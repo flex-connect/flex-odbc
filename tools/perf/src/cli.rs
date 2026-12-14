@@ -14,11 +14,13 @@ pub enum Target {
     Sidecar,
 }
 
-/// The transport a mock run drives.
+/// The transport a mock or sidecar run drives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransportChoice {
     Library,
     Dll(PathBuf),
+    /// The in-process Driver Manager (`odbc32.dll`), selected by `--dm`.
+    Dm,
 }
 
 impl TransportChoice {
@@ -27,6 +29,7 @@ impl TransportChoice {
         match self {
             Self::Library => "library",
             Self::Dll(_) => "dll",
+            Self::Dm => "dm",
         }
     }
 }
@@ -41,6 +44,8 @@ pub struct Options {
     pub enforce: bool,
     pub target: Target,
     pub transport: Option<TransportChoice>,
+    /// The DSN name `--dm` passes to the Driver Manager as `DSN=<dsn>;`.
+    pub dsn: Option<String>,
     /// The bare sidecar command line `--target sidecar` spawns and extends
     /// with the TLS flags.
     pub sidecar_command: Option<String>,
@@ -83,6 +88,8 @@ where
     let mut target: Option<String> = None;
     let mut library = false;
     let mut dll: Option<PathBuf> = None;
+    let mut dm = false;
+    let mut dsn: Option<String> = None;
     let mut sidecar_command: Option<String> = None;
     let mut iterations: Option<usize> = None;
     let mut warmup: Option<usize> = None;
@@ -143,6 +150,25 @@ where
                 let value = next_value(&args, &mut index, "--dll")?;
                 dll = Some(PathBuf::from(value));
             }
+            "--dm" => {
+                if dm {
+                    return Err("--dm may appear only once".to_owned());
+                }
+                dm = true;
+            }
+            "--dsn" => {
+                if dsn.is_some() {
+                    return Err("--dsn may appear only once".to_owned());
+                }
+                let value = next_value(&args, &mut index, "--dsn")?;
+                let text = value
+                    .to_str()
+                    .ok_or_else(|| "--dsn requires a name".to_owned())?;
+                if text.trim().is_empty() {
+                    return Err("--dsn requires a non-empty name".to_owned());
+                }
+                dsn = Some(text.to_owned());
+            }
             "--iterations" => {
                 if iterations.is_some() {
                     return Err("--iterations may appear only once".to_owned());
@@ -191,14 +217,9 @@ where
                 }
                 enforce = true;
             }
-            "--dm" => return Err("--dm is not implemented".to_owned()),
             _ => return Err(format!("unknown argument {flag:?}")),
         }
         index += 1;
-    }
-
-    if enforce && compare.is_none() {
-        return Err("--enforce requires --compare".to_owned());
     }
 
     if local {
@@ -211,6 +232,12 @@ where
         if dll.is_some() {
             return Err("--dll is not valid with --local".to_owned());
         }
+        if dm {
+            return Err("--dm is not valid with --local".to_owned());
+        }
+        if dsn.is_some() {
+            return Err("--dsn is not valid with --local".to_owned());
+        }
         if sidecar_command.is_some() {
             return Err("--sidecar is not valid with --local".to_owned());
         }
@@ -222,6 +249,9 @@ where
                 "--environments is valid only with --target mock or --target sidecar".to_owned(),
             );
         }
+        if enforce && compare.is_none() {
+            return Err("--enforce requires --compare".to_owned());
+        }
         return Ok(Parsed::Run(Options {
             iterations: iterations.unwrap_or(DEFAULT_ITERATIONS),
             warmup: warmup.unwrap_or(DEFAULT_WARMUP),
@@ -230,6 +260,7 @@ where
             enforce,
             target: Target::Local,
             transport: None,
+            dsn: None,
             sidecar_command: None,
             scan_rows: DEFAULT_SCAN_ROWS,
             environments: DEFAULT_ENVIRONMENTS,
@@ -239,6 +270,12 @@ where
     let Some(target_name) = target.as_deref() else {
         return Err("--local or --target mock or --target sidecar is required".to_owned());
     };
+    if dsn.is_some() && !dm {
+        return Err("--dsn requires --dm".to_owned());
+    }
+    if dm && dsn.is_none() {
+        return Err("--dm requires --dsn".to_owned());
+    }
     match target_name {
         "mock" => {
             if sidecar_command.is_some() {
@@ -259,20 +296,24 @@ where
             ));
         }
     }
-    let transport = match (library, dll) {
-        (true, None) => TransportChoice::Library,
-        (false, Some(path)) => TransportChoice::Dll(path),
-        (false, None) => {
+    let transport = match (library, dll.is_some(), dm) {
+        (true, false, false) => TransportChoice::Library,
+        (false, true, false) => TransportChoice::Dll(dll.expect("--dll is set")),
+        (false, false, true) => TransportChoice::Dm,
+        (false, false, false) => {
             return Err(format!(
-                "--target {target_name} requires exactly one of --library or --dll"
+                "--target {target_name} requires exactly one of --library, --dll, or --dm"
             ));
         }
-        (true, Some(_)) => {
+        _ => {
             return Err(format!(
-                "--target {target_name} accepts only one of --library or --dll"
+                "--target {target_name} accepts only one of --library, --dll, or --dm"
             ));
         }
     };
+    if enforce && compare.is_none() {
+        return Err("--enforce requires --compare".to_owned());
+    }
     let target = match target_name {
         "sidecar" => Target::Sidecar,
         _ => Target::Mock,
@@ -286,6 +327,7 @@ where
         enforce,
         target,
         transport: Some(transport),
+        dsn,
         sidecar_command,
         scan_rows: scan_rows.unwrap_or(DEFAULT_SCAN_ROWS),
         environments: environments.unwrap_or(DEFAULT_ENVIRONMENTS),

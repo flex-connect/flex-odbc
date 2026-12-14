@@ -15,9 +15,11 @@ on:
   # The dependency scan also runs weekly; change detection runs there too so it
   # can report the sweep as having no documentation-only diff. Every other job
   # is guarded with `github.event_name != 'schedule'` so the sweep does not
-  # rebuild the world.
+  # rebuild the world. The nightly cron runs the report-only Driver Manager
+  # performance job.
   schedule:
     - cron: "17 4 * * 1"
+    - cron: "47 3 * * *"
 
 permissions:
   contents: read
@@ -90,8 +92,9 @@ jobs:
     needs: changes
     # A documentation-only diff cannot change Cargo.lock. The weekly sweep has
     # no diff base, so change detection reports it as code and the scan runs.
+    # The nightly Driver Manager perf cron skips the scan.
     # A skipped required check counts as a pass for branch protection.
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'schedule' || github.event.schedule == '17 4 * * 1')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -545,3 +548,76 @@ jobs:
           sidecar-prefix: 'java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar'
           sidecar-path: 'samples\java-sample\target\java-sidecar.jar'
           case: 'country_revenue,customer_types,order_types'
+
+  # Report-only and non-required: the nightly Driver Manager perf run publishes
+  # machine-tagged reports for later promotion (ADR 0016 §5). It is the only
+  # job on the nightly cron.
+  perf_dm_nightly:
+    name: Driver Manager perf (nightly)
+    needs: changes
+    if: github.event.schedule == '47 3 * * *'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+
+      - name: Assert elevated runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+              throw "the Driver Manager perf job requires an elevated runner to register the driver in HKLM"
+          }
+
+      # The registered driver must carry the ADR 0008 decision 11 trust seam.
+      - name: Build test DLL
+        run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
+
+      - name: Build the performance benchmark
+        run: cargo build -p flex-odbc-perf
+
+      - name: Install Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Build the Java sidecar
+        run: mvn -B -q -f samples/java-sample/pom.xml package -DskipTests
+
+      - name: Benchmark the mock target over the Driver Manager
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path target\perf | Out-Null
+          & pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\mock-dm.json 2>&1 |
+              Tee-Object -FilePath target\perf\mock-dm.log
+          if ($LASTEXITCODE -ne 0) { throw "the mock Driver Manager perf run failed ($LASTEXITCODE)" }
+
+      - name: Benchmark the Java/H2 target over the Driver Manager
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path target\perf | Out-Null
+          & pwsh -NoProfile -File .\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup -Out target\perf\java-h2-dm.json 2>&1 |
+              Tee-Object -FilePath target\perf\java-h2-dm.log
+          if ($LASTEXITCODE -ne 0) { throw "the Java/H2 Driver Manager perf run failed ($LASTEXITCODE)" }
+
+      - name: Upload the Driver Manager perf reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: perf-dm-reports
+          path: |
+            target/perf/mock-dm.json
+            target/perf/java-h2-dm.json
+            target/perf/*-dm.log
+          if-no-files-found: warn
