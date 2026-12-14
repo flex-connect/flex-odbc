@@ -708,7 +708,7 @@ finding that supersedes it. Evidence is at base `9468c314`.
 | D41 | decided/fixed | fixed | ADR 0003:29 past tense, decision 2 statement-owned (`:70-99`), amendment at `:95`; no `Query` type in `sdk/src`. |
 | D42 | fixed (re-drifted) | re-drifted | Agent/skill list now omits two skills; **D76**. |
 | D43 | fixed | fixed | Wire rule lists `set_attribute`/`get_attribute`/`free_cursor`/`more_results` and reply `attribute`. |
-| D44 | fixed (re-drifted) | re-drifted | `free_cursor`, `SQLMoreResults`, and 61 ids hold, but the export count is 92; **D54**. |
+| D44 | fixed (re-drifted) | re-drifted | `free_cursor` and `SQLMoreResults` hold, but the supported-id count (61→64) and export count (89→92) re-drifted; **D54**. |
 | D45 | fixed | fixed | `odbc-behavior.md:197,353-354,397-398` states the ADR 0012 split. |
 | D46 | fixed | fixed | `sidecar-guide.md:630-631` malformed catalog → `HY000`. |
 | D47 | fixed | fixed | `conformance-matrix.md:148-166` has no "not yet hardened" bullet. |
