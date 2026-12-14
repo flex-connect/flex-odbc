@@ -385,7 +385,7 @@ The test tiers are:
 | Client simulator | `tools/client-simulator/src/**` | 52 | Trace parsing, fixture building, scenario manifest, bind extraction, dispatch, SQL selection, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 10 | Synthetic interleaved trace and hermetic Power BI Import and DirectQuery fixture replays |
 | C# sample | `samples/csharp-sample/test` | 90 | Envelope routing, the reduced CSV starter and marker scan, and the gRPC server |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 214 | Envelope routing, the CSV and H2 backends, backend selection, parameter substitution, and the gRPC server |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 213 | Envelope routing, the CSV and H2 backends, backend selection, parameter substitution, and the gRPC server |
 
 `docs/conformance-matrix.md` maps each of the 92 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
