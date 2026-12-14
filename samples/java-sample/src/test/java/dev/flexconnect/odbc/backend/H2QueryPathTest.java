@@ -15,6 +15,7 @@ import dev.flexconnect.odbc.model.ColumnSpec;
 import dev.flexconnect.odbc.model.DataCell;
 import dev.flexconnect.odbc.model.DataPage;
 import dev.flexconnect.odbc.model.DataRow;
+import dev.flexconnect.odbc.model.DecimalValue;
 import dev.flexconnect.odbc.model.ForeignKeyCatalog;
 import dev.flexconnect.odbc.model.ForeignKeyFilters;
 import dev.flexconnect.odbc.model.PrimaryKeyCatalog;
@@ -33,14 +34,17 @@ import dev.flexconnect.odbc.model.TableCatalog;
 import dev.flexconnect.odbc.model.TableFilters;
 import dev.flexconnect.odbc.model.TablePrivilegeFilters;
 import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
+import dev.flexconnect.odbc.model.TimestampValue;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.support.TestData;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -265,11 +269,11 @@ class H2QueryPathTest {
             assertEquals(QueryCatalog.lookup(sql).schema(), result.schema());
             assertTrue(result.page().rows().isEmpty());
 
-            // The raw bracketed spelling is not a catalog key: no fallback.
-            BackendException raw = assertThrows(BackendException.class,
-                () -> statement.execute(
-                    "select name as [" + alias + "] from customers where 1 = 0", MAX_ROWS));
-            assertEquals("HYC00", raw.sqlState());
+            // The raw bracketed spelling is not a catalog key, so it executes on
+            // H2 as received; H2 parses `[...]` as array indexing and rejects it
+            // with its own SQLSTATE, never the old catalog-miss HYC00.
+            assertRejectedByH2(statement,
+                "select name as [" + alias + "] from customers where 1 = 0");
         } finally {
             backend.close();
         }
@@ -327,14 +331,160 @@ class H2QueryPathTest {
     }
 
     @Test
-    void unknownQueryIsHyc00() throws BackendException {
+    void unknownTableFailsWithTheH2SqlState() throws BackendException {
         H2Backend backend = H2Backend.load(TestData.dataDir());
         try (Connection connection = factory(backend).connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
+            // The unknown table is not a catalog miss any more: the text reaches
+            // H2 and reports H2's table-not-found SQLSTATE, not HYC00.
             BackendException error = assertThrows(BackendException.class,
                 () -> statement.execute("select * from nowhere", MAX_ROWS));
-            assertEquals("HYC00", error.sqlState());
+            assertEquals("42S02", error.sqlState());
             assertFalse(error.getMessage().isEmpty());
+        } finally {
+            backend.close();
+        }
+    }
+
+    @Test
+    void arbitrarySelectMetadataComesFromJdbc() throws BackendException {
+        String sql = "select customer_id as customer_ref, name as customer_name"
+            + " from customers order by customer_id";
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING);
+                Statement statement = connection.createStatement()) {
+            QueryResult first = statement.execute(sql, MAX_ROWS);
+
+            // No catalog entry, so the descriptor comes from JDBC's
+            // ResultSetMetaData: getColumnLabel plus the java.sql.Types map.
+            assertEquals(new ResultSchema(List.of(
+                new ColumnSpec("customer_ref", 4, 32, 0, false),
+                new ColumnSpec("customer_name", 12, 64, 0, false))), first.schema());
+            assertEquals(first.schema(), statement.schema());
+            assertEquals(List.of(
+                DataRow.of(DataCell.integer(1), DataCell.text("Alice")),
+                DataRow.of(DataCell.integer(2), DataCell.text("Bob"))), first.page().rows());
+            assertTrue(first.page().hasMore());
+
+            DataPage second = statement.fetch(MAX_ROWS);
+            assertEquals(List.of(
+                DataRow.of(DataCell.integer(3), DataCell.text("Carol")),
+                DataRow.of(DataCell.integer(4), DataCell.text("Dan"))), second.rows());
+            assertTrue(second.hasMore());
+
+            DataPage third = statement.fetch(MAX_ROWS);
+            assertEquals(List.of(
+                DataRow.of(DataCell.integer(5), DataCell.text("Eve")),
+                DataRow.of(DataCell.integer(6), DataCell.text("Frank"))), third.rows());
+            assertFalse(third.hasMore());
+            assertEquals(DataPage.EMPTY, statement.fetch(MAX_ROWS));
+        } finally {
+            backend.close();
+        }
+    }
+
+    @Test
+    void arbitrarySelectMapsJdbcTypesToWireTypes() throws BackendException {
+        String sql = "select cast(1 as bigint) as big, cast(1 as smallint) as small,"
+            + " cast(1 as tinyint) as tiny, cast(1.5 as real) as r,"
+            + " cast('ab' as char(2)) as ch, cast(1 as numeric(10,2)) as num,"
+            + " cast(x'0102' as varbinary(2)) as vb,"
+            + " timestamp '2024-01-02 03:04:05.123' as ts,"
+            + " cast(1 as boolean) as b";
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING);
+                Statement statement = connection.createStatement()) {
+            QueryResult result = statement.execute(sql, MAX_ROWS);
+
+            assertEquals(new ResultSchema(List.of(
+                new ColumnSpec("big", -5, 64, 0, true),
+                new ColumnSpec("small", 5, 16, 0, true),
+                new ColumnSpec("tiny", -6, 8, 0, true),
+                new ColumnSpec("r", 7, 24, 0, true),
+                new ColumnSpec("ch", 1, 2, 0, true),
+                new ColumnSpec("num", 3, 10, 2, true),
+                new ColumnSpec("vb", -3, 2, 0, true),
+                new ColumnSpec("ts", 93, 29, 0, true),
+                new ColumnSpec("b", -7, 1, 0, true))), result.schema());
+
+            assertEquals(1, result.page().rows().size());
+            DataRow row = result.page().rows().get(0);
+            assertEquals(DataCell.integer(1), row.cells().get(0));
+            assertEquals(DataCell.integer(1), row.cells().get(1));
+            assertEquals(DataCell.integer(1), row.cells().get(2));
+            assertEquals(DataCell.real(1.5), row.cells().get(3));
+            assertEquals(DataCell.text("ab"), row.cells().get(4));
+            assertEquals(DataCell.decimal(new DecimalValue(100, 2)), row.cells().get(5));
+            DataCell.BinaryCell binary =
+                assertInstanceOf(DataCell.BinaryCell.class, row.cells().get(6));
+            assertArrayEquals(new byte[] {0x01, 0x02}, binary.value());
+            assertEquals(DataCell.timestamp(
+                new TimestampValue(2024, 1, 2, 3, 4, 5, 123000000)), row.cells().get(7));
+            assertEquals(DataCell.bit(true), row.cells().get(8));
+        } finally {
+            backend.close();
+        }
+    }
+
+    @Test
+    void arbitraryAggregatesReturnJdbcMetadataAndValues() throws BackendException {
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING);
+                Statement statement = connection.createStatement()) {
+            QueryResult count = statement.execute(
+                "select count(*) as n from customers", MAX_ROWS);
+            assertEquals(new ResultSchema(List.of(
+                new ColumnSpec("n", -5, 64, 0, true))), count.schema());
+            assertEquals(List.of(DataRow.of(DataCell.integer(6))), count.page().rows());
+            assertFalse(count.page().hasMore());
+
+            QueryResult sum = statement.execute(
+                "select sum(credit_limit) as total from customers", MAX_ROWS);
+            assertEquals(new ResultSchema(List.of(
+                new ColumnSpec("total", 3, 20, 2, true))), sum.schema());
+            assertEquals(List.of(
+                DataRow.of(DataCell.decimal(new DecimalValue(1900125, 2)))),
+                sum.page().rows());
+
+            QueryResult grouped = statement.execute(
+                "select country, sum(credit_limit) as total from customers"
+                    + " group by country order by country", MAX_ROWS);
+            assertEquals(new ResultSchema(List.of(
+                new ColumnSpec("country", 12, 2, 0, false),
+                new ColumnSpec("total", 3, 20, 2, true))), grouped.schema());
+            List<DataRow> rows = new ArrayList<>(grouped.page().rows());
+            assertTrue(grouped.page().hasMore());
+            DataPage next = statement.fetch(MAX_ROWS);
+            assertFalse(next.hasMore());
+            rows.addAll(next.rows());
+            assertEquals(List.of(
+                DataRow.of(DataCell.text("CA"), DataCell.decimal(new DecimalValue(750000, 2))),
+                DataRow.of(DataCell.text("DE"), DataCell.decimal(new DecimalValue(100000, 2))),
+                DataRow.of(DataCell.text("FR"), DataCell.decimal(new DecimalValue(300075, 2))),
+                DataRow.of(DataCell.text("US"), DataCell.decimal(new DecimalValue(750050, 2)))),
+                rows);
+        } finally {
+            backend.close();
+        }
+    }
+
+    @Test
+    void recognizedFixtureQueryKeepsItsCatalogSchema() throws BackendException {
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING);
+                Statement statement = connection.createStatement()) {
+            // The arbitrary fallback does not widen to catalog keys: only the
+            // unrecognised text takes JDBC metadata, while the recognised query
+            // keeps the catalog's WVARCHAR(64).
+            QueryResult arbitrary = statement.execute(
+                "select name from customers", MAX_ROWS);
+            assertEquals(12, arbitrary.schema().columns().get(0).typeCode());
+
+            String catalogKey = "select name from customers order by customer_id";
+            QueryResult catalog = statement.execute(catalogKey, MAX_ROWS);
+            assertEquals(QueryCatalog.lookup(catalogKey).schema(), catalog.schema());
+            assertEquals(new ResultSchema(List.of(
+                new ColumnSpec("name", -9, 64, 0, false))), catalog.schema());
         } finally {
             backend.close();
         }

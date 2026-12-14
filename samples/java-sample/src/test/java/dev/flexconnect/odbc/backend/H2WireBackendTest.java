@@ -451,18 +451,18 @@ class H2WireBackendTest {
         assertEquals("08003", backend.execDirect(99, 1, "select 1", 0).getSqlState());
     }
 
-    /** A statement outside the one catalog is an execute-path miss (ADR 0017). */
-    private static void assertCatalogMiss(OperationResponse reply) {
+    /** A text with no catalog entry reaches H2, so its failure is not HYC00. */
+    private static void assertReachesH2Failure(OperationResponse reply) {
         assertFalse(reply.getSuccess());
-        assertEquals("HYC00", reply.getSqlState(), reply.getErrorMessage());
-        assertFalse(reply.getErrorMessage().isEmpty(), "a catalog miss carries a diagnostic");
+        assertEquals(5, reply.getSqlState().length(), reply.getSqlState());
+        assertNotEquals("HYC00", reply.getSqlState());
+        assertFalse(reply.getErrorMessage().isEmpty(), "an H2 failure carries a diagnostic");
         assertNotEquals("IM001", reply.getSqlState());
-        assertNotEquals("HY000", reply.getSqlState());
-        assertFalse(reply.hasResult(), "a catalog miss returns no result");
+        assertFalse(reply.hasResult(), "a failed execution returns no result");
     }
 
     @Test
-    void execDirectMatchesOnlyTheNormalizedCatalog() {
+    void execDirectRunsUnnormalizedTextOnH2() {
         Connected fixture = connected();
         // The host normalizer rewrites a bracketed identifier to a double-quoted
         // one; the catalog stores only that ANSI output (ADR 0017 §3). Built from
@@ -484,23 +484,32 @@ class H2WireBackendTest {
             assertEquals(64L, normalized.getResult().getColumns(0).getColumnSize());
             assertTrue(normalized.getPage().getRowsList().isEmpty());
 
-            // The raw bracketed spelling reaching the backend unnormalized is a
-            // miss, never a raw fallback.
-            assertCatalogMiss(fixture.backend().execDirect(
+            // The raw bracketed spelling is not a catalog key, so it executes on
+            // H2 as received; H2 rejects `[...]` with its own SQLSTATE.
+            assertReachesH2Failure(fixture.backend().execDirect(
                 fixture.connectionId(),
                 1,
                 "select name as [" + alias + "] from customers where 1 = 0",
                 0));
         }
 
-        // A plain `TOP` and a `{ fn convert(...) }` escape are host-normalizer
-        // rewrites; if one reaches the backend unnormalized it is a miss.
-        assertCatalogMiss(fixture.backend().execDirect(
+        // `TOP` is not a catalog key, but H2 accepts it, so the fallback serves
+        // JDBC-derived metadata: VARCHAR 12, not the catalog's WVARCHAR -9.
+        OperationResponse top = fixture.backend().execDirect(
             fixture.connectionId(),
             1,
             "select top 1 name from customers order by customer_id",
-            0));
-        assertCatalogMiss(fixture.backend().execDirect(
+            0);
+        assertTrue(top.getSuccess(), top.getSqlState());
+        assertEquals("name", top.getResult().getColumns(0).getName());
+        assertEquals(12, top.getResult().getColumns(0).getTypeCode());
+        assertEquals(64L, top.getResult().getColumns(0).getColumnSize());
+        assertEquals(1, top.getPage().getRowsCount());
+        assertEquals("Alice", top.getPage().getRows(0).getCells(0).getValue().getText());
+
+        // A `{ fn convert(...) }` escape that reaches the backend unnormalized
+        // is not a catalog key; H2 rejects the raw spelling with its SQLSTATE.
+        assertReachesH2Failure(fixture.backend().execDirect(
             fixture.connectionId(),
             1,
             "select { fn convert(customer_id, SQL_INTEGER) } from customers",
@@ -508,7 +517,7 @@ class H2WireBackendTest {
     }
 
     @Test
-    void rejectsUnknownQueries() {
+    void unknownTableReachesH2() {
         Connected fixture = connected();
 
         OperationResponse response = fixture.backend().execDirect(
@@ -517,7 +526,184 @@ class H2WireBackendTest {
             "select * from nowhere",
             0);
 
-        assertCatalogMiss(response);
+        assertReachesH2Failure(response);
+        assertEquals("42S02", response.getSqlState());
+    }
+
+    @Test
+    void arbitrarySelectReturnsJdbcDerivedMetadata() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select customer_id as customer_ref, name as customer_name"
+                + " from customers order by customer_id",
+            0);
+
+        assertTrue(response.getSuccess(), response.getSqlState());
+        assertEquals(2, response.getResult().getColumnsCount());
+        assertEquals("customer_ref", response.getResult().getColumns(0).getName());
+        assertEquals(4, response.getResult().getColumns(0).getTypeCode());
+        assertEquals(32L, response.getResult().getColumns(0).getColumnSize());
+        assertEquals(0, response.getResult().getColumns(0).getDecimalDigits());
+        assertFalse(response.getResult().getColumns(0).getNullable());
+        assertEquals("customer_name", response.getResult().getColumns(1).getName());
+        assertEquals(12, response.getResult().getColumns(1).getTypeCode());
+        assertEquals(64L, response.getResult().getColumns(1).getColumnSize());
+        assertEquals(0, response.getResult().getColumns(1).getDecimalDigits());
+        assertFalse(response.getResult().getColumns(1).getNullable());
+        assertEquals(2, response.getPage().getRowsCount());
+        assertTrue(response.getPage().getHasMore());
+        assertEquals(1L, response.getPage().getRows(0).getCells(0).getValue().getInteger());
+        assertEquals("Alice", response.getPage().getRows(0)
+            .getCells(1).getValue().getText());
+    }
+
+    @Test
+    void arbitraryDmlReportsTheJdbcUpdateCount() {
+        Connected fixture = connected();
+
+        OperationResponse update = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "update customers set name = name where customer_id <= 4",
+            0);
+        assertTrue(update.getSuccess(), update.getSqlState());
+        assertTrue(update.hasAffectedRows());
+        assertEquals(4L, update.getAffectedRows());
+        assertFalse(update.hasResult());
+        assertFalse(update.hasPage());
+
+        OperationResponse insert = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "insert into customers (customer_id, name, country, created_at,"
+                + " credit_limit, active, rating) values (42, 'Zed', 'US',"
+                + " timestamp '2024-01-01 00:00:00', 10.00, true, 1.0)",
+            0);
+        assertTrue(insert.getSuccess(), insert.getSqlState());
+        assertTrue(insert.hasAffectedRows());
+        assertEquals(1L, insert.getAffectedRows());
+
+        // A zero-row DML reports an explicit zero count.
+        OperationResponse zero = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "delete from customers where customer_id = 99",
+            0);
+        assertTrue(zero.getSuccess(), zero.getSqlState());
+        assertTrue(zero.hasAffectedRows());
+        assertEquals(0L, zero.getAffectedRows());
+    }
+
+    @Test
+    void arbitraryDdlSucceedsWithoutACount() {
+        Connected fixture = connected();
+
+        OperationResponse ddl = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "create table arbitrary_ddl (id int not null, name varchar(20) null)",
+            0);
+
+        assertTrue(ddl.getSuccess(), ddl.getSqlState());
+        assertFalse(ddl.hasAffectedRows());
+        assertFalse(ddl.hasAffectedRowsUnavailable());
+        assertFalse(ddl.hasResult());
+        assertFalse(ddl.hasPage());
+    }
+
+    @Test
+    void arbitraryBatchServesEachResultOnAdvance() {
+        Connected fixture = connected();
+
+        OperationResponse first = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select count(*) as n from customers;"
+                + " update customers set name = name where customer_id <= 4;"
+                + " create table arbitrary_batch (id int not null)",
+            0);
+        assertTrue(first.getSuccess(), first.getSqlState());
+        assertEquals(1, first.getResult().getColumnsCount());
+        assertEquals("n", first.getResult().getColumns(0).getName());
+        assertEquals(-5, first.getResult().getColumns(0).getTypeCode());
+        assertEquals(1, first.getPage().getRowsCount());
+        assertEquals(6L, first.getPage().getRows(0).getCells(0).getValue().getInteger());
+
+        OperationResponse second =
+            fixture.backend().moreResults(fixture.connectionId(), 1, 0);
+        assertTrue(second.getSuccess(), second.getSqlState());
+        assertTrue(second.hasAffectedRows());
+        assertEquals(4L, second.getAffectedRows());
+
+        // The DDL item is a plain non-query: success with no count and no result.
+        OperationResponse third =
+            fixture.backend().moreResults(fixture.connectionId(), 1, 0);
+        assertTrue(third.getSuccess(), third.getSqlState());
+        assertFalse(third.hasAffectedRows());
+        assertFalse(third.hasAffectedRowsUnavailable());
+        assertFalse(third.hasResult());
+
+        OperationResponse exhausted =
+            fixture.backend().moreResults(fixture.connectionId(), 1, 0);
+        assertFalse(exhausted.getSuccess());
+        assertEquals(OperationStatus.OPERATION_STATUS_NO_DATA, exhausted.getStatus());
+    }
+
+    @Test
+    void preparedUnknownSelectReturnsJdbcMetadata() {
+        Connected fixture = connected();
+        String sql = "select customer_id as customer_ref, name as customer_name"
+            + " from customers order by customer_id";
+
+        OperationResponse prepared = fixture.backend().prepare(
+            fixture.connectionId(), 1, sql);
+        assertTrue(prepared.getSuccess());
+        // Prepare keeps today's behaviour: unrecognised SQL prepares with no
+        // metadata and defers validation to execute.
+        assertFalse(prepared.hasResult());
+
+        OperationResponse executed =
+            fixture.backend().execute(fixture.connectionId(), 1, 0);
+        assertTrue(executed.getSuccess(), executed.getSqlState());
+        assertEquals(2, executed.getResult().getColumnsCount());
+        assertEquals("customer_ref", executed.getResult().getColumns(0).getName());
+        assertEquals(4, executed.getResult().getColumns(0).getTypeCode());
+        assertEquals(32L, executed.getResult().getColumns(0).getColumnSize());
+        assertEquals("customer_name", executed.getResult().getColumns(1).getName());
+        assertEquals(12, executed.getResult().getColumns(1).getTypeCode());
+        assertEquals(64L, executed.getResult().getColumns(1).getColumnSize());
+        assertEquals(2, executed.getPage().getRowsCount());
+        assertEquals("Alice", executed.getPage().getRows(0)
+            .getCells(1).getValue().getText());
+    }
+
+    @Test
+    void wireCallEscapeServesTheCatalogRows() {
+        Connected fixture = connected();
+
+        OperationResponse first = fixture.backend().execDirect(
+            fixture.connectionId(), 1, "{call usp_customers}", 0);
+        assertTrue(first.getSuccess(), first.getSqlState());
+        assertEquals(2, first.getResult().getColumnsCount());
+        assertEquals("customer_id", first.getResult().getColumns(0).getName());
+        assertEquals(4, first.getResult().getColumns(0).getTypeCode());
+        assertEquals(10L, first.getResult().getColumns(0).getColumnSize());
+        assertEquals("name", first.getResult().getColumns(1).getName());
+        assertEquals(-9, first.getResult().getColumns(1).getTypeCode());
+        assertEquals(64L, first.getResult().getColumns(1).getColumnSize());
+        assertEquals(2, first.getPage().getRowsCount());
+        assertTrue(first.getPage().getHasMore());
+        assertEquals(1L, first.getPage().getRows(0).getCells(0).getValue().getInteger());
+        assertEquals("Alice", first.getPage().getRows(0)
+            .getCells(1).getValue().getText());
+
+        List<Row> rows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, first);
+        assertEquals(6, rows.size());
+        assertEquals("Frank", rows.get(5).getCells(1).getValue().getText());
     }
 
     @Test
@@ -929,11 +1115,11 @@ class H2WireBackendTest {
             .execute(fixture.connectionId(), 1, 0).getSqlState());
 
         // Unknown SQL prepares and surfaces its deferred error at execute,
-        // where a catalog miss is HYC00.
+        // where the text reaches H2 and H2 reports its SQLSTATE.
         assertTrue(fixture.backend().prepare(
             fixture.connectionId(), 1, "select * from missing_table").getSuccess());
         OperationResponse response = fixture.backend().execute(fixture.connectionId(), 1, 0);
-        assertCatalogMiss(response);
+        assertReachesH2Failure(response);
     }
 
     @Test
