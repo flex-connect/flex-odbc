@@ -3,9 +3,10 @@ package dev.flexconnect.odbc.model;
 import java.util.List;
 
 /**
- * The sample data source's primary-key catalog. It has no catalog or schema, so
- * {@code TABLE_CAT} and {@code TABLE_SCHEM} are NULL; the
- * {@code customers.customer_id} and {@code orders.order_id} keys are sequence 1.
+ * The sample data source's primary-key catalog. Both keys report the
+ * {@code flex_odbc_test} catalog and the {@code dbo} schema; the
+ * {@code customers.customer_id} and {@code orders.order_id} keys are sequence
+ * 1. The three filters are literal values.
  */
 public final class PrimaryKeyCatalog {
     private static final int SQL_SMALLINT = 5;
@@ -34,8 +35,10 @@ public final class PrimaryKeyCatalog {
 
     /** Apply the literal filters to the sample catalog. */
     public static List<DataRow> rows(PrimaryKeyFilters filters) {
-        // The sample has no catalog or schema, so only a null filter matches.
-        if (filters.catalog() != null || filters.schema() != null) {
+        // The table name is required; a null one selects no key.
+        if (filters.table() == null
+            || !literalMatches(filters.catalog(), TableCatalog.CATALOG)
+            || !literalMatches(filters.schema(), TableCatalog.SCHEMA)) {
             return List.of();
         }
         return SAMPLE_PRIMARY_KEYS.stream()
@@ -44,10 +47,14 @@ public final class PrimaryKeyCatalog {
             .toList();
     }
 
+    private static boolean literalMatches(String filter, String name) {
+        return filter == null || filter.equals(name);
+    }
+
     private static DataRow row(SamplePrimaryKey key) {
         return DataRow.of(
-            DataCell.NULL,
-            DataCell.NULL,
+            DataCell.text(TableCatalog.CATALOG),
+            DataCell.text(TableCatalog.SCHEMA),
             DataCell.text(key.table()),
             DataCell.text(key.column()),
             DataCell.integer(1),

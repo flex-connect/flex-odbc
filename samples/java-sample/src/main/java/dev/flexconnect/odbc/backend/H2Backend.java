@@ -174,8 +174,12 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
     }
 
     private static H2Backend build(SampleData data) {
+        // IGNORE_CATALOGS lets the three-part catalog-qualified sample text
+        // resolve against the unique in-memory database name; the database
+        // keeps its flex_odbc_<n> name.
         String url = "jdbc:h2:mem:" + NAME_PREFIX + NEXT_NAME.incrementAndGet()
-            + ";DATABASE_TO_LOWER=TRUE";
+            + ";DATABASE_TO_LOWER=TRUE"
+            + ";IGNORE_CATALOGS=TRUE";
         java.sql.Connection connection;
         try {
             connection = DriverManager.getConnection(url, USER, PASSWORD);

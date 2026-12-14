@@ -36,6 +36,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * byte-for-byte identical.
  */
 class H2WireBackendTest {
+    private static final String CATALOG = "flex_odbc_test";
+    private static final String SCHEMA = "dbo";
+
     private record Connected(H2Backend backend, long connectionId) {}
 
     private static Connected connected() {
@@ -1264,8 +1267,10 @@ class H2WireBackendTest {
         assertEquals("REMARKS", response.getResult().getColumns(4).getName());
         assertEquals(2, response.getPage().getRowsCount());
         assertFalse(response.getPage().getHasMore());
-        assertTrue(response.getPage().getRows(0).getCells(0).getNull());
-        assertTrue(response.getPage().getRows(0).getCells(1).getNull());
+        assertEquals(CATALOG,
+            response.getPage().getRows(0).getCells(0).getValue().getText());
+        assertEquals(SCHEMA,
+            response.getPage().getRows(0).getCells(1).getValue().getText());
         assertEquals("customers",
             response.getPage().getRows(0).getCells(2).getValue().getText());
         assertEquals("TABLE",
@@ -1310,21 +1315,52 @@ class H2WireBackendTest {
     }
 
     @Test
+    void getTablesCatalogAndSchemaAreSearchPatterns() {
+        Connected fixture = connected();
+
+        OperationResponse exact = fixture.backend().getTables(
+            fixture.connectionId(), 1, CATALOG, SCHEMA, null, null, 0);
+        assertEquals(2, exact.getPage().getRowsCount());
+        assertEquals(CATALOG,
+            exact.getPage().getRows(0).getCells(0).getValue().getText());
+        assertEquals(SCHEMA,
+            exact.getPage().getRows(0).getCells(1).getValue().getText());
+        // The connection allows one active statement at a time.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
+
+        OperationResponse patterns = fixture.backend().getTables(
+            fixture.connectionId(), 2, "flex%", "d%", null, null, 0);
+        assertEquals(2, patterns.getPage().getRowsCount());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 2).getSuccess());
+
+        assertTrue(fixture.backend().getTables(
+            fixture.connectionId(), 3, "other_catalog", null, null, null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 3).getSuccess());
+        assertTrue(fixture.backend().getTables(
+            fixture.connectionId(), 4, null, "other_schema", null, null, 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
     void getTablesTreatsAnEmptyFilterAsTheEmptyString() {
         Connected fixture = connected();
 
         OperationResponse emptyTable = fixture.backend().getTables(
             fixture.connectionId(), 1, null, null, "", null, 0);
         assertTrue(emptyTable.getPage().getRowsList().isEmpty());
+        // The connection allows one active statement at a time.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
 
-        // The sample has NULL catalog/schema, so any non-null filter is no
-        // match.
+        // A zero-length filter matches only an empty catalog or schema name;
+        // the wildcard filter matches the sample's identity.
         assertTrue(fixture.backend().getTables(
             fixture.connectionId(), 2, "", null, null, null, 0)
             .getPage().getRowsList().isEmpty());
-        assertTrue(fixture.backend().getTables(
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 2).getSuccess());
+        assertEquals(2, fixture.backend().getTables(
             fixture.connectionId(), 3, null, "%", null, null, 0)
-            .getPage().getRowsList().isEmpty());
+            .getPage().getRowsCount());
     }
 
     @Test
@@ -1384,8 +1420,8 @@ class H2WireBackendTest {
         List<Row> rows = collectColumns(
             fixture.backend(), fixture.connectionId(), 1, response);
         assertEquals(14, rows.size());
-        assertTrue(rows.get(0).getCells(0).getNull());
-        assertTrue(rows.get(0).getCells(1).getNull());
+        assertEquals(CATALOG, rows.get(0).getCells(0).getValue().getText());
+        assertEquals(SCHEMA, rows.get(0).getCells(1).getValue().getText());
         assertEquals("customers", rows.get(0).getCells(2).getValue().getText());
         assertEquals("customer_id", rows.get(0).getCells(3).getValue().getText());
         assertEquals(4, rows.get(0).getCells(4).getValue().getInteger());
@@ -1405,8 +1441,8 @@ class H2WireBackendTest {
         List<Row> rows = collectColumns(
             fixture.backend(), fixture.connectionId(), 1, response);
         assertEquals(1, rows.size());
-        assertTrue(rows.get(0).getCells(0).getNull());
-        assertTrue(rows.get(0).getCells(1).getNull());
+        assertEquals(CATALOG, rows.get(0).getCells(0).getValue().getText());
+        assertEquals(SCHEMA, rows.get(0).getCells(1).getValue().getText());
         assertEquals("customers", rows.get(0).getCells(2).getValue().getText());
         assertEquals("customer_id", rows.get(0).getCells(3).getValue().getText());
         assertEquals(1, rows.get(0).getCells(4).getValue().getInteger());
@@ -1419,10 +1455,33 @@ class H2WireBackendTest {
 
         assertTrue(fixture.backend().getPrimaryKeys(
             fixture.connectionId(), 1, null, null, "c%", 0).getPage().getRowsList().isEmpty());
+        // The connection allows one active statement at a time.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
         assertTrue(fixture.backend().getPrimaryKeys(
             fixture.connectionId(), 2, null, null, "", 0).getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 2).getSuccess());
+        assertEquals(1, fixture.backend().getPrimaryKeys(
+            fixture.connectionId(), 3, CATALOG, SCHEMA, "customers", 0)
+            .getPage().getRowsCount());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 3).getSuccess());
         assertTrue(fixture.backend().getPrimaryKeys(
-            fixture.connectionId(), 3, "flex_odbc_test", null, "customers", 0)
+            fixture.connectionId(), 4, "flex%", null, "customers", 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 4).getSuccess());
+        assertTrue(fixture.backend().getPrimaryKeys(
+            fixture.connectionId(), 5, null, "d%", "customers", 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 5).getSuccess());
+        assertTrue(fixture.backend().getPrimaryKeys(
+            fixture.connectionId(), 6, "other_catalog", SCHEMA, "customers", 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 6).getSuccess());
+        assertTrue(fixture.backend().getPrimaryKeys(
+            fixture.connectionId(), 7, CATALOG, "other_schema", "customers", 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 7).getSuccess());
+        assertTrue(fixture.backend().getPrimaryKeys(
+            fixture.connectionId(), 8, "", null, "customers", 0)
             .getPage().getRowsList().isEmpty());
     }
 
@@ -1734,12 +1793,12 @@ class H2WireBackendTest {
         List<Row> rows = collectColumns(
             fixture.backend(), fixture.connectionId(), 1, response);
         assertEquals(1, rows.size());
-        assertTrue(rows.get(0).getCells(0).getNull());
-        assertTrue(rows.get(0).getCells(1).getNull());
+        assertEquals(CATALOG, rows.get(0).getCells(0).getValue().getText());
+        assertEquals(SCHEMA, rows.get(0).getCells(1).getValue().getText());
         assertEquals("customers", rows.get(0).getCells(2).getValue().getText());
         assertEquals("customer_id", rows.get(0).getCells(3).getValue().getText());
-        assertTrue(rows.get(0).getCells(4).getNull());
-        assertTrue(rows.get(0).getCells(5).getNull());
+        assertEquals(CATALOG, rows.get(0).getCells(4).getValue().getText());
+        assertEquals(SCHEMA, rows.get(0).getCells(5).getValue().getText());
         assertEquals("orders", rows.get(0).getCells(6).getValue().getText());
         assertEquals("customer_id", rows.get(0).getCells(7).getValue().getText());
         assertEquals(1, rows.get(0).getCells(8).getValue().getInteger());
@@ -1767,13 +1826,51 @@ class H2WireBackendTest {
             fixture.connectionId(), 3, null, null, "c%", null, null, null, 0)
             .getPage().getRowsList().isEmpty());
         assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 3).getSuccess());
-        assertTrue(fixture.backend().getForeignKeys(
-            fixture.connectionId(), 4, null, null, null, null, "dbo", "orders", 0)
-            .getPage().getRowsList().isEmpty());
+        assertEquals(1, fixture.backend().getForeignKeys(
+            fixture.connectionId(), 4, null, null, null, null, SCHEMA, "orders", 0)
+            .getPage().getRowsCount());
         assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 4).getSuccess());
+        assertEquals(1, fixture.backend().getForeignKeys(
+            fixture.connectionId(), 5, CATALOG, SCHEMA, "customers", null, null, null, 0)
+            .getPage().getRowsCount());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 5).getSuccess());
+        assertEquals(1, fixture.backend().getForeignKeys(
+            fixture.connectionId(), 6, null, null, null, CATALOG, SCHEMA, "orders", 0)
+            .getPage().getRowsCount());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 6).getSuccess());
         assertTrue(fixture.backend().getForeignKeys(
-            fixture.connectionId(), 5, null, null, "orders", null, null, "customers", 0)
+            fixture.connectionId(), 7, "flex%", null, "customers", null, null, null, 0)
             .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 7).getSuccess());
+        assertTrue(fixture.backend().getForeignKeys(
+            fixture.connectionId(), 8, null, "d%", "customers", null, null, null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 8).getSuccess());
+        assertTrue(fixture.backend().getForeignKeys(
+            fixture.connectionId(), 9, "other_catalog", SCHEMA, "customers",
+            null, null, null, 0).getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 9).getSuccess());
+        assertTrue(fixture.backend().getForeignKeys(
+            fixture.connectionId(), 10, null, null, "orders", null, null, "customers", 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void threePartCatalogQualifiedSqlExecutes() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select customer_id from \"flex_odbc_test\".\"dbo\".\"customers\""
+                + " order by customer_id",
+            0);
+
+        assertTrue(response.getSuccess(), response.getErrorMessage());
+        assertEquals("customer_id", response.getResult().getColumns(0).getName());
+        assertEquals(2, response.getPage().getRowsCount());
+        assertEquals(1L,
+            response.getPage().getRows(0).getCells(0).getValue().getInteger());
     }
 
     @Test
@@ -1814,24 +1911,58 @@ class H2WireBackendTest {
     }
 
     @Test
+    void getColumnsCatalogIsLiteralAndSchemaIsAPattern() {
+        Connected fixture = connected();
+
+        OperationResponse exact = fixture.backend().getColumns(
+            fixture.connectionId(), 1, CATALOG, SCHEMA, null, null, 0);
+        List<Row> exactRows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, exact);
+        assertEquals(14, exactRows.size());
+        assertEquals(CATALOG, exactRows.get(0).getCells(0).getValue().getText());
+        assertEquals(SCHEMA, exactRows.get(0).getCells(1).getValue().getText());
+        // The connection allows one active statement at a time.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
+
+        OperationResponse schemaPattern = fixture.backend().getColumns(
+            fixture.connectionId(), 2, null, "d%", null, null, 0);
+        assertEquals(14, collectColumns(
+            fixture.backend(), fixture.connectionId(), 2, schemaPattern).size());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 2).getSuccess());
+
+        assertTrue(fixture.backend().getColumns(
+            fixture.connectionId(), 3, "flex%", null, null, null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 3).getSuccess());
+        assertTrue(fixture.backend().getColumns(
+            fixture.connectionId(), 4, null, "other_schema", null, null, 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
     void getColumnsTreatsAnEmptyFilterAsTheEmptyString() {
         Connected fixture = connected();
 
         assertTrue(fixture.backend().getColumns(
             fixture.connectionId(), 1, null, null, "", null, 0)
             .getPage().getRowsList().isEmpty());
+        // The connection allows one active statement at a time.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
         assertTrue(fixture.backend().getColumns(
             fixture.connectionId(), 2, null, null, "customers", "", 0)
             .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 2).getSuccess());
 
-        // The sample has NULL catalog/schema, so any non-null filter is no
-        // match.
+        // A zero-length catalog matches only an empty catalog name; the
+        // schema filter is a search pattern, so "%" matches the identity.
         assertTrue(fixture.backend().getColumns(
             fixture.connectionId(), 3, "", null, null, null, 0)
             .getPage().getRowsList().isEmpty());
-        assertTrue(fixture.backend().getColumns(
-            fixture.connectionId(), 4, null, "%", null, null, 0)
-            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 3).getSuccess());
+        OperationResponse wildcardSchema = fixture.backend().getColumns(
+            fixture.connectionId(), 4, null, "%", null, null, 0);
+        assertEquals(14, collectColumns(
+            fixture.backend(), fixture.connectionId(), 4, wildcardSchema).size());
     }
 
     @Test

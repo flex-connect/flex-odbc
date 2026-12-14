@@ -4,12 +4,16 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The sample data source's table catalog. It has no catalog or schema, so
- * {@code TABLE_CAT}, {@code TABLE_SCHEM}, and {@code REMARKS} are NULL;
- * {@code customers} and {@code orders} are the only tables and both are
- * {@code TABLE}.
+ * The sample data source's table catalog. Both tables report the
+ * {@code flex_odbc_test} catalog and the {@code dbo} schema and are
+ * {@code TABLE}; {@code REMARKS} is NULL. The catalog, schema, and table
+ * filters are SQL search patterns and {@code tableType} is a
+ * comma-separated value list.
  */
 public final class TableCatalog {
+    static final String CATALOG = "flex_odbc_test";
+    static final String SCHEMA = "dbo";
+
     private static final int SQL_WVARCHAR = -9;
     private static final int SQL_VARCHAR = 12;
     private static final String TABLE_TYPE = "TABLE";
@@ -30,18 +34,18 @@ public final class TableCatalog {
 
     /** Apply the filters to the sample catalog. */
     public static List<DataRow> rows(TableFilters filters) {
-        // The sample has no catalog or schema, so only a null filter matches.
-        if (filters.catalog() != null || filters.schema() != null) {
+        if (!patternMatches(filters.catalog(), CATALOG)
+            || !patternMatches(filters.schema(), SCHEMA)) {
             return List.of();
         }
 
         List<DataRow> rows = new ArrayList<>();
         for (String name : SAMPLE_TABLES) {
-            if (tableMatches(filters.table(), name)
+            if (patternMatches(filters.table(), name)
                 && tableTypeMatches(filters.tableType(), TABLE_TYPE)) {
                 rows.add(DataRow.of(
-                    DataCell.NULL,
-                    DataCell.NULL,
+                    DataCell.text(CATALOG),
+                    DataCell.text(SCHEMA),
                     DataCell.text(name),
                     DataCell.text(TABLE_TYPE),
                     DataCell.NULL));
@@ -50,7 +54,7 @@ public final class TableCatalog {
         return rows;
     }
 
-    private static boolean tableMatches(String pattern, String name) {
+    private static boolean patternMatches(String pattern, String name) {
         return pattern == null || like(pattern, name);
     }
 
