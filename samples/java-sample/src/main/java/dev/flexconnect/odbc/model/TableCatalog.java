@@ -34,6 +34,20 @@ public final class TableCatalog {
 
     /** Apply the filters to the sample catalog. */
     public static List<DataRow> rows(TableFilters filters) {
+        // SQL_ALL_CATALOGS: a "%" catalog with empty-string schema and table
+        // names enumerates the catalogs; every column except TABLE_CAT is NULL
+        // and TableType is not part of the condition.
+        if ("%".equals(filters.catalog())
+            && "".equals(filters.schema())
+            && "".equals(filters.table())) {
+            return List.of(DataRow.of(
+                DataCell.text(CATALOG),
+                DataCell.NULL,
+                DataCell.NULL,
+                DataCell.NULL,
+                DataCell.NULL));
+        }
+
         if (!patternMatches(filters.catalog(), CATALOG)
             || !patternMatches(filters.schema(), SCHEMA)) {
             return List.of();
