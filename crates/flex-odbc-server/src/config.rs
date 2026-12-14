@@ -97,8 +97,25 @@ impl AuthToken {
     pub(crate) fn authorizes(&self, presented: &str) -> bool {
         presented
             .strip_prefix("Bearer ")
-            .is_some_and(|token| token == self.0)
+            .is_some_and(|token| constant_time_eq(token.as_bytes(), self.0.as_bytes()))
     }
+}
+
+/// Compare two byte slices without an early return.
+///
+/// The length check runs first; every byte of an equal-length pair is then
+/// folded into one accumulator, and the result is tested once at the end, so
+/// the loop runs in time proportional to the length regardless of where the
+/// inputs first differ.
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (left, right) in left.iter().zip(right) {
+        difference |= left ^ right;
+    }
+    difference == 0
 }
 
 impl fmt::Debug for AuthToken {
@@ -229,5 +246,41 @@ fn validate_key_pem(pem: &[u8]) -> Result<(), ServerError> {
         _ => Err(ServerError::Config(
             "the private-key PEM could not be parsed".to_owned(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AuthToken;
+
+    const TOKEN: &str = "s3cret-token-value";
+
+    #[test]
+    fn authorizes_accepts_the_configured_token() {
+        let token = AuthToken::new(TOKEN);
+        assert!(token.authorizes(&format!("Bearer {TOKEN}")));
+    }
+
+    #[test]
+    fn authorizes_rejects_a_same_length_wrong_token() {
+        let token = AuthToken::new(TOKEN);
+        let wrong = "x".repeat(TOKEN.len());
+        assert!(!token.authorizes(&format!("Bearer {wrong}")));
+    }
+
+    #[test]
+    fn authorizes_rejects_a_different_length_token() {
+        let token = AuthToken::new(TOKEN);
+        let longer = format!("{TOKEN}x");
+        let shorter = &TOKEN[..TOKEN.len() - 1];
+        assert!(!token.authorizes(&format!("Bearer {longer}")));
+        assert!(!token.authorizes(&format!("Bearer {shorter}")));
+    }
+
+    #[test]
+    fn authorizes_rejects_a_missing_or_wrong_prefix() {
+        let token = AuthToken::new(TOKEN);
+        assert!(!token.authorizes(TOKEN));
+        assert!(!token.authorizes(&format!("Basic {TOKEN}")));
     }
 }
