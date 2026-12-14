@@ -355,16 +355,20 @@ an operator blocked, and refuses a `done` or `claimed` task before writing; it
 sets the status to `done`, the stage to `merged`, clears `last_error` and the
 claim, sets `finished_at`, and appends a `done` progress event.
 
-`-Status -Diagram` draws each lane as a vertical chain in `depends_on` order,
-with a `[done]`/`[claimed]`/`[pending]`/`[blocked]` badge carrying the stage
-and attempt count. A `|`/`v` connector appears only between consecutive entries
+`-Status -Diagram` draws lane 1 and lane 2 as side-by-side columns, each a
+vertical chain in `depends_on` order, with a
+`[done]`/`[claimed]`/`[pending]`/`[blocked]` badge carrying the stage and
+attempt count. A `|`/`v` connector appears only between consecutive entries
 where the later task transitively depends on the earlier one; independent tasks
 are listed with no connector, so adjacency alone never implies a dependency.
-A `CROSS-LANE` section lists every dependency edge whose endpoints are in
-different lanes, including an edge to an endpoint that `-QueueNumber` left out
-of the chains. By default the diagram shows unfinished tasks plus the
-dependencies they transitively wait on; `-All` includes finished tasks, and
-`-QueueNumber N` draws only lane N's chains.
+A cross-lane dependency is drawn as an ASCII connector from its provider row to
+its dependent row: a `+` source marker on the provider, `|` risers through the
+rows between them, and a `>`/`<` arrowhead beside the dependent. The
+`CROSS-LANE` text section survives only for an edge whose other endpoint is not
+rendered, for example a dependency that `-QueueNumber` left out of the chains.
+By default the diagram shows unfinished tasks plus the dependencies they
+transitively wait on; `-All` includes finished tasks, and `-QueueNumber N` draws
+only lane N's chain.
 
 ### Queue proposer
 
