@@ -178,8 +178,10 @@ through the normal roles; this task does not queue follow-ups (the dependent
     `queue-planner.ps1` and `queue-runner.ps1 -Unblock` lines.
   - `docs/ai-assisted-development.md:312`: change `/queue next` to
     `/queue next <lane>`.
-  - `scripts/queue-proposer.ps1:7` and `:358`: change
-    `.claude/agents/queue-proposer.md` to `.claude/agents/queue-planner.md`.
+  - Apply `docs/agent-changes/queue-proposer-agent.md`: it creates
+    `.claude/agents/queue-proposer.md` and deletes `queue-planner.md`, which is
+    the direction `scripts/queue-proposer.ps1:7,358` already names. Do not
+    repoint the script at `queue-planner.md`.
   - Order: land W9, then apply the record and the two in-repo edits in one
     operator change.
 
