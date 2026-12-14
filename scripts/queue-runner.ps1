@@ -5791,17 +5791,29 @@ function Invoke-ToolingSelfTests {
     Write-Host 'PASS diagram-cross-lane-reverse-riser'
 
     # --- diagram-cross-lane-mixed ------------------------------------------
+    # t1 (lane 1) waits on t3 (lane 2) and t2 (lane 2) waits on t1, so t3 must
+    # precede t2 in lane 2 even though the task list names t2 first. The shared
+    # grid must keep that dependency order, put t1 on t3's row, keep t2 below
+    # t1, and stay bounded instead of climbing an ever-growing column.
     $tasks = @(
         (New-DgTask 't1' 1 'pending' 'fixture' 0 @('t3')),
         (New-DgTask 't2' 2 'pending' 'fixture' 0 @('t1')),
         (New-DgTask 't3' 2 'pending' 'fixture' 0)
     )
-    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
-    $t1Row = @($text -split "`n" | Where-Object { $_ -match '\[pending\] t1' })[0]
-    $t2Row = @($text -split "`n" | Where-Object { $_ -match '\[pending\] t2' })[0]
-    Assert-TlTrue ($t1Row.Contains('<')) 'diagram-cross-lane-mixed' ('the [pending] t1 row carries a left arrowhead in the gutter; got: ' + $t1Row)
-    Assert-TlTrue ($t2Row -match '>[ \t]*\[pending\] t2') 'diagram-cross-lane-mixed' ('the lane-2 dependent carries a right arrowhead beside its cell; got: ' + $t2Row)
-    Assert-TlTrue ($text.Contains('>') -and $text.Contains('<')) 'diagram-cross-lane-mixed' 'both arrowheads survive on the shared row'
+    $lines = @(Get-DiagramLines $tasks 0 $false)
+    $text = $lines -join "`n"
+    $t1RowIndex = Get-DgRow $lines 't1'
+    $t2RowIndex = Get-DgRow $lines 't2'
+    $t3RowIndex = Get-DgRow $lines 't3'
+    Assert-TlTrue ($t1RowIndex -ge 0 -and $t2RowIndex -ge 0 -and $t3RowIndex -ge 0) 'diagram-cross-lane-mixed' ('every task must render; rows: t1 {0}, t2 {1}, t3 {2}; got: {3}' -f $t1RowIndex, $t2RowIndex, $t3RowIndex, $text)
+    Assert-TlTrue ($t1RowIndex -eq $t3RowIndex) 'diagram-cross-lane-mixed' ('t1 waits on t3, so it shares t3''s row; t1 row {0}, t3 row {1}' -f $t1RowIndex, $t3RowIndex)
+    Assert-TlTrue ($t3RowIndex -lt $t2RowIndex) 'diagram-cross-lane-mixed' ('t2 waits on t1 which waits on t3, so t3 stays above t2; t3 row {0}, t2 row {1}' -f $t3RowIndex, $t2RowIndex)
+    Assert-TlTrue ($t2RowIndex -ge $t1RowIndex + 2) 'diagram-cross-lane-mixed' ('a multi-row edge keeps a row between t1 and t2; t1 row {0}, t2 row {1}' -f $t1RowIndex, $t2RowIndex)
+    Assert-TlTrue ($lines[$t1RowIndex].Contains('<')) 'diagram-cross-lane-mixed' ('the [pending] t1 row carries a left arrowhead in the gutter; got: ' + $lines[$t1RowIndex])
+    Assert-TlTrue ($lines[$t2RowIndex] -match '>[ \t]*\[pending\] t2') 'diagram-cross-lane-mixed' ('the lane-2 dependent carries a right arrowhead beside its cell; got: ' + $lines[$t2RowIndex])
+    Assert-TlTrue ($text.Contains('>') -and $text.Contains('<')) 'diagram-cross-lane-mixed' 'both arrowheads survive'
+    Assert-TlTrue ($lines.Count -le 8) 'diagram-cross-lane-mixed' ('the layout must stay bounded, not diverge into a huge column; line count {0}' -f $lines.Count)
+    Assert-TlTrue (-not ($text.Contains('\') -or $text.Contains('/'))) 'diagram-cross-lane-mixed' 'connectors use only ASCII |, +, -, and the arrowheads'
     Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-cross-lane-mixed' 'no text section when every cross-lane edge is drawn'
     Write-Host 'PASS diagram-cross-lane-mixed'
 
