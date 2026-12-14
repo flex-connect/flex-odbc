@@ -83,8 +83,9 @@ last line of the attempt.
 | `review-fix-start` | architect | right after respawning a coder or reviewer to resolve findings; `detail` names the fixer (`task-coder` or `architect`) |
 | `review-fix-done` | architect | after the fix commit and gate; `detail` names the fixer and the gate result |
 | `pr-submitted` | runner | the PR number is known (created or already open) |
+| `pr-followup` | runner | the architect's PR follow-up verdict after submission; `detail` is `PR #<n> architect follow-up: <action>[ - <reason>]`. A missing verdict records the fallback to the mechanical wait |
 | `pr-conflict` | runner | the PR conflicts with `origin/main`; `detail` names the paths |
-| `pr-repair` | runner | the bounded `task-coder` delivery-repair pass succeeded, failed, or was exhausted; when the task had a known deterministic failure and a CI excerpt, the success detail says it pushed a replay plus the known failure fix |
+| `pr-repair` | runner | the bounded architect-led `task-coder` delivery-repair pass succeeded, failed, or was exhausted; when the task had a known deterministic failure and a CI excerpt, the success detail says it pushed a replay plus the known failure fix |
 | `checks-passed` | runner | every PR check completed successfully |
 | `checks-failed` | runner | a check completed with a failure, or checks were still pending at the hard cap; `detail` names them. Also carries `fingerprint`, `tip`, `kind` (`deterministic`, `check-wait`, `stale-base`, `unknown`), and `scheme` (`distinct-v1`) |
 | `codeql-dismissed` | runner | delivery dismissed a test-only `rust/cleartext-logging` or `rust/hard-coded-cryptographic-value` code-scanning alert under the standing 2026-12-12 approval; `detail` is `alert #<number> <rule> <path>:<line>` |

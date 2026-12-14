@@ -555,23 +555,26 @@ the remote ref does not exist; it writes tree objects but changes no worktree.
 `--no-messages` keeps `Auto-merging` and `CONFLICT` diagnostics out of the path
 list. Repair is bounded by the queue setting `conflict_repair_attempts`
 (integer, `1` when absent, `0` disables), counted per delivery attempt. A failed
-or exhausted repair blocks the task immediately instead of retrying, and the
-default triage pass then decides whether the branch can be replayed:
+or exhausted repair blocks the task immediately instead of retrying; the
+blocked-task recovery pass then decides what to do. Each repair attempt works
+like this:
 
-- before spawning the agent, the runner records the reviewed commit subjects
+- before spawning the architect, the runner records the reviewed commit subjects
   and the current remote tip of the branch (`git rev-parse origin/<branch>`,
   after a fetch);
-- the runner spawns one fresh `claude -p` repair agent in the lane worktree,
-  bounded by `stage_timeout_minutes`, with the task record, the conflicting
-  paths, and the rule that `git rebase`, `git merge`, `git reset`, and
-  `git push` are denied;
-- the agent runs `git fetch origin`, runs `git checkout -B <branch> origin/main`,
+- the runner starts `task-architect` in delivery-conflict-repair mode with the
+  task record, the conflicting paths, and the rule that `git rebase`,
+  `git merge`, `git reset`, and `git push` are denied;
+- the architect spawns `task-coder` in its delivery-conflict-repair mode and
+  passes the same steps. The coder runs `git fetch origin`, runs
+  `git checkout -B <branch> origin/main`,
   cherry-picks the reviewed commits oldest first, resolves each conflict keeping
   the reviewed slice content plus main's changes, verifies with
   `cargo fmt --all -- --check` and a targeted `cargo check` for the touched
-  crates, and reports the new branch tip. It does not push: the agent's
-  allowlist does not cover the force-push form, so the push is the runner's job;
-- the agent never edits `test-data` baselines or changes specs or expectations
+  crates, and reports the new branch tip. Neither agent pushes: the push is the
+  runner's job;
+- the architect (or the coder it spawned) never edits `test-data` baselines or
+  changes specs or expectations
   so a check can pass, and never resolves a conflict by dropping reviewed
   code. A substantive conflict (spec, baseline, or protocol change) is reported
   instead of resolved;
@@ -582,7 +585,7 @@ default triage pass then decides whether the branch can be replayed:
   commits missing after replay";
 - when the task also carries a known deterministic `checks-failed` fingerprint
   and a bounded failed-CI excerpt, and the evidence is not substantive, the
-  same agent fixes that failure in the same pass: it adds exactly one fix
+  same architect/coder pass fixes that failure: it adds exactly one fix
   commit on top of the replayed commits, never amends a reviewed commit, and
   the runner runs the full D3 gate on the final tip. The runner additionally
   verifies that the fix commit descends from the replay parent, is the only
@@ -691,21 +694,53 @@ wait instead of failing. A refusal, a failed listing or dismissal, or a failed
 restart writes a `triage` event with the reason and keeps the existing behavior:
 `checks-failed` and stop. `scripts/codeql-alerts.ps1` stays read-only.
 
+## PR follow-up
+
+After the PR is submitted, the runner starts `task-architect` in follow-up mode
+with the PR number, the task record, the last CI conclusion, and a bounded
+failed-CI excerpt. The follow-up is capped at 10 minutes. The architect spawns
+`task-pr-watcher`, a read-only leaf that polls `gh pr view`/`checks`/`diff`,
+and returns strict JSON:
+
+```json
+{"action":"merge|pending|repair|blocked|escalate",
+ "reason":"...","evidence":"short"}
+```
+
+The runner applies the verdict:
+
+- `merge` and `pending` continue to the mechanical check wait, which re-reads
+  the rollup and is the only path to the merge;
+- `repair` blocks the task with `PR follow-up requested repair ...`; the runner
+  then starts the architect in recovery mode, where it can spawn
+  `task-coder`/`task-triage`, and the runner gates and pushes;
+- `blocked` and `escalate` block the task with
+  `PR follow-up blocked/escalate ...`;
+- a missing or unparseable verdict records a `pr-followup` event and falls back
+  to the mechanical wait.
+
+The follow-up child cannot edit files, push, create/merge/comment on the PR,
+rewrite the branch, or mutate the queue. The runner still performs the merge.
+
 ## Triage and first response on block
 
 Triage is on by default; `-NoTriageOnBlock` opts out for a deterministic run.
-The runner spawns one `claude -p` per blocked task, in the lane worktree, one
-child at a time, before the runner claims the next task, and again right after
-a delivery or architect outcome leaves a task blocked. An operator block — a
+The runner starts one `claude -p --agent task-architect` per blocked task in
+recovery mode, in the lane worktree, one child at a time, before the runner
+claims the next task, and again right after a delivery or architect outcome
+leaves a task blocked. The architect is the first responder: it may fix a
+mechanical failure itself, or spawn `task-triage` (leaf), `task-coder`,
+`task-reviewer`, or `task-pr-watcher` (leaf). An operator block — a
 task whose `last_error` starts with `operator block:` — is never triaged: only
 `-Unblock <id>` returns it to the queue, and `-Done <id>` can finish it.
 
-Triage is the **first responder**, not a read-only classifier. It runs with
+The recovery architect runs with
 `--permission-mode acceptEdits` and may edit code, run builds/tests, and commit
 on the task branch. The runner also passes a `--disallowedTools` list that
-denies `git push`, `gh pr`, branch rewrites (`reset`, `checkout -B`,
-`branch -f`), worktree changes, and `queue-control`/`queue-runner` calls, so the
-child cannot push, open/merge a PR, or mutate the queue even if it ignores the
+denies `git push`, mutating `gh pr` commands (`create`, `merge`, `comment`,
+`ready`), branch rewrites (`reset`, `checkout -B`, `branch -f`), worktree
+changes, and `queue-control`/`queue-runner` calls, so the child cannot push,
+open/merge a PR, or mutate the queue even if it ignores the
 brief. It may not hand-edit `target/queue/tasks.json`, kill processes, or write
 under `.claude/`. It may not change specs, baselines, protocol definitions, or
 the CodeQL dismissal policy. The runner remains the sole mutator of the task
@@ -728,7 +763,8 @@ When the block came from a merge conflict, it also carries the PR number and
 branch, the latest `pr-conflict` paths and `pr-repair` detail, and the locally
 detected conflicting paths.
 
-- `fix` — triage repaired a mechanical failure itself. Only for a
+- `fix` — the architect (or triage it spawned) repaired a mechanical failure
+  itself. Only for a
   delivery-stage block (`reviewed` or `pr_open`). It must commit on the task
   branch and report the commit SHA; it may run narrow tests, but the runner is
   the gate authority and runs the full D3 gate on the committed tip in a child
@@ -744,7 +780,7 @@ detected conflicting paths.
   records `triage escalate: fix refused: <reason>` with a settling `triage`
   event, so it is not respawned on every poll. If the task state changes while
   the gate runs, the runner records `triage-fix-abandoned` instead of applying
-  the fix. Triage is told to spawn `task-reviewer` for a code fix.
+  the fix. The architect decides whether a code fix needs `task-reviewer`.
 - `retry` — reset to `pending` with `attempts = 0` and record
   `triage retry <n>/2: <reason>`. The runner counts prior `triage retry`
   entries and stops at two per task; a third draw records
@@ -761,8 +797,9 @@ detected conflicting paths.
   note. The lane keeps running on the other queued tasks; the escalated task
   stays blocked until an operator unblocks it with `-Unblock <id>`. An
   escalation never kills a lane or child.
-- `repair` — route a delivery-stage block back to the architect with the
-  triage diagnosis, the CI excerpt, and the full task context. Allowed only
+- `repair` — return a delivery-stage block to the architect for a dedicated
+  repair run with the diagnosis, the CI excerpt, and the full task context.
+  Allowed only
   when the task is blocked at `reviewed` or `pr_open`, its branch merges
   `origin/main` textually cleanly, and the merged tree fails to build or test.
   The runner resets the task to `pending` at stage `implemented` with

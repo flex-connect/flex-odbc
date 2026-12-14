@@ -61,22 +61,26 @@ exists to make the model's work checkable.
 
 ## 3. Who does what
 
-The project defines fourteen agents in `.claude/agents/`. Each has a narrow tool
-surface and a written boundary. The runner dispatches `task-triage` for a
-blocked task. Conflict repair is a delivery mode of `task-coder`, not a separate
-role. Both are dispatched by the runner, not by `task-architect`; the architect
-spawns only the tester, coder, and reviewer.
+The project defines fifteen agents in `.claude/agents/`. Each has a narrow tool
+surface and a written boundary. `task-architect` drives the whole task: it
+spawns the tester, coder, and reviewer, and is started again by the runner to
+recover a blocked task (where it may spawn `task-triage` or `task-coder`) or
+follow up a submitted PR (where it spawns `task-pr-watcher`).
+Conflict repair is a delivery mode of `task-coder`, not a separate role. The
+runner performs every push, PR, and merge, so no model ever delivers its own
+work.
 
 | Role | Responsibility | May it edit implementation? |
 |---|---|---|
 | Scheduler (main session) | Reads the roadmap, chooses the next work, runs the queue proposer, applies its proposal through queue control, runs the queue runner, relays results. | No |
 | `queue-proposer` | Turns the roadmap ledger, deferred log, and phase specs into an ordered proposal of add/update/remove operations; never writes the live queue. | No |
-| `task-architect` | Owns exactly one queued task end to end. Runs the tester, coder, and reviewer in order, commits the fixture and the implementation, records stages. It is the task's truth authority: it receives the runner's full context, may apply a minimal targeted repair itself (especially in a delivery repair), and may pass that context to its subagents. | Yes, minimally; substantive implementation goes to `task-coder` |
+| `task-architect` | Owns exactly one queued task end to end. Runs the tester, coder, and reviewer in order, commits the fixture and the implementation, records stages. It is the task's truth authority: it receives the runner's full context, may apply a minimal targeted repair itself (especially in a delivery repair), and may pass that context to its subagents. When the runner starts it in recovery or PR-follow-up mode, it spawns `task-triage`, `task-coder` (delivery repair), or `task-pr-watcher` and returns a verdict; it never pushes or merges. | Yes, minimally; substantive implementation goes to `task-coder` |
 | `task-tester` | Fetches the reference, writes the verbatim digest and spec, adds SQL Server baseline scenarios, captures, and writes the replay spec. | No |
 | `task-coder` | Implements the function and its tests against the frozen spec and baselines. | Yes |
 | `task-reviewer` | Reviews the diff for correctness, wire neutrality, test-first compliance, and reference conformance. Read-only, and fetches the reference independently. | No |
-| `task-triage` (runner-dispatched) | Diagnoses a blocked task with the runner's task record, timeline, git state, and failed-CI excerpt. For a delivery-stage block it may fix a mechanical failure itself and commit it (the runner validates the commit, tree, paths, and runs the gate), or return `repair` with a diagnosis for the architect. | Yes, delivery-stage fixes only |
+| `task-triage` (architect-dispatched) | Diagnoses a blocked task with the runner's task record, timeline, git state, and failed-CI excerpt. For a delivery-stage block it may fix a mechanical failure itself and commit it (the runner validates the commit, tree, paths, and runs the gate), or return `repair` with a diagnosis for the architect. | Yes, delivery-stage fixes only |
 | `task-coder` (delivery repair) | Replays the reviewed commits onto `origin/main` while preserving every reviewed subject. When the task also has a known deterministic failure and a bounded CI excerpt, it adds one fix commit on top of the replay; the runner validates and gates it, then force-pushes. | Yes, replay plus one known-failure fix |
+| `task-pr-watcher` (architect-dispatched) | Polls a submitted PR read-only — check states, mergeability, conflicts — and reports a strict JSON state to the architect. It never edits, pushes, or merges. | No |
 | `architecture-cartographer` / `architecture-evaluator` | Periodic architecture audit: inventory the code, evaluate anti-patterns, reconcile into one tracked findings file. | No |
 | `security-cartographer` / `security-evaluator` | Periodic security audit: re-review every dismissed CodeQL alert against the policy and the code, check `docs/security-review.md` against the implementation and tests in both directions, and reconcile into `docs/security/agreed-findings.md`. Read-only for source and policy. | No |
 | `workflow-cartographer` / `workflow-evaluator` | Periodic workflow audit: map every documented role, boundary, invariant, rule, stage, status, and log mapping to code and a self-test, find drift in both directions between this guide and the queue code, and reconcile into the cumulative ledger `docs/workflow/agreed-findings.md`. Read-only for source, tests, specs, baselines, configuration, and queue state. | No |
@@ -87,8 +91,9 @@ Two conventions make the cast work:
   process for each task. The architect's memory is the queue record and the
   repository, not a long conversation. This is deliberate: a new context cannot
   be anchored on a previous task's assumption.
-- **No grand-subagents.** The task architect spawns only the tester, coder, and
-  reviewer. Depth stops there. Fan-out beyond that is reserved for read-only
+- **No grand-subagents.** The task architect spawns only the tester, coder,
+  reviewer, triage, and PR watcher. Depth stops there: `task-triage` and
+  `task-pr-watcher` are leaves. Fan-out beyond that is reserved for read-only
   review or genuinely independent functions on separate worktrees.
 
 ## 4. The pipeline
@@ -114,14 +119,21 @@ roadmap / deferred log
   stage: reviewed
         |
         v
-  runner (not a model): push branch, open PR, wait for checks,
-  squash-merge, record PR URL
+  runner (not a model): push branch, open PR
+        |
+        v
+  runner -> task-architect follow-up -> task-pr-watcher
+        (merge / pending / repair / blocked)
+        |
+        v
+  runner: wait for checks, squash-merge, record PR URL
 ```
 
-The last line matters. The architect stops at `reviewed`. A model does not
-push, merge, or approve its own work. The runner performs the mechanical
-delivery from the user's shell, where the repository permissions already
-apply.
+The last two steps matter. The architect finishes implementation at
+`reviewed`, and the runner delivers. After the PR is opened, the runner hands
+the PR number back to the architect, which spawns `task-pr-watcher` and
+returns a verdict. The runner re-verifies every check and performs the merge.
+A model never pushes, merges, or approves its own work.
 
 ```mermaid
 flowchart TD
@@ -142,9 +154,10 @@ flowchart TD
         REV["task-reviewer<br/>independent, read-only review"]
     end
 
-    subgraph RECOVERY["Runner-dispatched agents — checked-in role files, not architect subagents"]
+    subgraph DISPATCH["Architect-dispatched agents — checked-in role files, leaves"]
         TRI["task-triage<br/>fix or diagnose"]
         CR["task-coder (delivery repair)<br/>replay + optional one fix"]
+        WATCH["task-pr-watcher<br/>read-only PR state"]
     end
 
     subgraph CI["GitHub / CI"]
@@ -158,8 +171,10 @@ flowchart TD
     A -->|"1 spawn"| TEST
     A -->|"2 spawn"| COD
     A -->|"3 spawn"| REV
-    R -->|"blocked task"| TRI
-    R -->|"conflict + known failure"| CR
+    A -->|"blocked: diagnose"| TRI
+    A -->|"conflict: repair"| CR
+    R -->|"PR submitted: spawn with PR #"| A
+    A -->|"watch"| WATCH
     R -->|"implemented: push + open PR"| G
     R -->|"reviewed + green: squash merge"| G
 
@@ -167,10 +182,10 @@ flowchart TD
     A -.->|"checkpoint via queue-control"| T
     R -.->|"claim · progress · PR URL"| T
     REV -.->|"findings"| A
-    G -.->|"check rollup"| R
-    G -.->|"checks failed"| TRI
+    WATCH -.->|"check / conflict state"| A
+    A -.->|"merge / pending / repair / blocked"| R
+    G -.->|"check rollup"| WATCH
     TRI -.->|"fix commit"| R
-    TRI -.->|"repair + diagnosis"| A
     CR -.->|"verified replay"| R
 
     classDef human fill:#fef9c3,stroke:#ca8a04,color:#111
@@ -183,13 +198,15 @@ flowchart TD
     class T queue
     class R runner
     class A,TEST,COD,REV agent
-    class TRI,CR dispatched
+    class TRI,CR,WATCH dispatched
     class G ci
 ```
 
 Solid arrows are forward flow; dotted arrows are feedback and state written
-back to the queue. The runner monitors the PR — checks, conflicts, and merge.
-The architect stops at `reviewed`.
+back to the queue. The runner submits the PR and then starts the architect
+again with the PR number; the architect watches through `task-pr-watcher` and
+returns a verdict, and the runner executes the merge. No model pushes or
+merges.
 
 The runner is the only **automated** actor that pushes, opens or merges a PR,
 or mutates `tasks.json`; the human operator is the other authority and may do
@@ -204,9 +221,10 @@ the architect to apply a minimal repair), the brief wins.
 |---|---|---|---|---|---|
 | Human operator | Anything, including `.claude/**`, settings, and policy | Anything | Yes | All `queue-control` commands | Nothing except changing a documented invariant without an ADR |
 | Runner | No code edits | `git`, `gh`, the gate, the test tiers | **Yes — the only actor** | **Yes — the only actor** | Editing task code or bypassing the gate |
-| `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**` |
+| `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`task-triage`/`task-pr-watcher` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**` |
 | `task-triage` | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, and `scripts/` outside the task's declared `touches` |
 | `task-coder` (delivery repair) | Replay commits; at most one fix commit on top | Cherry-pick, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
+| `task-pr-watcher` | Nothing (read-only) | `gh pr view`/`checks`/`diff` | No | No | Any write, push, PR, or merge |
 | `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
 | `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
 | `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write |
@@ -413,8 +431,9 @@ The repository is public and the workflow has to be safe by construction.
 - **Permissions are an allowlist.** A `claude -p` process may use only the
   tools allowed in `.claude/settings.local.json`: `Agent`, `Skill`,
   repo-scoped `Write`/`Edit`, `git add`/`commit`/`checkout`/`fetch`/`pull`, and
-  the named queue scripts. Anything else, including `git push`, `gh pr`,
-  `git reset`, branch rewrites, worktrees, and queue mutations from
+  the named queue scripts, plus read-only `gh pr view`/`list`/`checks`/`diff`
+  for the PR watcher. Anything else, including `git push`, mutating `gh pr`
+  commands, `git reset`, branch rewrites, worktrees, and queue mutations from
   `task-triage` or the coder's delivery repair, is denied. The runner, in the
   user shell, is the only process that pushes, opens or merges a PR, or mutates
   the queue.
@@ -454,7 +473,8 @@ The workflow assumes things will go wrong and makes each failure recoverable.
 | Merge conflict during delivery | A bounded repair pass replays the reviewed commits and refetches before retrying; a failed lease never drops reviewed code. When a known deterministic failure also exists, the same pass adds one fix commit, and the runner gates and pushes once. |
 | Identical failure on an unchanged tip | The runner records a fingerprint; two trailing deterministic failures with the same fingerprint on the same tip block the task before claiming it (`delivery-blocked-identical`) and spend no further attempt. |
 | PR merged outside the runner | Delivery detects the merged state and records it instead of pushing again. |
-| A task blocks | The queue continues. `task-triage` is the first responder: it can fix a mechanical failure and commit it, or hand a diagnosis to the architect, which decides whether to fix it or spawn subagents. A human unblocks only when the failure is substantive or the bounded budgets are exhausted. |
+| A task blocks | The queue continues. The runner starts `task-architect` in recovery mode with the full context; the architect either fixes a mechanical failure itself or spawns `task-triage` (first responder), `task-coder` (implementation), or `task-reviewer` (review), then returns a verdict the runner applies. A human unblocks only when the failure is substantive or the bounded budgets are exhausted. |
+| A checks or conflict failure after the PR opens | The runner starts `task-architect` in PR-follow-up mode after submission; the architect spawns `task-pr-watcher` and returns `merge`, `pending`, `repair`, or `blocked`. A `repair` blocks the task, and recovery starts the architect again to spawn `task-coder`. The runner still re-verifies every check before merging. |
 | A child claims a gate it did not run | The runner is the gate authority: it runs the full D3 gate on the exact committed tip for a triage fix or combined replay. |
 | A task delivers under `.claude/` | The lane cannot write there. Intake rejects the task; the pre-claim guard re-blocks an override; the operator applies the file and marks the task done. |
 | A credential appears in an error or CI log | `Remove-CredentialText` scrubs keys, tokens, passwords, JWTs, and URL userinfo from errors, progress details, and briefs; the `[claude-code:unrecognized_model]` banner is never recorded as a failure. |
@@ -463,15 +483,17 @@ The workflow assumes things will go wrong and makes each failure recoverable.
 
 ### 9.1 Blocked-task recovery
 
-`task-triage` is a first responder, not a second delivery path. The runner gives it the
-task record, progress timeline, attempt-log tail, git state, current tip, and a
-bounded excerpt of the failed CI log. It returns one action:
+The runner starts `task-architect` in recovery mode; the architect is the
+first responder and may fix a mechanical failure itself or spawn `task-triage`
+with the task record, progress timeline, attempt-log tail, git state, current
+tip, and a bounded excerpt of the failed CI log. The architect returns one
+action:
 
 | Action | What happens | Bound |
 |---|---|---|
-| `fix` | Triage commits a repair on the task branch; the runner validates the commit (descends from the pre-triage tip, is the branch tip, worktree on the branch, clean tree, no forbidden paths) and runs the full gate; the task moves to `reviewed` and delivery. | Delivery-stage blocks only |
+| `fix` | The architect or triage commits a repair on the task branch; the runner validates the commit (descends from the pre-triage tip, is the branch tip, worktree on the branch, clean tree, no forbidden paths) and runs the full gate; the task moves to `reviewed` and delivery. | Delivery-stage blocks only |
 | `retry` | Reset to `pending`, attempts zero, replay the delivery. | 2 per task; refused on an identical failure at an unchanged tip |
-| `repair` | Route to the architect with the diagnosis, CI excerpt, and full context; the architect may fix it itself or spawn the tester/coder/reviewer. | One per distinct fingerprint, hard cap 3; same fingerprint refused |
+| `repair` | The architect applies the repair itself or spawns the tester/coder/reviewer. | One per distinct fingerprint, hard cap 3; same fingerprint refused |
 | `tooling` | Queue one `fix/` task for the runner or its helpers; the original stays blocked until that fix merges. | 1 per task |
 | `skip` / `defer` / `escalate` | Keep the task blocked. `defer` prints a ready-to-paste `docs/deferred.md` entry; `escalate` records an operator note and the lane continues. | n/a |
 
@@ -497,7 +519,8 @@ keyed by this fingerprint: one repair per distinct failure, hard cap 3.
 A delivery can need two things at once: a textual replay onto `origin/main` and
 a fix for a known deterministic failure. When the task has both a conflict and a
 known fingerprint with a bounded CI excerpt, and the evidence is not
-substantive, `task-coder` in delivery-repair mode does both in one pass:
+substantive, `task-architect` starts `task-coder` in delivery-repair mode to do
+both in one pass:
 
 1. replay the reviewed commits onto `origin/main`, preserving every reviewed
    subject;
@@ -572,10 +595,11 @@ Run these before merging a workflow change; all must exit 0.
 |---|---|---|---|
 | Claims, lanes, delivery, merge | `scripts/queue-runner.ps1` claim/delivery loop | `-SelfTestLaneWorktree`, `-SelfTestCheckWait`, `-SelfTestRepair` | `docs/queue-lanes.md` |
 | Locked queue mutations | `scripts/queue-control.ps1`, `Enter-QueueLock` | `queue-control.ps1 -SelfTest` | `docs/queue-lanes.md` locking contract |
-| Blocked-task triage (`task-triage`) | `Invoke-TriageTask`, `Invoke-TriageVerdict`, `Invoke-TriageFixVerdict` | `-SelfTestTriage` (`triage-brief-agent`) | `docs/queue-lanes.md` triage section |
+| Blocked-task recovery (`task-architect`, `task-triage`) | `Invoke-TriageTask`, `Build-ArchitectRecoveryBrief`, `Invoke-TriageVerdict`, `Invoke-TriageFixVerdict` | `-SelfTestTriage` (`triage-brief-agent`) | `docs/queue-lanes.md` triage section |
 | Failure fingerprints and identical guard | `Get-CiFailureFingerprint`, `Get-IdenticalDeliveryBlock` | `-SelfTestTooling` | `docs/queue-progress.md` |
 | Repair budget and substantive guard | `Get-ArchitectRepairRefusal` | `-SelfTestTooling` | `docs/queue-lanes.md` |
-| Conflict and combined replay (`task-coder` delivery repair) | `Invoke-CoderConflictRepair`, `Build-CoderConflictRepairBrief`, `Get-CombinedReplayFixRefusal` | `-SelfTestRepair` (`repair-brief-agent`), `-SelfTestTooling` | `docs/queue-lanes.md` |
+| PR follow-up (`task-architect`, `task-pr-watcher`) | `Invoke-ArchitectPrFollowUp`, `Build-ArchitectPrFollowUpBrief`, `ConvertFrom-PrFollowUpVerdict` | `-SelfTestTriage` (`pr-followup-parsing`) | `docs/queue-lanes.md` delivery section |
+| Conflict and combined replay (`task-architect` starts `task-coder` delivery repair) | `Invoke-ArchitectConflictRepair`, `Build-ArchitectConflictRepairBrief`, `Get-CombinedReplayFixRefusal` | `-SelfTestRepair` (`repair-brief-agent`), `-SelfTestTooling` | `docs/queue-lanes.md` |
 | `.claude/` guard | `Get-SensitiveDeliverableReason`, pre-claim guard | `-SelfTestTooling`, `queue-control.ps1 -SelfTest` | `docs/queue-lanes.md` |
 | Security policy, dismissed CodeQL alerts, and the cumulative security ledger | `Get-CodeQlAlertLocationClass`, `Get-CodeQlDismissalDecision`, `Invoke-CodeQlAlertDismissal`, `scripts/codeql-alerts.ps1` | `-SelfTestTooling` (`delivery-codeql-dismissal`), `check-audit-deliverable.ps1 -Prefix S -SelfTest` | `docs/security-review.md`, `docs/queue-lanes.md` CodeQL section, `docs/security/agreed-findings.md` |
 | Agent role boundaries | `.claude/agents/*`, runner briefs | role self-tests where applicable | this guide, section 4.1 |
@@ -604,8 +628,8 @@ Treat any of these as a bug, not a workaround opportunity:
 - a `.claude/` task is scheduled into a lane;
 - the repair budget falls back to one per task, or a retry runs the same
   deterministic failure on an unchanged tip;
-- `task-triage` or the coder's delivery repair gains `git push`, `gh pr`, or
-  queue-control;
+- `task-triage`, `task-pr-watcher`, or the coder's delivery repair gains
+  `git push`, a mutating `gh pr` command, or queue-control;
 - a child's claimed gate is accepted without the runner running it;
 - an agent file and the runner brief disagree on a role's write scope; fix
   both in the same change.
@@ -644,8 +668,9 @@ done.
 5. Never hand-edit `target/queue/tasks.json`. Use `-AddTask`, `-Checkpoint`,
    `-SetLane`, `-Block`, `-Done`, `-Unblock`, and `-Remove`.
 6. When a task blocks, read `last_error`, the progress events, and the log
-   under `target/queue/logs/`. Triage runs first; a human `-Unblock` is for a
-   substantive or budget-exhausted block, not a substitute for triage.
+   under `target/queue/logs/`. The architect recovers first through
+   `task-triage`; a human `-Unblock` is for a substantive or budget-exhausted
+   block, not a substitute for triage.
 7. Keep the reference and the capture separate in your head. The reference
    decides; the capture fills the gaps.
 8. If you change behavior, update the current-facing docs. History belongs in
@@ -673,14 +698,15 @@ Rust or a test. It is the system around the model:
 
 - **Designed a multi-agent software lifecycle** with narrow roles, explicit
   tool surfaces, and enforced handoffs (tester to coder to reviewer to a
-  non-model delivery step), plus a runner-dispatched triage agent and a
-  bounded conflict-plus-fix delivery repair inside `task-coder`, for a native
+  non-model delivery step), plus architect-dispatched blocked-task recovery,
+  PR follow-up through a read-only watcher, and a bounded conflict-plus-fix
+  delivery repair inside `task-coder`, for a native
   ODBC driver with three sidecar
   implementations (Rust, C#, Java).
 - **Built a durable, deterministic scheduler** (about 4,400 lines of
   PowerShell) with two worktree lanes, dependency-aware selection, locked
   state transitions, leases, stage and task timeouts, bounded retries, CI
-  waiting, coder delivery repair, and blocked-task triage.
+  waiting, coder delivery repair, architect-led recovery, and PR follow-up.
 - **Made correctness machine-checkable** by anchoring every function to a
   verbatim Microsoft reference digest plus SQL Server captures, freezing the
   fixture before implementation, and refusing expectation changes that make

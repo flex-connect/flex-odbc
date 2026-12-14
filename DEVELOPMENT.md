@@ -1130,7 +1130,8 @@ process on every machine:
 - `.claude/settings.json` — shared `allow`/`deny` permissions (read-only git,
   cargo, dotnet, mvn, `scripts/*.ps1`, the Microsoft ODBC reference host).
 - `.claude/agents/*.md` — the tester, coder, and reviewer roles from
-  `docs/roadmap.md`, the task-queue architect and planner, and the
+  `docs/roadmap.md`, the task-queue architect and planner, the
+  architect-dispatched `task-triage` and `task-pr-watcher` leaves, and the
   architecture-cartographer, architecture-evaluator, document-cartographer, and
   document-evaluator roles, each with its tool list and a `model` alias.
 - `.claude/rules/` and `.claude/skills/` — path-scoped rules and the test
