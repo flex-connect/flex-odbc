@@ -1484,63 +1484,6 @@ function Invoke-SetupSmoke {
     }
 }
 
-# Capture a registry key and its subtree (values, value kinds, and data) so the
-# self-test can assert the real ODBC trees are state-for-state unchanged. Only
-# the paths the caller names are enumerated.
-function Get-RegistrySnapshot {
-    param([string]$Path)
-    if (-not (Test-Path $Path)) {
-        return [pscustomobject]@{ Exists = $false; Values = @(); Children = @{} }
-    }
-
-    $item = Get-Item -LiteralPath $Path
-    $values = @()
-    foreach ($name in @($item.GetValueNames())) {
-        $data = $item.GetValue($name)
-        if ($null -eq $data) {
-            $text = "<null>"
-        }
-        elseif ($data -is [byte[]]) {
-            $text = ($data | ForEach-Object { $_.ToString("X2") }) -join ""
-        }
-        elseif ($data -is [array]) {
-            $text = $data -join ([char]0x1F)
-        }
-        else {
-            $text = [string]$data
-        }
-        $values += [pscustomobject]@{
-            Name = $name
-            Kind = $item.GetValueKind($name).ToString()
-            Data = $text
-        }
-    }
-
-    $children = @{}
-    foreach ($child in @(Get-ChildItem -LiteralPath $Path)) {
-        $children[$child.PSChildName] = Get-RegistrySnapshot -Path $child.PSPath
-    }
-
-    return [pscustomobject]@{ Exists = $true; Values = @($values); Children = $children }
-}
-
-# Flatten a snapshot to a canonical, order-insensitive string for equality.
-function Get-RegistryStateText {
-    param($Snapshot)
-    if (-not $Snapshot.Exists) {
-        return "<absent>"
-    }
-
-    $parts = @()
-    foreach ($value in @($Snapshot.Values | Sort-Object -Property Name)) {
-        $parts += ("value|{0}|{1}|{2}" -f $value.Name, $value.Kind, $value.Data)
-    }
-    foreach ($name in @($Snapshot.Children.Keys | Sort-Object)) {
-        $parts += ("key|{0}|{1}" -f $name, (Get-RegistryStateText -Snapshot $Snapshot.Children[$name]))
-    }
-    return $parts -join "`n"
-}
-
 # Unprivileged self-test of the HKCU provisioning/cleanup path used by
 # -SetupSmoke -Provision. It exercises New-DmProvisioning -EnsureIniRoot /
 # Remove-DmProvisioning against a unique throwaway root, never the real HKCU
@@ -1986,6 +1929,19 @@ function Invoke-DmSelfTest {
         }
         catch {
             $results.Add([pscustomobject]@{ Name = "idempotent"; Status = "fail"; Detail = $_.Exception.Message })
+        }
+
+        # The shared provisioning helper's five unprivileged cases, appended in
+        # order. The helper owns its own cleanup, so an unexpected throw is the
+        # only thing to catch here.
+        try {
+            $helperResults = @(Invoke-DmRegistryProvisioningSelfTest -BasePath "HKCU:\SOFTWARE\FlexOdbcTests\TestDmProvisioningSelfTest")
+            foreach ($result in $helperResults) {
+                $results.Add($result)
+            }
+        }
+        catch {
+            $results.Add([pscustomobject]@{ Name = "provisioning-helper"; Status = "fail"; Detail = $_.Exception.Message })
         }
     }
     finally {
