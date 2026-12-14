@@ -1,7 +1,17 @@
 package dev.flexconnect.odbc.backend.seam;
 
+import dev.flexconnect.odbc.model.ColumnFilters;
+import dev.flexconnect.odbc.model.ColumnPrivilegeFilters;
 import dev.flexconnect.odbc.model.DataPage;
+import dev.flexconnect.odbc.model.ForeignKeyFilters;
+import dev.flexconnect.odbc.model.PrimaryKeyFilters;
+import dev.flexconnect.odbc.model.ProcedureColumnsFilters;
+import dev.flexconnect.odbc.model.ProceduresFilters;
 import dev.flexconnect.odbc.model.ResultSchema;
+import dev.flexconnect.odbc.model.SpecialColumnFilters;
+import dev.flexconnect.odbc.model.StatisticsFilters;
+import dev.flexconnect.odbc.model.TableFilters;
+import dev.flexconnect.odbc.model.TablePrivilegeFilters;
 
 /**
  * One statement owned by a sample connection (ADR 0018).
@@ -21,6 +31,149 @@ public interface Statement extends AutoCloseable {
      * @throws BackendException when the backend rejects or fails the execution
      */
     QueryResult execute(String sql, int maxRows) throws BackendException;
+
+    /**
+     * Run the {@code SQLTables} catalog call and return its descriptor and
+     * first bounded page.
+     *
+     * <p>A later {@link #fetch(int)} continues the catalog cursor, and the call
+     * replaces this statement's current result and cursor state.
+     *
+     * @param filters the catalog filters
+     * @param maxRows the maximum rows in the returned page
+     * @return the catalog descriptor and first page
+     * @throws BackendException when the backend rejects or fails the call
+     */
+    QueryResult tables(TableFilters filters, int maxRows) throws BackendException;
+
+    /**
+     * Run the {@code SQLColumns} catalog call and return its descriptor and
+     * first bounded page.
+     *
+     * <p>A later {@link #fetch(int)} continues the catalog cursor, and the call
+     * replaces this statement's current result and cursor state.
+     *
+     * @param filters the catalog filters
+     * @param maxRows the maximum rows in the returned page
+     * @return the catalog descriptor and first page
+     * @throws BackendException when the backend rejects or fails the call
+     */
+    QueryResult columns(ColumnFilters filters, int maxRows) throws BackendException;
+
+    /**
+     * Run the {@code SQLPrimaryKeys} catalog call and return its descriptor and
+     * first bounded page.
+     *
+     * <p>A later {@link #fetch(int)} continues the catalog cursor, and the call
+     * replaces this statement's current result and cursor state.
+     *
+     * @param filters the catalog filters
+     * @param maxRows the maximum rows in the returned page
+     * @return the catalog descriptor and first page
+     * @throws BackendException when the backend rejects or fails the call
+     */
+    QueryResult primaryKeys(PrimaryKeyFilters filters, int maxRows) throws BackendException;
+
+    /**
+     * Run the {@code SQLForeignKeys} catalog call and return its descriptor and
+     * first bounded page.
+     *
+     * <p>A later {@link #fetch(int)} continues the catalog cursor, and the call
+     * replaces this statement's current result and cursor state.
+     *
+     * @param filters the catalog filters
+     * @param maxRows the maximum rows in the returned page
+     * @return the catalog descriptor and first page
+     * @throws BackendException when the backend rejects or fails the call
+     */
+    QueryResult foreignKeys(ForeignKeyFilters filters, int maxRows) throws BackendException;
+
+    /**
+     * Run the {@code SQLStatistics} catalog call and return its descriptor and
+     * first bounded page.
+     *
+     * <p>A later {@link #fetch(int)} continues the catalog cursor, and the call
+     * replaces this statement's current result and cursor state.
+     *
+     * @param filters the catalog filters
+     * @param maxRows the maximum rows in the returned page
+     * @return the catalog descriptor and first page
+     * @throws BackendException when the backend rejects or fails the call
+     */
+    QueryResult statistics(StatisticsFilters filters, int maxRows) throws BackendException;
+
+    /**
+     * Run the {@code SQLSpecialColumns} catalog call and return its descriptor
+     * and first bounded page.
+     *
+     * <p>A later {@link #fetch(int)} continues the catalog cursor, and the call
+     * replaces this statement's current result and cursor state.
+     *
+     * @param filters the catalog filters
+     * @param maxRows the maximum rows in the returned page
+     * @return the catalog descriptor and first page
+     * @throws BackendException when the backend rejects or fails the call
+     */
+    QueryResult specialColumns(SpecialColumnFilters filters, int maxRows) throws BackendException;
+
+    /**
+     * Run the {@code SQLProcedures} catalog call and return its descriptor and
+     * first bounded page.
+     *
+     * <p>A later {@link #fetch(int)} continues the catalog cursor, and the call
+     * replaces this statement's current result and cursor state.
+     *
+     * @param filters the catalog filters
+     * @param maxRows the maximum rows in the returned page
+     * @return the catalog descriptor and first page
+     * @throws BackendException when the backend rejects or fails the call
+     */
+    QueryResult procedures(ProceduresFilters filters, int maxRows) throws BackendException;
+
+    /**
+     * Run the {@code SQLProcedureColumns} catalog call and return its
+     * descriptor and first bounded page.
+     *
+     * <p>A later {@link #fetch(int)} continues the catalog cursor, and the call
+     * replaces this statement's current result and cursor state.
+     *
+     * @param filters the catalog filters
+     * @param maxRows the maximum rows in the returned page
+     * @return the catalog descriptor and first page
+     * @throws BackendException when the backend rejects or fails the call
+     */
+    QueryResult procedureColumns(ProcedureColumnsFilters filters, int maxRows)
+            throws BackendException;
+
+    /**
+     * Run the {@code SQLTablePrivileges} catalog call and return its descriptor
+     * and first bounded page.
+     *
+     * <p>A later {@link #fetch(int)} continues the catalog cursor, and the call
+     * replaces this statement's current result and cursor state.
+     *
+     * @param filters the catalog filters
+     * @param maxRows the maximum rows in the returned page
+     * @return the catalog descriptor and first page
+     * @throws BackendException when the backend rejects or fails the call
+     */
+    QueryResult tablePrivileges(TablePrivilegeFilters filters, int maxRows)
+            throws BackendException;
+
+    /**
+     * Run the {@code SQLColumnPrivileges} catalog call and return its
+     * descriptor and first bounded page.
+     *
+     * <p>A later {@link #fetch(int)} continues the catalog cursor, and the call
+     * replaces this statement's current result and cursor state.
+     *
+     * @param filters the catalog filters
+     * @param maxRows the maximum rows in the returned page
+     * @return the catalog descriptor and first page
+     * @throws BackendException when the backend rejects or fails the call
+     */
+    QueryResult columnPrivileges(ColumnPrivilegeFilters filters, int maxRows)
+            throws BackendException;
 
     /**
      * Advance the current cursor and return the next bounded page.
