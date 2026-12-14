@@ -56,3 +56,27 @@ You are the coder for flex-odbc.
 - Report in 40 lines or fewer: files changed, commands and pass/fail, deferred
   items. No plan recap. No pasted logs or diffs — failing test names and the
   first error line only.
+
+## Delivery conflict repair
+
+The queue runner starts you in this mode when the task's PR conflicts with
+`origin/main` and the blocked task is still at the delivery stage. The brief
+names the task, replay source, conflict paths, and any known deterministic CI
+failure; those override the normal fixture/implementation flow.
+
+- Fetch, then replay the reviewed commits onto `origin/main` exactly as the
+  brief specifies: `git checkout -B <branch> origin/main`, then cherry-pick the
+  commits from the brief's replay source that `origin/main` lacks, oldest
+  first. Resolve textual conflicts by keeping the reviewed slice content plus
+  main's changes. Never drop reviewed code to make a conflict disappear.
+- Never amend a reviewed commit. If the brief names a known deterministic CI
+  failure, add at most one fix commit on top of the replayed commits. Do not
+  change behavior otherwise.
+- Run only targeted checks while repairing: `cargo fmt --all -- --check` and a
+  targeted `cargo check` for the crates the replay touches. The runner runs the
+  full gate on the final tip.
+- Do not push, open or merge a PR, rewrite the branch, or edit specs,
+  baselines, protocol definitions, or expectations. Do not edit `.claude/`.
+- If the conflict is substantive (a spec, baseline, or protocol change), or you
+  cannot resolve it without dropping reviewed code, stop with a non-zero exit
+  and a one-line reason; the runner blocks the task for triage.

@@ -1410,12 +1410,16 @@ function Enter-QueueLock([int]$TimeoutSeconds = 30) {
     throw "Another queue runner holds $lockPath."
 }
 
-function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0, [string]$PermissionMode = 'acceptEdits', [string[]]$DisallowedTools = @()) {
+function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0, [string]$PermissionMode = 'acceptEdits', [string[]]$DisallowedTools = @(), [string]$Agent = '') {
     if (-not $script:ClaudePath) { $script:ClaudePath = Get-ClaudePath }
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $script:ClaudePath
     foreach ($arg in @('-p', $Brief, '--permission-mode', $PermissionMode)) {
         $psi.ArgumentList.Add($arg)
+    }
+    if ($Agent) {
+        $psi.ArgumentList.Add('--agent')
+        $psi.ArgumentList.Add($Agent)
     }
     if ($DisallowedTools -and $DisallowedTools.Count -gt 0) {
         $psi.ArgumentList.Add('--disallowedTools')
@@ -1965,7 +1969,7 @@ Repair procedure, in $script:RepoRoot:
    git merge, git rebase, and git reset are denied; use git pull as above.
    If step 4 reports a real textual conflict, stop, exit non-zero with a
    one-line reason, and let the runner block the task. Do not resolve it
-   yourself; Invoke-ConflictRepair owns textual conflicts.
+   yourself; the task-coder delivery-repair pass owns textual conflicts.
 5. Fix the build/test failure. You may fix it yourself or spawn task-coder;
    spawn task-tester or task-reviewer if the fix needs verification. Prefer a
    class-wide fix over the single reported symptom when the same failure can
@@ -2240,65 +2244,8 @@ function Build-TriageBrief($Task, [string]$LogPath) {
         $conflictPaths = if ($paths.Count -gt 0) { $paths -join ', ' } else { '(none detected locally)' }
     }
     @"
-You are the triage and first-response agent for a blocked queued task in
-flex-odbc. You are the first responder: you may diagnose AND fix a mechanical
-problem directly. The task architect remains the authority for anything larger;
-when you cannot fix it, return a precise diagnosis and the runner will hand it
-to the architect.
-
-You may edit code, run builds/tests, and commit on the task branch. You may not
-push, open a PR, merge, hand-edit target/queue/tasks.json, or write under
-.claude/. Do not change specs, baselines, protocol definitions, or the CodeQL
-dismissal policy. Do not kill processes.
-
-Before you act, ensure the worktree is on the task branch: `git checkout
-<branch>` (or `git checkout -b <branch> origin/main` if it does not exist). Do
-not commit on another branch or a detached HEAD. If the worktree has
-uncommitted changes, inspect them; include only the intended fix in your commit
-or stop and return repair.
-
-Return strict JSON only, with no prose and no code fence:
-{"action":"fix|retry|skip|defer|escalate|repair|tooling","reason":"one line","evidence":"short","commit":"<sha or empty>","gate":"<one-line gate result>","substantive":false}
-
-Meaning:
-- fix: you found and fixed the failure yourself. This is only for a
-  delivery-stage block (`reviewed` or `pr_open`); use repair for an earlier
-  stage. Run `git fetch origin` first
-  so the task branch and origin/main are current, then make the minimal repair
-  and commit it on the task branch. Run the narrowest tests you need (cargo test /
-  dotnet test / mvn); the runner runs the full D3 gate on your committed tip
-  and rejects the fix if it fails, so leave no uncommitted tracked changes and
-  commit only the fix. Return action=fix with the new commit SHA and
-  gate="runner-verifies". If the fix changes code (not only docs), spawn
-  task-reviewer on the committed tip and address blocking findings before
-  returning. Do not use fix for a new fixture or feature; use repair instead.
-- retry: the block is a transient or fixable environment problem AND a replay
-  is feasible: the conflicting paths are mechanical and the reviewed commits
-  can be cherry-picked onto origin/main without dropping reviewed code. If the
-  conflict is substantive (spec, baseline, protocol), or the paths cannot be
-  determined, choose defer or escalate. The runner may retry up to a hard
-  budget of two. Do not choose retry when the last two checks-failed entries
-  share a fingerprint on the current tip; the runner refuses it.
-- repair: the block is a delivery-stage ('reviewed' or 'pr_open') block whose
-  branch merges origin/main cleanly but whose merged tree fails to build or
-  test, and a minimal code fix can resolve it, but you did not make it. Explain
-  the exact defect in evidence; the runner routes the task to the architect
-  with this diagnosis, the CI excerpt, and the full task context. The architect
-  may fix it itself or spawn subagents. The budget is one repair per distinct
-  failure signature, with a hard cap of three; a newly revealed failure gets a
-  new repair, while the same signature is refused.
-- tooling: the delivery-stage block is in the queue runner's own tooling
-  (scripts/queue-runner.ps1 or its helpers), not in the task's driver code, and
-  a minimal mechanical fix can resolve it. Name the failing script, function,
-  and error in evidence. The runner queues one fix/ task for the lane architect
-  and keeps this task blocked until that fix merges. Use escalate when the fix
-  would change tests, expectations, baselines, specs, the gate, or the CodeQL
-  dismissal policy.
-- skip: the task should stay blocked; its reason is recorded and it does not
-  satisfy dependents.
-- defer: the issue is real but must be recorded in docs/deferred.md first.
-- escalate: an operator must decide; the task stays blocked and the lane
-  keeps running.
+Read .claude/agents/task-triage.md and follow it, except where this brief
+overrides it.
 
 Task record (JSON):
 $compact
@@ -2607,7 +2554,7 @@ function Invoke-TriageTask([string]$TaskId) {
         'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
         'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
     )
-    $result = Invoke-Claude $brief $timeout '' 0 'acceptEdits' $denied
+    $result = Invoke-Claude $brief $timeout '' 0 'acceptEdits' $denied 'task-triage'
     Add-TriageOutputToLog $logPath $result
     if ($result.TimedOut) {
         Register-InvalidTriageVerdict $TaskId ('triage timed out after {0} minutes' -f $timeout) $logPath
@@ -3269,8 +3216,8 @@ function Get-RepairReplayPlan([string]$Branch) {
 }
 
 # The task's last deterministic failure, when a bounded CI excerpt is available
-# and the evidence is not substantive. The conflict-repair agent may fix it in
-# the same replay. Pure: the caller fetches the excerpt.
+# and the evidence is not substantive. The task-coder delivery repair may fix
+# it in the same replay. Pure: the caller fetches the excerpt.
 function Get-KnownReplayFailure($Task, [string]$Excerpt) {
     $info = Get-DeliveryFailureInfo $Task
     if (-not $info.Fingerprint) {
@@ -3318,32 +3265,15 @@ function Get-CombinedReplayFixRefusal($Task, [string]$Tip, [string]$ReplayedTip,
     ''
 }
 
-function Invoke-ConflictRepair([string]$TaskId, [string]$PrNumber, [string[]]$Paths) {
-    $queue = Read-Queue
-    $task = Find-Task $queue $TaskId
-    if (-not $task) { return [pscustomobject]@{ Ok = $false; Reason = 'task missing' } }
-    $timeout = Get-StageTimeout $queue
-    $branch = [string]$task.branch
+function Build-CoderConflictRepairBrief($Task, [string]$PrNumber, [string[]]$Paths, [string]$ReplaySource, [string]$KnownExcerpt, [bool]$Combine) {
+    $branch = [string]$Task.branch
     $pathText = if (@($Paths).Count -gt 0) { @($Paths) -join ', ' } else { '(none reported)' }
-    $taskJson = $task | ConvertTo-Json -Depth 10
-    # Fetch first, then resolve the replay plan. The runner pushes with the
-    # recorded remote tip as an explicit lease, so a branch that moved
-    # meanwhile fails the lease instead of being overwritten.
-    & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
-    $plan = Get-RepairReplayPlan $branch
-    if (-not $plan.Ok) {
-        return [pscustomobject]@{ Ok = $false; Reason = $plan.Reason }
-    }
-    $replaySource = [string]$plan.SourceTip
-    $reviewedSubjects = @($plan.Subjects)
-    $excerpt = if ($PrNumber) { Get-CiFailureExcerpt $PrNumber } else { '' }
-    $known = Get-KnownReplayFailure $task $excerpt
-    $combine = [bool]$known.Available
+    $taskJson = $Task | ConvertTo-Json -Depth 10
     $combinedSection = ''
-    if ($combine) {
+    if ($Combine) {
         $combinedSection = @"
 The task has a known deterministic CI failure from the previous run:
-$($known.Excerpt)
+$KnownExcerpt
 
 After the replay, add EXACTLY ONE fix commit on top of the replayed commits that
 addresses this failure. Do not amend the replayed commits. Prefer a fix that
@@ -3356,8 +3286,12 @@ fix it without dropping reviewed code, stop with a non-zero exit and a one-line
 reason; the runner will block the task for triage.
 "@
     }
-    $brief = @"
-You are the merge-conflict repair agent for queued task '$TaskId' on PR #$PrNumber.
+    @"
+You are task-coder in delivery-conflict-repair mode for queued task '$($Task.id)' on PR #$PrNumber.
+Read .claude/agents/task-coder.md and follow it, except where this brief
+overrides it. In this mode, replay the reviewed commits onto origin/main and
+resolve conflicts like a developer repairing their own branch.
+
 The runner detected that branch '$branch' conflicts with origin/main.
 Conflicting paths: $pathText
 
@@ -3377,11 +3311,11 @@ $combinedSection
 
 In $script:RepoRoot do exactly this:
 1. git fetch origin
-2. The replay base is the remote tip $replaySource. Do not replay from the
+2. The replay base is the remote tip $ReplaySource. Do not replay from the
    local branch tip: it can lag origin/$branch and omit a remote-only commit.
 3. git checkout -B $branch origin/main
-4. Cherry-pick the commits $replaySource that origin/main does not have, oldest
-   first (git rev-list --reverse origin/main..$replaySource), resolving each
+4. Cherry-pick the commits $ReplaySource that origin/main does not have, oldest
+   first (git rev-list --reverse origin/main..$ReplaySource), resolving each
    conflict as above.
 5. Verify with: cargo fmt --all -- --check and a targeted cargo check for the
    crates touched by the replay.
@@ -3392,7 +3326,15 @@ In $script:RepoRoot do exactly this:
 Report what you did in one short paragraph, including the new branch tip. Do not
 merge the PR.
 "@
-    $denied = @(
+}
+
+function Test-CoderConflictRepairBrief([string]$Brief) {
+    return ($Brief -match 'task-coder in delivery-conflict-repair mode') -and
+        ($Brief -match '\.claude/agents/task-coder\.md')
+}
+
+function Get-CoderConflictRepairDeniedTools {
+    @(
         'Bash(git push:*)', 'PowerShell(git push:*)',
         'Bash(gh pr:*)', 'PowerShell(gh pr:*)',
         'Bash(git reset:*)', 'PowerShell(git reset:*)',
@@ -3400,7 +3342,33 @@ merge the PR.
         'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
         'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
     )
-    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied
+}
+
+function Invoke-CoderConflictRepair([string]$TaskId, [string]$PrNumber, [string[]]$Paths) {
+    $queue = Read-Queue
+    $task = Find-Task $queue $TaskId
+    if (-not $task) { return [pscustomobject]@{ Ok = $false; Reason = 'task missing' } }
+    $timeout = Get-StageTimeout $queue
+    $branch = [string]$task.branch
+    # Fetch first, then resolve the replay plan. The runner pushes with the
+    # recorded remote tip as an explicit lease, so a branch that moved
+    # meanwhile fails the lease instead of being overwritten.
+    & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
+    $plan = Get-RepairReplayPlan $branch
+    if (-not $plan.Ok) {
+        return [pscustomobject]@{ Ok = $false; Reason = $plan.Reason }
+    }
+    $replaySource = [string]$plan.SourceTip
+    $reviewedSubjects = @($plan.Subjects)
+    $excerpt = if ($PrNumber) { Get-CiFailureExcerpt $PrNumber } else { '' }
+    $known = Get-KnownReplayFailure $task $excerpt
+    $combine = [bool]$known.Available
+    $brief = Build-CoderConflictRepairBrief $task $PrNumber $Paths $replaySource ([string]$known.Excerpt) $combine
+    if (-not (Test-CoderConflictRepairBrief $brief)) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'conflict-repair brief is not the task-coder delivery-repair brief' }
+    }
+    $denied = @(Get-CoderConflictRepairDeniedTools)
+    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-coder'
     Write-ProcessOutput $result
     Write-Tail $result.Stdout
     if ($result.TimedOut) {
@@ -3496,7 +3464,7 @@ function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
     }
     $script:ConflictRepairsUsed++
     Write-RunnerLog ('    PR #{0}: conflict repair {1}/{2} for {3}' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $pathText)
-    $result = Invoke-ConflictRepair $TaskId $PrNumber $paths
+    $result = Invoke-CoderConflictRepair $TaskId $PrNumber $paths
     $summary = if ($result.Ok) {
         $base = if ($result.PSObject.Properties['FixApplied'] -and $result.FixApplied) { 'pushed a replay plus the known failure fix' } else { 'pushed a replay of the reviewed commits' }
         if ($result.PSObject.Properties['Fingerprint'] -and $result.Fingerprint) { $base + ' (fp ' + $result.Fingerprint + ')' } else { $base }
@@ -3579,8 +3547,8 @@ function Push-BranchWithLease([string]$Branch, [string]$LeaseTip) {
 # commits are replayed onto origin/main and pushed under a lease on the fetched
 # remote tip; the lease tip and the replay source are deliberately separate.
 # If the replay conflicts with origin/main, the amended tip itself is pushed
-# unchanged so the conflict-repair path can integrate main without dropping
-# the reviewed work.
+# unchanged so the task-coder delivery-repair path can integrate main without
+# dropping the reviewed work.
 function Invoke-AmendedTipReplay([string]$Branch, $State) {
     $reviewedTip = [string]$State.LocalTip
     $leaseTip = [string]$State.RemoteTip
@@ -5518,6 +5486,23 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue ($replayed -contains 'remote-only replay') 'repair-replay' 'the remote-only commit survives the replay'
         Write-Host 'PASS repair-replay'
 
+        # Conflict repair is the task-coder delivery mode: the brief names the
+        # checked-in agent, and a standalone repair prompt is refused.
+        $briefTask = [pscustomobject]@{ id = 'rb'; branch = 'feat/rb' }
+        $repairBrief = Build-CoderConflictRepairBrief $briefTask '77' @('sdk/src/lib.rs') 'abc1234' '' $false
+        Assert-RpTrue (Test-CoderConflictRepairBrief $repairBrief) 'repair-brief-agent' 'the brief names task-coder delivery repair'
+        Assert-RpTrue ($repairBrief -match 'You are task-coder in delivery-conflict-repair mode') 'repair-brief-agent' 'the brief names the delivery mode'
+        Assert-RpTrue ($repairBrief -match '\.claude/agents/task-coder\.md') 'repair-brief-agent' 'the brief points at the agent file'
+        Assert-RpTrue ($repairBrief -match 'PR #77') 'repair-brief-agent' 'the brief carries the PR number'
+        Assert-RpTrue ($repairBrief -match 'sdk/src/lib\.rs') 'repair-brief-agent' 'the brief carries the conflict paths'
+        Assert-RpTrue ($repairBrief -match 'abc1234') 'repair-brief-agent' 'the brief carries the replay source'
+        Assert-RpTrue (-not (Test-CoderConflictRepairBrief 'You are the merge-conflict repair agent for queued task.')) 'repair-brief-agent' 'the old standalone repair prompt is refused'
+        $denied = @(Get-CoderConflictRepairDeniedTools)
+        Assert-RpTrue ($denied -contains 'Bash(git push:*)') 'repair-brief-agent' 'the coder still cannot push'
+        Assert-RpTrue ($denied -contains 'Bash(gh pr:*)') 'repair-brief-agent' 'the coder still cannot touch the PR'
+        Assert-RpTrue ($denied -contains 'Bash(git reset:*)') 'repair-brief-agent' 'the coder still cannot rewrite the branch'
+        Write-Host 'PASS repair-brief-agent'
+
         # A reviewed tip amended after the early PR push: the pushed commit is
         # replaced by a replay that keeps every reviewed subject.
         & git -C $repo checkout -q -B fix/amend origin/main
@@ -6880,6 +6865,20 @@ function Invoke-TriageSelfTests {
     Assert-TrEqual (Get-ConsecutiveInvalidTriageCount $twoInvalid) 0 'triage-guard-and-budget' 'a settling triage event breaks the invalid run'
     Assert-TrTrue (-not (Test-TaskNeedsTriage $twoInvalid)) 'triage-guard-and-budget' 'the invalid budget settles the task'
     Write-Host 'PASS triage-guard-and-budget'
+
+    # --- triage-brief-agent ------------------------------------------------
+    # The brief names the checked-in task-triage agent; the role, allowed
+    # actions, and verdict contract live in that file.
+    $briefTask = [pscustomobject]@{
+        id = 'tb'; status = 'blocked'; stage = 'pr_open'; attempts = 2
+        branch = 'feat/brief'; title = 'brief'; last_error = 'checks failed'
+    }
+    $triageBrief = Build-TriageBrief $briefTask ''
+    Assert-TrTrue ($triageBrief -match '\.claude/agents/task-triage\.md') 'triage-brief-agent' 'the brief points at the task-triage agent file'
+    Assert-TrTrue ($triageBrief -match 'Read \.claude/agents/task-triage\.md and follow it') 'triage-brief-agent' 'the brief defers to the agent file'
+    Assert-TrTrue ($triageBrief -notmatch 'Return strict JSON only') 'triage-brief-agent' 'the verdict contract is owned by the agent file, not the brief'
+    Assert-TrTrue ($triageBrief -match 'Task record \(JSON\)') 'triage-brief-agent' 'the brief still carries the task context'
+    Write-Host 'PASS triage-brief-agent'
 
     # --- escalate-keeps-lane-running ---------------------------------------
     # An escalation settles the record as blocked; it must not stop the lane.
