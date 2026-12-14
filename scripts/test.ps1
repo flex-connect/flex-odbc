@@ -297,8 +297,8 @@ function Invoke-HarnessMatrix {
     $csharp = $SampleCommands[1]
     $java = $SampleCommands[2]
 
-    # --case rides only query-bearing waves; the Java sample keeps the full
-    # replay + query + parameter wave.
+    # --case rides only query-bearing waves; the Java sample runs the full
+    # replay + query + parameter wave, or the strict acceptance bar.
     $caseArgs = @()
     foreach ($name in $Case) { $caseArgs += @('--case', $name) }
 
@@ -308,25 +308,21 @@ function Invoke-HarnessMatrix {
     $rustCaseArgs = if ($Case.Count -gt 0) { $caseArgs } else { @('--case', 'customer_types') }
     $csharpCaseArgs = if ($Case.Count -gt 0) { $caseArgs } else { @('--case', 'customer_types') }
 
-    # The Java sample's catalog covers the full extended query fixture; its
-    # wave selects every case unless the caller names cases.
-    $javaCaseArgs = if ($Case.Count -gt 0) {
-        $caseArgs
+    # With no case selected, the Java sample's catalog covers the full extended
+    # query fixture and runs the strict unified acceptance bar; a -Case
+    # bisection keeps the filtered alias form.
+    $javaArgs = if ($Case.Count -gt 0) {
+        @('--replay', '--queries', '--parameters') + $caseArgs
     } else {
-        @(
-            '--case', 'country_revenue', '--case', 'customer_types',
-            '--case', 'order_types', '--case', 'empty_result',
-            '--case', 'many_rows', '--case', 'scalar_edge_values',
-            '--case', 'unicode_wchar', '--case', 'wide_text'
-        )
+        @('--strict-acceptance')
     }
 
     $jobs = @(
         @{ Name = 'replay-csharp';        FilePath = $harness; Args = @('--library', '--queries') + $csharpCaseArgs + @('--sidecar', $csharp) },
-        @{ Name = 'replay-java';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $javaCaseArgs + @('--sidecar', $java) },
+        @{ Name = 'replay-java';          FilePath = $harness; Args = @('--library') + $javaArgs + @('--sidecar', $java) },
         @{ Name = 'replay-rust';          FilePath = $harness; Args = @('--library', '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
         @{ Name = 'lifecycle-csharp';     FilePath = $harness; Args = @('--dll', $Dll, '--queries') + $csharpCaseArgs + @('--sidecar', $csharp) },
-        @{ Name = 'lifecycle-java';       FilePath = $harness; Args = @('--dll', $Dll, '--replay', '--queries', '--parameters') + $javaCaseArgs + @('--sidecar', $java) },
+        @{ Name = 'lifecycle-java';       FilePath = $harness; Args = @('--dll', $Dll) + $javaArgs + @('--sidecar', $java) },
         @{ Name = 'lifecycle-rust';       FilePath = $harness; Args = @('--dll', $Dll, '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
         @{ Name = 'library-lifecycle';    FilePath = $harness; Args = @('--library', '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
         @{ Name = 'dll-replay-rust';      FilePath = $harness; Args = @('--dll', $Dll, '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
@@ -596,26 +592,21 @@ try {
             Invoke-HarnessMatrix -RepoRoot $RepoRoot -Dll $TestDll -SampleCommands $SampleCommands -Throttle $Throttle `
                 -Case $Case
         } else {
-            # A base invocation with no tier flag is the unified run, so every
-            # wave selects its tiers explicitly. The Rust and C# starters run
-            # the query tier only (ADR 0015), the Java sample keeps the replay,
-            # query, and parameter tiers, and --case rides every query-bearing
-            # invocation.
+            # A base invocation with no tier flag is the unified run. The Rust
+            # and C# starters run
+            # the query tier only (ADR 0015), the Java sample runs the strict
+            # unified acceptance bar with no -Case and the filtered alias form
+            # with one, and --case rides every query-bearing invocation.
             $sequentialCaseArgs = @()
             foreach ($name in $Case) { $sequentialCaseArgs += @('--case', $name) }
             $rustCaseArgs = if ($Case.Count -gt 0) { $sequentialCaseArgs } else { @('--case', 'customer_types') }
             $csharpCaseArgs = if ($Case.Count -gt 0) { $sequentialCaseArgs } else { @('--case', 'customer_types') }
             # The Java sample's catalog covers the full extended query fixture;
-            # its wave selects every case unless the caller names cases.
-            $javaCaseArgs = if ($Case.Count -gt 0) {
-                $sequentialCaseArgs
+            # with no case named it runs the strict unified acceptance bar.
+            $javaExtra = if ($Case.Count -gt 0) {
+                @('--replay', '--queries', '--parameters') + $sequentialCaseArgs
             } else {
-                @(
-                    '--case', 'country_revenue', '--case', 'customer_types',
-                    '--case', 'order_types', '--case', 'empty_result',
-                    '--case', 'many_rows', '--case', 'scalar_edge_values',
-                    '--case', 'unicode_wchar', '--case', 'wide_text'
-                )
+                @('--strict-acceptance')
             }
 
             Write-Host "Running the cross-language host lifecycle and tiers through the DLL against all samples..." -ForegroundColor Cyan
@@ -626,7 +617,7 @@ try {
                 } elseif ($index -eq 1) {
                     $dllSampleExtra = @('--queries') + $csharpCaseArgs
                 } else {
-                    $dllSampleExtra = @('--replay', '--queries', '--parameters') + $javaCaseArgs
+                    $dllSampleExtra = $javaExtra
                 }
                 $exitCode = Invoke-SampleHarness -Harness $Harness -Mode dll -Dll $TestDll -SidecarCommand $Sample `
                     -ExtraArgs $dllSampleExtra
@@ -643,7 +634,7 @@ try {
                 } elseif ($index -eq 1) {
                     $sampleExtra = @('--queries') + $csharpCaseArgs
                 } else {
-                    $sampleExtra = @('--replay', '--queries', '--parameters') + $javaCaseArgs
+                    $sampleExtra = $javaExtra
                 }
                 $exitCode = Invoke-SampleHarness -Harness $Harness -Mode library -SidecarCommand $Sample `
                     -ExtraArgs $sampleExtra

@@ -47,7 +47,7 @@ call sequences are.
 | Component | Role | Mode |
 |---|---|---|
 | Mock sidecar | Full conformance double for host behavior | Strict |
-| Java sample | Strict conformance, showcase, performance target | Strict (current tiers) |
+| Java sample | Strict conformance, showcase, performance target | Strict (full acceptance) |
 | C# sample | Minimal starter (CSV, one all-types query) | `--allow-unsupported` |
 | Rust sample | Minimal starter (CSV, one all-types query) | `--allow-unsupported` |
 
@@ -58,10 +58,10 @@ not against every sample.
 Java keeps the strict showcase and performance-target role. The expanded
 strict acceptance bar — every replayable function scenario plus the extended
 query fixture, its parameter cases, and lifecycle step 0 with zero skips, the
-H2 backend and default, and the `JAVA_PENDING` policy — is the follow-on Java
-epic's definition of done (recorded in `docs/deferred.md`). Until that epic
-lands, the required Java job keeps its current strict tiers and stays green;
-only enforcement of the expanded bar is deferred.
+H2 backend and default, and the `JAVA_PENDING` policy — is the Java epic's
+definition of done. The required Java job runs that bar through the harness's
+`--strict-acceptance` modifier (§8); the earlier "current tiers" job was the
+transitional bar before the epic landed.
 
 ### 2. Java sample: H2 conformance profile
 
@@ -214,14 +214,22 @@ replacement:
   scenario passes, plus the query fixture, its parameter cases, and lifecycle
   step 0 with zero skips. There is no literal scenario count in the bar: the
   harness's coverage tests assert the replayable set, and the acceptance run
-  asserts the pass/pending/failed counts.
+  asserts the pass/pending/failed counts. The harness's `--strict-acceptance`
+  modifier is that run: it accepts only the unified form (no tier alias, no
+  `--case`/`--scenario`, no `--allow-unsupported`) with an explicit sidecar,
+  derives the expected replay coverage with `replay_coverage`, and fails when
+  the replay pass/pending/failed/skipped, query, parameter, or lifecycle
+  counts differ. `scripts/sample-conformance.ps1 -StrictAcceptance` and the
+  required Java job use it.
 - **Java-only deviations.** Java may not add a global `PENDING_REPLAY` entry.
   An unavoidable Java-only deviation goes to a separate `JAVA_PENDING` list
   with a coverage test, while the global list stays
   capture-versus-reference only. `JAVA_PENDING` is a visibility list, not a
   skip mechanism: it starts empty, and any entry covering a replayable
   scenario fails the acceptance run, so a deviation is owner-approved rather
-  than a silent skip.
+  than a silent skip. The list lives in
+  `test-harness/src/function_baseline_replay.rs` beside `PENDING_REPLAY`; its
+  coverage tests validate every entry and no runtime path reads it.
 - **Unsupported-function capability.** A starter advertises its gaps through
   `HelloResponse.unimplemented_functions`; the mock and Java advertise nothing
   and reject `--allow-unsupported`. A stale declaration must be exercised and

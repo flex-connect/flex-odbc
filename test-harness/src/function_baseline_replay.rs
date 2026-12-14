@@ -685,6 +685,13 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     ),
 ];
 
+/// Java-only deviations from the strict acceptance run, with the
+/// owner-approved reason. This is a visibility list, not a skip:
+/// [`replay_coverage`], the replay, and the strict acceptance path never read
+/// it, so it never suppresses a scenario. The global [`PENDING_REPLAY`] stays
+/// capture-versus-reference only.
+pub const JAVA_PENDING: &[(&str, &str)] = &[];
+
 /// Whether the replay policy admits a scenario.
 pub fn replay_policy_allows(scenario: &Scenario) -> bool {
     scenario.replay == "flex" && scenario.portability == "portable"
@@ -752,6 +759,34 @@ pub fn classify_scenario(scenario: &Scenario) -> Result<ReplayStatus, String> {
         }
     }
     Ok(ReplayStatus::Replayable)
+}
+
+/// The policy-admitted replayable and pending scenario counts.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReplayCoverage {
+    pub replayable: usize,
+    pub pending: usize,
+}
+
+/// Count the policy-admitted scenarios by [`classify_scenario`] without
+/// executing anything. A classification error is not counted; the coverage
+/// tests report it.
+pub fn replay_coverage(document: &BaselineDocument) -> ReplayCoverage {
+    let mut coverage = ReplayCoverage {
+        replayable: 0,
+        pending: 0,
+    };
+    for scenario in &document.scenarios {
+        if !replay_policy_allows(scenario) {
+            continue;
+        }
+        match classify_scenario(scenario) {
+            Ok(ReplayStatus::Replayable) => coverage.replayable += 1,
+            Ok(ReplayStatus::Pending(_)) => coverage.pending += 1,
+            Err(_) => {}
+        }
+    }
+    coverage
 }
 
 /// How a replayed call reaches the sidecar, for the `--allow-unsupported` rule.
@@ -4870,6 +4905,81 @@ mod tests {
             ],
             "the replayable set changed; update this list deliberately and \
              move newly implemented scenarios out of PENDING_REPLAY"
+        );
+    }
+
+    #[test]
+    fn java_pending_entries_name_real_flex_portable_scenarios() {
+        let document = document();
+        for (name, reason) in JAVA_PENDING {
+            let scenario = document
+                .scenarios
+                .iter()
+                .find(|scenario| scenario.name == *name)
+                .unwrap_or_else(|| panic!("JAVA_PENDING entry '{name}' is not in the catalog"));
+            assert!(
+                replay_policy_allows(scenario),
+                "JAVA_PENDING entry '{name}' is not flex/portable"
+            );
+            assert!(
+                !reason.is_empty(),
+                "JAVA_PENDING entry '{name}' has no reason"
+            );
+        }
+    }
+
+    #[test]
+    fn java_pending_entries_do_not_cover_replayable_scenarios() {
+        let document = document();
+        for (name, _) in JAVA_PENDING {
+            let scenario = document
+                .scenarios
+                .iter()
+                .find(|scenario| scenario.name == *name)
+                .expect("JAVA_PENDING entry must name a catalog scenario");
+            assert_ne!(
+                classify_scenario(scenario),
+                Ok(ReplayStatus::Replayable),
+                "JAVA_PENDING entry '{name}' covers a replayable scenario; a Java \
+                 deviation must be owner-approved, not a silent skip"
+            );
+        }
+    }
+
+    #[test]
+    fn java_pending_is_empty() {
+        assert!(
+            JAVA_PENDING.is_empty(),
+            "JAVA_PENDING starts empty; adding an entry is a deliberate owner-approved deviation (ADR 0015 §8)"
+        );
+    }
+
+    #[test]
+    fn replay_coverage_matches_the_pinned_replayable_set() {
+        let document = document();
+        let coverage = replay_coverage(&document);
+        // `replayable_scenarios_are_the_expected_set` pins this same
+        // classify-derived set to the checked-in literal list, so its length is
+        // the pinned replayable count without restating a literal here.
+        let replayable = document
+            .scenarios
+            .iter()
+            .filter(|scenario| replay_policy_allows(scenario))
+            .filter(|scenario| classify_scenario(scenario) == Ok(ReplayStatus::Replayable))
+            .count();
+        assert_eq!(
+            coverage.replayable, replayable,
+            "replay_coverage must count exactly the pinned replayable set"
+        );
+        let flex_portable = document
+            .scenarios
+            .iter()
+            .filter(|scenario| replay_policy_allows(scenario))
+            .count();
+        assert_eq!(
+            coverage.replayable + coverage.pending,
+            flex_portable,
+            "every flex/portable scenario must be replayable or pending"
         );
     }
 }

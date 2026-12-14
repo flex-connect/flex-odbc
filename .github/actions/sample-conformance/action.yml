@@ -17,6 +17,10 @@ inputs:
     description: Comma-separated query case names for the query tier.
     required: false
     default: ''
+  strict-acceptance:
+    description: Run the unified strict acceptance bar (requires an explicit sidecar).
+    required: false
+    default: 'false'
 
 runs:
   using: composite
@@ -28,9 +32,11 @@ runs:
         SIDECAR_PATH: ${{ inputs.sidecar-path }}
         ALLOW_UNSUPPORTED: ${{ inputs.allow-unsupported }}
         CASES: ${{ inputs.case }}
+        STRICT_ACCEPTANCE: ${{ inputs.strict-acceptance }}
       run: |
         $arguments = @{ SidecarPrefix = $env:SIDECAR_PREFIX; SidecarPath = $env:SIDECAR_PATH }
         if ($env:ALLOW_UNSUPPORTED -eq 'true') { $arguments.AllowUnsupported = $true }
+        if ($env:STRICT_ACCEPTANCE -eq 'true') { $arguments.StrictAcceptance = $true }
         $cases = @($env:CASES -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         if ($cases.Count -gt 0) { $arguments.Case = $cases }
         .\scripts\sample-conformance.ps1 @arguments

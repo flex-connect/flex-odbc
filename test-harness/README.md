@@ -6,7 +6,7 @@ ODBC lifecycle against any sidecar command line. The contract the server must
 implement is in [docs/sidecar-guide.md](../docs/sidecar-guide.md).
 
 ```
-cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--case <name>]... [--scenario <name>]... [--sidecar <command>]...
+cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--case <name>]... [--scenario <name>]... [--strict-acceptance] [--sidecar <command>]...
 ```
 
 With no tier flag the run is unified: one invocation runs the lifecycle (step
@@ -31,6 +31,11 @@ query tier, and the parameter tier.
   step is a function the sidecar declared unimplemented in its hello reply and
   that returned `HYC00`/`IM001`. Legal only for a starter sidecar and only for
   a replay-bearing run.
+- `--strict-acceptance` — unified run only, with an explicit `--sidecar`: assert
+  the derived acceptance counts (lifecycle passed; replay passed and pending
+  equal to the loaded coverage with zero failures and skips; every query and
+  parameter case passed). Rejected with a tier alias, `--case`, `--scenario`,
+  `--allow-unsupported`, or `--dm`.
 
 The deprecated single-tier aliases (`--replay`, `--queries`, `--parameters`)
 are hidden from `--help` but still accepted; each selects exactly its own tier

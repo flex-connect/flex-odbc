@@ -880,8 +880,17 @@ pub struct RunSelection<'a> {
     pub queries: bool,
     pub parameters: bool,
     pub allow_unsupported: bool,
+    pub strict_acceptance: bool,
     pub case_names: &'a [String],
     pub scenario_names: &'a [String],
+}
+
+/// The counts the strict acceptance run derives once from the loaded fixtures.
+struct StrictExpectation {
+    replay_replayable: usize,
+    replay_pending: usize,
+    queries: usize,
+    parameters: usize,
 }
 
 /// The CLI in-process path: start one CSV server, install its config, and run
@@ -988,16 +997,17 @@ pub fn run_cli(mode: &DriverMode, selection: &RunSelection<'_>) -> Result<bool, 
     if selection.parameters {
         let cases = parameter_baselines::parameter_cases()?;
         let outcomes = parameter_baseline_replay::run_parameter_cases(driver.as_ref(), &cases);
-        let failed = print_parameter_outcomes(outcomes);
+        let (_, failed) = print_parameter_outcomes(outcomes);
         all_passed &= failed == 0;
     }
     Ok(all_passed)
 }
 
-/// Print one parameter tier result per case and return the failure count.
+/// Print one parameter tier result per case and return the passed and failure
+/// counts.
 fn print_parameter_outcomes(
     outcomes: Vec<crate::parameter_baseline_replay::ParameterOutcome>,
-) -> usize {
+) -> (usize, usize) {
     let mut passed = 0;
     let mut failed = 0;
     for outcome in outcomes {
@@ -1014,7 +1024,7 @@ fn print_parameter_outcomes(
     }
     println!("      {passed} passed, {failed} failed");
     println!("SUMMARY tier=parameters passed={passed} failed={failed}");
-    failed
+    (passed, failed)
 }
 
 /// A lifecycle config for a sidecar that has no report or pid file.
@@ -1095,6 +1105,23 @@ pub fn run_cli_sidecars(
         None
     };
 
+    // Strict acceptance derives every expected count once from the loaded
+    // fixtures; the tier run then asserts them per sidecar.
+    let strict_expected = if selection.strict_acceptance {
+        let document = document
+            .as_ref()
+            .ok_or("--strict-acceptance requires the unified run's replay document")?;
+        let coverage = function_baseline_replay::replay_coverage(document);
+        Some(StrictExpectation {
+            replay_replayable: coverage.replayable,
+            replay_pending: coverage.pending,
+            queries: cases.as_ref().map_or(0, |cases| cases.len()),
+            parameters: parameter_cases.as_ref().map_or(0, |cases| cases.len()),
+        })
+    } else {
+        None
+    };
+
     let mut failed_commands = 0;
     for command in commands {
         let env = EnvGuard::new();
@@ -1129,6 +1156,9 @@ pub fn run_cli_sidecars(
         let (_config, _roots) = grpc_registry(mode, &server)?;
 
         let mut command_passed = true;
+        let mut replay_counts: Option<(usize, usize, usize, usize)> = None;
+        let mut query_counts: Option<(usize, usize)> = None;
+        let mut parameter_counts: Option<(usize, usize)> = None;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             run_ok_path(
                 driver.as_ref(),
@@ -1213,6 +1243,12 @@ pub fn run_cli_sidecars(
                 }
             );
             command_passed &= summary.failed.is_empty() && stale.is_empty();
+            replay_counts = Some((
+                summary.passed.len(),
+                summary.failed.len(),
+                summary.pending.len(),
+                summary.skipped.len(),
+            ));
         }
         if let Some(cases) = &cases {
             println!("queries against: {command}");
@@ -1234,11 +1270,78 @@ pub fn run_cli_sidecars(
             println!("      {passed} passed, {failed} failed");
             println!("SUMMARY tier=queries passed={passed} failed={failed}");
             command_passed &= failed == 0;
+            query_counts = Some((passed, failed));
         }
         if let Some(cases) = &parameter_cases {
             println!("parameters against: {command}");
-            let outcomes = parameter_baseline_replay::run_parameter_cases(driver.as_ref(), cases);
-            command_passed &= print_parameter_outcomes(outcomes) == 0;
+            let (passed, failed) = print_parameter_outcomes(
+                parameter_baseline_replay::run_parameter_cases(driver.as_ref(), cases),
+            );
+            parameter_counts = Some((passed, failed));
+            command_passed &= failed == 0;
+        }
+        if let Some(expected) = &strict_expected {
+            let mut mismatches = Vec::new();
+            if !lifecycle_passed {
+                mismatches.push("lifecycle expected passed, got failed".to_owned());
+            }
+            match replay_counts {
+                Some((passed, failed, pending, skipped)) => {
+                    if failed != 0 {
+                        mismatches.push(format!("replay expected 0 failed, got {failed}"));
+                    }
+                    if skipped != 0 {
+                        mismatches.push(format!("replay expected 0 skipped, got {skipped}"));
+                    }
+                    if passed != expected.replay_replayable {
+                        mismatches.push(format!(
+                            "replay expected {} passed, got {passed}",
+                            expected.replay_replayable
+                        ));
+                    }
+                    if pending != expected.replay_pending {
+                        mismatches.push(format!(
+                            "replay expected {} pending, got {pending}",
+                            expected.replay_pending
+                        ));
+                    }
+                }
+                None => mismatches.push("replay expected a run, got none".to_owned()),
+            }
+            match query_counts {
+                Some((passed, failed)) => {
+                    if failed != 0 {
+                        mismatches.push(format!("queries expected 0 failed, got {failed}"));
+                    }
+                    if passed != expected.queries {
+                        mismatches.push(format!(
+                            "queries expected {} passed, got {passed}",
+                            expected.queries
+                        ));
+                    }
+                }
+                None => mismatches.push("queries expected a run, got none".to_owned()),
+            }
+            match parameter_counts {
+                Some((passed, failed)) => {
+                    if failed != 0 {
+                        mismatches.push(format!("parameters expected 0 failed, got {failed}"));
+                    }
+                    if passed != expected.parameters {
+                        mismatches.push(format!(
+                            "parameters expected {} passed, got {passed}",
+                            expected.parameters
+                        ));
+                    }
+                }
+                None => mismatches.push("parameters expected a run, got none".to_owned()),
+            }
+            for mismatch in &mismatches {
+                println!("strict acceptance: {mismatch}");
+            }
+            if !mismatches.is_empty() {
+                command_passed = false;
+            }
         }
         if !command_passed {
             failed_commands += 1;

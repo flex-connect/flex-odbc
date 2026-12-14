@@ -29,6 +29,11 @@ param(
     # Query bisection names: forwarded as repeated --case to --queries waves.
     [Parameter(ParameterSetName = 'Run')]
     [string[]]$Case = @(),
+    # Strict acceptance: the unified run with the harness's derived count
+    # checks (ADR 0015 §8). Mutually exclusive with -AllowUnsupported and
+    # -Case; it requires the explicit sidecar this script always passes.
+    [Parameter(ParameterSetName = 'Run')]
+    [switch]$StrictAcceptance,
     [Parameter(ParameterSetName = 'SelfTest', Mandatory)]
     [switch]$SelfTest
 )
@@ -171,16 +176,23 @@ $dll = Join-Path $workspace 'artifacts\flex_odbc_test.dll'
 $path = Join-Path $workspace $SidecarPath
 $sidecar = New-SidecarCommandLine -Prefix $SidecarPrefix -Path $path
 
-# The base invocation with no tier flag is the unified run, so every form
-# selects its tiers explicitly. Starter mode runs one query case and no
-# function-replay wave; strict mode runs the full wave and --case rides the
-# query-bearing selection.
+# The base invocation with no tier flag is the unified run. Starter mode runs
+# one query case and no function-replay wave; strict acceptance runs the
+# unified form with --strict-acceptance; every other form runs the unified
+# tiers with the caller's case selection.
+if ($StrictAcceptance -and $AllowUnsupported) {
+    throw 'sample-conformance.ps1: -StrictAcceptance cannot be combined with -AllowUnsupported'
+}
+if ($StrictAcceptance -and $Case.Count -gt 0) {
+    throw 'sample-conformance.ps1: -StrictAcceptance cannot be combined with -Case'
+}
 if ($AllowUnsupported) {
     $extra = Get-StarterQueryArgs -Case $Case
 } else {
     $caseArgs = @()
     foreach ($name in $Case) { $caseArgs += @('--case', $name) }
-    $extra = @('--replay', '--queries', '--parameters') + $caseArgs
+    $extra = $caseArgs
+    if ($StrictAcceptance) { $extra += @('--strict-acceptance') }
 }
 
 $exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar -ExtraArgs $extra

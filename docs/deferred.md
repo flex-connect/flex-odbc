@@ -28,7 +28,7 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
-### 2026-12-14 — Java query wave covers the extended fixture locally; the required CI bar stays pinned — open
+### 2026-12-14 — Java query wave covers the extended fixture locally; the required CI bar stays pinned — resolved (2026-12-14, `java-strict-acceptance`)
 - Found by: architect, while `java-query-fixture-coverage`
 - Observed: the Java sample's `QueryCatalog` now answers all eight checked-in
   query cases and `scripts/test.ps1` passes all eight to the local
@@ -41,8 +41,11 @@ driver behavior to resolve an item silently.
 - Expected: the Java epic's `java-strict-acceptance` slice removes the pinned
   `case:` list so the required job runs the full extended fixture (ADR 0015
   §1/§8).
-- Needed: owner scheduling of `java-strict-acceptance`; until then the local
-  `test.ps1` wave is the full-eight acceptance and CI stays pinned.
+- Resolution: `java-strict-acceptance` drops the `case:` pin, adds the
+  harness's `--strict-acceptance` modifier (derived lifecycle/replay/query/
+  parameter counts, no literal count), wires it through
+  `scripts/sample-conformance.ps1 -StrictAcceptance` and the required Java
+  job, and adds the empty `JAVA_PENDING` visibility list with coverage tests.
 
 ### 2026-12-14 — Java CSV evaluator does not serve the five extended query cases — open
 - Found by: architect, while `java-query-fixture-coverage`
