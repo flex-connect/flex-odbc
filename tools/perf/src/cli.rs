@@ -11,6 +11,7 @@ use crate::mock::server::ServeOptions;
 pub enum Target {
     Local,
     Mock,
+    Sidecar,
 }
 
 /// The transport a mock run drives.
@@ -40,6 +41,9 @@ pub struct Options {
     pub enforce: bool,
     pub target: Target,
     pub transport: Option<TransportChoice>,
+    /// The bare sidecar command line `--target sidecar` spawns and extends
+    /// with the TLS flags.
+    pub sidecar_command: Option<String>,
     pub scan_rows: usize,
     pub environments: usize,
 }
@@ -79,6 +83,7 @@ where
     let mut target: Option<String> = None;
     let mut library = false;
     let mut dll: Option<PathBuf> = None;
+    let mut sidecar_command: Option<String> = None;
     let mut iterations: Option<usize> = None;
     let mut warmup: Option<usize> = None;
     let mut scan_rows: Option<usize> = None;
@@ -105,10 +110,25 @@ where
                 let text = value
                     .to_str()
                     .ok_or_else(|| "--target requires a target name".to_owned())?;
-                if text != "mock" {
-                    return Err(format!("--target accepts only \"mock\", got {text:?}"));
+                if text != "mock" && text != "sidecar" {
+                    return Err(format!(
+                        "--target accepts \"mock\" or \"sidecar\", got {text:?}"
+                    ));
                 }
                 target = Some(text.to_owned());
+            }
+            "--sidecar" => {
+                if sidecar_command.is_some() {
+                    return Err("--sidecar may appear only once".to_owned());
+                }
+                let value = next_value(&args, &mut index, "--sidecar")?;
+                let text = value
+                    .to_str()
+                    .ok_or_else(|| "--sidecar requires a command line".to_owned())?;
+                if text.trim().is_empty() {
+                    return Err("--sidecar requires a non-empty command line".to_owned());
+                }
+                sidecar_command = Some(text.to_owned());
             }
             "--library" => {
                 if library {
@@ -191,11 +211,16 @@ where
         if dll.is_some() {
             return Err("--dll is not valid with --local".to_owned());
         }
+        if sidecar_command.is_some() {
+            return Err("--sidecar is not valid with --local".to_owned());
+        }
         if scan_rows.is_some() {
             return Err("--scan-rows is valid only with --target mock".to_owned());
         }
         if environments.is_some() {
-            return Err("--environments is valid only with --target mock".to_owned());
+            return Err(
+                "--environments is valid only with --target mock or --target sidecar".to_owned(),
+            );
         }
         return Ok(Parsed::Run(Options {
             iterations: iterations.unwrap_or(DEFAULT_ITERATIONS),
@@ -205,23 +230,52 @@ where
             enforce,
             target: Target::Local,
             transport: None,
+            sidecar_command: None,
             scan_rows: DEFAULT_SCAN_ROWS,
             environments: DEFAULT_ENVIRONMENTS,
         }));
     }
 
-    if target.is_none() {
-        return Err("--local or --target mock is required".to_owned());
+    let Some(target_name) = target.as_deref() else {
+        return Err("--local or --target mock or --target sidecar is required".to_owned());
+    };
+    match target_name {
+        "mock" => {
+            if sidecar_command.is_some() {
+                return Err("--sidecar is not valid with --target mock".to_owned());
+            }
+        }
+        "sidecar" => {
+            if sidecar_command.is_none() {
+                return Err("--target sidecar requires --sidecar".to_owned());
+            }
+            if scan_rows.is_some() {
+                return Err("--scan-rows is valid only with --target mock".to_owned());
+            }
+        }
+        other => {
+            return Err(format!(
+                "--target accepts \"mock\" or \"sidecar\", got {other:?}"
+            ));
+        }
     }
     let transport = match (library, dll) {
         (true, None) => TransportChoice::Library,
         (false, Some(path)) => TransportChoice::Dll(path),
         (false, None) => {
-            return Err("--target mock requires exactly one of --library or --dll".to_owned());
+            return Err(format!(
+                "--target {target_name} requires exactly one of --library or --dll"
+            ));
         }
         (true, Some(_)) => {
-            return Err("--target mock accepts only one of --library or --dll".to_owned());
+            return Err(format!(
+                "--target {target_name} accepts only one of --library or --dll"
+            ));
         }
+    };
+    let target = match target_name {
+        "sidecar" => Target::Sidecar,
+        _ => Target::Mock,
     };
 
     Ok(Parsed::Run(Options {
@@ -230,8 +284,9 @@ where
         out,
         compare,
         enforce,
-        target: Target::Mock,
+        target,
         transport: Some(transport),
+        sidecar_command,
         scan_rows: scan_rows.unwrap_or(DEFAULT_SCAN_ROWS),
         environments: environments.unwrap_or(DEFAULT_ENVIRONMENTS),
     }))

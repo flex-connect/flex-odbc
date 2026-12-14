@@ -41,8 +41,9 @@ invocations in `scripts/test.ps1`, and the CI `rust` job's clippy pass pass
 
 Targets and transports are orthogonal:
 
-- target: mock sidecar, a sidecar command line, or host-local timing after an
-  in-process mock setup (`--local`);
+- target: host-local timing after an in-process mock setup (`--local`), the
+  perf-owned mock sidecar (`--target mock`), or an external sidecar process
+  (`--target sidecar --sidecar "<command line>"`);
 - transport: in-process library (`--library`), direct DLL (`--dll`), or
   Driver Manager (`--dm`).
 
@@ -52,13 +53,24 @@ Targets and transports are orthogonal:
 |---|---|---|---|
 | `--local` | Host-local hot paths only: `SQLGetData`/`SQLBindCol` conversion for every C target, `SQLFetch` over a buffered page, descriptor get/set and copy, host-local metadata and `SQLGetInfo`/`SQLGetFunctions`, diagnostics | Per push | Yes |
 | `--target mock` | SDK + IPC + a canned server response | Per push (`--dll`) | Yes |
-| `--target <sidecar>` | End-to-end, including the backend | Nightly (Java/H2) / on demand | No |
+| `--target sidecar` | End-to-end, including the backend (`--sidecar "<command line>"`) | Nightly (Java/H2) / on demand | No |
 
 `--local` means an in-process mock setup followed by host-local timing, not
 "no sidecar": the tool sets up a prepared result once, then times only the
 local calls. It is stable enough to gate tightly in CI and gives attribution
 the end-to-end number cannot: a conversion or descriptor regression appears
 here, not as a blur in a TLS round trip.
+
+`--target sidecar` spawns the process named by `--sidecar "<command line>"`,
+appends the TLS flags, and drives it over the linked SDK or a built DLL. The
+reference target is the Java/H2 sample; the workload is the sample data model
+(`customers`/`orders`) so an implementer's sidecar answers the same queries. It
+covers the handshake, connect, prepare/execute, a per-row `SQLGetData` and
+`SQLBindCol` row, the catalog and info calls, the wide entry points, and N
+independent environments. It has no synthetic scan and no multi-page fetch (the
+sample data is a single page), so those stay mock-target phases. Its checked-in
+baseline is `tools/perf/baselines/java-h2.json`, machine-tagged, carrying the
+provisional 50% p95 tolerance from §4; the run is report-only.
 
 `MOCK_SIDECAR_MODE` defaults to `ok`. The `bench` mode is opt-in and
 test-only: it returns a prebuilt page without model or page construction. The
@@ -113,7 +125,9 @@ direct commits to `main` stay forbidden.
 ### 5. Cadence and staged gating
 
 - Per push: `--local` and `--target mock --dll`.
-- Nightly: `--target mock --dm` and `--target java/h2 --dm`.
+- Nightly: `--target mock --dm` and `--target sidecar --sidecar "java -jar ..." --dm`.
+  The sidecar target lands over `--library`/`--dll`; the `--dm` transport for it
+  is added by the follow-on `0-perf-dm` task.
 - On demand: the full matrix and comparison report.
 
 The benchmark is not part of `scripts/gate.ps1`. It runs from

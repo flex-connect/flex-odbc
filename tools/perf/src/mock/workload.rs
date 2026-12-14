@@ -102,7 +102,7 @@ pub(crate) fn prepare(transport: &dyn Transport, stmt: SQLHSTMT, text: &mut [u8]
     );
 }
 
-fn close_cursor(transport: &dyn Transport, stmt: SQLHSTMT) {
+pub(crate) fn close_cursor(transport: &dyn Transport, stmt: SQLHSTMT) {
     check(
         transport.free_stmt(stmt, SQL_CLOSE),
         "SQLFreeStmt(SQL_CLOSE)",
@@ -111,7 +111,7 @@ fn close_cursor(transport: &dyn Transport, stmt: SQLHSTMT) {
 
 /// Run `warmup` unrecorded and `iterations` recorded samples of a timed
 /// sequence, with `reset` outside the clock.
-fn measure(
+pub(crate) fn measure(
     iterations: usize,
     warmup: usize,
     mut reset: impl FnMut(),

@@ -1,0 +1,142 @@
+//! The sidecar target: the real host over TLS gRPC against an external
+//! sidecar process (the Java/H2 sample is the reference target), driven
+//! through the linked SDK or a built DLL.
+//!
+//! The tool spawns the `--sidecar` command with the fixture's TLS flags
+//! appended and points the driver key at the child's endpoint. The child
+//! inherits the process environment, so `FLEX_ODBC_SAMPLE_DATA` reaches a
+//! sample backend that loads its CSV data from it.
+
+pub mod workload;
+
+use std::fs;
+use std::path::PathBuf;
+
+use flex_odbc::ipc::trust_roots::TrustRootsGuard;
+use flex_odbc_test_support::{DllTrustRootsGuard, DriverConfigFixture, GrpcCommandServer};
+
+use crate::cli::{Options, TransportChoice};
+use crate::machine;
+use crate::mock::capture_panic;
+use crate::mock::client;
+use crate::report::{self, PhaseReport, PhaseSamples};
+
+/// Every sidecar phase name, in report order.
+pub const PHASES: [&str; 11] = [
+    "sidecar.env.handshake",
+    "sidecar.connect",
+    "sidecar.prepare",
+    "sidecar.execute",
+    "sidecar.getdata.row",
+    "sidecar.bindcol.row",
+    "sidecar.catalog.tables",
+    "sidecar.info.dbms",
+    "sidecar.wide.exec_direct",
+    "sidecar.wide.info",
+    "sidecar.env.parallel",
+];
+
+/// Run the sidecar target and return the process exit code.
+pub fn run(options: &Options) -> Result<u8, String> {
+    let baseline = match &options.compare {
+        Some(path) => Some(load_baseline(path)?),
+        None => None,
+    };
+    let Some(transport_choice) = options.transport.as_ref() else {
+        return Err("--target sidecar requires a transport".to_owned());
+    };
+    let Some(command) = options.sidecar_command.as_deref() else {
+        return Err("--target sidecar requires --sidecar".to_owned());
+    };
+
+    // The command server appends the TLS flags and waits for the child's
+    // listening line; a spawn or startup failure is a runtime error.
+    let server = GrpcCommandServer::start(command)?;
+    let certificate = fs::read(server.ca_path()).map_err(|error| {
+        format!(
+            "could not read the fixture certificate {}: {error}",
+            server.ca_path().display()
+        )
+    })?;
+
+    // The trust seam is installed before the transport loads or the phases
+    // run, so a DLL without it fails before any report is written.
+    let mut linked_trust = None;
+    let mut dll_trust = None;
+    let transport: Box<dyn client::Transport> = match transport_choice {
+        TransportChoice::Library => {
+            linked_trust = Some(
+                TrustRootsGuard::install(&certificate)
+                    .map_err(|error| format!("could not install test trust roots: {error}"))?,
+            );
+            Box::new(client::Linked)
+        }
+        TransportChoice::Dll(path) => {
+            dll_trust = Some(DllTrustRootsGuard::install_for(path, &certificate)?);
+            Box::new(client::Dll::load(path)?)
+        }
+    };
+
+    let fixture = DriverConfigFixture::new();
+    fixture.set("ProtocolType", "protobuf");
+    fixture.set("TransportEndpoint", &server.endpoint());
+    fixture.set("TransportTlsServerName", "localhost");
+    fixture.set(
+        "TransportTokenFile",
+        &server.token_path().display().to_string(),
+    );
+
+    let mut machine_tag = machine::detect();
+    machine_tag.target = Some("sidecar".to_owned());
+    machine_tag.transport = Some(transport_choice.name().to_owned());
+    machine_tag.sidecar = Some(command.to_owned());
+
+    // A failed ODBC call aborts the phase run as an error, not an unwind, so
+    // the process exits 1 and the guards below still drop to reap the child.
+    let samples = capture_panic(|| {
+        workload::run(
+            transport.as_ref(),
+            options.iterations,
+            options.warmup,
+            options.environments,
+        )
+    })?;
+    debug_assert_eq!(samples.len(), PHASES.len());
+    for (phase, expected) in samples.iter().zip(PHASES) {
+        debug_assert_eq!(phase.name, expected);
+    }
+
+    let phases: Vec<PhaseReport> = samples.iter().map(PhaseSamples::to_report).collect();
+    let comparison = baseline
+        .as_ref()
+        .map(|baseline| report::compare(&machine_tag, &phases, baseline));
+
+    let report = report::Report {
+        schema: 1,
+        mode: "sidecar".to_owned(),
+        target: Some("sidecar".to_owned()),
+        transport: Some(transport_choice.name().to_owned()),
+        sidecar: Some(command.to_owned()),
+        generated_at: report::generated_at(),
+        iterations: options.iterations,
+        warmup: options.warmup,
+        cargo_profile: machine::cargo_profile().to_owned(),
+        machine_tag,
+        phases,
+        comparison,
+    };
+
+    drop(dll_trust);
+    drop(linked_trust);
+    drop(fixture);
+    drop(server);
+
+    crate::write_and_report(options, &report)
+}
+
+fn load_baseline(path: &PathBuf) -> Result<report::Baseline, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("failed to read baseline {}: {error}", path.display()))?;
+    report::parse_baseline(&text)
+        .map_err(|error| format!("invalid baseline {}: {error}", path.display()))
+}

@@ -120,6 +120,7 @@ pub fn run(options: &Options) -> Result<u8, String> {
         mode: "mock".to_owned(),
         target: Some("mock".to_owned()),
         transport: Some(transport_choice.name().to_owned()),
+        sidecar: None,
         generated_at: report::generated_at(),
         iterations: options.iterations,
         warmup: options.warmup,
@@ -145,7 +146,7 @@ fn load_baseline(path: &PathBuf) -> Result<report::Baseline, String> {
 }
 
 /// Turn a panic from the phase run into an error message naming the failure.
-fn capture_panic<T>(run: impl FnOnce() -> T) -> Result<T, String> {
+pub(crate) fn capture_panic<T>(run: impl FnOnce() -> T) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(panic_message)
 }
 

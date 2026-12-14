@@ -17,6 +17,7 @@ mod machine;
 pub mod mock;
 mod page;
 pub mod report;
+pub mod sidecar;
 
 pub use cli::{Options, Parsed, Target, TransportChoice, parse_args};
 pub use local::{DateStruct, Fixture, PHASES, TimeStruct, TimestampStruct};
@@ -28,6 +29,9 @@ pub const USAGE: &str = "usage: flex-odbc-perf --local [--iterations N] [--warmu
 [--out PATH] [--compare BASELINE] [--enforce]
        flex-odbc-perf --target mock (--library | --dll PATH) [--iterations N] \
 [--warmup N] [--out PATH] [--compare BASELINE] [--enforce] [--scan-rows N] \
+[--environments N]
+       flex-odbc-perf --target sidecar --sidecar \"<COMMAND>\" (--library | --dll PATH) \
+[--iterations N] [--warmup N] [--out PATH] [--compare BASELINE] [--enforce] \
 [--environments N]";
 
 /// Run the benchmark with the process arguments (the first is the program).
@@ -62,6 +66,7 @@ where
     let outcome = match options.target {
         Target::Local => run_local(&options),
         Target::Mock => mock::run(&options),
+        Target::Sidecar => sidecar::run(&options),
     };
     match outcome {
         Ok(code) => ExitCode::from(code),
@@ -96,6 +101,7 @@ fn run_local(options: &Options) -> Result<u8, String> {
         mode: "local".to_owned(),
         target: None,
         transport: None,
+        sidecar: None,
         generated_at: report::generated_at(),
         iterations: options.iterations,
         warmup: options.warmup,

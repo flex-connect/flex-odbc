@@ -16,6 +16,9 @@ pub struct Report {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<String>,
+    /// The exact `--sidecar` command line, present only for a sidecar run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidecar: Option<String>,
     pub generated_at: String,
     pub iterations: usize,
     pub warmup: usize,
@@ -211,8 +214,8 @@ pub fn parse_baseline(text: &str) -> Result<Baseline, String> {
 ///
 /// `matched` is true only when every key the baseline tag records equals the
 /// current tag's value and every optional key the current tag records
-/// (`target`, `transport`) is present and equal in the baseline tag. A
-/// mismatch produces no phase entries and never gates.
+/// (`target`, `transport`, `sidecar`) is present and equal in the baseline tag.
+/// A mismatch produces no phase entries and never gates.
 pub fn compare(current: &MachineTag, phases: &[PhaseReport], baseline: &Baseline) -> Comparison {
     let current_tag = serde_json::to_value(current).expect("the machine tag serializes");
     let keys_match = baseline.machine_tag.iter().all(|(key, expected)| {
@@ -220,13 +223,14 @@ pub fn compare(current: &MachineTag, phases: &[PhaseReport], baseline: &Baseline
             .get(key)
             .is_some_and(|actual| actual == expected)
     });
-    let transport_matches = ["target", "transport"]
-        .iter()
-        .all(|key| match current_tag.get(*key) {
-            Some(actual) => baseline.machine_tag.get(*key) == Some(actual),
-            None => true,
-        });
-    if !(keys_match && transport_matches) {
+    let optional_matches =
+        ["target", "transport", "sidecar"]
+            .iter()
+            .all(|key| match current_tag.get(*key) {
+                Some(actual) => baseline.machine_tag.get(*key) == Some(actual),
+                None => true,
+            });
+    if !(keys_match && optional_matches) {
         return Comparison {
             matched: false,
             tolerance_percent: baseline.tolerance_percent,
@@ -291,6 +295,7 @@ mod tests {
             mode: "local".to_owned(),
             target: None,
             transport: None,
+            sidecar: None,
             generated_at: generated_at(),
             iterations: 30,
             warmup: 5,
@@ -315,6 +320,7 @@ mod tests {
             driver_registered: None,
             target: None,
             transport: None,
+            sidecar: None,
         }
     }
 
@@ -600,5 +606,223 @@ mod tests {
         assert!(!mismatched.matched);
         assert!(mismatched.phases.is_empty());
         assert_eq!(enforced_exit(&mismatched, true), 0);
+    }
+
+    const SIDECAR_COMMAND: &str = "java -jar samples/java-sample/target/java-sidecar.jar";
+
+    const SIDECAR_PHASES: [&str; 11] = [
+        "sidecar.env.handshake",
+        "sidecar.connect",
+        "sidecar.prepare",
+        "sidecar.execute",
+        "sidecar.getdata.row",
+        "sidecar.bindcol.row",
+        "sidecar.catalog.tables",
+        "sidecar.info.dbms",
+        "sidecar.wide.exec_direct",
+        "sidecar.wide.info",
+        "sidecar.env.parallel",
+    ];
+
+    fn sidecar_report(transport: &str) -> Report {
+        let mut report = sample_report();
+        report.mode = "sidecar".to_owned();
+        report.target = Some("sidecar".to_owned());
+        report.transport = Some(transport.to_owned());
+        report.sidecar = Some(SIDECAR_COMMAND.to_owned());
+        report.machine_tag.target = Some("sidecar".to_owned());
+        report.machine_tag.transport = Some(transport.to_owned());
+        report.machine_tag.sidecar = Some(SIDECAR_COMMAND.to_owned());
+        report
+    }
+
+    #[test]
+    fn sidecar_report_round_trip() {
+        // Both sidecar transports serialize the same way.
+        for transport in ["library", "dll"] {
+            let report = sidecar_report(transport);
+            let value = serde_json::to_value(&report).expect("report serializes");
+            assert_eq!(value["mode"], "sidecar");
+            assert_eq!(value["target"], "sidecar");
+            assert_eq!(value["transport"], transport);
+            assert_eq!(value["sidecar"], SIDECAR_COMMAND);
+            assert_eq!(value["machine_tag"]["target"], "sidecar");
+            assert_eq!(value["machine_tag"]["transport"], transport);
+            assert_eq!(value["machine_tag"]["sidecar"], SIDECAR_COMMAND);
+
+            // Exactly the required top-level keys; `comparison` is optional and
+            // absent when no baseline was supplied.
+            assert_eq!(
+                sorted_keys(&value),
+                [
+                    "cargo_profile",
+                    "generated_at",
+                    "iterations",
+                    "machine_tag",
+                    "mode",
+                    "phases",
+                    "schema",
+                    "sidecar",
+                    "target",
+                    "transport",
+                    "warmup",
+                ]
+            );
+
+            let text = serde_json::to_string_pretty(&report).expect("report serializes");
+            let decoded: Report = serde_json::from_str(&text).expect("report deserializes");
+            assert_eq!(decoded.sidecar.as_deref(), Some(SIDECAR_COMMAND));
+            assert_eq!(
+                decoded.machine_tag.sidecar.as_deref(),
+                Some(SIDECAR_COMMAND)
+            );
+            assert_eq!(decoded.comparison, None);
+        }
+
+        // A supplied comparison adds only the optional `comparison` key.
+        let mut compared = sidecar_report("library");
+        compared.comparison = Some(Comparison {
+            matched: true,
+            tolerance_percent: 50.0,
+            phases: Vec::new(),
+        });
+        let value = serde_json::to_value(&compared).expect("report serializes");
+        assert_eq!(
+            sorted_keys(&value),
+            [
+                "cargo_profile",
+                "comparison",
+                "generated_at",
+                "iterations",
+                "machine_tag",
+                "mode",
+                "phases",
+                "schema",
+                "sidecar",
+                "target",
+                "transport",
+                "warmup",
+            ]
+        );
+
+        // A `--local` report carries none of the three optional members and no
+        // top-level `sidecar`.
+        let local = sample_report();
+        let value = serde_json::to_value(&local).expect("report serializes");
+        let machine_tag = value["machine_tag"].as_object().expect("a machine tag");
+        for key in ["target", "transport", "sidecar"] {
+            assert!(!machine_tag.contains_key(key), "local tag has {key}");
+        }
+        assert!(
+            !value
+                .as_object()
+                .expect("an object")
+                .contains_key("sidecar")
+        );
+
+        // A mock report carries `target`/`transport` but no `sidecar`.
+        let mut mock = sample_report();
+        mock.mode = "mock".to_owned();
+        mock.target = Some("mock".to_owned());
+        mock.transport = Some("library".to_owned());
+        mock.machine_tag.target = Some("mock".to_owned());
+        mock.machine_tag.transport = Some("library".to_owned());
+        let value = serde_json::to_value(&mock).expect("report serializes");
+        let machine_tag = value["machine_tag"].as_object().expect("a machine tag");
+        assert_eq!(
+            machine_tag.get("target"),
+            Some(&Value::String("mock".into()))
+        );
+        assert_eq!(
+            machine_tag.get("transport"),
+            Some(&Value::String("library".into()))
+        );
+        assert!(!machine_tag.contains_key("sidecar"));
+        assert!(
+            !value
+                .as_object()
+                .expect("an object")
+                .contains_key("sidecar")
+        );
+    }
+
+    fn sidecar_baseline(command: &str) -> Baseline {
+        let mut baseline = baseline(50.0, 100.0);
+        baseline
+            .machine_tag
+            .insert("target".to_owned(), Value::String("sidecar".to_owned()));
+        baseline
+            .machine_tag
+            .insert("transport".to_owned(), Value::String("library".to_owned()));
+        baseline
+            .machine_tag
+            .insert("sidecar".to_owned(), Value::String(command.to_owned()));
+        baseline
+    }
+
+    #[test]
+    fn comparison_sidecar_fence() {
+        let phases = vec![phase("local.getdata.char", 200.0)];
+        let mut current = tag();
+        current.target = Some("sidecar".to_owned());
+        current.transport = Some("library".to_owned());
+        current.sidecar = Some(SIDECAR_COMMAND.to_owned());
+
+        // A matching sidecar baseline compares.
+        assert!(compare(&current, &phases, &sidecar_baseline(SIDECAR_COMMAND)).matched);
+
+        // A different sidecar command is a fence.
+        assert!(!compare(&current, &phases, &sidecar_baseline("other --serve")).matched);
+
+        // A mock baseline (no `sidecar`) never matches a sidecar run.
+        let mut mock_baseline = baseline(50.0, 100.0);
+        mock_baseline
+            .machine_tag
+            .insert("target".to_owned(), Value::String("mock".to_owned()));
+        mock_baseline
+            .machine_tag
+            .insert("transport".to_owned(), Value::String("library".to_owned()));
+        assert!(!compare(&current, &phases, &mock_baseline).matched);
+
+        // A local baseline never matches a sidecar run.
+        assert!(!compare(&current, &phases, &baseline(50.0, 100.0)).matched);
+
+        // A sidecar baseline never matches a mock or local run.
+        let sidecar_baseline = sidecar_baseline(SIDECAR_COMMAND);
+        let mut mock_current = tag();
+        mock_current.target = Some("mock".to_owned());
+        mock_current.transport = Some("library".to_owned());
+        assert!(!compare(&mock_current, &phases, &sidecar_baseline).matched);
+        assert!(!compare(&tag(), &phases, &sidecar_baseline).matched);
+    }
+
+    #[test]
+    #[ignore = "requires the checked-in Java/H2 baseline committed after implementation"]
+    fn java_h2_baseline_is_valid() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("baselines/java-h2.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        let value: Value = serde_json::from_str(&text).expect("the baseline parses");
+        assert_eq!(value["schema"].as_u64(), Some(1));
+        assert_eq!(value["mode"], "sidecar");
+        assert_eq!(value["tolerance_percent"].as_f64(), Some(50.0));
+        assert_eq!(value["machine_tag"]["target"], "sidecar");
+        assert!(value["machine_tag"]["transport"].is_string());
+        assert!(value["machine_tag"]["sidecar"].is_string());
+
+        let names: Vec<&str> = value["phases"]
+            .as_array()
+            .expect("a phase array")
+            .iter()
+            .map(|phase| phase["name"].as_str().expect("a phase name"))
+            .collect();
+        assert_eq!(names, SIDECAR_PHASES, "phase order");
+        for phase in value["phases"].as_array().expect("a phase array") {
+            let p95 = phase["p95_ns"].as_f64().expect("a numeric p95");
+            assert!(p95.is_finite() && p95 >= 0.0, "p95_ns = {p95}");
+        }
+
+        let parsed = parse_baseline(&text).expect("parse_baseline accepts it");
+        assert_eq!(parsed.tolerance_percent, 50.0);
     }
 }
