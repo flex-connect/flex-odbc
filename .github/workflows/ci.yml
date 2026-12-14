@@ -541,13 +541,13 @@ jobs:
       - name: Test Java sample
         run: mvn -B -f samples/java-sample/pom.xml verify
 
-      # The Java sample's tier-alias use is the documented exception (ADR 0015 §8).
+      # The Java sample runs the strict unified acceptance bar (ADR 0015 §8).
       - name: Cross-implementation host tiers over gRPC
         uses: ./.github/actions/sample-conformance
         with:
           sidecar-prefix: 'java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar'
           sidecar-path: 'samples\java-sample\target\java-sidecar.jar'
-          case: 'country_revenue,customer_types,order_types'
+          strict-acceptance: 'true'
 
   # Report-only and non-required: the nightly Driver Manager perf run publishes
   # machine-tagged reports for later promotion (ADR 0016 §5). It is the only

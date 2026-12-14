@@ -30,6 +30,7 @@ fn run() -> Result<bool, String> {
     let mut do_queries = false;
     let mut do_parameters = false;
     let mut allow_unsupported = false;
+    let mut strict_acceptance = false;
     let mut case_names: Vec<String> = Vec::new();
     let mut scenario_names: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -74,6 +75,7 @@ fn run() -> Result<bool, String> {
             "--queries" => do_queries = true,
             "--parameters" => do_parameters = true,
             "--allow-unsupported" => allow_unsupported = true,
+            "--strict-acceptance" => strict_acceptance = true,
             "--case" => {
                 let name = args.next().ok_or("--case needs a case name")?;
                 case_names.push(name);
@@ -96,6 +98,53 @@ fn run() -> Result<bool, String> {
     let replay = do_replay || run_all;
     let queries = do_queries || run_all;
     let parameters = do_parameters || run_all;
+
+    // Strict acceptance is the unified run only, with an explicit sidecar.
+    // Every rejection precedes any server start.
+    if strict_acceptance {
+        for (selected, alias) in [
+            (do_replay, "--replay"),
+            (do_queries, "--queries"),
+            (do_parameters, "--parameters"),
+        ] {
+            if selected {
+                return Err(format!(
+                    "--strict-acceptance is valid only for the unified run, not with {alias}\n\n{}",
+                    usage()
+                ));
+            }
+        }
+        if !case_names.is_empty() {
+            return Err(format!(
+                "--strict-acceptance is valid only for the unified run, not with --case\n\n{}",
+                usage()
+            ));
+        }
+        if !scenario_names.is_empty() {
+            return Err(format!(
+                "--strict-acceptance is valid only for the unified run, not with --scenario\n\n{}",
+                usage()
+            ));
+        }
+        if allow_unsupported {
+            return Err(format!(
+                "--strict-acceptance is valid only for the unified run, not with --allow-unsupported\n\n{}",
+                usage()
+            ));
+        }
+        if do_dm {
+            return Err(format!(
+                "--strict-acceptance cannot be combined with --dm\n\n{}",
+                usage()
+            ));
+        }
+        if !explicit_sidecar {
+            return Err(format!(
+                "--strict-acceptance requires an explicit --sidecar; the in-process server and an environment-provided list are not acceptance\n\n{}",
+                usage()
+            ));
+        }
+    }
 
     if !case_names.is_empty() && !queries {
         return Err(format!(
@@ -211,6 +260,7 @@ fn run() -> Result<bool, String> {
         queries,
         parameters,
         allow_unsupported,
+        strict_acceptance,
         case_names: &case_names,
         scenario_names: &scenario_names,
     };
@@ -270,7 +320,7 @@ fn newest_driver_dll() -> Option<PathBuf> {
 
 fn usage() -> &'static str {
     "Usage: flex-odbc-test-harness [--library | --dll <path>]
-       [--sidecar <command>]... [--allow-unsupported]
+       [--sidecar <command>]... [--allow-unsupported] [--strict-acceptance]
        [--case <name>]... [--scenario <name>]...
        flex-odbc-test-harness --dm --dsn <name> [--dm-config-failure <missing|unusable>]
                               [--test-trust-dll <path> --test-trust-roots <pem>]
@@ -292,6 +342,10 @@ strict sidecar (the mock, the Java sample, and the in-process CSV server).
 With --case, the query tier runs only the named query cases in fixture order;
 every name must match exactly. With --scenario, the function replay runs only
 the named baseline scenarios in fixture order; every name must match exactly.
+With --strict-acceptance, the unified run verifies the counts it derives from
+the loaded fixtures (lifecycle passed; replay passed and pending equal to the
+coverage, with zero failures and skips; every query and parameter case passed)
+and requires an explicit --sidecar.
 With --dm, runs the environment/connection lifecycle, the execute/fetch/get-data
 query coverage, and the diagnostics and disconnect/cleanup coverage through the
 Windows Driver Manager against an already-registered driver and DSN; it is
@@ -313,6 +367,14 @@ with one it starts each command once as a gRPC server.
                        is a function the sidecar declared unimplemented in its
                        hello reply and that returned HYC00/IM001. Legal only for
                        a starter sidecar and only for a replay-bearing run.
+  --strict-acceptance  Accept the unified run only when its derived counts
+                       match: the lifecycle passed, the function replay has zero
+                       failures and skips with passed and pending equal to the
+                       loaded coverage, and every query and parameter case
+                       passed. Requires an explicit --sidecar; the in-process
+                       server and an environment-provided list are not
+                       acceptance. Rejected with a tier alias, --case,
+                       --scenario, --allow-unsupported, or --dm.
   --sidecar <command>  gRPC server command line; repeat for multiple
                        implementations. If omitted, reads newline-separated
                        commands from FLEX_ODBC_CONFORMANCE_SIDECARS. Without a

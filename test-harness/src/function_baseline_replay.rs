@@ -685,6 +685,13 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     ),
 ];
 
+/// Java-only deviations from the strict acceptance run, with the
+/// owner-approved reason. This is a visibility list, not a skip:
+/// [`replay_coverage`], the replay, and the strict acceptance path never read
+/// it, so it never suppresses a scenario. The global [`PENDING_REPLAY`] stays
+/// capture-versus-reference only.
+pub const JAVA_PENDING: &[(&str, &str)] = &[];
+
 /// Whether the replay policy admits a scenario.
 pub fn replay_policy_allows(scenario: &Scenario) -> bool {
     scenario.replay == "flex" && scenario.portability == "portable"
@@ -752,6 +759,34 @@ pub fn classify_scenario(scenario: &Scenario) -> Result<ReplayStatus, String> {
         }
     }
     Ok(ReplayStatus::Replayable)
+}
+
+/// The policy-admitted replayable and pending scenario counts.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReplayCoverage {
+    pub replayable: usize,
+    pub pending: usize,
+}
+
+/// Count the policy-admitted scenarios by [`classify_scenario`] without
+/// executing anything. A classification error is not counted; the coverage
+/// tests report it.
+pub fn replay_coverage(document: &BaselineDocument) -> ReplayCoverage {
+    let mut coverage = ReplayCoverage {
+        replayable: 0,
+        pending: 0,
+    };
+    for scenario in &document.scenarios {
+        if !replay_policy_allows(scenario) {
+            continue;
+        }
+        match classify_scenario(scenario) {
+            Ok(ReplayStatus::Replayable) => coverage.replayable += 1,
+            Ok(ReplayStatus::Pending(_)) => coverage.pending += 1,
+            Err(_) => {}
+        }
+    }
+    coverage
 }
 
 /// How a replayed call reaches the sidecar, for the `--allow-unsupported` rule.

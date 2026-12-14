@@ -49,6 +49,7 @@ try {
     New-Item -ItemType File -Path $unifiedOut, $unifiedErr, $aliasOut, $aliasErr -Force | Out-Null
 
     $unifiedExit = Invoke-SampleHarness -Harness $Harness -Mode library -SidecarCommand $sidecar `
+        -ExtraArgs @('--strict-acceptance') `
         -RedirectStandardOutput $unifiedOut -RedirectStandardError $unifiedErr
     $aliasExit = Invoke-SampleHarness -Harness $Harness -Mode library -SidecarCommand $sidecar `
         -ExtraArgs @('--replay') `
