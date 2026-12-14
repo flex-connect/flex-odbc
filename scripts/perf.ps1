@@ -53,8 +53,9 @@ function Test-Elevated {
 
 function Test-RegistryName([string]$Name) {
     # A registry subkey path and the `DSN=<name>;` text cannot carry a
-    # separator or an attribute delimiter.
-    return ($Name -notmatch '[\\/;]') -and ($Name -notin @(".", ".."))
+    # separator or an attribute delimiter, and a wildcard would let the
+    # tracked path expand across other keys during cleanup.
+    return ($Name -notmatch '[\\/;*?\[\]]') -and ($Name -notin @(".", ".."))
 }
 
 function Test-RegistryValue {
@@ -274,6 +275,10 @@ if ($Dm) {
     }
     if ($Provision -and -not (Test-Elevated)) {
         [Console]::Error.WriteLine("perf.ps1: -Provision requires an elevated 64-bit PowerShell")
+        exit 1
+    }
+    if ($Provision -and -not [Environment]::Is64BitProcess) {
+        [Console]::Error.WriteLine("perf.ps1: run -Provision from 64-bit PowerShell; the 32-bit WOW6432Node registration is not supported")
         exit 1
     }
     $env:FLEX_ODBC_DLL = $Dll

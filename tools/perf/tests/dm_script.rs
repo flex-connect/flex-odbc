@@ -46,6 +46,8 @@ fn perf_script_validation() {
     assert_usage_error(&["-VerifyCleanup"], "-VerifyCleanup");
     assert_usage_error(&["-Dm", "-Target", "local"], "-Dm");
     assert_usage_error(&["-Dm", "-Dsn", ""], "-Dsn");
+    assert_usage_error(&["-Dm", "-Dsn", "flex*"], "-Dsn");
+    assert_usage_error(&["-Dm", "-DriverName", "flex*"], "-DriverName");
     assert_usage_error(&["-Dsn", "x"], "-Dsn");
     assert_usage_error(&["-Dll", "p"], "-Dll");
     assert_usage_error(&["-DriverName", "x"], "-DriverName");
