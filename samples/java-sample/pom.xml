@@ -15,6 +15,8 @@
         <protobuf.version>4.36.2</protobuf.version>
         <!-- gRPC service stubs for proto/service.proto (ADR 0007 section 2). -->
         <grpc.version>1.86.0</grpc.version>
+        <!-- In-memory H2 database for the sample's JDBC-backed store. -->
+        <h2.version>2.3.232</h2.version>
     </properties>
 
     <dependencies>
@@ -43,6 +45,14 @@
             <groupId>io.grpc</groupId>
             <artifactId>grpc-netty-shaded</artifactId>
             <version>${grpc.version}</version>
+        </dependency>
+        <!-- The H2 JDBC driver is loaded by DriverManager at runtime; the
+             sample compiles against java.sql only. -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <version>${h2.version}</version>
+            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
