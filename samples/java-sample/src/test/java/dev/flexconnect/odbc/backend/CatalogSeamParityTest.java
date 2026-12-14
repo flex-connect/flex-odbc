@@ -33,11 +33,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Parity test for the catalog and metadata extension of the sample connection
- * seam (ADR 0018 section 5). Every catalog operation runs through the test-local
- * seam adapter over a {@link SidecarBackend} and directly through the same
- * backend; the descriptor, the full row list collected across pages, and every
- * page field must match. The backend route is the oracle; no catalog cell value
- * is hand-written beyond the explicit shape pins.
+ * seam (ADR 0018 section 5). Every catalog operation runs through the production
+ * {@link ConnectionFactory} on {@link CsvBackend} and directly through the same
+ * backend as a {@link SidecarBackend}; the descriptor, the full row list
+ * collected across pages, and every page field must match. The backend route is
+ * the oracle; no catalog cell value is hand-written beyond the explicit shape
+ * pins.
  */
 class CatalogSeamParityTest {
     private static final String CONNECTION_STRING = "DSN=mock";
@@ -238,7 +239,7 @@ class CatalogSeamParityTest {
      */
     @Test
     void tablesSpanPagesAcrossFetch() throws BackendException {
-        ConnectionFactory factory = SeamAdapter.factory(TestData.backend());
+        ConnectionFactory factory = TestData.backend();
         try (Connection connection = factory.connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
             QueryResult first = statement.tables(TABLES, 1);
@@ -265,7 +266,7 @@ class CatalogSeamParityTest {
      */
     @Test
     void infoReturnsSampleOwnedValues() throws BackendException {
-        ConnectionFactory factory = SeamAdapter.factory(TestData.backend());
+        ConnectionFactory factory = TestData.backend();
         try (Connection connection = factory.connect(CONNECTION_STRING)) {
             assertEquals(new InfoValue.Text("flex-odbc CSV sample"), connection.info(17));
             assertEquals(new InfoValue.Text("0.1.0"), connection.info(18));
@@ -295,9 +296,9 @@ class CatalogSeamParityTest {
         assertEquals(expectedRows, seam.rows().size());
     }
 
-    /** Route A: the seam over its test-local adapter. */
+    /** Route A: the production seam factory. */
     private static Collected throughSeam(SeamCatalog call) throws BackendException {
-        ConnectionFactory factory = SeamAdapter.factory(TestData.backend());
+        ConnectionFactory factory = TestData.backend();
         try (Connection connection = factory.connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
             QueryResult first = call.call(statement);
