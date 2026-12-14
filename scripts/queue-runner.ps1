@@ -6657,6 +6657,11 @@ function Invoke-ToolingSelfTests {
             '    fn a() {}',
             '}'
         )
+        'sdk/src/unbalanced.rs' = @(
+            'pub fn live() { }',
+            '}',
+            'pub fn after() {}'
+        )
     }
     $cqRead = {
         param([string]$Path)
@@ -6720,7 +6725,9 @@ function Invoke-ToolingSelfTests {
             @{ Label = 'unreadable file'; Alert = (New-CqAlert 32 'rust/cleartext-logging' 'sdk/src/missing.rs' 1) },
             @{ Label = 'not inside cfg(test)'; Alert = (New-CqAlert 33 'rust/cleartext-logging' 'sdk/src/shipped.rs' 1) },
             @{ Label = 'neither test path'; Alert = (New-CqAlert 34 'rust/cleartext-logging' 'tools/sqlserver-baseline/Program.cs' 1) },
-            @{ Label = 'another PR ref'; Alert = (New-CqAlert 35 'rust/cleartext-logging' 'test-harness/tests/replay.rs' 12 99) })) {
+            @{ Label = 'another PR ref'; Alert = (New-CqAlert 35 'rust/cleartext-logging' 'test-harness/tests/replay.rs' 12 99) },
+            @{ Label = 'line past end of file'; Alert = (New-CqAlert 36 'rust/cleartext-logging' 'sdk/src/test_only.rs' 99) },
+            @{ Label = 'untrackable brace state'; Alert = (New-CqAlert 37 'rust/cleartext-logging' 'sdk/src/unbalanced.rs' 3) })) {
         $decision = Get-CodeQlDismissalDecision -Alerts @($ambiguous.Alert) -PrNumber 7 -ReadFile $cqRead
         Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' ('an ambiguous location is refused: ' + $ambiguous.Label)
         Assert-TlEqual @($decision.Refusals).Count 1 'delivery-codeql-dismissal' ('the refusal is recorded: ' + $ambiguous.Label)
