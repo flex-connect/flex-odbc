@@ -1202,6 +1202,7 @@ mod tests {
                 .collect(),
             expected: Vec::new(),
             read_as: crate::query_baselines::ReadMode::Char,
+            exec_as: crate::query_baselines::ExecMode::Char,
             parameters: Vec::new(),
         }
     }

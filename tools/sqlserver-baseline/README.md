@@ -23,8 +23,10 @@ dotnet run --project tools\sqlserver-baseline -c Release -- all
   the source CSVs.
 - `queries` — load, then rewrite `test-data/expected/*.csv` and
   `query-baselines.json` from each case's `# name:` / `# query:` / optional
-  `# readAs:` lines. The JSON is the machine oracle; the CSVs are
-  human-readable views.
+  `# readAs:` / `# execAs:` lines. The JSON is the machine oracle; the CSVs are
+  human-readable views. A `wchar` `# execAs:` executes the SQL through
+  `SQLExecDirectW` (UTF-16LE), so an N-prefixed literal can carry a character
+  the active code page cannot encode.
 - `functions` — load, then capture
   `test-data/expected/function-baselines.json`.
 - `all` — load once, then run both captures.
@@ -140,13 +142,18 @@ machine oracle the harness reads:
   `# readAs:` line and omitted when unauthored; the loader defaults to `char`.
   A `wchar` case is captured with `SQLGetData(SQL_C_WCHAR)` and decoded as
   UTF-16LE.
+- `execAs` (`"char"` or `"wchar"`) is copied from the case's optional
+  `# execAs:` line and omitted when unauthored; the loader defaults to `char`.
+  A `wchar` case executes the SQL with `SQLExecDirectW` (UTF-16LE), which the
+  replay path mirrors with its own `execAs`. `execAs` is independent of
+  `readAs`: a case may execute wide and still read `SQL_C_CHAR`.
 - A JSON `null` cell is `SQL_NULL_DATA`; the CSV view renders it as the
   `NULL` token so it cannot be read as text. Rows use the same canonical text
   as before for non-NULL cells.
 - `ordered` is always `true`: the SQL text fixes the order.
 - Both artifacts come from one capture; the `# name:` / `# query:` /
-  `# readAs:` lines are preserved verbatim and the rows below the header are
-  generated. Never hand-edit `query-baselines.json` or the CSV rows.
+  `# readAs:` / `# execAs:` lines are preserved verbatim and the rows below the
+  header are generated. Never hand-edit `query-baselines.json` or the CSV rows.
 
 Adding a flex/portable scenario also changes the harness's pinned replayable
 set (`replayable_scenarios_are_the_expected_set` in

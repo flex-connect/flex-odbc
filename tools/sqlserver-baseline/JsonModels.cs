@@ -72,6 +72,8 @@ internal sealed class QueryCaseRecord
     public bool Ordered { get; set; } = true;
     /// <summary>Authoring <c># readAs:</c>; null means the schema default (char).</summary>
     public string? ReadAs { get; set; }
+    /// <summary>Authoring <c># execAs:</c>; null means the schema default (char).</summary>
+    public string? ExecAs { get; set; }
     public List<QueryColumnRecord> Columns { get; set; } = new();
     /// <summary>A null element is a SQL_NULL_DATA cell.</summary>
     public List<List<string?>> Rows { get; set; } = new();

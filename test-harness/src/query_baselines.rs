@@ -54,6 +54,17 @@ pub enum ReadMode {
     Wchar,
 }
 
+/// The entrypoint used to send the query text. `Wchar` executes UTF-16LE
+/// through `SQLExecDirectW`, so an N-prefixed literal can carry characters the
+/// active code page cannot encode. It is independent of [`ReadMode`]: a case
+/// may execute wide and still read `SQL_C_CHAR`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExecMode {
+    #[default]
+    Char,
+    Wchar,
+}
+
 /// A query and its expected rows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueryCase {
@@ -64,6 +75,7 @@ pub struct QueryCase {
     /// `None` is an expected `SQL_NULL_DATA` cell.
     pub expected: Vec<Vec<Option<String>>>,
     pub read_as: ReadMode,
+    pub exec_as: ExecMode,
     pub parameters: Vec<ParameterBinding>,
 }
 
@@ -157,6 +169,11 @@ fn parse_case(value: &Value, version: i64) -> Result<QueryCase, String> {
                 "{label}: readAs is not supported by schemaVersion 1"
             ));
         }
+        if object.contains_key("execAs") {
+            return Err(format!(
+                "{label}: execAs is not supported by schemaVersion 1"
+            ));
+        }
         if object.contains_key("parameters") {
             return Err(format!(
                 "{label}: parameters are not supported by schemaVersion 1"
@@ -196,6 +213,16 @@ fn parse_case(value: &Value, version: i64) -> Result<QueryCase, String> {
         Some(_) => return Err(format!("{label}: readAs must be a string")),
     };
 
+    let exec_as = match object.get("execAs") {
+        None => ExecMode::Char,
+        Some(Value::String(mode)) => match mode.as_str() {
+            "char" => ExecMode::Char,
+            "wchar" => ExecMode::Wchar,
+            other => return Err(format!("{label}: unknown execAs '{other}'")),
+        },
+        Some(_) => return Err(format!("{label}: execAs must be a string")),
+    };
+
     let parameters = match object.get("parameters") {
         None => Vec::new(),
         Some(Value::Array(values)) if version == SCHEMA_VERSION_2 => {
@@ -212,6 +239,7 @@ fn parse_case(value: &Value, version: i64) -> Result<QueryCase, String> {
         columns,
         expected,
         read_as,
+        exec_as,
         parameters,
     })
 }
@@ -560,9 +588,23 @@ mod tests {
 
         let unicode = by_name("unicode_wchar");
         assert_eq!(unicode.read_as, ReadMode::Wchar);
+        assert_eq!(unicode.exec_as, ExecMode::Wchar);
+
+        let wide = by_name("wide_text");
+        assert_eq!(wide.read_as, ReadMode::Char);
+        assert_eq!(wide.exec_as, ExecMode::Wchar);
+
+        for case in &cases {
+            let expected_exec = if matches!(case.name.as_str(), "unicode_wchar" | "wide_text") {
+                ExecMode::Wchar
+            } else {
+                ExecMode::Char
+            };
+            assert_eq!(case.exec_as, expected_exec, "{} execAs", case.name);
+        }
 
         let many = by_name("many_rows");
-        assert_eq!(many.expected.len(), 120);
+        assert_eq!(many.expected.len(), 147);
 
         let empty = by_name("empty_result");
         assert!(empty.expected.is_empty());
