@@ -28,6 +28,28 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-14 — Java seam does not yet carry wire control operations — open
+- Found by: architect, while `java-csv-backend-seam`
+- Observed: `CsvBackend` now implements the sample seam
+  (`ConnectionFactory` → `Connection` → `Statement`, ADR 0018) for direct
+  execution, fetch, the catalog calls, and `SQLGetInfo`, and the transitional
+  `controller.SessionBackend` lets one constructed backend serve both the seam
+  and the unchanged `SidecarBackend`. The seam does not yet expose prepared
+  execution, non-query outcomes (affected rows, row-count results, batches),
+  attributes, `freeCursor`, `moreResults`, `setPos`, `describeParam`, or
+  environment/authentication, so `RequestRouter` and the handlers still
+  dispatch those on `SidecarBackend`.
+- Expected: ADR 0018 §7 puts full seam-based controller routing later in the
+  Java epic (with the H2 slices and default flip). The prior
+  `java-sample-interfaces` fixture had noted that prepared execution and
+  non-query outcomes moved into `java-csv-backend-seam`; this re-scopes them to
+  the routing slice, since the seam cannot carry them without new seam types.
+- Needed: when controller dispatch moves onto the seam, extend
+  `Statement`/`Connection` (and `QueryResult`) with the remaining operations
+  and a sample-owned attribute/parameter-metadata result, then route the
+  handlers through seam `Connection`/`Statement` objects instead of the wire
+  `SidecarBackend`. No wire change is implied.
+
 ### 2026-12-13 — Java epic — scheduled
 - Found by: architect, while `0-java-normalized-catalog` (owner decision 2026-12-13)
 - Observed: the Java sample is the strict showcase and performance target

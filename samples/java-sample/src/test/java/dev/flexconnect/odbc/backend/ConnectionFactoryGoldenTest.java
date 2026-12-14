@@ -18,9 +18,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Golden parity test for the sample connection seam (ADR 0018). The same
- * scenario runs through a test-local seam adapter over a {@link SidecarBackend}
- * and directly through the same backend; every descriptor, row, and page field
- * must match. The scenario spans three pages so the fetch path is compared.
+ * scenario runs through the production {@link ConnectionFactory} on
+ * {@link CsvBackend} and directly through the same backend as a
+ * {@link SidecarBackend}; every descriptor, row, and page field must match. The
+ * scenario spans three pages so the fetch path is compared.
  */
 class ConnectionFactoryGoldenTest {
     private static final String SQL =
@@ -35,7 +36,7 @@ class ConnectionFactoryGoldenTest {
     void seamAndSidecarBackendReturnTheSameResult() throws BackendException {
         SidecarBackend backend = TestData.backend();
 
-        Outcome throughSeam = throughSeam(backend);
+        Outcome throughSeam = throughSeam();
         Outcome direct = throughSidecar(backend);
 
         assertEquals(direct.schema(), throughSeam.schema());
@@ -47,9 +48,9 @@ class ConnectionFactoryGoldenTest {
         assertEquals(EXPECTED_ROWS, throughSeam.rows().size());
     }
 
-    /** Route A: the seam, carried by the test-local adapter. */
-    private static Outcome throughSeam(SidecarBackend backend) throws BackendException {
-        ConnectionFactory factory = SeamAdapter.factory(backend);
+    /** Route A: the production seam factory. */
+    private static Outcome throughSeam() throws BackendException {
+        ConnectionFactory factory = TestData.backend();
         try (Connection connection = factory.connect(CONNECTION_STRING);
                 Statement statement = connection.createStatement()) {
             QueryResult first = statement.execute(SQL, MAX_ROWS);

@@ -1,9 +1,10 @@
 package dev.flexconnect.odbc.server;
 
 import dev.flexconnect.odbc.backend.CsvBackend;
-import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.backend.seam.ConnectionFactory;
 import dev.flexconnect.odbc.controller.RequestRouter;
 import dev.flexconnect.odbc.controller.RoutingResult;
+import dev.flexconnect.odbc.controller.SessionBackend;
 import dev.flexconnect.odbc.model.CancelToken;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.server.GrpcConfig.AuthToken;
@@ -198,9 +199,9 @@ public final class GrpcOptions {
 
     /** One channel's application session over the unchanged router. */
     private static final class RouterSession implements SessionHandler {
-        private final SidecarBackend backend;
+        private final SessionBackend backend;
 
-        private RouterSession(SidecarBackend backend) {
+        private RouterSession(SessionBackend backend) {
             this.backend = backend;
         }
 
@@ -220,7 +221,8 @@ public final class GrpcOptions {
     private static final class CsvSessionFactory implements SessionFactory {
         @Override
         public SessionHandler create() {
-            return new RouterSession(CsvBackend.loadFromEnvironment());
+            ConnectionFactory factory = CsvBackend.loadFromEnvironment();
+            return new RouterSession((SessionBackend) factory);
         }
     }
 }
