@@ -701,23 +701,23 @@
       },
       {
         "name": "golden.many_rows",
-        "raw": "with n as (select 1 as value union all select value + 1 from n where value < 120) select value, value * 2 as doubled from n order by value option (maxrecursion 0)",
-        "normalized": "with n as (select 1 as value union all select value + 1 from n where value < 120) select value, value * 2 as doubled from n order by value option (maxrecursion 0)"
+        "raw": "select c.customer_id as customer_ref, o1.order_id as order_ref, o2.order_id as pair_ref from customers c cross join orders o1 cross join orders o2 where c.customer_id <= 3 order by customer_ref, order_ref, pair_ref",
+        "normalized": "select c.customer_id as customer_ref, o1.order_id as order_ref, o2.order_id as pair_ref from customers c cross join orders o1 cross join orders o2 where c.customer_id <= 3 order by customer_ref, order_ref, pair_ref"
       },
       {
         "name": "golden.scalar_edge_values",
-        "raw": "select cast(-2147483648 as int) as int_min, cast(2147483647 as int) as int_max, cast(0 as int) as int_zero, cast(null as int) as int_null, cast('' as varchar(10)) as text_empty, cast(null as varchar(10)) as text_null, cast(12345.67 as decimal(10,2)) as decimal_value, cast(null as decimal(10,2)) as decimal_null, cast(0.0 as float) as double_zero, cast(null as float) as double_null, cast(1 as bit) as bit_true, cast(null as bit) as bit_null, cast('2024-01-02 03:04:05.123' as datetime) as ts_value, cast(null as datetime) as ts_null",
-        "normalized": "select cast(-2147483648 as int) as int_min, cast(2147483647 as int) as int_max, cast(0 as int) as int_zero, cast(null as int) as int_null, cast('' as varchar(10)) as text_empty, cast(null as varchar(10)) as text_null, cast(12345.67 as decimal(10,2)) as decimal_value, cast(null as decimal(10,2)) as decimal_null, cast(0.0 as float) as double_zero, cast(null as float) as double_null, cast(1 as bit) as bit_true, cast(null as bit) as bit_null, cast('2024-01-02 03:04:05.123' as datetime) as ts_value, cast(null as datetime) as ts_null"
+        "raw": "select cast(-2147483648 as int) as int_min, cast(2147483647 as int) as int_max, cast(0 as int) as int_zero, cast(null as int) as int_null, cast('' as varchar(10)) as text_empty, cast(null as varchar(10)) as text_null, cast(12345.67 as decimal(10,2)) as decimal_value, cast(null as decimal(10,2)) as decimal_null, cast(0.0 as double precision) as double_zero, cast(null as double precision) as double_null, cast(1 as bit) as bit_true, cast(null as bit) as bit_null, {ts '2024-01-02 03:04:05.123'} as ts_value, case when 1 = 0 then {ts '2024-01-02 03:04:05.123'} end as ts_null",
+        "normalized": "select cast(-2147483648 as int) as int_min, cast(2147483647 as int) as int_max, cast(0 as int) as int_zero, cast(null as int) as int_null, cast('' as varchar(10)) as text_empty, cast(null as varchar(10)) as text_null, cast(12345.67 as decimal(10,2)) as decimal_value, cast(null as decimal(10,2)) as decimal_null, cast(0.0 as double precision) as double_zero, cast(null as double precision) as double_null, cast(1 as bit) as bit_true, cast(null as bit) as bit_null, TIMESTAMP '2024-01-02 03:04:05.123' as ts_value, case when 1 = 0 then TIMESTAMP '2024-01-02 03:04:05.123' end as ts_null"
       },
       {
         "name": "golden.unicode_wchar",
-        "raw": "select N'caf' + NCHAR(233) as accented_text, N'hi' + NCHAR(55357) + NCHAR(56832) as emoji_text",
-        "normalized": "select N'caf' + NCHAR(233) as accented_text, N'hi' + NCHAR(55357) + NCHAR(56832) as emoji_text"
+        "raw": "select N'café' as accented_text, N'😀' as emoji_text",
+        "normalized": "select N'café' as accented_text, N'😀' as emoji_text"
       },
       {
         "name": "golden.wide_text",
-        "raw": "select replicate('abcdefghij', 30) as long_text, N'caf' + NCHAR(233) as accented_text",
-        "normalized": "select replicate('abcdefghij', 30) as long_text, N'caf' + NCHAR(233) as accented_text"
+        "raw": "select 'abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij' as long_text, N'café' as accented_text",
+        "normalized": "select 'abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij' as long_text, N'café' as accented_text"
       },
       {
         "name": "replay.customer_id_and_name",

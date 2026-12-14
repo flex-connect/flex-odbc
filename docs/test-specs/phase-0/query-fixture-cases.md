@@ -116,12 +116,15 @@ sqlserver-baseline/2`.
 - `order_types` — recaptured v2: seven typed columns and seven ordered rows.
 - `scalar_edge_values` — one literal SELECT covering NULL, min, max, zero, and
   empty in one shape across integer, text, decimal, double, bit, and timestamp.
-- `wide_text` — a char-read case with a 300-byte value (forces the 256-byte
-  part-read `01004` path) and a non-ASCII accented value.
-- `unicode_wchar` — tagged `# readAs: wchar`: accented text and a surrogate-pair
-  emoji read as `SQL_C_WCHAR`.
-- `many_rows` — a deterministic recursive CTE of 120 ordered rows, so the host
-  paginates past `PAGE_SIZE = 100`.
+  The SQL uses the H2/SQL Server common subset; see
+  `query-fixture-portable-sql.md`.
+- `wide_text` — a char-read case (`# execAs: wchar`, `readAs` default char) with
+  a 300-byte literal (forces the 256-byte part-read `01004` path) and an
+  `N'café'` accented value.
+- `unicode_wchar` — tagged `# readAs: wchar` and `# execAs: wchar`: `N'café'`
+  and the surrogate-pair emoji `N'😀'` read as `SQL_C_WCHAR`.
+- `many_rows` — a deterministic three-way cross join of 3 customers × 7 orders ×
+  7 orders (147 ordered rows), so the host paginates past `PAGE_SIZE = 100`.
 - `empty_result` — a real three-column schema with zero rows
   (`... where 1 = 0`).
 
@@ -129,13 +132,13 @@ sqlserver-baseline/2`.
 
 | Case | Call | Return | SQLSTATE | Match |
 | --- | --- | --- | --- | --- |
-| all | `SQLExecDirect` | `SQL_SUCCESS` | n/a | fixture SQL, `SQL_NTS` |
+| `all` | `SQLExecDirect` | `SQL_SUCCESS` | n/a | fixture SQL, `SQL_NTS`; `wchar` cases use `SQLExecDirectW` |
 | all | `SQLNumResultCols` | `SQL_SUCCESS` | n/a | count equals `columns.len()` |
 | all | `SQLDescribeCol` | `SQL_SUCCESS` | n/a | name/typeCode/columnSize/decimalDigits/nullable equal the fixture |
 | `scalar_edge_values`, `empty_result` | `SQLFetch` then `SQLGetData` | `SQL_SUCCESS` | n/a | NULL cell → indicator `SQL_NULL_DATA`; empty text is `""` |
 | `wide_text` | `SQLGetData(SQL_C_CHAR)` | `SQL_SUCCESS_WITH_INFO` then `SQL_SUCCESS` | 01004 on the non-final part | assembled text is 300 bytes; accented text matches |
 | `unicode_wchar` | `SQLGetData(SQL_C_WCHAR)` | `SQL_SUCCESS` | n/a | UTF-16LE accented and emoji text match |
-| `many_rows` | `SQLFetch` / page fetch | `SQL_SUCCESS` then `SQL_NO_DATA` | n/a | 120 ordered rows across two pages |
+| `many_rows` | `SQLFetch` / page fetch | `SQL_SUCCESS` then `SQL_NO_DATA` | n/a | 147 ordered rows across two pages |
 | `empty_result` | `SQLFetch` | `SQL_NO_DATA` | n/a | zero rows after three described columns |
 | all | `compare_query_rows` | `Ok` | n/a | NULL-aware, numeric/boolean normalized |
 
@@ -153,8 +156,10 @@ sqlserver-baseline/2`.
 - Case classification: these are query fixtures, not `ScenarioDefinition`s, so
   there are no `replay`/`portability` values. All eight cases are **golden**:
   the mock must mirror `GOLDEN_CASES` for every one, including metadata, NULL
-  cells, `readAs: wchar`, and the 120-row pagination. `golden_queries_against_the_mock`
-  stays RED until that mirror lands — that is the expected test-first state.
+  cells, `readAs: wchar`, `execAs: wchar`, and the 147-row pagination.
+  `golden_queries_against_the_mock` stays RED until that mirror lands — that is
+  the expected test-first state. The portable-SQL rewrite is
+  `query-fixture-portable-sql.md`.
 - `PENDING_REPLAY` entries this spec adds or removes: none.
 - No function `ScenarioDefinition` is added and `REQUIRED_SCENARIOS` does not
   change.
@@ -172,8 +177,8 @@ sqlserver-baseline/2`.
   (`country_revenue`, `customer_types`, `order_types`) explicitly. The mock tier
   and the host tier with the mock remain the full-matrix acceptance.
 - Mock `max_rows` (coder): for `many_rows` the mock must bound the first
-  execute page at the requested `max_rows` (100 of 120 rows, `has_more`), so
-  the host actually paginates across two pages instead of receiving all 120 at
+  execute page at the requested `max_rows` (100 of 147 rows, `has_more`), so
+  the host actually paginates across two pages instead of receiving all 147 at
   once.
 - `--dm` tier: it consumes the checked-in v2 document and now iterates the
   matrix, so it must skip or handle every case whose expected rows contain a

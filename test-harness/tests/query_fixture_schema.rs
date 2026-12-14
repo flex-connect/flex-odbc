@@ -8,8 +8,8 @@
 
 use flex_odbc_test_harness::parameter_baselines::ParameterValue;
 use flex_odbc_test_harness::query_baselines::{
-    ColumnMetadata, QueryCase, ReadMode, compare_query_rows, load_query_cases, parse_query_cases,
-    query_baselines_path, query_cases,
+    ColumnMetadata, ExecMode, QueryCase, ReadMode, compare_query_rows, load_query_cases,
+    parse_query_cases, query_baselines_path, query_cases,
 };
 use serde_json::{Value, json};
 
@@ -48,6 +48,7 @@ fn v2_document() -> Value {
             "sql": "select country, revenue from sales where customer_id = ? and country = ?",
             "ordered": true,
             "readAs": "wchar",
+            "execAs": "wchar",
             "parameters": [
                 integer_binding(1),
                 {
@@ -151,6 +152,12 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
             ReadMode::Char
         };
         assert_eq!(case.read_as, expected_read, "{} readAs", case.name);
+        let expected_exec = if matches!(case.name.as_str(), "unicode_wchar" | "wide_text") {
+            ExecMode::Wchar
+        } else {
+            ExecMode::Char
+        };
+        assert_eq!(case.exec_as, expected_exec, "{} execAs", case.name);
     }
 
     // scalar_edge_values: NULL / min / max / zero / empty in one row.
@@ -183,9 +190,11 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
         "integer, text, decimal, double, bit, timestamp"
     );
 
-    // wide_text: a char read over the 256-byte part boundary with a non-ASCII
-    // character that the active code page can carry.
+    // wide_text: an exec-wchar case read as char over the 256-byte part
+    // boundary with a non-ASCII character the active code page can carry.
     let wide = by_name("wide_text");
+    assert_eq!(wide.read_as, ReadMode::Char);
+    assert_eq!(wide.exec_as, ExecMode::Wchar);
     assert_eq!(wide.columns.len(), 2);
     let long_text = wide.expected[0][0].as_deref().expect("long text");
     assert!(
@@ -198,6 +207,7 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
     // unicode_wchar: SQL_C_WCHAR read of accented and emoji text.
     let unicode = by_name("unicode_wchar");
     assert_eq!(unicode.read_as, ReadMode::Wchar);
+    assert_eq!(unicode.exec_as, ExecMode::Wchar);
     assert_eq!(unicode.columns.len(), 2);
     assert!(
         unicode.expected[0]
@@ -206,12 +216,26 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
         "unicode_wchar needs non-ASCII text in every cell"
     );
 
-    // many_rows: deterministic 120 rows, past PAGE_SIZE = 100.
+    // many_rows: a deterministic 3-way cross join of 3 customers, 7 orders,
+    // 7 orders (147 rows), past PAGE_SIZE = 100.
     let many = by_name("many_rows");
-    assert_eq!(many.expected.len(), 120);
-    assert_eq!(many.expected[0][0], Some("1".to_owned()));
-    assert_eq!(many.expected[119][0], Some("120".to_owned()));
-    assert_eq!(many.expected[119][1], Some("240".to_owned()));
+    assert_eq!(many.expected.len(), 147);
+    assert_eq!(
+        many.expected[0],
+        vec![
+            Some("1".to_owned()),
+            Some("1001".to_owned()),
+            Some("1001".to_owned())
+        ]
+    );
+    assert_eq!(
+        many.expected[146],
+        vec![
+            Some("3".to_owned()),
+            Some("1007".to_owned()),
+            Some("1007".to_owned())
+        ]
+    );
 
     // empty_result: a real three-column schema with zero rows.
     let empty = by_name("empty_result");
@@ -290,6 +314,7 @@ fn v2_document_parses_object_columns_nulls_read_as_and_parameters() {
 
     assert_eq!(case.name, "typed_case");
     assert_eq!(case.read_as, ReadMode::Wchar);
+    assert_eq!(case.exec_as, ExecMode::Wchar);
 
     assert_eq!(case.parameters.len(), 2);
     assert_eq!(case.parameters[0].number, 1);
@@ -340,6 +365,17 @@ fn v2_read_as_defaults_to_char() {
 }
 
 #[test]
+fn v2_exec_as_defaults_to_char() {
+    let mut document = v2_document();
+    document["cases"][0]
+        .as_object_mut()
+        .expect("case object")
+        .remove("execAs");
+    let cases = parse(&document).expect("v2 document without execAs should load");
+    assert_eq!(cases[0].exec_as, ExecMode::Char);
+}
+
+#[test]
 fn unsupported_schema_version_is_rejected() {
     for version in [0, 3] {
         let mut document = v1_document();
@@ -381,6 +417,13 @@ fn v1_read_as_is_rejected() {
 }
 
 #[test]
+fn v1_exec_as_is_rejected() {
+    let mut document = v1_document();
+    document["cases"][0]["execAs"] = json!("char");
+    let _ = reject(&document);
+}
+
+#[test]
 fn v1_parameters_are_rejected() {
     let mut document = v1_document();
     document["cases"][0]["parameters"] = json!([integer_binding(1)]);
@@ -412,6 +455,13 @@ fn v2_columns_missing_metadata_fields_are_rejected() {
 fn unknown_read_as_is_rejected() {
     let mut document = v2_document();
     document["cases"][0]["readAs"] = json!("bytes");
+    let _ = reject(&document);
+}
+
+#[test]
+fn unknown_exec_as_is_rejected() {
+    let mut document = v2_document();
+    document["cases"][0]["execAs"] = json!("bytes");
     let _ = reject(&document);
 }
 

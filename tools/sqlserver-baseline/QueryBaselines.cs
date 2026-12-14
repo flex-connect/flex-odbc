@@ -8,9 +8,10 @@ namespace SqlServerBaseline;
 
 /// <summary>
 /// Captures the query cases through the ODBC API exactly as a host application
-/// would: execute with SQLExecDirect, describe every result column with
-/// SQLDescribeCol, fetch, and read every cell with SQLGetData part reads
-/// (SQL_C_CHAR, or SQL_C_WCHAR for a case authored with <c># readAs: wchar</c>).
+/// would: execute with SQLExecDirect (or SQLExecDirectW for a case authored with
+/// <c># execAs: wchar</c>), describe every result column with SQLDescribeCol,
+/// fetch, and read every cell with SQLGetData part reads (SQL_C_CHAR, or
+/// SQL_C_WCHAR for a case authored with <c># readAs: wchar</c>).
 /// A NULL cell is written as JSON null and rendered as a <c>NULL</c> token in
 /// the CSV view. The expected text is the driver's own canonical conversion,
 /// not a .NET client-side re-formatting, so bit values read <c>"0"</c>/<c>"1"</c>
@@ -31,6 +32,7 @@ internal static class QueryBaselines
     private static readonly Regex QueryPattern = new(@"^#\s*query:\s*(.+)$", RegexOptions.Compiled);
     private static readonly Regex NamePattern = new(@"^#\s*name:\s*(.+)$", RegexOptions.Compiled);
     private static readonly Regex ReadAsPattern = new(@"^#\s*readAs:\s*(.+)$", RegexOptions.Compiled);
+    private static readonly Regex ExecAsPattern = new(@"^#\s*execAs:\s*(.+)$", RegexOptions.Compiled);
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -152,11 +154,13 @@ internal static class QueryBaselines
     {
         string[] lines = File.ReadAllLines(path);
 
-        // Leading '# name:' / '# query:' / '# readAs:' metadata lines are
-        // authoring input and are preserved verbatim in the rewritten CSV.
+        // Leading '# name:' / '# query:' / '# readAs:' / '# execAs:'
+        // metadata lines are authoring input and are preserved verbatim in the
+        // rewritten CSV.
         string? name = null;
         string? sql = null;
         string? readAs = null;
+        string? execAs = null;
         int metadataCount = 0;
         for (; metadataCount < lines.Length; metadataCount++)
         {
@@ -180,6 +184,11 @@ internal static class QueryBaselines
             {
                 readAs = readAsMatch.Groups[1].Value.Trim().ToLowerInvariant();
             }
+            Match execAsMatch = ExecAsPattern.Match(line);
+            if (execAsMatch.Success)
+            {
+                execAs = execAsMatch.Groups[1].Value.Trim().ToLowerInvariant();
+            }
         }
 
         if (string.IsNullOrEmpty(sql))
@@ -192,6 +201,12 @@ internal static class QueryBaselines
             throw new InvalidOperationException(
                 $"{path}: '# readAs:' must be 'char' or 'wchar', not '{readAs}'.");
         }
+        if (execAs is not null && execAs is not ("char" or "wchar"))
+        {
+            throw new InvalidOperationException(
+                $"{path}: '# execAs:' must be 'char' or 'wchar', not '{execAs}'.");
+        }
+        bool executeWide = execAs == "wchar";
         name = string.IsNullOrEmpty(name)
             ? Path.GetFileNameWithoutExtension(path)
             : name;
@@ -203,7 +218,7 @@ internal static class QueryBaselines
                 Odbc.SQL_HANDLE_STMT,
                 connection,
                 "SQLAllocHandle(STMT)");
-            ExecDirect(statement, sql);
+            ExecDirect(statement, sql, executeWide);
 
             short columnCount = NumResultCols(statement);
             List<QueryColumnRecord> columns = new(columnCount);
@@ -270,6 +285,7 @@ internal static class QueryBaselines
                 Sql = sql,
                 Ordered = true,
                 ReadAs = readAs,
+                ExecAs = execAs,
                 Columns = columns,
                 Rows = rows,
             };
@@ -420,14 +436,29 @@ internal static class QueryBaselines
         return columns;
     }
 
-    private static void ExecDirect(IntPtr statement, string sql)
+    /// <summary>
+    /// Execute the case SQL. A wide case (<c># execAs: wchar</c>) sends the text
+    /// as UTF-16LE so N-prefixed literals can carry characters the active code
+    /// page cannot encode, mirroring the host's wide entrypoint; every other
+    /// case uses the ANSI <c>SQLExecDirect</c>.
+    /// </summary>
+    private static void ExecDirect(IntPtr statement, string sql, bool wide)
     {
-        byte[] text = AnsiCodePage.Encode(sql);
-        short rc = Odbc.SQLExecDirect(statement, text, Odbc.SQL_NTS);
+        short rc = wide
+            ? Odbc.SQLExecDirectW(statement, Wide(sql), Odbc.SQL_NTS)
+            : Odbc.SQLExecDirect(statement, AnsiCodePage.Encode(sql), Odbc.SQL_NTS);
         if (rc != Odbc.SQL_SUCCESS && rc != Odbc.SQL_SUCCESS_WITH_INFO)
         {
             throw Failure("SQLExecDirect", rc, Odbc.SQL_HANDLE_STMT, statement);
         }
+    }
+
+    /// <summary>UTF-16LE text including a NUL terminator.</summary>
+    private static byte[] Wide(string value)
+    {
+        byte[] units = Encoding.Unicode.GetBytes(value);
+        Array.Resize(ref units, units.Length + 2);
+        return units;
     }
 
     private static IntPtr AllocHandle(short handleType, IntPtr input, string call)

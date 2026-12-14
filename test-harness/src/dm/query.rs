@@ -23,7 +23,7 @@ use flex_odbc::platform::decode_ansi;
 use super::windows::{
     DescribedColumn, DriverManager, nul_terminated, nul_terminated_units, passed,
 };
-use crate::query_baselines::{QueryCase, ReadMode, compare_rows};
+use crate::query_baselines::{ExecMode, QueryCase, ReadMode, compare_rows};
 
 /// `SQL_C_LONG` is the ODBC synonym for `SQL_C_SLONG`.
 const SQL_C_LONG: SQLSMALLINT = SQL_C_SLONG;
@@ -232,12 +232,11 @@ fn check_case(manager: &DriverManager, dbc: SQLHANDLE, case: &QueryCase) -> Resu
     let stmt = Statement::allocate(manager, dbc)?;
     let handle = stmt.handle;
     let step = format!("SQLExecDirect({})", case.name);
-    expect_pass(
-        manager,
-        &step,
-        handle,
-        manager.exec_direct(handle, case.sql.as_bytes()),
-    )?;
+    let return_code = match case.exec_as {
+        ExecMode::Wchar => manager.exec_direct_w(handle, &case.sql),
+        ExecMode::Char => manager.exec_direct(handle, case.sql.as_bytes()),
+    };
+    expect_pass(manager, &step, handle, return_code)?;
 
     // A successful execute caches 0 for an empty initial page (a zero-row
     // SELECT) and -1 for a non-empty SELECT.
@@ -1202,6 +1201,7 @@ mod tests {
                 .collect(),
             expected: Vec::new(),
             read_as: crate::query_baselines::ReadMode::Char,
+            exec_as: crate::query_baselines::ExecMode::Char,
             parameters: Vec::new(),
         }
     }

@@ -189,10 +189,12 @@ query lives in the data, not in code.
 - `expected/scalar_edge_values.csv` — one literal row covering NULL, min, max,
   zero, empty text, and the integer/text/decimal/float/bit/timestamp families.
 - `expected/wide_text.csv` — a 300-byte value (the 256-byte part read) and an
-  accented value read as `SQL_C_CHAR`.
-- `expected/unicode_wchar.csv` — `# readAs: wchar`: accented and emoji text
-  read as `SQL_C_WCHAR`.
-- `expected/many_rows.csv` — 120 ordered rows, crossing the 100-row page.
+  accented value read as `SQL_C_CHAR`; `# execAs: wchar` runs the text through
+  `SQLExecDirectW` so the N-prefixed literal survives the active code page.
+- `expected/unicode_wchar.csv` — `# readAs: wchar` and `# execAs: wchar`:
+  accented and emoji text executed wide and read as `SQL_C_WCHAR`.
+- `expected/many_rows.csv` — 147 ordered rows from a three-way cross join,
+  crossing the 100-row page.
 - `expected/empty_result.csv` — a real three-column schema with zero rows.
 
 `query_cases()` returns all eight cases (`country_revenue`, `customer_types`,

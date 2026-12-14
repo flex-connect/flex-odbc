@@ -1,7 +1,7 @@
 //! The `--queries` tier: drive execute -> fetch -> get-data against a sidecar
 //! and compare the accumulated rows with the captured query baselines.
 
-use crate::query_baselines::{QueryCase, QueryColumn, ReadMode, compare_query_rows};
+use crate::query_baselines::{ExecMode, QueryCase, QueryColumn, ReadMode, compare_query_rows};
 use crate::{
     DriverApi, SQL_ATTR_ODBC_VERSION, SQL_C_CHAR, SQL_C_WCHAR, SQL_HANDLE_DBC, SQL_HANDLE_ENV,
     SQL_HANDLE_STMT, SQL_NO_DATA, SQL_NO_NULLS, SQL_NTS, SQL_NULL_DATA, SQL_NULLABLE, SQL_OV_ODBC3,
@@ -86,9 +86,20 @@ fn run_case(driver: &dyn DriverApi, case: &QueryCase) -> Result<(), String> {
             }
         }
 
-        let mut sql = case.sql.as_bytes().to_vec();
-        sql.push(0);
-        let return_code = driver.exec_direct(stmt, Some(sql.as_mut_slice()), SQL_NTS as SQLINTEGER);
+        // `wchar` sends the text as UTF-16LE through SQLExecDirectW so an
+        // N-prefixed literal can carry a non-ANSI character; every other case
+        // uses the ANSI entrypoint.
+        let return_code = match case.exec_as {
+            ExecMode::Wchar => {
+                let units: Vec<u16> = case.sql.encode_utf16().collect();
+                driver.exec_direct_w(stmt, &units, SQL_NTS as SQLINTEGER)
+            }
+            ExecMode::Char => {
+                let mut sql = case.sql.as_bytes().to_vec();
+                sql.push(0);
+                driver.exec_direct(stmt, Some(sql.as_mut_slice()), SQL_NTS as SQLINTEGER)
+            }
+        };
         if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
             return Err(format!(
                 "SQLExecDirect returned {return_code}: {}",
