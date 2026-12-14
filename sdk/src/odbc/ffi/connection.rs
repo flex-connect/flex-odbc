@@ -3,8 +3,8 @@
 use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
-    AttributeScope, DisconnectRequest, FreeConnectRequest, GetAttributeRequest,
-    SetAttributeRequest, attribute_response, request, response, set_attribute_request,
+    AttributeScope, DisconnectRequest, GetAttributeRequest, SetAttributeRequest,
+    attribute_response, request, response, set_attribute_request,
 };
 
 use crate::odbc::attributes::AttributeValue;
@@ -21,7 +21,6 @@ use super::common::{
     guard, guard_with_handle, handle_attribute_reply, handle_operation, handle_operation_ref,
     handle_request_failure, operation_succeeded, request_attribute, write_attribute_output,
 };
-use super::env::TEARDOWN_TIMEOUT;
 use super::strings::{
     quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
     write_wide_output_string, write_wide_output_string_bytes,
@@ -849,35 +848,6 @@ fn driver_completion_is_valid(driver_completion: SQLUSMALLINT) -> bool {
             | SQL_DRIVER_PROMPT
             | SQL_DRIVER_COMPLETE_REQUIRED
     )
-}
-
-/// Best-effort release of a connection object before the host forgets it.
-///
-/// A host-only connection (connection id 0, from a config-failed environment)
-/// has no sidecar session, so nothing is sent. Both sends discard their
-/// replies and run under the fixed teardown deadline, not the DBC connection
-/// timeout.
-pub(crate) fn release_connection(dbc: &Connection) {
-    if dbc.connection_id() == 0 {
-        return;
-    }
-    let Some(env) = handles::get_env(dbc.env) else {
-        return;
-    };
-    let teardown_deadline = Some(TEARDOWN_TIMEOUT);
-    if dbc.connected.swap(false, Ordering::AcqRel) {
-        env.connection_disconnected();
-        let _ = env.notify(
-            dbc,
-            |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
-            teardown_deadline,
-        );
-    }
-    let _ = env.notify(
-        dbc,
-        |connection_id| request::Body::FreeConnect(FreeConnectRequest { connection_id }),
-        teardown_deadline,
-    );
 }
 
 // -------------------------------------------------------------------------

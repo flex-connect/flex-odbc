@@ -28,6 +28,15 @@ pub use statement::{
 };
 
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+/// The fixed host deadline for notification-only teardown frees (`free_stmt`,
+/// and the `disconnect`/`free_connect` pair sent while freeing a DBC).
+///
+/// No ODBC attribute applies: the application never observes these replies, and
+/// a user-set `SQL_ATTR_CONNECTION_TIMEOUT` of 0 must not make the notification
+/// unbounded (ADR 0007 decision 7; architecture finding F1).
+pub(crate) const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Lock a mutex, recovering from poisoning instead of panicking across the FFI
 /// boundary.

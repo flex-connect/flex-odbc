@@ -5,10 +5,9 @@ use std::sync::atomic::Ordering;
 use crate::odbc::connect::alloc_connect;
 use crate::odbc::handles;
 use crate::odbc::*;
+use crate::sidecar::env_handshake_deadline;
 
 use super::common::guard_with_handle;
-use super::connection::release_connection;
-use super::env::{alloc_env, env_handshake_deadline};
 use super::statement::notify_free_stmt;
 
 #[unsafe(no_mangle)]
@@ -37,7 +36,7 @@ pub unsafe extern "system" fn SQLAllocHandle(
                 let Some(env) = handles::get_env(env_id) else {
                     return SQL_INVALID_HANDLE;
                 };
-                if let Err(error) = alloc_env(&env) {
+                if let Err(error) = env.establish_sidecar() {
                     // Environment allocation has no handle to carry a
                     // diagnostic, so the details go to stderr.
                     eprintln!("flex-odbc: SQLAllocHandle(ENV) failed: {error}");
@@ -127,7 +126,7 @@ pub unsafe extern "system" fn SQLFreeHandle(
                         );
                         return SQL_ERROR;
                     }
-                    release_connection(&dbc);
+                    dbc.release();
                 }
             }
             SQL_HANDLE_ENV => {

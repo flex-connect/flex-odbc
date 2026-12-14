@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, request, response};
 
-use crate::error::{ConfigError, IpcError};
+use crate::config::DriverConfig;
+use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::odbc::auth::AuthCapabilities;
 use crate::odbc::diag::DiagSink;
 use crate::odbc::{
@@ -52,6 +53,85 @@ impl Environment {
             config_failure: Mutex::new(None),
             diags: DiagSink::new(),
             next_request_id: AtomicU64::new(0),
+        }
+    }
+
+    /// Connect the sidecar for an environment and run the handshake and
+    /// `alloc_env`.
+    ///
+    /// A configuration discovery failure does not fail the allocation: the
+    /// environment is returned host-only with the failure stored for the connect
+    /// entrypoints. A configuration that loaded but cannot be used also returns a
+    /// host-only environment with a stored `IM001`, including local TLS material
+    /// and credential defects. A TLS handshake, trust, or hostname failure is an
+    /// establish-time transport failure and stores `08001`. `alloc_env`
+    /// rejections are errors with no handle.
+    pub(crate) fn establish_sidecar(&self) -> Result<(), String> {
+        let loaded = match DriverConfig::load() {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                self.record_config_failure(&error);
+                return Ok(());
+            }
+        };
+
+        let plan = match loaded.config.grpc_client_plan(&loaded.base) {
+            Ok(plan) => plan,
+            Err(error) => {
+                // Local material and credential defects are IM001, not an
+                // authentication failure.
+                self.record_config_failure(&error);
+                return Ok(());
+            }
+        };
+        let sidecar = match Sidecar::connect_grpc(&plan) {
+            Ok(sidecar) => sidecar,
+            Err(SidecarError::Config(error)) => {
+                self.record_config_failure(&error);
+                return Ok(());
+            }
+            Err(error) => {
+                // A TLS handshake, trust, or hostname failure is an establish-time
+                // transport failure (ADR 0008 §5).
+                self.record_config_state(
+                    "08001",
+                    format!("Cannot connect to the sidecar: {error}"),
+                );
+                return Ok(());
+            }
+        };
+        self.finish_establish(sidecar, plan)
+    }
+
+    /// Run the `hello` and `alloc_env` handshake and install the session.
+    ///
+    /// Any transport-level failure before the session exists leaves a host-only
+    /// environment with `08001` stored for the connect entrypoints (ADR 0008 §5).
+    /// A server-reported per-request failure leaves a host-only environment with
+    /// `HY000`: the channel was intact, but no session was installed. An
+    /// `alloc_env` rejection is an allocation error with no handle.
+    fn finish_establish(&self, sidecar: Sidecar, plan: GrpcClientPlan) -> Result<(), String> {
+        match sidecar::run_handshake(&sidecar, 0, sidecar::env_handshake_deadline()) {
+            Ok(next_request_id) => {
+                self.install_sidecar(Arc::new(sidecar), plan, next_request_id);
+                Ok(())
+            }
+            Err(EstablishFailure::Transport(message) | EstablishFailure::Timeout(message)) => {
+                sidecar.shutdown();
+                self.record_config_state("08001", message);
+                Ok(())
+            }
+            Err(EstablishFailure::Server(message)) => {
+                // The uninstalled transport is cleaned up; there is no environment
+                // session to keep alive.
+                sidecar.shutdown();
+                self.record_config_state("HY000", message);
+                Ok(())
+            }
+            Err(EstablishFailure::Rejected(message)) => {
+                sidecar.shutdown();
+                Err(message)
+            }
         }
     }
 

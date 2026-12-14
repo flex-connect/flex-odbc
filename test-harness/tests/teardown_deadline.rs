@@ -4,7 +4,7 @@
 //!
 //! `SQLFreeStmt(SQL_DROP)` and `SQLFreeHandle(SQL_HANDLE_STMT)` send one
 //! `free_stmt` frame; `SQLFreeHandle(SQL_HANDLE_DBC)` sends the `disconnect`
-//! and `free_connect` frames from `release_connection`. Their replies are
+//! and `free_connect` frames from `Connection::release`. Their replies are
 //! discarded, so they run under a fixed 1 s host teardown deadline regardless
 //! of `SQL_ATTR_CONNECTION_TIMEOUT` (including 0). `SQLDisconnect` is a user
 //! operation: it keeps the DBC attribute, and 0 still means no deadline. Its

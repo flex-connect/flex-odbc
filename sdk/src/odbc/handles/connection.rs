@@ -4,6 +4,8 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use flex_odbc_proto::{DisconnectRequest, FreeConnectRequest, request};
+
 use crate::oauth::ConnectCancel;
 use crate::oauth::cache::{CacheKey, TokenCache};
 use crate::odbc::auth::RefreshContext;
@@ -70,6 +72,35 @@ impl Connection {
     /// Record the server-side connection assigned when a channel reopens.
     pub(crate) fn set_connection_id(&self, connection_id: u64) {
         self.connection_id.store(connection_id, Ordering::Release);
+    }
+
+    /// Best-effort release of a connection object before the host forgets it.
+    ///
+    /// A host-only connection (connection id 0, from a config-failed
+    /// environment) has no sidecar session, so nothing is sent. Both sends
+    /// discard their replies and run under the fixed teardown deadline, not the
+    /// DBC connection timeout.
+    pub(crate) fn release(&self) {
+        if self.connection_id() == 0 {
+            return;
+        }
+        let Some(env) = super::registry::get_env(self.env) else {
+            return;
+        };
+        let teardown_deadline = Some(super::TEARDOWN_TIMEOUT);
+        if self.connected.swap(false, Ordering::AcqRel) {
+            env.connection_disconnected();
+            let _ = env.notify(
+                self,
+                |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
+                teardown_deadline,
+            );
+        }
+        let _ = env.notify(
+            self,
+            |connection_id| request::Body::FreeConnect(FreeConnectRequest { connection_id }),
+            teardown_deadline,
+        );
     }
 
     /// Enter the connect window for this DBC.

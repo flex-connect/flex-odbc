@@ -43,13 +43,13 @@ use super::common::{
     handle_request_failure, operation_status, operation_succeeded, request_attribute,
     set_attribute_error, write_attribute_output,
 };
-use super::env::TEARDOWN_TIMEOUT;
 use super::strings::{
     read_bytes, read_string, read_wide_string, read_wide_units, write_desc_rec_name,
     write_desc_rec_name_wide, write_output_string, write_output_string_whole_chars,
     write_wide_output_string, write_wide_output_string_bytes,
     write_wide_output_string_bytes_whole_units,
 };
+use crate::odbc::handles::TEARDOWN_TIMEOUT;
 
 /// Map a statement operation reply onto ODBC state.
 ///
