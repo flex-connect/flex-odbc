@@ -30,7 +30,11 @@ public interface SidecarBackend {
 
     OperationResponse allocConnect();
 
-    /** Open a connection without structured material (legacy path). */
+    /**
+     * Open a connection without authentication material, delegating to the
+     * three-argument {@link #connect(long, String, AuthMaterial)} with
+     * {@code auth} null.
+     */
     default OperationResponse connect(long connectionId, String connectionString) {
         return connect(connectionId, connectionString, null);
     }

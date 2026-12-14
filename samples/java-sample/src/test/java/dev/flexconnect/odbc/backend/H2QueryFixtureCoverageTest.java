@@ -74,7 +74,10 @@ class H2QueryFixtureCoverageTest {
     private static final List<String> EXTENDED_KEYS =
         List.of(EMPTY_RESULT, MANY_ROWS, SCALAR_EDGE_VALUES, UNICODE_WCHAR, WIDE_TEXT);
 
-    /** The three legacy cases this slice must not disturb. */
+    /**
+     * The three baseline query cases the extended-fixture coverage check also
+     * verifies remain resolvable: country revenue, customer row, order row.
+     */
     private static final String COUNTRY_REVENUE =
         "select c.country, sum(o.revenue) as revenue from customers c join orders o"
             + " on c.customer_id = o.customer_id group by c.country order by c.country";
