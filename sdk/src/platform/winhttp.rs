@@ -9,10 +9,10 @@
 //! which is the only trust source; there is no custom-root path.
 //!
 //! The OAuth2 connect path uses this helper for discovery, the token exchange,
-//! and refresh; tests substitute the scripted transport. `dead_code` is allowed
-//! so the module still compiles when a test build does not reach every item.
-
-#![allow(dead_code)]
+//! and refresh; tests substitute the scripted transport. Every item is reached
+//! from production or test code, so the module needs no `dead_code` allow; an
+//! item reached only from the test module would take a scoped
+//! `#[allow(dead_code)]`.
 
 use std::ffi::c_void;
 use std::fmt;
