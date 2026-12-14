@@ -41,6 +41,20 @@ to carry; the ledger was seeded empty on 2026-12-13.
 These are findings, not a rewrite plan. Each is scoped to one reviewable change
 through the normal roles.
 
+## Queue intake (2026-12-14)
+
+- Re-verified every accepted finding at current `origin/main` `6c09ec2f`: all
+  five still reproduce, so none is `not-reproduced` and none was already
+  covered by a queued task. `#588` shifted `scripts/queue-runner.ps1` line
+  numbers, so the queued goals cite the current lines.
+- Counts: **3 queued, 2 skipped (both operator-owned), 0 not-reproduced, 0
+  already queued.** Each queued finding is one task, one PR, one reviewable
+  change.
+- Queued: **S2** (test coverage), **S3** (token zeroization), **S4**
+  (constant-time compare), all on lane 1. Skipped: **S1** (an alert
+  re-triage or documented-deviation decision) and **S5** (a policy
+  prose-versus-CI-scope decision); both stay with the operator.
+
 ## Accepted
 
 | ID | Sev | Category | One line | Owning area |
@@ -76,6 +90,9 @@ through the normal roles.
   widen the policy.
 - Scope: operator/runner alert triage plus one docs note. No source change.
   Status: **open**.
+- Skipped (operator): the fix is an alert re-triage under the current policy
+  or a documented-deviation decision, and an alert/standing-approval change is
+  not a lane deliverable.
 
 ### S2 — low — two refusal paths have no self-test
 
@@ -95,6 +112,8 @@ through the normal roles.
   `Refusals` 1.
 - Scope: one test-only PR to `scripts/queue-runner.ps1` (self-tests). Status:
   **open**.
+- Queued as `sec-s2-codeql-refusal-selftests`, branch
+  `fix/codeql-refusal-selftests`, lane 1.
 
 ### S3 — low — bearer token copied into a non-zeroized String and session metadata
 
@@ -113,6 +132,8 @@ through the normal roles.
   limitation.
 - Scope: one PR in `sdk/src/ipc/` with a unit test where practical. Status:
   **open**.
+- Queued as `sec-s3-bearer-token-zeroize`, branch
+  `feat/bearer-token-zeroize`, lane 1.
 
 ### S4 — low — Rust shared server bearer compare is not constant-time
 
@@ -130,6 +151,8 @@ through the normal roles.
   example a fixed-length digest compare) inside `AuthToken::authorizes`.
 - Scope: one PR in `crates/flex-odbc-server` plus a unit test. Status:
   **open**.
+- Queued as `sec-s4-constant-time-bearer-compare`, branch
+  `feat/constant-time-bearer-compare`, lane 1.
 
 ### S5 — low — policy prose versus CI `cargo deny` scope
 
@@ -145,6 +168,9 @@ through the normal roles.
   prose to the explicit set; do not weaken the check.
 - Scope: one PR touching either `ci.yml` or the policy sentence. Status:
   **open**.
+- Skipped (operator): the resolution is a policy/CI-scope decision (run bare
+  `cargo deny check` in CI or narrow the policy prose); either changes the
+  security policy or CI scope and stays with the operator.
 
 ## Prior findings status
 
