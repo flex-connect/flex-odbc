@@ -60,11 +60,15 @@ A run resolves lane N under `.worktrees\lane<N>` of the primary checkout.
 `-Status` lists unfinished tasks (pending, claimed, blocked); add `-All` to
 include finished tasks. `-Status -QueueNumber N` filters to one lane;
 `-Progress -QueueNumber N` filters the report the same way. Add `-Diagram` to
-draw lane 1 and lane 2 as side-by-side columns, each a vertical dependency chain
-with status badges, and a cross-lane dependency as an ASCII arrow from its
-provider row to its dependent row; a cross-lane edge is listed as text only
-when one endpoint is not rendered. Without `-All` it shows unfinished tasks and
-the dependencies they transitively wait on.
+draw lane 1 and lane 2 as side-by-side columns on one shared row grid: each lane
+keeps its dependency order, a cross-lane dependent that would otherwise sit above
+its provider is pushed down to the provider's row when that row is free in its
+own lane, otherwise to the nearest free row below (one already below stays
+below), so its ASCII connector is a short run or bend (only `|`, `+`, `-`, `<`,
+and `>`); a within-lane dependency keeps the `|`/`v` connector. Status badges
+stay on each task. A cross-lane edge is listed as text only when one endpoint is
+not rendered. Without `-All` it shows unfinished tasks and the dependencies they
+transitively wait on.
 
 Every operator queue write outside a run lives in `scripts/queue-control.ps1`:
 `-AddTask`, `-ApplyProposal`, `-Remove`, `-SetLane`, `-Block`, `-Unblock`,
@@ -4636,6 +4640,36 @@ function Test-TransitivelyDepends([string]$DependentId, [string]$AncestorId, $By
     $false
 }
 
+# One lane's tasks in an order where every transitive provider in the lane comes
+# first, including a dependency that routes through the other lane. The existing
+# selection order is kept among tasks no dependency constrains against each
+# other. A task is pickable only when no other remaining task in the lane is its
+# transitive provider; a cycle falls back to the first remaining, as
+# Get-DependencyOrder does. Only the two-column grid uses this.
+function Get-DiagramLaneOrder($Tasks, $ById) {
+    $remaining = [System.Collections.Generic.List[object]]::new()
+    foreach ($task in @($Tasks)) { [void]$remaining.Add($task) }
+    $ordered = [System.Collections.Generic.List[object]]::new()
+    while ($remaining.Count -gt 0) {
+        $picked = $null
+        foreach ($task in $remaining) {
+            $blocked = $false
+            foreach ($other in $remaining) {
+                if ([string]$task.id -eq [string]$other.id) { continue }
+                if (Test-TransitivelyDepends ([string]$task.id) ([string]$other.id) $ById) {
+                    $blocked = $true
+                    break
+                }
+            }
+            if (-not $blocked) { $picked = $task; break }
+        }
+        if (-not $picked) { $picked = $remaining[0] }
+        [void]$ordered.Add($picked)
+        [void]$remaining.Remove($picked)
+    }
+    $ordered
+}
+
 # One lane's rendered cell: the LANE header is separate, so the cell holds the
 # task rows, their within-lane |/v connectors, and a trailing blank line.
 # LineById maps a task id to the index of its row so a cross-lane edge can find
@@ -4748,18 +4782,140 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
         $lines.Add(('LANE {0}' -f $LaneFilter))
         foreach ($line in $cell.Lines) { $lines.Add($line) }
     } else {
-        $left = Get-DiagramLaneCell $selectedIds $byId 1
-        $right = Get-DiagramLaneCell $selectedIds $byId 2
+        # One shared row grid: every rendered task sits on a row of the same
+        # grid, so a cross-lane dependent can share its provider's row instead
+        # of climbing a riser from an independently laid out lane.
+        $laneOrder = @{}
+        $laneSpacing = @{}
+        foreach ($lane in @(1, 2)) {
+            $laneTasks = @($selectedIds | ForEach-Object { $byId[$_] } |
+                Where-Object { $null -ne $_ -and (Get-TaskLane $_) -eq $lane })
+            $ordered = @(Get-DiagramLaneOrder $laneTasks $byId)
+            $laneOrder[$lane] = @($ordered | ForEach-Object { [string]$_.id })
+            $laneSpacing[$lane] = @{}
+            for ($i = 1; $i -lt $ordered.Count; $i++) {
+                $laneSpacing[$lane][$i] = if (Test-TransitivelyDepends ([string]$ordered[$i].id) ([string]$ordered[$i - 1].id) $byId) { 3 } else { 1 }
+            }
+        }
+
+        # Natural rows: a lane's first task at 0, each next task one row below
+        # the previous, or three when it transitively waits on it so the |/v
+        # connector keeps a row of its own.
+        $rowById = @{}
+        foreach ($lane in @(1, 2)) {
+            $row = 0
+            $ids = @($laneOrder[$lane])
+            for ($i = 0; $i -lt $ids.Count; $i++) {
+                if ($i -gt 0) { $row += [int]$laneSpacing[$lane][$i] }
+                $rowById[$ids[$i]] = $row
+            }
+        }
+        $naturalRowById = @{}
+        foreach ($id in @($rowById.Keys)) { $naturalRowById[$id] = [int]$rowById[$id] }
+
+        $drawn = @($crossEdges | Where-Object { $_.Drawn })
+
+        # Rows only ever increase. Repeat the within-lane spacing and the
+        # cross-lane placement until no row moves: no dependent sits above its
+        # provider, a dependent that would otherwise sit above its provider is
+        # pushed down to the provider's row when that row is free in its own
+        # lane, otherwise to the nearest free row below; one already below stays
+        # below, and a multi-row edge keeps a free row between its endpoints.
+        $converged = $false
+        $maxIter = 4 * $allTasks.Count + 8
+        for ($iter = 0; $iter -lt $maxIter; $iter++) {
+            $changed = $false
+            foreach ($lane in @(1, 2)) {
+                $ids = @($laneOrder[$lane])
+                for ($i = 1; $i -lt $ids.Count; $i++) {
+                    $need = [int]$rowById[$ids[$i - 1]] + [int]$laneSpacing[$lane][$i]
+                    if ([int]$rowById[$ids[$i]] -lt $need) {
+                        $rowById[$ids[$i]] = $need
+                        $changed = $true
+                    }
+                }
+            }
+            $laneRows = @{ 1 = @{}; 2 = @{} }
+            foreach ($lane in @(1, 2)) {
+                foreach ($id in @($laneOrder[$lane])) { $laneRows[$lane][[int]$rowById[$id]] = $id }
+            }
+            foreach ($edge in $drawn) {
+                $providerRow = [int]$rowById[[string]$edge.Provider.id]
+                $dependentId = [string]$edge.Dependent.id
+                $dependentLane = [int]$edge.DependentLane
+                $dependentRow = [int]$rowById[$dependentId]
+                if ($dependentRow -lt $providerRow) {
+                    $target = $providerRow
+                } elseif ($dependentRow -eq $providerRow + 1) {
+                    $target = $providerRow + 2
+                } else {
+                    continue
+                }
+                $free = $target
+                while ($true) {
+                    if ($free -ne $providerRow + 1) {
+                        $occupant = $laneRows[$dependentLane][$free]
+                        if ($null -eq $occupant -or [string]$occupant -eq $dependentId) { break }
+                    }
+                    $free++
+                }
+                if ($free -ne $dependentRow) {
+                    [void]$laneRows[$dependentLane].Remove([int]$dependentRow)
+                    $laneRows[$dependentLane][[int]$free] = $dependentId
+                    $rowById[$dependentId] = $free
+                    $changed = $true
+                }
+            }
+            if (-not $changed) { $converged = $true; break }
+        }
+        if (-not $converged) {
+            # Only a cyclic or invalid queue (the normalizer rejects cycles)
+            # can make the rows climb without settling. Fall back to each
+            # lane's natural row so the grid stays bounded and a spanning
+            # riser still renders instead of a truncated runaway column.
+            foreach ($id in @($naturalRowById.Keys)) { $rowById[$id] = [int]$naturalRowById[$id] }
+        }
+
+        foreach ($edge in $drawn) {
+            $providerId = [string]$edge.Provider.id
+            $dependentId = [string]$edge.Dependent.id
+            if (-not $rowById.ContainsKey($providerId) -or -not $rowById.ContainsKey($dependentId)) {
+                $edge.Drawn = $false
+                continue
+            }
+            $edge.ProviderRow = [int]$rowById[$providerId]
+            $edge.DependentRow = [int]$rowById[$dependentId]
+        }
+        $drawn = @($drawn | Where-Object { $_.Drawn })
+
+        # Task lines, each lane's |/v connectors, and the (no tasks)
+        # placeholder are placed on their shared rows before the gutter is
+        # painted.
+        $leftText = @{}
+        $rightText = @{}
+        foreach ($lane in @(1, 2)) {
+            $ids = @($laneOrder[$lane])
+            $text = if ($lane -eq 1) { $leftText } else { $rightText }
+            if ($ids.Count -eq 0) { $text[0] = '  (no tasks)' }
+            foreach ($id in $ids) {
+                $task = $byId[$id]
+                $status = Get-TaskDisplayState $task
+                $stage = if ($task.stage) { [string]$task.stage } else { '-' }
+                $attempts = if ($null -ne $task.attempts) { [int]$task.attempts } else { 0 }
+                $text[[int]$rowById[$id]] = ('  [{0}] {1}  stage {2}  attempts {3}' -f $status, $task.id, $stage, $attempts)
+            }
+            for ($i = 1; $i -lt $ids.Count; $i++) {
+                if ([int]$laneSpacing[$lane][$i] -ne 3) { continue }
+                $providerRow = [int]$rowById[$ids[$i - 1]]
+                $dependentRow = [int]$rowById[$ids[$i]]
+                for ($r = $providerRow + 1; $r -lt $dependentRow; $r++) {
+                    $text[$r] = if ($r -eq $dependentRow - 1) { '     v' } else { '     |' }
+                }
+            }
+        }
 
         $colWidth = 6
-        foreach ($line in $left.Lines) { if ($line.Length -gt $colWidth) { $colWidth = $line.Length } }
-        foreach ($edge in @($crossEdges)) {
-            if (-not $edge.Drawn) { continue }
-            $edge.ProviderRow = if ($edge.ProviderLane -eq 1) { $left.LineById[[string]$edge.Provider.id] } else { $right.LineById[[string]$edge.Provider.id] }
-            $edge.DependentRow = if ($edge.DependentLane -eq 1) { $left.LineById[[string]$edge.Dependent.id] } else { $right.LineById[[string]$edge.Dependent.id] }
-            if ($null -eq $edge.ProviderRow -or $null -eq $edge.DependentRow) { $edge.Drawn = $false }
-        }
-        $drawn = @($crossEdges | Where-Object { $_.Drawn })
+        foreach ($line in $leftText.Values) { if ($line.Length -gt $colWidth) { $colWidth = $line.Length } }
 
         # Each drawn edge owns one riser column. Left-lane (1 -> 2) edges take
         # the lowest columns and right-lane (2 -> 1) edges the highest, so a
@@ -4771,15 +4927,18 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
         for ($k = 0; $k -lt $leftRisers.Count; $k++) { $leftRisers[$k].Column = $colWidth + 1 + $k }
         for ($j = 0; $j -lt $rightRisers.Count; $j++) { $rightRisers[$j].Column = $rightStart - 1 - $rightRisers.Count + $j }
 
-        $rowCount = [Math]::Max($left.Lines.Count, $right.Lines.Count)
+        $rowCount = 1
+        foreach ($row in @($leftText.Keys) + @($rightText.Keys)) {
+            if ([int]$row + 1 -gt $rowCount) { $rowCount = [int]$row + 1 }
+        }
         $grids = [System.Collections.Generic.List[char[]]]::new()
         for ($r = 0; $r -lt $rowCount; $r++) {
-            $leftText = if ($r -lt $left.Lines.Count) { $left.Lines[$r] } else { '' }
-            $rightText = if ($r -lt $right.Lines.Count) { $right.Lines[$r] } else { '' }
-            $grid = [char[]]::new($rightStart + $rightText.Length)
+            $leftLine = if ($leftText.ContainsKey($r)) { [string]$leftText[$r] } else { '' }
+            $rightLine = if ($rightText.ContainsKey($r)) { [string]$rightText[$r] } else { '' }
+            $grid = [char[]]::new($rightStart + $rightLine.Length)
             for ($i = 0; $i -lt $grid.Length; $i++) { $grid[$i] = ' ' }
-            for ($i = 0; $i -lt $leftText.Length -and $i -lt $colWidth; $i++) { $grid[$i] = $leftText[$i] }
-            for ($i = 0; $i -lt $rightText.Length; $i++) { $grid[$rightStart + $i] = $rightText[$i] }
+            for ($i = 0; $i -lt $leftLine.Length -and $i -lt $colWidth; $i++) { $grid[$i] = $leftLine[$i] }
+            for ($i = 0; $i -lt $rightLine.Length; $i++) { $grid[$rightStart + $i] = $rightLine[$i] }
             [void]$grids.Add($grid)
         }
 
@@ -4842,6 +5001,7 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
         $header = ('LANE 1').PadRight($rightStart)
         $lines.Add($header + 'LANE 2')
         for ($r = 0; $r -lt $rowCount; $r++) { $lines.Add((-join $grids[$r]).TrimEnd()) }
+        $lines.Add('')
     }
 
     $listed = @($crossEdges | Where-Object { -not $_.Drawn })
@@ -5503,6 +5663,15 @@ function Invoke-ToolingSelfTests {
 
     function New-NormQueue([object[]]$Tasks) { [pscustomobject]@{ tasks = @($Tasks) } }
 
+    # Row of the first diagram line that renders the given task id.
+    function Get-DgRow([object[]]$Lines, [string]$Id) {
+        $pattern = '\[[^\]]+\]\s+' + [regex]::Escape($Id) + '(?:\s|$)'
+        for ($i = 0; $i -lt $Lines.Count; $i++) {
+            if ($Lines[$i] -match $pattern) { return $i }
+        }
+        return -1
+    }
+
     function Get-NormOrder($queue) {
         $tasks = if ($queue.PSObject.Properties['Tasks']) { @($queue.Tasks) } else { @($queue.tasks) }
         (@($tasks | ForEach-Object { $_.id }) -join ',')
@@ -5555,16 +5724,69 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($text.Contains('[done] other  stage merged  attempts 1')) 'diagram-cross-lane-and-filters' '-All includes finished tasks'
     Write-Host 'PASS diagram-cross-lane-and-filters'
 
-    # --- diagram-cross-lane-riser ------------------------------------------
+    # --- diagram-cross-lane-shared-row -------------------------------------
+    # One shared row grid: a cross-lane dependent takes its provider's row when
+    # that row is free in the dependent's lane, otherwise the nearest free row
+    # below (never provider.row+1, so a multi-row edge keeps a connector row).
     $tasks = @(
-        (New-DgTask 'first' 1 'pending' 'fixture' 0),
-        (New-DgTask 'spec' 1 'pending' 'fixture' 0 @('first')),
-        (New-DgTask 'code' 2 'pending' 'fixture' 0 @('spec'))
+        (New-DgTask 'provider' 1 'pending' 'fixture' 0),
+        (New-DgTask 'first' 2 'pending' 'fixture' 0 @('provider')),
+        (New-DgTask 'second' 2 'pending' 'fixture' 0 @('provider')),
+        (New-DgTask 'tail' 2 'pending' 'fixture' 0 @('second'))
     )
-    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
-    Assert-TlTrue ($text -match '(?m)^\s+\[pending\] spec[^\r\n]*\+[ \t]*$') 'diagram-cross-lane-riser' ('the provider row carries the gutter source marker; got: ' + $text)
-    Assert-TlTrue ($text -match '(?m)^\s+v[ \t]+\|[ \t]*$') 'diagram-cross-lane-riser' ('an intermediate row carries the riser; got: ' + $text)
-    Assert-TlTrue ($text -match '-+>[ \t]*\[pending\] code') 'diagram-cross-lane-riser' 'the arrowhead is adjacent to [pending] code'
+    $lines = @(Get-DiagramLines $tasks 0 $false)
+    $text = $lines -join "`n"
+    $providerRow = Get-DgRow $lines 'provider'
+    $firstRow = Get-DgRow $lines 'first'
+    $secondRow = Get-DgRow $lines 'second'
+    $tailRow = Get-DgRow $lines 'tail'
+    Assert-TlTrue ($providerRow -ge 0 -and $firstRow -ge 0 -and $secondRow -ge 0 -and $tailRow -ge 0) 'diagram-cross-lane-shared-row' ('every task must render on its own row; rows: provider {0}, first {1}, second {2}, tail {3}; got: {4}' -f $providerRow, $firstRow, $secondRow, $tailRow, $text)
+    Assert-TlTrue ($providerRow -eq $firstRow -and $lines[$providerRow] -match '\[pending\] provider' -and $lines[$providerRow] -match '\[pending\] first') 'diagram-cross-lane-shared-row' ('the first cross-lane dependent shares the provider row; provider row {0}, first row {1}, provider line: [{2}]' -f $providerRow, $firstRow, $lines[$providerRow])
+    Assert-TlTrue ($secondRow -eq $providerRow + 2) 'diagram-cross-lane-shared-row' ('a second dependent on one provider takes the nearest free row below, provider.row+2, never provider.row+1; provider row {0}, second row {1}' -f $providerRow, $secondRow)
+    Assert-TlTrue ($secondRow -lt $tailRow) 'diagram-cross-lane-shared-row' ('the second dependent precedes its own dependent; second row {0}, tail row {1}' -f $secondRow, $tailRow)
+    $providerLine = $lines[$providerRow]
+    Assert-TlTrue ($providerLine -match '-+' -and $providerLine.Contains('+') -and $providerLine -match '>[ \t]*\[pending\] first') 'diagram-cross-lane-shared-row' ('the provider row carries a horizontal run with a + branch and an arrowhead into [pending] first; got: [{0}]' -f $providerLine)
+    Assert-TlTrue ($lines[$secondRow] -match '\+-*>[ \t]*\[pending\] second') 'diagram-cross-lane-shared-row' ('the second dependent row carries the + corner and arrowhead; got: [{0}]' -f $lines[$secondRow])
+    $between = @()
+    for ($r = $secondRow + 1; $r -lt $tailRow; $r++) { $between += $lines[$r] }
+    $hasPipe = @($between | Where-Object { $_ -match '(?<![A-Za-z])\|(?![A-Za-z])' }).Count -gt 0
+    $hasV = @($between | Where-Object { $_ -match '(?<![A-Za-z])v(?![A-Za-z])' }).Count -gt 0
+    Assert-TlTrue ($hasPipe -and $hasV) 'diagram-cross-lane-shared-row' ('the existing | then v connector rows sit between second and tail; between: [{0}]' -f ($between -join '] ['))
+    Assert-TlTrue (-not ($text.Contains('\') -or $text.Contains('/'))) 'diagram-cross-lane-shared-row' 'connectors use only ASCII |, +, -, and the arrowheads'
+    foreach ($pair in @(@('first', 'provider'), @('second', 'provider'), @('tail', 'second'))) {
+        $depRow = Get-DgRow $lines $pair[0]
+        $provRow = Get-DgRow $lines $pair[1]
+        Assert-TlTrue ($depRow -ge $provRow) 'diagram-cross-lane-shared-row' ('dependent {0} (row {1}) must not sit above provider {2} (row {3})' -f $pair[0], $depRow, $pair[1], $provRow)
+    }
+    Write-Host 'PASS diagram-cross-lane-shared-row'
+
+    # --- diagram-cross-lane-riser ------------------------------------------
+    # A provider that must stay above a multi-row cross-lane edge keeps a riser
+    # after row alignment: the dependent is below it with a + corner, and a row
+    # between them carries | at that column.
+    $tasks = @(
+        (New-DgTask 'spec' 1 'pending' 'fixture' 0),
+        (New-DgTask 'p1' 2 'pending' 'fixture' 0),
+        (New-DgTask 'p2' 2 'pending' 'fixture' 0 @('p1')),
+        (New-DgTask 'code' 2 'pending' 'fixture' 0 @('p2', 'spec'))
+    )
+    $lines = @(Get-DiagramLines $tasks 0 $false)
+    $text = $lines -join "`n"
+    $specRow = Get-DgRow $lines 'spec'
+    $codeRow = Get-DgRow $lines 'code'
+    Assert-TlTrue ($specRow -ge 0 -and $codeRow -ge 0 -and $codeRow -gt $specRow) 'diagram-cross-lane-riser' ('the cross-lane dependent must render below its provider; spec row {0}, code row {1}; got: {2}' -f $specRow, $codeRow, $text)
+    $specLine = $lines[$specRow]
+    $codeLine = $lines[$codeRow]
+    $sourceCol = $specLine.IndexOf('+')
+    $cornerCol = $codeLine.IndexOf('+')
+    Assert-TlTrue ($sourceCol -ge 0) 'diagram-cross-lane-riser' ('the provider row carries the + gutter source marker; got: [{0}]' -f $specLine)
+    Assert-TlTrue ($sourceCol -eq $cornerCol) 'diagram-cross-lane-riser' ('the + source column on the provider must equal the + corner column on the dependent; source col {0}, corner col {1}, provider row: [{2}], dependent row: [{3}]' -f $sourceCol, $cornerCol, $specLine, $codeLine)
+    $riserRow = ''
+    for ($r = $specRow + 1; $r -lt $codeRow; $r++) {
+        if ([string]::IsNullOrEmpty($riserRow) -and $lines[$r].Length -gt $sourceCol -and $lines[$r][$sourceCol] -eq '|') { $riserRow = $lines[$r] }
+    }
+    Assert-TlTrue (-not [string]::IsNullOrEmpty($riserRow)) 'diagram-cross-lane-riser' ('an intermediate row must carry the riser | at the edge column {0}; provider row: [{1}], dependent row: [{2}]' -f $sourceCol, $specLine, $codeLine)
+    Assert-TlTrue ($codeLine -match '\+-*>[ \t]*\[pending\] code') 'diagram-cross-lane-riser' ('the arrowhead is adjacent to [pending] code; got: [{0}]' -f $codeLine)
     Assert-TlTrue (-not $text.Contains('code (lane 2) -> spec (lane 1)')) 'diagram-cross-lane-riser' 'a drawn edge is not repeated as a text edge'
     Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-cross-lane-riser' 'no text section when every cross-lane edge is drawn'
     Write-Host 'PASS diagram-cross-lane-riser'
@@ -5581,54 +5803,60 @@ function Invoke-ToolingSelfTests {
     Write-Host 'PASS diagram-cross-lane-reverse'
 
     # --- diagram-cross-lane-reverse-riser ----------------------------------
+    # A lane-1 dependent that must stay below a lane-2 provider keeps the
+    # reverse riser after row alignment: + on the provider row, a + corner and
+    # left arrowhead on the dependent row, and | between them at that column.
     $tasks = @(
-        (New-DgTask 'consumer' 1 'pending' 'fixture' 0 @('p2')),
         (New-DgTask 'p1' 2 'pending' 'fixture' 0),
-        (New-DgTask 'p2' 2 'pending' 'fixture' 0 @('p1'))
+        (New-DgTask 'p2' 2 'pending' 'fixture' 0 @('p1')),
+        (New-DgTask 'c0' 1 'pending' 'fixture' 0),
+        (New-DgTask 'c1' 1 'pending' 'fixture' 0 @('c0')),
+        (New-DgTask 'consumer' 1 'pending' 'fixture' 0 @('c1', 'p2'))
     )
     $lines = @(Get-DiagramLines $tasks 0 $false)
     $text = $lines -join "`n"
-    Assert-TlTrue ($text -match '(?m)^[ \t]*\[pending\] consumer[^\r\n]*<-+') 'diagram-cross-lane-reverse-riser' ('the consumer row carries a left arrowhead and a run toward the riser; got: ' + $text)
-    Assert-TlTrue ($text -match '(?m)^[ \t]*\+-*[ \t]+\[pending\] p2') 'diagram-cross-lane-reverse-riser' ('the provider row carries the + source marker with a rightward run into its cell; got: ' + $text)
-    # Bind the riser to the edge, not to lane 2's own within-lane | connector at
-    # the right column start: the + source column on the provider row and the +
-    # corner column on the dependent row must agree, and a row between them must
-    # carry | at exactly that column.
-    $providerRow = -1
-    $dependentRow = -1
-    for ($r = 0; $r -lt $lines.Count; $r++) {
-        if ($providerRow -lt 0 -and $lines[$r] -match '\[pending\] p2') { $providerRow = $r }
-        if ($dependentRow -lt 0 -and $lines[$r] -match '\[pending\] consumer') { $dependentRow = $r }
-    }
-    $providerLine = if ($providerRow -ge 0) { $lines[$providerRow] } else { '' }
-    $dependentLine = if ($dependentRow -ge 0) { $lines[$dependentRow] } else { '' }
-    $sourceCol = $providerLine.IndexOf('+')
-    $cornerCol = $dependentLine.IndexOf('+')
-    Assert-TlTrue ($sourceCol -ge 0 -and $cornerCol -ge 0 -and $sourceCol -eq $cornerCol) 'diagram-cross-lane-reverse-riser' ('the + source column on the provider must equal the + corner column on the dependent; source col {0}, corner col {1}, provider row: [{2}], dependent row: [{3}]' -f $sourceCol, $cornerCol, $providerLine, $dependentLine)
-    $top = [Math]::Min($providerRow, $dependentRow)
-    $bottom = [Math]::Max($providerRow, $dependentRow)
-    $betweenRows = @()
+    $p2Row = Get-DgRow $lines 'p2'
+    $consumerRow = Get-DgRow $lines 'consumer'
+    Assert-TlTrue ($p2Row -ge 0 -and $consumerRow -ge 0 -and $consumerRow -gt $p2Row) 'diagram-cross-lane-reverse-riser' ('the lane-1 dependent must render below its lane-2 provider; p2 row {0}, consumer row {1}; got: {2}' -f $p2Row, $consumerRow, $text)
+    $p2Line = $lines[$p2Row]
+    $consumerLine = $lines[$consumerRow]
+    Assert-TlTrue ($consumerLine -match 'consumer[^\r\n]*<' -and $consumerLine -match '<-+') 'diagram-cross-lane-reverse-riser' ('the consumer row carries a left arrowhead and a rightward run toward the riser; got: [{0}]' -f $consumerLine)
+    $sourceCol = $p2Line.IndexOf('+')
+    $cornerCol = $consumerLine.IndexOf('+')
+    Assert-TlTrue ($sourceCol -ge 0 -and $cornerCol -ge 0 -and $sourceCol -eq $cornerCol) 'diagram-cross-lane-reverse-riser' ('the + source column on the provider must equal the + corner column on the dependent; source col {0}, corner col {1}, provider row: [{2}], dependent row: [{3}]' -f $sourceCol, $cornerCol, $p2Line, $consumerLine)
     $riserRow = ''
-    for ($r = $top + 1; $r -lt $bottom; $r++) {
-        $betweenRows += $lines[$r]
+    for ($r = $p2Row + 1; $r -lt $consumerRow; $r++) {
         if ([string]::IsNullOrEmpty($riserRow) -and $lines[$r].Length -gt $sourceCol -and $lines[$r][$sourceCol] -eq '|') { $riserRow = $lines[$r] }
     }
-    Assert-TlTrue (-not [string]::IsNullOrEmpty($riserRow)) 'diagram-cross-lane-reverse-riser' ('an intermediate row must carry the riser | at the edge column {0}; between rows: [{1}], provider row: [{2}], dependent row: [{3}]' -f $sourceCol, ($betweenRows -join '] ['), $providerLine, $dependentLine)
+    Assert-TlTrue (-not [string]::IsNullOrEmpty($riserRow)) 'diagram-cross-lane-reverse-riser' ('an intermediate row must carry the riser | at the edge column {0}; provider row: [{1}], dependent row: [{2}]' -f $sourceCol, $p2Line, $consumerLine)
     Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-cross-lane-reverse-riser' 'a drawn edge is not repeated as a text edge'
+    Assert-TlTrue (-not ($text.Contains('\') -or $text.Contains('/'))) 'diagram-cross-lane-reverse-riser' 'connectors use only ASCII |, +, -, and the arrowheads'
     Write-Host 'PASS diagram-cross-lane-reverse-riser'
 
     # --- diagram-cross-lane-mixed ------------------------------------------
+    # t1 (lane 1) waits on t3 (lane 2) and t2 (lane 2) waits on t1, so t3 must
+    # precede t2 in lane 2 even though the task list names t2 first. The shared
+    # grid must keep that dependency order, put t1 on t3's row, keep t2 below
+    # t1, and stay bounded instead of climbing an ever-growing column.
     $tasks = @(
         (New-DgTask 't1' 1 'pending' 'fixture' 0 @('t3')),
         (New-DgTask 't2' 2 'pending' 'fixture' 0 @('t1')),
         (New-DgTask 't3' 2 'pending' 'fixture' 0)
     )
-    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
-    $t1Row = @($text -split "`n" | Where-Object { $_ -match '\[pending\] t1' })[0]
-    $t2Row = @($text -split "`n" | Where-Object { $_ -match '\[pending\] t2' })[0]
-    Assert-TlTrue ($t1Row.Contains('<')) 'diagram-cross-lane-mixed' ('the [pending] t1 row carries a left arrowhead in the gutter; got: ' + $t1Row)
-    Assert-TlTrue ($t2Row -match '>[ \t]*\[pending\] t2') 'diagram-cross-lane-mixed' ('the lane-2 dependent carries a right arrowhead beside its cell; got: ' + $t2Row)
-    Assert-TlTrue ($text.Contains('>') -and $text.Contains('<')) 'diagram-cross-lane-mixed' 'both arrowheads survive on the shared row'
+    $lines = @(Get-DiagramLines $tasks 0 $false)
+    $text = $lines -join "`n"
+    $t1RowIndex = Get-DgRow $lines 't1'
+    $t2RowIndex = Get-DgRow $lines 't2'
+    $t3RowIndex = Get-DgRow $lines 't3'
+    Assert-TlTrue ($t1RowIndex -ge 0 -and $t2RowIndex -ge 0 -and $t3RowIndex -ge 0) 'diagram-cross-lane-mixed' ('every task must render; rows: t1 {0}, t2 {1}, t3 {2}; got: {3}' -f $t1RowIndex, $t2RowIndex, $t3RowIndex, $text)
+    Assert-TlTrue ($t1RowIndex -eq $t3RowIndex) 'diagram-cross-lane-mixed' ('t1 waits on t3, so it shares t3''s row; t1 row {0}, t3 row {1}' -f $t1RowIndex, $t3RowIndex)
+    Assert-TlTrue ($t3RowIndex -lt $t2RowIndex) 'diagram-cross-lane-mixed' ('t2 waits on t1 which waits on t3, so t3 stays above t2; t3 row {0}, t2 row {1}' -f $t3RowIndex, $t2RowIndex)
+    Assert-TlTrue ($t2RowIndex -ge $t1RowIndex + 2) 'diagram-cross-lane-mixed' ('a multi-row edge keeps a row between t1 and t2; t1 row {0}, t2 row {1}' -f $t1RowIndex, $t2RowIndex)
+    Assert-TlTrue ($lines[$t1RowIndex].Contains('<')) 'diagram-cross-lane-mixed' ('the [pending] t1 row carries a left arrowhead in the gutter; got: ' + $lines[$t1RowIndex])
+    Assert-TlTrue ($lines[$t2RowIndex] -match '>[ \t]*\[pending\] t2') 'diagram-cross-lane-mixed' ('the lane-2 dependent carries a right arrowhead beside its cell; got: ' + $lines[$t2RowIndex])
+    Assert-TlTrue ($text.Contains('>') -and $text.Contains('<')) 'diagram-cross-lane-mixed' 'both arrowheads survive'
+    Assert-TlTrue ($lines.Count -le 8) 'diagram-cross-lane-mixed' ('the layout must stay bounded, not diverge into a huge column; line count {0}' -f $lines.Count)
+    Assert-TlTrue (-not ($text.Contains('\') -or $text.Contains('/'))) 'diagram-cross-lane-mixed' 'connectors use only ASCII |, +, -, and the arrowheads'
     Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-cross-lane-mixed' 'no text section when every cross-lane edge is drawn'
     Write-Host 'PASS diagram-cross-lane-mixed'
 
