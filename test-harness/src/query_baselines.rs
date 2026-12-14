@@ -58,6 +58,11 @@ pub enum ReadMode {
 /// through `SQLExecDirectW`, so an N-prefixed literal can carry characters the
 /// active code page cannot encode. It is independent of [`ReadMode`]: a case
 /// may execute wide and still read `SQL_C_CHAR`.
+///
+/// A `Char` case is executed through an ANSI entrypoint in the active code
+/// page, so its SQL must be ASCII: for the 7-bit range its UTF-8 bytes are
+/// exactly its active-code-page bytes. `parse_case` rejects a non-ASCII `Char`
+/// case, which keeps every downstream `sql.as_bytes()` site lossless.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExecMode {
     #[default]
@@ -222,6 +227,15 @@ fn parse_case(value: &Value, version: i64) -> Result<QueryCase, String> {
         },
         Some(_) => return Err(format!("{label}: execAs must be a string")),
     };
+
+    // A `Char` case goes through an ANSI entrypoint in the active code page, so
+    // its SQL must stay in the 7-bit range where UTF-8 bytes are CP_ACP bytes.
+    // Without this guard the harness would send UTF-8 bytes to an ANSI call.
+    if exec_as == ExecMode::Char && !sql.is_ascii() {
+        return Err(format!(
+            "{label}: non-ASCII SQL requires execAs: wchar (an execAs: char case is sent through an ANSI entrypoint in the active code page and must be ASCII)"
+        ));
+    }
 
     let parameters = match object.get("parameters") {
         None => Vec::new(),
@@ -667,6 +681,55 @@ mod tests {
         document["cases"][0]["rows"][0][0] = Value::Null;
         let error = parse_query_cases(&document.to_string()).expect_err("null");
         assert!(error.contains("null"), "{error}");
+    }
+
+    fn one_case_document(sql: &str, exec_as: Option<&str>) -> Value {
+        let mut case = json!({
+            "name": "one",
+            "sql": sql,
+            "columns": [{
+                "name": "a",
+                "typeCode": 12,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": false
+            }],
+            "rows": [["1"]]
+        });
+        if let Some(exec_as) = exec_as {
+            case["execAs"] = json!(exec_as);
+        }
+        json!({ "schemaVersion": 2, "cases": [case] })
+    }
+
+    #[test]
+    fn non_ascii_char_case_is_rejected() {
+        let document = one_case_document("select N'caf\u{e9}'", Some("char"));
+        let error = parse_query_cases(&document.to_string()).expect_err("non-ASCII char");
+        assert!(error.contains("'one'"), "{error}");
+        assert!(error.contains("wchar"), "{error}");
+    }
+
+    #[test]
+    fn non_ascii_wchar_case_parses() {
+        let document = one_case_document("select N'caf\u{e9}'", Some("wchar"));
+        let cases = parse_query_cases(&document.to_string()).expect("non-ASCII wchar");
+        assert_eq!(cases[0].exec_as, ExecMode::Wchar);
+    }
+
+    #[test]
+    fn ascii_char_case_is_unchanged() {
+        let document = one_case_document("select 'cafe'", Some("char"));
+        let cases = parse_query_cases(&document.to_string()).expect("ASCII char");
+        assert_eq!(cases[0].exec_as, ExecMode::Char);
+    }
+
+    #[test]
+    fn v1_non_ascii_sql_is_rejected() {
+        let mut document = v1_document();
+        document["cases"][0]["sql"] = json!("select N'caf\u{e9}'");
+        let error = parse_query_cases(&document.to_string()).expect_err("non-ASCII v1");
+        assert!(error.contains("wchar"), "{error}");
     }
 
     #[test]

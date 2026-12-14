@@ -109,6 +109,11 @@ The checked-in document is `schemaVersion: 2`. Every case carries the five
 `SQL_NULL_DATA`. The capture tool writes `capturedWith.tool =
 sqlserver-baseline/2`.
 
+`execAs` selects the execute entrypoint. `char` (the default) sends the SQL
+through the ANSI `SQLExecDirect` in the active code page, so its text must be
+ASCII; a non-ASCII `char` case is a load error and must use `execAs: wchar`.
+`wchar` sends the SQL as UTF-16LE through `SQLExecDirectW`.
+
 - `country_revenue` — recaptured v2: two typed columns (varchar country, decimal
   aggregate revenue) and four ordered rows; the metadata is now asserted.
 - `customer_types` — recaptured v2: seven typed columns (integer, nvarchar,
