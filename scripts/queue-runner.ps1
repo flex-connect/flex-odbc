@@ -60,11 +60,14 @@ A run resolves lane N under `.worktrees\lane<N>` of the primary checkout.
 `-Status` lists unfinished tasks (pending, claimed, blocked); add `-All` to
 include finished tasks. `-Status -QueueNumber N` filters to one lane;
 `-Progress -QueueNumber N` filters the report the same way. Add `-Diagram` to
-draw lane 1 and lane 2 as side-by-side columns, each a vertical dependency chain
-with status badges, and a cross-lane dependency as an ASCII arrow from its
-provider row to its dependent row; a cross-lane edge is listed as text only
-when one endpoint is not rendered. Without `-All` it shows unfinished tasks and
-the dependencies they transitively wait on.
+draw lane 1 and lane 2 as side-by-side columns on one shared row grid: each lane
+keeps its dependency order, a cross-lane dependent shares its provider's row
+when that row is free in its own lane and otherwise takes the nearest free row
+below, so its ASCII connector is a short run or bend (only `|`, `+`, `-`, `<`,
+and `>`); a within-lane dependency keeps the `|`/`v` connector. Status badges
+stay on each task. A cross-lane edge is listed as text only when one endpoint is
+not rendered. Without `-All` it shows unfinished tasks and the dependencies they
+transitively wait on.
 
 Every operator queue write outside a run lives in `scripts/queue-control.ps1`:
 `-AddTask`, `-ApplyProposal`, `-Remove`, `-SetLane`, `-Block`, `-Unblock`,
@@ -4748,18 +4751,128 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
         $lines.Add(('LANE {0}' -f $LaneFilter))
         foreach ($line in $cell.Lines) { $lines.Add($line) }
     } else {
-        $left = Get-DiagramLaneCell $selectedIds $byId 1
-        $right = Get-DiagramLaneCell $selectedIds $byId 2
+        # One shared row grid: every rendered task sits on a row of the same
+        # grid, so a cross-lane dependent can share its provider's row instead
+        # of climbing a riser from an independently laid out lane.
+        $laneOrder = @{}
+        $laneSpacing = @{}
+        foreach ($lane in @(1, 2)) {
+            $laneTasks = @($selectedIds | ForEach-Object { $byId[$_] } |
+                Where-Object { $null -ne $_ -and (Get-TaskLane $_) -eq $lane })
+            $ordered = @(Get-DependencyOrder $laneTasks)
+            $laneOrder[$lane] = @($ordered | ForEach-Object { [string]$_.id })
+            $laneSpacing[$lane] = @{}
+            for ($i = 1; $i -lt $ordered.Count; $i++) {
+                $laneSpacing[$lane][$i] = if (Test-TransitivelyDepends ([string]$ordered[$i].id) ([string]$ordered[$i - 1].id) $byId) { 3 } else { 1 }
+            }
+        }
+
+        # Natural rows: a lane's first task at 0, each next task one row below
+        # the previous, or three when it transitively waits on it so the |/v
+        # connector keeps a row of its own.
+        $rowById = @{}
+        foreach ($lane in @(1, 2)) {
+            $row = 0
+            $ids = @($laneOrder[$lane])
+            for ($i = 0; $i -lt $ids.Count; $i++) {
+                if ($i -gt 0) { $row += [int]$laneSpacing[$lane][$i] }
+                $rowById[$ids[$i]] = $row
+            }
+        }
+
+        $drawn = @($crossEdges | Where-Object { $_.Drawn })
+
+        # Rows only ever increase. Repeat the within-lane spacing and the
+        # cross-lane placement until no row moves: no dependent sits above its
+        # provider, a dependent shares the provider's row when that row is free
+        # in its own lane, otherwise it drops to the nearest free row below,
+        # and a multi-row edge keeps a free row between its endpoints.
+        for ($iter = 0; $iter -lt 1000; $iter++) {
+            $changed = $false
+            foreach ($lane in @(1, 2)) {
+                $ids = @($laneOrder[$lane])
+                for ($i = 1; $i -lt $ids.Count; $i++) {
+                    $need = [int]$rowById[$ids[$i - 1]] + [int]$laneSpacing[$lane][$i]
+                    if ([int]$rowById[$ids[$i]] -lt $need) {
+                        $rowById[$ids[$i]] = $need
+                        $changed = $true
+                    }
+                }
+            }
+            $laneRows = @{ 1 = @{}; 2 = @{} }
+            foreach ($lane in @(1, 2)) {
+                foreach ($id in @($laneOrder[$lane])) { $laneRows[$lane][[int]$rowById[$id]] = $id }
+            }
+            foreach ($edge in $drawn) {
+                $providerRow = [int]$rowById[[string]$edge.Provider.id]
+                $dependentId = [string]$edge.Dependent.id
+                $dependentLane = [int]$edge.DependentLane
+                $dependentRow = [int]$rowById[$dependentId]
+                if ($dependentRow -lt $providerRow) {
+                    $target = $providerRow
+                } elseif ($dependentRow -eq $providerRow + 1) {
+                    $target = $providerRow + 2
+                } else {
+                    continue
+                }
+                $free = $target
+                while ($true) {
+                    if ($free -ne $providerRow + 1) {
+                        $occupant = $laneRows[$dependentLane][$free]
+                        if ($null -eq $occupant -or [string]$occupant -eq $dependentId) { break }
+                    }
+                    $free++
+                }
+                if ($free -ne $dependentRow) {
+                    [void]$laneRows[$dependentLane].Remove([int]$dependentRow)
+                    $laneRows[$dependentLane][[int]$free] = $dependentId
+                    $rowById[$dependentId] = $free
+                    $changed = $true
+                }
+            }
+            if (-not $changed) { break }
+        }
+
+        foreach ($edge in $drawn) {
+            $providerId = [string]$edge.Provider.id
+            $dependentId = [string]$edge.Dependent.id
+            if (-not $rowById.ContainsKey($providerId) -or -not $rowById.ContainsKey($dependentId)) {
+                $edge.Drawn = $false
+                continue
+            }
+            $edge.ProviderRow = [int]$rowById[$providerId]
+            $edge.DependentRow = [int]$rowById[$dependentId]
+        }
+        $drawn = @($drawn | Where-Object { $_.Drawn })
+
+        # Task lines, each lane's |/v connectors, and the (no tasks)
+        # placeholder are placed on their shared rows before the gutter is
+        # painted.
+        $leftText = @{}
+        $rightText = @{}
+        foreach ($lane in @(1, 2)) {
+            $ids = @($laneOrder[$lane])
+            $text = if ($lane -eq 1) { $leftText } else { $rightText }
+            if ($ids.Count -eq 0) { $text[0] = '  (no tasks)' }
+            foreach ($id in $ids) {
+                $task = $byId[$id]
+                $status = Get-TaskDisplayState $task
+                $stage = if ($task.stage) { [string]$task.stage } else { '-' }
+                $attempts = if ($null -ne $task.attempts) { [int]$task.attempts } else { 0 }
+                $text[[int]$rowById[$id]] = ('  [{0}] {1}  stage {2}  attempts {3}' -f $status, $task.id, $stage, $attempts)
+            }
+            for ($i = 1; $i -lt $ids.Count; $i++) {
+                if ([int]$laneSpacing[$lane][$i] -ne 3) { continue }
+                $providerRow = [int]$rowById[$ids[$i - 1]]
+                $dependentRow = [int]$rowById[$ids[$i]]
+                for ($r = $providerRow + 1; $r -lt $dependentRow; $r++) {
+                    $text[$r] = if ($r -eq $dependentRow - 1) { '     v' } else { '     |' }
+                }
+            }
+        }
 
         $colWidth = 6
-        foreach ($line in $left.Lines) { if ($line.Length -gt $colWidth) { $colWidth = $line.Length } }
-        foreach ($edge in @($crossEdges)) {
-            if (-not $edge.Drawn) { continue }
-            $edge.ProviderRow = if ($edge.ProviderLane -eq 1) { $left.LineById[[string]$edge.Provider.id] } else { $right.LineById[[string]$edge.Provider.id] }
-            $edge.DependentRow = if ($edge.DependentLane -eq 1) { $left.LineById[[string]$edge.Dependent.id] } else { $right.LineById[[string]$edge.Dependent.id] }
-            if ($null -eq $edge.ProviderRow -or $null -eq $edge.DependentRow) { $edge.Drawn = $false }
-        }
-        $drawn = @($crossEdges | Where-Object { $_.Drawn })
+        foreach ($line in $leftText.Values) { if ($line.Length -gt $colWidth) { $colWidth = $line.Length } }
 
         # Each drawn edge owns one riser column. Left-lane (1 -> 2) edges take
         # the lowest columns and right-lane (2 -> 1) edges the highest, so a
@@ -4771,15 +4884,18 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
         for ($k = 0; $k -lt $leftRisers.Count; $k++) { $leftRisers[$k].Column = $colWidth + 1 + $k }
         for ($j = 0; $j -lt $rightRisers.Count; $j++) { $rightRisers[$j].Column = $rightStart - 1 - $rightRisers.Count + $j }
 
-        $rowCount = [Math]::Max($left.Lines.Count, $right.Lines.Count)
+        $rowCount = 1
+        foreach ($row in @($leftText.Keys) + @($rightText.Keys)) {
+            if ([int]$row + 1 -gt $rowCount) { $rowCount = [int]$row + 1 }
+        }
         $grids = [System.Collections.Generic.List[char[]]]::new()
         for ($r = 0; $r -lt $rowCount; $r++) {
-            $leftText = if ($r -lt $left.Lines.Count) { $left.Lines[$r] } else { '' }
-            $rightText = if ($r -lt $right.Lines.Count) { $right.Lines[$r] } else { '' }
-            $grid = [char[]]::new($rightStart + $rightText.Length)
+            $leftLine = if ($leftText.ContainsKey($r)) { [string]$leftText[$r] } else { '' }
+            $rightLine = if ($rightText.ContainsKey($r)) { [string]$rightText[$r] } else { '' }
+            $grid = [char[]]::new($rightStart + $rightLine.Length)
             for ($i = 0; $i -lt $grid.Length; $i++) { $grid[$i] = ' ' }
-            for ($i = 0; $i -lt $leftText.Length -and $i -lt $colWidth; $i++) { $grid[$i] = $leftText[$i] }
-            for ($i = 0; $i -lt $rightText.Length; $i++) { $grid[$rightStart + $i] = $rightText[$i] }
+            for ($i = 0; $i -lt $leftLine.Length -and $i -lt $colWidth; $i++) { $grid[$i] = $leftLine[$i] }
+            for ($i = 0; $i -lt $rightLine.Length; $i++) { $grid[$rightStart + $i] = $rightLine[$i] }
             [void]$grids.Add($grid)
         }
 
@@ -4842,6 +4958,7 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
         $header = ('LANE 1').PadRight($rightStart)
         $lines.Add($header + 'LANE 2')
         for ($r = 0; $r -lt $rowCount; $r++) { $lines.Add((-join $grids[$r]).TrimEnd()) }
+        $lines.Add('')
     }
 
     $listed = @($crossEdges | Where-Object { -not $_.Drawn })
