@@ -204,10 +204,10 @@ query lives in the data, not in code.
 
 `query_cases()` returns all eight cases (`country_revenue`, `customer_types`,
 `order_types`, `scalar_edge_values`, `wide_text`, `unicode_wchar`, `many_rows`,
-`empty_result`; the names come from each file's `# name:` line). The reduced
-Rust/C#/Java samples implement the three legacy cases; their CI waves select
-those names, while the mock and the host tier with the mock run the full
-matrix.
+`empty_result`; the names come from each file's `# name:` line). The mock and
+the host tier with the mock run the full eight-case matrix, as does the Java
+sample; the reduced Rust and C# starters (ADR 0015) implement `customer_types`
+only, and their CI waves run the query tier for that case.
 
 ### SQL Server baselines
 
@@ -317,10 +317,11 @@ cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types
 When a function is implemented, its scenarios move out of `PENDING_REPLAY`
 into the replayed set in the same commit as the implementation. `--replay`,
 `--queries`, and `--parameters` together are the golden suite: they run
-against the mock in `test-harness/tests` and unchanged against the C# and Java
-samples here. The Rust sample is a reduced starter (ADR 0015): it runs the
-lifecycle plus `--queries --case customer_types` and takes no part in the
-function-replay wave.
+against the mock in `test-harness/tests`, and unchanged against the Java sample
+here. Only the Java sample runs the function-replay wave; its default wave is
+`--strict-acceptance`. The Rust and C# samples are reduced starters (ADR 0015):
+each runs the lifecycle plus `--queries --case customer_types` and takes no
+part in the function-replay wave.
 
 The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
 `task-tester` agent follows it.
