@@ -2523,16 +2523,16 @@ fn integer_cell(value: i64) -> Cell {
 /// The data-source type name for a concise ODBC type code.
 fn type_name(type_code: i32) -> &'static str {
     match type_code {
-        SQL_INTEGER => "int",
+        SQL_INTEGER => "integer",
         SQL_SMALLINT => "smallint",
-        SQL_WVARCHAR => "wvarchar",
+        SQL_WVARCHAR => "nvarchar",
         SQL_VARCHAR => "varchar",
         SQL_TYPE_TIMESTAMP => "timestamp",
         SQL_TYPE_DATE => "date",
         SQL_TYPE_TIME => "time",
         SQL_DECIMAL => "decimal",
         SQL_BIT => "bit",
-        SQL_DOUBLE => "double",
+        SQL_DOUBLE => "double precision",
         SQL_FLOAT => "float",
         _ => "unknown",
     }

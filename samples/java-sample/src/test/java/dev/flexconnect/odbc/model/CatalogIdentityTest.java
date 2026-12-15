@@ -2,7 +2,9 @@ package dev.flexconnect.odbc.model;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -229,6 +231,37 @@ class CatalogIdentityTest {
             new ColumnFilters(null, null, "", null)).isEmpty());
         assertTrue(ColumnCatalog.rows(
             new ColumnFilters(null, null, "customers", "")).isEmpty());
+    }
+
+    /**
+     * Every {@code SQLColumns} {@code TYPE_NAME} is one of the host
+     * {@code SQLGetTypeInfo} catalog's seven canonical names. The sample uses
+     * all seven, and the three names it previously misspelled report the
+     * driver's spellings.
+     */
+    @Test
+    void columnsTypeNamesMatchTheHostCatalog() {
+        List<DataRow> rows = ColumnCatalog.rows(ColumnFilters.NONE);
+
+        // COLUMN_NAME is cell 3 and TYPE_NAME is cell 5; the customers table
+        // leads the catalog.
+        assertEquals("integer", text(rows.get(0).cells().get(5)));
+        assertEquals("nvarchar", text(rows.get(1).cells().get(5)));
+        assertEquals("double precision", text(rows.get(6).cells().get(5)));
+        // The four names that already agreed.
+        assertEquals("varchar", text(rows.get(2).cells().get(5)));
+        assertEquals("timestamp", text(rows.get(3).cells().get(5)));
+        assertEquals("decimal", text(rows.get(4).cells().get(5)));
+        assertEquals("bit", text(rows.get(5).cells().get(5)));
+
+        Set<String> typeNames = new HashSet<>();
+        for (DataRow row : rows) {
+            typeNames.add(text(row.cells().get(5)));
+        }
+        assertEquals(
+            Set.of("nvarchar", "bit", "decimal", "integer", "double precision",
+                "varchar", "timestamp"),
+            typeNames);
     }
 
     // SQLPrimaryKeys

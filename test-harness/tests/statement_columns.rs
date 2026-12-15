@@ -252,7 +252,39 @@ fn statement_columns() {
     assert_eq!(all[0][0], None, "TABLE_CAT is NULL");
     assert_eq!(all[0][1], None, "TABLE_SCHEM is NULL");
     assert_eq!(all[0][4].as_deref(), Some("4"), "DATA_TYPE");
-    assert_eq!(all[0][5].as_deref(), Some("int"), "TYPE_NAME");
+    assert_eq!(all[0][5].as_deref(), Some("integer"), "TYPE_NAME");
+    // Every SQLColumns TYPE_NAME matches the host SQLGetTypeInfo catalog: the
+    // two misspelled names change and the four agreed names stay.
+    assert_eq!(
+        all[1][5].as_deref(),
+        Some("nvarchar"),
+        "customers.name TYPE_NAME"
+    );
+    assert_eq!(
+        all[2][5].as_deref(),
+        Some("varchar"),
+        "customers.country TYPE_NAME"
+    );
+    assert_eq!(
+        all[3][5].as_deref(),
+        Some("timestamp"),
+        "customers.created_at TYPE_NAME"
+    );
+    assert_eq!(
+        all[4][5].as_deref(),
+        Some("decimal"),
+        "customers.credit_limit TYPE_NAME"
+    );
+    assert_eq!(
+        all[5][5].as_deref(),
+        Some("bit"),
+        "customers.active TYPE_NAME"
+    );
+    assert_eq!(
+        all[6][5].as_deref(),
+        Some("double precision"),
+        "customers.rating TYPE_NAME"
+    );
     assert_eq!(all[0][6].as_deref(), Some("10"), "COLUMN_SIZE");
     assert_eq!(all[0][7].as_deref(), Some("4"), "BUFFER_LENGTH");
     assert_eq!(all[0][8].as_deref(), Some("0"), "DECIMAL_DIGITS");
