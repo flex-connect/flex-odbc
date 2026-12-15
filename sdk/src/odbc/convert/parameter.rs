@@ -1302,10 +1302,15 @@ pub unsafe fn write_output_parameters(
             Some(cell) => cell.null && cell.value.is_none(),
         };
         if null {
-            if !indicator.is_null() {
-                // SAFETY: the binding contract makes the indicator writable.
-                unsafe { *indicator = SQL_NULL_DATA };
+            // The both-null discard was handled above, so a null indicator
+            // here means a non-null value with nowhere to report SQL_NULL_DATA.
+            if indicator.is_null() {
+                return Err(ConvertError::indicator_required(format!(
+                    "output parameter {number} is NULL but has no indicator buffer"
+                )));
             }
+            // SAFETY: the binding contract makes the indicator writable.
+            unsafe { *indicator = SQL_NULL_DATA };
             continue;
         }
 
@@ -1411,9 +1416,13 @@ pub unsafe fn write_output_parameters(
     // A bound output parameter with no returned record has no value: the
     // sidecar omits the record when the output is unavailable, so report NULL
     // rather than leaving a stale indicator. A both-null discard binding has
-    // no indicator to write.
+    // no indicator to write; a non-null value with a null indicator has
+    // nowhere to report the NULL.
     for (number, binding) in bindings {
-        if !is_output_capable(binding) || binding.indicator == 0 {
+        if !is_output_capable(binding) {
+            continue;
+        }
+        if binding.value == 0 && binding.indicator == 0 {
             continue;
         }
         if outputs
@@ -1421,6 +1430,11 @@ pub unsafe fn write_output_parameters(
             .any(|output| usize::try_from(output.number) == Ok(*number))
         {
             continue;
+        }
+        if binding.indicator == 0 {
+            return Err(ConvertError::indicator_required(format!(
+                "output parameter {number} has no returned value and no indicator buffer"
+            )));
         }
         // SAFETY: the binding contract makes the indicator writable.
         unsafe { *(binding.indicator as *mut SQLLEN) = SQL_NULL_DATA };
@@ -2153,6 +2167,49 @@ mod tests {
 
         assert_eq!(warning, None);
         assert_eq!(&buffer[..4], b"out\0");
+    }
+
+    #[test]
+    fn a_null_output_cell_with_a_null_indicator_is_22002() {
+        let mut buffer = [0xAAu8; 16];
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        apd.value = buffer.as_mut_ptr() as usize;
+        apd.buffer_length = buffer.len() as SQLLEN;
+        apd.indicator = 0;
+        let outputs = [OutputParameter {
+            number: 1,
+            value: Some(Cell {
+                null: true,
+                value: None,
+            }),
+        }];
+
+        // SAFETY: the value buffer outlives the call; the null indicator is
+        // never written.
+        let error = unsafe { write_output_parameters(&[(1, apd)], &outputs) }
+            .expect_err("a NULL output needs an indicator");
+
+        assert_eq!(error.sql_state, "22002");
+        assert_eq!(buffer, [0xAAu8; 16], "22002 writes nothing");
+    }
+
+    #[test]
+    fn an_absent_output_record_with_a_null_indicator_is_22002() {
+        let mut buffer = [0xAAu8; 16];
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.parameter_kind = SQL_PARAM_INPUT_OUTPUT;
+        apd.value = buffer.as_mut_ptr() as usize;
+        apd.buffer_length = buffer.len() as SQLLEN;
+        apd.indicator = 0;
+
+        // SAFETY: the value buffer outlives the call; the null indicator is
+        // never written.
+        let error = unsafe { write_output_parameters(&[(1, apd)], &[]) }
+            .expect_err("an absent output needs an indicator");
+
+        assert_eq!(error.sql_state, "22002");
+        assert_eq!(buffer, [0xAAu8; 16], "22002 writes nothing");
     }
 
     #[test]

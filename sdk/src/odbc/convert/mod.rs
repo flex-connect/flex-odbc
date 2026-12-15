@@ -123,6 +123,14 @@ impl ConvertError {
         }
     }
 
+    /// A NULL value had no indicator buffer to receive `SQL_NULL_DATA`: `22002`.
+    pub fn indicator_required(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "22002",
+            message: message.into(),
+        }
+    }
+
     /// A required pointer argument is null: `HY009`.
     pub fn null_pointer(message: impl Into<String>) -> Self {
         Self {
