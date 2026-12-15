@@ -2,9 +2,14 @@
 
 This spec covers task `0-query-fixture-cases`: the checked-in query baseline flips
 to `schemaVersion: 2` with typed column metadata and NULL cells, and the fixture
-grows a five-case edge matrix on top of the three recaptured cases. The capture
+grows a six-case edge matrix on top of the three recaptured cases. The capture
 tool (`tools/sqlserver-baseline/`) learns to emit v2 and the mock mirror and the
 harness tests are updated by the coder and tester around it.
+
+Task `0-query-fixture-parameter-case` follows it: it adds the parameterized
+`customer_lookup_by_id` case and teaches the capture tool to emit its case-level
+`parameters` binding, so the v2 parameter path runs through the mock and Java
+`--queries` tiers instead of only the inline schema tests.
 
 This slice adds **no driver or wire change** and **no function-baseline
 scenario**. It does change sample metadata and selection: the C# and Java
@@ -19,6 +24,7 @@ fixture the runner consumes.
 ## Reference
 
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17
 
 ## Reference digest
 
@@ -102,6 +108,102 @@ decimal digits, and nullability to the driver, so the capture is the oracle for
 those four fields. The 256-byte part size and the `SQL_C_CHAR`/`SQL_C_WCHAR`
 choice are the harness's, not the reference's.
 
+## Reference digest — SQLBindParameter
+
+Verbatim from the SQLBindParameter page above, fetched once on 2026-12-15 for
+this task. Do not paraphrase. Only the rows this fixture exercises are copied.
+
+### Returns
+
+SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+### SQLSTATE
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 07006 | Restricted data type attribute violation | The data type identified by the *ValueType* argument cannot be converted to the data type identified by the *ParameterType* argument. Notice that this error may be returned by **SQLExecDirect**, **SQLExecute**, or **SQLPutData** at execution time, instead of by **SQLBindParameter**. |
+| 07009 | Invalid descriptor index | (DM) The value specified for the argument *ParameterNumber* was less than 1. |
+| HY003 | Invalid application buffer type | The value specified by the argument *ValueType* was not a valid C data type or SQL\_C\_DEFAULT. |
+| HY004 | Invalid SQL data type | The value specified for the argument *ParameterType* was neither a valid ODBC SQL data type identifier nor a driver-specific SQL data type identifier supported by the driver. |
+| HY009 | Invalid argument value | (DM) The argument *ParameterValuePtr* was a null pointer, the argument *StrLen\_or\_IndPtr* was a null pointer, and the argument *InputOutputType* was not SQL\_PARAM\_OUTPUT. (DM) SQL\_PARAM\_OUTPUT, where the argument *ParameterValuePtr* was a null pointer, the C type was char or binary, and the BufferLength (*cbValueMax*) was greater than 0. |
+| HY090 | Invalid string or buffer length | (DM) The value in *BufferLength* was less than 0. (See the description of the SQL\_DESC\_DATA\_PTR field in **SQLSetDescField**.) |
+| HY104 | Invalid precision or scale value | The value specified for the argument *ColumnSize* or *DecimalDigits* was outside the range of values supported by the data source for a column of the SQL data type specified by the *ParameterType* argument. |
+| HY105 | Invalid parameter type | (DM) The value specified for the argument *InputOutputType* was invalid. (See "Comments.") |
+| HYC00 | Optional feature not implemented | The driver or data source does not support the conversion specified by the combination of the value specified for the argument *ValueType* and the driver-specific value specified for the argument *ParameterType*. The value specified for the argument *ParameterType* was a valid ODBC SQL data type identifier for the version of ODBC supported by the driver but was not supported by the driver or data source. The driver supports only ODBC 2.*x* and the argument *ValueType* was one of the following: SQL\_C\_NUMERIC SQL\_C\_SBIGINT SQL\_C\_UBIGINT and all the interval C data types listed in [C Data Types](../appendixes/c-data-types) in Appendix D: Data Types. The driver only supports ODBC versions prior to 3.50, and the argument *ValueType* was SQL\_C\_GUID. |
+
+### Argument rules
+
+*ParameterNumber* [Input] Parameter number, ordered sequentially in increasing
+parameter order, starting at 1.
+
+If *ParameterNumber* in the call to **SQLBindParameter** is greater than the
+value of SQL\_DESC\_COUNT, **SQLSetDescField** is called to increase the value
+of SQL\_DESC\_COUNT to *ParameterNumber*.
+
+*InputOutputType* [Input] The type of the parameter. This argument sets the
+SQL\_DESC\_PARAMETER\_TYPE field of the IPD. All parameters in SQL statements
+that do not call procedures, such as **INSERT** statements, are *input*
+*parameters*.
+
+- SQL\_PARAM\_INPUT. The parameter marks a parameter in a SQL statement that
+  does not call a procedure, such as an **INSERT** statement, or it marks an
+  input parameter in a procedure.
+
+    When the statement is executed, the driver sends data for the parameter to
+    the data source; the \**ParameterValuePtr* buffer must contain a valid input
+    value, or the \**StrLen\_or\_IndPtr* buffer must contain SQL\_NULL\_DATA,
+    SQL\_DATA\_AT\_EXEC, or the result of the SQL\_LEN\_DATA\_AT\_EXEC macro.
+
+*ValueType* [Input] The C data type of the parameter. This argument sets the
+SQL\_DESC\_TYPE, SQL\_DESC\_CONCISE\_TYPE, and
+SQL\_DESC\_DATETIME\_INTERVAL\_CODE fields of the APD. This must be one of the
+values in the C Data Types section of Appendix D: Data Types.
+
+SQL\_C\_DEFAULT specifies that the parameter value be transferred from the
+default C data type for the SQL data type specified with *ParameterType*.
+
+*ParameterType* [Input] This must be one of the values listed in the SQL Data
+Types section of Appendix D: Data Types, or it must be a driver-specific value.
+This argument sets the SQL\_DESC\_TYPE, SQL\_DESC\_CONCISE\_TYPE, and
+SQL\_DESC\_DATETIME\_INTERVAL\_CODE fields of the IPD.
+
+*ColumnSize* [Input] The *ColumnSize* argument specifies the size of the column
+or expression that corresponds to the parameter marker, the length of that
+data, or both. If *ParameterType* is SQL\_DECIMAL, SQL\_NUMERIC, SQL\_FLOAT,
+SQL\_REAL, or SQL\_DOUBLE, the SQL\_DESC\_PRECISION field of the IPD is set to
+the value of *ColumnSize*. For other data types, the *ColumnSize* argument is
+ignored.
+
+*DecimalDigits* [Input] If *ParameterType* is SQL\_TYPE\_TIME,
+SQL\_TYPE\_TIMESTAMP, SQL\_INTERVAL\_SECOND, SQL\_INTERVAL\_DAY\_TO\_SECOND,
+SQL\_INTERVAL\_HOUR\_TO\_SECOND, or SQL\_INTERVAL\_MINUTE\_TO\_SECOND, the
+SQL\_DESC\_PRECISION field of the IPD is set to *DecimalDigits*. If
+*ParameterType* is SQL\_NUMERIC or SQL\_DECIMAL, the SQL\_DESC\_SCALE field of
+the IPD is set to *DecimalDigits*. For all other data types, the
+*DecimalDigits* argument is ignored.
+
+*ParameterValuePtr* [Input] The *ParameterValuePtr* argument points to a buffer
+that, when **SQLExecute** or **SQLExecDirect** is called, contains the actual
+data for the parameter. The data must be in the form specified by the
+*ValueType* argument. This argument sets the SQL\_DESC\_DATA\_PTR field of the
+APD.
+
+*BufferLength* [Input] For character and binary C data, the *BufferLength*
+argument specifies the length of the \**ParameterValuePtr* buffer (if it is a
+single element) or the length of an element in the \**ParameterValuePtr* array.
+This argument sets the SQL\_DESC\_OCTET\_LENGTH record field of the APD. For all
+other types of C data, the *BufferLength* argument is ignored.
+
+*StrLen\_or\_IndPtr* [Input] The *StrLen\_or\_IndPtr* argument points to a
+buffer that, when **SQLExecute** or **SQLExecDirect** is called, contains one of
+the following. (This argument sets the SQL\_DESC\_OCTET\_LENGTH\_PTR and
+SQL\_DESC\_INDICATOR\_PTR record fields of the application parameter pointers.)
+
+- The length of the parameter value stored in \**ParameterValuePtr*. This is
+  ignored except for character or binary C data.
+- SQL\_NTS. The parameter value is a null-terminated string.
+- SQL\_NULL\_DATA. The parameter value is NULL.
+
 ## Scenarios
 
 The checked-in document is `schemaVersion: 2`. Every case carries the five
@@ -132,12 +234,40 @@ ASCII; a non-ASCII `char` case is a load error and must use `execAs: wchar`.
   7 orders (147 ordered rows), so the host paginates past `PAGE_SIZE = 100`.
 - `empty_result` — a real three-column schema with zero rows
   (`... where 1 = 0`).
+- `customer_lookup_by_id` — the parameterized fixture: one input binding
+  (`# parameters:` number 1, `SQL_C_CHAR` text `"3"` bound as `SQL_INTEGER`,
+  columnSize 10, decimalDigits 0) filters
+  `select name from customers where customer_id = ?` to the row `Carol`. The
+  captured column metadata is `name`, typeCode -9 (`SQL_WVARCHAR`),
+  columnSize 64, decimalDigits 0, not nullable. The mock's
+  `demo_result`/`demo_page` fallback and the Java `QueryCatalog.BY_ID_PREFIX`
+  already model this shape.
+
+### `# parameters:` authoring syntax
+
+A query case CSV may carry a leading `# parameters:` line holding a compact
+JSON array of camelCase input bindings, each
+`{"number","valueType","parameterType","columnSize","decimalDigits","value"}`:
+
+```
+# parameters: [{"number":1,"valueType":1,"parameterType":4,"columnSize":10,"decimalDigits":0,"value":{"text":"3"}}]
+```
+
+`value` is the single-variant typed object (`text`|`integer`|`double`) that
+`parameter_baselines.rs::ParameterValue::parse` reads, and the variant must
+match `valueType`: text ⇒ `SQL_C_CHAR` 1 or `SQL_C_WCHAR` -8, integer ⇒
+`SQL_C_SLONG` -16, double ⇒ `SQL_C_DOUBLE` 8. The capture tool binds each record
+with `SQLBindParameter(SQL_PARAM_INPUT)` before execute and emits the same
+array on the case; a parameterless case omits the field (`WhenWritingNull`). It
+rejects an unsupported variant, a non-1-based number, and a duplicate number
+rather than emitting them. The rows below the header remain generated.
 
 ## Expected outcomes
 
 | Case | Call | Return | SQLSTATE | Match |
 | --- | --- | --- | --- | --- |
 | `all` | `SQLExecDirect` | `SQL_SUCCESS` | n/a | fixture SQL, `SQL_NTS`; `wchar` cases use `SQLExecDirectW` |
+| `customer_lookup_by_id` | `SQLBindParameter` then `SQLExecDirect` | `SQL_SUCCESS` | n/a | one `SQL_PARAM_INPUT` (number 1, `SQL_C_CHAR`, `SQL_INTEGER`, columnSize 10, decimalDigits 0); `?` marker; row `Carol` |
 | all | `SQLNumResultCols` | `SQL_SUCCESS` | n/a | count equals `columns.len()` |
 | all | `SQLDescribeCol` | `SQL_SUCCESS` | n/a | name/typeCode/columnSize/decimalDigits/nullable equal the fixture |
 | `scalar_edge_values`, `empty_result` | `SQLFetch` then `SQLGetData` | `SQL_SUCCESS` | n/a | NULL cell → indicator `SQL_NULL_DATA`; empty text is `""` |
@@ -154,17 +284,30 @@ ASCII; a non-ASCII `char` case is a load error and must use `execAs: wchar`.
   `get_diag_rec`. No new harness method.
 - Replay test location and scenario filter:
   `test-harness/tests/query_baseline_replay.rs::golden_queries_against_the_mock`
-  asserts the eight-case set and runs every case through the mock. The
+  asserts the nine-case set (the coder updates the count and the name list to
+  add `customer_lookup_by_id`) and runs every case through the mock. The
   cross-implementation gate is `cargo run -p flex-odbc-test-harness --
   --library --queries --sidecar <mock>`, which drives
   `query_baseline_replay::run_query_cases`.
 - Case classification: these are query fixtures, not `ScenarioDefinition`s, so
-  there are no `replay`/`portability` values. All eight cases are **golden**:
+  there are no `replay`/`portability` values. All nine cases are **golden**:
   the mock must mirror `GOLDEN_CASES` for every one, including metadata, NULL
-  cells, `readAs: wchar`, `execAs: wchar`, and the 147-row pagination.
-  `golden_queries_against_the_mock` stays RED until that mirror lands — that is
-  the expected test-first state. The portable-SQL rewrite is
-  `query-fixture-portable-sql.md`.
+  cells, `readAs: wchar`, `execAs: wchar`, the 147-row pagination, and the
+  parameterized row. `golden_queries_against_the_mock` stays RED until that
+  mirror lands — that is the expected test-first state. The portable-SQL
+  rewrite is `query-fixture-portable-sql.md`.
+- Parameterized case: `run_query_cases` already binds `case.parameters` with
+  `DriverApi::bind_parameter_value` before `exec_direct`, so
+  `customer_lookup_by_id` needs no new harness method. The mock's
+  `demo_result`/`demo_page` fallback already returns the captured `name`
+  descriptor and `Carol` for the substituted literal. This fixture was
+  recaptured with
+  `dotnet run --project tools\sqlserver-baseline -c Release -- queries`
+  (9 cases); the case captured through `SQLBindParameter` then
+  `SQLExecDirect`, so no `SQLPrepare`/`SQLExecute` fallback was needed.
+- Sample selection for the parameterized case: the Java sample's default full
+  `--queries` wave covers it (`QueryCatalog.BY_ID_PREFIX`); the C# and Rust CI
+  jobs still run `--case customer_types`, so they do not.
 - `PENDING_REPLAY` entries this spec adds or removes: none.
 - No function `ScenarioDefinition` is added and `REQUIRED_SCENARIOS` does not
   change.
@@ -176,11 +319,11 @@ ASCII; a non-ASCII `char` case is a load error and must use `execAs: wchar`.
   `country_revenue`'s `SUM(revenue)` type 3 / columnSize 10 / nullable false →
   type 3 / 38 / nullable true. The in-process CSV server uses the Rust schema,
   so the CI Rust job (`--case customer_types`) is affected too.
-- Sample case selection (coder): the C# and Java sample waves are not extended
-  to the new matrix (ADR 0015, and the Java job keeps its current pass bar).
-  Their CI jobs and `scripts/test.ps1` must select the three legacy cases
-  (`country_revenue`, `customer_types`, `order_types`) explicitly. The mock tier
-  and the host tier with the mock remain the full-matrix acceptance.
+- Sample case selection (coder): the C# and Rust CI jobs and their
+  `scripts/test.ps1` waves still run `--case customer_types`, not the full
+  matrix, so they do not execute `customer_lookup_by_id`. The Java sample runs
+  the full `--queries` wave, the mock tier, and the host tier with the mock are
+  the full-matrix acceptance.
 - Mock `max_rows` (coder): for `many_rows` the mock must bound the first
   execute page at the requested `max_rows` (100 of 147 rows, `has_more`), so
   the host actually paginates across two pages instead of receiving all 147 at
@@ -204,6 +347,12 @@ ASCII; a non-ASCII `char` case is a load error and must use `execAs: wchar`.
   captured; the SQL Server `SQLDescribeCol` values (for example `SQL_FLOAT` 6
   for a `FLOAT` column and the widened `SUM(decimal)` column size) are the
   oracle the mock must mirror.
-- The v2 `parameters` array path has no captured query fixture: no checked-in
-  query case carries `parameters`, so only the inline `query_fixture_schema`
-  tests exercise it. Recorded in `docs/deferred.md`.
+- The v2 `parameters` array path now has a captured fixture:
+  `customer_lookup_by_id` carries one `# parameters:` binding and the capture
+  tool emits it into `query-baselines.json`. This resolves the deferred entry
+  "No captured query fixture exercises the v2 `parameters` path"; the
+  `query_fixture_schema` inline tests are no longer the only coverage.
+- No capture deviation: SQL Server's ODBC driver accepted the `?` marker
+  through `SQLBindParameter` + `SQLExecDirect`, so the capture matched the
+  replay path (`SQLExecDirect` with the APD snapshot, ADR 0004) and no
+  `SQLPrepare`/`SQLExecute` fallback or `PENDING_REPLAY` entry is needed.

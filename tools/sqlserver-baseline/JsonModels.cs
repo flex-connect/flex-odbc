@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace SqlServerBaseline;
 
 /// <summary>One captured baseline file. Written by the capture tool and read by the test harness.</summary>
@@ -74,9 +76,32 @@ internal sealed class QueryCaseRecord
     public string? ReadAs { get; set; }
     /// <summary>Authoring <c># execAs:</c>; null means the schema default (char).</summary>
     public string? ExecAs { get; set; }
+    /// <summary>
+    /// Authoring <c># parameters:</c>; null means a parameterless case and is
+    /// omitted by the serializer. The records are also emitted on the case.
+    /// </summary>
+    public List<QueryParameterRecord>? Parameters { get; set; }
     public List<QueryColumnRecord> Columns { get; set; } = new();
     /// <summary>A null element is a SQL_NULL_DATA cell.</summary>
     public List<List<string?>> Rows { get; set; } = new();
+}
+
+/// <summary>
+/// One input parameter binding from an authoring <c># parameters:</c> line.
+/// The shape is the harness's <c>ParameterBindingRecord</c>: the typed
+/// single-variant <see cref="Value"/> is parsed by
+/// <c>parameter_baselines.rs::ParameterValue::parse</c>, and the capture tool
+/// rejects a variant its C type cannot carry rather than emitting it.
+/// </summary>
+internal sealed class QueryParameterRecord
+{
+    public ushort Number { get; set; }
+    public short ValueType { get; set; }
+    public short ParameterType { get; set; }
+    public ulong ColumnSize { get; set; }
+    public short DecimalDigits { get; set; }
+    /// <summary>A single-variant object: text, integer, double, or timestamp.</summary>
+    public JsonElement Value { get; set; }
 }
 
 /// <summary>One result column and the SQLDescribeCol metadata to assert.</summary>
