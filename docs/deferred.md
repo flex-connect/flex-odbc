@@ -173,25 +173,45 @@ driver behavior to resolve an item silently.
   escape spelling stays `HYC00` with the escape layer; see
   `docs/test-specs/phase-0/java-h2-arbitrary-sql.md`.
 
-### 2026-12-14 — Java arbitrary-SQL metadata is JDBC-shaped — open (sample gap)
+### 2026-12-15 — SQL Server has no SQL_TYPE_TIME; an ANSI TIME projection captures as SQL_SS_TIME2 (-154) — open (capture deviation)
+- Found by: tester, while adding the SQL_TYPE_DATE/TIME result-cell scenarios
+  (`2-sql-date-time-result-cells`).
+- Observed: `describe_col_time` (`select cast('10:30:00' as time(0)) as t`)
+  describes the column as the driver-specific `SQL_SS_TIME2` (-154), size 8,
+  scale 0. The reference defines `SQL_TYPE_TIME` (92), and the host and the
+  ANSI sidecars report 92. The scenario is an explicit `PENDING_REPLAY` entry
+  in `test-harness/src/function_baseline_replay.rs` because the capture can
+  never match the host's reference behavior.
+- Expected: the SQL-to-C Time page and the ODBC SQL type codes; the host
+  follows the reference (92).
+- Needed: none for this slice; the deviation is permanent for SQL Server
+  captures. A future capture-tool change could synthesize the reference type
+  code for a `time` projection. The five new scenarios were captured with ODBC
+  Driver 18 and merged into the existing baseline, whose `capturedWith.driver`
+  still names the original `SQLSRV32.DLL` capture (`CaptureAndMerge` keeps the
+  original header); a whole-file re-capture would refresh it.
+
+### 2026-12-14 — Java arbitrary-SQL metadata is JDBC-shaped — partially resolved (display-size shaping open)
 - Found by: architect, while `java-h2-arbitrary-sql`
 - Observed: a catalog-miss query now executes on H2 and describes its result
   from `java.sql.ResultSetMetaData`, because the checked-in catalog cannot
   enumerate arbitrary SQL. H2's shapes differ from the SQL Server captures for
   the same logical types (for example `INTEGER` `getPrecision` is 32 and
-  `SMALLINT` 16, where the ODBC display sizes are 10 and 5), and `DATE`/`TIME`
-  have no wire `Cell` variant, so a query projecting them cannot be served.
-  None of this is a `HYC00` reject: the text reaches H2.
+  `SMALLINT` 16, where the ODBC display sizes are 10 and 5). None of this is a
+  `HYC00` reject: the text reaches H2.
 - Scope decision: the catalog stays authoritative for every recognized fixture
   query and every catalog/metadata operation; only the arbitrary fallback is
   JDBC-described. This narrows ADR 0015 §2's blanket "does not derive metadata
   from JDBC" sentence without editing the ADR, per the
   `java-h2-arbitrary-sql` task goal.
-- Expected: `java-power-bi-gaps` triages the residual metadata/value diffs and
-  fixes the sample-owned mappings (display-size shaping, date/time carriage).
-  If a missing host or wire capability surfaces, that task reports the exact
-  call rather than editing `sdk/`, `proto/`, or `test-harness/`.
-- Needed: none for this slice; it is the scheduled follow-up.
+- Resolved (2026-12-15, task `2-sql-date-time-result-cells`): `DATE`/`TIME`
+  result cells now cross the wire (`Value.date` 8 / `Value.time` 9, type codes
+  91/92), and the Java H2 fallback maps JDBC `DATE`/`TIME` to 91/92 with the
+  `TIME` fractional seconds preserved.
+- Needed: the remaining sample-owned display-size shaping (H2's JDBC precision
+  versus the ODBC display sizes) stays open for `java-power-bi-gaps`. If a
+  missing host or wire capability surfaces, that task reports the exact call
+  rather than editing `sdk/`, `proto/`, or `test-harness/`.
 
 ### 2026-12-13 — Nightly Driver Manager perf job starts report-only — open
 - Found by: architect, while `0-perf-dm` (nightly Driver Manager perf job)

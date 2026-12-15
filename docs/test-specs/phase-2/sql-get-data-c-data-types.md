@@ -1651,3 +1651,362 @@ warning unless the row names `01S07`; the indicator is 28 throughout.
 - **Negative zero.** A negative source whose truncated magnitude is zero (for
   example `-0.5` to `DAY`) has no reference-defined sign; the contract writes
   sign 0 and no test asserts it.
+
+## SQL_TYPE_DATE and SQL_TYPE_TIME result cells (Phase 2, wire and host carriage)
+
+Scope: the wire and host carriage of `SQL_TYPE_DATE` (91) and `SQL_TYPE_TIME`
+(92) result cells. This extends the SQL-to-C matrix above; it adds no new
+entrypoint, no `SQL_TYPE_TIMESTAMP` (93) change, and no `SQLBindParameter` or
+`SQLBindCol` change. The date and time structs, character forms, and error
+paths are the existing converter's; the new part is the typed wire value that
+carries them.
+
+### Wire shape (architect, settled; not implemented by this fixture)
+
+- Two new `Value` variants: `date = 8` (`DateValue { year, month, day }`) and
+  `time = 9` (`TimeValue { hour, minute, second, nanosecond }`).
+- `TimestampValue = 6` and every `SQL_TYPE_TIMESTAMP` (93) behavior stay
+  exactly as they are.
+- Family rule: `DateValue` belongs to `SQL_TYPE_DATE` (91), `TimeValue` to
+  `SQL_TYPE_TIME` (92), `TimestampValue` to `SQL_TYPE_TIMESTAMP` (93). A cell
+  whose variant is not the column's family is a protocol error
+  (`SQL_ERROR`/`HY000`).
+- Rationale for new variants instead of extending `TimestampValue`: a TIME has
+  no date and `TimestampValue` requires valid calendar fields, so reuse would
+  need a sentinel date.
+
+### Reference
+
+- [SQL to C: Date](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-date?view=sql-server-ver17)
+- [SQL to C: Time](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-time?view=sql-server-ver17)
+- [SQL to C: Timestamp](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-timestamp?view=sql-server-ver17)
+  (context only; timestamp behavior must stay unchanged)
+- [SQLGetData Function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
+  (Returns, SQLSTATE, and argument rules are already digested above and are not
+  repeated)
+
+### Reference digest
+
+Verbatim from the three SQL-to-C appendix pages. They have no separate Returns
+or SQLSTATE sections; each conversion table's `SQLSTATE` column is the
+reference table for that conversion. Do not paraphrase.
+
+#### SQL to C: Date
+
+The identifier for the date ODBC SQL data type is:
+
+SQL\_TYPE\_DATE
+
+The following table shows the ODBC C data types to which the driver can convert
+date SQL data. For an explanation of the columns and terms in the table, see
+[Converting Data from SQL to C Data Types](converting-data-from-sql-to-c-data-types).
+
+Note
+
+For character conversions, *BufferLength* must include space for the null
+terminator. A date string is 10 characters long (yyyy-mm-dd), so *BufferLength*
+must be at least 11 bytes to avoid truncation.
+
+| C type identifier | Test | \**TargetValuePtr* | \**StrLen\_or\_IndPtr* | SQLSTATE |
+| --- | --- | --- | --- | --- |
+| SQL\_C\_CHAR | *BufferLength* > Character byte length 11 <= *BufferLength* <= Character byte length*BufferLength* < 11 | Data Truncated data Undefined | 10 Length of data in bytes Undefined | n/a 01004 22003 |
+| SQL\_C\_WCHAR | *BufferLength* > Character length 11 <= *BufferLength* <= Character length*BufferLength* < 11 | Data Truncated data Undefined | 10 Length of data in characters Undefined | n/a 01004 22003 |
+| SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Undefined | Length of data in bytes Undefined | n/a 22003 |
+| SQL\_C\_TYPE\_DATE | None^1^ | Data | 6^3^ | n/a |
+| SQL\_C\_TYPE\_TIMESTAMP | None^1^ | Data^2^ | 16^3^ | n/a |
+
+^1^ The value of *BufferLength* is ignored for this conversion. The driver
+assumes that the size of \**TargetValuePtr* is the size of the C data type.
+
+^2^ The driver sets the time fields of the timestamp structure to zero.
+
+^3^ This is the size of the corresponding C data type.
+
+When the driver converts date SQL data to character C data, the resulting
+string is in the "*yyyy*-*mm*-*dd*" format. This format isn't affected by the
+Windows country/region setting.
+
+#### SQL to C: Time
+
+The identifier for the time ODBC SQL data type is:
+
+SQL\_TYPE\_TIME
+
+The following table shows the ODBC C data types to which time SQL data may be
+converted. For an explanation of the columns and terms in the table, see
+[Converting Data from SQL to C Data Types](converting-data-from-sql-to-c-data-types).
+
+| C type identifier | Test | \**TargetValuePtr* | \**StrLen\_or\_IndPtr* | SQLSTATE |
+| --- | --- | --- | --- | --- |
+| SQL\_C\_CHAR | *BufferLength* > Character byte length*9* <= *BufferLength* <= Character byte length*BufferLength* < 9 | Data Truncated data[a] Undefined | Length of data in bytes Length of data in bytes Undefined | n/a 01004 22003 |
+| SQL\_C\_WCHAR | *BufferLength* > Character length*9* <= *BufferLength* <= Character length*BufferLength* < 9 | Data Truncated data[a] Undefined | Length of data in characters Length of data in characters Undefined | n/a 01004 22003 |
+| SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Undefined | Length of data in bytes Undefined | n/a 22003 |
+| SQL\_C\_TYPE\_TIME | None[b] | Data | 6[d] | n/a |
+| SQL\_C\_TYPE\_TIMESTAMP | None[b] | Data[c] | 16[d] | n/a |
+
+[a] The fractional seconds of the time are truncated.
+
+[b] The value of *BufferLength* is ignored for this conversion. The driver
+assumes that the size of \**TargetValuePtr* is the size of the C data type.
+
+[c] The date fields of the timestamp structure are set to the current date, and
+the fractional seconds field of the timestamp structure is set to zero.
+
+[d] This is the size of the corresponding C data type.
+
+When time SQL data is converted to character C data, the resulting string is in
+the "*hh*:*mm*:*ss*" format. This format is not affected by the Windows
+country/region setting.
+
+#### SQL to C: Timestamp (context only)
+
+The identifier for the timestamp ODBC SQL data type is the following:
+
+- SQL\_TYPE\_TIMESTAMP
+
+The following table shows the ODBC C data types to which timestamp SQL data can
+be converted. For an explanation of the columns and terms in the table, see
+[Converting Data from SQL to C Data Types](converting-data-from-sql-to-c-data-types).
+
+| C type identifier | Test | \**TargetValuePtr* | \**StrLen\_or\_IndPtr* | SQLSTATE |
+| --- | --- | --- | --- | --- |
+| SQL\_C\_CHAR | *BufferLength* > Character byte length 20 <= *BufferLength* <= Character byte length*BufferLength* < 20 | Data Truncated data[b] Undefined | Length of data in bytes Length of data in bytes Undefined | n/a 01004 22003 |
+| SQL\_C\_WCHAR | *BufferLength* > Character length 20 <= *BufferLength* <= Character length*BufferLength* < 20 | Data Truncated data[b] Undefined | Length of data in characters Length of data in characters Undefined | n/a 01004 22003 |
+| SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Undefined | Length of data in bytes Undefined | n/a 22003 |
+| SQL\_C\_TYPE\_DATE | Time portion of timestamp is zero[a] Time portion of timestamp is nonzero[a] | Data Truncated data[c] | 6[f] 6[f] | n/a 01S07 |
+| SQL\_C\_TYPE\_TIME | Fractional seconds portion of timestamp is zero[a] Fractional seconds portion of timestamp is nonzero[a] | Data[d] Truncated data[d], [e] | 6[f] 6[f] | n/a 01S07 |
+| SQL\_C\_TYPE\_TIMESTAMP | Fractional seconds portion of timestamp is not truncated[a] Fractional seconds portion of timestamp is truncated[a] | Data[e] Truncated data[e] | 16[f] 16[f] | n/a 01S07 |
+
+[a] The value of *BufferLength* is ignored for this conversion. The driver
+assumes that the size of \**TargetValuePtr* is the size of the C data type.
+
+[b] The fractional seconds of the timestamp are truncated.
+
+[c] The time portion of the timestamp is truncated.
+
+[d] The date portion of the timestamp is ignored.
+
+[e] The fractional seconds portion of the timestamp is truncated.
+
+[f] This is the size of the corresponding C data type.
+
+When timestamp SQL data is converted to character C data, the resulting string
+is in the "*yyyy*-*mm*-*dd* *hh*:*mm*:*ss*[.*f...*]" format, where up to nine
+digits can be used for fractional seconds. This format is not affected by the
+Windows country/region setting. (Except for the decimal point and fractional
+seconds, the entire format must be used, regardless of the precision of the
+timestamp SQL data type.)
+
+### Applicable rules
+
+- The source family is the column's ODBC SQL type: `SQL_TYPE_DATE` (91),
+  `SQL_TYPE_TIME` (92), or `SQL_TYPE_TIMESTAMP` (93). The wire `Value` variant
+  must match it (the family rule above); a mismatch is `HY000`.
+- `SQL_C_TYPE_DATE` is the 6-byte `DATE_STRUCT`; `SQL_C_TYPE_TIME` is the
+  6-byte `TIME_STRUCT`; `SQL_C_TYPE_TIMESTAMP` is the 16-byte
+  `TIMESTAMP_STRUCT`. All three ignore `BufferLength` and report their C size
+  (6, 6, 16) as the indicator.
+- Date source: `SQL_C_TYPE_DATE` succeeds with no warning; `SQL_C_TYPE_TIMESTAMP`
+  sets the time fields to zero with no warning (footnote 2); `SQL_C_CHAR` /
+  `SQL_C_WCHAR` render `yyyy-mm-dd` (10 characters), so a `BufferLength` below
+  11 units is `22003` (the Date page's note and `BufferLength < 11` row);
+  `SQL_C_TYPE_TIME` is not in the Date table and is `07006`; every numeric C
+  target is `07006`.
+- Time source: `SQL_C_TYPE_TIME` writes the 6-byte struct; a source with a
+  nonzero fraction returns `SQL_SUCCESS_WITH_INFO`/`01S07` (fraction
+  truncated), and a zero fraction returns `SQL_SUCCESS` with no warning (the
+  Time page's n/a row is internally inconsistent with the general `01S07`
+  definition, the Timestamp table's analogous fraction-loss warning, and the
+  capture; see Conflicts / pending). `SQL_C_TYPE_TIMESTAMP` sets the date fields
+  to the current date and the fraction to zero with no warning (footnote [c]).
+  `SQL_C_CHAR` / `SQL_C_WCHAR` render `hh:mm:ss` plus fractional seconds at the
+  column's declared precision (0..=9), mirroring the Timestamp
+  `yyyy-mm-dd hh:mm:ss[.f...]` rule, so a `BufferLength` below 9 units is
+  `22003` and a buffer that cuts the fraction is `01004`. `SQL_C_TYPE_DATE` is
+  not in the Time table and is `07006`; every numeric C target is `07006`.
+- Timestamp source: unchanged. See the digest above and the earlier matrix.
+- `SQL_C_BINARY` is a deliberate `HYC00` for date, time, and timestamp sources:
+  the reference defines a byte layout, but this driver implements none (the
+  existing `SQL_C_BINARY` scope). It is host-local and is not captured, because
+  a capture would contradict the deliberate driver behavior.
+- Character and fixed-target conversion failures use the SQLGetData digest's
+  `07006` (undefined pair), `22003` (whole-part/character length loss), `01004`
+  (right truncation), and `01S07` (fractional truncation) rules.
+
+### Scenarios
+
+Appended to the end of the `Fetch` and `Metadata` domain lists; the catalog
+order stays insertion-only. One line per scenario:
+
+- `get_data_date_targets` — a genuine `SQL_TYPE_DATE` (91) source read with
+  `SQL_C_TYPE_DATE` (no warning), `SQL_C_TYPE_TIMESTAMP` (zero time, no
+  warning), `SQL_C_CHAR` (canonical `yyyy-mm-dd`), `SQL_C_CHAR` with
+  `BufferLength` 10 (`22003`), `SQL_C_TYPE_TIME` (`07006`), and `SQL_C_SLONG`
+  (`07006`).
+- `get_data_time_targets` — a `TIME(0)` source read with `SQL_C_TYPE_TIME`
+  (6-byte struct), `SQL_C_CHAR` (canonical `hh:mm:ss`), `SQL_C_CHAR` with
+  `BufferLength` 8 (`22003`), `SQL_C_TYPE_DATE` (`07006`), and `SQL_C_SLONG`
+  (`07006`).
+- `get_data_time_fraction_targets` — a `TIME(7)` source read with
+  `SQL_C_TYPE_TIME` (`SQL_SUCCESS_WITH_INFO`/`01S07`, fraction truncated) and
+  `SQL_C_CHAR` (`hh:mm:ss.fffffff`); the host adopts this as the
+  reference-consistent behavior (see Applicable rules).
+- `describe_col_date` — the `DATE` source's reported type code, size, and
+  scale (`SQL_TYPE_DATE` 91, size 10, scale 0, nullable 1).
+- `describe_col_time` — the `TIME(0)` source's reported metadata. SQL Server
+  reports its driver-specific `SQL_SS_TIME2` (-154); the reference and ANSI
+  sidecars report `SQL_TYPE_TIME` (92). The capture is a documented deviation
+  (see Conflicts / pending).
+
+The queries are ANSI `CAST` expressions, which pass through the host normalizer
+unchanged (docs/sidecar-guide.md §5b):
+
+- `select cast('2023-01-15' as date) as d`
+- `select cast('10:30:00' as time(0)) as t`
+- `select cast('10:30:00.1234567' as time(7)) as t`
+
+The multi-conversion scenarios reposition with `SQLCloseCursor` + `SQLExecDirect`
++ `SQLFetch`, the same pattern as the earlier scenarios; those steps capture
+`SQL_SUCCESS` and are omitted from the table below.
+
+### Expected outcomes
+
+From `test-data/expected/function-baselines.json` (5 new scenarios; 957 total).
+`hex` is the raw C value in native little-endian byte order. The source type in
+the `get_data_time_*` captures is SQL Server's driver-specific `SQL_SS_TIME2`
+(-154); the conversion values are the reference's `SQL_TYPE_TIME` values and
+are what the ANSI sidecar (92) must produce.
+
+| Scenario | Step | Call | Return | SQLSTATE | Result |
+|---|---|---|---|---|---|
+| `describe_col_date` | `describe_col` | `SQLDescribeCol(stmt, 1)` on `d` | `SQL_SUCCESS` | — | `SQL_TYPE_DATE` (91), size 10, scale 0, nullable 1 |
+| `describe_col_time` | `describe_col` | `SQLDescribeCol(stmt, 1)` on `t` | `SQL_SUCCESS` | — | capture: `SQL_SS_TIME2` (-154), size 8, scale 0, nullable 1 (deviation) |
+| `get_data_date_targets` | `get_data` | `SQL_C_TYPE_DATE`, buffer 0 | `SQL_SUCCESS` | — | indicator 6, `hex e70701000f00` |
+| `get_data_date_targets` | `get_data_2` | `SQL_C_TYPE_TIMESTAMP`, buffer 0 | `SQL_SUCCESS` | — | indicator 16, `hex e70701000f0000000000000000000000` |
+| `get_data_date_targets` | `get_data_3` | `SQL_C_CHAR`, buffer 64 | `SQL_SUCCESS` | — | indicator 10, text `"2023-01-15"` |
+| `get_data_date_targets` | `get_data_4` | `SQL_C_CHAR`, buffer 10 | `SQL_ERROR` | `22003` | indicator 0 (undefined) |
+| `get_data_date_targets` | `get_data_5` | `SQL_C_TYPE_TIME`, buffer 0 | `SQL_ERROR` | `07006` | indicator 0 (undefined) |
+| `get_data_date_targets` | `get_data_6` | `SQL_C_SLONG`, buffer 0 | `SQL_ERROR` | `07006` | indicator 0 (undefined) |
+| `get_data_time_targets` | `get_data` | `SQL_C_TYPE_TIME`, buffer 0 | `SQL_SUCCESS` | — | indicator 6, `hex 0a001e000000` |
+| `get_data_time_targets` | `get_data_2` | `SQL_C_CHAR`, buffer 64 | `SQL_SUCCESS` | — | indicator 8, text `"10:30:00"` |
+| `get_data_time_targets` | `get_data_3` | `SQL_C_CHAR`, buffer 8 | `SQL_ERROR` | `22003` | indicator 0 (undefined) |
+| `get_data_time_targets` | `get_data_4` | `SQL_C_TYPE_DATE`, buffer 0 | `SQL_ERROR` | `07006` | indicator 0 (undefined) |
+| `get_data_time_targets` | `get_data_5` | `SQL_C_SLONG`, buffer 0 | `SQL_ERROR` | `07006` | indicator 0 (undefined) |
+| `get_data_time_fraction_targets` | `get_data` | `SQL_C_TYPE_TIME`, buffer 0 | `SQL_SUCCESS_WITH_INFO` | `01S07` | indicator 6, `hex 0a001e000000` |
+| `get_data_time_fraction_targets` | `get_data_2` | `SQL_C_CHAR`, buffer 64 | `SQL_SUCCESS` | — | indicator 16, text `"10:30:00.1234567"` |
+
+The fixed-target bytes are `{2023, 1, 15}` (`e70701000f00`), the same date plus
+ten zero time/fraction bytes, and `{10, 30, 0}` (`0a001e000000`). The `22003`
+diagnostic text is the SQL Server driver's "Numeric value out of range" and is
+recorded but never matched; the `07006` text is "Restricted data type attribute
+violation" and is also unmatched. The `01S07` text is "Fractional truncation".
+
+### Replay plan
+
+- `DriverApi` methods needed: none new. `SQLGetData` and `SQLDescribeCol` are
+  already mapped, and `SQL_C_TYPE_DATE`/`SQL_C_TYPE_TIME` are already in
+  `KNOWN_TARGET_TYPES` and `target_type_code`.
+- Replay test location and scenario filter: the golden replay is
+  `test-harness/tests/function_baseline_replay.rs`;
+  `cargo test -p flex-odbc-test-harness -- --test-threads=1` replays every
+  green scenario and re-validates every explicit `PENDING_REPLAY` entry.
+- Golden set (`replayable_scenarios_are_the_expected_set`): unchanged by this
+  fixture commit. The four coder-dependent scenarios stay out of the pin until
+  the mock serves their queries, so the fixture commit is green.
+- `PENDING_REPLAY` entries added: `describe_col_time` with its capture-deviation
+  reason, plus `describe_col_date`, `get_data_date_targets`,
+  `get_data_time_targets`, and `get_data_time_fraction_targets` with the
+  awaited-mock/Java-data reason. The awaited entries are temporary: the coder
+  removes each in the commit that serves its query and adds it to the golden
+  pin. The staleness test enforces that removal.
+- Mock/Java replay dependency: the mock and the Java H2 sample must serve the
+  three normalized queries above with the column metadata and cells in "Mock
+  sidecar data". The coder adds them; until then the four scenarios are
+  explicit `PENDING_REPLAY` entries, so the fixture commit's replay is green.
+  The tester does not implement mock behavior.
+- Assertions: `step_matches` over the fields named in each step's `match`
+  list; setup steps are skipped.
+
+Per-scenario classification and outcome:
+
+| Scenario | Classification | Fixture commit | After the coder adds mock/Java data |
+|---|---|---|---|
+| `get_data_date_targets` | flex / portable | `PENDING_REPLAY` — awaited mock/Java data for the `date` query | **green**; move to the golden set, remove the entry |
+| `get_data_time_targets` | flex / portable | `PENDING_REPLAY` — awaited mock/Java data for the `time(0)` query | **green**; move to the golden set, remove the entry |
+| `describe_col_date` | flex / portable | `PENDING_REPLAY` — awaited mock/Java data for the `date` query | **green**; move to the golden set, remove the entry |
+| `describe_col_time` | flex / portable | `PENDING_REPLAY` — capture deviation (`SQL_SS_TIME2` -154 vs `SQL_TYPE_TIME` 92) | stays `PENDING_REPLAY`; the host follows the reference |
+| `get_data_time_fraction_targets` | flex / portable | `PENDING_REPLAY` — awaited mock/Java data: the coder implements the `01S07` `SQL_C_TYPE_TIME` warning and the fractional character form | **green**; move to the golden set, remove the entry |
+
+### Mock sidecar data
+
+The mock (`test-harness/src/bin/mock_sidecar.rs`) and the Java H2 sample must
+serve these normalized queries (the host normalizer leaves the ANSI `CAST`
+text unchanged; the mock keys on lowercase with collapsed whitespace):
+
+| Normalized SQL | Column metadata | First-row cell |
+|---|---|---|
+| `select cast('2023-01-15' as date) as d` | `d`, `SQL_TYPE_DATE` (91), size 10, scale 0, nullable 1 | date 2023-01-15 (`DateValue`) |
+| `select cast('10:30:00' as time(0)) as t` | `t`, `SQL_TYPE_TIME` (92), size 8, scale 0, nullable 1 | time 10:30:00, nanosecond 0 (`TimeValue`) |
+| `select cast('10:30:00.1234567' as time(7)) as t` | `t`, `SQL_TYPE_TIME` (92), size 16, scale 7, nullable 1 | time 10:30:00, nanosecond 123456700 (`TimeValue`) |
+
+The `get_data_time_targets` and `get_data_date_targets` conversions do not
+describe the column, so the mock's metadata only supplies the conversion's
+scale (0 for the `time(0)` and `date` queries). `describe_col_time` is
+`PENDING_REPLAY`: the mock must report the reference's `SQL_TYPE_TIME` (92), not
+the captured `SQL_SS_TIME2` (-154), so that entry stays red until the
+architect decides otherwise.
+
+### Conflicts / pending
+
+- **ODBC escape literals capture as `SQL_TYPE_TIMESTAMP`.** The plan suggested
+  `select {d '2023-01-15'} as d` / `select {t '10:30:00'} as t` so the host
+  normalizer would emit `DATE '...'` / `TIME '...'` on the wire. On ODBC Driver
+  18 for SQL Server those expressions describe as `SQL_TYPE_TIMESTAMP` (93):
+  the date escape reads back `2023-01-15 00:00:00.000` and the time escape reads
+  back a timestamp with a 1900-01-01 date, so they do not exercise the DATE
+  (91) or TIME (92) source family. The scenarios therefore use the ANSI
+  `CAST(... AS DATE)` / `CAST(... AS TIME(p))` forms, which describe as
+  `SQL_TYPE_DATE` (91) and, on an ANSI sidecar, `SQL_TYPE_TIME` (92). This is a
+  capture-oracle correction, not a reference conflict; the host normalizer's
+  escape rewrite is unaffected and remains covered by its own tests.
+- **SQL Server has no `SQL_TYPE_TIME` (92).** Its ANSI `time` type maps to the
+  driver-specific `SQL_SS_TIME2` (-154), so `describe_col_time` captures -154
+  with size 8 / scale 0. The reference's SQL to C: Time page is about
+  `SQL_TYPE_TIME` (92), and the ANSI mock/H2 report 92. The host follows the
+  reference; the capture is a documented deviation (`PENDING_REPLAY`). The
+  `get_data_time_targets` conversion values (time struct, `hh:mm:ss`, `22003`,
+  `07006`) are identical for the two source types, so that scenario replays
+  green against the 92 sidecar.
+- **Fractional TIME: `01S07` and the character form (decided).** The Time page
+  is internally inconsistent: its `SQL_C_TYPE_TIME` row says SQLSTATE n/a, but
+  the general `01S07` definition covers time fractional truncation, the SQL to
+  C: Timestamp table warns `01S07` for the analogous Timestamp →
+  `SQL_C_TYPE_TIME` fraction loss, and the SQL Server capture warns `01S07`.
+  The architect adopts the capture: a Time source with a nonzero fraction to
+  `SQL_C_TYPE_TIME` is `SQL_SUCCESS_WITH_INFO`/`01S07` (fraction truncated).
+  The character form is the base `hh:mm:ss` plus fractional seconds at the
+  column's declared precision (0..=9), mirroring the Timestamp
+  `yyyy-mm-dd hh:mm:ss[.f...]` rule: the Time page's truncation boundary
+  (`9 <= BufferLength <= Character byte length`) and footnote [a] ("fractional
+  seconds of the time are truncated") only make sense when the character length
+  can exceed 8, and the capture renders `10:30:00.1234567`. So `BufferLength` <
+  9 units is `22003` and a buffer that cuts the fraction is `01004`.
+  `get_data_time_fraction_targets` therefore expects the capture's results and
+  replays green once the coder implements them; it stays `PENDING_REPLAY` at the
+  fixture commit as awaited mock/Java data (the fixture stays green).
+- **`TIME` → `SQL_C_TYPE_TIMESTAMP` is not captured.** The reference sets the
+  date fields to the current date (Time footnote [c]), so the 16-byte value is
+  non-deterministic and cannot be a byte-identical capture. The conversion is
+  host-local and reference-defined; the coder covers it with a unit test that
+  derives the expected date from the same current-date helper (the precedent is
+  the character time-only → timestamp contract above). The date →
+  `SQL_C_TYPE_TIMESTAMP` conversion is deterministic (zero time) and is
+  captured.
+- **`SQL_C_BINARY` is not captured.** The reference defines a byte layout for
+  all three source families, but the driver deliberately returns `HYC00`
+  (existing scope: no byte layout). A capture would contradict the deliberate
+  behavior, so this pair is host-local; the coder adds a unit test.
+- **No `SQL_TYPE_TIMESTAMP` change.** The timestamp scenarios and converter are
+  unchanged; `get_data_timestamp_targets` and `describe_col_timestamp` are not
+  re-captured and stay in the golden set.
+

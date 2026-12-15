@@ -259,9 +259,11 @@ pub fn to_numeric_struct(value: &SqlValue) -> Result<Conversion, ConvertError> {
         }
         SqlValue::Bit(bit) => Ok(numeric_struct(u128::from(*bit), false, None)),
         SqlValue::Text(text) => text_to_fixed(text, SQL_C_NUMERIC),
-        SqlValue::Timestamp(_) | SqlValue::Binary(_) => Err(ConvertError::restricted(
-            "SQL data to SQL_C_NUMERIC is not defined",
-        )),
+        SqlValue::Timestamp(_) | SqlValue::Date(_) | SqlValue::Time(_) | SqlValue::Binary(_) => {
+            Err(ConvertError::restricted(
+                "SQL data to SQL_C_NUMERIC is not defined",
+            ))
+        }
     }
 }
 

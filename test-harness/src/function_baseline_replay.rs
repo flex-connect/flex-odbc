@@ -679,13 +679,18 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "row_count_after_zero_row_delete",
         "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
     ),
+    (
+        "describe_col_time",
+        "capture deviation: SQL Server maps the ANSI TIME type to driver-specific SQL_SS_TIME2 (-154) with size 8 / scale 0; the reference and ANSI sidecars use SQL_TYPE_TIME (92), and the host follows the reference (docs/deferred.md)",
+    ),
 ];
 
 /// Java-only deviations from the strict acceptance run, with the
 /// owner-approved reason. This is a visibility list, not a skip:
 /// [`replay_coverage`], the replay, and the strict acceptance path never read
-/// it, so it never suppresses a scenario. The global [`PENDING_REPLAY`] stays
-/// capture-versus-reference only.
+/// it, so it never suppresses a scenario. The global [`PENDING_REPLAY`] holds
+/// capture-versus-reference deviations and awaited replay data, never a
+/// suppression of an implemented scenario.
 pub const JAVA_PENDING: &[(&str, &str)] = &[];
 
 /// Whether the replay policy admits a scenario.
@@ -4299,6 +4304,7 @@ mod tests {
                 "describe_col_bit",
                 "describe_col_bookmark_zero",
                 "describe_col_column_out_of_range",
+                "describe_col_date",
                 "describe_col_double",
                 "describe_col_identity",
                 "describe_col_name",
@@ -4432,6 +4438,7 @@ mod tests {
                 "get_data_char_to_numeric_invalid",
                 "get_data_char_to_temporal",
                 "get_data_char_to_temporal_invalid",
+                "get_data_date_targets",
                 "get_data_decimal_targets",
                 "get_data_double_targets",
                 "get_data_integer_targets",
@@ -4446,6 +4453,8 @@ mod tests {
                 "get_data_null_value",
                 "get_data_numeric_target",
                 "get_data_read_state_fixed",
+                "get_data_time_fraction_targets",
+                "get_data_time_targets",
                 "get_data_timestamp_targets",
                 "get_data_truncation",
                 "get_data_varchar_to_wchar",

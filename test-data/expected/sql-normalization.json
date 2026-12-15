@@ -795,6 +795,21 @@
         "normalized": "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text"
       },
       {
+        "name": "replay.date",
+        "raw": "select cast('2023-01-15' as date) as d",
+        "normalized": "select cast('2023-01-15' as date) as d"
+      },
+      {
+        "name": "replay.time",
+        "raw": "select cast('10:30:00' as time(0)) as t",
+        "normalized": "select cast('10:30:00' as time(0)) as t"
+      },
+      {
+        "name": "replay.time_fraction",
+        "raw": "select cast('10:30:00.1234567' as time(7)) as t",
+        "normalized": "select cast('10:30:00.1234567' as time(7)) as t"
+      },
+      {
         "name": "replay.bad_date_text",
         "raw": "select cast('2023-13-45' as varchar(20)) as bad_text",
         "normalized": "select cast('2023-13-45' as varchar(20)) as bad_text"

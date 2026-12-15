@@ -4,6 +4,7 @@
 mod cancellation;
 mod column_spec;
 mod customer;
+mod date_time;
 mod decimal;
 mod filters;
 mod markers;
@@ -20,6 +21,7 @@ mod value;
 pub use cancellation::{CancelCheck, CancelFlag};
 pub use column_spec::ColumnSpec;
 pub use customer::Customer;
+pub use date_time::{DateValue, TimeValue};
 pub use decimal::Decimal;
 pub use filters::{
     ColumnFilters, ColumnPrivilegeFilters, ForeignKeyFilters, PrimaryKeyFilters,

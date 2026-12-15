@@ -28,6 +28,8 @@ message Value {
         string text = 5;                 // character SQL types, UTF-8
         TimestampValue timestamp = 6;    // SQL_TYPE_TIMESTAMP components
         bytes binary = 7;                // binary family (SQL_BINARY/VARBINARY/LONGVARBINARY/GUID)
+        DateValue date = 8;              // SQL_TYPE_DATE components
+        TimeValue time = 9;              // SQL_TYPE_TIME components
     }
 }
 
@@ -46,6 +48,22 @@ message TimestampValue {
     uint32 minute = 5;
     uint32 second = 6;
     uint32 nanosecond = 7; // 0..999_999_999
+}
+
+// A calendar date. SQL_TYPE_DATE has no time or time zone.
+message DateValue {
+    sint32 year = 1;
+    uint32 month = 2;
+    uint32 day = 3;
+}
+
+// A clock time with an optional fractional second. SQL_TYPE_TIME has no date
+// or time zone.
+message TimeValue {
+    uint32 hour = 1;       // 0..23
+    uint32 minute = 2;     // 0..59
+    uint32 second = 3;     // 0..59
+    uint32 nanosecond = 4; // 0..999_999_999
 }
 
 message Row {

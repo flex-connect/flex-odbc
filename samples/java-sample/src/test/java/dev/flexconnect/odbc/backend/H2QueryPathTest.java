@@ -15,6 +15,7 @@ import dev.flexconnect.odbc.model.ColumnSpec;
 import dev.flexconnect.odbc.model.DataCell;
 import dev.flexconnect.odbc.model.DataPage;
 import dev.flexconnect.odbc.model.DataRow;
+import dev.flexconnect.odbc.model.DateValue;
 import dev.flexconnect.odbc.model.DecimalValue;
 import dev.flexconnect.odbc.model.ForeignKeyCatalog;
 import dev.flexconnect.odbc.model.ForeignKeyFilters;
@@ -34,6 +35,7 @@ import dev.flexconnect.odbc.model.TableCatalog;
 import dev.flexconnect.odbc.model.TableFilters;
 import dev.flexconnect.odbc.model.TablePrivilegeFilters;
 import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
+import dev.flexconnect.odbc.model.TimeValue;
 import dev.flexconnect.odbc.model.TimestampValue;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.support.TestData;
@@ -421,6 +423,36 @@ class H2QueryPathTest {
             assertEquals(DataCell.timestamp(
                 new TimestampValue(2024, 1, 2, 3, 4, 5, 123000000)), row.cells().get(7));
             assertEquals(DataCell.bit(true), row.cells().get(8));
+        } finally {
+            backend.close();
+        }
+    }
+
+    @Test
+    void arbitrarySelectMapsDateAndTimeValues() throws BackendException {
+        H2Backend backend = H2Backend.load(TestData.dataDir());
+        try (Connection connection = factory(backend).connect(CONNECTION_STRING);
+                Statement statement = connection.createStatement()) {
+            QueryResult date = statement.execute(
+                "select cast('2023-01-15' as date) as d", MAX_ROWS);
+            assertEquals(new ResultSchema(List.of(
+                new ColumnSpec("d", 91, 10, 0, true))), date.schema());
+            assertEquals(DataRow.of(DataCell.date(new DateValue(2023, 1, 15))),
+                date.page().rows().get(0));
+
+            QueryResult time = statement.execute(
+                "select cast('10:30:00' as time(0)) as t", MAX_ROWS);
+            assertEquals(new ResultSchema(List.of(
+                new ColumnSpec("t", 92, 8, 0, true))), time.schema());
+            assertEquals(DataRow.of(DataCell.time(new TimeValue(10, 30, 0, 0))),
+                time.page().rows().get(0));
+
+            QueryResult fraction = statement.execute(
+                "select cast('10:30:00.1234567' as time(7)) as t", MAX_ROWS);
+            assertEquals(new ResultSchema(List.of(
+                new ColumnSpec("t", 92, 16, 7, true))), fraction.schema());
+            assertEquals(DataRow.of(DataCell.time(new TimeValue(10, 30, 0, 123456700))),
+                fraction.page().rows().get(0));
         } finally {
             backend.close();
         }

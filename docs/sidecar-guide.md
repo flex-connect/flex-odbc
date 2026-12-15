@@ -565,15 +565,17 @@ A non-NULL `Value` variant must belong to the SQL type family of the column's
 | `REAL`, `FLOAT`, `DOUBLE` | `double_value` | Must be finite |
 | `BIT` | `bit` | Boolean |
 | `CHAR`, `VARCHAR`, `LONGVARCHAR`, `WCHAR`, `WVARCHAR`, `WLONGVARCHAR` | `text` | UTF-8 |
+| `TYPE_DATE` | `date` | Valid calendar fields (`year`, `month`, `day`) |
+| `TYPE_TIME` | `time` | Clock fields: `hour <= 23`, `minute <= 59`, `second <= 59`, `nanosecond <= 999_999_999` |
 | `TYPE_TIMESTAMP` | `timestamp` | Valid calendar fields, no time zone |
 | `BINARY`, `VARBINARY`, `LONGVARBINARY` | `binary` | Raw bytes |
 
 A mismatch, an out-of-range integer, a decimal scale that disagrees with
-`decimal_digits`, a non-finite double, an invalid timestamp, or a missing
-value on a non-NULL cell is a protocol error: the host reports `HY000` when it
-converts the cell. An unknown or out-of-range `type_code` is handled the same
-way. The host's `SQLGetData` and binding conversions then proceed from the
-validated typed value.
+`decimal_digits`, a non-finite double, an invalid date, time, or timestamp
+field, or a missing value on a non-NULL cell is a protocol error: the host
+reports `HY000` when it converts the cell. An unknown or out-of-range
+`type_code` is handled the same way. The host's `SQLGetData` and binding
+conversions then proceed from the validated typed value.
 
 # 8. OperationResponse and SQLSTATE ownership
 

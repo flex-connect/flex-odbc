@@ -4,8 +4,10 @@ import dev.flexconnect.odbc.model.ColumnSpec;
 import dev.flexconnect.odbc.model.DataCell;
 import dev.flexconnect.odbc.model.DataPage;
 import dev.flexconnect.odbc.model.DataRow;
+import dev.flexconnect.odbc.model.DateValue;
 import dev.flexconnect.odbc.model.DecimalValue;
 import dev.flexconnect.odbc.model.ResultSchema;
+import dev.flexconnect.odbc.model.TimeValue;
 import dev.flexconnect.odbc.model.TimestampValue;
 import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.Column;
@@ -69,6 +71,15 @@ public final class ResultProjection {
                 value.getTimestamp().getMinute(),
                 value.getTimestamp().getSecond(),
                 value.getTimestamp().getNanosecond()));
+            case DATE -> new DataCell.DateCell(new DateValue(
+                value.getDate().getYear(),
+                value.getDate().getMonth(),
+                value.getDate().getDay()));
+            case TIME -> new DataCell.TimeCell(new TimeValue(
+                value.getTime().getHour(),
+                value.getTime().getMinute(),
+                value.getTime().getSecond(),
+                value.getTime().getNanosecond()));
             case BINARY -> new DataCell.BinaryCell(value.getBinary().toByteArray());
             case KIND_NOT_SET -> new DataCell.NullCell();
         };
@@ -106,6 +117,25 @@ public final class ResultProjection {
                     .setYear(model.year())
                     .setMonth(model.month())
                     .setDay(model.day())
+                    .setHour(model.hour())
+                    .setMinute(model.minute())
+                    .setSecond(model.second())
+                    .setNanosecond(model.nanosecond()))
+                .build();
+        }
+        if (cell instanceof DataCell.DateCell date) {
+            DateValue model = date.value();
+            return value.setDate(
+                dev.flexconnect.odbc.proto.DateValue.newBuilder()
+                    .setYear(model.year())
+                    .setMonth(model.month())
+                    .setDay(model.day()))
+                .build();
+        }
+        if (cell instanceof DataCell.TimeCell time) {
+            TimeValue model = time.value();
+            return value.setTime(
+                dev.flexconnect.odbc.proto.TimeValue.newBuilder()
                     .setHour(model.hour())
                     .setMinute(model.minute())
                     .setSecond(model.second())

@@ -3,6 +3,8 @@ using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Model;
 using ProtoDecimalValue = FlexConnect.Odbc.Proto.DecimalValue;
 using ProtoTimestampValue = FlexConnect.Odbc.Proto.TimestampValue;
+using ProtoDateValue = FlexConnect.Odbc.Proto.DateValue;
+using ProtoTimeValue = FlexConnect.Odbc.Proto.TimeValue;
 
 namespace FlexOdbc.Sidecar.CSharp.View;
 
@@ -65,6 +67,25 @@ public static class ResultProjection
                     Nanosecond = timestamp.Value.Nanosecond,
                 },
             }),
+            DataCell.DateCell date => NonNull(new Value
+            {
+                Date = new ProtoDateValue
+                {
+                    Year = date.Value.Year,
+                    Month = date.Value.Month,
+                    Day = date.Value.Day,
+                },
+            }),
+            DataCell.TimeCell time => NonNull(new Value
+            {
+                Time = new ProtoTimeValue
+                {
+                    Hour = time.Value.Hour,
+                    Minute = time.Value.Minute,
+                    Second = time.Value.Second,
+                    Nanosecond = time.Value.Nanosecond,
+                },
+            }),
             _ => throw new ArgumentOutOfRangeException(nameof(cell), cell, "unknown cell type"),
         };
     }
@@ -100,6 +121,17 @@ public static class ResultProjection
                     cell.Value.Timestamp.Minute,
                     cell.Value.Timestamp.Second,
                     cell.Value.Timestamp.Nanosecond)),
+            Value.KindOneofCase.Date => DataCell.FromDate(
+                new FlexOdbc.Sidecar.CSharp.Model.DateValue(
+                    cell.Value.Date.Year,
+                    cell.Value.Date.Month,
+                    cell.Value.Date.Day)),
+            Value.KindOneofCase.Time => DataCell.FromTime(
+                new FlexOdbc.Sidecar.CSharp.Model.TimeValue(
+                    cell.Value.Time.Hour,
+                    cell.Value.Time.Minute,
+                    cell.Value.Time.Second,
+                    cell.Value.Time.Nanosecond)),
             Value.KindOneofCase.Binary => DataCell.FromBinary(cell.Value.Binary.ToByteArray()),
             _ => DataCell.Null,
         };

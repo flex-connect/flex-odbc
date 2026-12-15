@@ -9,7 +9,7 @@
 //! bit `0`/`1`, a fixed-scale decimal, and `YYYY-MM-DD HH:MM:SS[.f...]` with
 //! the column's declared fractional precision.
 
-use flex_odbc_proto::{Cell, TimestampValue};
+use flex_odbc_proto::{Cell, DateValue, TimeValue, TimestampValue};
 
 use super::types::SQL_GUID;
 use super::value::SqlValue;
@@ -24,6 +24,10 @@ pub enum CharacterSource {
     Numeric,
     /// Bit data renders `"0"`/`"1"` and needs room for the terminator.
     Bit,
+    /// Date text has a 10-character whole form plus the terminator.
+    Date,
+    /// Time text has an 8-character whole form plus the terminator.
+    Time,
     /// Timestamp text has a 19-character whole form plus optional fraction.
     Timestamp,
     /// GUID data renders the 36-character canonical text and needs room for
@@ -44,6 +48,8 @@ pub fn render_sql_c_char(value: &SqlValue) -> Result<String, ConvertError> {
         SqlValue::Bit(bit) => Ok(if *bit { "true" } else { "false" }.to_owned()),
         SqlValue::Text(text) => Ok(text.clone()),
         SqlValue::Timestamp(timestamp) => render_timestamp(timestamp),
+        SqlValue::Date(date) => Ok(render_date_text(date)),
+        SqlValue::Time(time) => Ok(render_time_iso(time)),
         SqlValue::Binary(_) => Err(ConvertError::unsupported(
             "SQL_C_CHAR conversion for binary data is not supported",
         )),
@@ -131,6 +137,11 @@ pub fn render_character_text(
             render_timestamp_text(timestamp, column.decimal_digits)?,
             CharacterSource::Timestamp,
         )),
+        SqlValue::Date(date) => Ok((render_date_text(date), CharacterSource::Date)),
+        SqlValue::Time(time) => Ok((
+            render_time_text(time, column.decimal_digits),
+            CharacterSource::Time,
+        )),
         SqlValue::Binary(bytes) => {
             if column.type_code == i32::from(SQL_GUID) {
                 let text = guid::render_text(bytes).ok_or_else(|| {
@@ -184,6 +195,40 @@ pub fn render_timestamp_text(
         text.push_str(&fraction[..scale as usize]);
     }
     Ok(text)
+}
+
+/// The canonical date text: `YYYY-MM-DD`.
+pub fn render_date_text(date: &DateValue) -> String {
+    format!("{:04}-{:02}-{:02}", date.year, date.month, date.day)
+}
+
+/// The canonical time text: `HH:MM:SS` followed by a dot and exactly `scale`
+/// fractional digits when the column declares a fractional precision.
+/// Nanoseconds beyond `scale` are truncated (not rounded).
+pub fn render_time_text(time: &TimeValue, scale: i32) -> String {
+    let mut text = format!("{:02}:{:02}:{:02}", time.hour, time.minute, time.second);
+    let scale = scale.clamp(0, 9);
+    if scale > 0 {
+        let fraction = format!("{:09}", time.nanosecond);
+        text.push('.');
+        text.push_str(&fraction[..scale as usize]);
+    }
+    text
+}
+
+/// The fixture/producer time text: `HH:MM:SS`, plus a fraction trimmed to at
+/// least three digits when the nanosecond is nonzero.
+fn render_time_iso(time: &TimeValue) -> String {
+    let mut text = format!("{:02}:{:02}:{:02}", time.hour, time.minute, time.second);
+    if time.nanosecond != 0 {
+        let mut fraction = format!("{:09}", time.nanosecond);
+        while fraction.len() > 3 && fraction.ends_with('0') {
+            fraction.pop();
+        }
+        text.push('.');
+        text.push_str(&fraction);
+    }
+    text
 }
 
 /// Number of whole-value characters (sign plus integer digits) before the
@@ -248,7 +293,7 @@ fn render_timestamp(timestamp: &TimestampValue) -> Result<String, ConvertError> 
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::{DecimalValue, TimestampValue, Value, value};
+    use flex_odbc_proto::{DateValue, DecimalValue, TimeValue, TimestampValue, Value, value};
 
     use super::{ansi_part_boundary, cell_text, render_sql_c_char};
     use crate::odbc::convert::SqlValue;
@@ -339,6 +384,48 @@ mod tests {
         assert_eq!(
             render_sql_c_char(&SqlValue::Timestamp(timestamp(123_456_789))).as_deref(),
             Ok("2023-01-15T10:30:00.123456789Z")
+        );
+    }
+
+    fn date() -> DateValue {
+        DateValue {
+            year: 2023,
+            month: 1,
+            day: 15,
+        }
+    }
+
+    fn time(nanosecond: u32) -> TimeValue {
+        TimeValue {
+            hour: 10,
+            minute: 30,
+            second: 0,
+            nanosecond,
+        }
+    }
+
+    #[test]
+    fn dates_and_times_render_their_odbc_and_fixture_forms() {
+        assert_eq!(
+            render_sql_c_char(&SqlValue::Date(date())).as_deref(),
+            Ok("2023-01-15")
+        );
+        assert_eq!(
+            render_sql_c_char(&SqlValue::Time(time(0))).as_deref(),
+            Ok("10:30:00")
+        );
+        assert_eq!(
+            render_sql_c_char(&SqlValue::Time(time(123_456_700))).as_deref(),
+            Ok("10:30:00.1234567")
+        );
+        assert_eq!(super::render_time_text(&time(123_456_700), 0), "10:30:00");
+        assert_eq!(
+            super::render_time_text(&time(123_456_700), 7),
+            "10:30:00.1234567"
+        );
+        assert_eq!(
+            super::render_time_text(&time(123_456_700), 9),
+            "10:30:00.123456700"
         );
     }
 
