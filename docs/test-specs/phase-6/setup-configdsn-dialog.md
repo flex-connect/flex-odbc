@@ -243,7 +243,8 @@ impl SetupConfirm for ScriptedConfirm { /* ... */ }
 
 ```rust
 impl SetupEngine {
-    /// Existing signature, unchanged: no confirmation.
+    /// Existing signature, unchanged: no confirmation and no enumeration
+    /// service, so a provider `enumerate` action is answered as unsupported.
     pub fn run(
         &self,
         ini: &registry::OdbcIni,
@@ -251,19 +252,32 @@ impl SetupEngine {
         dialog: Option<&mut dyn SetupDialog>,
     ) -> Result<Outcome, EngineError>;
 
-    /// As `run`, plus the host-owned overwrite/remove confirmations.
+    /// As `run`, with the host service for a provider `enumerate` action.
+    pub fn run_with_enumerator(
+        &self,
+        ini: &registry::OdbcIni,
+        options: &RunOptions,
+        dialog: Option<&mut dyn SetupDialog>,
+        enumerator: &mut dyn Enumerator,
+    ) -> Result<Outcome, EngineError>;
+
+    /// As `run_with_enumerator`, plus the host-owned overwrite/remove
+    /// confirmations.
     pub fn run_with_confirm(
         &self,
         ini: &registry::OdbcIni,
         options: &RunOptions,
         dialog: Option<&mut dyn SetupDialog>,
         confirm: Option<&mut dyn SetupConfirm>,
+        enumerator: &mut dyn Enumerator,
     ) -> Result<Outcome, EngineError>;
 }
 ```
 
-`run` delegates to `run_with_confirm(..., None)`, so every existing call site
-and test is unchanged. The engine prompts only on **Add**: after the final
+`run` delegates to the engine body with an unsupported enumerator, so a
+provider that never asks for a list behaves exactly as before. The prompt and
+`ConfigDSN` paths pass their host enumerator
+(`docs/test-specs/phase-6/schema-enumeration.md`, "Frozen provider exchange"). The engine prompts only on **Add**: after the final
 name is known (dialog/provider/request), after `complete`/`validate` succeed,
 and before `write_dsn`, if the final name already exists in `options.scope`
 (`read_dsn_in`), it calls `confirm(Confirmation::Overwrite, name)`. A `false`
