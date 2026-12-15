@@ -139,14 +139,14 @@ public final class ColumnCatalog {
 
     private static String typeName(int typeCode) {
         return switch (typeCode) {
-            case SQL_INTEGER -> "int";
+            case SQL_INTEGER -> "integer";
             case SQL_SMALLINT -> "smallint";
-            case SQL_WVARCHAR -> "wvarchar";
+            case SQL_WVARCHAR -> "nvarchar";
             case SQL_VARCHAR -> "varchar";
             case SQL_TYPE_TIMESTAMP -> "timestamp";
             case SQL_DECIMAL -> "decimal";
             case SQL_BIT -> "bit";
-            case SQL_DOUBLE -> "double";
+            case SQL_DOUBLE -> "double precision";
             case SQL_FLOAT -> "float";
             default -> "unknown";
         };

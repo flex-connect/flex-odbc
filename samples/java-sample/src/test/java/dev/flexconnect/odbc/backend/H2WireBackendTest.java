@@ -1459,7 +1459,7 @@ class H2WireBackendTest {
         assertEquals("customers", rows.get(0).getCells(2).getValue().getText());
         assertEquals("customer_id", rows.get(0).getCells(3).getValue().getText());
         assertEquals(4, rows.get(0).getCells(4).getValue().getInteger());
-        assertEquals("int", rows.get(0).getCells(5).getValue().getText());
+        assertEquals("integer", rows.get(0).getCells(5).getValue().getText());
         assertEquals("NO", rows.get(0).getCells(17).getValue().getText());
     }
 
