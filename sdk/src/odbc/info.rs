@@ -247,10 +247,12 @@ fn defined_format(info_type: SQLUSMALLINT) -> Option<InfoFormat> {
         // SQLUINTEGER bitmask.
         8 | 43 | 44 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 62
         | 63 | 64 | 65 | 66 | 67 | 68 | 69 | 70 | 71 | 72 | 78 | 79 | 80 | 81 | 82 | 83 | 86
-        | 91 | 92 | 95 | 96 | 109 | 110 | 115 | 117 | 119 | 120 | 121 | 123 | 124 | 127 | 128
-        | 129 | 130 | 131 | 132 | 133 | 134 | 136 | 137 | 138 | 139 | 140 | 141 | 142 | 143
-        | 144 | 145 | 146 | 147 | 148 | 149 | 150 | 151 | 155 | 156 | 157 | 158 | 159 | 160
-        | 161 | 162 | 163 | 164 | 165 | 166 | 167 | 168 | 169 | 172 | 173 => InfoFormat::Integer,
+        | 91 | 92 | 95 | 96 | 109 | 110 | 115 | 117 | 119 | 120 | 121 | 122 | 123 | 124 | 125
+        | 126 | 127 | 128 | 129 | 130 | 131 | 132 | 133 | 134 | 136 | 137 | 138 | 139 | 140
+        | 141 | 142 | 143 | 144 | 145 | 146 | 147 | 148 | 149 | 150 | 151 | 155 | 156 | 157
+        | 158 | 159 | 160 | 161 | 162 | 163 | 164 | 165 | 166 | 167 | 168 | 169 | 172 | 173 => {
+            InfoFormat::Integer
+        }
         _ => return None,
     })
 }
@@ -460,11 +462,24 @@ mod tests {
     }
 
     #[test]
+    fn wide_conversion_information_types_are_uint_bitmasks() {
+        // SQL_CONVERT_WCHAR (122), SQL_CONVERT_WLONGVARCHAR (125), and
+        // SQL_CONVERT_WVARCHAR (126) are SQLUINTEGER bitmasks from the ODBC
+        // 3.0 block; an inapplicable type defaults to 0 at 4 bytes.
+        for info_type in [122, 125, 126] {
+            assert_eq!(defined_format(info_type), Some(InfoFormat::Integer));
+            let default = defined_format(info_type).unwrap().default_value();
+            assert_eq!(default, InfoValue::Integer(0));
+            assert_eq!(default.numeric_width(), Some(4));
+        }
+    }
+
+    #[test]
     fn catalog_matches_the_odbc_35_table() {
         let defined = (0..=u16::MAX)
             .filter(|info_type| defined_format(*info_type).is_some())
             .count();
-        assert_eq!(defined, 178);
+        assert_eq!(defined, 181);
         // ODBC 3.8 types are outside the ODBC 3.5 catalog.
         assert_eq!(defined_format(10023), None);
         assert_eq!(defined_format(10024), None);

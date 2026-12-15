@@ -3,7 +3,7 @@
 ## Reference
 
 - [SQLGetInfo function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
-  - refetched 2026-12-12; syntax, arguments, return codes, diagnostics, the
+  - refetched 2026-12-15; syntax, arguments, return codes, diagnostics, the
   character-vs-numeric buffer rules, the "Information Types" table, and the
   default values for unsupported or inapplicable information types.
 - [SQLGetData function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
@@ -16,10 +16,31 @@
   the `SQL_GD_*` bit values. The reference page states that the reserved and
   driver-specific ranges exist but gives no numeric boundary; the header values
   are the numeric source.
+- `microsoft/ODBC-Specification`, `Windows/inc/sqlext.h` - the ODBC 3.0 header
+  block's conversion InfoTypes that the Learn page omits or versions
+  early: `SQL_CONVERT_WCHAR` 122, `SQL_CONVERT_INTERVAL_DAY_TIME` 123,
+  `SQL_CONVERT_INTERVAL_YEAR_MONTH` 124, `SQL_CONVERT_WLONGVARCHAR` 125, and
+  `SQL_CONVERT_WVARCHAR` 126, each an `SQLUINTEGER` bitmask whose default is 0.
+  The header's 125 is `SQL_CONVERT_WLONGVARCHAR` and 126 is
+  `SQL_CONVERT_WVARCHAR`; an earlier task record had those two swapped, and
+  the header is authoritative. The same header places 122-126 in its ODBC 3.0
+  block and `SQL_CONVERT_GUID` 173 in its ODBC 3.5 block.
 
 The reference page named `appendixes/sqlgetinfo-information-types` in the
 task returns HTTP 404; the InfoType descriptions are on the function page's
 "Information Types" table, which is the source used here.
+
+**Reference-page gap.** The Learn "Information Types" table does not list the
+three W conversion InfoTypes (`SQL_CONVERT_WCHAR`,
+`SQL_CONVERT_WLONGVARCHAR`, `SQL_CONVERT_WVARCHAR`): its merged
+`SQL_CONVERT_*` row names 22 types, and the "Conversion Information" prose
+names 21 (it also omits `SQL_CONVERT_GUID`). This is a documentation omission,
+not a driver deviation; the values and the `SQLUINTEGER` format come from the
+ODBC 3.0 `sqlext.h` block, and the 0 default is the reference's default-value
+rule for an inapplicable `SQLUINTEGER` bitmask. The page's own `SQL_CVT_*`
+labels agree on the versions: `SQL_CVT_INTERVAL_DAY_TIME` and
+`SQL_CVT_INTERVAL_YEAR_MONTH` are ODBC 3.0 (the merged row's version cell says
+1.0), and `SQL_CVT_GUID` is ODBC 3.5.
 
 ANSI `SQLGetInfo` fixtures. `SQLGetInfoW` inherits the same InfoType
 classification through `info::get_info` and differs only in UTF-16LE output and
@@ -172,8 +193,10 @@ See "Reference-derived rules".
 
 One row per InfoType introduced in ODBC 1.0 through 3.5, including the
 deprecated ODBC 2.x types. The symbol, version, and output format are from the
-reference page's Information Types table; ODBC 2.0 alias names that share one
-numeric value are merged into the ODBC 3.x row. The numeric value is from the
+reference page's Information Types table, except the three W conversion types
+(122, 125, 126) that the table omits; their value, version, and format come
+from the ODBC 3.0 `sqlext.h` block (see Reference). ODBC 2.0 alias names that
+share one numeric value are merged into the ODBC 3.x row. The numeric value is from the
 `windows-sys` 0.61.2 crate's `Windows.Win32.System.Search` module, whose
 constants are generated from the Windows SDK 10.0.26100.0 `um/sql.h` /
 `um/sqlext.h` (`pub const SQL_<NAME>: u32 = <value>u32;`). An alias takes its
@@ -181,13 +204,19 @@ canonical 3.x symbol's value.
 
 **Numeric verification.** Every symbol in the table is present in the
 windows-sys-generated constants, and the values agree with the capture tool's
-`Odbc32.cs` and the captured scenarios. Do not change a row without changing
-the header-backed source.
+`Odbc32.cs` and the captured scenarios, except the three W conversion ids
+(122, 125, 126) added by the 2026-12-15 audit: their values come from the
+ODBC 3.0 `sqlext.h` block in the Reference, no capture scenario covers them,
+and `Odbc32.cs` defines no `SQL_CONVERT_*` constant. Do not change a row
+without changing the header-backed source.
 
 Output-format legend: `Y/N char` = character string whose only values are
 `"Y"`/`"N"`; `other char` = any other character string; `UINTEGER bitmask`;
 `UINTEGER binary`; `plain UINTEGER` = an `SQLUINTEGER` value that is not a
-bitmask (including enumerated values); `SQLULEN`.
+bitmask (including enumerated values); `SQLULEN`; `INTEGER bitmask` = the
+reference's `SQLINTEGER` bitmask named only by `SQL_POS_OPERATIONS` (signed
+32-bit; the host maps it to the same `InfoFormat::Integer`, so the default is
+the same 4-byte zero as for an unsigned bitmask).
 
 | InfoType (ODBC 2.0 alias) | InfoType # | Introduced | Output format |
 |---|---|---|---|
@@ -213,14 +242,14 @@ bitmask (including enumerated values); `SQLULEN`.
 | `SQL_CONVERT_BINARY` | 54 | 1.0 | UINTEGER bitmask |
 | `SQL_CONVERT_BIT` | 55 | 1.0 | UINTEGER bitmask |
 | `SQL_CONVERT_CHAR` | 56 | 1.0 | UINTEGER bitmask |
-| `SQL_CONVERT_GUID` | 173 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_GUID` | 173 | 3.5 | UINTEGER bitmask |
 | `SQL_CONVERT_DATE` | 57 | 1.0 | UINTEGER bitmask |
 | `SQL_CONVERT_DECIMAL` | 58 | 1.0 | UINTEGER bitmask |
 | `SQL_CONVERT_DOUBLE` | 59 | 1.0 | UINTEGER bitmask |
 | `SQL_CONVERT_FLOAT` | 60 | 1.0 | UINTEGER bitmask |
 | `SQL_CONVERT_INTEGER` | 61 | 1.0 | UINTEGER bitmask |
-| `SQL_CONVERT_INTERVAL_YEAR_MONTH` | 124 | 1.0 | UINTEGER bitmask |
-| `SQL_CONVERT_INTERVAL_DAY_TIME` | 123 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_INTERVAL_DAY_TIME` | 123 | 3.0 | UINTEGER bitmask |
+| `SQL_CONVERT_INTERVAL_YEAR_MONTH` | 124 | 3.0 | UINTEGER bitmask |
 | `SQL_CONVERT_LONGVARBINARY` | 71 | 1.0 | UINTEGER bitmask |
 | `SQL_CONVERT_LONGVARCHAR` | 62 | 1.0 | UINTEGER bitmask |
 | `SQL_CONVERT_NUMERIC` | 63 | 1.0 | UINTEGER bitmask |
@@ -231,6 +260,9 @@ bitmask (including enumerated values); `SQLULEN`.
 | `SQL_CONVERT_TINYINT` | 68 | 1.0 | UINTEGER bitmask |
 | `SQL_CONVERT_VARBINARY` | 69 | 1.0 | UINTEGER bitmask |
 | `SQL_CONVERT_VARCHAR` | 70 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_WCHAR` | 122 | 3.0 | UINTEGER bitmask |
+| `SQL_CONVERT_WLONGVARCHAR` | 125 | 3.0 | UINTEGER bitmask |
+| `SQL_CONVERT_WVARCHAR` | 126 | 3.0 | UINTEGER bitmask |
 | `SQL_CONVERT_FUNCTIONS` | 48 | 1.0 | UINTEGER bitmask |
 | `SQL_CORRELATION_NAME` | 74 | 1.0 | SQLUSMALLINT |
 | `SQL_CREATE_ASSERTION` | 127 | 3.0 | UINTEGER bitmask |
@@ -328,7 +360,7 @@ bitmask (including enumerated values); `SQLULEN`.
 | `SQL_OUTER_JOINS` | 38 | 1.0 | other char |
 | `SQL_PARAM_ARRAY_ROW_COUNTS` | 153 | 3.0 | plain UINTEGER |
 | `SQL_PARAM_ARRAY_SELECTS` | 154 | 3.0 | plain UINTEGER |
-| `SQL_POS_OPERATIONS` | 79 | 2.0 | UINTEGER bitmask |
+| `SQL_POS_OPERATIONS` | 79 | 2.0 | INTEGER bitmask |
 | `SQL_POSITIONED_STATEMENTS` (deprecated) | 80 | 2.0 | UINTEGER bitmask |
 | `SQL_PROCEDURE_TERM` | 40 | 1.0 | other char |
 | `SQL_PROCEDURES` | 21 | 1.0 | Y/N char |
@@ -370,7 +402,7 @@ bitmask (including enumerated values); `SQLULEN`.
 | `SQL_USER_NAME` | 47 | 1.0 | other char |
 | `SQL_XOPEN_CLI_YEAR` | 10000 | 3.0 | other char |
 
-Row count: 178.
+Row count: 181.
 
 ### Not defined by 3.5 (HY096)
 
@@ -535,8 +567,10 @@ Values recorded for reference only (never matched):
 - **Defined InfoTypes.** The host needs a catalog of the ODBC 3.5 information
   types with their ODBC version and output format, keyed by the numeric values
   in `um/sql.h`/`um/sqlext.h`. The reference page's "Information Types" table
-  is the source for the version and format; the coder fetches the page only if
-  the digest leaves a question open.
+  is the source for the version and format, except the three W conversion
+  types (122, 125, 126), which the page omits and the ODBC 3.0 header block
+  defines (see Reference); the coder fetches the page only if the digest
+  leaves a question open. The audited catalog is 181 ids.
 - **Output formats.** `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DBMS_NAME`,
   `SQL_DBMS_VER`, and `SQL_DRIVER_ODBC_VER` are null-terminated character
   strings. `SQL_MAX_CONCURRENT_ACTIVITIES` and `SQL_ACTIVE_STATEMENTS` are
@@ -606,6 +640,11 @@ Values recorded for reference only (never matched):
   is `["return"]` only, so the host's new `"03.50"` answer does not disturb the
   captured `"03.52"` (SQL Server's value); the client-simulator also does not
   compare `SQLGetInfo` text. No `PENDING_REPLAY` entry is added.
+- **This fixture adds no scenario and no `PENDING_REPLAY` entry.** The
+  InfoType catalog audit is host-local: there is no capture for InfoTypes 122,
+  125, or 126, the golden flex/portable set and the pinned
+  `replayable_scenarios_are_the_expected_set` list are unchanged, and the
+  catalog is pinned by the unit and ABI tests below.
 - **No PENDING_REPLAY entries removed.** `get_info_invalid_info_type` and
   `get_info_driver_specific_info_type` are already golden.
 - **Mock/sidecar.** `SQL_DBMS_NAME`/`SQL_DBMS_VER` are forwarded; the mock
@@ -715,6 +754,33 @@ capture cannot portably assert:
   `SQL_ERROR`/`HY090` (numeric output and a null `InfoValuePtr` ignore it);
   null connection handle -> `SQL_INVALID_HANDLE`.
 
+### InfoType catalog audit tests (this fixture)
+
+This fixture is host-local: no capture, baseline, proto, mock, sample, or
+`ScenarioDefinition` changes, so the replay set and counts are unchanged. The
+coder must add or update exactly these tests:
+
+- `sdk/src/odbc/info.rs::wide_conversion_information_types_are_uint_bitmasks` -
+  new unit test. `defined_format(122)`, `defined_format(125)`, and
+  `defined_format(126)` are each `Some(InfoFormat::Integer)`;
+  `defined_format(info_type).unwrap().default_value()` is
+  `InfoValue::Integer(0)` and `numeric_width()` is `Some(4)`. These three ids
+  currently fall through to `range_error` and answer `HY096`.
+- `sdk/src/odbc/info.rs::catalog_matches_the_odbc_35_table` - update only: the
+  filtered `defined` count is **181** (178 + 122/125/126). Keep the three
+  `assert_eq!(defined_format(10023/10024/10025), None)` assertions: the ODBC
+  3.8 types stay outside the 3.5 catalog.
+- `sdk/abi-tests/tests/connect.rs::get_info_through_the_dll` - extend the
+  existing test right after the InfoType 81 block, reusing its `numeric`
+  buffer and `length`. For each of InfoType 122, 125, and 126:
+  `get_info(dbc, info_type, numeric.as_mut_ptr().cast(), 0, &mut length)` ->
+  `SQL_SUCCESS`, `length == 4`, and `&numeric[..4] == &0u32.to_le_bytes()`.
+  Then pin the boundary with InfoType 180 -> `SQL_ERROR` and
+  `diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc) == *b"HY096"` (an
+  ODBC-reserved, ODBC 3.5-undefined id; it contrasts with 122/125/126, which
+  are now `SQL_SUCCESS`). The existing `numeric` buffer is 8 bytes, so the
+  4-byte read needs no new buffer.
+
 ## Conflicts / pending
 
 - **`SQL_DRIVER_ODBC_VER`: capture is `"03.52"`, host is `"03.50"`.** The
@@ -790,3 +856,24 @@ capture cannot portably assert:
   `SQL_SEARCH_PATTERN_ESCAPE` `\`, `SQL_MAX_DRIVER_CONNECTIONS` 0,
   `SQL_STRING_FUNCTIONS` 5242879, `SQL_ASYNC_MODE` 2, and `SQL_DRIVER_HDBC`
   2689641324720 are recorded but never asserted.
+- **The W conversion InfoTypes are a reference-page gap, not a deviation.**
+  A 2026-12-15 Power BI ODBC DM trace showed `SQLGetInfoW` returning `HY096`
+  for InfoTypes 122, 125, and 126 (12 times each) because `defined_format`
+  omitted them, while InfoType 180 legitimately returned `HY096`. The ODBC 3.0
+  header block defines 122 (`SQL_CONVERT_WCHAR`), 125
+  (`SQL_CONVERT_WLONGVARCHAR`), and 126 (`SQL_CONVERT_WVARCHAR`) as
+  `SQLUINTEGER` bitmasks with default 0; the Learn "Information Types" table
+  and its "Conversion Information" prose omit them. The host follows the
+  header/reference definition: `SQL_SUCCESS`, `SQLUINTEGER` 0, `StringLengthPtr`
+  4. No capture scenario exists for these ids, so there is no baseline or
+  `PENDING_REPLAY` change.
+- **Audited version cells.** The reference page's merged `SQL_CONVERT_*` row
+  is labeled 1.0, but its own `SQL_CVT_*` labels make
+  `SQL_CONVERT_INTERVAL_DAY_TIME` 123 and `SQL_CONVERT_INTERVAL_YEAR_MONTH`
+  124 ODBC 3.0 and `SQL_CONVERT_GUID` 173 ODBC 3.5; the header block agrees.
+  The table now records 3.0/3.0/3.5. The page also describes
+  `SQL_POS_OPERATIONS` 79 as an `SQLINTEGER` bitmask; the default is still a
+  4-byte zero, so the host keeps `InfoFormat::Integer` and only the table
+  label changes.
+- **Audit result.** Added 122, 125, 126; removed none; no other of the 178
+  rows is misclassified. Catalog size 181, matching the test count.
