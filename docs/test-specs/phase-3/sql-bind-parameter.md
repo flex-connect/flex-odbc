@@ -26,6 +26,16 @@
   https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-time?view=sql-server-ver17
 - C to SQL: Timestamp:
   https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-timestamp?view=sql-server-ver17
+- C to SQL: GUID:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-guid?view=sql-server-ver17
+- C to SQL: Year-Month Intervals:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-year-month-intervals?view=sql-server-ver17
+- C to SQL: Day-Time Intervals:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-day-time-intervals?view=sql-server-ver17
+- SQL to C: Year-Month Intervals:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-year-month-intervals?view=sql-server-ver17
+- SQL to C: Day-Time Intervals:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-day-time-intervals?view=sql-server-ver17
 - Numeric Literal Syntax:
   https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/numeric-literal-syntax?view=sql-server-ver17
 - Rules for Conversions:
@@ -671,6 +681,118 @@ When timestamp C data is converted to character SQL data, the resulting characte
 
 The driver ignores the length/indicator value when converting data from the timestamp C data type and assumes that the size of the data buffer is the size of the timestamp C data type. The length/indicator value is passed in the *StrLen\_or\_Ind* argument in **SQLPutData** and in the buffer specified with the *StrLen\_or\_IndPtr* argument in **SQLBindParameter**. The data buffer is specified with the *DataPtr* argument in **SQLPutData** and the *ParameterValuePtr* argument in **SQLBindParameter**."
 
+### C to SQL: GUID — conversion table
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-guid?view=sql-server-ver17.
+
+"The identifier for the GUID ODBC C data type is:
+
+SQL\_C\_GUID
+
+The following table shows the ODBC SQL data types to which GUID C data may be converted. For an explanation of the columns and terms in the table, see [Converting Data from C to SQL Data Types](converting-data-from-c-to-sql-data-types)."
+
+| SQL type identifier | Test | SQLSTATE |
+| --- | --- | --- |
+| SQL\_CHAR | Column byte length &gt;= 36 | n/a |
+| SQL\_VARCHAR | Column byte length &lt; 36 | 22001 |
+| SQL\_LONGVARCHAR | Data value is not a valid GUID | 22018 |
+| SQL\_WCHAR | Column character length &gt;= 36 | n/a |
+| SQL\_WVARCHAR | Column character length &lt; 36 | 22001 |
+| SQL\_WLONGVARCHAR | Data value is not a valid GUID | 22018 |
+| SQL\_GUID | None[a] | n/a |
+
+[a] All hexadecimal values are valid as a GUID.
+
+The function-specific table above names all six character SQL types and
+`SQL_GUID` as legal GUID targets. The generic C Data Types footnote [k]
+("SQL\_C\_GUID can be converted only to SQL\_CHAR or SQL\_WCHAR") conflicts
+with it; the function-specific table governs, so the variable character forms
+and `SQL_GUID` are defined pairs.
+
+"The driver ignores the length/indicator value when converting data from the GUID C data type and assumes that the size of the data buffer is the size of the GUID C data type. The length/indicator value is passed in the *StrLen\_or\_Ind* argument in **SQLPutData** and in the buffer specified with the *StrLen\_or\_IndPtr* argument in **SQLBindParameter**. The data buffer is specified with the *DataPtr* argument in **SQLPutData** and the *ParameterValuePtr* argument in **SQLBindParameter**."
+
+### C to SQL: Year-Month Intervals — conversion table
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-year-month-intervals?view=sql-server-ver17.
+
+"The identifiers for the year-month interval ODBC C data types are:
+
+SQL\_C\_INTERVAL\_MONTH SQL\_C\_INTERVAL\_YEAR SQL\_C\_INTERVAL\_YEAR\_TO\_MONTH
+
+The following table shows the ODBC SQL data types to which year-month interval C data may be converted. For an explanation of the columns and terms in the table, see [Converting Data from C to SQL Data Types](converting-data-from-c-to-sql-data-types)."
+
+| SQL type identifier | Test | SQLSTATE |
+| --- | --- | --- |
+| SQL\_CHAR[a] SQL\_VARCHAR[a] SQL\_LONGVARCHAR[a] | Column byte length &gt;= Character byte length Column byte length &lt; Character byte length[a] Data value is not a valid interval literal | n/a 22001 22015 |
+| SQL\_WCHAR[a] SQL\_WVARCHAR[a] SQL\_WLONGVARCHAR[a] | Column character length &gt;= Character length of data Column character length &lt; Character length of data[a] Data value is not a valid interval literal | n/a 22001 22015 |
+| SQL\_TINYINT[b] SQL\_SMALLINT[b] SQL\_INTEGER[b] SQL\_BIGINT[b] SQL\_NUMERIC[b] SQL\_DECIMAL[b] | Conversion of a single-field interval did not result in truncation of whole digits Conversion resulted in truncation of whole digits | n/a 22003 |
+| SQL\_INTERVAL\_MONTH SQL\_INTERVAL\_YEAR SQL\_INTERVAL\_YEAR\_TO\_MONTH | Data value was converted without truncation of any fields One or more fields of data value were truncated during conversion | n/a 22015 |
+
+[a] All C interval data types can be converted to a character data type.
+
+[b] If the type field in the interval structure is such that the interval is a single field (SQL\_YEAR or SQL\_MONTH), the interval C type can be converted to any exact numeric (SQL\_TINYINT, SQL\_SMALLINT, SQL\_INTEGER, SQL\_BIGINT, SQL\_DECIMAL, or SQL\_NUMERIC).
+
+The default conversion of an interval C type is to the corresponding year-month interval SQL type.
+
+### C to SQL: Day-Time Intervals — conversion table
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-day-time-intervals?view=sql-server-ver17.
+
+"The identifiers for the day-time interval ODBC C data types are:
+
+SQL\_C\_INTERVAL\_DAY
+
+SQL\_C\_INTERVAL\_HOUR
+
+SQL\_C\_INTERVAL\_MINUTE
+
+SQL\_C\_INTERVAL\_SECOND
+
+SQL\_C\_INTERVAL\_DAY\_TO\_HOUR
+
+SQL\_C\_INTERVAL\_DAY\_TO\_MINUTE
+
+SQL\_C\_INTERVAL\_DAY\_TO\_SECOND
+
+SQL\_C\_INTERVAL\_HOUR\_TO\_MINUTE
+
+SQL\_C\_INTERVAL\_HOUR\_TO\_SECOND
+
+SQL\_C\_INTERVAL\_MINUTE\_TO\_SECOND
+
+The following table shows the ODBC SQL data types to which interval C data may be converted. For an explanation of the columns and terms in the table, see [Converting Data from C to SQL Data Types](converting-data-from-c-to-sql-data-types)."
+
+| SQL type identifier | Test | SQLSTATE |
+| --- | --- | --- |
+| SQL\_CHAR[a] SQL\_VARCHAR[a] SQL\_LONGVARCHAR[a] | Column byte length &gt;= Character byte length Column byte length &lt; Character byte length[a] Data value is not a valid interval literal | n/a 22001 22015 |
+| SQL\_WCHAR[a] SQL\_WVARCHAR[a] SQL\_WLONGVARCHAR[a] | Column character length &gt;= Character length of data Column character length &lt; Character length of data[a] Data value is not a valid interval literal | n/a 22001 22015 |
+| SQL\_TINYINT[b] SQL\_SMALLINT[b] SQL\_INTEGER[b] SQL\_BIGINT[b] SQL\_NUMERIC[b] SQL\_DECIMAL[b] | Conversion of a single-field interval did not result in truncation of whole digits Conversion resulted in truncation of whole digits | n/a 22003 |
+| SQL\_INTERVAL\_DAY SQL\_INTERVAL\_HOUR SQL\_INTERVAL\_MINUTE SQL\_INTERVAL\_SECOND SQL\_INTERVAL\_DAY\_TO\_HOUR SQL\_INTERVAL\_DAY\_TO\_MINUTE SQL\_INTERVAL\_DAY\_TO\_SECOND SQL\_INTERVAL\_HOUR\_TO\_MINUTE SQL\_INTERVAL\_HOUR\_TO\_SECOND SQL\_INTERVAL\_MINUTE\_TO\_SECOND | Data value was converted without truncation of any fields One or more fields of data value were truncated during conversion | n/a 22015 |
+
+[a] All C interval data types can be converted to a character data type.
+
+[b] If the type field in the interval structure is such that the interval is a single field (SQL\_DAY, SQL\_HOUR, SQL\_MINUTE, or SQL\_SECOND), the interval C type can be converted to any exact numeric (SQL\_TINYINT, SQL\_SMALLINT, SQL\_INTEGER, SQL\_BIGINT, SQL\_DECIMAL, or SQL\_NUMERIC).
+
+The default conversion of an interval C type is to the corresponding day-time interval SQL type.
+
+An interval C source therefore has character, single-field exact numeric, and
+interval targets only. An approximate target is not in either table, and a
+multi-field C interval has no exact numeric target (footnote [b] is limited to
+a single-field interval structure).
+
+### SQL to C: Day-Time Intervals — interval SQL source to exact numeric
+
+Verbatim excerpt from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-day-time-intervals?view=sql-server-ver17.
+
+| C type identifier | Test | \**TargetValuePtr* | \**StrLen\_or\_IndPtr* | SQLSTATE |
+| --- | --- | --- | --- | --- |
+| SQL\_C\_STINYINT[b] SQL\_C\_UTINYINT[b] SQL\_C\_USHORT[b] SQL\_C\_SHORT[b] SQL\_C\_SLONG[b] SQL\_C\_ULONG[b] SQL\_C\_NUMERIC[b] SQL\_C\_BIGINT[b] | Interval precision was a single field and the data was converted without truncation Interval precision was a single field and truncated fractional Interval precision was a single field and truncated whole Interval precision was not a single field | Data Truncated data Truncated data Undefined | Size of the C data type Length of data Length of data Size of the C data type | n/a 01S07 22003 07006 |
+
+[b] If the interval precision is a single field (one of DAY, HOUR, MINUTE, or SECOND), the interval SQL type can be converted to any exact numeric (SQL\_C\_STINYINT, SQL\_C\_UTINYINT, SQL\_C\_USHORT, SQL\_C\_SHORT, SQL\_C\_SLONG, SQL\_C\_ULONG, or SQL\_C\_NUMERIC).
+
+The reverse direction states the same boundary explicitly: an exact numeric
+target is `07006` when "Interval precision was not a single field".
+
 ### C Data Types — datetime structures, 2.x names, and SQL_C_GUID
 
 Verbatim excerpts from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver17.
@@ -782,12 +904,12 @@ before the execute request is built, so a rejected parameter sends no frame.
 
 ## Frozen C-to-SQL input-conversion matrix
 
-This section freezes the reference contract for the input-conversion pairs
-`SQLBindParameter` still answers `HYC00` today. The "Resolved input-conversion
-rules" above keep their character-to-exact-numeric and character-to-timestamp
-resolutions unchanged; this section adds the date/time SQL targets,
-approximate-to-decimal, and binary values. It is a host-local spec only: no
-capture, implementation, baseline, or mock change is made here.
+This section freezes the reference contract for the `SQLBindParameter`
+input-conversion pairs. The "Resolved input-conversion rules" above keep their
+character-to-exact-numeric and character-to-timestamp resolutions unchanged;
+this section covers the date/time SQL targets, approximate-to-decimal, binary
+values, GUID, and the interval families. It is a host-local spec: no capture,
+baseline, or mock change belongs to it.
 
 The governing contract is the input-conversion contract above: the tables "describe
 how the driver or data source converts data sent to the data source; drivers are
@@ -800,8 +922,9 @@ returned." (Converting Data from C to SQL Data Types.)
 - The governing table is selected by the C source type (`ValueType`): the numeric
   C types use C to SQL: Numeric, `SQL_C_BINARY` uses C to SQL: Binary,
   `SQL_C_TYPE_DATE` uses C to SQL: Date, `SQL_C_TYPE_TIME` uses C to SQL: Time,
-  `SQL_C_TYPE_TIMESTAMP` uses C to SQL: Timestamp, and `SQL_C_CHAR`/`SQL_C_WCHAR`
-  use C to SQL: Character (digested above).
+  `SQL_C_TYPE_TIMESTAMP` uses C to SQL: Timestamp, `SQL_C_GUID` uses C to SQL:
+  GUID, the year-month and day-time interval C types use their interval tables,
+  and `SQL_C_CHAR`/`SQL_C_WCHAR` use C to SQL: Character (digested above).
 - Within a table the rows are the mutually exclusive outcomes of one test; exactly
   one row applies.
 - ODBC 2.x names share the same rows and behavior:
@@ -809,10 +932,8 @@ returned." (Converting Data from C to SQL Data Types.)
     are the ODBC 2.x C identifiers for the same data types that
     `SQL_C_TYPE_DATE` (91), `SQL_C_TYPE_TIME` (92), and `SQL_C_TYPE_TIMESTAMP`
     (93) name in ODBC 3.x. They are distinct values, not aliases: the driver
-    must map 9/10/11 to the same conversion rows and behavior as 91/92/93. The
-    host currently defines only the 3.x values, so a 2.x C identifier is
-    `HY003` (unknown application buffer type) today; the follow-up adds 9/10/11
-    to the known C types.
+    maps 9/10/11 by argument position to the same conversion rows and behavior
+    as 91/92/93.
   - SQL types: `SQL_DATE` (9), `SQL_TIME` (10), and `SQL_TIMESTAMP` (11) are the
     ODBC 2.x concise names for the data types that `SQL_TYPE_DATE` (91),
     `SQL_TYPE_TIME` (92), and `SQL_TYPE_TIMESTAMP` (93) name; they use the same
@@ -823,6 +944,11 @@ returned." (Converting Data from C to SQL Data Types.)
     SQL_TIMESTAMP`. The driver interprets 9/10/11 by argument position: as
     `ValueType` they are the 2.x C types, and as `ParameterType` they are the
     2.x concise SQL types.
+  - The C to SQL: Numeric table also names the 2.x numeric C identifiers
+    `SQL_C_LONG` (4), `SQL_C_SHORT` (5), and `SQL_C_TINYINT` (-6). This host's
+    known-C-type set is the 3.x family (`SQL_C_SLONG` -16, `SQL_C_SSHORT` -15,
+    `SQL_C_STINYINT` -26), so the exact-numeric conversion cases use those; the
+    2.x numeric aliases are a separate known-C-type gap.
 - Where the generic "Rules for Conversions" page conflicts with a
   function-specific C-to-SQL table, the function-specific table governs. The
   already-resolved exact-numeric `22001` case is one instance (the C to SQL Data
@@ -856,15 +982,23 @@ applied.
   C source type's table, the pair is undefined: `07006`. Examples:
   `SQL_C_TYPE_DATE -> SQL_TYPE_TIME`, `SQL_C_TYPE_TIME -> SQL_TYPE_DATE`,
   `SQL_C_TYPE_DATE -> SQL_INTEGER`, `SQL_C_GUID -> SQL_INTEGER`,
-  `SQL_C_NUMERIC -> SQL_TYPE_DATE`, `SQL_C_BINARY -> SQL_GUID`, and
+  `SQL_C_NUMERIC -> SQL_TYPE_DATE`, `SQL_C_BINARY -> SQL_GUID`,
   `SQL_C_FLOAT`/`SQL_C_DOUBLE -> SQL_INTERVAL_*` (footnote [a] limits interval
-  targets to exact numeric C types). A pair that is defined is never `07006`.
-- **Deferred pair -> `HYC00`.** `HYC00` is used only for a pair this slice
-  defers: `SQL_C_NUMERIC`, `SQL_C_GUID` (its defined `SQL_CHAR`/`SQL_WCHAR`
-  pairs), interval C/SQL types, and any defined pair not implemented. `HYC00`
+  targets to exact numeric C types), `SQL_C_LONG -> SQL_INTERVAL_DAY_TO_SECOND`
+  (an exact numeric source has only the six single-field interval targets), and
+  `SQL_C_INTERVAL_DAY_TO_SECOND -> SQL_REAL`/`SQL_INTEGER` (an interval C
+  source has character, interval, and single-field exact numeric targets). A
+  pair that is defined is never `07006`.
+- **Deferred pair -> `HYC00`.** `HYC00` is used only for a defined pair this
+  slice defers: `SQL_C_NUMERIC`, `SQL_C_GUID` (its six character targets and
+  `SQL_GUID`), the interval C/SQL types, character-to-binary,
+  character-to-interval, and exact-numeric-to-single-field-interval. `HYC00`
   must not stand in for `07006`; a deferred C source still answers `07006` for a
   target outside its table. Data-at-execution is an input mode, not a deferred
-  pair: it enters `SQL_NEED_DATA` and is implemented.
+  pair: the assembled value enters the same family check at the final
+  `SQLParamData` and a rejected pair sends no frame. `SQLPutData` ignores the
+  length for a fixed C type and reads its size (`sizeof(SQL_NUMERIC_STRUCT)` is
+  19 bytes), so the pair check produces the SQLSTATE, not the chunk decode.
 - **Character source (`SQL_C_CHAR`/`SQL_C_WCHAR`)** (C to SQL: Character, already
   digested):
   - invalid date/time/timestamp text, including an invalid calendar field ->
@@ -902,7 +1036,10 @@ applied.
   optionally return `SQL_SUCCESS_WITH_INFO`/`01S07`); truncation of whole digits
   -> `22003`; a value outside the target's range -> `22003`. Numeric -> BIT
   follows its row (0 or 1 -> `n/a`; between 0 and 2 but not 1 -> `22001`; below 0
-  or at least 2 -> `22003`).
+  or at least 2 -> `22003`). An interval target is defined only for the six
+  single-field interval SQL types and only for an exact numeric C source
+  (footnote [a]); an approximate source or a multi-field interval target is
+  `07006`.
 - **Character source -> exact numeric**: the already-resolved rule governs
   (fractional or whole-digit loss -> `22001`, non-literal -> `22018`,
   out-of-domain -> `22003`).
@@ -915,50 +1052,63 @@ applied.
     "SQL data length"; this host defines it as the corresponding C structure
     size (6 bytes for date and time, 16 for timestamp, and the fixed numeric
     width otherwise). That choice is driver-defined, not a reference rule.
+- **Interval source (`SQL_C_INTERVAL_*`)** (C to SQL: Year-Month and Day-Time
+  Intervals): character, single-field exact numeric, and interval targets only.
+  An approximate target is `07006`, and a multi-field C interval has no exact
+  numeric target (`07006`); every defined interval-source pair is deferred to
+  `HYC00` in this slice.
 
 ### Implemented versus deferred pairs mapped to the current host state
 
-The host (`sdk/src/odbc/convert/parameter.rs`) currently answers `HYC00` for:
-`SQL_C_TYPE_DATE`/`SQL_C_TYPE_TIME`, `SQL_C_BINARY`, `SQL_C_NUMERIC`,
-`SQL_C_GUID`, the interval C types, the `SQL_TYPE_DATE`/`SQL_TYPE_TIME`/
-`SQL_DATE`/`SQL_TIME` targets, the binary SQL targets, and
-approximate-to-decimal. The 2.x C identifiers `SQL_C_DATE`/`SQL_C_TIME`/
-`SQL_C_TIMESTAMP` (9/10/11) are not in the known-C-type set, so
-`SQLBindParameter` rejects them with `HY003` before conversion; the follow-up
-adds 9/10/11 to the known C types.
+The shipped input-conversion slice (`sdk/src/odbc/convert/parameter.rs`) runs
+the family check first: an undefined pair is `07006`, and `HYC00` applies only
+to a defined pair the slice defers.
 
-The follow-up implementation slice implements the following frozen rows:
+Implemented pairs:
 
-- date/time SQL targets from character and temporal sources:
-  `SQL_C_CHAR`/`SQL_C_WCHAR -> SQL_TYPE_DATE`/`SQL_TYPE_TIME`/`SQL_TYPE_TIMESTAMP`
-  (and the 2.x concise SQL names), and
-  `SQL_C_TYPE_DATE`/`SQL_C_TYPE_TIME`/`SQL_C_TYPE_TIMESTAMP` (and the 2.x C
-  names) -> the date/time/timestamp targets and to the character targets (the
-  timestamp -> character direction already exists; date/time -> character is
-  added);
-- approximate-to-decimal: `SQL_C_FLOAT`/`SQL_C_DOUBLE -> SQL_DECIMAL`/
-  `SQL_NUMERIC`;
-- binary values: `SQL_C_BINARY -> SQL_BINARY`/`SQL_VARBINARY`/
-  `SQL_LONGVARBINARY`, to the character targets, and to the fixed numeric, bit,
-  date, time, and timestamp targets.
+- character sources (`SQL_C_CHAR`/`SQL_C_WCHAR`) to the character, exact
+  numeric, approximate numeric, bit, date, time, and timestamp targets (the
+  exact-numeric and timestamp rows resolve as in "Resolved input-conversion
+  rules");
+- approximate (`SQL_C_FLOAT`/`SQL_C_DOUBLE`) to exact numeric;
+- binary (`SQL_C_BINARY`) to the binary, character, fixed numeric, bit, date,
+  time, and timestamp targets;
+- temporal structures (`SQL_C_TYPE_DATE`/`SQL_C_TYPE_TIME`/
+  `SQL_C_TYPE_TIMESTAMP`, and the ODBC 2.x C identifiers `SQL_C_DATE`/
+  `SQL_C_TIME`/`SQL_C_TIMESTAMP`, which map by argument position) to the
+  date/time/timestamp and character targets.
 
-Still deferred to `HYC00`: `SQL_C_NUMERIC`, `SQL_C_GUID`, interval C and SQL
-types, character-to-binary (`SQL_C_CHAR`/`SQL_C_WCHAR ->
-`SQL_BINARY`/`SQL_VARBINARY`/`SQL_LONGVARBINARY`, a defined row that is not in
-the implement list), and any defined pair not implemented. Every undefined pair
-is `07006`, including for a deferred C source. Data-at-execution is not in this
-list; it is implemented (`SQL_NEED_DATA`).
+Deferred to `HYC00` (defined pairs this slice does not implement):
 
-### Frozen-matrix conformance cases (follow-up implementation slice)
+- every defined `SQL_C_NUMERIC` pair;
+- every defined `SQL_C_GUID` pair: the six character targets and `SQL_GUID`;
+- every defined interval C-source pair: the character targets, the exact
+  numeric targets for a single-field interval, and the interval targets;
+- character sources to the binary and interval SQL targets;
+- exact numeric sources to the single-field interval SQL targets.
+
+Every undefined pair is `07006`, never `HYC00`, including for a deferred C
+source: a GUID target outside the six character types and `SQL_GUID`
+(`SQL_C_GUID -> SQL_INTEGER`), `SQL_C_NUMERIC -> SQL_TYPE_DATE`, an exact
+numeric source to a multi-field interval SQL target (`SQL_C_LONG ->
+SQL_INTERVAL_DAY_TO_SECOND`), and an interval C source to an approximate target
+or, when the C interval is multi-field, to an exact numeric target
+(`SQL_C_INTERVAL_DAY_TO_SECOND -> SQL_REAL`/`SQL_INTEGER`).
+
+Data-at-execution is an input mode, not a deferred pair: the assembled value
+enters the same family check at the final `SQLParamData`, so a DAE
+`SQL_C_NUMERIC` bound to `SQL_TYPE_DATE` is `07006` with no frame.
+
+### Frozen-matrix conformance cases
 
 This slice adds no SQL Server capture. The capture tool never executes a
 parameterized statement, so execute-time conversion outcomes cannot be captured.
-The follow-up implementation slice asserts the whole matrix below in the direct
-SDK conformance test `test-harness/tests/statement_parameter_conversions.rs`,
-grouped by C-source family and state; every row is `host-local (SDK)` and
-mock-verified (a successful conversion reaches the mock, and a rejected one
-leaves the mock report file unchanged). This slice adds no `ScenarioDefinition`,
-no `REQUIRED_SCENARIOS` entry, no golden-list or `PENDING_REPLAY` entry, and no
+The frozen matrix below is asserted in the direct SDK conformance test
+`test-harness/tests/statement_parameter_conversions.rs`, grouped by C-source
+family and state; every row is `host-local (SDK)` and mock-verified (a
+successful conversion reaches the mock, and a rejected one leaves the mock
+report file unchanged). This slice adds no `ScenarioDefinition`, no
+`REQUIRED_SCENARIOS` entry, no golden-list or `PENDING_REPLAY` entry, and no
 baseline change.
 
 The rows are covered by these grouped tests:
@@ -979,13 +1129,19 @@ The rows are covered by these grouped tests:
 - `bind_parameter_approximate_values_convert_to_exact_numeric`,
   `bind_parameter_approximate_values_reject_whole_digit_loss_and_range`, and
   `bind_parameter_approximate_to_interval_is_undefined` (approximate numeric);
+- `bind_parameter_exact_numeric_to_multi_field_interval_is_undefined` (exact
+  numeric to a multi-field interval);
+- `bind_parameter_interval_sources_reject_approximate_and_multi_field_exact_targets`
+  (interval sources);
 - `bind_parameter_binary_values_convert_to_binary_and_character_targets`,
   `bind_parameter_binary_values_convert_to_fixed_targets`,
   `bind_parameter_binary_values_reject_overflow_and_length_mismatch`, and
   `bind_parameter_binary_to_guid_is_undefined` (binary);
 - `bind_parameter_deferred_sources_are_hyc00`,
-  `bind_parameter_deferred_sources_still_reject_undefined_targets`, and
-  `bind_parameter_data_at_execution_is_input_in_parts`
+  `bind_parameter_guid_defined_targets_are_hyc00`,
+  `bind_parameter_deferred_sources_still_reject_undefined_targets`,
+  `bind_parameter_data_at_execution_is_input_in_parts`, and
+  `bind_parameter_data_at_execution_pair_check_precedes_the_deferred_c_type`
   (deferred/undefined precedence and data-at-execution).
 
 Binary-to-binary success (`SQL_C_BINARY -> SQL_BINARY`/`SQL_VARBINARY`/
@@ -1004,6 +1160,7 @@ cell the mock substitutes) and the binary-to-fixed-target round trip.
 | `bind_parameter_input_character_time_concise` | `SQL_C_CHAR` | `SQL_TIME` | 8 / 0 | `"10:30:00"` | `SQL_SUCCESS` | host-local (SDK) |
 | `bind_parameter_input_wide_character_date` | `SQL_C_WCHAR` | `SQL_TYPE_DATE` | 10 / 0 | `"2024-02-29"` | `SQL_SUCCESS` | host-local (SDK) |
 | `bind_parameter_input_character_date_from_timestamp_nonzero_time` | `SQL_C_CHAR` | `SQL_TYPE_DATE` | 10 / 0 | `"2024-02-29 10:30:00"` | `SQL_ERROR` / `22008` | host-local (SDK) |
+| `bind_parameter_input_character_timestamp_fraction_to_time` | `SQL_C_CHAR` | `SQL_TYPE_TIME` | 8 / 0 | `"2024-02-29 10:30:00.1"` | `SQL_ERROR` / `22008` | host-local (SDK) |
 | `bind_parameter_input_character_date_invalid_text` | `SQL_C_CHAR` | `SQL_TYPE_DATE` | 10 / 0 | `"not-a-date"` | `SQL_ERROR` / `22018` | host-local (SDK) |
 | `bind_parameter_input_character_date_invalid_calendar` | `SQL_C_CHAR` | `SQL_TYPE_DATE` | 10 / 0 | `"2024-02-30"` | `SQL_ERROR` / `22018` | host-local (SDK) |
 | `bind_parameter_input_character_date_too_long` | `SQL_C_CHAR` | `SQL_TYPE_DATE` | 5 / 0 | `"2024-02-29"` | `SQL_ERROR` / `22001` (driver-defined, NOT reference-derived) | host-local (SDK) |
@@ -1036,6 +1193,9 @@ cell the mock substitutes) and the binary-to-fixed-target round trip.
 | `bind_parameter_input_double_decimal_whole_digit_truncated` | `SQL_C_DOUBLE` | `SQL_DECIMAL` | 4 / 0 | 12345.0 | `SQL_ERROR` / `22003` | host-local (SDK) |
 | `bind_parameter_input_double_decimal_out_of_range` | `SQL_C_DOUBLE` | `SQL_DECIMAL` | 38 / 0 | `1e40` | `SQL_ERROR` / `22003` | host-local (SDK) |
 | `bind_parameter_input_double_interval_undefined` | `SQL_C_DOUBLE` | `SQL_INTERVAL_DAY` | 10 / 0 | 1234.56 | `SQL_ERROR` / `07006` | host-local (SDK) |
+| `bind_parameter_input_long_multifield_interval_undefined` | `SQL_C_LONG` (`SQL_C_SLONG`) | `SQL_INTERVAL_DAY_TO_SECOND` | 10 / 0 | 42 | `SQL_ERROR` / `07006` | host-local (SDK) |
+| `bind_parameter_input_interval_approximate_undefined` | `SQL_C_INTERVAL_DAY_TO_SECOND` | `SQL_REAL` | 10 / 0 | a DAY_TO_SECOND interval | `SQL_ERROR` / `07006` | host-local (SDK) |
+| `bind_parameter_input_interval_multifield_exact_undefined` | `SQL_C_INTERVAL_DAY_TO_SECOND` | `SQL_INTEGER` | 10 / 0 | a DAY_TO_SECOND interval | `SQL_ERROR` / `07006` | host-local (SDK) |
 | `bind_parameter_input_binary_binary` | `SQL_C_BINARY` | `SQL_BINARY` | 4 / 0 | 0x01020304 | `SQL_SUCCESS` | host-local (SDK unit) |
 | `bind_parameter_input_binary_varbinary` | `SQL_C_BINARY` | `SQL_VARBINARY` | 4 / 0 | 0x01020304 | `SQL_SUCCESS` | host-local (SDK unit) |
 | `bind_parameter_input_binary_character` | `SQL_C_BINARY` | `SQL_CHAR` | 4 / 0 | 0x01020304 | `SQL_SUCCESS` | host-local (SDK) |
@@ -1049,9 +1209,12 @@ cell the mock substitutes) and the binary-to-fixed-target round trip.
 | `bind_parameter_input_binary_guid_undefined` | `SQL_C_BINARY` | `SQL_GUID` | 16 / 0 | 16 bytes | `SQL_ERROR` / `07006` | host-local (SDK) |
 | `bind_parameter_input_numeric_decimal_deferred` | `SQL_C_NUMERIC` | `SQL_DECIMAL` | 6 / 2 | 12.34 | `SQL_ERROR` / `HYC00` | host-local (SDK) |
 | `bind_parameter_input_guid_character_deferred` | `SQL_C_GUID` | `SQL_CHAR` | 36 / 0 | a GUID | `SQL_ERROR` / `HYC00` | host-local (SDK) |
+| `bind_parameter_input_guid_varchar_deferred` | `SQL_C_GUID` | `SQL_VARCHAR` | 36 / 0 | a GUID | `SQL_ERROR` / `HYC00` | host-local (SDK) |
+| `bind_parameter_input_guid_guid_deferred` | `SQL_C_GUID` | `SQL_GUID` | 16 / 0 | a GUID | `SQL_ERROR` / `HYC00` | host-local (SDK) |
 | `bind_parameter_input_numeric_date_undefined` | `SQL_C_NUMERIC` | `SQL_TYPE_DATE` | 10 / 0 | 12.34 | `SQL_ERROR` / `07006` | host-local (SDK) |
 | `bind_parameter_input_guid_integer_undefined` | `SQL_C_GUID` | `SQL_INTEGER` | 10 / 0 | a GUID | `SQL_ERROR` / `07006` | host-local (SDK) |
 | `bind_parameter_input_data_at_execution_deferred` | `SQL_C_CHAR` | `SQL_VARCHAR` | 20 / 0 | indicator `SQL_DATA_AT_EXEC` | `SQL_NEED_DATA` (input in parts; then `SQLParamData`/`SQLPutData`) | host-local (SDK) |
+| `bind_parameter_input_data_at_execution_undefined_pair` | `SQL_C_NUMERIC` | `SQL_TYPE_DATE` | 10 / 0 | indicator `SQL_DATA_AT_EXEC`, then a 19-byte `SQL_NUMERIC_STRUCT` | `SQL_ERROR` / `07006` at the final `SQLParamData`, no frame | host-local (SDK) |
 
 `SQLNumParams` is host-local and counts the `?` parameter markers in the text a
 successful prepare stored, skipping string literals, quoted and bracketed
@@ -1300,7 +1463,7 @@ literal selects the row):
 | `exec_direct_sends_a_text_binding_converted_to_the_sql_type` | mock sidecar | `SQL_C_CHAR` `"3"` bound as `SQL_INTEGER` is converted, sent, and substituted; the row is `Carol`. |
 | `execute_sends_the_current_apd_snapshot_each_time` | mock sidecar | A prepared statement executes with `1` (`Alice`), then a rebind to `2` is sent by the next `SQLExecute` (`Bob`). |
 | `a_null_parameter_is_sent_as_a_null_cell` | mock sidecar | A NULL binding arrives as a NULL cell; the substituted `= NULL` matches no row (empty page, row count 0). |
-| `execute_rejects_deferred_and_unconvertible_parameter_values` | mock sidecar / host-local | Data-at-execution is `HYC00` with no frame sent; `SQL_C_DOUBLE` to `SQL_INTEGER` truncates to a whole number and succeeds; non-numeric text is `22018`; text losing whole digits is `22001`; `SQL_C_WCHAR` converts like `SQL_C_CHAR`. The SDK unit tests also pin the `ColumnSize` truncation `22001`, the fractional `22001`, and `SQL_DEFAULT_PARAM` `07S01`. |
+| `execute_rejects_deferred_and_unconvertible_parameter_values` | mock sidecar / host-local | Data-at-execution enters `SQL_NEED_DATA` with no frame sent, then the assembled chunk executes on the final `SQLParamData`; `SQL_C_DOUBLE` to `SQL_INTEGER` truncates to a whole number and succeeds; non-numeric text is `22018`; text losing whole digits is `22001`; `SQL_C_WCHAR` converts like `SQL_C_CHAR`. The SDK unit tests also pin the `ColumnSize` truncation `22001`, the fractional `22001`, and `SQL_DEFAULT_PARAM` `07S01`. |
 | `the_mock_rejects_a_marker_count_mismatch` | mock sidecar | One binding for two markers, and no bindings after `SQL_RESET_PARAMS`, are the mock's `07002`. |
 | `exec_direct_writes_back_a_character_output_parameter` | mock sidecar | A character `SQL_PARAM_OUTPUT` binding receives `output-1` and the indicator is its untruncated byte length (8). |
 | `output_parameter_null_writes_sql_null_data_and_leaves_the_buffer_untouched` | mock sidecar | The `OUTPUT_NULL` convention returns a NULL cell: the indicator is `SQL_NULL_DATA` and the data buffer keeps its sentinel. |
@@ -1556,26 +1719,32 @@ only on `return`.
   is observed through the caller's buffer and indicator.
 - Replay test location and scenario filter: the conversions are the direct
   conformance file `test-harness/tests/statement_parameter_conversions.rs`; no
-  replay filter applies. The file is the red-first contract: on the current
-  tree every case fails `HYC00`, and it must pass once the conversion lands.
-- **Frozen C-to-SQL matrix (follow-up implementation slice).** This slice adds
-  no capture: the capture tool never executes a parameterized statement, so
-  execute-time conversion outcomes cannot be captured. The follow-up
-  implementation slice asserts every row under "Frozen C-to-SQL
-  input-conversion matrix" in the direct SDK conformance test
+  replay filter applies. The shipped conversion cases are green; the round-2
+  corrections listed below are red-first until the coder changes the pair
+  classification.
+- **Frozen C-to-SQL matrix.** This slice adds no capture: the capture tool never
+  executes a parameterized statement, so execute-time conversion outcomes
+  cannot be captured. Every row under "Frozen C-to-SQL input-conversion matrix"
+  is asserted in the direct SDK conformance test
   `test-harness/tests/statement_parameter_conversions.rs`, grouped by family and
   state (the mapping is listed in that section). Every row is `host-local (SDK)`
   and mock-verified. The slice adds no `ScenarioDefinition`, `REQUIRED_SCENARIOS`
-  entry, golden-list entry, or `PENDING_REPLAY` entry. On the current tree the
-  new cases are red-first: the conversion rows answer `HYC00` (the deferred
-  date/time, approximate-to-decimal, and binary pairs), and the ODBC 2.x C
-  identifiers `SQL_C_DATE`/`SQL_C_TIME`/`SQL_C_TIMESTAMP` answer `HY003` at
-  bind. The two already-implemented rows are green now and stay green:
-  `bind_parameter_deferred_sources_are_hyc00` (`SQL_C_NUMERIC`/`SQL_C_GUID`
-  deferred pairs) and `bind_parameter_data_at_execution_is_input_in_parts`. The
-  binary-to-binary success rows are host-unit-tested in the conversion module
-  because the mock and samples do not model binary parameter literals; the
-  direct SDK test covers binary-to-character and binary-to-fixed targets.
+  entry, golden-list entry, or `PENDING_REPLAY` entry. The shipped matrix is
+  green on the current tree. The round-2 reference corrections add four
+  red-first tests: `bind_parameter_guid_defined_targets_are_hyc00`,
+  `bind_parameter_exact_numeric_to_multi_field_interval_is_undefined`,
+  `bind_parameter_interval_sources_reject_approximate_and_multi_field_exact_targets`,
+  and `bind_parameter_data_at_execution_pair_check_precedes_the_deferred_c_type`.
+  They fail until the pair classification changes (GUID character targets and
+  `SQL_GUID` are defined-but-deferred; an exact numeric source to a multi-field
+  interval is `07006`; an interval source to an approximate or multi-field
+  exact target is `07006`; and the DAE pair check runs before the deferred-C-type
+  decode). The timestamp-literal-to-`SQL_TYPE_TIME` `22008` boundary added to
+  `bind_parameter_character_timestamp_fractional_seconds_beyond_the_precision_is_22008`
+  is green now. The binary-to-binary success rows are host-unit-tested in the
+  conversion module because the mock and samples do not model binary parameter
+  literals; the direct SDK test covers binary-to-character and binary-to-fixed
+  targets.
 - Assertions: direct return codes and `SQLSTATE`s; a successful conversion
   reaches the mock (a non-empty page, or the looked-up row for a scale-zero
   decimal), and a rejected conversion leaves the mock report file unchanged.
@@ -1709,6 +1878,23 @@ only on `return`.
   It also shows the DM rejecting an unknown `ValueType` with `HY003` before the
   driver, although the reference assigns that check to the driver; the scenario
   is flex/dm because the recorded answer is the DM's.
+- **GUID targets: the function-specific table governs footnote [k] (resolved).**
+  The C Data Types footnote [k] says "SQL\_C\_GUID can be converted only to
+  SQL\_CHAR or SQL\_WCHAR", while the function-specific C to SQL: GUID table
+  names all six character SQL types and `SQL_GUID`. The function-specific table
+  governs (the same precedence the exact-numeric `22001` case uses), so
+  `SQL_C_GUID` to `SQL_VARCHAR`/`SQL_WVARCHAR`/`SQL_LONGVARCHAR`/
+  `SQL_WLONGVARCHAR` and to `SQL_GUID` are defined pairs. This slice defers
+  every defined GUID pair, so each is `HYC00`; only a target outside the table
+  is `07006`.
+- **Exact numeric and interval multi-field boundaries (resolved).** Footnote [a]
+  of C to SQL: Numeric limits exact-numeric interval targets to the six
+  single-field types, so `SQL_C_LONG -> SQL_INTERVAL_DAY_TO_SECOND` is
+  `07006`. The interval tables list character, interval, and single-field exact
+  numeric targets, so an interval C source to `SQL_REAL` and a multi-field C
+  interval to `SQL_INTEGER` are `07006`; the SQL to C: Day-Time Intervals table
+  states the same "Interval precision was not a single field -> 07006"
+  boundary.
 - **Exact-numeric whole-digit loss: `22001` or `22003`?** The C to SQL: Character
   table lists `22001` for "Conversion of data would result in loss of whole (as
   opposed to fractional) digits"; Rules for Conversions lists `22003` for "a

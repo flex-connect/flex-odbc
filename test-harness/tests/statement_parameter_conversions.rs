@@ -3,8 +3,8 @@
 //! (`SQL_DECIMAL`, `SQL_NUMERIC`) and timestamp (`SQL_TIMESTAMP`,
 //! `SQL_TYPE_TIMESTAMP`) SQL targets. The frozen matrix group adds the
 //! date/time targets (from character and temporal C sources, including the
-//! ODBC 2.x identifiers), approximate-to-exact numeric, binary values, and the
-//! deferred/undefined precedence.
+//! ODBC 2.x identifiers), approximate-to-exact numeric, binary values, the GUID
+//! and interval family boundaries, and the deferred/undefined precedence.
 //!
 //! The host converts the bound value in `SQLExecDirect`/`SQLExecute` before the
 //! execute request is sent (ADR 0004); the mocked sidecar observes only a
@@ -51,6 +51,10 @@ const SQL_C_NUMERIC: SQLSMALLINT = 2;
 const SQL_C_GUID: SQLSMALLINT = -11;
 const SQL_C_DOUBLE: SQLSMALLINT = 8;
 const SQL_C_FLOAT: SQLSMALLINT = 7;
+const SQL_C_SLONG: SQLSMALLINT = -16;
+const SQL_REAL: SQLSMALLINT = 7;
+const SQL_INTERVAL_DAY_TO_SECOND: SQLSMALLINT = 110;
+const SQL_C_INTERVAL_DAY_TO_SECOND: SQLSMALLINT = 110;
 
 /// The mock's parameterized lookup shape.
 const LOOKUP: &[u8] = b"select name from customers where customer_id = ?\0";
@@ -714,6 +718,24 @@ fn bind_parameter_character_timestamp_fractional_seconds_beyond_the_precision_is
         query.as_mut_slice(),
         "22008",
         "fractional seconds truncated to zero digits",
+    );
+
+    // A timestamp-literal to a TIME target: the whole time fields are kept and
+    // nonzero fractional seconds are the C to SQL: Character timestamp row's
+    // truncation state.
+    let mut time = Param::char("2024-02-29 10:30:00.1");
+    assert_eq!(
+        time.bind(stmt, SQL_TYPE_TIME, 8, 0),
+        SQL_SUCCESS,
+        "bind timestamp -> time"
+    );
+    let mut query = NULLABLE.to_vec();
+    expect_rejected(
+        &config,
+        stmt,
+        query.as_mut_slice(),
+        "22008",
+        "timestamp fractional seconds truncated to a TIME target",
     );
 }
 
@@ -1980,6 +2002,176 @@ fn bind_parameter_deferred_sources_still_reject_undefined_targets() {
 }
 
 #[test]
+fn bind_parameter_guid_defined_targets_are_hyc00() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The function-specific C to SQL: GUID table defines the six character
+    // targets and SQL_GUID; this slice defers every defined GUID pair. The
+    // generic C Data Types footnote [k] names only SQL_CHAR/SQL_WCHAR and does
+    // not govern the function-specific table.
+    let mut varchar = FixedParam::raw(SQL_C_GUID, &[0u8; 16]);
+    assert_eq!(
+        varchar.bind(stmt, SQL_VARCHAR, 36, 0),
+        SQL_SUCCESS,
+        "bind guid -> varchar"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "HYC00",
+        "SQL_C_GUID -> SQL_VARCHAR is deferred",
+    );
+
+    let mut guid = FixedParam::raw(SQL_C_GUID, &[0u8; 16]);
+    assert_eq!(
+        guid.bind(stmt, SQL_GUID, 16, 0),
+        SQL_SUCCESS,
+        "bind guid -> guid"
+    );
+    assert_bound_rejected(&config, stmt, "HYC00", "SQL_C_GUID -> SQL_GUID is deferred");
+}
+
+#[test]
+fn bind_parameter_exact_numeric_to_multi_field_interval_is_undefined() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // Footnote [a] of C to SQL: Numeric limits the interval targets to the six
+    // single-field types, so a multi-field interval target is not in the table.
+    let mut exact = FixedParam::raw(SQL_C_SLONG, &42i32.to_le_bytes());
+    assert_eq!(
+        exact.bind(stmt, SQL_INTERVAL_DAY_TO_SECOND, 10, 0),
+        SQL_SUCCESS,
+        "bind exact numeric -> day-to-second interval"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "SQL_C_LONG -> SQL_INTERVAL_DAY_TO_SECOND is undefined",
+    );
+}
+
+#[test]
+fn bind_parameter_interval_sources_reject_approximate_and_multi_field_exact_targets() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The interval tables list character, interval, and single-field exact
+    // numeric targets only; an approximate target is not in the table.
+    let mut real = FixedParam::raw(SQL_C_INTERVAL_DAY_TO_SECOND, &[0u8; 28]);
+    assert_eq!(
+        real.bind(stmt, SQL_REAL, 10, 0),
+        SQL_SUCCESS,
+        "bind interval -> real"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "SQL_C_INTERVAL_DAY_TO_SECOND -> SQL_REAL is undefined",
+    );
+
+    // Footnote [b]: only a single-field interval C type converts to an exact
+    // numeric target; SQL_C_INTERVAL_DAY_TO_SECOND is multi-field.
+    let mut integer = FixedParam::raw(SQL_C_INTERVAL_DAY_TO_SECOND, &[0u8; 28]);
+    assert_eq!(
+        integer.bind(stmt, SQL_INTEGER, 10, 0),
+        SQL_SUCCESS,
+        "bind interval -> integer"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "SQL_C_INTERVAL_DAY_TO_SECOND -> SQL_INTEGER is undefined",
+    );
+}
+
+#[test]
+fn bind_parameter_data_at_execution_pair_check_precedes_the_deferred_c_type() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut query = NULLABLE.to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let mut indicator: SQLLEN = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_NUMERIC,
+            SQL_TYPE_DATE,
+            10,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind data-at-execution numeric -> date"
+    );
+
+    let before = config.reported();
+    assert_eq!(
+        execute(stmt),
+        SQL_NEED_DATA,
+        "data-at-execution execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA, "SQLParamData: token");
+
+    // A 19-byte SQL_NUMERIC_STRUCT: precision 3, scale 0, positive, value 1.
+    let mut numeric = [0u8; 19];
+    numeric[0] = 3;
+    numeric[2] = 1;
+    numeric[3] = 1;
+    assert_eq!(
+        put_data(stmt, Some(&numeric), numeric.len() as SQLLEN),
+        SQL_SUCCESS,
+        "SQLPutData: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The assembled value enters the same family check at the final
+    // SQLParamData: SQL_TYPE_DATE is not in the C to SQL: Numeric table.
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_ERROR,
+        "final SQLParamData: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07006",
+        "SQL_C_NUMERIC -> SQL_TYPE_DATE is undefined",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "a rejected pair must not reach the sidecar"
+    );
+}
+
+#[test]
 fn bind_parameter_data_at_execution_is_input_in_parts() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
@@ -1988,9 +2180,7 @@ fn bind_parameter_data_at_execution_is_input_in_parts() {
 
     // The reference's combination table makes SQL_PARAM_INPUT with
     // SQL_DATA_AT_EXEC "Input in parts": execution enters SQL_NEED_DATA and
-    // sends no frame until SQLParamData/SQLPutData supply the value. This is
-    // the implemented DAE path (`feat/param-data-put-data`), not a conversion
-    // error. (The frozen matrix row's earlier HYC00 was stale.)
+    // sends no frame until SQLParamData/SQLPutData supply the value.
     let mut query = NULLABLE.to_vec();
     assert_eq!(
         prepare(stmt, Some(query.as_mut_slice()), NTS),
