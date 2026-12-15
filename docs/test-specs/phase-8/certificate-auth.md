@@ -496,7 +496,8 @@ server SDK forces `HelloResponse.supports_cancel = true` after every hello
 handler (`crates/flex-odbc-server/src/service.rs` lines 129-134), so the mock
 never presents a sidecar without cancel support and `SQLCancelHandle(DBC)`
 returns `SQL_SUCCESS`, not `HYC00`. The path is covered by the generic host
-unit test `plan_cancel` in `sdk/src/odbc/ffi/cancel.rs`. `docs/deferred.md`
+unit test `plan_cancel` in `sdk/src/session.rs` (definition at line 226,
+tests in the same module). `docs/deferred.md`
 records this as the open 2026-12-11 entry "Integrated HYC00 (no supports_cancel)
 ABI case is infrastructure-bound — open"; the coder must not add a
 certificate-specific ABI/SDK case for it. The supported path
