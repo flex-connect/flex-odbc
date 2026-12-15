@@ -39,12 +39,18 @@ fragments do not overlap.
   value that cannot be converted to its SQL type fails before the round trip.
   The C-to-SQL family check runs first: `07006` for a pair the reference's
   conversion tables do not define, and `HYC00` for a defined pair this driver
-  does not implement (`SQL_C_NUMERIC`, `SQL_C_GUID`, the interval C and SQL
-  types, and character-to-binary). A character source reports `22018` for a
+  does not implement (`SQL_C_NUMERIC`, `SQL_C_GUID`'s six character and GUID
+  targets, the interval C and SQL types, exact-numeric to a single-field
+  interval SQL type, and character-to-binary). An exact numeric source to a
+  multi-field interval SQL type, and an interval C source to an approximate or,
+  when the C interval is multi-field, to an exact numeric target, are `07006`.
+  A character source reports `22018` for a
   non-numeric or invalid datetime literal, `22001` for fractional or
   whole-digit truncation to a numeric target and for data longer than the
-  bound `ColumnSize` on the numeric, character, and datetime targets, and
-  `22008` for a time fraction beyond the bound precision. A temporal source
+  bound `ColumnSize` on the numeric, character, and datetime targets; a valid
+  time literal is accepted whatever its fraction, and a timestamp literal
+  whose fraction it drops is `22008` (to a time target with a nonzero
+  fraction, or to a timestamp target beyond the bound precision). A temporal source
   reports `22007` for an invalid structure a datetime target preserves and
   `22008` for an invalid structure rendered to character or a truncated
   datetime field (timestamp-to-date with a nonzero time, timestamp-to-time

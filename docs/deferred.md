@@ -2868,6 +2868,35 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLBindParameter (Phase 3)
 
+### 2026-12-15 — ODBC 2.x numeric C identifiers are outside the known-C-type set — open
+- Found by: tester, on `3-sql-bind-parameter-input-conversion`
+- Observed: the C to SQL: Numeric table names the ODBC 2.x numeric identifiers
+  `SQL_C_LONG` (4), `SQL_C_SHORT` (5), and `SQL_C_TINYINT` (-6). The shared
+  `is_known_c_type` (`sdk/src/odbc/convert/types.rs`) lists only the 3.x family
+  (`SQL_C_SLONG` -16, `SQL_C_SSHORT` -15, `SQL_C_STINYINT` -26), so binding a
+  2.x numeric identifier is `HY003` before conversion, and the frozen matrix
+  uses `SQL_C_SLONG` for the 2.x `SQL_C_LONG` row.
+- Expected: the 2.x numeric names share their 3.x conversion rows, like
+  9/10/11 do for the datetime identifiers (spec "Table selection and ODBC 2.x
+  aliasing").
+- Needed: add 4/5/-6 to the known-C-type set and map them to the signed 3.x C
+  types in the input matrix, or give them their own aliasing rows. That is a
+  separate known-C-type change (D18, one function per PR).
+
+### 2026-12-15 — Conversion error messages echo the bound character value — open
+- Found by: reviewer, on `3-sql-bind-parameter-input-conversion`
+- Observed: `character_date_text`, `character_time_text`, `timestamp_text`, and
+  the numeric-literal path put the bound text (`parameter text {text:?}`) into
+  the diagnostic message, so a value bound where a numeric or datetime value is
+  expected is readable through `SQLGetDiagRec`. The message shape predates this
+  slice (present on `main`); the slice widens the set of conversions that can
+  emit it.
+- Expected: a conversion diagnostic describes the failure without reproducing
+  the application's bound value.
+- Needed: drop the value from the conversion messages (or redact it) in a
+  separate fix PR across the parameter conversion paths (D4, a pre-existing
+  defect gets its own change).
+
 ### 2026-12-15 — ODBC 2.x C identifiers bind but the SQL-to-C output path does not alias them — open
 - Found by: reviewer, on `3-sql-bind-parameter-input-conversion`
 - Observed: `SQL_C_DATE` (9), `SQL_C_TIME` (10), and `SQL_C_TIMESTAMP` (11)
