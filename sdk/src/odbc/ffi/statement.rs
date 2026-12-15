@@ -21,7 +21,7 @@ use crate::odbc::convert::types::{
     SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_TIME, SQL_TIMESTAMP,
     SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR,
     SQL_WLONGVARCHAR, SQL_WVARCHAR, c_type_size, is_character_c_type, is_known_c_type,
-    is_known_sql_type,
+    is_known_parameter_c_type, is_known_sql_type,
 };
 use crate::odbc::descriptor::{
     ColumnBinding, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
@@ -1575,7 +1575,9 @@ pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLR
 /// bindings). The reference's argument rules apply without a sidecar round
 /// trip: `ParameterNumber` below 1 is `SQL_ERROR`/`07009`; an invalid
 /// `InputOutputType` is `SQL_ERROR`/`HY105`; an unknown `ValueType` is
-/// `SQL_ERROR`/`HY003`; an invalid `ParameterType` is `SQL_ERROR`/`HY004`; a
+/// `SQL_ERROR`/`HY003` (the ODBC 2.x numeric identifiers 4, 5, and -6 are in
+/// the parameter's known C set and bind like the 3.x signed types); an invalid
+/// `ParameterType` is `SQL_ERROR`/`HY004`; a
 /// null `StrLen_or_IndPtr` with a non-null value is accepted for input,
 /// input/output, and output (the reference assumes a non-NULL input value;
 /// character data is read NUL-terminated and a fixed C type at its C size);
@@ -1650,7 +1652,7 @@ pub unsafe extern "system" fn SQLBindParameter(
             }
         }
 
-        if !is_known_c_type(value_type) {
+        if !is_known_parameter_c_type(value_type) {
             stmt.diags.set(
                 "HY003",
                 0,
@@ -8621,7 +8623,8 @@ unsafe fn write_descriptor_pointer(value_pointer: SQLPOINTER, value: usize) -> S
 mod tests {
     use super::*;
     use crate::odbc::convert::types::{
-        SQL_C_DATE, SQL_C_SLONG, SQL_C_TIME, SQL_C_TIMESTAMP, SQL_INTEGER,
+        SQL_C_DATE, SQL_C_LONG, SQL_C_SHORT, SQL_C_SLONG, SQL_C_TIME, SQL_C_TIMESTAMP,
+        SQL_C_TINYINT, SQL_INTEGER, SQL_SMALLINT, SQL_TINYINT,
     };
 
     #[test]
@@ -8840,6 +8843,40 @@ mod tests {
         for unknown in [-80, 9999] {
             assert_eq!(
                 bind_parameter(stmt, unknown, SQL_TYPE_DATE, 10, 0),
+                SQL_ERROR,
+                "C type {unknown}"
+            );
+            assert_eq!(first_sql_state(stmt), "HY003", "C type {unknown}");
+        }
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn bind_parameter_accepts_odbc2_numeric_c_types() {
+        let (env, dbc, stmt) = connected_statement();
+
+        // The ODBC 2.x numeric identifiers 4/5/-6 are in the parameter's known
+        // C set and bind like their 3.x signed counterparts.
+        for (value_type, parameter_type) in [
+            (SQL_C_LONG, SQL_INTEGER),
+            (SQL_C_SHORT, SQL_SMALLINT),
+            (SQL_C_TINYINT, SQL_TINYINT),
+        ] {
+            assert_eq!(
+                bind_parameter(stmt, value_type, parameter_type, 0, 0),
+                SQL_SUCCESS,
+                "C type {value_type}"
+            );
+            let apd = handles::get_stmt(stmt).expect("stmt").effective_apd();
+            assert_eq!(apd.bound_parameters()[0].1.value_type, value_type);
+        }
+
+        // 3 and 6 are outside the parameter's known C set: the ValueType gate
+        // still answers HY003.
+        for unknown in [3, 6] {
+            assert_eq!(
+                bind_parameter(stmt, unknown, SQL_INTEGER, 0, 0),
                 SQL_ERROR,
                 "C type {unknown}"
             );
