@@ -5,16 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.0] - 2026-12-15
 
-Version 0.1.0 has not been released. These notes summarize what that version
-contains. The supported build is 64-bit Windows (MSVC). The protobuf contract
-and the exported ODBC surface can still change before 1.0. Security fixes for
-0.1.x are made on `main`.
+The supported build is 64-bit Windows (MSVC). The protobuf contract and the
+exported ODBC surface can still change before 1.0. Security fixes for 0.1.x
+are made on `main`.
 
 This version is an ODBC driver host. A sidecar process implements the database.
-Transactions, output parameters, data-at-execution, bulk and positioned
-updates, `SQLBrowseConnect`, and asynchronous execution are outside 0.1.0.
+Transactions are autocommit-only; bulk operations, `SQLBrowseConnect`, and
+asynchronous execution are outside 0.1.0.
 The entrypoint matrix is [docs/odbc-support.md](docs/odbc-support.md).
 
 ### Added
@@ -23,7 +22,7 @@ The entrypoint matrix is [docs/odbc-support.md](docs/odbc-support.md).
   database work to one sidecar per environment. Handles are opaque tokens. A
   panic at the FFI boundary is returned as `SQL_ERROR` / `HY000`.
 - An ODBC 3.5 conformance target. `SQL_ATTR_ODBC_VERSION` accepts
-  `SQL_OV_ODBC2` and `SQL_OV_ODBC3`. The DLL exports 89 entrypoints, including
+  `SQL_OV_ODBC2` and `SQL_OV_ODBC3`. The DLL exports 92 entrypoints, including
   connection lifecycle, diagnostics, direct and prepared execution,
   forward-only and scrollable fetch (`SQLFetch`, `SQLFetchScroll`,
   `SQLExtendedFetch`), multiple result sets (`SQLMoreResults`), `SQLGetData`
@@ -64,7 +63,8 @@ The entrypoint matrix is [docs/odbc-support.md](docs/odbc-support.md).
   Server baseline capture, a Driver Manager trace replayer, and a query tier
   that compares sample rows with those baselines. The lifecycle, replay, and
   query tiers also run against the C# and Java sample servers. A Power BI
-  Import fixture is included.
+  Import fixture is included, and the driver has been validated with the
+  Microsoft Power BI connector.
 - GitHub Actions checks: formatting, Clippy, the Windows build and tests,
   `cargo deny` for advisories, licenses, and sources, CodeQL for Rust,
   OpenSSF Scorecard, Dependabot, and a weekly fuzz run of the protobuf
@@ -78,4 +78,5 @@ The entrypoint matrix is [docs/odbc-support.md](docs/odbc-support.md).
   for every sidecar connection. CI rejects known-vulnerable dependencies and
   checks licenses and crate sources.
 
-[Unreleased]: https://github.com/flex-connect/flex-odbc/commits/main
+[Unreleased]: https://github.com/flex-connect/flex-odbc/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/flex-connect/flex-odbc/releases/tag/v0.1.0

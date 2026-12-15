@@ -1,5 +1,4 @@
-//! SQL character interval literals and exact numeric values to the C
-//! `SQL_INTERVAL_STRUCT`.
+//! SQL character interval literals to the C `SQL_INTERVAL_STRUCT`.
 //!
 //! `SQL_INTERVAL_STRUCT` is 28 bytes: a 4-byte interval type, a 2-byte sign,
 //! two bytes of padding, and a 20-byte union of the leading and trailing
@@ -12,24 +11,19 @@
 //! The default leading precision is 2, so a three-digit leading field does not
 //! fit; an unparsable or mismatched literal is `22018`.
 //!
-//! An exact numeric source converts only to the six single-field targets. Its
-//! magnitude, truncated toward zero, is the count of the target field's unit;
-//! the default leading precision of 2 makes a whole magnitude of 100 or more
-//! `22015`, and `SECOND` keeps the first six fractional digits as nanoseconds.
-//! A multi-field interval C target has no conversion from an exact numeric
-//! source: the SQL to C: Numeric table defines no successful outcome for the
-//! pair and the reference defines no field decomposition, so it is `07006` with
-//! no output. An approximate numeric source is not part of the conversion
-//! either (`07006`).
+//! Interval conversions are character-only. An exact numeric source to a
+//! single-field interval C target is declined by policy (`HYC00`, no output);
+//! to a multi-field target it is `07006`, because the SQL to C: Numeric table
+//! defines no successful outcome for the pair and the reference defines no
+//! field decomposition. An approximate, bit, timestamp, or binary source is
+//! likewise `07006`.
 
-use super::SQL_STATE_FRACTIONAL_TRUNCATION;
 use super::types::{
     SQL_C_INTERVAL_DAY, SQL_C_INTERVAL_DAY_TO_HOUR, SQL_C_INTERVAL_DAY_TO_MINUTE,
     SQL_C_INTERVAL_DAY_TO_SECOND, SQL_C_INTERVAL_HOUR, SQL_C_INTERVAL_HOUR_TO_MINUTE,
     SQL_C_INTERVAL_HOUR_TO_SECOND, SQL_C_INTERVAL_MINUTE, SQL_C_INTERVAL_MINUTE_TO_SECOND,
     SQL_C_INTERVAL_MONTH, SQL_C_INTERVAL_SECOND, SQL_C_INTERVAL_YEAR, SQL_C_INTERVAL_YEAR_TO_MONTH,
 };
-use super::value::SqlValue;
 use super::{Conversion, ConvertError, TargetData};
 
 /// The interval type codes the C structure and the ODBC literal qualifier use.
@@ -92,6 +86,14 @@ pub fn interval_type(target: i16) -> Option<u32> {
     }
 }
 
+/// Whether a C interval target names a single field rather than a field range.
+pub fn is_single_field_target(target: i16) -> bool {
+    matches!(
+        interval_type(target),
+        Some(YEAR | MONTH | DAY | HOUR | MINUTE | SECOND)
+    )
+}
+
 /// Convert an interval literal to the matching C interval structure.
 pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError> {
     let expected =
@@ -103,95 +105,6 @@ pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError
     Ok(Conversion {
         data: TargetData::Fixed(parsed.to_struct()),
         warning: None,
-    })
-}
-
-/// Convert an exact numeric source to a single-field C interval structure.
-///
-/// The magnitude is the source's absolute value in the target field's unit,
-/// truncated toward zero. The default leading precision is 2, so a whole
-/// magnitude of 100 or more is `22015`. `SECOND` keeps the first six
-/// fractional digits in the fraction slot as nanoseconds; every other
-/// single-field target discards the fraction. A nonzero discarded fraction
-/// warns `01S07`, and only a negative source whose magnitude is nonzero sets
-/// the sign bit.
-///
-/// A multi-field interval C target has no defined conversion from an exact
-/// numeric source (`07006`, with no output): the SQL to C: Numeric table lists
-/// no successful outcome for the pair and the reference defines no field
-/// decomposition to attempt, so neither `22015` nor `01S07` is reachable. An
-/// approximate or other non-exact-numeric source is likewise `07006`.
-pub fn numeric_to_fixed(value: &SqlValue, target: i16) -> Result<Conversion, ConvertError> {
-    let type_code =
-        interval_type(target).expect("interval conversion is only called for interval targets");
-    if !matches!(type_code, YEAR | MONTH | DAY | HOUR | MINUTE | SECOND) {
-        return Err(ConvertError::restricted(
-            "SQL data to a multi-field interval C type has no defined conversion from an exact numeric value",
-        ));
-    }
-
-    let (negative, whole, fraction, scale) = match value {
-        SqlValue::Integer(integer) => (*integer < 0, i128::from(*integer).abs(), 0_i128, 0_u32),
-        SqlValue::Decimal { unscaled, scale } => {
-            let scale = u32::try_from(*scale).map_err(|_| {
-                ConvertError::protocol(format!("decimal scale {scale} is negative"))
-            })?;
-            let magnitude = i128::from(*unscaled).abs();
-            let divisor = 10_i128.pow(scale);
-            (
-                *unscaled < 0,
-                magnitude / divisor,
-                magnitude % divisor,
-                scale,
-            )
-        }
-        _ => {
-            return Err(ConvertError::restricted(
-                "SQL data to an interval C type has no defined conversion from an approximate or non-numeric value",
-            ));
-        }
-    };
-
-    if whole > 99 {
-        return Err(ConvertError::interval_field_overflow(format!(
-            "Interval field overflow: {whole} does not fit the default leading precision 2"
-        )));
-    }
-    let whole = u32::try_from(whole).expect("the leading precision bounds the magnitude");
-
-    let mut slots = [0_u32; 5];
-    let mut warning = None;
-    match type_code {
-        YEAR | DAY => slots[0] = whole,
-        MONTH | HOUR => slots[1] = whole,
-        MINUTE => slots[2] = whole,
-        SECOND => {
-            slots[3] = whole;
-            let (nanoseconds, discarded) = if scale <= 6 {
-                (fraction * 10_i128.pow(6 - scale) * 1_000, 0)
-            } else {
-                let dropped = 10_i128.pow(scale - 6);
-                (fraction / dropped * 1_000, fraction % dropped)
-            };
-            slots[4] = u32::try_from(nanoseconds).expect("six fractional digits fit");
-            if discarded != 0 {
-                warning = Some(SQL_STATE_FRACTIONAL_TRUNCATION);
-            }
-        }
-        _ => unreachable!("the single-field types are matched above"),
-    }
-    if type_code != SECOND && fraction != 0 {
-        warning = Some(SQL_STATE_FRACTIONAL_TRUNCATION);
-    }
-
-    let interval = IntervalValue {
-        type_code,
-        sign: if negative && whole != 0 { 1 } else { 0 },
-        slots,
-    };
-    Ok(Conversion {
-        data: TargetData::Fixed(interval.to_struct()),
-        warning,
     })
 }
 
@@ -355,6 +268,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::odbc::convert::SqlValue;
     use crate::odbc::convert::to_c::convert;
     use crate::odbc::convert::types::SQL_INTEGER;
     use crate::odbc::diag::DiagSink;
@@ -483,13 +397,8 @@ mod tests {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
-    fn numeric_hex(value: SqlValue, target: i16) -> (String, Option<&'static str>) {
-        let conversion = numeric_to_fixed(&value, target).unwrap();
-        let hex = match conversion.data {
-            TargetData::Fixed(bytes) => hex(&bytes),
-            other => panic!("expected a fixed target, got {other:?}"),
-        };
-        (hex, conversion.warning)
+    fn conversion_error(value: &SqlValue, target: i16) -> ConvertError {
+        convert(value, &Column::default(), target, 0).unwrap_err()
     }
 
     const SINGLE_FIELD_TARGETS: [i16; 6] = [
@@ -512,210 +421,134 @@ mod tests {
     ];
 
     #[test]
-    fn numeric_to_interval_field_slots() {
-        let cases = [
-            (
-                63_i64,
-                SQL_C_INTERVAL_YEAR,
-                "01000000000000003f00000000000000000000000000000000000000",
-            ),
-            (
-                11,
-                SQL_C_INTERVAL_MONTH,
-                "0200000000000000000000000b000000000000000000000000000000",
-            ),
-            (
-                63,
-                SQL_C_INTERVAL_DAY,
-                "03000000000000003f00000000000000000000000000000000000000",
-            ),
-            (
-                12,
-                SQL_C_INTERVAL_HOUR,
-                "0400000000000000000000000c000000000000000000000000000000",
-            ),
-            (
-                39,
-                SQL_C_INTERVAL_MINUTE,
-                "05000000000000000000000000000000270000000000000000000000",
-            ),
-            (
-                59,
-                SQL_C_INTERVAL_SECOND,
-                "06000000000000000000000000000000000000003b00000000000000",
-            ),
-        ];
-        for (value, target, expected) in cases {
-            let (actual, warning) = numeric_hex(SqlValue::Integer(value), target);
-            assert_eq!(warning, None, "{value} -> {target}");
-            assert_eq!(actual, expected, "{value} -> {target}");
+    fn numeric_to_interval_single_field_targets_are_hyc00() {
+        let values = [SqlValue::Integer(63), SqlValue::Integer(100)];
+        for target in SINGLE_FIELD_TARGETS {
+            for value in &values {
+                let error = conversion_error(value, target);
+                assert_eq!(error.sql_state, "HYC00", "{value:?} -> {target}");
+            }
         }
     }
 
     #[test]
-    fn numeric_to_interval_decimal_matches_integer() {
-        let (decimal, warning) = numeric_hex(
+    fn numeric_to_interval_decimal_values_are_hyc00() {
+        let values = [
             SqlValue::Decimal {
                 unscaled: 6_300,
                 scale: 2,
             },
-            SQL_C_INTERVAL_YEAR,
-        );
-        assert_eq!(warning, None);
-        let (integer, _) = numeric_hex(SqlValue::Integer(63), SQL_C_INTERVAL_YEAR);
-        assert_eq!(decimal, integer);
-    }
-
-    #[test]
-    fn numeric_to_interval_leading_boundary() {
-        let (ninety_nine, warning) = numeric_hex(SqlValue::Integer(99), SQL_C_INTERVAL_YEAR);
-        assert_eq!(warning, None);
-        assert_eq!(
-            ninety_nine,
-            "01000000000000006300000000000000000000000000000000000000"
-        );
-
-        let error = numeric_to_fixed(&SqlValue::Integer(100), SQL_C_INTERVAL_YEAR).unwrap_err();
-        assert_eq!(error.sql_state, "22015");
-
-        let (truncated, warning) = numeric_hex(
             SqlValue::Decimal {
                 unscaled: 9_999,
                 scale: 2,
             },
-            SQL_C_INTERVAL_YEAR,
-        );
-        assert_eq!(warning, Some(SQL_STATE_FRACTIONAL_TRUNCATION));
-        assert_eq!(
-            truncated,
-            "01000000000000006300000000000000000000000000000000000000"
-        );
-
-        let error = numeric_to_fixed(
-            &SqlValue::Decimal {
+            SqlValue::Decimal {
                 unscaled: 10_000,
                 scale: 2,
             },
-            SQL_C_INTERVAL_YEAR,
-        )
-        .unwrap_err();
-        assert_eq!(error.sql_state, "22015");
-    }
-
-    #[test]
-    fn numeric_to_interval_fraction_warns() {
-        let (year, warning) = numeric_hex(
-            SqlValue::Decimal {
-                unscaled: 1_234,
-                scale: 2,
-            },
-            SQL_C_INTERVAL_YEAR,
-        );
-        assert_eq!(warning, Some(SQL_STATE_FRACTIONAL_TRUNCATION));
-        assert_eq!(
-            year,
-            "01000000000000000c00000000000000000000000000000000000000"
-        );
-
-        let (day, warning) = numeric_hex(
-            SqlValue::Decimal {
-                unscaled: 15,
-                scale: 1,
-            },
-            SQL_C_INTERVAL_DAY,
-        );
-        assert_eq!(warning, Some(SQL_STATE_FRACTIONAL_TRUNCATION));
-        assert_eq!(
-            day,
-            "03000000000000000100000000000000000000000000000000000000"
-        );
-
-        let (_, warning) = numeric_hex(SqlValue::Integer(12), SQL_C_INTERVAL_DAY);
-        assert_eq!(warning, None);
-    }
-
-    #[test]
-    fn numeric_to_interval_second_fraction() {
-        let cases = [
-            (
-                SqlValue::Decimal {
-                    unscaled: 59_163,
-                    scale: 3,
-                },
-                None,
-                "06000000000000000000000000000000000000003b000000c02eb709",
-            ),
-            (
-                SqlValue::Decimal {
-                    unscaled: 15,
-                    scale: 1,
-                },
-                None,
-                "0600000000000000000000000000000000000000010000000065cd1d",
-            ),
-            (
-                SqlValue::Decimal {
-                    unscaled: 12_345_678,
-                    scale: 7,
-                },
-                Some(SQL_STATE_FRACTIONAL_TRUNCATION),
-                "0600000000000000000000000000000000000000010000005835fb0d",
-            ),
-            (
-                SqlValue::Decimal {
-                    unscaled: 1_234_567_000,
-                    scale: 9,
-                },
-                None,
-                "0600000000000000000000000000000000000000010000005835fb0d",
-            ),
-        ];
-        for (value, expected_warning, expected) in cases {
-            let (actual, warning) = numeric_hex(value, SQL_C_INTERVAL_SECOND);
-            assert_eq!(warning, expected_warning);
-            assert_eq!(actual, expected);
-        }
-    }
-
-    #[test]
-    fn numeric_to_interval_negative_sign() {
-        let (year, warning) = numeric_hex(SqlValue::Integer(-63), SQL_C_INTERVAL_YEAR);
-        assert_eq!(warning, None);
-        assert_eq!(
-            year,
-            "01000000010000003f00000000000000000000000000000000000000"
-        );
-
-        let (year, warning) = numeric_hex(
-            SqlValue::Decimal {
-                unscaled: -1_234,
-                scale: 2,
-            },
-            SQL_C_INTERVAL_YEAR,
-        );
-        assert_eq!(warning, Some(SQL_STATE_FRACTIONAL_TRUNCATION));
-        assert_eq!(
-            year,
-            "01000000010000000c00000000000000000000000000000000000000"
-        );
-    }
-
-    #[test]
-    fn numeric_to_interval_whole_overflow() {
-        let values = [
-            SqlValue::Integer(100),
-            SqlValue::Integer(1_234),
-            SqlValue::Integer(i64::MIN),
             SqlValue::Decimal {
                 unscaled: 123_456,
+                scale: 2,
+            },
+            SqlValue::Decimal {
+                unscaled: 12_345_678,
+                scale: 7,
+            },
+            SqlValue::Decimal {
+                unscaled: -1_234,
                 scale: 2,
             },
         ];
         for target in SINGLE_FIELD_TARGETS {
             for value in &values {
-                let error = numeric_to_fixed(value, target).unwrap_err();
-                assert_eq!(error.sql_state, "22015", "{value:?} -> {target}");
+                let error = conversion_error(value, target);
+                assert_eq!(error.sql_state, "HYC00", "{value:?} -> {target}");
             }
+        }
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn numeric_to_interval_no_22015_or_01S07() {
+        let values = [
+            SqlValue::Integer(100),
+            SqlValue::Integer(i64::MIN),
+            SqlValue::Decimal {
+                unscaled: 123_456,
+                scale: 2,
+            },
+            SqlValue::Decimal {
+                unscaled: 1_234,
+                scale: 2,
+            },
+        ];
+        for target in SINGLE_FIELD_TARGETS {
+            for value in &values {
+                let error = conversion_error(value, target);
+                assert_eq!(error.sql_state, "HYC00", "{value:?} -> {target}");
+                assert_ne!(error.sql_state, "22015", "{value:?} -> {target}");
+                assert_ne!(error.sql_state, "01S07", "{value:?} -> {target}");
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_to_interval_error_writes_nothing() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned_integer(63);
+        let sentinel = [0xAA_u8; 28];
+        let sentinel_indicator: SQLLEN = 0x5A5A;
+        for target in SINGLE_FIELD_TARGETS {
+            let mut data = sentinel;
+            let mut indicator = sentinel_indicator;
+            // SAFETY: the 28-byte interval target and the indicator are live.
+            let return_code = unsafe {
+                result_set.get_data(
+                    &diags,
+                    1,
+                    target,
+                    data.as_mut_ptr() as SQLPOINTER,
+                    0,
+                    &mut indicator,
+                )
+            };
+            assert_eq!(return_code, SQL_ERROR, "target {target}");
+            let records = diags.records();
+            assert_eq!(
+                records.last().map(|record| record.state_str()),
+                Some("HYC00"),
+                "target {target}"
+            );
+            assert_eq!(data, sentinel, "target {target} wrote the target buffer");
+            assert_eq!(
+                indicator, sentinel_indicator,
+                "target {target} wrote the indicator"
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_to_interval_null_is_sql_null_data() {
+        let diags = DiagSink::new();
+        let sentinel = [0xAA_u8; 28];
+        for target in SINGLE_FIELD_TARGETS {
+            let mut result_set = positioned_null();
+            let mut data = sentinel;
+            let mut indicator: SQLLEN = 0;
+            // SAFETY: the 28-byte interval target and the indicator are live.
+            let return_code = unsafe {
+                result_set.get_data(
+                    &diags,
+                    1,
+                    target,
+                    data.as_mut_ptr() as SQLPOINTER,
+                    0,
+                    &mut indicator,
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS, "target {target}");
+            assert_eq!(indicator, SQL_NULL_DATA, "target {target}");
+            assert_eq!(data, sentinel, "target {target} wrote the target buffer");
         }
     }
 
@@ -739,7 +572,7 @@ mod tests {
     #[test]
     fn numeric_to_interval_scope_guards() {
         for target in MULTI_FIELD_TARGETS {
-            let error = numeric_to_fixed(&SqlValue::Integer(63), target).unwrap_err();
+            let error = conversion_error(&SqlValue::Integer(63), target);
             assert_eq!(error.sql_state, "07006", "{target}");
         }
         assert!(
@@ -806,7 +639,7 @@ mod tests {
     #[test]
     fn numeric_to_multifield_all_targets_are_07006() {
         for target in MULTI_FIELD_TARGETS {
-            let error = numeric_to_fixed(&SqlValue::Integer(63), target).unwrap_err();
+            let error = conversion_error(&SqlValue::Integer(63), target);
             assert_eq!(error.sql_state, "07006", "target {target}");
         }
     }
@@ -833,7 +666,7 @@ mod tests {
         ];
         for target in MULTI_FIELD_TARGETS {
             for value in &values {
-                let error = numeric_to_fixed(value, target).unwrap_err();
+                let error = conversion_error(value, target);
                 assert_eq!(error.sql_state, "07006", "{value:?} -> {target}");
             }
         }
@@ -850,7 +683,7 @@ mod tests {
         ];
         for target in MULTI_FIELD_TARGETS {
             for value in &values {
-                let error = numeric_to_fixed(value, target).unwrap_err();
+                let error = conversion_error(value, target);
                 assert_ne!(error.sql_state, "22015", "{value:?} -> {target}");
                 assert_ne!(error.sql_state, "01S07", "{value:?} -> {target}");
                 assert_eq!(error.sql_state, "07006", "{value:?} -> {target}");
@@ -869,8 +702,7 @@ mod tests {
 
     #[test]
     fn numeric_to_multifield_minute_to_second_absent_is_07006() {
-        let error =
-            numeric_to_fixed(&SqlValue::Integer(63), SQL_C_INTERVAL_MINUTE_TO_SECOND).unwrap_err();
+        let error = conversion_error(&SqlValue::Integer(63), SQL_C_INTERVAL_MINUTE_TO_SECOND);
         assert_eq!(error.sql_state, "07006");
     }
 
@@ -981,25 +813,9 @@ mod tests {
 
     #[test]
     fn numeric_to_multifield_single_field_tests_remain_green() {
-        let (year, warning) = numeric_hex(SqlValue::Integer(63), SQL_C_INTERVAL_YEAR);
-        assert_eq!(warning, None);
-        assert_eq!(
-            year,
-            "01000000000000003f00000000000000000000000000000000000000"
-        );
-
-        let (second, warning) = numeric_hex(SqlValue::Integer(59), SQL_C_INTERVAL_SECOND);
-        assert_eq!(warning, None);
-        assert_eq!(
-            second,
-            "06000000000000000000000000000000000000003b00000000000000"
-        );
-
-        assert_eq!(
-            numeric_to_fixed(&SqlValue::Integer(100), SQL_C_INTERVAL_YEAR)
-                .unwrap_err()
-                .sql_state,
-            "22015"
-        );
+        for target in SINGLE_FIELD_TARGETS {
+            let error = conversion_error(&SqlValue::Integer(63), target);
+            assert_eq!(error.sql_state, "HYC00", "target {target}");
+        }
     }
 }
