@@ -6499,7 +6499,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Power BI replay gaps (Phase 0)
 
-### 2026-12-14 — Java sample decimal scale and SQL_ALL_CATALOGS; host-normalizer hypothesis ruled out
+### 2026-12-14 — Java sample decimal scale and SQL_ALL_CATALOGS; host-normalizer hypothesis ruled out — resolved (2026-12-15, task `java-decimal-aggregate-scale`)
 - Found by: tester, while pinning the remaining gaps after `java-h2-arbitrary-sql`
   (#614) and `java-catalog-identity` (#618), task `java-power-bi-gaps`.
 - Observed: DirectQuery replay against the Java sidecar reported four
@@ -6518,3 +6518,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   normalizes every decimal cell to its column's `decimal_digits`, its
   `TableCatalog` returns the SQL_ALL_CATALOGS row, and the DirectQuery fixture
   unasserts the parameter-dependent `349-fetch` tail. No item is deferred.
+- Resolved: `java-decimal-aggregate-scale` (`feat/java-decimal-aggregate-scale`).
+  Rescaling each cell to the column's metadata digits alone did not cover a
+  fractional aggregate: H2 reports `SUM` over a `DECIMAL(10,2)` column with
+  scale 0, and `850.25` then fails the exact rescale. The arbitrary-SQL path
+  now derives the DECIMAL digits from the values' actual scale before any cell
+  is emitted (only a value with scale above 38 stays a sample error). See
+  `docs/test-specs/phase-0/java-power-bi-gaps.md`.

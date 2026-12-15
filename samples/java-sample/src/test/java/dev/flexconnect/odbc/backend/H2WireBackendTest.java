@@ -1966,6 +1966,49 @@ class H2WireBackendTest {
     }
 
     @Test
+    void fractionalDecimalAggregateWidensTheColumnScale() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select sum(cast(\"revenue\" as double precision)) as \"C1\""
+                + " from \"flex_odbc_test\".\"dbo\".\"orders\"",
+            0);
+
+        assertTrue(response.getSuccess(),
+            response.getSqlState() + " " + response.getErrorMessage());
+        var columns = response.getResult().getColumnsList();
+        List<Row> rows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, response);
+        for (int index = 0; index < columns.size(); index++) {
+            var column = columns.get(index);
+            if (column.getTypeCode() != 3) {
+                continue;
+            }
+            assertTrue(column.getDecimalDigits() >= 0
+                    && column.getDecimalDigits() <= 38,
+                column.getName() + " decimal_digits " + column.getDecimalDigits());
+            for (var row : rows) {
+                var cell = row.getCells(index);
+                assertFalse(cell.getNull(), column.getName() + " is NULL");
+                assertEquals(column.getDecimalDigits(),
+                    cell.getValue().getDecimalValue().getScale(),
+                    column.getName() + " wire decimal scale");
+            }
+        }
+
+        // The DECIMAL(10,2) revenue aggregate scaled by 2 is exactly 850.25,
+        // wider than H2's reported metadata scale of 0.
+        assertEquals(1, rows.size());
+        assertEquals(3, columns.get(0).getTypeCode());
+        assertEquals(2, columns.get(0).getDecimalDigits());
+        var total = rows.get(0).getCells(0).getValue().getDecimalValue();
+        assertEquals(85025L, total.getUnscaled());
+        assertEquals(2, total.getScale());
+    }
+
+    @Test
     void getColumnsAppliesTheTableAndColumnFilters() {
         Connected fixture = connected();
 

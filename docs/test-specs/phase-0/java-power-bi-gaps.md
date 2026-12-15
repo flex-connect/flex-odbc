@@ -164,12 +164,24 @@ one simulator fixture curation. The wire layer, the host, `SQLColumns`/
 existing JUnit test are unchanged. The sample still makes no DirectQuery
 capability claim.
 
-- **Decimal cells.** Every decimal cell that reaches the wire has `scale` equal
-  to its column's `decimal_digits`, which is non-negative. The value is exact;
-  no rounding. The column is not re-typed: the captured FLOAT column stays a
-  DECIMAL as H2 reports it, and the host's `SQLGetData(SQL_C_DOUBLE)`
-  conversion then succeeds. `docs/sidecar-guide.md` §7 is the rule; a
-  non-representable value is a sample error (no captured case).
+- **Decimal cells.** When the arbitrary-SQL (catalog-miss) path derives a
+  result schema, a `DECIMAL`/`NUMERIC` column's wire `decimal_digits` is the
+  larger of (a) the clamped JDBC metadata scale (`0..=38`) and (b) the largest
+  scale any non-NULL value in that column actually carries across the whole
+  result, capped at 38. Because `fetch` replies carry only pages (the result
+  and columns are sent once with execute), the final digits must be known
+  before the first page is emitted: the backend materializes the arbitrary
+  result rows when the derived schema contains a decimal column, computes the
+  final digits, then exact-rescales every decimal cell to those digits (no
+  rounding) and serves pages from memory. Arbitrary results with no decimal
+  column keep the existing streaming path; recognized catalog queries, escapes,
+  and catalog functions keep their authored digits. The column is not
+  re-typed: it stays a DECIMAL as H2 reports it, and the host's
+  `SQLGetData(SQL_C_DOUBLE)` conversion then succeeds. Every non-NULL decimal
+  cell's wire `scale` equals its column's `decimal_digits`, in `0..=38`
+  (`docs/sidecar-guide.md` §7); the value stays exact and is never rounded. The
+  only remaining non-representable case is a value whose own scale exceeds 38
+  (the wire maximum), which stays a sample-error `HY000`.
 - **SQL_ALL_CATALOGS.** `TableCatalog.rows("%", "", "", <TableType>)` returns
   exactly one row: `(flex_odbc_test, NULL, NULL, NULL, NULL)`. The reference's
   condition is the catalog `SQL_ALL_CATALOGS` (`"%"`) plus an empty-string
@@ -187,13 +199,19 @@ capability claim.
 
 The implementation is the coder's; this fixture pins the behavior only.
 
-1. **Decimals.** `H2Backend` normalizes each decimal cell to the descriptor's
-   `decimal_digits` (`toCell` needs the column's digits or an equivalent
-   post-pass), using an exact rescale (e.g. `BigDecimal.setScale(digits)`
-   without a rounding mode, or an exact equivalent) so `1E+1` becomes
-   `(10, 0)`. `deriveSchema` clamps a decimal column's `decimal_digits` to
-   `0..=38` (a negative H2 metadata scale becomes `0`). No other value family
-   changes.
+1. **Decimals.** `H2Backend.deriveSchema` clamps a decimal column's JDBC
+   metadata scale to `0..=38`, then, when the arbitrary result contains a
+   decimal column, widens the column's `decimal_digits` to the largest scale
+   any non-NULL value in that column carries across the whole result (capped at
+   38). Because pages are served after the schema is sent once with execute,
+   the backend materializes the arbitrary rows before it derives the final
+   digits, exact-rescales every decimal cell to them
+   (`BigDecimal.setScale(digits)` without a rounding mode, or an exact
+   equivalent) so `1E+1` becomes `(10, 0)` and `850.25` becomes `(85025, 2)`,
+   and then serves pages from memory. Arbitrary results with no decimal column
+   keep the existing streaming path; catalog queries, escapes, and catalog
+   functions keep their authored digits. No other value family changes. A value
+   whose own scale exceeds 38 remains a sample-error `HY000`.
 2. **Catalog.** `TableCatalog.rows` recognizes the enumeration when the catalog
    is exactly `"%"`, the schema is `""`, and the table is `""`, regardless of
    `TableType`, and returns the one catalog row; the five-cell descriptor is
@@ -217,6 +235,7 @@ One line per scenario. All are in-process JUnit 5 tests; none is a captured
 | 1 | `allCatalogsReturnsTheSingleCatalogRow` (new) | `model/CatalogIdentityTest` | `SQL_ALL_CATALOGS` enumerates for the empty, `TABLE`, and null table types and returns exactly one row `(flex_odbc_test, NULL, NULL, NULL, NULL)` |
 | 2 | `catalogEnumerationNeedsTheEmptySchemaAndTableNames` (new) | `model/CatalogIdentityTest` | `("%", null, null, null)` and `("%", "dbo", null, "")` keep the two tables; a non-empty table, a non-`%` catalog, and the empty catalog stay empty |
 | 3 | `decimalCellsCarryTheColumnDecimalDigits` (new) | `backend/H2WireBackendTest` | every decimal cell on the wire has its column's `decimal_digits`; the captured aggregate's C2 (`DECIMAL`, digits 0) carries exact `5/10/2/6` with no `HY000` path |
+| 4 | `fractionalDecimalAggregateWidensTheColumnScale` (new) | `backend/H2WireBackendTest` | a `DECIMAL` aggregate of a `DECIMAL(10,2)` column whose value carries scale 2 widens `decimal_digits` to 2 and emits unscaled `85025` at scale 2 instead of `HY000` |
 
 Kept green: every existing test in `CatalogIdentityTest` and
 `H2WireBackendTest` (115 before this fixture), and the full JUnit suite
@@ -236,6 +255,14 @@ with a negative scale, so the test uses the normalized text. A raw
 escape processor (`HY004 Unknown data type: "SQL_FLOAT"`) and would not
 exercise the sample defect. See **Host-normalizer diagnosis**.
 
+The fractional-aggregate scenario enters with the normalized
+`select sum(cast("revenue" as double precision)) as "C1" from
+"flex_odbc_test"."dbo"."orders"` (the host form of Power BI's
+`sum({ fn convert("revenue", SQL_FLOAT) })`). H2 reports that `SUM` column as
+`DECIMAL` with `decimal_digits` 0 and the value `850.25` at scale 2; the same
+raw `{ fn convert(..., SQL_FLOAT) }` would fail H2's JDBC escape processor with
+`HY004` and would not exercise the defect.
+
 ## Expected outcomes
 
 | # | Expected |
@@ -243,12 +270,13 @@ exercise the sample defect. See **Host-normalizer diagnosis**.
 | 1 | one row for table type `""`, `"TABLE"`, and null; cell 0 is `flex_odbc_test`, cells 1-4 are NULL |
 | 2 | `("%", null, null, null)` and `("%", "dbo", null, "")` return 2; `("%", "", "customers", "")`, `("", "", "", "")`, and `("flex%", "", "", "")` return 0 |
 | 3 | 4 rows; column C2 is `DECIMAL` with `decimal_digits` 0; C2 unscaled values are `5, 10, 2, 6` at scale 0; column C1 is `DECIMAL` with `decimal_digits` 2; every decimal cell's scale equals its column's digits and every decimal column's digits is `>= 0` |
+| 4 | 1 row; column C1 is `DECIMAL` with `decimal_digits` 2; the value is unscaled `85025` at scale 2 (850.25); every decimal cell's scale equals its column's digits and every decimal column's digits is in `0..38` |
 
 ## Test pin (normative)
 
-This fixture is **test-first**. With the fixture in place and before the
-implementation, `test-compile` passes and the focused run is red only on the
-two new red scenarios.
+Each round is **test-first**. With a round's scenarios in place and before its
+implementation, `test-compile` passes and the focused run is red only on that
+round's new red scenarios.
 
 Measured on this branch on 2026-12-14:
 
@@ -276,6 +304,29 @@ green before and after; it pins unchanged ordinary-filter behavior. With the
 implementation in place, the focused suite (118 tests) and the full JUnit
 suite are green.
 
+Correction measured on this branch on 2026-12-15 (task
+`java-decimal-aggregate-scale`, scenario 4):
+
+```text
+mvn -B -q -f samples\java-sample\pom.xml test-compile
+  PASS
+
+mvn -B -q -f samples\java-sample\pom.xml test "-Dtest=H2WireBackendTest"
+  Tests run: 98, Failures: 1, Errors: 0
+```
+
+The single red scenario and its first error line:
+
+```text
+H2WireBackendTest.fractionalDecimalAggregateWidensTheColumnScale
+  HY000 decimal value 850.25 does not fit scale 0 ==> expected: <true> but was: <false>
+```
+
+`H2WireBackendTest.decimalCellsCarryTheColumnDecimalDigits` stays green with
+the integral aggregate's pinned `decimal_digits` 0 and unscaled `5/10/2/6`.
+With the implementation in place, `H2WireBackendTest` (98 tests) is green and
+the full JUnit suite is green.
+
 ### Review revisions
 
 Round 1 (coder↔tester) corrected test mechanics only:
@@ -286,6 +337,15 @@ Round 1 (coder↔tester) corrected test mechanics only:
   decimal-scale assertions still cover every decimal column and cell. The
   identity strings, the scale rule, and the original red capture are
   unchanged.
+
+Round 2 (2026-12-15, task `java-decimal-aggregate-scale`) is the corrected
+decimal rule. The 2026-12-14 assumption that a value wider than the column's
+`decimal_digits` is non-representable ("no captured case") was disproved:
+`SUM` over a `DECIMAL(10,2)` revenue column yields 850.25 while H2 reports
+scale 0, so the derived digits are now widened to the values' actual scale
+before any cell is emitted, and only a value whose own scale exceeds 38 stays
+a sample error. The integral-aggregate scenario (`C2`, digits 0) and its
+pinned `5/10/2/6` are unchanged.
 
 ## Replay acceptance plan
 

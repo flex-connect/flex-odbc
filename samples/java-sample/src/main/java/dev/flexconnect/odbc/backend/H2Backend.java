@@ -583,6 +583,10 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         // The live escape-result cursor, or null when there is none or it is
         // exhausted.
         private RowCursor escapeCursor;
+        // The materialized arbitrary-result cursor, or null when there is none
+        // or it is exhausted. Used only when the derived schema has a decimal
+        // column, because the final digits must be known before the first page.
+        private RowCursor arbitraryCursor;
         private boolean closed;
 
         SeamStatement(java.sql.Statement jdbcStatement) {
@@ -684,10 +688,98 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 closeQuietly(rows);
                 throw error;
             }
+            if (hasDecimalColumn(derived)) {
+                return materializeDecimals(rows, derived, maxRows);
+            }
             resultSet = rows;
             cursorSchema = derived;
             schema = derived;
             return new QueryResult(schema, takeQueryPage(maxRows));
+        }
+
+        /** Whether the derived arbitrary schema contains a decimal column. */
+        private static boolean hasDecimalColumn(ResultSchema resultSchema) {
+            for (ColumnSpec column : resultSchema.columns()) {
+                if (column.typeCode() == 3) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Materialize an arbitrary result whose derived schema has a decimal
+         * column. The schema is sent once with the execute reply and later
+         * pages carry only rows, so the final digits must be known before the
+         * first page: drain the live result set, widen every decimal column's
+         * wire digits to the largest scale any non-NULL value carries (capped
+         * at 38), exact-rescale every cell to them, and serve pages from
+         * memory. The drained JDBC result set is closed.
+         */
+        private QueryResult materializeDecimals(
+                ResultSet rows, ResultSchema derived, int maxRows)
+                throws BackendException {
+            List<ColumnSpec> sourceColumns = derived.columns();
+            int count = sourceColumns.size();
+            List<Object[]> rawRows = new ArrayList<>();
+            try {
+                while (rows.next()) {
+                    Object[] raw = new Object[count];
+                    for (int index = 0; index < count; index++) {
+                        raw[index] = cellValue(rows, index + 1,
+                            sourceColumns.get(index).typeCode());
+                    }
+                    rawRows.add(raw);
+                }
+            } catch (SQLException error) {
+                throw backendException(error);
+            } finally {
+                closeQuietly(rows);
+            }
+
+            List<ColumnSpec> columns = new ArrayList<>(count);
+            for (int index = 0; index < count; index++) {
+                ColumnSpec column = sourceColumns.get(index);
+                if (column.typeCode() != 3) {
+                    columns.add(column);
+                    continue;
+                }
+                int digits = column.decimalDigits();
+                for (Object[] raw : rawRows) {
+                    Object value = raw[index];
+                    if (value == null) {
+                        continue;
+                    }
+                    int scale = ((BigDecimal) value).scale();
+                    if (scale > 38) {
+                        throw new BackendException("HY000",
+                            "decimal value " + value + " does not fit scale 38");
+                    }
+                    digits = Math.max(digits, scale);
+                }
+                columns.add(new ColumnSpec(
+                    column.name(),
+                    column.typeCode(),
+                    column.columnSize(),
+                    Math.min(digits, 38),
+                    column.nullability()));
+            }
+            ResultSchema widened = new ResultSchema(columns);
+
+            List<DataRow> dataRows = new ArrayList<>(rawRows.size());
+            for (Object[] raw : rawRows) {
+                List<DataCell> cells = new ArrayList<>(count);
+                for (int index = 0; index < count; index++) {
+                    cells.add(toCell(columns.get(index), raw[index]));
+                }
+                dataRows.add(new DataRow(cells));
+            }
+
+            RowCursor cursor = new RowCursor(dataRows);
+            DataPage page = cursor.tryTakePage(maxRows, CancelToken.never());
+            arbitraryCursor = page.hasMore() ? cursor : null;
+            schema = widened;
+            return new QueryResult(widened, page);
         }
 
         /** Execute text whose catalog schema has no columns; discard any rows. */
@@ -719,6 +811,14 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             }
             if (resultSet != null) {
                 return takeQueryPage(maxRows);
+            }
+            RowCursor arbitrary = arbitraryCursor;
+            if (arbitrary != null) {
+                DataPage page = arbitrary.tryTakePage(maxRows, CancelToken.never());
+                if (!page.hasMore()) {
+                    arbitraryCursor = null;
+                }
+                return page;
             }
             RowCursor cursor = catalogCursor;
             if (cursor == null) {
@@ -793,6 +893,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             cursorSchema = null;
             pendingRow = null;
             escapeCursor = null;
+            arbitraryCursor = null;
             if (rows != null) {
                 try {
                     rows.close();
