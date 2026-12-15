@@ -159,6 +159,11 @@ pub fn run_coverage(
                 Ok(()) => println!("PASS  query (timestamp binding)"),
                 Err(failure) => failures.push(failure),
             }
+
+            match check_cursor_sequencing(manager, dbc, customer_types) {
+                Ok(()) => println!("PASS  query (cursor sequencing)"),
+                Err(failure) => failures.push(failure),
+            }
         }
         None => failures.push(Failure::mismatch(
             "query coverage",
@@ -843,6 +848,76 @@ fn check_timestamp_binding(
         return Err(Failure::mismatch(
             step,
             format!("expected {expected:?}, got {timestamp:?}"),
+        ));
+    }
+
+    Ok(())
+}
+
+/// The DM screens a second `SQLExecDirect` while a fetched cursor is open.
+fn check_cursor_sequencing(
+    manager: &DriverManager,
+    dbc: SQLHANDLE,
+    case: &QueryCase,
+) -> Result<(), Failure> {
+    let stmt = Statement::allocate(manager, dbc)?;
+    let handle = stmt.handle;
+
+    let step = "SQLExecDirect(customer_types, cursor sequencing)";
+    expect_pass(
+        manager,
+        step,
+        handle,
+        manager.exec_direct(handle, case.sql.as_bytes()),
+    )?;
+
+    let step = "SQLFetch(customer_types, cursor sequencing)";
+    let return_code = manager.fetch(handle);
+    if return_code == SQL_NO_DATA {
+        return Err(Failure::mismatch(
+            step,
+            "the first SQLFetch returned SQL_NO_DATA; the cursor must be positioned and still open",
+        ));
+    }
+    expect_pass(manager, step, handle, return_code)?;
+
+    let step = "SQLExecDirect(customer_types, open cursor)";
+    let return_code = manager.exec_direct(handle, case.sql.as_bytes());
+    if return_code != SQL_ERROR {
+        return Err(Failure::mismatch(
+            step,
+            format!("expected SQL_ERROR from the DM screen, got {return_code}"),
+        ));
+    }
+    let state = first_state(manager, handle);
+    if state.as_deref() != Some("24000") {
+        return Err(Failure::mismatch(
+            step,
+            format!("expected 24000, got {state:?}"),
+        ));
+    }
+
+    println!(
+        "NOTE query (cursor sequencing): the DM returned 24000 before the driver, whereas the direct-ABI SQLExecDirect replaces the open cursor, so only the DM tier observes this screen; the host's prepared SQLExecute 24000 is unchanged"
+    );
+
+    let step = "SQLCloseCursor(customer_types, cursor sequencing)";
+    expect_pass(manager, step, handle, manager.close_cursor(handle))?;
+
+    let step = "SQLExecDirect(customer_types, after close)";
+    expect_pass(
+        manager,
+        step,
+        handle,
+        manager.exec_direct(handle, case.sql.as_bytes()),
+    )?;
+
+    let step = "SQLFreeHandle(STMT, cursor sequencing)";
+    let return_code = stmt.free();
+    if !passed(return_code) {
+        return Err(Failure::mismatch(
+            step,
+            format!("expected SQL_SUCCESS, got return code {return_code}"),
         ));
     }
 

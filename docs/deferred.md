@@ -2863,7 +2863,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   reference's open-connection rule; do not relax it further or widen the DM
   skip set to work around a fault.
 
-### 2026-12-02 — The DM screens cursor sequencing before the driver — open
+### 2026-12-02 — The DM screens cursor sequencing before the driver — resolved
 - Found by: architect, while running the first DM-mediated end-to-end demo
 - Observed: after `SQLExecDirect` + `SQLFetch` left a cursor open, a second
   `SQLExecDirect` on the same statement returned `SQL_ERROR`/`24000` from the
@@ -2875,6 +2875,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: encode the sequence in the DM-tier scenarios/spec (close the cursor
   before re-executing); no driver change. First-run trace:
   `%TEMP%\flex-trace\SQL.LOG.flow-with-24000`.
+- Resolved (task `6-dm-cursor-sequencing`): the DM tier now runs the frozen
+  sequence (execute, fetch one row, second execute -> `SQL_ERROR`/`24000`
+  DM-screened, close cursor, re-execute) and prints
+  `PASS  query (cursor sequencing)`; the direct-ABI `SQLExecDirect` replacement
+  and the prepared `SQLExecute` `24000` are unchanged.
 
 ### 2026-12-02 — The DM uses Unicode entrypoints internally — resolved
 - Found by: architect, while running the first DM-mediated end-to-end demo
