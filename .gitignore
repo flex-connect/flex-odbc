@@ -8,6 +8,9 @@
 **/.claude/settings.local.json
 # Task-queue scheduler state (per-machine, resumable across runs).
 /.claude/queue/
+# Harness-managed agent worktrees are not the repository convention; task
+# worktrees live under .worktrees/.
+**/.claude/worktrees/
 
 # ==========================================
 # 🦀 Rust / Cargo

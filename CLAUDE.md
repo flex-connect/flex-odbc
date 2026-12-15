@@ -193,6 +193,13 @@ Guardrails:
   with `-WhatIf`). The persistent queue-runner worktrees `.worktrees\lane1`
   and `.worktrees\lane2` are the only worktrees that outlive a merge: their
   worktrees stay, while their merged branches are still deleted (D5).
+- A task's worktree lives under `.worktrees\<slug>`, one worktree per
+  concurrent task; the lane worktrees are fixed because each lane runs its
+  tasks sequentially. An out-of-band task takes its own `.worktrees\<slug>`
+  worktree on a `feat/`/`fix/` branch like a queued one. Do not use the
+  harness's agent worktree isolation (`isolation: "worktree"` on the Agent
+  tool): it creates `.claude\worktrees\agent-<id>`, harness state outside the
+  repository convention, and a PreToolUse hook refuses it.
 - The architect approves the change once the gate is green, review findings
   are resolved or explicitly deferred, and the branch is clean. Do not ask for
   a merge go-ahead. Outside the queue, the agent that opened the PR owns it to

@@ -1,7 +1,8 @@
 // PreToolUse guard: keep file edits out of the repository's primary checkout.
 //
-// Linked worktrees (.worktrees/<name>, .claude/worktrees/<name>) are allowed;
-// their .git is a file. The primary checkout's .git is a directory, and every
+// Linked worktrees (.worktrees/<name>) are allowed; their .git is a file.
+// Harness-managed .claude/worktrees/<name> worktrees are refused below.
+// The primary checkout's .git is a directory, and every
 // linked worktree shares that directory as its common git dir, so the primary
 // root can be derived even when this script runs from inside a worktree.
 
@@ -24,6 +25,14 @@ function samePath(left, right) {
   return process.platform === 'win32'
     ? a.toLowerCase() === b.toLowerCase()
     : a === b;
+}
+
+function isWithin(path, parent) {
+  const base = canonical(parent) + (process.platform === 'win32' ? '\\' : '/');
+  const target = canonical(path);
+  return process.platform === 'win32'
+    ? target.toLowerCase().startsWith(base.toLowerCase())
+    : target.startsWith(base);
 }
 
 function git(args, cwd) {
@@ -88,6 +97,19 @@ for (;;) {
   }
 }
 
+// Harness-managed agent worktrees are not the repository convention.
+if (
+  repoRoot &&
+  !gitIsDirectory &&
+  isWithin(repoRoot, join(primaryRoot, '.claude', 'worktrees'))
+) {
+  process.stderr.write(
+    `Blocked: ${repoRoot} is a harness-managed worktree.\n` +
+      'Task worktrees live under .worktrees/<name>; create one there with ' +
+      '`git worktree add`.\n',
+  );
+  process.exit(2);
+}
 // No repository, or a linked worktree (its .git is a file): allow.
 if (!repoRoot || !gitIsDirectory) process.exit(0);
 // A different clone of the repository: allow.
@@ -95,7 +117,6 @@ if (!samePath(repoRoot, primaryRoot)) process.exit(0);
 
 process.stderr.write(
   `Blocked: ${targetPath} is in the primary checkout (${primaryRoot}).\n` +
-    'Edit files in a linked worktree instead: .worktrees/<name> or ' +
-    '.claude/worktrees/<name>.\n',
+    'Edit files in a linked worktree instead: .worktrees/<name>.\n',
 );
 process.exit(2);
