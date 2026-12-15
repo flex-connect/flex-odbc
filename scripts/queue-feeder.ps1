@@ -20,6 +20,13 @@ Safety:
 - One pass runs at a time. A failed proposer or apply is logged in that pass's
   line, recorded against that lane's cooldown, and retried on a later pass only
   after `-CooldownMinutes`.
+- After a successful apply the feeder re-reads the queue and compares the lane's
+  runnable depth with the depth before the attempt. A top-up that gains no
+  runnable work (its adds are all dependency-blocked) doubles the lane's next
+  cooldown per consecutive zero-gain top-up, up to `-MaxCooldownMinutes`
+  (`15 -> 30 -> 60 -> 120 -> 240`), so it does not rerun the proposer every base
+  cooldown. A runnable gain, or a depth change since the last attempt, resets
+  the cooldown to `-CooldownMinutes`.
 
 Each pass appends one timestamped line to `logs/feeder.log` beside the queue
 and prints it. The line names every managed lane's depth and the action taken;
@@ -45,6 +52,7 @@ param(
     [int]$Count = 2,
     [int]$Threshold = 2,
     [int]$CooldownMinutes = 15,
+    [int]$MaxCooldownMinutes = 240,
     [int]$IntervalSeconds = 60,
     [switch]$Once,
     [switch]$DryRun,
@@ -63,6 +71,7 @@ $feederLane = $Lane
 $feederCount = $Count
 $feederThreshold = $Threshold
 $feederCooldownMinutes = $CooldownMinutes
+$feederMaxCooldownMinutes = $MaxCooldownMinutes
 $feederIntervalSeconds = $IntervalSeconds
 $feederOnce = [bool]$Once
 $feederDryRun = [bool]$DryRun
@@ -78,12 +87,14 @@ $Lane = $feederLane
 $Count = $feederCount
 $Threshold = $feederThreshold
 $CooldownMinutes = $feederCooldownMinutes
+$MaxCooldownMinutes = $feederMaxCooldownMinutes
 $IntervalSeconds = $feederIntervalSeconds
 $Once = $feederOnce
 $DryRun = $feederDryRun
 $SelfTest = $feederSelfTest
 $script:FeederScriptRoot = $feederScriptRoot
 $script:FeederLastAttempt = @{}
+$script:FeederBackoff = @{}
 
 if ($Lane -notin 0, 1, 2) {
     throw "-Lane must be 1 or 2, or omitted to check both (got '$Lane')."
@@ -91,6 +102,9 @@ if ($Lane -notin 0, 1, 2) {
 if ($Count -lt 1) { throw "-Count must be at least 1 (got '$Count')." }
 if ($Threshold -lt 0) { throw "-Threshold must be zero or more (got '$Threshold')." }
 if ($CooldownMinutes -lt 0) { throw "-CooldownMinutes must be zero or more (got '$CooldownMinutes')." }
+if ($MaxCooldownMinutes -lt $CooldownMinutes) {
+    throw "-MaxCooldownMinutes must be at least -CooldownMinutes (got '$MaxCooldownMinutes' with -CooldownMinutes '$CooldownMinutes')."
+}
 if ($IntervalSeconds -lt 1) { throw "-IntervalSeconds must be at least 1 (got '$IntervalSeconds')." }
 
 function Get-FeederTimestamp {
@@ -140,6 +154,28 @@ function Get-FeederCooldownRemaining([hashtable]$Attempts, [int]$Lane, [double]$
     $null
 }
 
+# The lane's zero-gain streak state, or a fresh default. Does not store it: the
+# caller decides whether a reset or an update belongs in the table.
+function Get-FeederBackoffState([hashtable]$Backoff, [int]$Lane) {
+    if ($Backoff.ContainsKey($Lane)) { return $Backoff[$Lane] }
+    [pscustomobject]@{ Count = 0; Depth = $null }
+}
+
+# A top-up that grows the runnable depth resets the streak; one that adds only
+# dependency-blocked work grows it.
+function Get-FeederNextZeroGain([int]$ZeroGainCount, [int]$BeforeDepth, [int]$AfterDepth) {
+    if ($AfterDepth -gt $BeforeDepth) { return 0 }
+    $ZeroGainCount + 1
+}
+
+# The cooldown for a lane with the given zero-gain streak: the base doubled per
+# consecutive zero-gain top-up, capped. The cap never shrinks below the base.
+function Get-FeederEffectiveCooldown([double]$CooldownMinutes, [int]$ZeroGainCount, [int]$MaxCooldownMinutes) {
+    if ($ZeroGainCount -le 0) { return $CooldownMinutes }
+    $cap = [Math]::Max($CooldownMinutes, [double]$MaxCooldownMinutes)
+    [Math]::Min($CooldownMinutes * [Math]::Pow(2, $ZeroGainCount), $cap)
+}
+
 # Decide what one lane needs without touching the queue or spawning anything.
 # Attempt is $true only when the caller should run the proposer and apply.
 function Get-FeederLaneDecision {
@@ -150,16 +186,26 @@ function Get-FeederLaneDecision {
         [int]$Count,
         [double]$CooldownMinutes,
         [bool]$DryRun,
-        [hashtable]$Attempts
+        [hashtable]$Attempts,
+        [hashtable]$Backoff,
+        [int]$MaxCooldownMinutes = 240
     )
+    if ($null -eq $Backoff) { $Backoff = @{} }
     $depth = Get-FeederLaneDepth $Queue $Lane
+    # A depth change since the last attempt resets the zero-gain streak.
+    $state = Get-FeederBackoffState $Backoff $Lane
+    if ($null -ne $state.Depth -and [int]$state.Depth -ne $depth) {
+        $state = [pscustomobject]@{ Count = 0; Depth = $depth }
+        $Backoff[$Lane] = $state
+    }
     if ($depth -gt $Threshold) {
         return [pscustomobject]@{
             Lane = $Lane; Depth = $depth; Action = 'none'; Attempt = $false
             Text = "none (above threshold $Threshold)"
         }
     }
-    $remaining = Get-FeederCooldownRemaining $Attempts $Lane $CooldownMinutes
+    $effectiveCooldown = Get-FeederEffectiveCooldown $CooldownMinutes $state.Count $MaxCooldownMinutes
+    $remaining = Get-FeederCooldownRemaining $Attempts $Lane $effectiveCooldown
     if ($null -ne $remaining) {
         $minutes = [int][Math]::Ceiling($remaining)
         return [pscustomobject]@{
@@ -218,13 +264,15 @@ function Invoke-FeederPass {
         [int]$Threshold,
         [int]$Count,
         [double]$CooldownMinutes,
-        [bool]$DryRun
+        [bool]$DryRun,
+        [int]$MaxCooldownMinutes = 240
     )
     $queue = Read-FeederQueue $Path
     $decisions = foreach ($managedLane in $Lanes) {
         Get-FeederLaneDecision -Queue $queue -Lane $managedLane -Threshold $Threshold `
             -Count $Count -CooldownMinutes $CooldownMinutes -DryRun $DryRun `
-            -Attempts $script:FeederLastAttempt
+            -Attempts $script:FeederLastAttempt `
+            -Backoff $script:FeederBackoff -MaxCooldownMinutes $MaxCooldownMinutes
     }
     $parts = [System.Collections.Generic.List[string]]::new()
     foreach ($decision in @($decisions)) {
@@ -236,7 +284,22 @@ function Invoke-FeederPass {
             try {
                 $proposalPath = Invoke-FeederProposer -Path $Path -Lane ([int]$decision.Lane) -Count $Count
                 Invoke-FeederApply -Path $Path -ProposalPath $proposalPath
-                $text = 'topped up (proposal {0})' -f (Split-Path -Leaf $proposalPath)
+                # Re-read and measure the runnable gain so a top-up that adds
+                # only dependency-blocked work backs off instead of rerunning
+                # the proposer every base cooldown.
+                $afterQueue = Read-FeederQueue $Path
+                $afterDepth = Get-FeederLaneDepth $afterQueue ([int]$decision.Lane)
+                $state = Get-FeederBackoffState $script:FeederBackoff ([int]$decision.Lane)
+                $next = Get-FeederNextZeroGain $state.Count ([int]$decision.Depth) $afterDepth
+                $script:FeederBackoff[[int]$decision.Lane] = [pscustomobject]@{ Count = $next; Depth = $afterDepth }
+                if ($next -eq 0) {
+                    $text = 'topped up (proposal {0}; depth {1}->{2})' -f `
+                        (Split-Path -Leaf $proposalPath), $decision.Depth, $afterDepth
+                } else {
+                    $effective = [int](Get-FeederEffectiveCooldown $CooldownMinutes $next $MaxCooldownMinutes)
+                    $text = 'topped up (proposal {0}; no runnable gain, depth {1}; backoff {2} min)' -f `
+                        (Split-Path -Leaf $proposalPath), $afterDepth, $effective
+                }
             } catch {
                 $message = ($_.Exception.Message -replace '\s+', ' ').Trim()
                 $text = "top-up failed: $message"
@@ -288,7 +351,8 @@ function Invoke-FeederMain {
             return
         }
         [void](Invoke-FeederPass -Path $QueuePath -Lanes $lanes -Threshold $Threshold `
-                -Count $Count -CooldownMinutes $CooldownMinutes -DryRun ([bool]$DryRun))
+                -Count $Count -CooldownMinutes $CooldownMinutes -DryRun ([bool]$DryRun) `
+                -MaxCooldownMinutes $MaxCooldownMinutes)
         if ($Once) { return }
         Start-Sleep -Seconds $IntervalSeconds
     }
@@ -366,12 +430,14 @@ function Invoke-FeederSelfTests {
 
         # --- threshold -------------------------------------------------------
         $upper = Get-FeederLaneDecision -Queue $queue -Lane 1 -Threshold 2 -Count 2 `
-            -CooldownMinutes 15 -DryRun $true -Attempts @{}
+            -CooldownMinutes 15 -DryRun $true -Attempts @{} `
+            -Backoff @{} -MaxCooldownMinutes 240
         Assert-FeederEqual $upper.Action 'none' 'threshold' 'a lane above the threshold is left alone'
         Assert-FeederEqual $upper.Depth 3 'threshold' 'the decision carries the depth'
         Assert-FeederTrue (-not $upper.Attempt) 'threshold' 'a lane above the threshold attempts nothing'
         $lower = Get-FeederLaneDecision -Queue $queue -Lane 2 -Threshold 2 -Count 2 `
-            -CooldownMinutes 15 -DryRun $true -Attempts @{}
+            -CooldownMinutes 15 -DryRun $true -Attempts @{} `
+            -Backoff @{} -MaxCooldownMinutes 240
         Assert-FeederEqual $lower.Action 'dry-run' 'threshold' 'a lane at or below the threshold would top up'
         Assert-FeederTrue (-not $lower.Attempt) 'threshold' 'a dry run attempts nothing'
         Write-Host 'PASS threshold'
@@ -396,18 +462,49 @@ function Invoke-FeederSelfTests {
         $attempts = @{}
         $attempts[1] = [DateTime]::UtcNow
         $cooled = Get-FeederLaneDecision -Queue $queue -Lane 1 -Threshold 10 -Count 2 `
-            -CooldownMinutes 15 -DryRun $false -Attempts $attempts
+            -CooldownMinutes 15 -DryRun $false -Attempts $attempts `
+            -Backoff @{} -MaxCooldownMinutes 240
         Assert-FeederEqual $cooled.Action 'cooldown' 'cooldown' 'an attempted lane waits for the cooldown'
         Assert-FeederTrue (-not $cooled.Attempt) 'cooldown' 'a cooled lane attempts nothing'
         $other = Get-FeederLaneDecision -Queue $queue -Lane 2 -Threshold 10 -Count 2 `
-            -CooldownMinutes 15 -DryRun $false -Attempts $attempts
+            -CooldownMinutes 15 -DryRun $false -Attempts $attempts `
+            -Backoff @{} -MaxCooldownMinutes 240
         Assert-FeederEqual $other.Action 'top-up' 'cooldown' 'the other lane is unaffected'
         Assert-FeederTrue $other.Attempt 'cooldown' 'the other lane may attempt'
         $attempts[1] = [DateTime]::UtcNow.AddMinutes(-16)
         $elapsed = Get-FeederLaneDecision -Queue $queue -Lane 1 -Threshold 10 -Count 2 `
-            -CooldownMinutes 15 -DryRun $false -Attempts $attempts
+            -CooldownMinutes 15 -DryRun $false -Attempts $attempts `
+            -Backoff @{} -MaxCooldownMinutes 240
         Assert-FeederEqual $elapsed.Action 'top-up' 'cooldown' 'an elapsed cooldown may attempt again'
         Write-Host 'PASS cooldown'
+
+        # --- backoff ---------------------------------------------------------
+        Assert-FeederEqual (Get-FeederEffectiveCooldown 15 0 240) 15 'backoff' 'the base cooldown applies with no zero-gain streak'
+        Assert-FeederEqual (Get-FeederEffectiveCooldown 15 1 240) 30 'backoff' 'one zero-gain top-up doubles the cooldown'
+        Assert-FeederEqual (Get-FeederEffectiveCooldown 15 2 240) 60 'backoff' 'two zero-gain top-ups quadruple the cooldown'
+        Assert-FeederEqual (Get-FeederEffectiveCooldown 15 5 240) 240 'backoff' 'the zero-gain cooldown is capped'
+        Assert-FeederEqual (Get-FeederEffectiveCooldown 15 1 10) 15 'backoff' 'a cap below the base never shrinks the cooldown'
+        Assert-FeederEqual (Get-FeederNextZeroGain 0 1 1) 1 'backoff' 'a zero-gain top-up starts a streak'
+        Assert-FeederEqual (Get-FeederNextZeroGain 2 1 1) 3 'backoff' 'consecutive zero-gain top-ups grow the streak'
+        Assert-FeederEqual (Get-FeederNextZeroGain 1 1 2) 0 'backoff' 'a runnable gain resets the streak'
+
+        $backoffAttempts = @{}
+        $backoffAttempts[1] = [DateTime]::UtcNow
+        $backoff = @{ 1 = [pscustomobject]@{ Count = 2; Depth = 3 } }
+        $backedOff = Get-FeederLaneDecision -Queue $queue -Lane 1 -Threshold 10 -Count 2 `
+            -CooldownMinutes 15 -DryRun $false -Attempts $backoffAttempts `
+            -Backoff $backoff -MaxCooldownMinutes 240
+        Assert-FeederEqual $backedOff.Action 'cooldown' 'backoff' 'a zero-gain streak keeps the lane in cooldown'
+        Assert-FeederTrue ($backedOff.Text -match '60 min remaining') 'backoff' 'the doubled cooldown sets the wait'
+        $resetBackoff = @{ 1 = [pscustomobject]@{ Count = 2; Depth = 9 } }
+        $reset = Get-FeederLaneDecision -Queue $queue -Lane 1 -Threshold 10 -Count 2 `
+            -CooldownMinutes 15 -DryRun $false -Attempts $backoffAttempts `
+            -Backoff $resetBackoff -MaxCooldownMinutes 240
+        Assert-FeederEqual $reset.Action 'cooldown' 'backoff' 'a changed depth resets the streak but keeps the cooldown'
+        Assert-FeederTrue ($reset.Text -match '15 min remaining') 'backoff' 'a reset streak uses the base cooldown'
+        Assert-FeederEqual $resetBackoff[1].Count 0 'backoff' 'a changed depth resets the stored streak'
+        Assert-FeederEqual $resetBackoff[1].Depth 3 'backoff' 'the reset stores the current depth'
+        Write-Host 'PASS backoff'
 
         # --- stop-sentinel ---------------------------------------------------
         $sentinelDir = Join-Path $testDir 'sentinel'
@@ -446,6 +543,7 @@ function Invoke-FeederSelfTests {
         Write-Host 'PASS stop-sentinel'
     } finally {
         $script:FeederLastAttempt = @{}
+        $script:FeederBackoff = @{}
         if (Test-Path -LiteralPath $testDir) { Remove-Item -Recurse -Force $testDir }
     }
     Write-Host 'all queue-feeder self-tests passed'
