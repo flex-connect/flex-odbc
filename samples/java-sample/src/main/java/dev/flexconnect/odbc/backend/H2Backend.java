@@ -557,6 +557,19 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         }
 
         @Override
+        public List<String> schemas() throws BackendException {
+            try (ResultSet rows = jdbcConnection.getMetaData().getSchemas()) {
+                List<String> names = new ArrayList<>();
+                while (rows.next()) {
+                    names.add(rows.getString("TABLE_SCHEM"));
+                }
+                return names;
+            } catch (SQLException error) {
+                throw backendException(error);
+            }
+        }
+
+        @Override
         public void close() {
             if (closed) {
                 return;

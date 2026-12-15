@@ -1609,8 +1609,8 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   the dialog spawns no sidecar.
 - Needed: none for the contract. The `test-dm.ps1` human add/Test/remove smoke
   was not run in this task because it opens an interactive window; run it on a
-  provisioned 64-bit machine. Database/schema enumeration stays open
-  (2026-12-05).
+  provisioned 64-bit machine. Database/schema enumeration was tracked
+  separately (the 2026-12-05 entry, resolved 2026-12-15).
 
 ### 2026-12-08 — Two DSN-seeding Fixture structs restore a deleted ODBC.INI root — resolved (2026-12-09, task `6-setup-fixture-drop-order`)
 - Found by: reviewer, while reviewing `6-test-isolation-odbc-ini`
@@ -2177,22 +2177,21 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   under `.claude/` are guarded in this harness).
 - Needed: update the connection bullet when `.claude/` writes are permitted.
 
-### 2026-12-05 — Database/schema enumeration needs a wire probe — open (ADR 0019 design; implementation deferred)
+### 2026-12-05 — Database/schema enumeration needs a wire probe — resolved (2026-12-15)
 - Found by: architect, while designing the setup dialog
 - Observed: the dialog offers a Test button, but listing databases or
   schemas needs a live sidecar query, and the protocol has no probe or
   property-discovery message.
 - Expected: enumeration is an optional setup aid; it must not be required to
   render a dialog or connect.
-- Needed: the design is recorded in ADR 0019 (2026-12-14): a
-  `supports_enumeration` hello capability, a connection-scoped `enumerate`
-  request/reply in the v1 envelope, the host-side
-  `setup_engine::enumerate` service, the `flex-odbc-setup/1` provider
-  exchange, and the non-fatal unsupported/failure rules. The four open
-  decisions await project-owner sign-off. Still open: the proto change, the
-  host service, the dialog control, the provider exchange, mock/sample
-  support, and the conformance tier
-  (`docs/test-specs/phase-6/schema-enumeration.md`).
+- Resolved: ADR 0019 is accepted (2026-12-15) and the frozen contract in
+  `docs/test-specs/phase-6/schema-enumeration.md` is implemented in five
+  slices: the proto `supports_enumeration` bits and the mock handler; the host
+  service `sdk/src/setup_engine/enumerate.rs`; the dialog seam (#687); the
+  provider exchange (#688); and sample adoption with the cross-implementation
+  probe (`docs/test-specs/phase-6/schema-enumeration-samples.md`). The
+  `.claude/rules/wire-protocol.md` wording is proposed in
+  `docs/agent-changes/schema-enumeration-wire-rule.md`.
 
 ### 2026-12-05 — ConfigDriver, file DSNs, and save-password are out of v1 — resolved except ConfigDriver (save-password: ADR 0013; file DSNs/SAVEFILE: ADR 0014)
 - Found by: architect, while designing the setup dialog

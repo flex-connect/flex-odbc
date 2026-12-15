@@ -113,6 +113,15 @@ public final class RequestRouter {
                         request.getGetInfo().getConnectionId(),
                         request.getGetInfo().getInfoType()));
                 break;
+            case ENUMERATE:
+                response = ResponseFactory.enumerate(
+                    request.getRequestId(),
+                    ConnectionHandler.enumerate(
+                        backend,
+                        request.getEnumerate().getConnectionId(),
+                        request.getEnumerate().getScope(),
+                        request.getEnumerate().getMaxItems()));
+                break;
             case GET_TABLES: {
                 GetTablesRequest tables = request.getGetTables();
                 response = ResponseFactory.response(

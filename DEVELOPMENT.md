@@ -901,6 +901,15 @@ function-replay wave, ADR 0015), and the Java sample keeps the strict
 `--replay --queries --parameters` tiers. The lifecycle is step 0 of each run.
 All three jobs run on Windows. `tests/` itself stays SDK-only (mock sidecar).
 
+Enumeration is not an ODBC function, so the CLI tiers do not drive it.
+`test-harness/tests/setup_schema_enumeration.rs` runs the host's setup probe
+against every command in `FLEX_ODBC_CONFORMANCE_SIDECARS` (skipping when the
+variable is unset), so a local cross-implementation run exercises the probe
+against the configured samples. Adoption is per sample: the Java H2 starter
+advertises `supports_enumeration` and serves `SCHEMAS`, and the Rust and C# CSV
+starters omit the bit and refuse an unexpected probe with `HYC00`
+(`docs/test-specs/phase-6/schema-enumeration-samples.md`).
+
 The harness also has an opt-in Driver Manager tier,
 `flex-odbc-test-harness --dm --dsn <name>`, which drives the environment and
 connection lifecycle through `odbc32.dll` against an already-registered driver

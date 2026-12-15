@@ -3,6 +3,8 @@ package dev.flexconnect.odbc.controller;
 import dev.flexconnect.odbc.backend.SidecarBackend;
 import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AuthMaterial;
+import dev.flexconnect.odbc.proto.EnumerateResponse;
+import dev.flexconnect.odbc.proto.EnumerateScope;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.OperationResponse;
@@ -41,6 +43,11 @@ public final class ConnectionHandler {
     public static GetInfoResponse getInfo(
             SidecarBackend backend, long connectionId, int infoType) {
         return backend.getInfo(connectionId, infoType);
+    }
+
+    public static EnumerateResponse enumerate(
+            SidecarBackend backend, long connectionId, EnumerateScope scope, int maxItems) {
+        return backend.enumerate(connectionId, scope, maxItems);
     }
 
     public static AttributeResponse setAttribute(

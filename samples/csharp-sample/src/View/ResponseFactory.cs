@@ -173,6 +173,9 @@ public static class ResponseFactory
             // The CSV backend acknowledges the certificate marker; it loads no
             // real store, file, or TLS client certificate.
             SupportsCertificateAuth = true,
+            // The CSV fixture has no databases or schemas, so this starter
+            // omits the setup enumeration capability (ADR 0019).
+            SupportsEnumeration = false,
         };
         hello.UnimplementedFunctions.AddRange(UnimplementedFunctions);
         return new Response

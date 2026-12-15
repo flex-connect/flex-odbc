@@ -179,6 +179,7 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_integrated_auth` | The sidecar can run the integrated (SSPI) exchange |
 | `supports_certificate_auth` | The sidecar can load a client certificate from a store thumbprint or file and use it for the data-source TLS handshake; meaningful only with `supports_auth_material` |
 | `supports_bookmarks` | The sidecar sets `Row.bookmark` and resolves `FetchRequest.bookmark`; meaningful only with `supports_static_cursor` |
+| `supports_enumeration` | The sidecar answers the setup-only `EnumerateRequest` (field 15); `EnumerateResponse.supported` decides each scope |
 
 Advertise a capability only when the behavior is implemented. A false bit is
 always safe; a true bit that is not honored produces a host-side failure or a
@@ -291,6 +292,33 @@ failure is `08001`; an issuer mismatch is `IM001`. The host
 redacts `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` in
 diagnostics, trace, `Debug`, recorded HTTP bodies, and the `SQLDriverConnect`
 output string (`***`).
+
+## Enumeration (ADR 0019)
+
+Database and schema enumeration is an optional setup aid, not an ODBC function
+and not on the connect path. The host sends `EnumerateRequest
+{ connection_id, scope, max_items }` only when the sidecar advertised
+`supports_enumeration`, and only from the setup engine's explicit probe: opening
+a dialog, rendering, saving, testing, and connecting send none.
+
+- The probe reuses an open connection and runs on the normal, serialized data
+  path. `max_items` bounds the reply (`0` means the host default, 1,024); there
+  is no paging, and the 64 MiB envelope cap still applies.
+- `EnumerateResponse { supported, success, sql_state, error_message, names,
+  truncated }` answers one scope. `supported = false` is a normal per-scope
+  refusal (a backend may offer databases but not schemas), not an error;
+  `success = false` with a SQLSTATE is a failed attempt.
+- `names` are unique and in case-insensitive ascending order; `truncated`
+  reports that more names exist beyond `max_items`. The host de-duplicates and
+  preserves the sidecar's order.
+- A sidecar that never advertises the bit never receives a probe, and a failure
+  leaves the dialog, the current values, and the last-good list unchanged. The
+  SQLSTATE is informational for the dialog and never becomes a `ConfigDSN`,
+  `SQLDriverConnect`, or installer outcome.
+
+The Rust and C# CSV starters omit the bit (their fixture has no databases or
+schemas); the Java H2 starter advertises it and answers `SCHEMAS` with the H2
+schemas, refusing `DATABASES`.
 
 # 5a. Server-side authorization decision point
 
@@ -487,6 +515,7 @@ error. Every operation below is sent by the current host.
 | `get_table_privileges` | `GetTablePrivilegesRequest` | `OperationResponse` | Statement; catalog result and first page |
 | `get_column_privileges` | `GetColumnPrivilegesRequest` | `OperationResponse` | Statement; catalog result and first page |
 | `get_special_columns` | `GetSpecialColumnsRequest` | `OperationResponse` | Statement; identifier, scope, nullability |
+| `enumerate` | `EnumerateRequest` | `EnumerateResponse` | Connection; setup-only probe, sent only when the sidecar advertised `supports_enumeration` (§5) |
 | `cancel` | `CancelRequest` | `CancelResponse` | Targets an in-flight `request_id`; no handle |
 
 Field-level definitions:
@@ -859,6 +888,14 @@ routes every body while the CSV starter answers the catalog, execute,
 `scripts/test.ps1` and the `csharp-sample`/`java-sample` CI jobs. The contract
 is `docs/test-specs/phase-7/grpc-cross-language-host-tiers.md`.
 
+Sample enumeration adoption is covered by each sample's own suite and by
+`configured_sample_sidecars_answer_enumeration_consistently` in
+`test-harness/tests/setup_schema_enumeration.rs`: when
+`FLEX_ODBC_CONFORMANCE_SIDECARS` is set, it runs the host's setup probe against
+every configured command and requires an unsupported or well-formed per-scope
+answer from each, so the probe is exercised against each real implementation,
+not only the mock.
+
 The SDK conformance fixture is `flex-odbc-mock-sidecar.exe`, built by
 `cargo build -p flex-odbc-test-harness`. It is the mock, not a starting point.
 Its behavior is driven by `MOCK_SIDECAR_*` environment variables:
@@ -929,12 +966,17 @@ sample uses Netty; `backend/SidecarBackend.java` is the implementer surface and
 `server/Grpc*.java` is the server. Both keep the same model/data/view/backend/
 controller/server split as the Rust sample.
 
+Enumeration adoption follows the same split: the Java sample advertises
+`supports_enumeration` and serves `SCHEMAS` from H2's database metadata, while
+both CSV starters omit the bit and refuse an unexpected probe with `HYC00`
+(§5, ADR 0019).
+
 The `Backend` surface, in the order the host uses it:
 
 - `alloc_env`, `free_env`, `set_env_attr`
 - `alloc_connect`, `connect`, `disconnect`, `free_connect`
 - `prepare`, `execute`, `exec_direct`, `fetch`, `free_cursor`, `free_stmt`
-- `describe_param`, `get_info`
+- `describe_param`, `get_info`, `enumerate`
 - `get_tables`, `get_columns`, `get_primary_keys`, `get_foreign_keys`,
   `get_statistics`, `get_procedures`, `get_procedure_columns`,
   `get_table_privileges`, `get_column_privileges`, `get_special_columns`
