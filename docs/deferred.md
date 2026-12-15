@@ -2893,6 +2893,51 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLBindParameter (Phase 3)
 
+### 2026-12-15 — ODBC 2.x numeric C identifiers are outside the known-C-type set — open
+- Found by: tester, on `3-sql-bind-parameter-input-conversion`
+- Observed: the C to SQL: Numeric table names the ODBC 2.x numeric identifiers
+  `SQL_C_LONG` (4), `SQL_C_SHORT` (5), and `SQL_C_TINYINT` (-6). The shared
+  `is_known_c_type` (`sdk/src/odbc/convert/types.rs`) lists only the 3.x family
+  (`SQL_C_SLONG` -16, `SQL_C_SSHORT` -15, `SQL_C_STINYINT` -26), so binding a
+  2.x numeric identifier is `HY003` before conversion, and the frozen matrix
+  uses `SQL_C_SLONG` for the 2.x `SQL_C_LONG` row.
+- Expected: the 2.x numeric names share their 3.x conversion rows, like
+  9/10/11 do for the datetime identifiers (spec "Table selection and ODBC 2.x
+  aliasing").
+- Needed: add 4/5/-6 to the known-C-type set and map them to the signed 3.x C
+  types in the input matrix, or give them their own aliasing rows. That is a
+  separate known-C-type change (D18, one function per PR).
+
+### 2026-12-15 — Conversion error messages echo the bound character value — open
+- Found by: reviewer, on `3-sql-bind-parameter-input-conversion`
+- Observed: `character_date_text`, `character_time_text`, `timestamp_text`, and
+  the numeric-literal path put the bound text (`parameter text {text:?}`) into
+  the diagnostic message, so a value bound where a numeric or datetime value is
+  expected is readable through `SQLGetDiagRec`. The message shape predates this
+  slice (present on `main`); the slice widens the set of conversions that can
+  emit it.
+- Expected: a conversion diagnostic describes the failure without reproducing
+  the application's bound value.
+- Needed: drop the value from the conversion messages (or redact it) in a
+  separate fix PR across the parameter conversion paths (D4, a pre-existing
+  defect gets its own change).
+
+### 2026-12-15 — ODBC 2.x C identifiers bind but the SQL-to-C output path does not alias them — open
+- Found by: reviewer, on `3-sql-bind-parameter-input-conversion`
+- Observed: `SQL_C_DATE` (9), `SQL_C_TIME` (10), and `SQL_C_TIMESTAMP` (11)
+  are now in the shared `is_known_c_type`, so `SQLBindCol`, `SQLGetData`, and an
+  output or input/output `SQLBindParameter` accept them. The SQL-to-C path
+  (`sdk/src/odbc/convert/to_c.rs` and `temporal.rs`) still matches only
+  `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP` (91/92/93), so a 2.x C target binds and
+  then fails at fetch or output write-back with `07006` instead of converting.
+- Expected: the ODBC 2.x names share the same conversion rows and behavior as
+  their 3.x equivalents (spec "Table selection and ODBC 2.x aliasing"); a
+  `SQL_C_DATE` output target should convert exactly like `SQL_C_TYPE_DATE`.
+- Needed: alias 9/10/11 to 91/92/93 in the SQL-to-C output path, in the
+  output-conversion slice. That aliasing is a separate change (D18, one function
+  per PR); the input matrix here does not change and `is_known_c_type` stays
+  as-is.
+
 ### 2026-12-02 — Bound parameter values are not sent at execute — resolved
 - Found by: architect, while completing the Phase 3 host-local slice
 - Observed: `SQLBindParameter` stores the APD binding and `SQLExecute`/`SQLExecDirect`
@@ -2945,7 +2990,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: none. The mock conformance test and the Rust, C#, and Java sample
   waves run the tier, and `--replay`/`--queries` are unchanged.
 
-### 2026-12-03 — Parameter conversion covers a subset of the reference matrix — open
+### 2026-12-03 — Parameter conversion covers a subset of the reference matrix — resolved
 - Found by: architect, while implementing ADR 0004
 - Observed: the host converts character (including character-to-decimal and
   character-to-timestamp, landed 2026-12-10), fixed integer (including the full
@@ -2958,6 +3003,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   defines the full C-to-SQL conversion table, including the date/time targets.
 - Needed: pin the remaining date/time-target, approximate-to-decimal, and binary
   conversions (a SQL Server capture is preferable).
+- Resolution (2026-12-15): the input-conversion matrix in
+  `sdk/src/odbc/convert/parameter.rs` implements the character, exact-numeric,
+  approximate, bit, binary, date, time, and timestamp C sources across the
+  character, exact-numeric, approximate, bit, binary, date, time, and timestamp
+  SQL targets, including the ODBC 2.x C identifiers 9/10/11 and the reference's
+  `07006`/`HYC00` family-check precedence before the value and length states.
+  `SQL_C_NUMERIC`, `SQL_C_GUID`, the interval C and SQL types,
+  character-to-binary, and any other defined-but-unimplemented pair stay
+  `HYC00`; a pair the reference's tables do not define is `07006`. Pinned by the
+  frozen `test-harness/tests/statement_parameter_conversions.rs` scenarios and
+  the module's host unit tests.
 
 ### 2026-12-02 — No SQL Server capture for the Phase 3 functions — resolved
 - Found by: tester, while writing `docs/test-specs/phase-3/sql-bind-parameter.md`
