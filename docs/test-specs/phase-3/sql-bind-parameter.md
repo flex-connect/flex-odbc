@@ -811,7 +811,8 @@ returned." (Converting Data from C to SQL Data Types.)
     (93) name in ODBC 3.x. They are distinct values, not aliases: the driver
     must map 9/10/11 to the same conversion rows and behavior as 91/92/93. The
     host currently defines only the 3.x values, so a 2.x C identifier is
-    `HYC00` today.
+    `HY003` (unknown application buffer type) today; the follow-up adds 9/10/11
+    to the known C types.
   - SQL types: `SQL_DATE` (9), `SQL_TIME` (10), and `SQL_TIMESTAMP` (11) are the
     ODBC 2.x concise names for the data types that `SQL_TYPE_DATE` (91),
     `SQL_TYPE_TIME` (92), and `SQL_TYPE_TIMESTAMP` (93) name; they use the same
@@ -908,10 +909,13 @@ applied.
 ### Implemented versus deferred pairs mapped to the current host state
 
 The host (`sdk/src/odbc/convert/parameter.rs`) currently answers `HYC00` for:
-`SQL_C_TYPE_DATE`/`SQL_C_TYPE_TIME` (and the 2.x `SQL_C_DATE`/`SQL_C_TIME`/
-`SQL_C_TIMESTAMP`), `SQL_C_BINARY`, `SQL_C_NUMERIC`, `SQL_C_GUID`, the interval C
-types, the `SQL_TYPE_DATE`/`SQL_TYPE_TIME`/`SQL_DATE`/`SQL_TIME` targets, the
-binary SQL targets, approximate-to-decimal, and data-at-execution.
+`SQL_C_TYPE_DATE`/`SQL_C_TYPE_TIME`, `SQL_C_BINARY`, `SQL_C_NUMERIC`,
+`SQL_C_GUID`, the interval C types, the `SQL_TYPE_DATE`/`SQL_TYPE_TIME`/
+`SQL_DATE`/`SQL_TIME` targets, the binary SQL targets, approximate-to-decimal,
+and data-at-execution. The 2.x C identifiers `SQL_C_DATE`/`SQL_C_TIME`/
+`SQL_C_TIMESTAMP` (9/10/11) are not in the known-C-type set, so
+`SQLBindParameter` rejects them with `HY003` before conversion; the follow-up
+adds 9/10/11 to the known C types.
 
 The follow-up implementation slice implements the following frozen rows:
 
@@ -943,8 +947,9 @@ the recorded outcome is the execute call's return and SQLSTATE. It asserts the
 `host-local (SDK)` rows in a direct SDK conformance test instead: `07006` and
 `HYC00`, the DM-screened states, the driver-defined over-length rule, and the
 optional `01S07` warning are host decisions the SQL Server capture cannot pin,
-and the SQLSRV32 Driver Manager may not bind the deferred
-`SQL_C_NUMERIC`/`SQL_C_GUID`/interval pairs at all. All rows are planned
+and the SQL Server ODBC driver (SQLSRV32) or the Windows Driver Manager may not
+bind the deferred `SQL_C_NUMERIC`/`SQL_C_GUID`/interval pairs at all. All rows
+are planned
 flex/portable. A `captured` success is expected golden once implemented; a
 capture that contradicts the reference is a documented deviation and an explicit
 `PENDING_REPLAY` entry, never the host expectation. This spec-only slice adds no
