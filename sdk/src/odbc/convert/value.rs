@@ -212,14 +212,14 @@ pub(super) fn valid_timestamp(timestamp: &TimestampValue) -> bool {
         && timestamp.nanosecond <= 999_999_999
 }
 
-fn valid_date(date: &DateValue) -> bool {
+pub(super) fn valid_date(date: &DateValue) -> bool {
     (1..=9999).contains(&date.year)
         && (1..=12).contains(&date.month)
         && date.day >= 1
         && date.day <= days_in_month(date.year, date.month)
 }
 
-fn valid_time(time: &TimeValue) -> bool {
+pub(super) fn valid_time(time: &TimeValue) -> bool {
     time.hour <= 23 && time.minute <= 59 && time.second <= 59 && time.nanosecond <= 999_999_999
 }
 

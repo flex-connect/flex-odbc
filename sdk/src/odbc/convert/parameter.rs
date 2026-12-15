@@ -7,27 +7,34 @@
 //! unbound number is omitted from the request.
 //!
 //! Character C data (`SQL_C_CHAR`/`SQL_C_WCHAR`) converts to the exact-numeric
-//! and timestamp SQL targets; date/time SQL targets, binary values,
-//! approximate-to-decimal, and data-at-execution remain deferred.
+//! and timestamp SQL targets, and this module also implements the date/time
+//! targets from character and temporal C sources, approximate-to-exact numeric,
+//! and binary values. `SQL_C_NUMERIC`, `SQL_C_GUID`, the interval types, and
+//! character-to-binary stay deferred. The C source family selects the governing
+//! C-to-SQL table: an undefined pair is `07006` and a defined-but-deferred pair
+//! is `HYC00`, both before any value or length state.
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flex_odbc_proto::{
-    Cell, DecimalValue, OutputParameter, Parameter, TimestampValue, Value, value,
+    Cell, DateValue, DecimalValue, OutputParameter, Parameter, TimeValue, TimestampValue, Value,
+    value,
 };
 
 use super::ConvertError;
 use super::types::{
-    SQL_BIGINT, SQL_BIT, SQL_C_BIT, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_SBIGINT,
-    SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG,
-    SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL, SQL_DOUBLE,
-    SQL_FLOAT, SQL_GUID, SQL_INTEGER, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT,
-    SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP,
+    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DATE, SQL_C_DOUBLE,
+    SQL_C_FLOAT, SQL_C_GUID, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT,
+    SQL_C_STINYINT, SQL_C_TIME, SQL_C_TIMESTAMP, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME,
+    SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR,
+    SQL_CHAR, SQL_DATE, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_GUID, SQL_INTEGER,
+    SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME,
+    SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY,
     SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, descriptor_c_type_size,
     is_character_c_type,
 };
-use super::value::{integer_in_range, valid_timestamp};
+use super::value::{integer_in_range, valid_date, valid_time, valid_timestamp};
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
 use crate::odbc::descriptor::{ColumnBinding, ParameterBinding};
 use crate::odbc::{
@@ -80,6 +87,24 @@ struct TimestampStruct {
     fraction: u32,
 }
 
+/// The ODBC `DATE_STRUCT` layout: 6 bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DateStruct {
+    year: i16,
+    month: u16,
+    day: u16,
+}
+
+/// The ODBC `TIME_STRUCT` layout: 6 bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TimeStruct {
+    hour: u16,
+    minute: u16,
+    second: u16,
+}
+
 /// One C buffer read from the application, before SQL-type conversion.
 enum InputValue {
     Integer(i64),
@@ -87,7 +112,202 @@ enum InputValue {
     Double(f64),
     Bit(bool),
     Text(String),
+    Date(DateValue),
+    Time(TimeValue),
     Timestamp(TimestampValue),
+    Binary(Vec<u8>),
+}
+
+/// The C source family that selects the governing C-to-SQL conversion table.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceFamily {
+    Character,
+    ExactNumeric,
+    Approximate,
+    Bit,
+    Numeric,
+    Guid,
+    Binary,
+    Date,
+    Time,
+    Timestamp,
+    Interval,
+    Default,
+}
+
+/// The SQL target family a conversion row belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetFamily {
+    Character,
+    ExactNumeric,
+    Approximate,
+    Bit,
+    Binary,
+    Date,
+    Time,
+    Timestamp,
+    Interval,
+    Guid,
+    Unknown,
+}
+
+fn source_family(value_type: SQLSMALLINT) -> SourceFamily {
+    match value_type {
+        SQL_C_CHAR | SQL_C_WCHAR => SourceFamily::Character,
+        SQL_C_STINYINT | SQL_C_UTINYINT | SQL_C_SSHORT | SQL_C_USHORT | SQL_C_SLONG
+        | SQL_C_ULONG | SQL_C_SBIGINT | SQL_C_UBIGINT => SourceFamily::ExactNumeric,
+        SQL_C_FLOAT | SQL_C_DOUBLE => SourceFamily::Approximate,
+        SQL_C_BIT => SourceFamily::Bit,
+        SQL_C_NUMERIC => SourceFamily::Numeric,
+        SQL_C_GUID => SourceFamily::Guid,
+        SQL_C_BINARY => SourceFamily::Binary,
+        SQL_C_TYPE_DATE | SQL_C_DATE => SourceFamily::Date,
+        SQL_C_TYPE_TIME | SQL_C_TIME => SourceFamily::Time,
+        SQL_C_TYPE_TIMESTAMP | SQL_C_TIMESTAMP => SourceFamily::Timestamp,
+        // The ODBC 3 interval C identifiers are the 101..=113 block.
+        101..=113 => SourceFamily::Interval,
+        // `SQL_C_DEFAULT` and any identifier the bind gate let through are
+        // known-but-deferred: `HYC00`.
+        _ => SourceFamily::Default,
+    }
+}
+
+fn target_family(sql_type: SQLSMALLINT) -> TargetFamily {
+    match sql_type {
+        SQL_CHAR | SQL_VARCHAR | SQL_LONGVARCHAR | SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR => {
+            TargetFamily::Character
+        }
+        SQL_DECIMAL | SQL_NUMERIC | SQL_TINYINT | SQL_SMALLINT | SQL_INTEGER | SQL_BIGINT => {
+            TargetFamily::ExactNumeric
+        }
+        SQL_REAL | SQL_FLOAT | SQL_DOUBLE => TargetFamily::Approximate,
+        SQL_BIT => TargetFamily::Bit,
+        SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY => TargetFamily::Binary,
+        SQL_TYPE_DATE | SQL_DATE => TargetFamily::Date,
+        SQL_TYPE_TIME | SQL_TIME => TargetFamily::Time,
+        SQL_TYPE_TIMESTAMP | SQL_TIMESTAMP => TargetFamily::Timestamp,
+        // The ODBC SQL interval identifiers are the 101..=113 block.
+        101..=113 => TargetFamily::Interval,
+        SQL_GUID => TargetFamily::Guid,
+        _ => TargetFamily::Unknown,
+    }
+}
+
+/// Whether the governing C source table lists the target SQL type.
+fn pair_is_defined(source: SourceFamily, target: TargetFamily) -> bool {
+    match source {
+        SourceFamily::Character => matches!(
+            target,
+            TargetFamily::Character
+                | TargetFamily::ExactNumeric
+                | TargetFamily::Approximate
+                | TargetFamily::Bit
+                | TargetFamily::Binary
+                | TargetFamily::Date
+                | TargetFamily::Time
+                | TargetFamily::Timestamp
+                | TargetFamily::Interval
+        ),
+        SourceFamily::ExactNumeric | SourceFamily::Bit => matches!(
+            target,
+            TargetFamily::Character
+                | TargetFamily::ExactNumeric
+                | TargetFamily::Approximate
+                | TargetFamily::Bit
+                | TargetFamily::Interval
+        ),
+        SourceFamily::Approximate => matches!(
+            target,
+            TargetFamily::Character
+                | TargetFamily::ExactNumeric
+                | TargetFamily::Approximate
+                | TargetFamily::Bit
+        ),
+        SourceFamily::Numeric => matches!(
+            target,
+            TargetFamily::Character
+                | TargetFamily::ExactNumeric
+                | TargetFamily::Approximate
+                | TargetFamily::Bit
+                | TargetFamily::Interval
+        ),
+        // SQL_C_GUID converts only to SQL_CHAR or SQL_WCHAR (C Data Types).
+        SourceFamily::Guid => target == TargetFamily::Character,
+        SourceFamily::Binary => matches!(
+            target,
+            TargetFamily::Character
+                | TargetFamily::ExactNumeric
+                | TargetFamily::Approximate
+                | TargetFamily::Bit
+                | TargetFamily::Binary
+                | TargetFamily::Date
+                | TargetFamily::Time
+                | TargetFamily::Timestamp
+        ),
+        SourceFamily::Date => matches!(
+            target,
+            TargetFamily::Character | TargetFamily::Date | TargetFamily::Timestamp
+        ),
+        SourceFamily::Time => matches!(
+            target,
+            TargetFamily::Character | TargetFamily::Time | TargetFamily::Timestamp
+        ),
+        SourceFamily::Timestamp => matches!(
+            target,
+            TargetFamily::Character
+                | TargetFamily::Date
+                | TargetFamily::Time
+                | TargetFamily::Timestamp
+        ),
+        SourceFamily::Interval => matches!(
+            target,
+            TargetFamily::Character
+                | TargetFamily::ExactNumeric
+                | TargetFamily::Approximate
+                | TargetFamily::Interval
+        ),
+        SourceFamily::Default => true,
+    }
+}
+
+/// Whether a defined pair is one this slice does not implement (`HYC00`).
+fn pair_is_deferred(source: SourceFamily, target: TargetFamily) -> bool {
+    match source {
+        SourceFamily::Numeric
+        | SourceFamily::Guid
+        | SourceFamily::Interval
+        | SourceFamily::Default => true,
+        SourceFamily::Character => {
+            matches!(target, TargetFamily::Binary | TargetFamily::Interval)
+        }
+        SourceFamily::ExactNumeric | SourceFamily::Bit => target == TargetFamily::Interval,
+        _ => false,
+    }
+}
+
+/// The family check precedes every value and length state: an undefined pair is
+/// `07006` and a defined-but-deferred pair is `HYC00`.
+fn check_pair(value_type: SQLSMALLINT, parameter_type: SQLSMALLINT) -> Result<(), ConvertError> {
+    let source = source_family(value_type);
+    let target = target_family(parameter_type);
+    // SQL_C_GUID's table names only SQL_CHAR and SQL_WCHAR, not the variable
+    // character forms.
+    let defined = if source == SourceFamily::Guid {
+        matches!(parameter_type, SQL_CHAR | SQL_WCHAR)
+    } else {
+        pair_is_defined(source, target)
+    };
+    if !defined {
+        return Err(ConvertError::restricted(format!(
+            "C type {value_type} cannot be converted to SQL type {parameter_type}"
+        )));
+    }
+    if pair_is_deferred(source, target) {
+        return Err(ConvertError::unsupported(format!(
+            "conversion from C type {value_type} to SQL type {parameter_type} is not implemented"
+        )));
+    }
+    Ok(())
 }
 
 /// Read one bound result column's buffer for a positioned `SQLSetPos` UPDATE
@@ -343,11 +563,22 @@ unsafe fn input_from_bytes(
             // SAFETY: the state machine stores a fixed C value at its type's size.
             InputValue::Bit(unsafe { fixed::<u8>(bytes)? } != 0)
         }
-        SQL_C_TYPE_TIMESTAMP => {
+        SQL_C_TYPE_TIMESTAMP | SQL_C_TIMESTAMP => {
             // SAFETY: the state machine stores a fixed C value at its type's size.
             let timestamp = unsafe { fixed::<TimestampStruct>(bytes)? };
-            InputValue::Timestamp(timestamp_value(timestamp)?)
+            InputValue::Timestamp(timestamp_value(timestamp))
         }
+        SQL_C_TYPE_DATE | SQL_C_DATE => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            let date = unsafe { fixed::<DateStruct>(bytes)? };
+            InputValue::Date(date_value(date))
+        }
+        SQL_C_TYPE_TIME | SQL_C_TIME => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            let time = unsafe { fixed::<TimeStruct>(bytes)? };
+            InputValue::Time(time_value(time))
+        }
+        SQL_C_BINARY => InputValue::Binary(bytes.to_vec()),
         other => {
             return Err(ConvertError::unsupported(format!(
                 "parameter C type {other} is not implemented"
@@ -402,6 +633,10 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
             "a default parameter has no procedure default value",
         ));
     }
+
+    // The C-to-SQL family check precedes reading any value: a deferred C source
+    // still answers `07006` for a target outside its table rather than `HYC00`.
+    check_pair(binding.value_type, binding.parameter_type)?;
 
     let pointer = binding.value as *const u8;
     if pointer.is_null() {
@@ -471,10 +706,25 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
             // SAFETY: a fixed-size C target has its type's size.
             InputValue::Bit(unsafe { *pointer } != 0)
         }
-        SQL_C_TYPE_TIMESTAMP => {
+        SQL_C_TYPE_TIMESTAMP | SQL_C_TIMESTAMP => {
             // SAFETY: a fixed-size C target has its type's size.
             let timestamp = unsafe { read_unaligned::<TimestampStruct>(pointer) };
-            InputValue::Timestamp(timestamp_value(timestamp)?)
+            InputValue::Timestamp(timestamp_value(timestamp))
+        }
+        SQL_C_TYPE_DATE | SQL_C_DATE => {
+            // SAFETY: a fixed-size C target has its type's size.
+            let date = unsafe { read_unaligned::<DateStruct>(pointer) };
+            InputValue::Date(date_value(date))
+        }
+        SQL_C_TYPE_TIME | SQL_C_TIME => {
+            // SAFETY: a fixed-size C target has its type's size.
+            let time = unsafe { read_unaligned::<TimeStruct>(pointer) };
+            InputValue::Time(time_value(time))
+        }
+        SQL_C_BINARY => {
+            // SAFETY: forwarded from the caller.
+            let bytes = unsafe { binary_bytes(pointer, indicator, binding.buffer_length)? };
+            InputValue::Binary(bytes)
         }
         other => {
             return Err(ConvertError::unsupported(format!(
@@ -544,8 +794,8 @@ unsafe fn character_bytes(
     Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec())
 }
 
-fn timestamp_value(timestamp: TimestampStruct) -> Result<TimestampValue, ConvertError> {
-    let value = TimestampValue {
+fn timestamp_value(timestamp: TimestampStruct) -> TimestampValue {
+    TimestampValue {
         year: i32::from(timestamp.year),
         month: u32::from(timestamp.month),
         day: u32::from(timestamp.day),
@@ -553,17 +803,83 @@ fn timestamp_value(timestamp: TimestampStruct) -> Result<TimestampValue, Convert
         minute: u32::from(timestamp.minute),
         second: u32::from(timestamp.second),
         nanosecond: timestamp.fraction,
-    };
-    if !valid_timestamp(&value) {
-        return Err(ConvertError::invalid_datetime(
-            "a timestamp parameter has an invalid calendar field",
+    }
+}
+
+fn date_value(date: DateStruct) -> DateValue {
+    DateValue {
+        year: i32::from(date.year),
+        month: u32::from(date.month),
+        day: u32::from(date.day),
+    }
+}
+
+fn time_value(time: TimeStruct) -> TimeValue {
+    TimeValue {
+        hour: u32::from(time.hour),
+        minute: u32::from(time.minute),
+        second: u32::from(time.second),
+        nanosecond: 0,
+    }
+}
+
+/// Read a binary parameter's bytes. The indicator is the byte count; `SQL_NTS`
+/// reads through a NUL terminator (the reference permits it for `SQL_C_BINARY`),
+/// and a null indicator pointer is read as the ordinary length zero, so binary
+/// data is never implicitly NUL-terminated.
+///
+/// # Safety
+///
+/// The caller guarantees the buffer is readable for the length the indicator
+/// describes, or NUL-terminated when the indicator is `SQL_NTS`.
+unsafe fn binary_bytes(
+    pointer: *const u8,
+    indicator: SQLLEN,
+    buffer_length: SQLLEN,
+) -> Result<Vec<u8>, ConvertError> {
+    if indicator == SQLLEN::from(SQL_NTS) {
+        let mut length = 0usize;
+        while length < MAX_PARAMETER_BYTES {
+            // SAFETY: forwarded from the caller; a NUL-terminated buffer is
+            // readable through its terminator.
+            if unsafe { *pointer.add(length) } == 0 {
+                // SAFETY: `length` readable bytes precede the terminator.
+                return Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec());
+            }
+            length += 1;
+        }
+        return Err(ConvertError::invalid_length(
+            "binary parameter data is longer than 1 MiB",
         ));
     }
-    Ok(value)
+
+    if indicator < 0 {
+        return Err(ConvertError::invalid_length(format!(
+            "invalid binary parameter length indicator {indicator}"
+        )));
+    }
+    let length = indicator as usize;
+    if length > MAX_PARAMETER_BYTES {
+        return Err(ConvertError::invalid_length(
+            "binary parameter data is longer than 1 MiB",
+        ));
+    }
+    if buffer_length > 0 && length > buffer_length as usize {
+        return Err(ConvertError::invalid_length(format!(
+            "parameter length {length} exceeds the bound buffer length {buffer_length}"
+        )));
+    }
+    // SAFETY: the caller guarantees `length` readable bytes, and the bound
+    // buffer length covers them when the application supplied one.
+    Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec())
 }
 
 /// Convert one read C value to the binding's SQL type family.
+///
+/// The family check runs first (an undefined pair is `07006`, a defined-but-
+/// deferred pair is `HYC00`), then the source-specific value and length states.
 fn convert(input: Option<InputValue>, binding: &ParameterBinding) -> Result<Cell, ConvertError> {
+    check_pair(binding.value_type, binding.parameter_type)?;
     let Some(input) = input else {
         return Ok(Cell {
             null: true,
@@ -571,42 +887,555 @@ fn convert(input: Option<InputValue>, binding: &ParameterBinding) -> Result<Cell
         });
     };
 
-    let kind = match binding.parameter_type {
-        SQL_CHAR | SQL_VARCHAR | SQL_LONGVARCHAR | SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR
-        | SQL_GUID => text_target(&input, binding)?,
-        SQL_TINYINT | SQL_SMALLINT | SQL_INTEGER | SQL_BIGINT => {
-            value::Kind::Integer(integer_target(input, binding.parameter_type)?)
-        }
-        SQL_REAL | SQL_FLOAT | SQL_DOUBLE => {
-            value::Kind::DoubleValue(double_target(input, binding.parameter_type)?)
-        }
-        SQL_BIT => value::Kind::Bit(bit_target(input)?),
-        SQL_NUMERIC | SQL_DECIMAL => value::Kind::DecimalValue(decimal_target(input, binding)?),
-        SQL_TIMESTAMP | SQL_TYPE_TIMESTAMP => match input {
-            InputValue::Timestamp(timestamp) => value::Kind::Timestamp(timestamp),
-            InputValue::Text(text) => value::Kind::Timestamp(timestamp_text(&text, binding)?),
+    let kind = match input {
+        // Binary C data is a byte string; each fixed target reads its SQL data
+        // length from it.
+        InputValue::Binary(bytes) => return binary_cell(bytes, binding),
+        input => match target_family(binding.parameter_type) {
+            TargetFamily::Character => character_target(&input, binding)?,
+            TargetFamily::ExactNumeric => match binding.parameter_type {
+                SQL_NUMERIC | SQL_DECIMAL => {
+                    value::Kind::DecimalValue(decimal_target(input, binding)?)
+                }
+                _ => value::Kind::Integer(integer_target(input, binding.parameter_type)?),
+            },
+            TargetFamily::Approximate => {
+                value::Kind::DoubleValue(double_target(input, binding.parameter_type)?)
+            }
+            TargetFamily::Bit => value::Kind::Bit(bit_target(input)?),
+            TargetFamily::Date => temporal_date_target(input, binding)?,
+            TargetFamily::Time => temporal_time_target(input, binding)?,
+            TargetFamily::Timestamp => temporal_timestamp_target(input, binding)?,
+            // The family check already rejected every other target.
             _ => {
-                return Err(ConvertError::restricted(
-                    "only a timestamp or character C value can bind to a timestamp parameter",
-                ));
+                return Err(ConvertError::unsupported(format!(
+                    "SQL parameter type {} is not implemented",
+                    binding.parameter_type
+                )));
             }
         },
-        SQL_TYPE_DATE | SQL_TYPE_TIME | SQL_DATE | SQL_TIME => {
-            return Err(ConvertError::unsupported(
-                "date and time parameter targets are not implemented",
-            ));
-        }
-        other => {
-            return Err(ConvertError::unsupported(format!(
-                "SQL parameter type {other} is not implemented"
-            )));
-        }
     };
 
     Ok(Cell {
         null: false,
         value: Some(Value { kind: Some(kind) }),
     })
+}
+
+/// Convert a binary C value to the binding's SQL type family. The C to SQL:
+/// Binary table tests only the byte length against the target's SQL data length.
+fn binary_cell(bytes: Vec<u8>, binding: &ParameterBinding) -> Result<Cell, ConvertError> {
+    let kind = match target_family(binding.parameter_type) {
+        TargetFamily::Character => binary_text_target(&bytes, binding)?,
+        TargetFamily::Binary => binary_bytes_target(&bytes, binding)?,
+        TargetFamily::ExactNumeric => match binding.parameter_type {
+            SQL_NUMERIC | SQL_DECIMAL => value::Kind::DecimalValue(binary_decimal(&bytes)?),
+            _ => value::Kind::Integer(binary_integer(&bytes, binding.parameter_type)?),
+        },
+        TargetFamily::Approximate => {
+            value::Kind::DoubleValue(binary_double(&bytes, binding.parameter_type)?)
+        }
+        TargetFamily::Bit => value::Kind::Bit(binary_bit(&bytes)?),
+        TargetFamily::Date => value::Kind::Date(binary_date(&bytes)?),
+        TargetFamily::Time => value::Kind::Time(binary_time(&bytes)?),
+        TargetFamily::Timestamp => value::Kind::Timestamp(binary_timestamp(&bytes)?),
+        _ => {
+            return Err(ConvertError::restricted(format!(
+                "binary data cannot bind to SQL type {}",
+                binding.parameter_type
+            )));
+        }
+    };
+    Ok(Cell {
+        null: false,
+        value: Some(Value { kind: Some(kind) }),
+    })
+}
+
+/// Render a non-binary C value to a character target, rejecting an invalid
+/// temporal structure with `22008` before it is rendered.
+fn character_target(
+    input: &InputValue,
+    binding: &ParameterBinding,
+) -> Result<value::Kind, ConvertError> {
+    match input {
+        InputValue::Date(date) => {
+            if !valid_date(date) {
+                return Err(datetime_overflow(
+                    "a date parameter has an invalid calendar field",
+                ));
+            }
+        }
+        InputValue::Time(time) => {
+            if !valid_time(time) {
+                return Err(datetime_overflow(
+                    "a time parameter has an invalid calendar field",
+                ));
+            }
+        }
+        InputValue::Timestamp(timestamp) if !valid_timestamp(timestamp) => {
+            return Err(datetime_overflow(
+                "a timestamp parameter has an invalid calendar field",
+            ));
+        }
+        _ => {}
+    }
+    text_target(input, binding)
+}
+
+/// The date target rows: a character date/timestamp literal, a date structure,
+/// or a timestamp structure with zero time. A binary source is handled by
+/// [`binary_cell`].
+fn temporal_date_target(
+    input: InputValue,
+    binding: &ParameterBinding,
+) -> Result<value::Kind, ConvertError> {
+    let date = match input {
+        InputValue::Text(text) => character_date_text(&text, binding)?,
+        InputValue::Date(date) => {
+            if !valid_date(&date) {
+                return Err(ConvertError::invalid_datetime(
+                    "a date parameter has an invalid calendar field",
+                ));
+            }
+            date
+        }
+        InputValue::Timestamp(timestamp) => {
+            let date = DateValue {
+                year: timestamp.year,
+                month: timestamp.month,
+                day: timestamp.day,
+            };
+            if !valid_date(&date) {
+                return Err(ConvertError::invalid_datetime(
+                    "a timestamp parameter does not contain a valid date",
+                ));
+            }
+            if timestamp.hour != 0
+                || timestamp.minute != 0
+                || timestamp.second != 0
+                || timestamp.nanosecond != 0
+            {
+                return Err(datetime_overflow(
+                    "a timestamp with a nonzero time cannot bind to a date parameter",
+                ));
+            }
+            date
+        }
+        _ => {
+            return Err(ConvertError::restricted(
+                "only a character, date, or timestamp C value can bind to a date parameter",
+            ));
+        }
+    };
+    Ok(value::Kind::Date(date))
+}
+
+/// The time target rows: a character time/timestamp literal, a time structure,
+/// or a timestamp structure with zero fractional seconds (its date is ignored).
+fn temporal_time_target(
+    input: InputValue,
+    binding: &ParameterBinding,
+) -> Result<value::Kind, ConvertError> {
+    let time = match input {
+        InputValue::Text(text) => character_time_text(&text, binding)?,
+        InputValue::Time(time) => {
+            if !valid_time(&time) {
+                return Err(ConvertError::invalid_datetime(
+                    "a time parameter has an invalid calendar field",
+                ));
+            }
+            time
+        }
+        InputValue::Timestamp(timestamp) => {
+            let time = TimeValue {
+                hour: timestamp.hour,
+                minute: timestamp.minute,
+                second: timestamp.second,
+                nanosecond: timestamp.nanosecond,
+            };
+            if !valid_time(&time) {
+                return Err(ConvertError::invalid_datetime(
+                    "a timestamp parameter does not contain a valid time",
+                ));
+            }
+            if timestamp.nanosecond != 0 {
+                return Err(datetime_overflow(
+                    "a timestamp with fractional seconds cannot bind to a time parameter",
+                ));
+            }
+            TimeValue {
+                nanosecond: 0,
+                ..time
+            }
+        }
+        _ => {
+            return Err(ConvertError::restricted(
+                "only a character, time, or timestamp C value can bind to a time parameter",
+            ));
+        }
+    };
+    Ok(value::Kind::Time(time))
+}
+
+/// The timestamp target rows: a character literal, a timestamp structure, a date
+/// structure (time zero), or a time structure (current date, zero fraction).
+fn temporal_timestamp_target(
+    input: InputValue,
+    binding: &ParameterBinding,
+) -> Result<value::Kind, ConvertError> {
+    let timestamp = match input {
+        InputValue::Text(text) => timestamp_text(&text, binding)?,
+        InputValue::Timestamp(timestamp) => {
+            if !valid_timestamp(&timestamp) {
+                return Err(ConvertError::invalid_datetime(
+                    "a timestamp parameter has an invalid calendar field",
+                ));
+            }
+            if fraction_truncated(timestamp.nanosecond, binding.decimal_digits) {
+                return Err(datetime_overflow(
+                    "timestamp fractional seconds are truncated at the bound precision",
+                ));
+            }
+            timestamp
+        }
+        InputValue::Date(date) => {
+            if !valid_date(&date) {
+                return Err(ConvertError::invalid_datetime(
+                    "a date parameter has an invalid calendar field",
+                ));
+            }
+            TimestampValue {
+                year: date.year,
+                month: date.month,
+                day: date.day,
+                hour: 0,
+                minute: 0,
+                second: 0,
+                nanosecond: 0,
+            }
+        }
+        InputValue::Time(time) => {
+            if !valid_time(&time) {
+                return Err(ConvertError::invalid_datetime(
+                    "a time parameter has an invalid calendar field",
+                ));
+            }
+            let (year, month, day) = current_date();
+            TimestampValue {
+                year,
+                month,
+                day,
+                hour: time.hour,
+                minute: time.minute,
+                second: time.second,
+                nanosecond: 0,
+            }
+        }
+        _ => {
+            return Err(ConvertError::restricted(
+                "only a character, date, time, or timestamp C value can bind to a timestamp parameter",
+            ));
+        }
+    };
+    Ok(value::Kind::Timestamp(timestamp))
+}
+
+/// Whether a timestamp structure's nanoseconds have digits below the bound
+/// seconds precision; the C to SQL: Timestamp table reports the truncation as
+/// `22008`.
+fn fraction_truncated(nanosecond: u32, decimal_digits: SQLLEN) -> bool {
+    let precision = usize::try_from(decimal_digits.max(0)).unwrap_or(0);
+    if precision >= 9 {
+        return false;
+    }
+    let unit = 10u32.pow((9 - precision) as u32);
+    nanosecond % unit != 0
+}
+
+/// Convert character text to a date target. A date literal and a timestamp
+/// literal with zero time are accepted; a nonzero time portion is `22008`, an
+/// invalid literal or calendar field is `22018`, and text longer than the bound
+/// column is the host's driver-defined `22001`.
+fn character_date_text(text: &str, binding: &ParameterBinding) -> Result<DateValue, ConvertError> {
+    let trimmed = text.trim();
+    let invalid = || {
+        ConvertError::invalid_character(format!(
+            "parameter text {text:?} is not a valid date or timestamp literal"
+        ))
+    };
+
+    let date = if let Some((date_part, time_part)) = trimmed.split_once(' ') {
+        if time_part.contains(' ') {
+            return Err(invalid());
+        }
+        let (year, month, day) = parse_date(date_part).ok_or_else(invalid)?;
+        let date = DateValue { year, month, day };
+        if !valid_date(&date) {
+            return Err(invalid());
+        }
+        let (hour, minute, second, fraction) = parse_time(time_part).ok_or_else(invalid)?;
+        if !valid_time(&TimeValue {
+            hour,
+            minute,
+            second,
+            nanosecond: 0,
+        }) {
+            return Err(invalid());
+        }
+        let nonzero_fraction =
+            fraction.is_some_and(|digits| digits.bytes().any(|byte| byte != b'0'));
+        if hour != 0 || minute != 0 || second != 0 || nonzero_fraction {
+            return Err(datetime_overflow(
+                "a timestamp literal with a nonzero time cannot bind to a date parameter",
+            ));
+        }
+        date
+    } else if trimmed.contains('-') {
+        let (year, month, day) = parse_date(trimmed).ok_or_else(invalid)?;
+        let date = DateValue { year, month, day };
+        if !valid_date(&date) {
+            return Err(invalid());
+        }
+        date
+    } else {
+        return Err(invalid());
+    };
+
+    check_character_length(trimmed, binding)?;
+    Ok(date)
+}
+
+/// Convert character text to a time target. A time literal and a timestamp
+/// literal with zero fractional seconds are accepted; a nonzero fraction is
+/// `22008`, an invalid literal or calendar field is `22018`, and text longer
+/// than the bound column is the host's driver-defined `22001`.
+fn character_time_text(text: &str, binding: &ParameterBinding) -> Result<TimeValue, ConvertError> {
+    let trimmed = text.trim();
+    let invalid = || {
+        ConvertError::invalid_character(format!(
+            "parameter text {text:?} is not a valid time or timestamp literal"
+        ))
+    };
+
+    let time = if let Some((date_part, time_part)) = trimmed.split_once(' ') {
+        if time_part.contains(' ') {
+            return Err(invalid());
+        }
+        let (year, month, day) = parse_date(date_part).ok_or_else(invalid)?;
+        if !valid_date(&DateValue { year, month, day }) {
+            return Err(invalid());
+        }
+        let (hour, minute, second, fraction) = parse_time(time_part).ok_or_else(invalid)?;
+        if !valid_time(&TimeValue {
+            hour,
+            minute,
+            second,
+            nanosecond: 0,
+        }) {
+            return Err(invalid());
+        }
+        // The C to SQL: Character time row treats any nonzero fractional
+        // seconds in a timestamp literal as `22008`, whatever the precision.
+        if fraction.is_some_and(|digits| digits.bytes().any(|byte| byte != b'0')) {
+            return Err(datetime_overflow(
+                "a timestamp literal with fractional seconds cannot bind to a time parameter",
+            ));
+        }
+        TimeValue {
+            hour,
+            minute,
+            second,
+            nanosecond: 0,
+        }
+    } else if trimmed.contains(':') {
+        let (hour, minute, second, fraction) = parse_time(trimmed).ok_or_else(invalid)?;
+        if !valid_time(&TimeValue {
+            hour,
+            minute,
+            second,
+            nanosecond: 0,
+        }) {
+            return Err(invalid());
+        }
+        TimeValue {
+            hour,
+            minute,
+            second,
+            nanosecond: fraction_nanoseconds(fraction, binding)?,
+        }
+    } else {
+        return Err(invalid());
+    };
+
+    check_character_length(trimmed, binding)?;
+    Ok(time)
+}
+
+/// Apply the host's driver-defined right-truncation rule to character data
+/// converted to a datetime target: the trimmed text longer than `ColumnSize` is
+/// `22001`.
+fn check_character_length(trimmed: &str, binding: &ParameterBinding) -> Result<(), ConvertError> {
+    let limit = binding.column_size;
+    if limit > 0 {
+        let length = trimmed.chars().count();
+        if length > limit as usize {
+            return Err(ConvertError::right_truncation(format!(
+                "parameter text is {length} characters but the column holds {limit}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The SQL data length a binary C value must have for a fixed target. The
+/// reference leaves this driver-defined for the exact numeric targets; the host
+/// uses the 19-byte `SQL_NUMERIC_STRUCT` layout, matching
+/// `c_type_size(SQL_C_NUMERIC)`.
+fn binary_sql_length(sql_type: SQLSMALLINT) -> Option<usize> {
+    match sql_type {
+        SQL_TINYINT | SQL_BIT => Some(1),
+        SQL_SMALLINT => Some(2),
+        SQL_INTEGER | SQL_REAL => Some(4),
+        SQL_BIGINT | SQL_FLOAT | SQL_DOUBLE => Some(8),
+        SQL_TYPE_DATE | SQL_DATE | SQL_TYPE_TIME | SQL_TIME => Some(6),
+        SQL_TYPE_TIMESTAMP | SQL_TIMESTAMP => Some(16),
+        SQL_NUMERIC | SQL_DECIMAL => Some(19),
+        _ => None,
+    }
+}
+
+fn require_binary_length(bytes: &[u8], sql_type: SQLSMALLINT) -> Result<(), ConvertError> {
+    let expected = binary_sql_length(sql_type).ok_or_else(|| {
+        ConvertError::restricted(format!("binary data cannot bind to SQL type {sql_type}"))
+    })?;
+    if bytes.len() != expected {
+        return Err(ConvertError::out_of_range(format!(
+            "binary parameter is {} bytes but SQL type {sql_type} expects {expected}",
+            bytes.len()
+        )));
+    }
+    Ok(())
+}
+
+fn binary_integer(bytes: &[u8], sql_type: SQLSMALLINT) -> Result<i64, ConvertError> {
+    require_binary_length(bytes, sql_type)?;
+    Ok(match sql_type {
+        SQL_TINYINT => i64::from(bytes[0] as i8),
+        SQL_SMALLINT => i64::from(i16::from_le_bytes([bytes[0], bytes[1]])),
+        SQL_INTEGER => i64::from(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+        SQL_BIGINT => i64::from_le_bytes(bytes.try_into().expect("8 checked bytes")),
+        _ => {
+            return Err(ConvertError::restricted(format!(
+                "binary data cannot bind to SQL type {sql_type}"
+            )));
+        }
+    })
+}
+
+fn binary_double(bytes: &[u8], sql_type: SQLSMALLINT) -> Result<f64, ConvertError> {
+    require_binary_length(bytes, sql_type)?;
+    Ok(match sql_type {
+        SQL_REAL => f64::from(f32::from_le_bytes(
+            bytes.try_into().expect("4 checked bytes"),
+        )),
+        SQL_FLOAT | SQL_DOUBLE => f64::from_le_bytes(bytes.try_into().expect("8 checked bytes")),
+        _ => {
+            return Err(ConvertError::restricted(format!(
+                "binary data cannot bind to SQL type {sql_type}"
+            )));
+        }
+    })
+}
+
+fn binary_bit(bytes: &[u8]) -> Result<bool, ConvertError> {
+    require_binary_length(bytes, SQL_BIT)?;
+    Ok(bytes[0] != 0)
+}
+
+/// Decode a 19-byte `SQL_NUMERIC_STRUCT`: precision, signed scale, sign
+/// (`1` positive, `0` negative), and a 16-byte little-endian magnitude.
+fn binary_decimal(bytes: &[u8]) -> Result<DecimalValue, ConvertError> {
+    require_binary_length(bytes, SQL_NUMERIC)?;
+    let scale = i32::from(bytes[1] as i8);
+    if !(0..=38).contains(&scale) {
+        return Err(ConvertError::out_of_range(
+            "a binary numeric parameter has an out-of-range scale",
+        ));
+    }
+    let mut magnitude: u128 = 0;
+    for (index, &byte) in bytes[3..19].iter().enumerate() {
+        magnitude |= u128::from(byte) << (8 * index);
+    }
+    let magnitude = i128::try_from(magnitude)
+        .map_err(|_| ConvertError::out_of_range("a binary numeric parameter is out of range"))?;
+    let signed = if bytes[2] == 0 { -magnitude } else { magnitude };
+    let unscaled = i64::try_from(signed)
+        .map_err(|_| ConvertError::out_of_range("a binary numeric parameter is out of range"))?;
+    Ok(DecimalValue { unscaled, scale })
+}
+
+fn binary_date(bytes: &[u8]) -> Result<DateValue, ConvertError> {
+    require_binary_length(bytes, SQL_TYPE_DATE)?;
+    // SAFETY: the length check covers the 6-byte `DATE_STRUCT` read.
+    let raw = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<DateStruct>()) };
+    Ok(date_value(raw))
+}
+
+fn binary_time(bytes: &[u8]) -> Result<TimeValue, ConvertError> {
+    require_binary_length(bytes, SQL_TYPE_TIME)?;
+    // SAFETY: the length check covers the 6-byte `TIME_STRUCT` read.
+    let raw = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<TimeStruct>()) };
+    Ok(time_value(raw))
+}
+
+fn binary_timestamp(bytes: &[u8]) -> Result<TimestampValue, ConvertError> {
+    require_binary_length(bytes, SQL_TYPE_TIMESTAMP)?;
+    // SAFETY: the length check covers the 16-byte `TIMESTAMP_STRUCT` read.
+    let raw = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<TimestampStruct>()) };
+    Ok(timestamp_value(raw))
+}
+
+/// Binary data to a character target: the C to SQL: Binary table compares the
+/// byte length with the column length (`22001`), and each byte is one character
+/// in the active code page.
+fn binary_text_target(
+    bytes: &[u8],
+    binding: &ParameterBinding,
+) -> Result<value::Kind, ConvertError> {
+    let text = decode_ansi(bytes);
+    let limit = binding.column_size;
+    if limit > 0 {
+        let wide = matches!(
+            binding.parameter_type,
+            SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR
+        );
+        let length = if wide {
+            text.chars().count()
+        } else {
+            bytes.len()
+        };
+        if length > limit as usize {
+            return Err(ConvertError::right_truncation(format!(
+                "binary parameter length {length} exceeds the column length {limit}"
+            )));
+        }
+    }
+    Ok(value::Kind::Text(text))
+}
+
+fn binary_bytes_target(
+    bytes: &[u8],
+    binding: &ParameterBinding,
+) -> Result<value::Kind, ConvertError> {
+    let limit = binding.column_size;
+    if limit > 0 && bytes.len() > limit as usize {
+        return Err(ConvertError::right_truncation(format!(
+            "binary parameter is {} bytes but the column holds {limit}",
+            bytes.len()
+        )));
+    }
+    Ok(value::Kind::Binary(bytes.to_vec()))
 }
 
 fn text_target(
@@ -650,7 +1479,16 @@ fn text_form(input: &InputValue) -> Result<String, ConvertError> {
             double.to_string()
         }
         InputValue::Bit(bit) => if *bit { "1" } else { "0" }.to_owned(),
+        InputValue::Date(date) => format!("{:04}-{:02}-{:02}", date.year, date.month, date.day),
+        InputValue::Time(time) => {
+            format!("{:02}:{:02}:{:02}", time.hour, time.minute, time.second)
+        }
         InputValue::Timestamp(timestamp) => render_timestamp(timestamp),
+        InputValue::Binary(_) => {
+            return Err(ConvertError::restricted(
+                "binary data cannot bind to a character parameter",
+            ));
+        }
     })
 }
 
@@ -689,8 +1527,11 @@ fn integer_target(input: InputValue, sql_type: SQLSMALLINT) -> Result<i64, Conve
         // Character to exact numeric is `22001` for either fractional
         // truncation or a whole-digit loss, and `22018` for a non-literal.
         InputValue::Text(text) => text_in_target(&text, sql_type),
-        InputValue::Timestamp(_) => Err(ConvertError::restricted(
-            "a timestamp cannot bind to an integer parameter",
+        InputValue::Date(_)
+        | InputValue::Time(_)
+        | InputValue::Timestamp(_)
+        | InputValue::Binary(_) => Err(ConvertError::restricted(
+            "only a numeric or character C value can bind to an integer parameter",
         )),
     }
 }
@@ -778,9 +1619,12 @@ fn double_target(input: InputValue, sql_type: SQLSMALLINT) -> Result<f64, Conver
             }
         }
         InputValue::Text(text) => parse_numeric_literal(&text)?,
-        InputValue::Timestamp(_) => {
+        InputValue::Date(_)
+        | InputValue::Time(_)
+        | InputValue::Timestamp(_)
+        | InputValue::Binary(_) => {
             return Err(ConvertError::restricted(
-                "a timestamp cannot bind to an approximate parameter",
+                "only a numeric or character C value can bind to an approximate parameter",
             ));
         }
     };
@@ -804,8 +1648,11 @@ fn bit_target(input: InputValue) -> Result<bool, ConvertError> {
         InputValue::Unsigned(value) => numeric_bit(value as f64),
         InputValue::Double(value) => numeric_bit(value),
         InputValue::Text(text) => numeric_bit(parse_numeric_literal(&text)?),
-        InputValue::Timestamp(_) => Err(ConvertError::restricted(
-            "a timestamp cannot bind to a bit parameter",
+        InputValue::Date(_)
+        | InputValue::Time(_)
+        | InputValue::Timestamp(_)
+        | InputValue::Binary(_) => Err(ConvertError::restricted(
+            "only a numeric or character C value can bind to a bit parameter",
         )),
     }
 }
@@ -845,14 +1692,16 @@ fn decimal_target(
             .map_err(|_| ConvertError::out_of_range("decimal parameter value is out of range"))?,
         InputValue::Bit(bit) => i64::from(bit),
         InputValue::Text(text) => return decimal_text(&text, binding, scale),
-        InputValue::Double(_) => {
-            return Err(ConvertError::unsupported(
-                "approximate-to-decimal parameter conversion is not implemented",
-            ));
-        }
-        InputValue::Timestamp(_) => {
+        // Approximate to exact numeric truncates fractional digits without a
+        // diagnostic; only a whole-digit loss or an out-of-range value is
+        // `22003`.
+        InputValue::Double(double) => return decimal_from_double(double, binding, scale),
+        InputValue::Date(_)
+        | InputValue::Time(_)
+        | InputValue::Timestamp(_)
+        | InputValue::Binary(_) => {
             return Err(ConvertError::restricted(
-                "a timestamp cannot bind to a decimal parameter",
+                "only a numeric or character C value can bind to a decimal parameter",
             ));
         }
     };
@@ -962,10 +1811,79 @@ fn decimal_text(
     Ok(DecimalValue { unscaled, scale })
 }
 
-/// Parse character data as an ODBC numeric-literal and return its sign, its
-/// mantissa digits (integer part followed by fractional part), and the power of
-/// ten to apply (`explicit exponent - fractional digit count`). Leading and
-/// trailing blanks are ignored.
+/// Convert an approximate C value to an exact numeric at the binding's scale
+/// and precision. The C to SQL: Numeric table gives `n/a` for a conversion
+/// without truncation or with fractional truncation (the driver may warn
+/// `01S07` but this host succeeds silently) and `22003` for a whole-digit loss
+/// or a value outside the target's range.
+fn decimal_from_double(
+    double: f64,
+    binding: &ParameterBinding,
+    scale: i32,
+) -> Result<DecimalValue, ConvertError> {
+    if !double.is_finite() {
+        return Err(ConvertError::out_of_range(
+            "an approximate parameter is outside the decimal range",
+        ));
+    }
+    // The shortest round-trip decimal form keeps the value the application
+    // wrote (for example `1234.56`) instead of the binary rounding artifact.
+    let text = double.to_string();
+    let (negative, digits, exponent) = parse_numeric_text(&text)?;
+    let significant = match digits.iter().position(|&digit| digit != 0) {
+        Some(first) => &digits[first..],
+        None => return Ok(DecimalValue { unscaled: 0, scale }),
+    };
+
+    let total_exponent = exponent + i128::from(scale);
+    let magnitude: i128 = if total_exponent >= 0 {
+        let total_digits = significant.len() as i128 + total_exponent;
+        if total_digits > 19 {
+            return Err(ConvertError::out_of_range(format!(
+                "approximate parameter {double} is outside the representable numeric domain"
+            )));
+        }
+        let mut value = 0i128;
+        for &digit in significant {
+            value = value * 10 + i128::from(digit);
+        }
+        for _ in 0..total_exponent {
+            value *= 10;
+        }
+        value
+    } else {
+        // Every digit beyond the bound scale is a fractional truncation, which
+        // the reference permits without a warning.
+        let drop = usize::try_from((-total_exponent).min(i128::from(u32::MAX))).unwrap_or(0);
+        let kept = significant.len().saturating_sub(drop);
+        if kept > 19 {
+            return Err(ConvertError::out_of_range(format!(
+                "approximate parameter {double} is outside the representable numeric domain"
+            )));
+        }
+        let mut value = 0i128;
+        for &digit in &significant[..kept] {
+            value = value * 10 + i128::from(digit);
+        }
+        value
+    };
+
+    let signed = if negative { -magnitude } else { magnitude };
+    if signed < i128::from(i64::MIN) || signed > i128::from(i64::MAX) {
+        return Err(ConvertError::out_of_range(format!(
+            "approximate parameter {double} is outside the representable numeric domain"
+        )));
+    }
+    let unscaled = signed as i64;
+
+    let precision = binding.column_size;
+    if precision > 0 && digit_count(unscaled) > precision as usize {
+        return Err(ConvertError::out_of_range(format!(
+            "approximate parameter {double} loses whole digits for precision {precision}"
+        )));
+    }
+    Ok(DecimalValue { unscaled, scale })
+}
 fn parse_numeric_text(text: &str) -> Result<(bool, Vec<u8>, i128), ConvertError> {
     let trimmed = text.trim();
     let bytes = trimmed.as_bytes();
@@ -1118,6 +2036,7 @@ fn timestamp_text(text: &str, binding: &ParameterBinding) -> Result<TimestampVal
     if !valid_timestamp(&timestamp) {
         return Err(invalid());
     }
+    check_character_length(trimmed, binding)?;
     Ok(timestamp)
 }
 
@@ -1201,6 +2120,12 @@ fn fraction_nanoseconds(
 }
 
 fn fractional_truncation(message: impl Into<String>) -> ConvertError {
+    datetime_overflow(message)
+}
+
+/// A datetime field overflow (`22008`): a valid datetime value that the target
+/// cannot represent without truncating a field.
+fn datetime_overflow(message: impl Into<String>) -> ConvertError {
     ConvertError {
         sql_state: "22008",
         message: message.into(),
@@ -1862,7 +2787,7 @@ mod tests {
             &mut buffer,
             &mut indicator,
             parameter_type,
-            19,
+            text.len() as SQLLEN,
             decimal_digits,
         );
         // SAFETY: the buffers above outlive the call.
@@ -2315,5 +3240,558 @@ mod tests {
         // SAFETY: the ordinary binding's buffers above outlive the call.
         unsafe { validate_parameter_values(&[(1, deferred), (2, integer)]) }
             .expect("valid non-data-at-execution binding");
+    }
+
+    fn struct_binding<T>(
+        value: &mut T,
+        indicator: &mut SQLLEN,
+        value_type: SQLSMALLINT,
+        parameter_type: SQLSMALLINT,
+    ) -> ParameterBinding {
+        let mut apd = binding(value_type, parameter_type);
+        apd.value = (value as *mut T) as usize;
+        apd.buffer_length = std::mem::size_of::<T>() as SQLLEN;
+        apd.indicator = (indicator as *mut SQLLEN) as usize;
+        apd
+    }
+
+    fn byte_binding(
+        bytes: &mut [u8],
+        indicator: &mut SQLLEN,
+        value_type: SQLSMALLINT,
+        parameter_type: SQLSMALLINT,
+    ) -> ParameterBinding {
+        let mut apd = binding(value_type, parameter_type);
+        apd.value = bytes.as_mut_ptr() as usize;
+        apd.buffer_length = bytes.len() as SQLLEN;
+        apd.indicator = (indicator as *mut SQLLEN) as usize;
+        apd
+    }
+
+    fn struct_bytes<T>(value: &T) -> Vec<u8> {
+        // SAFETY: the C structures here are plain-old-data; the slice covers
+        // the value and no padding is read back.
+        unsafe {
+            std::slice::from_raw_parts((value as *const T).cast::<u8>(), std::mem::size_of::<T>())
+                .to_vec()
+        }
+    }
+
+    fn materialize_one(apd: ParameterBinding) -> Result<value::Kind, ConvertError> {
+        // SAFETY: every caller keeps the binding's buffers alive across the call.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }?;
+        Ok(kind_of(&parameters[0]).clone())
+    }
+
+    #[test]
+    fn binary_values_convert_to_binary_character_and_fixed_targets() {
+        let raw = [0x01u8, 0x02, 0x03, 0x04];
+        let mut buffer = raw.to_vec();
+        let mut indicator: SQLLEN = buffer.len() as SQLLEN;
+        let apd = byte_binding(&mut buffer, &mut indicator, SQL_C_BINARY, SQL_BINARY);
+        assert_eq!(
+            materialize_one(apd).expect("binary -> binary"),
+            value::Kind::Binary(raw.to_vec())
+        );
+
+        let mut buffer = raw.to_vec();
+        let mut indicator: SQLLEN = buffer.len() as SQLLEN;
+        let apd = byte_binding(&mut buffer, &mut indicator, SQL_C_BINARY, SQL_VARBINARY);
+        assert_eq!(
+            materialize_one(apd).expect("binary -> varbinary"),
+            value::Kind::Binary(raw.to_vec())
+        );
+
+        let mut buffer = b"abcd".to_vec();
+        let mut indicator: SQLLEN = buffer.len() as SQLLEN;
+        let mut apd = byte_binding(&mut buffer, &mut indicator, SQL_C_BINARY, SQL_VARCHAR);
+        apd.column_size = 4;
+        assert_eq!(
+            materialize_one(apd).expect("binary -> character"),
+            value::Kind::Text("abcd".to_owned())
+        );
+
+        let mut buffer = 42i32.to_le_bytes().to_vec();
+        let mut indicator: SQLLEN = buffer.len() as SQLLEN;
+        let apd = byte_binding(&mut buffer, &mut indicator, SQL_C_BINARY, SQL_INTEGER);
+        assert_eq!(
+            materialize_one(apd).expect("binary -> integer"),
+            value::Kind::Integer(42)
+        );
+
+        // SQL_TINYINT is signed: 0xFF is -1.
+        let mut buffer = vec![0xFFu8];
+        let mut indicator: SQLLEN = 1;
+        let apd = byte_binding(&mut buffer, &mut indicator, SQL_C_BINARY, SQL_TINYINT);
+        assert_eq!(
+            materialize_one(apd).expect("binary -> tinyint"),
+            value::Kind::Integer(-1)
+        );
+
+        let mut buffer = vec![1u8];
+        let mut indicator: SQLLEN = 1;
+        let apd = byte_binding(&mut buffer, &mut indicator, SQL_C_BINARY, SQL_BIT);
+        assert_eq!(
+            materialize_one(apd).expect("binary -> bit"),
+            value::Kind::Bit(true)
+        );
+
+        let date = DateStruct {
+            year: 2024,
+            month: 2,
+            day: 29,
+        };
+        let mut buffer = struct_bytes(&date);
+        let mut indicator: SQLLEN = buffer.len() as SQLLEN;
+        let apd = byte_binding(&mut buffer, &mut indicator, SQL_C_BINARY, SQL_TYPE_DATE);
+        assert_eq!(
+            materialize_one(apd).expect("binary -> date"),
+            value::Kind::Date(DateValue {
+                year: 2024,
+                month: 2,
+                day: 29,
+            })
+        );
+
+        let timestamp = TimestampStruct {
+            year: 2024,
+            month: 2,
+            day: 29,
+            hour: 10,
+            minute: 30,
+            second: 0,
+            fraction: 0,
+        };
+        let mut buffer = struct_bytes(&timestamp);
+        let mut indicator: SQLLEN = buffer.len() as SQLLEN;
+        let apd = byte_binding(
+            &mut buffer,
+            &mut indicator,
+            SQL_C_BINARY,
+            SQL_TYPE_TIMESTAMP,
+        );
+        assert_eq!(
+            materialize_one(apd).expect("binary -> timestamp"),
+            value::Kind::Timestamp(TimestampValue {
+                year: 2024,
+                month: 2,
+                day: 29,
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn binary_length_states_follow_the_binary_table() {
+        // A fixed target whose SQL data length differs from the byte count is
+        // 22003.
+        let mut buffer = 42i32.to_le_bytes().to_vec();
+        let mut indicator: SQLLEN = buffer.len() as SQLLEN;
+        let apd = byte_binding(&mut buffer, &mut indicator, SQL_C_BINARY, SQL_SMALLINT);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22003");
+
+        // Data longer than the bound column is 22001.
+        let mut buffer = b"abcdef".to_vec();
+        let mut indicator: SQLLEN = buffer.len() as SQLLEN;
+        let mut apd = byte_binding(&mut buffer, &mut indicator, SQL_C_BINARY, SQL_VARCHAR);
+        apd.column_size = 4;
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22001");
+
+        // A wide character target counts characters, not source bytes.
+        let mut buffer = b"abc".to_vec();
+        let mut indicator: SQLLEN = 3;
+        let mut apd = byte_binding(&mut buffer, &mut indicator, SQL_C_BINARY, SQL_WVARCHAR);
+        apd.column_size = 2;
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22001");
+        let mut apd = byte_binding(&mut buffer, &mut indicator, SQL_C_BINARY, SQL_WVARCHAR);
+        apd.column_size = 3;
+        assert_eq!(
+            materialize_one(apd).expect("binary -> wide character"),
+            value::Kind::Text("abc".to_owned())
+        );
+
+        // A binary source to an interval target is undefined.
+        let mut buffer = b"ab".to_vec();
+        let mut indicator: SQLLEN = 2;
+        let apd = byte_binding(
+            &mut buffer,
+            &mut indicator,
+            SQL_C_BINARY,
+            super::super::types::SQL_INTERVAL_DAY,
+        );
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
+
+        // A binary source to SQL_GUID is undefined.
+        let mut buffer = vec![0u8; 16];
+        let mut indicator: SQLLEN = 16;
+        let apd = byte_binding(&mut buffer, &mut indicator, SQL_C_BINARY, SQL_GUID);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
+    }
+
+    #[test]
+    fn binary_sql_length_pins_the_driver_defined_layouts() {
+        assert_eq!(binary_sql_length(SQL_TINYINT), Some(1));
+        assert_eq!(binary_sql_length(SQL_BIT), Some(1));
+        assert_eq!(binary_sql_length(SQL_SMALLINT), Some(2));
+        assert_eq!(binary_sql_length(SQL_INTEGER), Some(4));
+        assert_eq!(binary_sql_length(SQL_REAL), Some(4));
+        assert_eq!(binary_sql_length(SQL_BIGINT), Some(8));
+        assert_eq!(binary_sql_length(SQL_FLOAT), Some(8));
+        assert_eq!(binary_sql_length(SQL_DOUBLE), Some(8));
+        assert_eq!(binary_sql_length(SQL_TYPE_DATE), Some(6));
+        assert_eq!(binary_sql_length(SQL_DATE), Some(6));
+        assert_eq!(binary_sql_length(SQL_TYPE_TIME), Some(6));
+        assert_eq!(binary_sql_length(SQL_TIME), Some(6));
+        assert_eq!(binary_sql_length(SQL_TYPE_TIMESTAMP), Some(16));
+        assert_eq!(binary_sql_length(SQL_TIMESTAMP), Some(16));
+        assert_eq!(binary_sql_length(SQL_NUMERIC), Some(19));
+        assert_eq!(binary_sql_length(SQL_DECIMAL), Some(19));
+        assert_eq!(binary_sql_length(SQL_VARCHAR), None);
+        assert_eq!(binary_sql_length(SQL_BINARY), None);
+        assert_eq!(binary_sql_length(SQL_GUID), None);
+
+        // The 19-byte SQL_NUMERIC_STRUCT layout: precision, scale, sign, and a
+        // little-endian magnitude.
+        let mut bytes = vec![0u8; 19];
+        bytes[0] = 5;
+        bytes[1] = 2;
+        bytes[2] = 1;
+        bytes[3..11].copy_from_slice(&12_345u64.to_le_bytes());
+        let mut indicator: SQLLEN = bytes.len() as SQLLEN;
+        let apd = byte_binding(&mut bytes, &mut indicator, SQL_C_BINARY, SQL_DECIMAL);
+        assert_eq!(
+            materialize_one(apd).expect("binary numeric"),
+            value::Kind::DecimalValue(DecimalValue {
+                unscaled: 12_345,
+                scale: 2,
+            })
+        );
+
+        bytes[2] = 0;
+        let mut indicator: SQLLEN = bytes.len() as SQLLEN;
+        let apd = byte_binding(&mut bytes, &mut indicator, SQL_C_BINARY, SQL_NUMERIC);
+        assert_eq!(
+            materialize_one(apd).expect("negative binary numeric"),
+            value::Kind::DecimalValue(DecimalValue {
+                unscaled: -12_345,
+                scale: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn temporal_structures_convert_across_the_temporal_and_character_targets() {
+        let mut date = DateStruct {
+            year: 2024,
+            month: 2,
+            day: 29,
+        };
+        let mut indicator: SQLLEN = 0;
+        let apd = struct_binding(&mut date, &mut indicator, SQL_C_TYPE_DATE, SQL_TYPE_DATE);
+        assert_eq!(
+            materialize_one(apd).expect("date -> date"),
+            value::Kind::Date(DateValue {
+                year: 2024,
+                month: 2,
+                day: 29,
+            })
+        );
+
+        // The ODBC 2.x identifier routes to the same row.
+        let apd = struct_binding(&mut date, &mut indicator, SQL_C_DATE, SQL_DATE);
+        assert_eq!(
+            materialize_one(apd).expect("2.x date -> date"),
+            value::Kind::Date(DateValue {
+                year: 2024,
+                month: 2,
+                day: 29,
+            })
+        );
+
+        let apd = struct_binding(&mut date, &mut indicator, SQL_C_TYPE_DATE, SQL_CHAR);
+        assert_eq!(
+            materialize_one(apd).expect("date -> character"),
+            value::Kind::Text("2024-02-29".to_owned())
+        );
+
+        let apd = struct_binding(
+            &mut date,
+            &mut indicator,
+            SQL_C_TYPE_DATE,
+            SQL_TYPE_TIMESTAMP,
+        );
+        assert_eq!(
+            materialize_one(apd).expect("date -> timestamp"),
+            value::Kind::Timestamp(TimestampValue {
+                year: 2024,
+                month: 2,
+                day: 29,
+                hour: 0,
+                minute: 0,
+                second: 0,
+                nanosecond: 0,
+            })
+        );
+
+        let mut time = TimeStruct {
+            hour: 10,
+            minute: 30,
+            second: 0,
+        };
+        let mut indicator: SQLLEN = 0;
+        let apd = struct_binding(&mut time, &mut indicator, SQL_C_TYPE_TIME, SQL_TYPE_TIME);
+        assert_eq!(
+            materialize_one(apd).expect("time -> time"),
+            value::Kind::Time(TimeValue {
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 0,
+            })
+        );
+
+        let apd = struct_binding(&mut time, &mut indicator, SQL_C_TIME, SQL_CHAR);
+        assert_eq!(
+            materialize_one(apd).expect("2.x time -> character"),
+            value::Kind::Text("10:30:00".to_owned())
+        );
+
+        let mut timestamp = TimestampStruct {
+            year: 2024,
+            month: 2,
+            day: 29,
+            hour: 10,
+            minute: 30,
+            second: 0,
+            fraction: 0,
+        };
+        let mut indicator: SQLLEN = 0;
+        let mut apd = struct_binding(
+            &mut timestamp,
+            &mut indicator,
+            SQL_C_TYPE_TIMESTAMP,
+            SQL_TYPE_TIMESTAMP,
+        );
+        apd.decimal_digits = 0;
+        assert_eq!(
+            materialize_one(apd).expect("timestamp -> timestamp"),
+            value::Kind::Timestamp(TimestampValue {
+                year: 2024,
+                month: 2,
+                day: 29,
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 0,
+            })
+        );
+
+        let apd = struct_binding(&mut timestamp, &mut indicator, SQL_C_TIMESTAMP, SQL_CHAR);
+        assert_eq!(
+            materialize_one(apd).expect("2.x timestamp -> character"),
+            value::Kind::Text("2024-02-29 10:30:00".to_owned())
+        );
+
+        // A timestamp with a nonzero time cannot bind to a date.
+        let apd = struct_binding(
+            &mut timestamp,
+            &mut indicator,
+            SQL_C_TYPE_TIMESTAMP,
+            SQL_TYPE_DATE,
+        );
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22008");
+
+        // A nonzero fraction cannot bind to a time.
+        let mut fractional = TimestampStruct {
+            fraction: 500_000_000,
+            ..timestamp
+        };
+        let apd = struct_binding(
+            &mut fractional,
+            &mut indicator,
+            SQL_C_TYPE_TIMESTAMP,
+            SQL_TYPE_TIME,
+        );
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22008");
+
+        // A fraction below the bound precision is 22008 for a timestamp target.
+        let mut apd = struct_binding(
+            &mut fractional,
+            &mut indicator,
+            SQL_C_TYPE_TIMESTAMP,
+            SQL_TYPE_TIMESTAMP,
+        );
+        apd.decimal_digits = 0;
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22008");
+
+        // An invalid calendar field is 22007 when the target preserves it ...
+        let mut invalid = DateStruct {
+            year: 2024,
+            month: 2,
+            day: 30,
+        };
+        let apd = struct_binding(&mut invalid, &mut indicator, SQL_C_TYPE_DATE, SQL_TYPE_DATE);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22007");
+
+        // ... and 22008 when rendering it to character data.
+        let apd = struct_binding(&mut invalid, &mut indicator, SQL_C_TYPE_DATE, SQL_CHAR);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22008");
+
+        // A date to a time target is an undefined pair.
+        let apd = struct_binding(&mut date, &mut indicator, SQL_C_TYPE_DATE, SQL_TYPE_TIME);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
+    }
+
+    #[test]
+    fn character_text_converts_to_date_and_time_targets() {
+        let mut buffer = b"2024-02-29\0".to_vec();
+        let mut indicator: SQLLEN = 10;
+        let apd = character_binding(&mut buffer, &mut indicator, SQL_TYPE_DATE, 10, 0);
+        assert_eq!(
+            materialize_one(apd).expect("date text"),
+            value::Kind::Date(DateValue {
+                year: 2024,
+                month: 2,
+                day: 29,
+            })
+        );
+
+        let mut buffer = b"2024-02-29 00:00:00\0".to_vec();
+        let mut indicator: SQLLEN = 19;
+        let apd = character_binding(&mut buffer, &mut indicator, SQL_DATE, 19, 0);
+        assert_eq!(
+            materialize_one(apd).expect("timestamp text -> date"),
+            value::Kind::Date(DateValue {
+                year: 2024,
+                month: 2,
+                day: 29,
+            })
+        );
+
+        let mut buffer = b"10:30:00\0".to_vec();
+        let mut indicator: SQLLEN = 8;
+        let apd = character_binding(&mut buffer, &mut indicator, SQL_TYPE_TIME, 8, 0);
+        assert_eq!(
+            materialize_one(apd).expect("time text"),
+            value::Kind::Time(TimeValue {
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 0,
+            })
+        );
+
+        // A fraction beyond the bound precision is 22008.
+        let mut buffer = b"10:30:00.5\0".to_vec();
+        let mut indicator: SQLLEN = 10;
+        let apd = character_binding(&mut buffer, &mut indicator, SQL_TYPE_TIME, 10, 0);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22008");
+
+        // An invalid calendar field is 22018.
+        let mut buffer = b"2024-02-30\0".to_vec();
+        let mut indicator: SQLLEN = 10;
+        let apd = character_binding(&mut buffer, &mut indicator, SQL_TYPE_DATE, 10, 0);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22018");
+
+        // Text longer than the bound column is the driver-defined 22001.
+        let mut buffer = b"2024-02-29\0".to_vec();
+        let mut indicator: SQLLEN = 10;
+        let apd = character_binding(&mut buffer, &mut indicator, SQL_TYPE_DATE, 5, 0);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22001");
+    }
+
+    #[test]
+    fn approximate_values_convert_to_decimal_targets() {
+        let mut value: f64 = 1234.56;
+        let mut indicator: SQLLEN = 0;
+        let mut apd = binding(SQL_C_DOUBLE, SQL_DECIMAL);
+        apd.value = (&mut value as *mut f64) as usize;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        apd.column_size = 6;
+        apd.decimal_digits = 2;
+        assert_eq!(
+            materialize_one(apd).expect("double -> decimal"),
+            value::Kind::DecimalValue(DecimalValue {
+                unscaled: 123_456,
+                scale: 2,
+            })
+        );
+
+        // Fractional digits beyond the scale truncate silently.
+        let mut float: f32 = 3.5;
+        let mut apd = binding(SQL_C_FLOAT, SQL_NUMERIC);
+        apd.value = (&mut float as *mut f32) as usize;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        apd.column_size = 3;
+        apd.decimal_digits = 2;
+        assert_eq!(
+            materialize_one(apd).expect("float -> numeric"),
+            value::Kind::DecimalValue(DecimalValue {
+                unscaled: 350,
+                scale: 2,
+            })
+        );
+
+        // A whole-digit loss is 22003.
+        let mut value: f64 = 12_345.0;
+        let mut apd = binding(SQL_C_DOUBLE, SQL_NUMERIC);
+        apd.value = (&mut value as *mut f64) as usize;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        apd.column_size = 4;
+        apd.decimal_digits = 0;
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22003");
+
+        // A value outside the representable decimal domain is 22003.
+        let mut value: f64 = f64::MAX;
+        let mut apd = binding(SQL_C_DOUBLE, SQL_DECIMAL);
+        apd.value = (&mut value as *mut f64) as usize;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        apd.column_size = 38;
+        apd.decimal_digits = 0;
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22003");
+
+        // Approximate to interval is undefined.
+        let mut value: f64 = 1.0;
+        let mut apd = binding(SQL_C_DOUBLE, super::super::types::SQL_INTERVAL_DAY);
+        apd.value = (&mut value as *mut f64) as usize;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
+    }
+
+    #[test]
+    fn undefined_and_deferred_pairs_follow_the_family_check() {
+        let mut numeric = [0u8; 19];
+        let mut indicator: SQLLEN = numeric.len() as SQLLEN;
+        // A deferred source answers 07006 for a target outside its table and
+        // HYC00 for a target inside it.
+        let apd = byte_binding(&mut numeric, &mut indicator, SQL_C_NUMERIC, SQL_TYPE_DATE);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
+        let apd = byte_binding(&mut numeric, &mut indicator, SQL_C_NUMERIC, SQL_DECIMAL);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+
+        let mut guid = [0u8; 16];
+        let mut indicator: SQLLEN = guid.len() as SQLLEN;
+        let apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_INTEGER);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
+        let apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_CHAR);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+
+        // Character to binary is defined but deferred.
+        let mut text = b"ab".to_vec();
+        let mut indicator: SQLLEN = 2;
+        let apd = byte_binding(&mut text, &mut indicator, SQL_C_CHAR, SQL_BINARY);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+
+        // Character to interval is defined but deferred.
+        let apd = byte_binding(
+            &mut text,
+            &mut indicator,
+            SQL_C_CHAR,
+            super::super::types::SQL_INTERVAL_DAY,
+        );
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
     }
 }

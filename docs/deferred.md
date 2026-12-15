@@ -2920,7 +2920,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: none. The mock conformance test and the Rust, C#, and Java sample
   waves run the tier, and `--replay`/`--queries` are unchanged.
 
-### 2026-12-03 — Parameter conversion covers a subset of the reference matrix — open
+### 2026-12-03 — Parameter conversion covers a subset of the reference matrix — resolved
 - Found by: architect, while implementing ADR 0004
 - Observed: the host converts character (including character-to-decimal and
   character-to-timestamp, landed 2026-12-10), fixed integer (including the full
@@ -2933,6 +2933,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   defines the full C-to-SQL conversion table, including the date/time targets.
 - Needed: pin the remaining date/time-target, approximate-to-decimal, and binary
   conversions (a SQL Server capture is preferable).
+- Resolution (2026-12-15): the input-conversion matrix in
+  `sdk/src/odbc/convert/parameter.rs` implements the character, exact-numeric,
+  approximate, bit, binary, date, time, and timestamp C sources across the
+  character, exact-numeric, approximate, bit, binary, date, time, and timestamp
+  SQL targets, including the ODBC 2.x C identifiers 9/10/11 and the reference's
+  `07006`/`HYC00` family-check precedence before the value and length states.
+  `SQL_C_NUMERIC`, `SQL_C_GUID`, the interval C and SQL types,
+  character-to-binary, and any other defined-but-unimplemented pair stay
+  `HYC00`; a pair the reference's tables do not define is `07006`. Pinned by the
+  frozen `test-harness/tests/statement_parameter_conversions.rs` scenarios and
+  the module's host unit tests.
 
 ### 2026-12-02 — No SQL Server capture for the Phase 3 functions — resolved
 - Found by: tester, while writing `docs/test-specs/phase-3/sql-bind-parameter.md`

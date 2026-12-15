@@ -70,6 +70,12 @@ pub const SQL_C_DOUBLE: SQLSMALLINT = 8;
 pub const SQL_C_TYPE_DATE: SQLSMALLINT = 91;
 pub const SQL_C_TYPE_TIME: SQLSMALLINT = 92;
 pub const SQL_C_TYPE_TIMESTAMP: SQLSMALLINT = 93;
+/// ODBC 2.x C date/time/timestamp identifiers. The values equal the 2.x concise
+/// SQL types (`SQL_DATE`/`SQL_TIME`/`SQL_TIMESTAMP`); the driver interprets a
+/// value by argument position.
+pub const SQL_C_DATE: SQLSMALLINT = 9;
+pub const SQL_C_TIME: SQLSMALLINT = 10;
+pub const SQL_C_TIMESTAMP: SQLSMALLINT = 11;
 
 /// The remaining ODBC 3.x C target identifiers. `SQL_C_DEFAULT` asks the
 /// driver to choose the default C type from the column's SQL type.
@@ -112,6 +118,9 @@ pub fn is_known_c_type(c_type: SQLSMALLINT) -> bool {
             | SQL_C_TYPE_DATE
             | SQL_C_TYPE_TIME
             | SQL_C_TYPE_TIMESTAMP
+            | SQL_C_DATE
+            | SQL_C_TIME
+            | SQL_C_TIMESTAMP
             | SQL_C_NUMERIC
             | SQL_C_DEFAULT
             | SQL_C_BINARY
@@ -193,8 +202,8 @@ pub fn c_type_size(c_type: SQLSMALLINT) -> Option<usize> {
         SQL_C_SSHORT | SQL_C_USHORT => Some(2),
         SQL_C_SLONG | SQL_C_ULONG | SQL_C_FLOAT => Some(4),
         SQL_C_SBIGINT | SQL_C_UBIGINT | SQL_C_DOUBLE => Some(8),
-        SQL_C_TYPE_DATE | SQL_C_TYPE_TIME => Some(6),
-        SQL_C_TYPE_TIMESTAMP | SQL_C_GUID => Some(16),
+        SQL_C_TYPE_DATE | SQL_C_TYPE_TIME | SQL_C_DATE | SQL_C_TIME => Some(6),
+        SQL_C_TYPE_TIMESTAMP | SQL_C_TIMESTAMP | SQL_C_GUID => Some(16),
         SQL_C_NUMERIC => Some(19),
         SQL_C_INTERVAL_YEAR
         | SQL_C_INTERVAL_MONTH
@@ -290,6 +299,19 @@ mod tests {
         assert_eq!(c_type_size(SQL_C_GUID), Some(16));
         assert_eq!(c_type_size(SQL_C_DEFAULT), None);
         assert_eq!(c_type_size(SQL_C_BINARY), None);
+    }
+
+    #[test]
+    fn odbc2_temporal_c_types_are_known_fixed_targets() {
+        assert_eq!((SQL_C_DATE, SQL_C_TIME, SQL_C_TIMESTAMP), (9, 10, 11));
+        for c_type in [SQL_C_DATE, SQL_C_TIME, SQL_C_TIMESTAMP] {
+            assert!(is_known_c_type(c_type));
+        }
+        assert_eq!(c_type_size(SQL_C_DATE), Some(6));
+        assert_eq!(c_type_size(SQL_C_TIME), Some(6));
+        assert_eq!(c_type_size(SQL_C_TIMESTAMP), Some(16));
+        assert_eq!(descriptor_c_type_size(SQL_C_DATE), Some(6));
+        assert_eq!(descriptor_c_type_size(SQL_C_TIMESTAMP), Some(16));
     }
 
     #[test]
