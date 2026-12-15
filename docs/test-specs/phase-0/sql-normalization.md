@@ -627,14 +627,14 @@ Unknown and malformed escapes:
 - `top_with_order_by_rewritten` - the `FETCH FIRST` is appended after the existing `ORDER BY`; no `ORDER BY` is invented.
 - `top_zero_rewritten` - `TOP 0` is an integer literal and rewrites to `FETCH FIRST 0 ROWS ONLY`.
 - `top_lowercase_keywords_rewritten` - SQL keywords are case-insensitive; `select top 3` rewrites while the surrounding text keeps its case and the emitted clause is uppercase.
-- `top_percent_rejected` - moved to `rejections`; `TOP (5) PERCENT` now rejects as `TOP PERCENT`.
-- `top_with_ties_rejected` - moved; `TOP (5) WITH TIES` rejects as `TOP WITH TIES`.
-- `top_parameter_operand_rejected` - moved; `TOP (@n)` rejects as `TOP parameter`.
-- `top_expression_operand_rejected` - moved; `TOP (1 + 2)` rejects as `TOP expression`.
-- `top_nested_select_rejected` - moved; a nested `SELECT` TOP rejects as `TOP nested`.
-- `top_union_rejected` - moved; a `UNION` TOP rejects as `TOP in UNION`.
-- `delete_top_rejected` - moved; `DELETE TOP (3)` rejects as `TOP in DELETE`.
-- `update_top_rejected` - moved; `UPDATE TOP (3)` rejects as `TOP in UPDATE`.
+- `top_percent_passthrough` - `TOP (5) PERCENT` is not a plain outermost `TOP n`, so it passes through unchanged (see the pass-through section below).
+- `top_with_ties_passthrough` - `TOP (5) WITH TIES` passes through unchanged.
+- `top_parameter_operand_passthrough` - `TOP (@n)` passes through unchanged.
+- `top_expression_operand_passthrough` - `TOP (1 + 2)` passes through unchanged.
+- `top_nested_select_passthrough` - a nested `SELECT` TOP passes through unchanged.
+- `top_union_passthrough` - a `UNION` TOP passes through unchanged.
+- `delete_top_passthrough` - `DELETE TOP (3)` passes through unchanged.
+- `update_top_passthrough` - `UPDATE TOP (3)` passes through unchanged.
 
 Literal, identifier, and comment safety:
 
@@ -725,14 +725,6 @@ are shown as `\n`, and `<D800>` denotes the single code unit `0xD800` (decimal
 | cases | `top_with_order_by_rewritten` | `SELECT TOP 10 a, b FROM t ORDER BY a` ↦ `SELECT a, b FROM t ORDER BY a FETCH FIRST 10 ROWS ONLY` |
 | cases | `top_zero_rewritten` | `SELECT TOP 0 a FROM t` ↦ `SELECT a FROM t FETCH FIRST 0 ROWS ONLY` |
 | cases | `top_lowercase_keywords_rewritten` | `select top 3 a from t` ↦ `select a from t FETCH FIRST 3 ROWS ONLY` |
-| rejections | `top_percent_rejected` | `SELECT TOP (5) PERCENT a FROM t` ↦ `SQL_ERROR`/`HYC00` (`TOP PERCENT`) |
-| rejections | `top_with_ties_rejected` | `SELECT TOP (5) WITH TIES a FROM t ORDER BY a` ↦ `SQL_ERROR`/`HYC00` (`TOP WITH TIES`) |
-| rejections | `top_parameter_operand_rejected` | `SELECT TOP (@n) a FROM t` ↦ `SQL_ERROR`/`HYC00` (`TOP parameter`) |
-| rejections | `top_expression_operand_rejected` | `SELECT TOP (1 + 2) a FROM t` ↦ `SQL_ERROR`/`HYC00` (`TOP expression`) |
-| rejections | `top_nested_select_rejected` | `SELECT a FROM (SELECT TOP 3 b FROM t) x` ↦ `SQL_ERROR`/`HYC00` (`TOP nested`) |
-| rejections | `top_union_rejected` | `SELECT TOP 3 a FROM t UNION SELECT a FROM u` ↦ `SQL_ERROR`/`HYC00` (`TOP in UNION`) |
-| rejections | `delete_top_rejected` | `DELETE TOP (3) FROM t` ↦ `SQL_ERROR`/`HYC00` (`TOP in DELETE`) |
-| rejections | `update_top_rejected` | `UPDATE TOP (3) t SET a = 1` ↦ `SQL_ERROR`/`HYC00` (`TOP in UPDATE`) |
 | cases | `escape_inside_string_literal_unchanged` | `SELECT '{d ''2020-01-31''}' FROM t` ↦ same |
 | cases | `escape_inside_quoted_identifier_unchanged` | `SELECT "{d '2020-01-31'}" FROM t` ↦ same |
 | cases | `escape_inside_bracket_identifier_rewritten_as_identifier` | `SELECT [{d '2020-01-31'}] FROM [t]` ↦ `SELECT "{d '2020-01-31'}" FROM "t"` |
@@ -786,8 +778,8 @@ key and every `engine` case stay unchanged. Shape:
   scanner alone.
 - Negative unit cases: the three unknown/malformed escapes and the seven
   literal/identifier/comment safety cases (as mappings not applied). The eight
-  non-plain `TOP` cases moved to `rejections` in task
-  `0-host-reject-vendor-syntax`; they are no longer mapping pass-throughs.
+  non-plain `TOP` forms are pass-through cases in the restored-pass-through
+  section below; they are not mapping rewrites.
 
 **Acceptance command.**
 
@@ -1417,650 +1409,292 @@ release DLL.
   harness's dual-mode control and raw wave (ADR 0017 §7 stage 2). The sample
   catalogs and `docs/sidecar-guide.md` remain separate consumers.
 
-## Host rejection of recognized T-SQL (task `0-host-reject-vendor-syntax`)
+## Pass-through restored (task `0-restore-passthrough`)
 
-This section is the fixture for task `0-host-reject-vendor-syntax`. Until now the
-composed normalizer was conservative in both directions: it rewrote what it
-recognized and forwarded everything else. This task makes it **map-or-reject**
-for the constructs it recognizes: an application statement that uses a
-recognized T-SQL-only construct is rejected host-locally, before the wire, with
-one stable diagnostic, instead of being forwarded to a sidecar that may not
-understand it. The mapping table of ADR 0017 §3 is unchanged; the constructs
-listed here previously passed through (the "Deliberately **not** rewritten"
-list in ADR 0017 §3) and now reject. Text the normalizer does not recognize
-(`OPTION (RECOMPILE)`, unknown vendor functions, `+` concatenation) still
-forwards unchanged. ADR 0017's Follow-ups already record that this interim host
-rejection is deleted when the normalized-SQL epic ends; this task adds no new
-follow-up wording.
+This section reverses task `0-host-reject-vendor-syntax` (PR #548). ADR 0017 §2
+is the normative source: the normalizer rewrites only the constructs it
+recognizes and forwards everything else unchanged, byte for byte. §3 is the
+unchanged mapping table, and §7 records that the interim recognized-T-SQL
+rejection is deleted at epic end. This is a host-local normalizer fixture, so no
+Microsoft reference page is fetched: the entrypoints' Returns and SQLSTATE
+digest in the engine section above applies by pointer, and the reference leaves
+the text transformation to the driver ("as modified by the driver").
 
-### Reference
+### End-state contract (normative)
 
-- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecdirect-function?view=sql-server-ver17
-- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlprepare-function?view=sql-server-ver17
-- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnativesql-function?view=sql-server-ver17
+- **No rejection.** The normalizer never returns an error for SQL text. The
+  `HYC00` recognized-T-SQL rejection is deleted; `sdk/src/odbc/sql_normalize/`
+  has no rejection type and no recognized-construct list.
+- **No normalizer-generated SQLSTATE.** `SQLExecDirect`/`W`, `SQLPrepare`/`W`,
+  and `SQLNativeSql`/`W` keep every existing handle, connection-state, pointer,
+  length, cursor-state, and conversion SQLSTATE. Normalization adds no failure:
+  it cannot produce `HYC00`, and a call is never rejected because the text uses
+  a construct the normalizer does not rewrite.
+- **Byte-for-byte pass-through.** Text the normalizer does not rewrite reaches
+  the wire unchanged (ANSI: identical CP_ACP bytes; wide: identical `[u16]`
+  units). Idempotence and lone-surrogate preservation are unchanged (§2).
+- **Mapping unchanged.** ADR 0017 §3 is unchanged: a plain outermost integer
+  `SELECT TOP n` / `TOP (n)` still becomes `FETCH FIRST n ROWS ONLY`;
+  bracketed identifiers still become ANSI delimited identifiers; the ODBC
+  escapes and `{fn CONVERT}` still map. `{call}`, `{escape}`, `{guid}`, and
+  unrecognized text still pass through.
+- **Scenario corpus.** The 25 scenarios that were `PENDING_REPLAY` for the
+  interim rejection are either re-captured in ANSI (13) or dropped because the
+  vendor construct was their whole subject (12). No scenario is skipped because
+  of a partial T-SQL recognizer, and no data-bearing entrypoint returns `HYC00`
+  for text that is not otherwise invalid.
 
-Fetched once for this task (pages `updated_at` 2026-08-24). Do not paraphrase.
+### Pass-through classes (normative)
 
-### Reference digest
+The following constructs were the interim rejection's recognized set. Under §2
+they are ordinary unrecognized text and pass through unchanged; no unit is
+inspected differently from any other ordinary-text span.
 
-#### SQLExecDirect
+- A statement-initial `SET` with a T-SQL session directive (`SET NOCOUNT`,
+  `SET XACT_ABORT`, `SET TRANSACTION ISOLATION LEVEL`, the `SHOWPLAN` and
+  `STATISTICS` groups, and the other directives the interim list named) is
+  ordinary text. So is a bare `SET` after `UPDATE`.
+- A standalone `GO` batch-separator line is ordinary text.
+- An unquoted `#name` / `##name` temp-table identifier is ordinary text.
+- A `0x` binary literal is ordinary text.
+- The bare `uniqueidentifier` type word is ordinary text.
+- Every `TOP` clause that is not the mapped plain outermost integer
+  `SELECT TOP n` / `TOP (n)` passes through: `TOP PERCENT`, `TOP WITH TIES`, a
+  parameter (`TOP (@n)`) or expression (`TOP (1 + 2)`) operand, a nested
+  `SELECT` TOP, `TOP` under a top-level `UNION`/`EXCEPT`/`INTERSECT`,
+  `UPDATE TOP`, `DELETE TOP`, and the leading plain form that `top_rewrite`
+  refuses (a trailing `;`, `OPTION`/`FOR`, or trailing line comment).
+- `ISNULL(...)` and `GETDATE()` calls are ordinary function calls. Per ADR 0017
+  §3 they return to pass-through, not to a rewrite (`COALESCE` and
+  `CURRENT_TIMESTAMP` would change semantics).
+- `{fn GETDATE()}` is not a special case: the generic scalar-function escape
+  unwraps to `GETDATE()` exactly like any other `{fn name(args)}`, and the
+  unwrapped call then passes through.
+- `OPTION (RECOMPILE)`, unknown vendor functions, and `+` concatenation remain
+  unrecognized and pass through unchanged.
+- Protected regions are unchanged: string literals, `--` and nested `/* */`
+  comments, and double-quoted identifiers are never inspected; a bracketed
+  identifier's content is never inspected and the brackets still rewrite.
 
-**Summary.** **SQLExecDirect** executes a preparable statement, using the
-current values of the parameter marker variables if any parameters exist in the
-statement. **SQLExecDirect** is the fastest way to submit a SQL statement for
-one-time execution.
+### Golden cases
 
-##### Returns
+`passthrough.cases` (24) and `passthrough.wide_cases` (2) in
+`test-data/expected/sql-normalization.json` assert each formerly rejected
+construct's normalizer output. Every case except `fn_getdate_escape_unwrapped`
+comes back byte for byte; that case unwraps its escape as §3 requires.
 
-SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_NEED\_DATA,
-SQL\_STILL\_EXECUTING, SQL\_ERROR, SQL\_NO\_DATA, SQL\_INVALID\_HANDLE, or
-SQL\_PARAM\_DATA\_AVAILABLE.
+- `set_nocount_passthrough` - lowercase statement-initial `SET NOCOUNT`.
+- `comment_then_set_nocount_passthrough` - `SET NOCOUNT` after a leading `--`
+  comment.
+- `set_xact_abort_passthrough` - uppercase `SET XACT_ABORT`.
+- `set_transaction_isolation_level_passthrough` - the multi-word directive.
+- `set_statistics_io_passthrough` - the `STATISTICS` group.
+- `set_showplan_xml_passthrough` - the `SHOWPLAN` group.
+- `go_batch_separator_passthrough` - a `GO` line between two statements.
+- `temp_table_identifier_passthrough` - `#temp`.
+- `global_temp_table_identifier_passthrough` - `##temp`.
+- `binary_literal_passthrough` - `0x0001ff`.
+- `uniqueidentifier_type_passthrough` - the bare type after `AS`.
+- `top_percent_passthrough` - `TOP PERCENT`.
+- `top_with_ties_passthrough` - `TOP WITH TIES`.
+- `top_parameter_operand_passthrough` - `TOP parameter`.
+- `top_expression_operand_passthrough` - `TOP expression`.
+- `top_nested_select_passthrough` - a nested `SELECT` TOP.
+- `top_union_passthrough` - a `UNION` TOP.
+- `update_top_passthrough` - `TOP` in `UPDATE`.
+- `delete_top_passthrough` - `TOP` in `DELETE`.
+- `top_not_plain_semicolon_passthrough` - the leading plain form with a
+  trailing `;`, which `top_rewrite` refuses.
+- `top_with_option_passthrough` - the leading plain form with a trailing
+  `OPTION (RECOMPILE)`, which `top_rewrite` refuses.
+- `isnull_call_passthrough` - `ISNULL(a, 0)`.
+- `getdate_call_passthrough` - `GETDATE()`.
+- `fn_getdate_escape_unwrapped` - `{fn GETDATE()}` unwraps to `GETDATE()`.
 
-##### SQLSTATE
+Wide cases (`<D800>` is the single code unit `0xD800`):
 
-When **SQLExecDirect** returns either SQL\_ERROR or
-SQL\_SUCCESS\_WITH\_INFO, an associated SQLSTATE value can be obtained by
-calling **SQLGetDiagRec** with a *HandleType* of SQL\_HANDLE\_STMT and a
-*Handle* of *StatementHandle*. The return code associated with each SQLSTATE
-value is SQL\_ERROR, unless noted otherwise.
-
-| SQLSTATE | Error | Description |
-| --- | --- | --- |
-| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
-| 01001 | Cursor operation conflict | \**StatementText* contained a positioned update or delete statement, and no rows or more than one row were updated or deleted. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
-| 01003 | NULL value eliminated in set function | The argument *StatementText* contained a set function (such as **AVG**, **MAX**, **MIN**, and so on), but not the **COUNT** set function, and NULL argument values were eliminated before the function was applied. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
-| 01004 | String data, right truncated | String or binary data returned for an input/output or output parameter resulted in the truncation of nonblank character or non-NULL binary data. If it was a string value, it was right-truncated. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
-| 01006 | Privilege not revoked | \**StatementText* contained a **REVOKE** statement, and the user did not have the specified privilege. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
-| 01007 | Privilege not granted | *\*StatementText* was a **GRANT** statement, and the user could not be granted the specified privilege. |
-| 01S02 | Option value changed | A specified statement attribute was invalid because of implementation working conditions, so a similar value was temporarily substituted. (**SQLGetStmtAttr** can be called to determine what the temporarily substituted value is.) The substitute value is valid for the *StatementHandle* until the cursor is closed, at which point the statement attribute reverts to its previous value. The statement attributes that can be changed are: SQL\_ ATTR\_CONCURRENCY SQL\_ ATTR\_CURSOR\_TYPE SQL\_ ATTR\_KEYSET\_SIZE SQL\_ ATTR\_MAX\_LENGTH SQL\_ ATTR\_MAX\_ROWS SQL\_ ATTR\_QUERY\_TIMEOUT SQL\_ ATTR\_SIMULATE\_CURSOR (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
-| 01S07 | Fractional truncation | The data returned for an input/output or output parameter was truncated such that the fractional part of a numeric data type was truncated or the fractional portion of the time component of a time, timestamp, or interval data type was truncated. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
-| 07002 | COUNT field incorrect | The number of parameters specified in **SQLBindParameter** was less than the number of parameters in the SQL statement contained in \**StatementText*.**SQLBindParameter** was called with *ParameterValuePtr* set to a null pointer, *StrLen\_or\_IndPtr* not set to SQL\_NULL\_DATA or SQL\_DATA\_AT\_EXEC, and *InputOutputType* not set to SQL\_PARAM\_OUTPUT, so that the number of parameters specified in **SQLBindParameter** was greater than the number of parameters in the SQL statement contained in \**StatementText*. |
-| 07006 | Restricted data type attribute violation | The data value identified by the *ValueType* argument in **SQLBindParameter** for the bound parameter could not be converted to the data type identified by the *ParameterType* argument in **SQLBindParameter**. (If the data values for one or more rows could not be converted but one or more rows were successfully returned, this function returns SQL\_SUCCESS\_WITH\_INFO.) |
-| 07007 | Restricted parameter value violation | The parameter type SQL\_PARAM\_INPUT\_OUTPUT\_STREAM is only used for a parameter that sends and receives data in parts. An input bound buffer is not allowed for this parameter type. This error will occur when the parameter type is SQL\_PARAM\_INPUT\_OUTPUT, and when the \**StrLen\_or\_IndPtr* specified in **SQLBindParameter** is not equal to SQL\_NULL\_DATA, SQL\_DEFAULT\_PARAM, SQL\_LEN\_DATA\_AT\_EXEC(len), or SQL\_DATA\_AT\_EXEC. |
-| 07S01 | Invalid use of default parameter | A parameter value, set with **SQLBindParameter**, was SQL\_DEFAULT\_PARAM, and the corresponding parameter did not have a default value. |
-| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
-| 21S01 | Insert value list does not match column list | \**StatementText* contained an **INSERT** statement, and the number of values to be inserted did not match the degree of the derived table. |
-| 21S02 | Degree of derived table does not match column list | \**StatementText* contained a **CREATE VIEW** statement, and the unqualified column list (the number of columns specified for the view in the *column-identifier* arguments of the SQL statement) contained more names than the number of columns in the derived table defined by the *query-specification* argument of the SQL statement. |
-| 22001 | String data, right truncation | The assignment of a character or binary value to a column resulted in the truncation of nonblank character data or non-null binary data. |
-| 22002 | Indicator variable required but not supplied | NULL data was bound to an output parameter whose *StrLen\_or\_IndPtr* set by **SQLBindParameter** was a null pointer. |
-| 22003 | Numeric value out of range | \**StatementText* contained a SQL statement that contained a bound numeric parameter or literal, and the value caused the whole (as opposed to fractional) part of the number to be truncated when assigned to the associated table column. |
-| 22007 | Invalid datetime format | \**StatementText* contained a SQL statement that contained a date, time, or timestamp structure as a bound parameter, and the parameter was, respectively, an invalid date, time, or timestamp. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
-| 22008 | Datetime field overflow | \**StatementText* contained a SQL statement that contained a datetime expression that, when computed, resulted in a date, time, or timestamp structure that was invalid. |
-| 22012 | Division by zero | \**StatementText* contained a SQL statement that contained an arithmetic expression that caused division by zero. |
-| 22015 | Interval field overflow | *\*StatementText* contained an exact numeric or interval parameter that, when converted to an interval SQL data type, caused a loss of significant digits. |
-| 22018 | Invalid character value for cast specification | *\*StatementText* contained a C type that was an exact or approximate numeric, a datetime, or an interval data type; the SQL type of the column was a character data type; and the value in the column was not a valid literal of the bound C type. |
-| 22019 | Invalid escape character | \**StatementText* contained a SQL statement that contained a **LIKE** predicate with an **ESCAPE** in the **WHERE** clause, and the length of the escape character following **ESCAPE** was not equal to 1. |
-| 22025 | Invalid escape sequence | \**StatementText* contained a SQL statement that contained "**LIKE***pattern value***ESCAPE***escape character*" in the **WHERE** clause, and the character following the escape character in the pattern value was not one of "%" or "\_". |
-| 23000 | Integrity constraint violation | \**StatementText* contained a SQL statement that contained a parameter or literal. The parameter value was NULL for a column defined as NOT NULL in the associated table column, a duplicate value was supplied for a column constrained to contain only unique values, or some other integrity constraint was violated. |
-| 24000 | Invalid cursor state | A cursor was positioned on the *StatementHandle* by **SQLFetch** or **SQLFetchScroll**. This error is returned by the Driver Manager if **SQLFetch** or **SQLFetchScroll** has not returned SQL\_NO\_DATA, and is returned by the driver if **SQLFetch** or **SQLFetchScroll** has returned SQL\_NO\_DATA. A cursor was open but not positioned on the *StatementHandle*. \**StatementText* contained a positioned update or delete statement, and the cursor was positioned before the start of the result set or after the end of the result set. |
-| 34000 | Invalid cursor name | \**StatementText* contained a positioned update or delete statement, and the cursor referenced by the statement being executed was not open. |
-| 3D000 | Invalid catalog name | The catalog name specified in *StatementText* was invalid. |
-| 3F000 | Invalid schema name | The schema name specified in *StatementText* was invalid. |
-| 40001 | Serialization failure | The transaction was rolled back due to a resource deadlock with another transaction. |
-| 40003 | Statement completion unknown | The associated connection failed during the execution of this function, and the state of the transaction cannot be determined. |
-| 42000 | Syntax error or access violation | \**StatementText* contained a SQL statement that was not preparable or contained a syntax error. The user did not have permission to execute the SQL statement contained in \**StatementText*. |
-| 42S01 | Base table or view already exists | \**StatementText* contained a **CREATE TABLE** or **CREATE VIEW** statement, and the table name or view name specified already exists. |
-| 42S02 | Base table or view not found | \**StatementText* contained a **DROP TABLE** or a **DROP VIEW** statement, and the specified table name or view name did not exist. \**StatementText* contained an **ALTER TABLE** statement, and the specified table name did not exist. \**StatementText* contained a **CREATE VIEW** statement, and a table name or view name defined by the query specification did not exist. \**StatementText* contained a **CREATE INDEX** statement, and the specified table name did not exist. \**StatementText* contained a **GRANT** or **REVOKE** statement, and the specified table name or view name did not exist. \**StatementText* contained a **SELECT** statement, and a specified table name or view name did not exist. \**StatementText* contained a **DELETE**, **INSERT**, or **UPDATE** statement, and the specified table name did not exist. \**StatementText* contained a **CREATE SCHEMA** statement, and a specified table name or view name did not exist. |
-| 42S11 | Index already exists | \**StatementText* contained a **CREATE INDEX** statement, and the specified index name already existed. \**StatementText* contained a **CREATE SCHEMA** statement, and the specified index name already existed. |
-| 42S12 | Index not found | \**StatementText* contained a **DROP INDEX** statement, and the specified index name did not exist. |
-| 42S21 | Column already exists | \**StatementText* contained an **ALTER TABLE** statement, and the column specified in the **ADD** clause is not unique or identifies an existing column in the base table. |
-| 42S22 | Column not found | \**StatementText* contained a **CREATE INDEX** statement, and one or more of the column names specified in the column list did not exist. \**StatementText* contained a **SELECT**, **DELETE**, **INSERT**, or **UPDATE** statement, and a specified column name did not exist. \**StatementText* contained a **CREATE TABLE** statement, and a column specified in a constraint (referencing a table other than the one being created) did not exist. \**StatementText* contained a **CREATE SCHEMA** statement, and a specified column name did not exist. |
-| 44000 | WITH CHECK OPTION violation | The argument *StatementText* contained an **INSERT** statement performed on a viewed table or a table derived from the viewed table that was created by specifying **WITH CHECK OPTION**, such that one or more rows affected by the **INSERT** statement will no longer be present in the viewed table. The argument *StatementText* contained an **UPDATE** statement performed on a viewed table or a table derived from the viewed table that was created by specifying **WITH CHECK OPTION**, such that one or more rows affected by the **UPDATE** statement will no longer be present in the viewed table. |
-| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
-| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
-| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle*. Then the function was called again on the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle* from a different thread in a multithread application. |
-| HY009 | Invalid use of null pointer | (DM) \**StatementText* was a null pointer. |
-| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when the **SQLExecDirect** function was called. (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for the *StatementHandle* and returned SQL\_PARAM\_DATA\_AVAILABLE. This function was called before data was retrieved for all streamed parameters. (DM) An asynchronously executing function (not this one) was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL\_NEED\_DATA. This function was called before data was sent for all data-at-execution parameters or columns. |
-| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
-| HY090 | Invalid string or buffer length | (DM) The argument *TextLength* was less than or equal to 0 but not equal to SQL\_NTS. |
-| HY105 | Invalid parameter type | The value specified for the argument *InputOutputType* in **SQLBindParameter** was SQL\_PARAM\_OUTPUT, and the parameter was an input parameter. |
-| HY109 | Invalid cursor position | \**StatementText* contained a positioned update or delete statement, and the cursor was positioned (by **SQLSetPos** or **SQLFetchScroll**) on a row that had been deleted or could not be fetched. |
-| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
-| HYC00 | Optional feature not implemented | The combination of the current settings of the SQL\_ATTR\_CONCURRENCY and SQL\_ATTR\_CURSOR\_TYPE statement attributes was not supported by the driver or data source. The SQL\_ATTR\_USE\_BOOKMARKS statement attribute was set to SQL\_UB\_VARIABLE, and the SQL\_ATTR\_CURSOR\_TYPE statement attribute was set to a cursor type for which the driver does not support bookmarks. |
-| HYT00 | Timeout expired | The query timeout period expired before the data source returned the result set. The timeout period is set through **SQLSetStmtAttr**, SQL\_ATTR\_QUERY\_TIMEOUT. |
-| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL\_ATTR\_CONNECTION\_TIMEOUT. |
-| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
-| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
-| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | If the previous function call on the handle returns SQL\_STILL\_EXECUTING and if notification mode is enabled, **SQLCompleteAsync** must be called on the handle to do post-processing and complete the operation. |
-
-##### Argument rules
-
-- *StatementHandle* [Input] Statement handle.
-- *StatementText* [Input] SQL statement to be executed.
-- *TextLength* [Input] Length of \**StatementText* in characters.
-
-#### SQLPrepare
-
-**Summary.** **SQLPrepare** prepares a SQL string for execution.
-
-##### Returns
-
-SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_STILL\_EXECUTING, SQL\_ERROR, or
-SQL\_INVALID\_HANDLE.
-
-##### SQLSTATE
-
-When **SQLPrepare** returns SQL\_ERROR or SQL\_SUCCESS\_WITH\_INFO, an
-associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a
-*HandleType* of SQL\_HANDLE\_STMT and a *Handle* of *StatementHandle*. The
-return code associated with each SQLSTATE value is SQL\_ERROR, unless noted
-otherwise.
-
-| SQLSTATE | Error | Description |
-| --- | --- | --- |
-| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
-| 01S02 | Option value changed | A specified statement attribute was invalid because of implementation working conditions, so a similar value was temporarily substituted. (**SQLGetStmtAttr** can be called to determine what the temporarily substituted value is.) The substitute value is valid for the *StatementHandle* until the cursor is closed. The statement attributes that can be changed are: SQL\_ATTR\_CONCURRENCY SQL\_ATTR\_CURSOR\_TYPE SQL\_ATTR\_KEYSET\_SIZE SQL\_ATTR\_MAX\_LENGTH SQL\_ATTR\_MAX\_ROWS SQL\_ATTR\_QUERY\_TIMEOUT SQL\_ATTR\_SIMULATE\_CURSOR (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
-| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
-| 21S01 | Insert value list does not match column list | \**StatementText* contained an **INSERT** statement, and the number of values to be inserted did not match the degree of the derived table. |
-| 21S02 | Degree of derived table does not match column list | \**StatementText* contained a **CREATE VIEW** statement, and the number of names specified is not the same degree as the derived table defined by the query specification. |
-| 22018 | Invalid character value for cast specification | \**StatementText* contained a SQL statement that contained a literal or parameter, and the value was incompatible with the data type of the associated table column. |
-| 22019 | Invalid escape character | The argument *StatementText* contained a **LIKE** predicate with an **ESCAPE** in the **WHERE** clause, and the length of the escape character following **ESCAPE** was not equal to 1. |
-| 22025 | Invalid escape sequence | The argument *StatementText* contained "**LIKE***pattern value***ESCAPE***escape character*" in the **WHERE** clause, and the character following the escape character in the pattern value was neither "%" nor "\_". |
-| 24000 | Invalid cursor state | (DM) A cursor was open on the *StatementHandle*, and **SQLFetch** or **SQLFetchScroll** had been called. A cursor was open on the *StatementHandle*, but **SQLFetch** or **SQLFetchScroll** had not been called. |
-| 34000 | Invalid cursor name | \**StatementText* contained a positioned **DELETE** or a positioned **UPDATE**, and the cursor referenced by the statement being prepared was not open. |
-| 3D000 | Invalid catalog name | The catalog name specified in *StatementText* was invalid. |
-| 3F000 | Invalid schema name | The schema name specified in *StatementText* was invalid. |
-| 42000 | Syntax error or access violation | \**StatementText* contained a SQL statement that was not preparable or contained a syntax error. \**StatementText* contained a statement for which the user did not have the required privileges. |
-| 42S01 | Base table or view already exists | \**StatementText* contained a **CREATE TABLE** or **CREATE VIEW** statement, and the table name or view name specified already exists. |
-| 42S02 | Base table or view not found | \**StatementText* contained a **DROP TABLE** or a **DROP VIEW** statement, and the specified table name or view name did not exist. \**StatementText* contained an **ALTER TABLE** statement, and the specified table name did not exist. \**StatementText* contained a **CREATE VIEW** statement, and a table name or view name defined by the query specification did not exist. \**StatementText* contained a **CREATE INDEX** statement, and the specified table name did not exist. \**StatementText* contained a **GRANT** or **REVOKE** statement, and the specified table name or view name did not exist. \**StatementText* contained a **SELECT** statement, and a specified table name or view name did not exist. \**StatementText* contained a **DELETE**, **INSERT**, or **UPDATE** statement, and the specified table name did not exist. \**StatementText* contained a **CREATE TABLE** statement, and a table specified in a constraint (referencing a table other than the one being created) did not exist. |
-| 42S11 | Index already exists | \**StatementText* contained a **CREATE INDEX** statement, and the specified index name already existed. |
-| 42S12 | Index not found | \**StatementText* contained a **DROP INDEX** statement, and the specified index name did not exist. |
-| 42S21 | Column already exists | \**StatementText* contained an **ALTER TABLE** statement, and the column specified in the **ADD** clause is not unique or identifies an existing column in the base table. |
-| 42S22 | Column not found | \**StatementText* contained a **CREATE INDEX** statement, and one or more of the column names specified in the column list did not exist. \**StatementText* contained a **GRANT** or **REVOKE** statement, and a specified column name did not exist. \**StatementText* contained a **SELECT**, **DELETE**, **INSERT**, or **UPDATE** statement, and a specified column name did not exist. \**StatementText* contained a **CREATE TABLE** statement, and a column specified in a constraint (referencing a table other than the one being created) did not exist. |
-| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
-| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
-| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle*, and then the function was called again on the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle* from a different thread in a multithread application. |
-| HY009 | Invalid use of null pointer | (DM) *StatementText* was a null pointer. |
-| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when the **SQLPrepare** function was called. (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for the *StatementHandle* and returned SQL\_PARAM\_DATA\_AVAILABLE. This function was called before data was retrieved for all streamed parameters. (DM) An asynchronously executing function (not this one) was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL\_NEED\_DATA. This function was called before data was sent for all data-at-execution parameters or columns. |
-| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
-| HY090 | Invalid string or buffer length | (DM) The argument *TextLength* was less than or equal to 0 but not equal to SQL\_NTS. |
-| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
-| HYC00 | Optional feature not implemented | The concurrency setting was invalid for the type of cursor defined. The SQL\_ATTR\_USE\_BOOKMARKS statement attribute was set to SQL\_UB\_VARIABLE, and the SQL\_ATTR\_CURSOR\_TYPE statement attribute was set to a cursor type for which the driver does not support bookmarks. |
-| HYT00 | Timeout expired | The timeout period expired before the data source returned the result set. The timeout period is set through **SQLSetStmtAttr**, SQL\_ATTR\_QUERY\_TIMEOUT. |
-| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL\_ATTR\_CONNECTION\_TIMEOUT. |
-| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
-| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
-| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | If the previous function call on the handle returns SQL\_STILL\_EXECUTING and if notification mode is enabled, **SQLCompleteAsync** must be called on the handle to do post-processing and complete the operation. |
-
-##### Argument rules
-
-- *StatementHandle* [Input] Statement handle.
-- *StatementText* [Input] SQL text string.
-- *TextLength* [Input] Length of \**StatementText* in characters.
-
-#### SQLNativeSql
-
-**Summary.** **SQLNativeSql** returns the SQL string as modified by the
-driver. **SQLNativeSql** does not execute the SQL statement.
-
-##### Returns
-
-SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
-
-##### SQLSTATE
-
-When **SQLNativeSql** returns either SQL\_ERROR or SQL\_SUCCESS\_WITH\_INFO,
-an associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with
-a *HandleType* of SQL\_HANDLE\_DBC and a *Handle* of *ConnectionHandle*. The
-return code associated with each SQLSTATE value is SQL\_ERROR, unless noted
-otherwise.
-
-| SQLSTATE | Error | Description |
-| --- | --- | --- |
-| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
-| 01004 | String data, right truncated | The buffer \**OutStatementText* was not large enough to return the entire SQL string, so the SQL string was truncated. The length of the untruncated SQL string is returned in \**TextLength2Ptr*. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
-| 08003 | Connection not open | The *ConnectionHandle* was not in a connected state. |
-| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
-| 22007 | Invalid datetime format | \**InStatementText* contained an escape clause with an invalid date, time, or timestamp value. |
-| 24000 | Invalid cursor state | The cursor referred to in the statement was positioned before the start of the result set or after the end of the result set. This error may not be returned by a driver having a native DBMS cursor implementation. |
-| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
-| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
-| HY009 | Invalid use of null pointer | (DM) \**InStatementText* was a null pointer. |
-| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the *ConnectionHandle* and was still executing when this function was called. |
-| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
-| HY090 | Invalid string or buffer length | (DM) The argument *TextLength1* was less than 0, but not equal to SQL\_NTS. |
-|  |  | (DM) The argument *BufferLength* was less than 0 and the argument *OutStatementText* was not a null pointer. |
-| HY109 | Invalid cursor position | The current row of the cursor had been deleted or had not been fetched. This error may not be returned by a driver having a native DBMS cursor implementation. |
-| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
-| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL\_ATTR\_CONNECTION\_TIMEOUT. |
-| IM001 | Driver does not support this function | (DM) The driver associated with the *ConnectionHandle* does not support the function. |
-
-**The SQLNativeSql SQLSTATE table omits `HYC00`.** The driver-defined rejection
-below returns `SQL_ERROR`/`HYC00` from `SQLNativeSql`/`SQLNativeSqlW` on the
-project owner's direction in ADR 0017 (the normalizer is host-local and never
-contacts the data source) and on the task goal ("SQLExecDirect, SQLPrepare, and
-SQLNativeSql (ANSI and wide) report SQL_ERROR/HYC00 with a diagnostic naming the
-construct"). That is a deliberate driver-defined choice: `HYC00` is
-"Optional feature not implemented", the driver is choosing not to implement the
-T-SQL construct, and the message names it. `SQLExecDirect` and `SQLPrepare` both
-list `HYC00` in their tables, so only `SQLNativeSql` extends its reference list.
-
-##### Argument rules
-
-- *ConnectionHandle* [Input] Connection handle.
-- *InStatementText* [Input] SQL text string to be translated.
-- *TextLength1* [Input] Length in characters of \**InStatementText* text string.
-- *OutStatementText* [Output] Pointer to a buffer in which to return the translated SQL string.
-- If *OutStatementText* is NULL, *TextLength2Ptr* will still return the total number of characters (excluding the null-termination character for character data) available to return in the buffer pointed to by *OutStatementText*.
-- *BufferLength* [Input] Number of characters in the \**OutStatementText* buffer.
-- *TextLength2Ptr* [Output] Pointer to a buffer in which to return the total number of characters (excluding null-termination) available to return in \**OutStatementText*. If the number of characters available to return is greater than or equal to *BufferLength*, the translated SQL string in \**OutStatementText* is truncated to *BufferLength* minus the length of a null-termination character.
-
-### Rejection contract (normative)
-
-- **Entrypoints.** All six SQL-bearing exports reject: `SQLExecDirect`,
-  `SQLExecDirectW`, `SQLPrepare`, `SQLPrepareW`, `SQLNativeSql`, and
-  `SQLNativeSqlW`.
-- **Stable outcome.** `SQL_ERROR` with SQLSTATE `HYC00` and exactly one
-  diagnostic. `SQLGetDiagRec`/`SQLGetDiagRecW` message text is exactly:
-
-  ```
-  T-SQL-only construct rejected by host SQL normalization: <construct>
-  ```
-
-  where `<construct>` is the golden case's `construct` string, including its
-  exact spelling and case (`SET NOCOUNT`, `GO batch separator`,
-  `temp table identifier`, `binary literal`, `uniqueidentifier type`,
-  `TOP PERCENT`, `TOP WITH TIES`, `TOP parameter`, `TOP expression`,
-  `TOP nested`, `TOP in UNION`, `TOP in UPDATE`, `TOP in DELETE`,
-  `TOP not plain`, `ISNULL call`, `GETDATE call`).
-- **Location and order.** The decision is host-local and made inside the
-  composed normalizer (`sdk/src/odbc/sql_normalize/mappings.rs`, which already
-  owns `TOP`/escape/bracket recognition). It runs after every existing handle,
-  connection-state, pointer, and length validation (and, for `SQLPrepare`, after
-  the open-cursor `24000` gate) and before any request is built or any output is
-  measured or written. Existing failures keep their today's SQLSTATE and are
-  never normalized. On rejection **no request reaches the sidecar** for
-  `SQLExecDirect`/`W` or `SQLPrepare`/`W`; `SQLNativeSql`/`W` sends nothing on
-  any path, and a rejected call writes no output text and no `TextLength2Ptr`.
-- **Widths.** The ANSI path decodes `CP_ACP`, scans, and returns the rejection;
-  the wide path scans `[u16]` and rejects without a UTF-8 or `String` round
-  trip, so a lone surrogate in the statement is irrelevant and never appears in
-  the message.
-- **`{fn GETDATE()}`** still rejects as `GETDATE call`: unwrapping the escape
-  would leave a vendor call, and the call itself is what is rejected.
-- **Forward text.** Everything the normalizer does not recognize still
-  forwards unchanged, byte for byte: `OPTION (RECOMPILE)`, unknown vendor
-  function calls, `+` concatenation, three-part names, and every ADR 0017 §3
-  mapping output.
-
-### Detection rules (normative)
-
-Only ordinary-text spans are inspected: the scanner's `TokenKind::Text` regions.
-String literals (`'...''...'`), `--` line comments, `/* */` (nested) block
-comments, double-quoted identifiers, and bracketed identifiers are never
-inspected. A bracketed identifier's content is not inspected; the brackets still
-rewrite to ANSI in the same pass. An unterminated literal, identifier, or
-comment protects the rest of the text, as today. Keyword matching is
-case-insensitive ASCII.
-
-When several constructs occur, the diagnostic names the first in this order:
-statement-initial `SET` directive, standalone `GO`, `#`/`##` temp table,
-`0x` binary literal, `uniqueidentifier`, non-plain `TOP`, `ISNULL(`,
-`GETDATE(`. Every golden case below contains one construct.
-
-- **Statement-initial `SET` with a known T-SQL session directive.** The first
-  word token of the statement, after leading whitespace and any leading `--`
-  line comments or `/* */` block comments, must be `SET`, followed by one of
-  the known directives:
-  `NOCOUNT`, `XACT_ABORT`, `ANSI_NULLS`, `ANSI_PADDING`, `ANSI_WARNINGS`,
-  `ARITHABORT`, `CONCAT_NULL_YIELDS_NULL`, `DATEFIRST`, `DATEFORMAT`,
-  `FMTONLY`, `IMPLICIT_TRANSACTIONS`, `LANGUAGE`, `LOCK_TIMEOUT`, `NOEXEC`,
-  `QUOTED_IDENTIFIER`, `ROWCOUNT`, `TEXTSIZE`, `TRANSACTION ISOLATION LEVEL`,
-  `SHOWPLAN_ALL`, `SHOWPLAN_TEXT`, `SHOWPLAN_XML`, `STATISTICS IO`,
-  `STATISTICS PROFILE`, `STATISTICS TIME`, `STATISTICS XML`. The construct is
-  `SET <DIRECTIVE>` in canonical uppercase (the two-word and multi-word forms
-  keep their words: `SET TRANSACTION ISOLATION LEVEL`,
-  `SET STATISTICS IO`). A leading string literal or identifier still means
-  `SET` is not statement-initial and the text forwards. `SET TRANSACTION`
-  alone is not in the list and forwards, as do directives outside the list (`SET ANSI_DEFAULTS`,
-  `SET IDENTITY_INSERT`). A bare `SET` keyword that is not statement-initial
-  (`UPDATE t SET ...`) forwards.
-- **Standalone `GO` batch separator.** A text line whose trimmed content is
-  `GO` (case-insensitive) rejects as `GO batch separator`. A line is ordinary
-  text only when the whole line is an ordinary-text span; `GO` inside a
-  literal or a multi-line comment does not count. `GO` with any other text on
-  the line forwards.
-- **`#`/`##` temp-table identifier.** A `#` or `##` in ordinary text
-  immediately followed by an identifier unit rejects as
-  `temp table identifier`. The same text inside a string literal, a comment, or
-  a quoted/bracketed identifier is protected and forwards (the bracket rewrite
-  still applies). A `#` not followed by an identifier unit is not a temp-table
-  name and forwards.
-- **`0x` binary literal.** `0x` or `0X` immediately followed by a hex digit
-  rejects as `binary literal`. `0x` not followed by a hex digit forwards.
-- **`uniqueidentifier`.** The word `uniqueidentifier` (case-insensitive) in
-  ordinary text rejects as `uniqueidentifier type`; used as a quoted or
-  bracketed identifier it is protected and forwards.
-- **Non-plain `TOP`.** A plain outermost `SELECT TOP <integer>` or
-  `SELECT TOP (<integer>)` still maps to `FETCH FIRST <n> ROWS ONLY` exactly as
-  ADR 0017 §3 and the existing `top_rewrite` define. Every other `TOP` clause
-  that appears in ordinary text rejects; the construct is the first matching
-  form in this order:
-  - `TOP PERCENT` — the operand is followed by `PERCENT`;
-  - `TOP WITH TIES` — the operand is followed by `WITH TIES`;
-  - `TOP parameter` — the operand is `(@...)`;
-  - `TOP expression` — the operand is a parenthesized non-integer
-    (`TOP (1 + 2)`);
-  - `TOP in UPDATE` / `TOP in DELETE` — the statement's leading keyword is
-    `UPDATE` / `DELETE` and the TOP follows it;
-  - `TOP nested` — the TOP clause is inside a parenthesized subquery rather
-    than the outermost `SELECT`;
-  - `TOP in UNION` — the statement has a top-level `UNION`/`EXCEPT`/
-    `INTERSECT`;
-  - `TOP not plain` — the remaining case: the leading plain form but the
-    statement has a disqualifying `;`, trailing `OPTION`/`FOR`, or trailing
-    line comment that today makes `top_rewrite` refuse.
-
-  A `top` word used as an identifier (`SELECT top FROM t`, i.e. not followed,
-  after optional whitespace, by a digit, `(`, or `@` where a clause operand
-  would be) forwards. `SELECT a FROM t OPTION (RECOMPILE)` has no TOP, so it
-  forwards (the task goal's `OPTION (RECOMPILE)` forward example is this
-  no-TOP case); `SELECT TOP 3 a FROM t OPTION (RECOMPILE)` has a TOP that
-  cannot take the appended `FETCH FIRST` and rejects as `TOP not plain`.
-- **`ISNULL(...)` and `GETDATE()` calls.** The word `isnull` or `getdate`
-  (case-insensitive) immediately followed, after optional whitespace, by `(`
-  rejects as `ISNULL call` / `GETDATE call`. Without a following `(` the word
-  is an identifier and forwards. `{fn GETDATE()}` rejects as `GETDATE call`.
-
-### Scenarios
-
-One line per golden case under `rejections` and the new `mappings` forward
-cases; no SQL Server capture exists for any of them. Golden case names under
-`rejections` are descriptive; the `construct` string is the contract.
-
-Rejections (24 `rejections.cases`):
-
-- `set_nocount_rejected` - statement-initial lowercase `SET NOCOUNT`.
-- `comment_then_set_nocount_rejected` - `SET NOCOUNT` after a leading `--`
-  comment is still statement-initial.
-- `set_xact_abort_rejected` - statement-initial uppercase `SET XACT_ABORT`.
-- `set_transaction_isolation_level_rejected` - the multi-word directive.
-- `set_statistics_io_rejected` - the `STATISTICS` group.
-- `set_showplan_xml_rejected` - the `SHOWPLAN` group.
-- `go_batch_separator_rejected` - a `GO` line between two statements.
-- `temp_table_identifier_rejected` - `#temp`.
-- `global_temp_table_identifier_rejected` - `##temp`.
-- `binary_literal_rejected` - `0x0001ff`.
-- `uniqueidentifier_type_rejected` - the bare type after `AS`.
-- `top_percent_rejected` - moved from `mappings.cases`; `TOP PERCENT`.
-- `top_with_ties_rejected` - moved; `TOP WITH TIES`.
-- `top_parameter_operand_rejected` - moved; `TOP parameter`.
-- `top_expression_operand_rejected` - moved; `TOP expression`.
-- `top_nested_select_rejected` - moved; `TOP nested`.
-- `top_union_rejected` - moved; `TOP in UNION`.
-- `update_top_rejected` - moved; `TOP in UPDATE`.
-- `delete_top_rejected` - moved; `TOP in DELETE`.
-- `top_not_plain_rejected` - a plain leading form with a trailing `;`;
-  `TOP not plain`.
-- `top_with_option_rejected` - a plain leading form with a trailing
-  `OPTION (RECOMPILE)`; `TOP not plain`.
-- `isnull_call_rejected` - `ISNULL(a, 0)`.
-- `getdate_call_rejected` - `GETDATE()`.
-- `fn_getdate_escape_rejected` - `{fn GETDATE()}` still rejects.
-
-Wide rejections (2 `rejections.wide_cases`; `<D800>` is the single code unit
-`0xD800`):
-
-- `wide_set_nocount_rejected_next_to_lone_surrogate` - `SET NOCOUNT ON <D800>`
-  rejects as `SET NOCOUNT` and does not crash on the surrogate.
-- `wide_top_percent_rejected_next_to_lone_surrogate` - `SELECT TOP 5 PERCENT
-  <D800>` rejects as `TOP PERCENT`.
-
-Forward cases (13 new `mappings.cases`; each proves the construct is not
-rejected and keeps its today's output):
-
-- `unrecognized_option_clause_unchanged` - `SELECT a FROM t OPTION (RECOMPILE)`.
-- `unknown_vendor_function_unchanged` - `SELECT myvendor(a) FROM t`.
-- `plus_concatenation_unchanged` - `SELECT a + b FROM t`.
-- `set_transaction_not_isolation_level_unchanged` - `SET TRANSACTION` alone.
-- `protected_words_in_string_literal_unchanged` - every rejected word family
-  inside a `'...'` literal.
-- `protected_words_in_quoted_identifier_unchanged` - the same words inside
-  `"..."`.
-- `protected_words_in_bracket_identifier_rewritten` - `[#temp]`, `[isnull]`,
-  `[getdate]`, `[top]`, `[0x1f]`, `[uniqueidentifier]` are identifier content;
-  only the brackets rewrite to `"..."`.
-- `protected_words_in_line_comment_unchanged` - the words through `--` and
-  `\n`.
-- `protected_words_in_block_comment_unchanged` - the words inside `/* */`.
-- `go_inside_block_comment_unchanged` - a `GO` line inside a multi-line block
-  comment is not a text line.
-- `bare_set_in_update_unchanged` - `UPDATE t SET nocount = 1`.
-- `call_words_without_parenthesis_unchanged` - `isnull`/`getdate` with no `(`.
-- `top_as_identifier_unchanged` - `SELECT top FROM t`.
-
-The `engine` groups are unchanged. In particular
-`engine.mapping_constructs_pass_through` keeps `GETDATE()`: the scanner alone
-performs no rejection, so the engine golden still proves the scanner's
-pass-through and is not a rejection case.
-
-Integration test scenarios (new `test-harness/tests/` test, host against the
-mock):
-
-- `exec_direct_rejects_recognized_t_sql_before_the_wire` - `SQLExecDirect` with
-  `set nocount on` is `SQL_ERROR`/`HYC00` with the exact message and the mock
-  report gains no `exec_direct` line.
-- `exec_direct_w_rejects_recognized_t_sql_before_the_wire` - the wide form of
-  the same call.
-- `prepare_rejects_recognized_t_sql_before_the_wire` - `SQLPrepare` sends no
-  `prepare` line and reports the exact message.
-- `prepare_w_rejects_recognized_t_sql_before_the_wire` - the wide form.
-- `native_sql_rejects_recognized_t_sql_host_locally` - `SQLNativeSql` is
-  host-local `SQL_ERROR`/`HYC00`, writes no output text or length, and gains no
-  report line.
-- `native_sql_w_rejects_recognized_t_sql_host_locally` - the wide form.
+- `wide_set_nocount_passthrough_next_to_lone_surrogate` - `SET NOCOUNT ON
+  <D800>` comes back unit for unit and does not crash on the surrogate.
+- `wide_top_percent_passthrough_next_to_lone_surrogate` - `SELECT TOP 5 PERCENT
+  <D800>` comes back unit for unit.
 
 ### Expected outcomes
 
-Every rejection row returns `SQL_ERROR`, SQLSTATE `HYC00`, and the message
-`T-SQL-only construct rejected by host SQL normalization: <construct>` from both
-widths; `<construct>` is the table's last column. `↦` separates input from the
-embedded construct.
+Groups are the JSON keys; `↦` separates input and expected. `<D800>` denotes the
+single code unit `0xD800` in `wide_cases`, never a character in a JSON string.
 
-| Case | Input ↦ construct |
-|---|---|
-| `set_nocount_rejected` | `set nocount on` ↦ `SET NOCOUNT` |
-| `comment_then_set_nocount_rejected` | `-- session setup\nset nocount on` ↦ `SET NOCOUNT` |
-| `set_xact_abort_rejected` | `SET XACT_ABORT ON` ↦ `SET XACT_ABORT` |
-| `set_transaction_isolation_level_rejected` | `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE` ↦ `SET TRANSACTION ISOLATION LEVEL` |
-| `set_statistics_io_rejected` | `SET STATISTICS IO ON` ↦ `SET STATISTICS IO` |
-| `set_showplan_xml_rejected` | `SET SHOWPLAN_XML ON` ↦ `SET SHOWPLAN_XML` |
-| `go_batch_separator_rejected` | `SELECT 1\nGO\nSELECT 2` ↦ `GO batch separator` |
-| `temp_table_identifier_rejected` | `SELECT name FROM #temp` ↦ `temp table identifier` |
-| `global_temp_table_identifier_rejected` | `SELECT name FROM ##temp` ↦ `temp table identifier` |
-| `binary_literal_rejected` | `SELECT 0x0001ff` ↦ `binary literal` |
-| `uniqueidentifier_type_rejected` | `SELECT CAST('...' AS uniqueidentifier)` ↦ `uniqueidentifier type` |
-| `top_percent_rejected` | `SELECT TOP (5) PERCENT a FROM t` ↦ `TOP PERCENT` |
-| `top_with_ties_rejected` | `SELECT TOP (5) WITH TIES a FROM t ORDER BY a` ↦ `TOP WITH TIES` |
-| `top_parameter_operand_rejected` | `SELECT TOP (@n) a FROM t` ↦ `TOP parameter` |
-| `top_expression_operand_rejected` | `SELECT TOP (1 + 2) a FROM t` ↦ `TOP expression` |
-| `top_nested_select_rejected` | `SELECT a FROM (SELECT TOP 3 b FROM t) x` ↦ `TOP nested` |
-| `top_union_rejected` | `SELECT TOP 3 a FROM t UNION SELECT a FROM u` ↦ `TOP in UNION` |
-| `update_top_rejected` | `UPDATE TOP (3) t SET a = 1` ↦ `TOP in UPDATE` |
-| `delete_top_rejected` | `DELETE TOP (3) FROM t` ↦ `TOP in DELETE` |
-| `top_not_plain_rejected` | `SELECT TOP 3 a FROM t;` ↦ `TOP not plain` |
-| `top_with_option_rejected` | `SELECT TOP 3 a FROM t OPTION (RECOMPILE)` ↦ `TOP not plain` |
-| `isnull_call_rejected` | `SELECT ISNULL(a, 0) FROM t` ↦ `ISNULL call` |
-| `getdate_call_rejected` | `SELECT GETDATE()` ↦ `GETDATE call` |
-| `fn_getdate_escape_rejected` | `SELECT {fn GETDATE()}` ↦ `GETDATE call` |
-| `wide_set_nocount_rejected_next_to_lone_surrogate` | `SET NOCOUNT ON <D800>` ↦ `SET NOCOUNT` |
-| `wide_top_percent_rejected_next_to_lone_surrogate` | `SELECT TOP 5 PERCENT <D800>` ↦ `TOP PERCENT` |
+| Group | Case | Input ↦ Expected |
+|---|---|---|
+| passthrough.cases | `set_nocount_passthrough` | `set nocount on` ↦ same |
+| passthrough.cases | `comment_then_set_nocount_passthrough` | `-- session setup\nset nocount on` ↦ same |
+| passthrough.cases | `set_xact_abort_passthrough` | `SET XACT_ABORT ON` ↦ same |
+| passthrough.cases | `set_transaction_isolation_level_passthrough` | `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE` ↦ same |
+| passthrough.cases | `set_statistics_io_passthrough` | `SET STATISTICS IO ON` ↦ same |
+| passthrough.cases | `set_showplan_xml_passthrough` | `SET SHOWPLAN_XML ON` ↦ same |
+| passthrough.cases | `go_batch_separator_passthrough` | `SELECT 1\nGO\nSELECT 2` ↦ same |
+| passthrough.cases | `temp_table_identifier_passthrough` | `SELECT name FROM #temp` ↦ same |
+| passthrough.cases | `global_temp_table_identifier_passthrough` | `SELECT name FROM ##temp` ↦ same |
+| passthrough.cases | `binary_literal_passthrough` | `SELECT 0x0001ff` ↦ same |
+| passthrough.cases | `uniqueidentifier_type_passthrough` | `SELECT CAST('6f9619ff-8b86-d011-b42d-00c04fc964ff' AS uniqueidentifier)` ↦ same |
+| passthrough.cases | `top_percent_passthrough` | `SELECT TOP (5) PERCENT a FROM t` ↦ same |
+| passthrough.cases | `top_with_ties_passthrough` | `SELECT TOP (5) WITH TIES a FROM t ORDER BY a` ↦ same |
+| passthrough.cases | `top_parameter_operand_passthrough` | `SELECT TOP (@n) a FROM t` ↦ same |
+| passthrough.cases | `top_expression_operand_passthrough` | `SELECT TOP (1 + 2) a FROM t` ↦ same |
+| passthrough.cases | `top_nested_select_passthrough` | `SELECT a FROM (SELECT TOP 3 b FROM t) x` ↦ same |
+| passthrough.cases | `top_union_passthrough` | `SELECT TOP 3 a FROM t UNION SELECT a FROM u` ↦ same |
+| passthrough.cases | `update_top_passthrough` | `UPDATE TOP (3) t SET a = 1` ↦ same |
+| passthrough.cases | `delete_top_passthrough` | `DELETE TOP (3) FROM t` ↦ same |
+| passthrough.cases | `top_not_plain_semicolon_passthrough` | `SELECT TOP 3 a FROM t;` ↦ same |
+| passthrough.cases | `top_with_option_passthrough` | `SELECT TOP 3 a FROM t OPTION (RECOMPILE)` ↦ same |
+| passthrough.cases | `isnull_call_passthrough` | `SELECT ISNULL(a, 0) FROM t` ↦ same |
+| passthrough.cases | `getdate_call_passthrough` | `SELECT GETDATE()` ↦ same |
+| passthrough.cases | `fn_getdate_escape_unwrapped` | `SELECT {fn GETDATE()}` ↦ `SELECT GETDATE()` |
+| passthrough.wide_cases | `wide_set_nocount_passthrough_next_to_lone_surrogate` | `SET NOCOUNT ON <D800>` ↦ same units |
+| passthrough.wide_cases | `wide_top_percent_passthrough_next_to_lone_surrogate` | `SELECT TOP 5 PERCENT <D800>` ↦ same units |
 
-Every forward case returns the normalizer's mapped output, never an error:
+### Coder tests
 
-| Case | Input ↦ Expected |
-|---|---|
-| `unrecognized_option_clause_unchanged` | `SELECT a FROM t OPTION (RECOMPILE)` ↦ same |
-| `unknown_vendor_function_unchanged` | `SELECT myvendor(a) FROM t` ↦ same |
-| `plus_concatenation_unchanged` | `SELECT a + b FROM t` ↦ same |
-| `set_transaction_not_isolation_level_unchanged` | `SET TRANSACTION` ↦ same |
-| `protected_words_in_string_literal_unchanged` | `SELECT 'set nocount on', 'GO', '0x1f', 'uniqueidentifier', 'isnull(', 'getdate()', 'TOP 5 PERCENT', '#temp' FROM t` ↦ same |
-| `protected_words_in_quoted_identifier_unchanged` | `SELECT "set nocount on", "GO", "0x1f", "uniqueidentifier", "isnull(", "getdate()", "TOP 5 PERCENT", "#temp" FROM t` ↦ same |
-| `protected_words_in_bracket_identifier_rewritten` | `SELECT [#temp], [isnull], [getdate], [top], [0x1f], [uniqueidentifier] FROM [t]` ↦ `SELECT "#temp", "isnull", "getdate", "top", "0x1f", "uniqueidentifier" FROM "t"` |
-| `protected_words_in_line_comment_unchanged` | `SELECT 1 -- ... #temp\nFROM t` ↦ same |
-| `protected_words_in_block_comment_unchanged` | `SELECT 1 /* ... #temp */ FROM t` ↦ same |
-| `go_inside_block_comment_unchanged` | `SELECT 1 /*\nGO\n*/ FROM t` ↦ same |
-| `bare_set_in_update_unchanged` | `UPDATE t SET nocount = 1` ↦ same |
-| `call_words_without_parenthesis_unchanged` | `SELECT isnull, getdate FROM t` ↦ same |
-| `top_as_identifier_unchanged` | `SELECT top FROM t` ↦ same |
+- Unit test (normalizer, host-local): for each `passthrough.cases` entry, encode
+  `input` to `CP_ACP`, call the composed ANSI normalizer, decode the result, and
+  assert it equals `expected`; assert the call returns text rather than a
+  rejection or error. For `passthrough.wide_cases`, pass `input_units` to the
+  `[u16]` normalizer and assert `expected_units`; the lone surrogate must
+  survive. This is the required "normalizer leaves the text unchanged" proof for
+  every pass-through class.
+- Mock wire test: drive each class through `SQLExecDirect` (and at least one
+  wide form) against the mock and assert the `MOCK_SIDECAR_REPORT` `exec_direct`
+  line's query is the exact input (or the `{fn GETDATE()}` mapping output). This
+  is the required "query reaches the sidecar byte for byte" proof.
+- No-normalizer-`HYC00`: assert the six SQL-bearing entrypoints return their
+  ordinary result and post no rejection diagnostic for these texts.
 
-### Fixture and acceptance
+The host unit test that reads the golden file today
+(`sdk/src/odbc/sql_normalize/mappings.rs`) reads `rejections`; it must read
+`passthrough` instead, and the rejection API and its recognized-construct list
+are deleted rather than extended. The two tests to replace are
+`rejection_cases_reject_with_the_exact_construct_and_message` and
+`wide_rejection_cases_reject_without_a_string_round_trip`; at the fixture
+commit both fail with `rejections.cases`/`rejections.wide_cases is an array`.
 
-This fixture commit (tester, uncommitted) changes exactly three files: this
-section, `test-data/expected/sql-normalization.json`, and the
-`test-harness/src/function_baseline_replay.rs` `PENDING_REPLAY` additions. It
-does not change `REQUIRED_SCENARIOS`, `function-baselines.json`,
-`query-baselines.json`, the generated CSV views, anything under
-`tools/sqlserver-baseline/`, or `docs/deferred.md` (the architect writes the
-deferral entry).
+The 12 dropped scenarios below used a vendor construct as their whole point
+(bounded BINARY/GUID source values, `SET NOCOUNT` affected-row counts, and `#`
+temp INSERT/DELETE row counts). The vendor text is covered by the pass-through
+unit and wire tests above; the C-target conversion behavior stays covered by
+the existing host conversion unit tests, and neither is captured.
 
-**Golden shape.** `rejections` is a new top-level sibling of `engine`,
-`mappings`, and `fixtures`:
+### Scenario and capture changes
 
-```json
-{ "version": 1,
-  "engine":     { "cases": [...], "ansi_cases": [...], "wide_cases": [...] },
-  "mappings":   { "cases": [...], "ansi_cases": [...], "wide_cases": [...] },
-  "rejections": {
-    "cases":      [ { "name": "...", "input": "...", "construct": "..." } ],
-    "wide_cases": [ { "name": "...", "input_units": [0,0], "construct": "..." } ]
-  },
-  "fixtures":   { "pairs": [...] } }
-```
+Dropped from `tools/sqlserver-baseline/Scenarios/` and `REQUIRED_SCENARIOS`
+(12 vendor-construct scenarios):
 
-Counts after the move: `engine` 17/3/3 unchanged; `mappings` 73/7/2 (the eight
-non-plain `TOP` cases moved out, 13 forward cases moved in); `rejections`
-24/2; `fixtures.pairs` 35 (3 `golden.`, 20 `replay.`, 12 `direct-query.`).
-The two deleted pairs are `replay.binary_value` and `replay.guid_value`: their
-statements now reject, so the mock's exact-text catalog cannot keep them.
+- `row_count_after_non_query`, `row_count_after_update_nocount`,
+  `row_count_after_execute_update_nocount`, `row_count_after_insert`,
+  `row_count_after_delete`, `row_count_after_zero_row_delete`;
+- `get_data_binary_target`, `get_data_binary_to_character`,
+  `get_data_guid_target`, `bind_col_binary_target`, `bind_col_binary_to_char`,
+  `bind_col_guid_target`.
 
-**Test semantics the coder implements** in `sdk/src/odbc/sql_normalize/`:
+`get_data_default_guid_deviation` is also dropped: it used
+`uniqueidentifier`, and with the scenario gone its pending capture-deviation
+entry is gone too.
 
-- `rejections.cases`: encode `input` to `CP_ACP`, call the composed ANSI
-  normalizer, and require the rejection, not a `Vec<u8>`; assert the construct
-  string and that the formatted message equals the exact text above. The
-  normalizer returns a rejection type (or the host formats it), so the unit
-  test never guesses the diagnostic.
-- `rejections.wide_cases`: pass `input_units` to the composed `[u16]`
-  normalizer, require the rejection before any UTF-8 conversion, and prove the
-  lone surrogate does not crash.
-- Every existing `engine` and `mappings` case stays green, including
-  `mapping_constructs_pass_through`.
-- The host entrypoints format the exact SQLSTATE/message and stop before the
-  request or output step.
+Re-captured in ANSI (kept):
 
-**Coder fallout (implementation, not fixture):**
+- The shared `NonQuerySql` is now
+  `update customers set name = name where customer_id <= 2`, a value-preserving
+  searched UPDATE, replacing `set nocount on`, for
+  `num_result_cols_after_non_query`, `describe_col_after_non_query`,
+  `col_attribute_count_after_non_query`, `col_attribute_after_non_query`,
+  `fetch_scroll_executed_no_result`, `fetch_executed_no_result`,
+  `get_data_executed_no_result`, and `execute_after_exec_direct_non_query`.
+- `execute_non_query_twice`, `row_count_after_execute_non_query`, and
+  `num_result_cols_after_prepare_non_query` prepare an empty statement.
+- `row_count_after_zero_row_update` uses the ANSI zero-row UPDATE
+  `update customers set name = name where 1 = 0`.
+- `get_data_default_targets` keeps its SQL_C_DEFAULT coverage and drops only the
+  BINARY source step.
+- `SelectBinary`/`SelectGuid` and the `#row_count_temp` constants are removed.
 
-- Drop `replay.binary_value` and `replay.guid_value` from the mock
-  `REPLAY_CASES` and change the mock's pair-count assertions to 3/20/12 (35
-  total). This intentionally leaves the mock pair-count tests
-  (`fixture_pairs_are_unique_and_referenced`,
-  `mock_catalog_matches_the_pair_normalized_text`) red until the coder updates
-  them.
-- Remove the 25 demoted names from `replayable_scenarios_are_the_expected_set`
-  in `test-harness/src/function_baseline_replay.rs` (the fixture commit adds
-  only the `PENDING_REPLAY` rows, so that test and
-  `explicit_pending_entries_still_fail_replay` are red until the rejection
-  lands). `get_data_default_guid_deviation` was already pending for its capture
-  deviation, so it is not in that list and gains no second entry.
-- Update the ABI and harness tests that feed now-rejected SQL through the host:
-  `sdk/abi-tests/tests/statement.rs` uses `set nocount on`, `0x0001ff`,
-  `uniqueidentifier`, and `SELECT TOP 3 a FROM t`;
-  `test-harness/tests/statement_bind_col.rs` and
-  `test-harness/tests/statement_get_data.rs` use the `0x0001ff` and
-  `uniqueidentifier` texts. A test that is about cursor/result behavior must
-  swap in a normalizer fixed point; a test about the rejection must assert
-  `HYC00`. None of those files is part of this fixture commit.
-- Add the six integration scenarios above in a new
-  `test-harness/tests/sql_normalization_rejection.rs`.
-
-**Acceptance commands** (PowerShell, from the repository root):
-
-```powershell
-cargo test -q -p flex-odbc --lib sql_normalize -- --test-threads=1
-cargo test -q -p flex-odbc-test-harness --lib pending_entries_name_real_flex_portable_scenarios -- --test-threads=1
-cargo build -q -p flex-odbc-test-harness
-cargo test -q -p flex-odbc-test-harness --test function_baseline_replay -- --test-threads=1
-cargo test -q -p flex-odbc-test-harness --test sql_normalization_rejection -- --test-threads=1
-cargo build --release -p flex-odbc
-cargo test -q -p flex-odbc-abi-tests --test statement -- --test-threads=1
-```
-
-The first command already passes with this fixture (the JSON parses and the
-untouched engine/mappings groups are green). The second already passes: every
-`PENDING_REPLAY` entry names a real flex/portable scenario. The replay test and
-the new rejection test are red until the coder lands the rejection; that is the
-intended test-first order.
+The mock already models the two searched UPDATEs and an empty statement, so
+these substitutes replay without a mock change.
 
 ### Replay plan
 
-- **Golden rejection and forward scenarios (26 + 13, including the two wide
-  rejections).** `replay` / `portability` are `n/a`: these are host-local
-  golden cases, not `ScenarioDefinition`s; none enters
-  `function-baselines.json`; none is captured. Outcome: green after the coder
-  lands the composed rejection; the fixture commit adds no assertion that reads
-  them until then.
-- **Integration scenarios (6).** `replay` / `portability` are `n/a`: they are
-  SDK conformance tests in `test-harness/tests/sql_normalization_rejection.rs`
-  driving the host against the mock, not captures. Outcome after the coder
-  lands: `SQL_ERROR`/`HYC00` on both widths of `SQLExecDirect`, `SQLPrepare`,
-  and `SQLNativeSql`; the mock report gains no data-request line
-  (`MOCK_SIDECAR_REPORT` unchanged), and `SQLNativeSql`/`W` writes no output.
-- **`PENDING_REPLAY` additions (25).** Each new name is already
-  `replay == "flex"` and `portability == "portable"`; each is added with the
-  one-line reason
-  `interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)`.
-  `get_data_default_guid_deviation` is already pending for its capture
-  deviation, so it keeps that single entry instead of gaining a second one:
-  - `set nocount on` (14): `num_result_cols_after_non_query`,
-    `describe_col_after_non_query`, `col_attribute_count_after_non_query`,
-    `col_attribute_after_non_query`, `row_count_after_non_query`,
-    `row_count_after_update_nocount`, `row_count_after_execute_update_nocount`,
-    `fetch_scroll_executed_no_result`, `fetch_executed_no_result`,
-    `get_data_executed_no_result`, `num_result_cols_after_prepare_non_query`,
-    `execute_after_exec_direct_non_query`, `execute_non_query_twice`,
-    `row_count_after_execute_non_query`.
-  - `0x`/`uniqueidentifier` (8 affected; 7 newly listed):
-    `get_data_default_targets`, `get_data_binary_target`,
-    `get_data_binary_to_character`, `get_data_guid_target`,
-    `bind_col_binary_target`, `bind_col_binary_to_char`,
-    `bind_col_guid_target`; `get_data_default_guid_deviation` was already
-    pending for its capture deviation.
-  - `#` temp tables (4): `row_count_after_insert`, `row_count_after_delete`,
-    `row_count_after_zero_row_update`, `row_count_after_zero_row_delete`.
+Every substituted or kept scenario is `replay == "flex"`, `portability ==
+"portable"`. None of the 13 surviving scenarios needs host pass-through any
+more: its text is ANSI and the mock models it, so the golden run replays it
+green. Outcomes:
 
-  `put_data_insert_multi_chunk_verified` also uses `#param_data_temp`, but it
-  is `replay == "capture-only"` / `portability == "server"`, so the harness
-  never replays it and it is **not** a `PENDING_REPLAY` entry; its capture stays
-  unchanged.
-- **Catalog audit.** The whole `function-baselines.json` was audited. It
-  contains no `TOP`, no standalone `GO`, no `ISNULL(`, and no `GETDATE(` at all.
-  Its only rejection triggers are the 14 `set nocount on`, 7 `0x...`, 5
-  `uniqueidentifier`, and 12 `#...` occurrences enumerated above and in the
-  three groups; every one maps to a named scenario, so the 26-entry list is
-  complete. `query-baselines.json` and
-  `test-data/power-bi/direct-query/direct-query-cases.json` contain no rejection
-  trigger; the DirectQuery trace's `top 501`/`top 1000001` are plain outermost
-  integer `TOP`s that map, not reject.
-- **Assertions.** Exact SQLSTATE (`HYC00`), exact message text
-  (`T-SQL-only construct rejected by host SQL normalization: <construct>`),
-  exact construct string from the fixture, and an unchanged
-  `MOCK_SIDECAR_REPORT` for the entrypoint under test. No `match` fields: these
-  are host-local ABI/SDK tests, not captures.
+- ANSI non-query substitutes (8): `num_result_cols_after_non_query`,
+  `describe_col_after_non_query`, `col_attribute_count_after_non_query`,
+  `col_attribute_after_non_query`, `fetch_scroll_executed_no_result`,
+  `fetch_executed_no_result`, `get_data_executed_no_result`,
+  `execute_after_exec_direct_non_query` - green against the mock.
+- Empty prepared statement (3): `execute_non_query_twice`,
+  `row_count_after_execute_non_query`,
+  `num_result_cols_after_prepare_non_query` - green against the mock.
+- Zero-row ANSI UPDATE (1): `row_count_after_zero_row_update` - green.
+- Reduced default-target scenario (1): `get_data_default_targets` - green.
+- Dropped (13, including `get_data_default_guid_deviation`): no replay; the
+  scenarios and their tests are removed.
+- `PENDING_REPLAY` removes exactly these 26 entries (the 25 interim-rejection
+  entries plus `get_data_default_guid_deviation`); every unrelated entry stays.
+  The 13 surviving names - `num_result_cols_after_non_query`,
+  `describe_col_after_non_query`, `col_attribute_count_after_non_query`,
+  `col_attribute_after_non_query`, `fetch_scroll_executed_no_result`,
+  `fetch_executed_no_result`, `get_data_executed_no_result`,
+  `num_result_cols_after_prepare_non_query`,
+  `execute_after_exec_direct_non_query`, `execute_non_query_twice`,
+  `row_count_after_execute_non_query`, `get_data_default_targets`,
+  `row_count_after_zero_row_update` - are added to
+  `replayable_scenarios_are_the_expected_set` in
+  `test-harness/src/function_baseline_replay.rs`, so the pinned set matches the
+  regenerated baseline (that test passed after the fixture edit). They replay
+  green against the mock; the harness lib suite passed with this fixture.
+
+### Fixture and acceptance
+
+- Golden file: `passthrough` replaces the former `rejections` top-level key.
+  `engine`, `mappings`, and `fixtures` are unchanged. Shape:
+
+  ```json
+  { "version": 1,
+    "engine":      { "cases": [...], "ansi_cases": [...], "wide_cases": [...] },
+    "mappings":    { "cases": [...], "ansi_cases": [...], "wide_cases": [...] },
+    "passthrough": {
+      "cases":       [ { "name": "...", "input": "...", "expected": "..." } ],
+      "wide_cases":  [ { "name": "...", "input_units": [0,0], "expected_units": [0,0] } ]
+    },
+    "fixtures":    { "pairs": [...] } }
+  ```
+
+  Counts: `engine` 17/3/3 unchanged; `mappings` 73/7/2 unchanged (the eight
+  non-plain `TOP` cases stay out of `mappings`); `passthrough` 24/2;
+  `fixtures.pairs` unchanged.
+- Capture: the captured-with driver is the legacy `SQLSRV32.DLL` the checked-in
+  baseline records, so the run pins it and regenerates 939 scenarios (down from
+  952); only the dropped scenarios disappear and the substituted ones change.
+  The baseline is never hand-edited. (The default auto-detected ODBC Driver 18
+  crashes the process in `copy_desc_source_ipd_before_prepare`, which the legacy
+  driver captures.)
+
+  ```powershell
+  dotnet run --project tools\sqlserver-baseline -c Release -- functions --driver "SQL Server" --isolate copy_desc_stale_source --isolate copy_desc_stale_target
+  ```
+
+- Acceptance after the coder lands: `cargo test -q -p flex-odbc --lib
+  sql_normalize -- --test-threads=1`, `cargo test -q -p flex-odbc-test-harness
+  -- --test-threads=1`, and the mock wire test. At the fixture commit the host
+  normalizer unit test is red because it still reads the removed `rejections`
+  key; the scenario replay is green because no captured text needs pass-through
+  any more. That is the intended test-first order.
 
 ### Conflicts / pending
 
-- No SQL Server capture is involved and no capture is changed, so no capture
-  conflict exists. The reference decides the entrypoint returns and SQLSTATEs;
-  `SQLNativeSql`'s table omits `HYC00`, which is recorded above as a deliberate
-  driver-defined choice, not a deviation to replay.
-- The deferral entry for the interim rejection is written by the architect in
-  `docs/deferred.md`; this fixture only references it. ADR 0017's Follow-ups
-  already record that the rejection is deleted when the normalized-SQL epic
-  ends.
-- The fixture commit is red by design on three implementation-owned checks:
-  `replayable_scenarios_are_the_expected_set` and
-  `explicit_pending_entries_still_fail_replay` (the 26 names are pending before
-  the rejection exists) and the mock pair-count tests (the two exact-text
-  entries are removed). They go green in the coder's commit, not by weakening
-  the fixture.
+- No capture conflict: no captured SQL Server behavior contradicts the
+  reference. The reference leaves the text transformation to the driver ("as
+  modified by the driver"), so ADR 0017 §2/§3/§7 is the sole normative source
+  and nothing is recorded in `docs/deferred.md`.
+- `put_data_insert_multi_chunk_verified` still uses a `#` temp table, but it is
+  `capture-only`/`server`, is not one of the 25 replayed scenarios, and is
+  untouched by this task.

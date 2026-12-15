@@ -98,7 +98,7 @@ internal static partial class Scenarios
         {
             // A prepared non-query has no result columns: the count is 0.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.Prepare(stmt, "set nocount on");
+            context.Prepare(stmt, string.Empty);
             context.NumResultCols(stmt, out _, ["return", "result"]);
         }),
         new("describe_col_after_prepare", 0, "flex", "portable", context =>

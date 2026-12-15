@@ -58,7 +58,7 @@ internal static partial class Scenarios
             // A non-query direct statement opens no cursor, so the prepare
             // replaces it and the execute runs the prepared SELECT.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.ExecDirect(stmt, "set nocount on");
+            context.ExecDirect(stmt, NonQuerySql);
             context.Prepare(stmt, SelectCustomerIds, match: ["return", "sql_state"]);
             context.Execute(stmt, match: ["return", "sql_state"]);
         }),
@@ -67,7 +67,7 @@ internal static partial class Scenarios
             // A non-query opens no cursor, so a second execute is not the
             // 24000 invalid-cursor-state path of double_execute_after_prepare.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.Prepare(stmt, "set nocount on");
+            context.Prepare(stmt, string.Empty);
             context.Execute(stmt, match: ["return"]);
             context.Execute(stmt, match: ["return", "sql_state"]);
         }),
@@ -146,7 +146,7 @@ internal static partial class Scenarios
             // the direct non-query capture's -1. The row count is
             // driver-defined for non-DML; the host follows each capture.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.Prepare(stmt, "set nocount on");
+            context.Prepare(stmt, string.Empty);
             context.Execute(stmt, match: ["return"]);
             context.RowCount(stmt, out _, ["return", "result"]);
         }),

@@ -43,6 +43,11 @@ internal static partial class Scenarios
 {
     private const string SelectCustomers =
         "select customer_id, name from customers order by customer_id";
+    // A searched UPDATE is a successful non-query: it returns no result set
+    // and affects two rows without changing a value, so the persistent fixture
+    // is unchanged.
+    private const string NonQuerySql =
+        "update customers set name = name where customer_id <= 2";
     private const string SelectCustomerIds =
         "select customer_id from customers order by customer_id";
     private const string SelectNames =
@@ -71,14 +76,9 @@ internal static partial class Scenarios
         "select created_at from customers order by customer_id";
     private const string SelectCustomerTypes =
         "select created_at, active, rating from customers order by customer_id";
-    // New source families for the remaining SQL-to-C targets. Binary and GUID
-    // values are produced with a cast so the fixture schema (and every existing
-    // catalog/query baseline) stays unchanged. The character cells carry the
-    // numeric, temporal, and interval text the reference converts.
-    private const string SelectBinary =
-        "select cast(0x0001ff as varbinary(3)) as bin_value";
-    private const string SelectGuid =
-        "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value";
+    // New source families for the remaining SQL-to-C targets. The character
+    // cells carry the numeric, temporal, and interval text the reference
+    // converts.
     private const string SelectNumericText =
         "select cast('1234.56' as varchar(20)) as num_text";
     private const string SelectInvalidNumericText =

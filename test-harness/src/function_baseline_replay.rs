@@ -508,10 +508,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture deviation: SQLSRV32 resolves SQL_WVARCHAR's default C type to SQL_C_CHAR (ANSI 'Alice'); the reference default is SQL_C_WCHAR, which the host follows (docs/deferred.md)",
     ),
     (
-        "get_data_default_guid_deviation",
-        "known capture deviation: SQLSRV32 resolves SQL_UNIQUEIDENTIFIER's default C type to SQL_C_CHAR (36-character text); the reference default is SQL_C_GUID, which the host follows (docs/deferred.md)",
-    ),
-    (
         "get_data_null_new_targets",
         "known capture deviation: SQLSRV32 returns 07006 for SQL_C_GUID on a NULL INTEGER column; the reference handles NULL data before any conversion, so the host sets SQL_NULL_DATA and returns SQL_SUCCESS for every target (docs/deferred.md)",
     ),
@@ -578,106 +574,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "get_data_bookmark_wrong_target",
         "capture deviation: SQLSRV32 returns 07006 where the reference's SQLGetData HY003 applies to a non-bookmark C target on column 0 (docs/deferred.md)",
-    ),
-    (
-        "num_result_cols_after_non_query",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "describe_col_after_non_query",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "col_attribute_count_after_non_query",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "col_attribute_after_non_query",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "row_count_after_non_query",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "row_count_after_update_nocount",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "row_count_after_execute_update_nocount",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "fetch_scroll_executed_no_result",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "fetch_executed_no_result",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "get_data_executed_no_result",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "num_result_cols_after_prepare_non_query",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "execute_after_exec_direct_non_query",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "execute_non_query_twice",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "row_count_after_execute_non_query",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "get_data_default_targets",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "get_data_binary_target",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "get_data_binary_to_character",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "get_data_guid_target",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "bind_col_binary_target",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "bind_col_binary_to_char",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "bind_col_guid_target",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "row_count_after_insert",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "row_count_after_delete",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "row_count_after_zero_row_update",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
-    ),
-    (
-        "row_count_after_zero_row_delete",
-        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
     ),
     (
         "describe_col_time",
@@ -4261,6 +4157,7 @@ mod tests {
                 "col_attribute_after_disconnect",
                 "col_attribute_after_execute_close",
                 "col_attribute_after_free_stmt_close",
+                "col_attribute_after_non_query",
                 "col_attribute_after_prepare",
                 "col_attribute_before_execute",
                 "col_attribute_character_integer",
@@ -4273,6 +4170,7 @@ mod tests {
                 "col_attribute_core_timestamp",
                 "col_attribute_core_varchar",
                 "col_attribute_core_wvarchar",
+                "col_attribute_count_after_non_query",
                 "col_attribute_count_ignores_column",
                 "col_attribute_info_integer",
                 "col_attribute_invalid_field",
@@ -4299,6 +4197,7 @@ mod tests {
                 "describe_col_after_disconnect",
                 "describe_col_after_execute_close",
                 "describe_col_after_free_stmt_close",
+                "describe_col_after_non_query",
                 "describe_col_after_prepare",
                 "describe_col_before_execute",
                 "describe_col_bit",
@@ -4333,9 +4232,11 @@ mod tests {
                 "execute_after_close_cursor",
                 "execute_after_close_fetched",
                 "execute_after_exec_direct",
+                "execute_after_exec_direct_non_query",
                 "execute_after_free_stmt_close",
                 "execute_before_prepare",
                 "execute_empty_string_prepared",
+                "execute_non_query_twice",
                 "extended_fetch_all_rows_error",
                 "extended_fetch_bookmark_invalid",
                 "extended_fetch_mixing",
@@ -4348,8 +4249,10 @@ mod tests {
                 "fetch_before_exec_direct",
                 "fetch_before_execute",
                 "fetch_empty_result_set",
+                "fetch_executed_no_result",
                 "fetch_scroll_absolute_non_scrollable",
                 "fetch_scroll_before_execute",
+                "fetch_scroll_executed_no_result",
                 "fetch_scroll_get_data_forward_only_rowset_two",
                 "fetch_scroll_mix_fetch_and_scroll",
                 "fetch_scroll_next_forward_only",
@@ -4440,7 +4343,9 @@ mod tests {
                 "get_data_char_to_temporal_invalid",
                 "get_data_date_targets",
                 "get_data_decimal_targets",
+                "get_data_default_targets",
                 "get_data_double_targets",
+                "get_data_executed_no_result",
                 "get_data_integer_targets",
                 "get_data_interval_invalid",
                 "get_data_interval_overflow",
@@ -4606,7 +4511,9 @@ mod tests {
                 "num_result_cols_after_execute_close",
                 "num_result_cols_after_failed_execute",
                 "num_result_cols_after_free_stmt_close",
+                "num_result_cols_after_non_query",
                 "num_result_cols_after_prepare",
+                "num_result_cols_after_prepare_non_query",
                 "num_result_cols_before_execute",
                 "num_result_cols_country_revenue",
                 "param_data_length_known_multi_chunk",
@@ -4636,11 +4543,13 @@ mod tests {
                 "row_count_after_disconnect",
                 "row_count_after_execute",
                 "row_count_after_execute_empty_result",
+                "row_count_after_execute_non_query",
                 "row_count_after_execute_update",
                 "row_count_after_failed_execute",
                 "row_count_after_free_stmt_close",
                 "row_count_after_prepare",
                 "row_count_after_update",
+                "row_count_after_zero_row_update",
                 "row_count_before_execute",
                 "row_count_empty_result_set",
                 "row_count_for_select",
