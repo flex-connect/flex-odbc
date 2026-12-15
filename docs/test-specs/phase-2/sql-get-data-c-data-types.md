@@ -650,6 +650,14 @@ fractional digits.
   "SQL_C_WCHAR part reads can split a surrogate pair — open"; the architect
   updates `docs/deferred.md`. The baseline, CSVs, `REQUIRED_SCENARIOS`, the
   golden replay set, and `PENDING_REPLAY` are unchanged.
+- **Invalid temporal text: SQLGetData `22007` vs SQL-to-C Character `22018`.**
+  The SQLGetData SQLSTATE table's `22007` covers a character column returned to
+  a date, time, or timestamp structure with an invalid value; the [SQL to C:
+  Character](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-character?view=sql-server-ver17)
+  appendix names `22018` for the same case. The two pages conflict; the
+  SQLGetData-specific `22007` is kept (malformed or out-of-range text is
+  `22007`; a valid literal of the wrong temporal kind is `22018`). Recorded in
+  `docs/deferred.md`; no behavior change unless the reference is clarified.
 
 ## Remaining SQL-to-C targets (2026-12-11 fixture)
 
@@ -2009,4 +2017,219 @@ architect decides otherwise.
 - **No `SQL_TYPE_TIMESTAMP` change.** The timestamp scenarios and converter are
   unchanged; `get_data_timestamp_targets` and `describe_col_timestamp` are not
   re-captured and stay in the golden set.
+
+## SQL_C_BINARY from non-binary sources (Phase 2, host-local)
+
+Scope: the `SQL_C_BINARY` target from every non-binary SQL source family the
+driver represents — character (`SQL_CHAR`/`VARCHAR`/`LONGVARCHAR`,
+`SQL_WCHAR`/`WVARCHAR`/`WLONGVARCHAR`), exact numeric (`SQL_TINYINT`,
+`SMALLINT`, `INTEGER`, `BIGINT`, `DECIMAL`, `NUMERIC`), approximate numeric
+(`SQL_REAL`, `SQL_FLOAT`, `SQL_DOUBLE`), bit (`SQL_BIT`), and temporal
+(`SQL_TYPE_DATE`, `SQL_TYPE_TIME`, `SQL_TYPE_TIMESTAMP`). The reference maps
+each family to `SQL_C_BINARY` but leaves the byte layout driver-defined, so the
+driver's canonical image is the contract below. SQL Server has no interval
+column and `SqlValue` has no interval variant, so the interval SQL source is
+unreachable and is documented for completeness, not tested. This is a
+host-local converter contract with unit tests only: no `ScenarioDefinition`,
+`REQUIRED_SCENARIOS` name, baseline, CSV, golden-set, or `PENDING_REPLAY`
+entry changes.
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-character?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-numeric?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-bit?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-date?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-time?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-timestamp?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-year-month-intervals?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-day-time-intervals?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-from-sql-to-c-data-types?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+  (Returns, SQLSTATE, and argument rules are digested above)
+
+### Reference digest
+
+Verbatim from the pages above. Do not paraphrase. The first column names the
+source-family page; the remaining cells are the page's `SQL_C_BINARY` row
+verbatim.
+
+| Source page | C type identifier | Test | \**TargetValuePtr* | \**StrLen\_or\_IndPtr* | SQLSTATE |
+| --- | --- | --- | --- | --- | --- |
+| SQL to C: Character | SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Truncated data | Length of data in bytes Length of data | n/a 01004 |
+| SQL to C: Numeric | SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Undefined | Length of data Undefined | n/a 22003 |
+| SQL to C: Bit | SQL\_C\_BINARY | *BufferLength* >= 1 *BufferLength* < 1 | Data Undefined | 1 Undefined | n/a 22003 |
+| SQL to C: Date | SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Undefined | Length of data in bytes Undefined | n/a 22003 |
+| SQL to C: Time | SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Undefined | Length of data in bytes Undefined | n/a 22003 |
+| SQL to C: Timestamp | SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Undefined | Length of data in bytes Undefined | n/a 22003 |
+| SQL to C: Year-Month Intervals | SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Undefined | Length of data in bytes Undefined | n/a 22003 |
+| SQL to C: Day-Time Intervals | SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Undefined | Length of data Undefined | n/a 22003 |
+
+Byte length of data and the NULL rule (Converting Data from SQL to C Data
+Types):
+
+> **Byte length of data** is the number of bytes of C data available to return
+> in *TargetValuePtr*, whether or not the data is truncated before it's
+> returned to the application. For string data, this doesn't include the space
+> for the null-termination character.
+
+> Although it's not shown in the tables, the driver returns `SQL_NULL_DATA` in
+> the buffer specified by the *StrLen\_or\_IndPtr* argument when the SQL data
+> value is `NULL`.
+
+Unsupported pair (same page):
+
+> If the *TargetType* argument in *SQLBindCol* or *SQLGetData* contains an
+> identifier for an ODBC C data type not shown in the table for a given ODBC
+> SQL data type, *SQLFetch*, *SQLFetchScroll*, or *SQLGetData* returns SQLSTATE
+> 07006 (Restricted data type attribute violation).
+
+The SQL to C: Character page's temporal-target rows name `22018` for invalid
+temporal text; the `22007`-vs-`22018` conflict is recorded in the main
+Conflicts / pending section above.
+
+### Unit-test contract (host-local, no replay scenario)
+
+This contract extends the existing `mod tests` of
+`sdk/src/odbc/convert/to_c.rs`. It supersedes the current
+`non_binary_sources_to_binary_are_hyc00` test and the `SQL_C_BINARY` assertions
+in `date_to_time_numeric_or_binary_follows_the_matrix` and
+`time_to_date_numeric_or_binary_follows_the_matrix`. It is the whole fixture:
+there is no `ScenarioDefinition`, no capture, and no `PENDING_REPLAY` entry.
+The reference (the pair is defined; the byte layout is driver-defined) and the
+architect's canonical-image decision define the expected values.
+
+1. **Sources and images.** The canonical binary image is little-endian with no
+   NUL terminator:
+
+   | Source SQL type | `SQL_C_BINARY` image (little-endian, no NUL) | Image length |
+   | --- | --- | --- |
+   | `SQL_CHAR` / `VARCHAR` / `LONGVARCHAR` | the ANSI text bytes (active code page) | variable |
+   | `SQL_WCHAR` / `WVARCHAR` / `WLONGVARCHAR` | the UTF-16LE bytes | 2 x code units |
+   | `SQL_BIT` | `0x00` (false) / `0x01` (true) | 1 |
+   | `SQL_TINYINT` | value as 1-byte unsigned LE (0..255) | 1 |
+   | `SQL_SMALLINT` | value as 2-byte two's-complement LE | 2 |
+   | `SQL_INTEGER` | value as 4-byte two's-complement LE | 4 |
+   | `SQL_BIGINT` | value as 8-byte two's-complement LE | 8 |
+   | `SQL_DECIMAL` / `NUMERIC` | canonical exact-scale decimal text bytes (e.g. `5000.00`) | variable |
+   | `SQL_REAL` | 4-byte IEEE-754 single-precision LE (`(v as f32).to_le_bytes()`) | 4 |
+   | `SQL_FLOAT` / `SQL_DOUBLE` | 8-byte IEEE-754 double-precision LE (`v.to_le_bytes()`) | 8 |
+   | `SQL_TYPE_DATE` | 6-byte `DATE_STRUCT`: year i16 LE, month u16 LE, day u16 LE | 6 |
+   | `SQL_TYPE_TIME` | 6-byte `TIME_STRUCT`: hour u16 LE, minute u16 LE, second u16 LE | 6 |
+   | `SQL_TYPE_TIMESTAMP` | 16-byte `TIMESTAMP_STRUCT`: year i16 LE, month/day/hour/minute/second u16 LE, fraction u32 LE (nanoseconds) | 16 |
+   | interval SQL source | UNREACHABLE: `SqlValue` has no interval variant and SQL Server has no interval type; if one is added, the 28-byte `SQL_INTERVAL_STRUCT` image with the interval section's overflow rule | 28 |
+
+2. **Fits.** Image length <= `BufferLength`: SQL_SUCCESS, `TargetValuePtr` gets
+   the full image, and the indicator is the image length in bytes.
+3. **Character-source overflow.** SQL_SUCCESS_WITH_INFO/`01004`: the first
+   `BufferLength` bytes, the indicator is the full remaining byte length, and
+   this is the existing entrypoint binary part-read. `convert()` returns the
+   full bytes; the entrypoint truncates.
+4. **Every other family overflow.** SQL_ERROR/`22003`, output undefined, no
+   part-read. `convert()` rejects an undersized buffer itself (the GUID-source
+   pattern in `to_c.rs`). This matches the reference: the character
+   `SQL_C_BINARY` row is `01004`, while the numeric, bit, date, time, timestamp,
+   and interval rows are `22003` with Undefined output.
+5. **NULL.** The entrypoint handles a NULL cell before conversion: the
+   indicator is `SQL_NULL_DATA`, the buffer is untouched, and the return is
+   SQL_SUCCESS, the same as every target.
+6. **Indicator.** Always the untruncated image length in bytes; for a character
+   source on a part read, the full remaining length.
+7. **`SQLBindCol`.** The bound fetch uses the same `convert()`; the bound
+   buffer's `BufferLength` follows the same rules (a character source part-reads
+   with `01004`; the other families reject an undersized buffer with `22003`).
+8. **Status line.** This is a frozen contract; the host still returns `HYC00`
+   for these pairs until the implementation task lands (`docs/deferred.md`
+   2026-12-11 "SQL_C_BINARY accepts only the binary source family"). This
+   section is the target behavior, not the current behavior.
+
+### Required unit tests
+
+One line per test, in the existing `mod tests` of
+`sdk/src/odbc/convert/to_c.rs`:
+
+- `binary_from_character_is_text_bytes` — VARCHAR "Alice" -> `Binary(b"Alice")`;
+  WVARCHAR "Alice" -> `Binary(UTF-16LE bytes)`; a zero buffer still returns the
+  full bytes (the entrypoint part-reads).
+- `binary_from_integer_is_natural_width` — TINYINT 200 -> `c8`; SMALLINT -2 ->
+  `feff`; INTEGER 5000 -> `88130000`; BIGINT -9 -> `f7ffffffffffffff`; an
+  undersized buffer -> `22003`.
+- `binary_from_decimal_is_exact_text` — DECIMAL(10,2) 5000.00 ->
+  `Binary(b"5000.00")`; undersized -> `22003`.
+- `binary_from_approximate_is_ieee` — REAL 4.5 -> `00009040` (f32 LE);
+  DOUBLE 4.5 -> `0000000000001240` (f64 LE); undersized -> `22003`.
+- `binary_from_bit_is_one_byte` — true -> `01`, false -> `00`; buffer 0 ->
+  `22003`.
+- `binary_from_temporal_is_c_struct` — DATE 2023-01-15 -> `e70701000f00`;
+  TIME 10:30:00 -> `0a001e000000`; TIMESTAMP 2023-01-15 10:30:00.000 ->
+  `e70701000f000a001e00000000000000`; undersized -> `22003`.
+- `binary_from_binary_and_guid_are_unchanged` — a binary source keeps the
+  full/part-read behavior and a GUID source keeps `22003` below 16 bytes.
+
+### Expected unit-test outcomes
+
+Not replay scenarios: these are Rust `#[test]` cases. Hex is the raw image in
+native little-endian order. A successful conversion means SQL_SUCCESS with no
+warning; the indicator is the image length in bytes.
+
+| Unit test | Input | Target | Expected |
+|---|---|---|---|
+| `binary_from_character_is_text_bytes` | VARCHAR "Alice" | `SQL_C_BINARY` | `416c696365` (5 bytes) |
+| same | WVARCHAR "Alice" | `SQL_C_BINARY` | `41006c00690063006500` (10 bytes) |
+| same | VARCHAR "Alice", buffer 0 | `SQL_C_BINARY` | full bytes returned; entrypoint part-reads `01004` |
+| `binary_from_integer_is_natural_width` | TINYINT 200 | `SQL_C_BINARY` | `c8` |
+| same | SMALLINT -2 | `SQL_C_BINARY` | `feff` |
+| same | INTEGER 5000 | `SQL_C_BINARY` | `88130000` |
+| same | BIGINT -9 | `SQL_C_BINARY` | `f7ffffffffffffff` |
+| same | INTEGER 5000, buffer 3 | `SQL_C_BINARY` | SQL_ERROR/`22003`; no output |
+| `binary_from_decimal_is_exact_text` | DECIMAL(10,2) 5000.00 | `SQL_C_BINARY` | `353030302e3030` ("5000.00", 7 bytes) |
+| same | DECIMAL(10,2) 5000.00, buffer 6 | `SQL_C_BINARY` | SQL_ERROR/`22003`; no output |
+| `binary_from_approximate_is_ieee` | REAL 4.5 | `SQL_C_BINARY` | `00009040` |
+| same | DOUBLE 4.5 | `SQL_C_BINARY` | `0000000000001240` |
+| same | REAL 4.5, buffer 3 | `SQL_C_BINARY` | SQL_ERROR/`22003`; no output |
+| `binary_from_bit_is_one_byte` | BIT true | `SQL_C_BINARY` | `01` |
+| same | BIT false | `SQL_C_BINARY` | `00` |
+| same | BIT true, buffer 0 | `SQL_C_BINARY` | SQL_ERROR/`22003`; no output |
+| `binary_from_temporal_is_c_struct` | DATE 2023-01-15 | `SQL_C_BINARY` | `e70701000f00` |
+| same | TIME 10:30:00 | `SQL_C_BINARY` | `0a001e000000` |
+| same | TIMESTAMP 2023-01-15 10:30:00.000 | `SQL_C_BINARY` | `e70701000f000a001e00000000000000` |
+| same | DATE 2023-01-15, buffer 5 | `SQL_C_BINARY` | SQL_ERROR/`22003`; no output |
+| `binary_from_binary_and_guid_are_unchanged` | BINARY `00 01 ff` | `SQL_C_BINARY` | `0001ff`; buffer 0 part-reads `01004` |
+| same | GUID 16-byte source | `SQL_C_BINARY` | 16-byte `SQLGUID`; buffer 15 -> `22003` |
+
+### Replay plan
+
+- `DriverApi` methods needed: none new; this is a converter unit test.
+- Replay test location and scenario filter: none. The SQL Server baseline
+  replay (`cargo test -p flex-odbc-test-harness -- --test-threads=1` and
+  `--replay`), the golden set pin, `REQUIRED_SCENARIOS`, the baseline JSON, and
+  the CSVs are unaffected.
+- `PENDING_REPLAY` entries this spec adds or removes: none.
+- Classification: host-local unit-test-only; no `replay`/`portability` value is
+  added because no `ScenarioDefinition` exists for this contract.
+- Validation: `cargo test -q -p flex-odbc --lib -- odbc::convert::to_c`
+  (PowerShell), plus the existing `odbc::convert` tests.
+- Close-out: the architect records the `docs/deferred.md` follow-up (the
+  2026-12-11 "SQL_C_BINARY accepts only the binary source family" entry closes
+  when the implementation lands); the tester does not edit it.
+
+### Conflicts / pending
+
+- **Byte layout is driver-defined.** The reference maps every source family to
+  `SQL_C_BINARY` but does not define the byte image. The canonical images above
+  are the architect's decision; no capture can contradict them (SQL Server has
+  no interval type and the pair is host-local).
+- **Interval SQL source unreachable.** `SqlValue` has no interval variant, so
+  the 28-byte `SQL_INTERVAL_STRUCT` image is documented for completeness and
+  not tested.
+- **Current behavior is `HYC00`.** The host still returns `HYC00` for these
+  pairs until the implementation task lands (`docs/deferred.md` 2026-12-11).
+  The unit tests above are the target contract; they are red until the coder
+  implements it.
+- **Character-source part read.** The character source returns the full bytes
+  from `convert()` and the entrypoint applies `BufferLength` with `01004`; the
+  non-character families reject an undersized buffer inside `convert()` with
+  `22003` so the entrypoint never part-reads them. This mirrors the reference's
+  row split (character `01004`; numeric/bit/temporal/interval `22003` with
+  Undefined output) and the existing GUID-source pattern.
 
