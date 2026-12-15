@@ -19,6 +19,10 @@ internal sealed class ScenarioContext
     // Application buffers bound with SQLBindCol. They outlive the bind call
     // (the driver writes them during SQLFetch), so they are freed by Cleanup.
     private readonly Dictionary<ushort, ColumnBinding> bindings = new();
+    // Input/output and output parameter buffers, keyed by parameter number. A
+    // later SQLExecute reads them back so a write-back scenario records the
+    // value the data source returned.
+    private readonly Dictionary<ushort, (IntPtr Data, IntPtr Indicator, int Size)> parameterOutputs = new();
     // Rowset and scroll state per statement. The row status, rows-fetched, and
     // bind-offset pointers are driver inputs, so the scenario keeps the buffers
     // alive and reads them back after SQLFetchScroll/SQLExtendedFetch.
@@ -1004,7 +1008,8 @@ internal sealed class ScenarioContext
         IntPtr statement,
         string role = "assert",
         string[]? match = null,
-        string handleName = "stmt")
+        string handleName = "stmt",
+        IReadOnlyList<ushort>? readOutputs = null)
     {
         return Run(
             "execute",
@@ -1014,7 +1019,37 @@ internal sealed class ScenarioContext
             match ?? ["return", "sql_state"],
             () => Odbc.SQLExecute(statement),
             Odbc.SQL_HANDLE_STMT,
-            statement);
+            statement,
+            step =>
+            {
+                // An input/output or output binding is written back into the
+                // application's buffer during SQLExecute. Record what the
+                // data source returned for each requested parameter so the
+                // write-back is asserted, not just the return code.
+                if (readOutputs is { Count: > 0 })
+                {
+                    List<Dictionary<string, object?>> outputs = new();
+                    foreach (ushort parameter in readOutputs)
+                    {
+                        if (!parameterOutputs.TryGetValue(parameter, out var buffer))
+                        {
+                            continue;
+                        }
+                        byte[] bytes = new byte[buffer.Size];
+                        Marshal.Copy(buffer.Data, bytes, 0, buffer.Size);
+                        long indicator = buffer.Indicator == IntPtr.Zero
+                            ? Odbc.SQL_NULL_DATA
+                            : Marshal.ReadIntPtr(buffer.Indicator).ToInt64();
+                        outputs.Add(new Dictionary<string, object?>
+                        {
+                            ["parameter"] = (int)parameter,
+                            ["indicator"] = indicator,
+                            ["value"] = Convert.ToHexString(bytes).ToLowerInvariant(),
+                        });
+                    }
+                    step.Result = new Dictionary<string, object?> { ["outputs"] = outputs };
+                }
+            });
     }
 
     internal short FreeStmt(IntPtr statement, ushort option, string[]? match = null)
@@ -5468,7 +5503,15 @@ internal sealed class ScenarioContext
         bool nullIndicator = false,
         long? indicatorValue = null,
         nint? bufferLength = null,
-        long? valueToken = null)
+        long? valueToken = null,
+        string? textValue = null,
+        int? typedIntegerValue = null,
+        double? doubleValue = null,
+        float? floatValue = null,
+        (short Year, short Month, short Day)? dateValue = null,
+        (short Hour, short Minute, short Second)? timeValue = null,
+        (short Year, short Month, short Day, short Hour, short Minute, short Second, uint Fraction)?
+            timestampValue = null)
     {
         int valueSize = ParameterProbeSize(valueType);
         IntPtr data = IntPtr.Zero;
@@ -5508,6 +5551,102 @@ internal sealed class ScenarioContext
                 Marshal.WriteIntPtr(indicator, (IntPtr)valueSize);
             }
         }
+        // A typed value seeds the C buffer with a real bound value so an
+        // executed parameter exercises the C-to-SQL conversion. Only one
+        // variant is authored per call; the indicator is the value's length.
+        Dictionary<string, object?>? typedValue = null;
+        int outputReadSize = valueSize;
+        if (!nullValue && valueToken is null)
+        {
+            long typedIndicator = 0;
+            byte[]? bytes = null;
+            Dictionary<string, object?>? recorded = null;
+            if (textValue is string text)
+            {
+                bytes = valueType == Odbc.SQL_C_WCHAR ? Wide(text) : Ansi(text);
+                typedIndicator = bytes.Length - (valueType == Odbc.SQL_C_WCHAR ? 2 : 1);
+                outputReadSize = bytes.Length;
+                recorded = new Dictionary<string, object?> { ["text"] = text };
+            }
+            else if (typedIntegerValue is int integer)
+            {
+                bytes = BitConverter.GetBytes(integer);
+                typedIndicator = bytes.Length;
+                recorded = new Dictionary<string, object?> { ["integer"] = integer };
+            }
+            else if (doubleValue is double approximate)
+            {
+                bytes = BitConverter.GetBytes(approximate);
+                typedIndicator = bytes.Length;
+                recorded = new Dictionary<string, object?> { ["double"] = approximate };
+            }
+            else if (floatValue is float single)
+            {
+                bytes = BitConverter.GetBytes(single);
+                typedIndicator = bytes.Length;
+                recorded = new Dictionary<string, object?> { ["float"] = single };
+            }
+            else if (dateValue is { } date)
+            {
+                bytes = DateBytes(date.Year, date.Month, date.Day);
+                typedIndicator = bytes.Length;
+                recorded = new Dictionary<string, object?>
+                {
+                    ["date"] = $"{date.Year:D4}-{date.Month:D2}-{date.Day:D2}",
+                };
+            }
+            else if (timeValue is { } time)
+            {
+                bytes = TimeBytes(time.Hour, time.Minute, time.Second);
+                typedIndicator = bytes.Length;
+                recorded = new Dictionary<string, object?>
+                {
+                    ["time"] = $"{time.Hour:D2}:{time.Minute:D2}:{time.Second:D2}",
+                };
+            }
+            else if (timestampValue is { } timestamp)
+            {
+                bytes = TimestampBytes(
+                    timestamp.Year,
+                    timestamp.Month,
+                    timestamp.Day,
+                    timestamp.Hour,
+                    timestamp.Minute,
+                    timestamp.Second,
+                    timestamp.Fraction);
+                typedIndicator = bytes.Length;
+                recorded = new Dictionary<string, object?>
+                {
+                    ["timestamp"] =
+                        $"{timestamp.Year:D4}-{timestamp.Month:D2}-{timestamp.Day:D2}T"
+                        + $"{timestamp.Hour:D2}:{timestamp.Minute:D2}:{timestamp.Second:D2}"
+                        + (timestamp.Fraction == 0
+                            ? string.Empty
+                            : $".{timestamp.Fraction:D9}".TrimEnd('0')),
+                };
+            }
+            if (bytes is not null)
+            {
+                if (bytes.Length > valueSize)
+                {
+                    throw new InvalidOperationException(
+                        $"typed parameter value is {bytes.Length} bytes, but the "
+                        + $"{TargetTypeName(valueType)} buffer is {valueSize}");
+                }
+                Marshal.Copy(bytes, 0, data, bytes.Length);
+                if (!nullIndicator && indicatorValue is null)
+                {
+                    Marshal.WriteIntPtr(indicator, (IntPtr)typedIndicator);
+                }
+                typedValue = recorded;
+            }
+        }
+        if (inputOutputType is Odbc.SQL_PARAM_INPUT_OUTPUT or Odbc.SQL_PARAM_OUTPUT
+            && !nullValue && valueToken is null)
+        {
+            // A later SQLExecute writes the returned value into this buffer.
+            parameterOutputs[parameterNumber] = (data, indicator, outputReadSize);
+        }
         nint length = bufferLength
             ?? (nint)(nullValue || valueToken is not null ? 0 : valueSize);
         List<(string Key, object? Value)> args =
@@ -5533,6 +5672,10 @@ internal sealed class ScenarioContext
         if (bufferLength is nint authored)
         {
             args.Add(("bufferLength", (long)authored));
+        }
+        if (typedValue is not null)
+        {
+            args.Add(("typedValue", typedValue));
         }
         return Run(
             "bind_parameter",
@@ -5752,6 +5895,44 @@ internal sealed class ScenarioContext
         {
             return 256;
         }
+    }
+
+    private static byte[] DateBytes(short year, short month, short day)
+    {
+        byte[] bytes = new byte[6];
+        BitConverter.TryWriteBytes(bytes.AsSpan(0, 2), year);
+        BitConverter.TryWriteBytes(bytes.AsSpan(2, 2), (ushort)month);
+        BitConverter.TryWriteBytes(bytes.AsSpan(4, 2), (ushort)day);
+        return bytes;
+    }
+
+    private static byte[] TimeBytes(short hour, short minute, short second)
+    {
+        byte[] bytes = new byte[6];
+        BitConverter.TryWriteBytes(bytes.AsSpan(0, 2), (ushort)hour);
+        BitConverter.TryWriteBytes(bytes.AsSpan(2, 2), (ushort)minute);
+        BitConverter.TryWriteBytes(bytes.AsSpan(4, 2), (ushort)second);
+        return bytes;
+    }
+
+    private static byte[] TimestampBytes(
+        short year,
+        short month,
+        short day,
+        short hour,
+        short minute,
+        short second,
+        uint fraction)
+    {
+        byte[] bytes = new byte[16];
+        BitConverter.TryWriteBytes(bytes.AsSpan(0, 2), year);
+        BitConverter.TryWriteBytes(bytes.AsSpan(2, 2), (ushort)month);
+        BitConverter.TryWriteBytes(bytes.AsSpan(4, 2), (ushort)day);
+        BitConverter.TryWriteBytes(bytes.AsSpan(6, 2), (ushort)hour);
+        BitConverter.TryWriteBytes(bytes.AsSpan(8, 2), (ushort)minute);
+        BitConverter.TryWriteBytes(bytes.AsSpan(10, 2), (ushort)second);
+        BitConverter.TryWriteBytes(bytes.AsSpan(12, 4), fraction);
+        return bytes;
     }
 
     /// <summary>

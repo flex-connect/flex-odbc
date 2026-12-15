@@ -32,6 +32,7 @@ use crate::functions::{
     SQL_API_ALL_FUNCTIONS, SQL_API_ODBC3_ALL_FUNCTIONS, SQL_API_ODBC3_ALL_FUNCTIONS_SIZE,
     SQL_FALSE, SQL_TRUE, sql_func_exists,
 };
+use crate::parameter_baselines::{ParameterBinding, ParameterValue};
 use crate::{
     BoundValue, DriverApi, FetchBookmarkSource, FilterArg, ParameterValuePointer,
     SQL_ATTR_APP_PARAM_DESC, SQL_ATTR_APP_ROW_DESC, SQL_ATTR_CONCURRENCY,
@@ -578,6 +579,34 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "describe_col_time",
         "capture deviation: SQL Server maps the ANSI TIME type to driver-specific SQL_SS_TIME2 (-154) with size 8 / scale 0; the reference and ANSI sidecars use SQL_TYPE_TIME (92), and the host follows the reference (docs/deferred.md)",
+    ),
+    (
+        "bind_parameter_execute_character_varchar",
+        "awaited replay data: the mock sidecar does not model a character-equality parameter predicate (`name = ?`) (docs/deferred.md)",
+    ),
+    (
+        "bind_parameter_execute_timestamp",
+        "awaited replay data: the mock sidecar does not model the DATETIME equality predicate (`created_at = ?`) (docs/deferred.md)",
+    ),
+    (
+        "bind_parameter_execute_date",
+        "capture deviation: SQLSRV32 rejects the SQL_TYPE_DATE parameter target with HYC00; the reference and the host implement the pair (docs/deferred.md)",
+    ),
+    (
+        "bind_parameter_execute_time",
+        "capture deviation: SQLSRV32 rejects the SQL_TYPE_TIME parameter target with HYC00; the reference and the host implement the pair (docs/deferred.md)",
+    ),
+    (
+        "bind_parameter_execute_date_to_timestamp",
+        "awaited replay data: the mock sidecar does not model the date-cast predicate (`cast(created_at as date) = ?`) (docs/deferred.md)",
+    ),
+    (
+        "bind_parameter_execute_input_output_value",
+        "awaited replay data: the mock sidecar does not model the `{call}` procedure and returns deterministic output parameters (40 + parameter) instead of the procedure's value (docs/deferred.md)",
+    ),
+    (
+        "bind_parameter_execute_output_value",
+        "awaited replay data: the mock sidecar does not model the `{call}` procedure and returns deterministic output parameters (40 + parameter) instead of the procedure's value (docs/deferred.md)",
     ),
 ];
 
@@ -1175,7 +1204,28 @@ fn execute_step(
         "SQLExecute" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
             let return_code = driver.execute(handle);
-            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+            let mut actual = outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick);
+            if (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                && let Some(outputs) = expected_output_parameters(step)
+            {
+                // An input/output or output parameter is written back into
+                // the application's value buffer during SQLExecute; record
+                // the retained bytes and indicator so the capture's
+                // write-back assertion is compared.
+                let mut records = Vec::with_capacity(outputs.len());
+                for parameter in outputs {
+                    let Some((data, indicator)) = driver.parameter_output(handle, parameter) else {
+                        continue;
+                    };
+                    records.push(serde_json::json!({
+                        "parameter": parameter,
+                        "indicator": indicator,
+                        "value": hex_lower(&data),
+                    }));
+                }
+                actual.result = Some(serde_json::json!({ "outputs": records }));
+            }
+            Ok(actual)
         }
         "SQLMoreResults" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
@@ -1906,18 +1956,37 @@ fn execute_step(
                     })? as SQLLEN),
                     None => None,
                 };
-            let return_code = driver.bind_parameter(
-                handle,
-                parameter,
-                input_output_type,
-                value_type,
-                parameter_type,
-                column_size,
-                decimal_digits,
-                value,
-                buffer_length,
-                indicator,
-            );
+            let return_code = match step.args.get("typedValue") {
+                Some(typed) if !typed.is_null() => {
+                    // A captured typed value seeds the C buffer with real
+                    // bytes so an execute-time conversion runs, rather than a
+                    // zeroed probe buffer.
+                    let value = ParameterValue::parse(typed)
+                        .map_err(|error| format!("step '{}': typedValue: {error}", step.id))?;
+                    let binding = ParameterBinding {
+                        number: parameter,
+                        input_output_type,
+                        value_type,
+                        parameter_type,
+                        column_size,
+                        decimal_digits,
+                        value,
+                    };
+                    driver.bind_parameter_value(handle, &binding)
+                }
+                _ => driver.bind_parameter(
+                    handle,
+                    parameter,
+                    input_output_type,
+                    value_type,
+                    parameter_type,
+                    column_size,
+                    decimal_digits,
+                    value,
+                    buffer_length,
+                    indicator,
+                ),
+            };
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLGetDescField" => {
@@ -2836,6 +2905,26 @@ fn outcome(
         message: None,
         result: None,
     }
+}
+
+/// The parameter numbers a captured execute step records output values for.
+fn expected_output_parameters(step: &Step) -> Option<Vec<SQLUSMALLINT>> {
+    let outputs = step.result.as_ref()?.get("outputs")?.as_array()?;
+    let parameters: Vec<SQLUSMALLINT> = outputs
+        .iter()
+        .filter_map(|output| output.get("parameter")?.as_u64())
+        .filter_map(|parameter| SQLUSMALLINT::try_from(parameter).ok())
+        .collect();
+    (!parameters.is_empty()).then_some(parameters)
+}
+
+/// Lowercase hexadecimal, matching the capture tool's output-buffer encoding.
+fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 /// Which diagnostic record the capture asserted: the first (default), or the
@@ -4134,6 +4223,12 @@ mod tests {
                 "bind_parameter_column_size_ignored_for_integer",
                 "bind_parameter_column_size_out_of_range_character",
                 "bind_parameter_deferred_c_types",
+                "bind_parameter_execute_character_integer",
+                "bind_parameter_execute_double",
+                "bind_parameter_execute_double_to_decimal",
+                "bind_parameter_execute_float",
+                "bind_parameter_execute_integer",
+                "bind_parameter_execute_null",
                 "bind_parameter_input_character",
                 "bind_parameter_input_integer",
                 "bind_parameter_input_output_kind",

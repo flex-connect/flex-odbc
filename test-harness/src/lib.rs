@@ -535,6 +535,16 @@ impl ParamBuffers {
         self.lock()
             .insert((stmt as usize, parameter), (data, indicator));
     }
+
+    /// The retained value buffer and indicator of a bound parameter, as the
+    /// driver left them after the last execute. `None` when the parameter was
+    /// not bound with a value buffer, or when its indicator pointer was null.
+    fn read(&self, stmt: SQLHSTMT, parameter: SQLUSMALLINT) -> Option<(Vec<u8>, SQLLEN)> {
+        let guard = self.lock();
+        let (data, indicator) = guard.get(&(stmt as usize, parameter))?;
+        let indicator = indicator.as_ref().map(|value| **value)?;
+        Some((data.clone(), indicator))
+    }
 }
 
 /// Bind one parameter through a driver call, retaining the buffers on success.
@@ -596,7 +606,8 @@ fn parameter_value_bytes(value: &ParameterValue, value_type: SQLSMALLINT) -> (Ve
     if !value.matches_type(value_type) {
         panic!(
             "SQLBindParameter value {value:?} does not match C type {value_type} \
-             (expected SQL_C_CHAR, SQL_C_WCHAR, SQL_C_SLONG, SQL_C_DOUBLE, or \
+             (expected SQL_C_CHAR, SQL_C_WCHAR, SQL_C_SLONG, SQL_C_FLOAT, \
+             SQL_C_DOUBLE, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, or \
              SQL_C_TYPE_TIMESTAMP)"
         );
     }
@@ -617,7 +628,10 @@ fn parameter_value_bytes(value: &ParameterValue, value_type: SQLSMALLINT) -> (Ve
             (data, indicator)
         }
         ParameterValue::Integer(number) => (number.to_le_bytes().to_vec(), 4),
+        ParameterValue::Float(number) => (number.to_le_bytes().to_vec(), 4),
         ParameterValue::Double(number) => (number.to_le_bytes().to_vec(), 8),
+        ParameterValue::Date(date) => (date.to_bytes(), 6),
+        ParameterValue::Time(time) => (time.to_bytes(), 6),
         ParameterValue::Timestamp(timestamp) => (timestamp.to_bytes(), 16),
     }
 }
@@ -1012,13 +1026,21 @@ pub trait DriverApi {
     /// `SQLBindParameter` with a fixture's typed value: builds the C buffer from
     /// the value (active-code-page or UTF-16LE text plus a NUL), sets the
     /// indicator to the byte length without the terminator, and binds
-    /// `SQL_PARAM_INPUT`. On success the harness retains the buffers so the APD
-    /// pointer fields stay non-null while the binding is in effect.
+    /// `binding.input_output_type`. On success the harness retains the buffers
+    /// so the APD pointer fields stay non-null while the binding is in effect.
     fn bind_parameter_value(
         &self,
         stmt: SQLHSTMT,
         binding: &crate::parameter_baselines::ParameterBinding,
     ) -> SQLRETURN;
+
+    /// The value buffer and indicator a bound input/output or output parameter
+    /// holds after the last execute. `None` without a retained buffer.
+    fn parameter_output(
+        &self,
+        stmt: SQLHSTMT,
+        parameter: SQLUSMALLINT,
+    ) -> Option<(Vec<u8>, SQLLEN)>;
 
     /// `SQLGetStmtAttr` with a `SQLHDESC` output buffer: the return code and the
     /// descriptor token (null on failure).
@@ -1830,7 +1852,7 @@ impl DriverApi for LibraryDriver {
                     bind_parameter(
                         stmt,
                         parameter,
-                        SQL_PARAM_INPUT,
+                        binding.input_output_type,
                         binding.value_type,
                         binding.parameter_type,
                         binding.column_size,
@@ -1846,6 +1868,14 @@ impl DriverApi for LibraryDriver {
                 indicator,
             )
         }
+    }
+
+    fn parameter_output(
+        &self,
+        stmt: SQLHSTMT,
+        parameter: SQLUSMALLINT,
+    ) -> Option<(Vec<u8>, SQLLEN)> {
+        self.parameters.read(stmt, parameter)
     }
 
     fn get_stmt_attr_handle(&self, stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLHDESC) {
@@ -3474,7 +3504,7 @@ impl DriverApi for DllDriver {
                     bind(
                         stmt,
                         parameter,
-                        SQL_PARAM_INPUT,
+                        binding.input_output_type,
                         binding.value_type,
                         binding.parameter_type,
                         binding.column_size,
@@ -3490,6 +3520,14 @@ impl DriverApi for DllDriver {
                 indicator,
             )
         }
+    }
+
+    fn parameter_output(
+        &self,
+        stmt: SQLHSTMT,
+        parameter: SQLUSMALLINT,
+    ) -> Option<(Vec<u8>, SQLLEN)> {
+        self.parameters.read(stmt, parameter)
     }
 
     fn get_stmt_attr_handle(&self, stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLHDESC) {

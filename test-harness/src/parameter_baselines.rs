@@ -13,10 +13,11 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::convert::types::{
-    SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
+    SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_SLONG, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME,
+    SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
 };
 use crate::query_baselines::data_dir;
-use crate::{SQLSMALLINT, SQLULEN, SQLUSMALLINT};
+use crate::{SQL_PARAM_INPUT, SQLSMALLINT, SQLULEN, SQLUSMALLINT};
 
 /// The parameter-baseline schema this module understands.
 pub const PARAMETER_SCHEMA_VERSION: u32 = 1;
@@ -125,6 +126,78 @@ impl Timestamp {
     }
 }
 
+/// A `SQL_DATE_STRUCT` value: a calendar date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Date {
+    pub year: i16,
+    pub month: u16,
+    pub day: u16,
+}
+
+impl Date {
+    /// Parse `YYYY-MM-DD`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let invalid = || format!("value.date must be YYYY-MM-DD, got {text:?}");
+        let mut parts = text.split('-');
+        let year = parse_part::<i16>(parts.next(), &invalid)?.ok_or_else(invalid)?;
+        let month = parse_part::<u16>(parts.next(), &invalid)?.ok_or_else(invalid)?;
+        let day = parse_part::<u16>(parts.next(), &invalid)?.ok_or_else(invalid)?;
+        if parts.next().is_some()
+            || !(0..=9999).contains(&year)
+            || !(1..=12).contains(&month)
+            || !(1..=31).contains(&day)
+        {
+            return Err(invalid());
+        }
+        Ok(Self { year, month, day })
+    }
+
+    /// The 6-byte `SQL_DATE_STRUCT` little-endian layout.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(6);
+        bytes.extend_from_slice(&self.year.to_le_bytes());
+        bytes.extend_from_slice(&self.month.to_le_bytes());
+        bytes.extend_from_slice(&self.day.to_le_bytes());
+        bytes
+    }
+}
+
+/// A `SQL_TIME_STRUCT` value: a time of day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Time {
+    pub hour: u16,
+    pub minute: u16,
+    pub second: u16,
+}
+
+impl Time {
+    /// Parse `HH:MM:SS`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let invalid = || format!("value.time must be HH:MM:SS, got {text:?}");
+        let mut parts = text.split(':');
+        let hour = parse_part::<u16>(parts.next(), &invalid)?.ok_or_else(invalid)?;
+        let minute = parse_part::<u16>(parts.next(), &invalid)?.ok_or_else(invalid)?;
+        let second = parse_part::<u16>(parts.next(), &invalid)?.ok_or_else(invalid)?;
+        if parts.next().is_some() || hour > 23 || minute > 59 || second > 59 {
+            return Err(invalid());
+        }
+        Ok(Self {
+            hour,
+            minute,
+            second,
+        })
+    }
+
+    /// The 6-byte `SQL_TIME_STRUCT` little-endian layout.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(6);
+        bytes.extend_from_slice(&self.hour.to_le_bytes());
+        bytes.extend_from_slice(&self.minute.to_le_bytes());
+        bytes.extend_from_slice(&self.second.to_le_bytes());
+        bytes
+    }
+}
+
 fn parse_part<T: std::str::FromStr>(
     part: Option<&str>,
     invalid: &impl Fn() -> String,
@@ -155,8 +228,14 @@ pub enum ParameterValue {
     Text(String),
     /// A 32-bit signed integer (`SQL_C_SLONG`).
     Integer(i32),
+    /// A 32-bit IEEE float (`SQL_C_FLOAT`).
+    Float(f32),
     /// A 64-bit IEEE double (`SQL_C_DOUBLE`).
     Double(f64),
+    /// A `SQL_DATE_STRUCT` (`SQL_C_TYPE_DATE`).
+    Date(Date),
+    /// A `SQL_TIME_STRUCT` (`SQL_C_TYPE_TIME`).
+    Time(Time),
     /// A `SQL_TIMESTAMP_STRUCT` (`SQL_C_TYPE_TIMESTAMP`).
     Timestamp(Timestamp),
 }
@@ -191,6 +270,20 @@ impl ParameterValue {
                 .as_f64()
                 .map(Self::Double)
                 .ok_or_else(|| "value.double must be a number".to_owned()),
+            "float" => payload
+                .as_f64()
+                .map(|number| Self::Float(number as f32))
+                .ok_or_else(|| "value.float must be a number".to_owned()),
+            "date" => payload
+                .as_str()
+                .ok_or_else(|| "value.date must be a string".to_owned())
+                .and_then(Date::parse)
+                .map(Self::Date),
+            "time" => payload
+                .as_str()
+                .ok_or_else(|| "value.time must be a string".to_owned())
+                .and_then(Time::parse)
+                .map(Self::Time),
             "timestamp" => payload
                 .as_str()
                 .ok_or_else(|| "value.timestamp must be a string".to_owned())
@@ -205,7 +298,10 @@ impl ParameterValue {
         match self {
             Self::Text(_) => value_type == SQL_C_CHAR || value_type == SQL_C_WCHAR,
             Self::Integer(_) => value_type == SQL_C_SLONG,
+            Self::Float(_) => value_type == SQL_C_FLOAT,
             Self::Double(_) => value_type == SQL_C_DOUBLE,
+            Self::Date(_) => value_type == SQL_C_TYPE_DATE,
+            Self::Time(_) => value_type == SQL_C_TYPE_TIME,
             Self::Timestamp(_) => value_type == SQL_C_TYPE_TIMESTAMP,
         }
     }
@@ -222,10 +318,11 @@ pub struct ParameterCase {
     pub expected: Vec<Vec<String>>,
 }
 
-/// One input binding for `SQLBindParameter(SQL_PARAM_INPUT)`.
+/// One input binding for `SQLBindParameter`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParameterBinding {
     pub number: SQLUSMALLINT,
+    pub input_output_type: SQLSMALLINT,
     pub value_type: SQLSMALLINT,
     pub parameter_type: SQLSMALLINT,
     pub column_size: SQLULEN,
@@ -265,6 +362,7 @@ pub fn parameter_cases() -> Result<Vec<ParameterCase>, String> {
                     })?;
                     Ok(ParameterBinding {
                         number: binding.number,
+                        input_output_type: SQL_PARAM_INPUT,
                         value_type: binding.value_type,
                         parameter_type: binding.parameter_type,
                         column_size: binding.column_size,
@@ -484,6 +582,26 @@ mod tests {
             ParameterValue::Double(2.5)
         );
         assert_eq!(
+            ParameterValue::parse(&serde_json::json!({"float": 3.0})).expect("float"),
+            ParameterValue::Float(3.0)
+        );
+        assert_eq!(
+            ParameterValue::parse(&serde_json::json!({"date": "2023-01-15"})).expect("date"),
+            ParameterValue::Date(Date {
+                year: 2023,
+                month: 1,
+                day: 15,
+            })
+        );
+        assert_eq!(
+            ParameterValue::parse(&serde_json::json!({"time": "10:30:00"})).expect("time"),
+            ParameterValue::Time(Time {
+                hour: 10,
+                minute: 30,
+                second: 0,
+            })
+        );
+        assert_eq!(
             ParameterValue::parse(&serde_json::json!({"timestamp": "2023-01-01T00:00:00"}))
                 .expect("timestamp"),
             ParameterValue::Timestamp(Timestamp {
@@ -518,6 +636,24 @@ mod tests {
         assert!(ParameterValue::Integer(0).matches_type(SQL_C_SLONG));
         assert!(!ParameterValue::Integer(0).matches_type(SQL_C_DOUBLE));
         assert!(ParameterValue::Double(0.0).matches_type(SQL_C_DOUBLE));
+        assert!(ParameterValue::Float(0.0).matches_type(SQL_C_FLOAT));
+        assert!(!ParameterValue::Float(0.0).matches_type(SQL_C_DOUBLE));
+        assert!(
+            ParameterValue::Date(Date {
+                year: 2023,
+                month: 1,
+                day: 1,
+            })
+            .matches_type(SQL_C_TYPE_DATE)
+        );
+        assert!(
+            ParameterValue::Time(Time {
+                hour: 1,
+                minute: 2,
+                second: 3,
+            })
+            .matches_type(SQL_C_TYPE_TIME)
+        );
         assert!(
             ParameterValue::Timestamp(Timestamp::parse("2023-01-01T00:00:00").unwrap())
                 .matches_type(SQL_C_TYPE_TIMESTAMP)

@@ -370,6 +370,7 @@ fn parse_parameters(values: &[Value], label: &str) -> Result<Vec<ParameterBindin
             .map_err(|error| format!("{label} parameter {}: {error}", record.number))?;
         parameters.push(ParameterBinding {
             number: record.number,
+            input_output_type: crate::SQL_PARAM_INPUT,
             value_type: record.value_type,
             parameter_type: record.parameter_type,
             column_size: record.column_size,

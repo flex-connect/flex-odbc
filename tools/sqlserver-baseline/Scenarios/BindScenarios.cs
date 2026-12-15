@@ -540,5 +540,209 @@ internal static partial class Scenarios
                 stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, nuint.MaxValue, 0,
                 ["return", "sql_state"]);
         }),
+        // SQLBindParameter + SQLExecute with real bound values (Phase 3
+        // execution capture). Each scenario prepares a statement, binds a
+        // typed C value, executes, and reads the row the bound value selects
+        // (or the output write-back). The date/time SQL parameter targets are
+        // the SQLSRV32 exception: the capture stops at the failed bind. The
+        // prepare/bind/execute steps are host-local (they send nothing) and
+        // the execute-time conversion is what the capture pins.
+        new("bind_parameter_execute_character_integer", 3, "flex", "portable", context =>
+        {
+            // SQL_C_CHAR "3" bound as SQL_INTEGER converts to the numeric
+            // literal 3 and selects Carol.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_INTEGER, 10, 0,
+                textValue: "3");
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_character_varchar", 3, "flex", "portable", context =>
+        {
+            // SQL_C_CHAR "Alice" bound as SQL_VARCHAR selects the row by name.
+            // The value stays a character literal; the mock does not model a
+            // character-equality parameter predicate (PENDING_REPLAY).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteNameLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 5, 0,
+                textValue: "Alice");
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_integer", 3, "flex", "portable", context =>
+        {
+            // The ordinary integer input: SQL_C_SLONG 3 to SQL_INTEGER
+            // selects Carol.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 3);
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_double", 3, "flex", "portable", context =>
+        {
+            // Approximate to approximate: SQL_C_DOUBLE 3.0 to SQL_DOUBLE.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_DOUBLE, Odbc.SQL_DOUBLE, 15, 0,
+                doubleValue: 3.0);
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_double_to_decimal", 3, "flex", "portable", context =>
+        {
+            // Approximate to exact numeric truncates fractional digits:
+            // SQL_C_DOUBLE 3.4 to SQL_DECIMAL(10,0) becomes 3 and selects Carol.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_DOUBLE, Odbc.SQL_DECIMAL, 10, 0,
+                doubleValue: 3.4);
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_float", 3, "flex", "portable", context =>
+        {
+            // SQL_C_FLOAT 3.0 to SQL_REAL, an approximate target.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_FLOAT, Odbc.SQL_REAL, 7, 0,
+                floatValue: 3.0f);
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_timestamp", 3, "flex", "portable", context =>
+        {
+            // SQL_C_TYPE_TIMESTAMP 2023-01-15 10:30:00 to SQL_TYPE_TIMESTAMP:
+            // the equal created_at value selects Alice.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteTimestampLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_TYPE_TIMESTAMP, Odbc.SQL_TYPE_TIMESTAMP, 23, 0,
+                timestampValue: (2023, 1, 15, 10, 30, 0, 0u));
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_date", 3, "flex", "portable", context =>
+        {
+            // SQL_C_TYPE_DATE 2023-01-15 to the ODBC 3.x SQL_TYPE_DATE target.
+            // SQLSRV32 rejects the date/time SQL parameter targets with HYC00
+            // (driver limitation, docs/deferred.md), so the capture stops at
+            // the failed bind: there is no value to execute.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteDateLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_TYPE_DATE, Odbc.SQL_TYPE_DATE, 10, 0,
+                dateValue: (2023, 1, 15));
+        }),
+        new("bind_parameter_execute_time", 3, "flex", "portable", context =>
+        {
+            // SQL_C_TYPE_TIME 10:30:00 to the ODBC 3.x SQL_TYPE_TIME target.
+            // SQLSRV32 rejects it with HYC00 like SQL_TYPE_DATE
+            // (docs/deferred.md), so the capture stops at the failed bind.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteTimeLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_TYPE_TIME, Odbc.SQL_TYPE_TIME, 8, 0,
+                timeValue: (10, 30, 0));
+        }),
+        new("bind_parameter_execute_date_to_timestamp", 3, "flex", "portable", context =>
+        {
+            // The date structure to the SQL_TYPE_TIMESTAMP target is the
+            // temporal input pair SQLSRV32 does support: 2023-01-15 at
+            // midnight selects Alice's date-cast row.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteDateLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_TYPE_DATE, Odbc.SQL_TYPE_TIMESTAMP, 19, 0,
+                dateValue: (2023, 1, 15));
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
+        new("bind_parameter_execute_null", 3, "flex", "portable", context =>
+        {
+            // A NULL binding (SQL_C_SLONG with a null value pointer and
+            // SQL_NULL_DATA) executes without error; `customer_id = NULL`
+            // matches no row, so the fetch is SQL_NO_DATA.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, ExecuteLookup);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                nullValue: true,
+                indicatorValue: Odbc.SQL_NULL_DATA);
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return"]);
+        }),
+        new("bind_parameter_execute_input_output_value", 3, "flex", "portable", context =>
+        {
+            // SQL_PARAM_INPUT_OUTPUT against a real procedure OUTPUT
+            // parameter: the input 3 is supplied and the procedure's 4 comes
+            // back through the same buffer.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, CreateEchoProcedure, role: "setup");
+            context.Prepare(stmt, ExecuteEchoProcedure);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 3);
+            context.BindParameter(
+                stmt, 2, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 0,
+                inputOutputType: Odbc.SQL_PARAM_INPUT_OUTPUT);
+            context.Execute(stmt, match: ["return", "result"], readOutputs: [2]);
+            context.ExecDirect(stmt, DropEchoProcedure, role: "setup");
+        }),
+        new("bind_parameter_execute_output_value", 3, "flex", "portable", context =>
+        {
+            // SQL_PARAM_OUTPUT with a real value: the procedure writes 4 into
+            // the bound output buffer.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, CreateEchoProcedure, role: "setup");
+            context.Prepare(stmt, ExecuteEchoProcedure);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 3);
+            context.BindParameter(
+                stmt, 2, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                typedIntegerValue: 0,
+                inputOutputType: Odbc.SQL_PARAM_OUTPUT);
+            context.Execute(stmt, match: ["return", "result"], readOutputs: [2]);
+            context.ExecDirect(stmt, DropEchoProcedure, role: "setup");
+        }),
     ];
+
+    // The execution-capture statements. The lookups select the row a bound
+    // value matches; the procedure pairs an input with a real OUTPUT parameter.
+    private const string ExecuteLookup =
+        "select name from customers where customer_id = ?";
+    private const string ExecuteNameLookup =
+        "select name from customers where name = ?";
+    private const string ExecuteTimestampLookup =
+        "select name from customers where created_at = ?";
+    private const string ExecuteDateLookup =
+        "select name from customers where cast(created_at as date) = ?";
+    private const string ExecuteTimeLookup =
+        "select name from customers where cast(created_at as time) = ?";
+    private const string ExecuteEchoProcedure = "{call usp_parameter_echo(?, ?)}";
+    // T-SQL is allowed in a role: "setup" step, which the matcher skips. The
+    // procedure is created and dropped inside each scenario so the shared
+    // fixture's catalog captures never see it.
+    private const string CreateEchoProcedure =
+        "create procedure dbo.usp_parameter_echo @in int, @out int output "
+        + "as begin set nocount on; set @out = @in + 1; end";
+    private const string DropEchoProcedure = "drop procedure dbo.usp_parameter_echo";
 }
