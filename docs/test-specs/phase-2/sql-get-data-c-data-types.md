@@ -2842,7 +2842,7 @@ image in native little-endian order, byte-identical to the 91/92/93 result.
 | same | TIME 10:30:00.1234567 | `SQL_C_TIME` (10) | `0a001e000000`, `01S07`, same as 92 |
 | same | DATE 2023-01-15 | `SQL_C_TIME` (10) | SQL_ERROR/`07006`, same as 92 |
 | `twodigit_timestamp_target_aliases_type_timestamp` | TIMESTAMP 2023-01-15 10:30:00 | `SQL_C_TIMESTAMP` (11) | `e70701000f000a001e00000000000000` (16 bytes) |
-| same | DATE 2023-01-15 | `SQL_C_TIMESTAMP` (11) | `e70701000f000a001e00000000000000` (16 bytes), zero time |
+| same | DATE 2023-01-15 | `SQL_C_TIMESTAMP` (11) | `e70701000f000000000000000000000000` (16 bytes), zero time |
 | same | TIME 10:30:00 | `SQL_C_TIMESTAMP` (11) | 16 bytes with the current date and zero fraction, same as 93 |
 | `twodigit_targets_from_timestamp_truncate_like_type_targets` | TIMESTAMP 2023-01-15 10:30:00 | `SQL_C_DATE` (9) | `01S07`, `e70701000f00` |
 | same | TIMESTAMP 2023-01-15 10:30:00.123456789 | `SQL_C_TIME` (10) | `01S07`, `0a001e000000` |
