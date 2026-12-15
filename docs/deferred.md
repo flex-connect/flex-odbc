@@ -191,7 +191,19 @@ driver behavior to resolve an item silently.
   still names the original `SQLSRV32.DLL` capture (`CaptureAndMerge` keeps the
   original header); a whole-file re-capture would refresh it.
 
-### 2026-12-14 — Java arbitrary-SQL metadata is JDBC-shaped — partially resolved (display-size shaping open)
+### 2026-12-15 — Java H2 signed TINYINT keeps the SQL_SMALLINT shape — open
+- Found by: architect, while `java-h2-metadata-shapes`
+- Observed: H2 `TINYINT` is signed (-128..127), while the host validates a
+  `SQL_TINYINT` (-6) cell as 0..=255 (`sdk/src/odbc/convert/value.rs`). The
+  arbitrary fallback therefore maps JDBC `TINYINT` to `SQL_SMALLINT` (5) with
+  column size 5, so negative values do not fail `HY000`.
+- Expected: ODBC's `SQL_TINYINT` is the concise type for a byte; the host's
+  unsigned range check is the constraint.
+- Needed: if an H2 signed `TINYINT` should describe as `SQL_TINYINT` (-6, size
+  3), the host range check must accept the signed range first. That is a host
+  change outside the sample-only task.
+
+### 2026-12-14 — Java arbitrary-SQL metadata is JDBC-shaped — resolved (2026-12-15)
 - Found by: architect, while `java-h2-arbitrary-sql`
 - Observed: a catalog-miss query now executes on H2 and describes its result
   from `java.sql.ResultSetMetaData`, because the checked-in catalog cannot
@@ -208,10 +220,15 @@ driver behavior to resolve an item silently.
   result cells now cross the wire (`Value.date` 8 / `Value.time` 9, type codes
   91/92), and the Java H2 fallback maps JDBC `DATE`/`TIME` to 91/92 with the
   `TIME` fractional seconds preserved.
-- Needed: the remaining sample-owned display-size shaping (H2's JDBC precision
-  versus the ODBC display sizes) stays open for `java-power-bi-gaps`. If a
-  missing host or wire capability surfaces, that task reports the exact call
-  rather than editing `sdk/`, `proto/`, or `test-harness/`.
+- Resolved (2026-12-15, task `java-h2-metadata-shapes`): the arbitrary
+  fallback now maps the JDBC type, precision, and scale to the ODBC concise
+  type, column size, and decimal digits per
+  `docs/test-specs/phase-0/java-h2-metadata-shapes.md`, so the host derives
+  the SQL Server descriptor shapes (INTEGER 10/11, SMALLINT 5/6, BIGINT
+  19/20, FLOAT/DOUBLE 6/53/24, and the TIME/TIMESTAMP sizes with fractional
+  seconds). The checked-in catalog remains authoritative for recognized
+  fixtures.
+- Needed: none.
 
 ### 2026-12-13 — Nightly Driver Manager perf job starts report-only — open
 - Found by: architect, while `0-perf-dm` (nightly Driver Manager perf job)

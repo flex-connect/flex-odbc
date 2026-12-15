@@ -356,8 +356,9 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
 
     /**
      * Derive a result descriptor from JDBC metadata for the arbitrary path.
-     * An unmapped JDBC type has no representable ODBC code and fails with
-     * {@code HY000}.
+     * H2 reports JDBC precision and scale; the wire carries the concise ODBC
+     * type, column size, and decimal digits. An unmapped JDBC type has no
+     * representable ODBC code and fails with {@code HY000}.
      */
     private static ResultSchema deriveSchema(ResultSet rows)
             throws SQLException, BackendException {
@@ -365,44 +366,61 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         int count = meta.getColumnCount();
         List<ColumnSpec> columns = new ArrayList<>(count);
         for (int index = 1; index <= count; index++) {
-            int typeCode = wireType(meta.getColumnType(index));
-            int decimalDigits = switch (typeCode) {
-                case 3, 91, 92 -> Math.max(0, Math.min(38, meta.getScale(index)));
-                default -> 0;
-            };
+            WireShape shape = wireShape(
+                meta.getColumnType(index),
+                meta.getPrecision(index),
+                meta.getScale(index));
             columns.add(new ColumnSpec(
                 meta.getColumnLabel(index),
-                typeCode,
-                meta.getPrecision(index),
-                decimalDigits,
+                shape.typeCode(),
+                shape.columnSize(),
+                shape.decimalDigits(),
                 meta.isNullable(index) != ResultSetMetaData.columnNoNulls));
         }
         return new ResultSchema(columns);
     }
 
-    /** Map a {@code java.sql.Types} code to its ODBC SQL type. */
-    private static int wireType(int jdbcType) throws BackendException {
+    /**
+     * Map a {@code java.sql.Types} code and its JDBC precision/scale to the
+     * concise ODBC wire shape. Exact numeric sizes are the JDBC precision;
+     * character and binary sizes are the declared length; approximate
+     * numerics and datetimes use the ODBC column size.
+     */
+    private static WireShape wireShape(int jdbcType, int precision, int scale)
+            throws BackendException {
+        int fraction = Math.max(0, Math.min(38, scale));
+        long size = precision;
         return switch (jdbcType) {
-            case Types.DECIMAL, Types.NUMERIC -> 3;
-            case Types.INTEGER -> 4;
-            case Types.BIGINT -> -5;
-            case Types.SMALLINT -> 5;
-            case Types.TINYINT -> 5;
-            case Types.REAL -> 7;
-            case Types.FLOAT -> 6;
-            case Types.DOUBLE -> 8;
-            case Types.BIT, Types.BOOLEAN -> -7;
-            case Types.CHAR -> 1;
-            case Types.VARCHAR -> 12;
-            case Types.LONGVARCHAR -> -1;
-            case Types.BINARY -> -2;
-            case Types.VARBINARY -> -3;
-            case Types.DATE -> 91;
-            case Types.TIME -> 92;
-            case Types.TIMESTAMP -> 93;
+            case Types.DECIMAL, Types.NUMERIC -> new WireShape(3, size, fraction);
+            case Types.INTEGER -> new WireShape(4, 10, 0);
+            // H2 TINYINT is signed; SQL_TINYINT (-6) is unsigned and the host
+            // validates it as 0..=255, so the signed value keeps SMALLINT.
+            case Types.SMALLINT, Types.TINYINT -> new WireShape(5, 5, 0);
+            case Types.BIGINT -> new WireShape(-5, 19, 0);
+            case Types.REAL -> new WireShape(7, 24, 0);
+            case Types.FLOAT, Types.DOUBLE -> new WireShape(6, 53, 0);
+            case Types.BIT, Types.BOOLEAN -> new WireShape(-7, 1, 0);
+            case Types.CHAR -> new WireShape(1, size, 0);
+            case Types.VARCHAR -> new WireShape(12, size, 0);
+            case Types.LONGVARCHAR -> new WireShape(-1, size, 0);
+            case Types.BINARY -> new WireShape(-2, size, 0);
+            case Types.VARBINARY -> new WireShape(-3, size, 0);
+            case Types.LONGVARBINARY -> new WireShape(-4, size, 0);
+            case Types.DATE -> new WireShape(91, 10, 0);
+            case Types.TIME -> new WireShape(
+                92, 8 + (fraction > 0 ? fraction + 1 : 0), fraction);
+            case Types.TIMESTAMP -> new WireShape(
+                93, 19 + (fraction > 0 ? fraction + 1 : 0), fraction);
+            case Types.NCHAR -> new WireShape(-8, size, 0);
+            case Types.NVARCHAR -> new WireShape(-9, size, 0);
+            case Types.LONGNVARCHAR -> new WireShape(-10, size, 0);
             default -> throw new BackendException(
                 "HY000", "unsupported result type " + jdbcType);
         };
+    }
+
+    /** Concise ODBC wire shape for one JDBC column. */
+    private record WireShape(int typeCode, long columnSize, int decimalDigits) {
     }
 
     /** Map one JDBC value by the catalog column's type code. */
