@@ -56,12 +56,29 @@ const SQL_REAL: SQLSMALLINT = 7;
 const SQL_INTERVAL_DAY_TO_SECOND: SQLSMALLINT = 110;
 const SQL_C_INTERVAL_DAY_TO_SECOND: SQLSMALLINT = 110;
 
+// The ODBC 2.x numeric C identifiers share their values with the 2.x concise
+// SQL types; the driver reads a value by argument position. The SQL targets
+// below are the ones the 2.x numeric conformance cases bind to.
+const SQL_C_LONG: SQLSMALLINT = 4;
+const SQL_C_SHORT: SQLSMALLINT = 5;
+const SQL_C_TINYINT: SQLSMALLINT = -6;
+const SQL_BIGINT: SQLSMALLINT = -5;
+const SQL_TINYINT: SQLSMALLINT = -6;
+const SQL_DOUBLE: SQLSMALLINT = 8;
+const SQL_INTERVAL_MONTH: SQLSMALLINT = 102;
+const SQL_INTERVAL_HOUR: SQLSMALLINT = 104;
+
 /// The mock's parameterized lookup shape.
 const LOOKUP: &[u8] = b"select name from customers where customer_id = ?\0";
 
 /// A one-row, one-column result that proves the converted parameter reached the
 /// sidecar without asserting the value's rendering.
 const NULLABLE: &[u8] = b"select cast(null as int) as nullable_value where 1 = ?\0";
+
+/// A one-row probe whose marker is not the right operand of `1 = ?`, so a
+/// parameter that renders as `0` is not mistaken for the mock's empty-result
+/// `where 1 = 0` shape.
+const ZERO_SAFE: &[u8] = b"select cast(null as int) as nullable_value where ? = 2\0";
 
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
@@ -1428,6 +1445,430 @@ fn bind_parameter_odbc2_temporal_c_identifiers_share_the_temporal_rows() {
         "bind 2.x date -> time"
     );
     assert_bound_rejected(&config, stmt, "07006", "SQL_C_DATE -> SQL_TYPE_TIME");
+}
+
+#[test]
+fn bind_parameter_odbc2_long_to_integer() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // SQL_C_LONG is a 4-byte SQLINTEGER and selects the SQL_C_SLONG rows.
+    let mut long = FixedParam::raw(SQL_C_LONG, &42i32.to_le_bytes());
+    assert_eq!(
+        long.bind(stmt, SQL_INTEGER, 10, 0),
+        SQL_SUCCESS,
+        "bind SQL_C_LONG -> SQL_INTEGER: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_bound_success(stmt, "SQL_C_LONG -> SQL_INTEGER");
+}
+
+#[test]
+fn bind_parameter_odbc2_short_to_smallint() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // SQL_C_SHORT is a 2-byte SQLSMALLINT and selects the SQL_C_SSHORT rows.
+    let mut short = FixedParam::raw(SQL_C_SHORT, &42i16.to_le_bytes());
+    assert_eq!(
+        short.bind(stmt, SQL_SMALLINT, 5, 0),
+        SQL_SUCCESS,
+        "bind SQL_C_SHORT -> SQL_SMALLINT: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_bound_success(stmt, "SQL_C_SHORT -> SQL_SMALLINT");
+}
+
+#[test]
+fn bind_parameter_odbc2_tinyint_to_tinyint() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // SQL_C_TINYINT is a 1-byte SQLSCHAR and selects the SQL_C_STINYINT rows.
+    let mut tiny = FixedParam::raw(SQL_C_TINYINT, &42i8.to_le_bytes());
+    assert_eq!(
+        tiny.bind(stmt, SQL_TINYINT, 3, 0),
+        SQL_SUCCESS,
+        "bind SQL_C_TINYINT -> SQL_TINYINT: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_bound_success(stmt, "SQL_C_TINYINT -> SQL_TINYINT");
+}
+
+#[test]
+fn bind_parameter_odbc2_numeric_c_ids_at_c_range_limits() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // Each identifier carries its own C type's signed range; every limit fits
+    // the widened exact numeric target.
+    for value in [i32::MIN, i32::MAX] {
+        let mut long = FixedParam::raw(SQL_C_LONG, &value.to_le_bytes());
+        assert_eq!(
+            long.bind(stmt, SQL_BIGINT, 19, 0),
+            SQL_SUCCESS,
+            "bind SQL_C_LONG {value} -> SQL_BIGINT"
+        );
+        assert_bound_success(stmt, "SQL_C_LONG range limit -> SQL_BIGINT");
+    }
+    for value in [i16::MIN, i16::MAX] {
+        let mut short = FixedParam::raw(SQL_C_SHORT, &value.to_le_bytes());
+        assert_eq!(
+            short.bind(stmt, SQL_INTEGER, 10, 0),
+            SQL_SUCCESS,
+            "bind SQL_C_SHORT {value} -> SQL_INTEGER"
+        );
+        assert_bound_success(stmt, "SQL_C_SHORT range limit -> SQL_INTEGER");
+    }
+    for value in [i8::MIN, i8::MAX] {
+        let mut tiny = FixedParam::raw(SQL_C_TINYINT, &value.to_le_bytes());
+        assert_eq!(
+            tiny.bind(stmt, SQL_SMALLINT, 5, 0),
+            SQL_SUCCESS,
+            "bind SQL_C_TINYINT {value} -> SQL_SMALLINT"
+        );
+        assert_bound_success(stmt, "SQL_C_TINYINT range limit -> SQL_SMALLINT");
+    }
+}
+
+#[test]
+fn bind_parameter_odbc2_numeric_c_ids_ignore_the_length_indicator() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The reference ignores StrLen_or_Ind for the numeric C types and reads the
+    // whole fixed-size buffer. The substituted lookup filters customer_id = 3,
+    // so a zero indicator honored as an empty value would match no row.
+    for (value_type, bytes) in [
+        (SQL_C_LONG, 3i32.to_le_bytes().to_vec()),
+        (SQL_C_SHORT, 3i16.to_le_bytes().to_vec()),
+        (SQL_C_TINYINT, 3i8.to_le_bytes().to_vec()),
+    ] {
+        for indicator in [0 as SQLLEN, 1 as SQLLEN] {
+            let mut param = FixedParam::raw(value_type, &bytes);
+            param.indicator = indicator;
+            assert_eq!(
+                param.bind(stmt, SQL_BIGINT, 19, 0),
+                SQL_SUCCESS,
+                "bind C type {value_type}, indicator {indicator}: {}",
+                diagnostics(SQL_HANDLE_STMT, stmt)
+            );
+            let mut query = LOOKUP.to_vec();
+            assert_eq!(
+                exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+                SQL_SUCCESS,
+                "C type {value_type}, indicator {indicator}: {}",
+                diagnostics(SQL_HANDLE_STMT, stmt)
+            );
+            assert_eq!(
+                first_text(stmt),
+                "Carol",
+                "C type {value_type}, indicator {indicator}"
+            );
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        }
+    }
+}
+
+#[test]
+fn bind_parameter_odbc2_numeric_c_ids_character_target() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The rendered digits must fit ColumnSize; one byte shorter is 22001.
+    for (value_type, bytes, column_size) in [
+        (SQL_C_LONG, 12_345i32.to_le_bytes().to_vec(), 5),
+        (SQL_C_SHORT, 1_234i16.to_le_bytes().to_vec(), 4),
+        (SQL_C_TINYINT, 100i8.to_le_bytes().to_vec(), 3),
+    ] {
+        let mut param = FixedParam::raw(value_type, &bytes);
+        assert_eq!(
+            param.bind(stmt, SQL_VARCHAR, column_size, 0),
+            SQL_SUCCESS,
+            "bind C type {value_type} -> varchar({column_size})"
+        );
+        assert_bound_success(stmt, "numeric C type -> character target");
+
+        let mut shorter = FixedParam::raw(value_type, &bytes);
+        assert_eq!(
+            shorter.bind(stmt, SQL_VARCHAR, column_size - 1, 0),
+            SQL_SUCCESS,
+            "bind C type {value_type} -> varchar({})",
+            column_size - 1
+        );
+        assert_bound_rejected(
+            &config,
+            stmt,
+            "22001",
+            "numeric C type -> character target one byte short",
+        );
+    }
+}
+
+#[test]
+fn bind_parameter_odbc2_numeric_c_ids_whole_digit_loss() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // 1000 does not fit SQL_TINYINT: truncation of whole digits is 22003.
+    let mut long = FixedParam::raw(SQL_C_LONG, &1_000i32.to_le_bytes());
+    assert_eq!(
+        long.bind(stmt, SQL_TINYINT, 3, 0),
+        SQL_SUCCESS,
+        "bind SQL_C_LONG 1000 -> SQL_TINYINT"
+    );
+    assert_bound_rejected(&config, stmt, "22003", "SQL_C_LONG 1000 -> SQL_TINYINT");
+
+    let mut short = FixedParam::raw(SQL_C_SHORT, &1_000i16.to_le_bytes());
+    assert_eq!(
+        short.bind(stmt, SQL_TINYINT, 3, 0),
+        SQL_SUCCESS,
+        "bind SQL_C_SHORT 1000 -> SQL_TINYINT"
+    );
+    assert_bound_rejected(&config, stmt, "22003", "SQL_C_SHORT 1000 -> SQL_TINYINT");
+}
+
+#[test]
+fn bind_parameter_odbc2_long_decimal_target() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The integral value is padded to the target scale (42 -> 42.00).
+    let mut long = FixedParam::raw(SQL_C_LONG, &42i32.to_le_bytes());
+    assert_eq!(
+        long.bind(stmt, SQL_DECIMAL, 5, 2),
+        SQL_SUCCESS,
+        "bind SQL_C_LONG -> SQL_DECIMAL(5,2): {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_bound_success(stmt, "SQL_C_LONG -> SQL_DECIMAL(5,2)");
+}
+
+#[test]
+fn bind_parameter_odbc2_numeric_c_ids_approximate_target() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // Every 1-, 2-, or 4-byte integer is within a DOUBLE's range, so only the
+    // success row is reachable from these sources.
+    for (value_type, bytes) in [
+        (SQL_C_LONG, 42i32.to_le_bytes().to_vec()),
+        (SQL_C_SHORT, (-42i16).to_le_bytes().to_vec()),
+        (SQL_C_TINYINT, 42i8.to_le_bytes().to_vec()),
+    ] {
+        let mut param = FixedParam::raw(value_type, &bytes);
+        assert_eq!(
+            param.bind(stmt, SQL_DOUBLE, 15, 0),
+            SQL_SUCCESS,
+            "bind C type {value_type} -> SQL_DOUBLE: {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_bound_success(stmt, "numeric C type -> SQL_DOUBLE");
+    }
+}
+
+#[test]
+fn bind_parameter_odbc2_long_bit_target() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // SQL_BIT accepts 0 or 1; a negative value or one at least 2 is 22003.
+    for value in [1i32, 0] {
+        let mut long = FixedParam::raw(SQL_C_LONG, &value.to_le_bytes());
+        assert_eq!(
+            long.bind(stmt, SQL_BIT, 1, 0),
+            SQL_SUCCESS,
+            "bind SQL_C_LONG {value} -> SQL_BIT"
+        );
+        let mut query = ZERO_SAFE.to_vec();
+        assert_eq!(
+            exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+            SQL_SUCCESS,
+            "SQL_C_LONG {value} -> SQL_BIT: {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_one_row(stmt, &format!("SQL_C_LONG {value} -> SQL_BIT"));
+    }
+    for value in [2i32, -1] {
+        let mut long = FixedParam::raw(SQL_C_LONG, &value.to_le_bytes());
+        assert_eq!(
+            long.bind(stmt, SQL_BIT, 1, 0),
+            SQL_SUCCESS,
+            "bind SQL_C_LONG {value} -> SQL_BIT"
+        );
+        assert_bound_rejected(&config, stmt, "22003", "SQL_C_LONG out-of-range -> SQL_BIT");
+    }
+}
+
+#[test]
+fn bind_parameter_odbc2_numeric_c_ids_single_field_interval_deferred() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The reference defines exact-numeric -> single-field interval; the host
+    // defers that pair to HYC00, and the 2.x names reproduce the frozen state.
+    for (value_type, bytes, target) in [
+        (SQL_C_LONG, 42i32.to_le_bytes().to_vec(), SQL_INTERVAL_DAY),
+        (
+            SQL_C_SHORT,
+            42i16.to_le_bytes().to_vec(),
+            SQL_INTERVAL_MONTH,
+        ),
+        (
+            SQL_C_TINYINT,
+            42i8.to_le_bytes().to_vec(),
+            SQL_INTERVAL_HOUR,
+        ),
+    ] {
+        let mut param = FixedParam::raw(value_type, &bytes);
+        assert_eq!(
+            param.bind(stmt, target, 10, 0),
+            SQL_SUCCESS,
+            "bind C type {value_type} -> interval {target}"
+        );
+        assert_bound_rejected(&config, stmt, "HYC00", "deferred single-field interval");
+    }
+}
+
+#[test]
+fn bind_parameter_odbc2_numeric_c_id_multifield_interval_undefined() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // Footnote [a] limits the interval targets to the six single-field types,
+    // so a multi-field interval is not in the C to SQL: Numeric table.
+    let mut long = FixedParam::raw(SQL_C_LONG, &42i32.to_le_bytes());
+    assert_eq!(
+        long.bind(stmt, SQL_INTERVAL_DAY_TO_SECOND, 10, 0),
+        SQL_SUCCESS,
+        "bind SQL_C_LONG -> SQL_INTERVAL_DAY_TO_SECOND"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "SQL_C_LONG -> SQL_INTERVAL_DAY_TO_SECOND is undefined",
+    );
+}
+
+#[test]
+fn bind_parameter_odbc2_numeric_c_id_non_numeric_target_undefined() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // A date target is outside the C to SQL: Numeric table (07006).
+    let mut long = FixedParam::raw(SQL_C_LONG, &42i32.to_le_bytes());
+    assert_eq!(
+        long.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind SQL_C_LONG -> SQL_TYPE_DATE"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "SQL_C_LONG -> SQL_TYPE_DATE is undefined",
+    );
+}
+
+#[test]
+fn bind_parameter_odbc2_numeric_c_ids_are_known_c_types() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // 4, 5, and -6 are valid C data types at the ValueType position.
+    for (value_type, bytes) in [
+        (SQL_C_LONG, 42i32.to_le_bytes().to_vec()),
+        (SQL_C_SHORT, 42i16.to_le_bytes().to_vec()),
+        (SQL_C_TINYINT, 42i8.to_le_bytes().to_vec()),
+    ] {
+        let mut param = FixedParam::raw(value_type, &bytes);
+        assert_eq!(
+            param.bind(stmt, SQL_INTEGER, 10, 0),
+            SQL_SUCCESS,
+            "bind known C type {value_type}: {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_bound_success(stmt, "known numeric C type -> SQL_INTEGER");
+    }
+
+    // 3 and 6 are outside the known C set: the ValueType gate answers HY003.
+    for unknown in [3, 6] {
+        let mut param = FixedParam::raw(unknown, &42i32.to_le_bytes());
+        assert_eq!(
+            param.bind(stmt, SQL_INTEGER, 10, 0),
+            SQL_ERROR,
+            "bind unknown C type {unknown}"
+        );
+        expect_sqlstate(
+            SQL_HANDLE_STMT,
+            stmt,
+            "HY003",
+            &format!("ValueType {unknown}"),
+        );
+    }
+}
+
+#[test]
+fn bind_parameter_odbc2_value_overlap_reads_by_argument_position() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The value is read as the C type; the same number at the ParameterType
+    // position is the concise SQL type, and both readings convert.
+    let mut long = FixedParam::raw(SQL_C_LONG, &42i32.to_le_bytes());
+    assert_eq!(
+        long.bind(stmt, SQL_SMALLINT, 5, 0),
+        SQL_SUCCESS,
+        "bind (SQL_C_LONG, SQL_SMALLINT)"
+    );
+    assert_bound_success(stmt, "value overlap (4, SQL_SMALLINT)");
+
+    let mut short = FixedParam::raw(SQL_C_SHORT, &42i16.to_le_bytes());
+    assert_eq!(
+        short.bind(stmt, SQL_INTEGER, 10, 0),
+        SQL_SUCCESS,
+        "bind (SQL_C_SHORT, SQL_INTEGER)"
+    );
+    assert_bound_success(stmt, "value overlap (5, SQL_INTEGER)");
+
+    let mut tiny = FixedParam::raw(SQL_C_TINYINT, &42i8.to_le_bytes());
+    assert_eq!(
+        tiny.bind(stmt, SQL_TINYINT, 3, 0),
+        SQL_SUCCESS,
+        "bind (SQL_C_TINYINT, SQL_TINYINT)"
+    );
+    assert_bound_success(stmt, "value overlap (-6, SQL_TINYINT)");
 }
 
 #[test]
