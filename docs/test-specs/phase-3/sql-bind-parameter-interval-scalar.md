@@ -4,9 +4,11 @@ This is a spec-only fixture: it freezes the `SQLBindParameter` input conversion
 from the character C sources `SQL_C_CHAR` (1) and `SQL_C_WCHAR` (-8) to the
 thirteen concise SQL interval targets `SQL_INTERVAL_YEAR` (101) through
 `SQL_INTERVAL_MINUTE_TO_SECOND` (113). After the follow-up implements it, both
-character sources convert to all thirteen targets: a successful conversion is
-`SQL_SUCCESS`, a valid literal whose field does not fit the target precision is
-`22015`, and text that is not a valid interval literal is `22018`.
+character sources convert host-locally to all thirteen targets: a successful
+conversion yields the interval value (type, sign, and slots), a valid literal
+whose field does not fit the target precision is `22015`, and text that is not a
+valid interval literal is `22018`. The wire `Cell` has no interval variant, so
+the execute path answers `HYC00` for a converted (non-NULL) interval value.
 
 The exact-numeric C sources `SQL_C_STINYINT` (-26), `SQL_C_UTINYINT` (-28),
 `SQL_C_SSHORT` (-15), `SQL_C_USHORT` (-17), `SQL_C_SLONG` (-16),
@@ -28,11 +30,15 @@ defined pair in this slice to `HYC00`: `pair_is_deferred` (300) returns true for
 `pair_is_defined` (209) makes the exact-numeric and `SQL_C_NUMERIC` sources
 reach only a single-field interval target (`check_pair` at 316 applies
 `is_single_field_interval_sql_type` at 198), while the character source reaches
-all thirteen interval targets. `convert` (919) has no `TargetFamily::Interval`
-arm, so an interval target falls into the unsupported `_` arm. The follow-up
-removes only `Character -> Interval` from `pair_is_deferred`, adds the character
-literal decode and the `TargetFamily::Interval` arm in `convert`, and leaves the
-exact-numeric and `SQL_C_NUMERIC` deferral in place.
+all thirteen interval targets. `convert` (919) returns a wire `Cell`, and
+`value::Kind` has no interval variant (`proto/row.proto:22`), so a
+`TargetFamily::Interval` arm that returns a `Cell` cannot exist and an interval
+target falls into the unsupported `_` arm. The follow-up implements the
+character-to-interval contract host-locally: a decode/validate helper returns
+the interval value (type, sign, slots) or `22018`/`22015`, and the unit tests
+exercise it directly. A non-NULL value still has no wire representation, so the
+execute path stays `HYC00`; the exact-numeric and `SQL_C_NUMERIC` deferral is
+unchanged.
 
 The output-side `SQL_INTERVAL_STRUCT` parser already exists
 (`sdk/src/odbc/convert/interval.rs`, `text_to_fixed` at 98, `parse` at 118) and
@@ -687,8 +693,8 @@ types, so that overlap is out of scope here (the interval sibling freezes it).
 - **Null, default, and data at execution.** `SQL_NULL_DATA` is a NULL parameter
   with no buffer read (a null `ParameterValuePtr` is permitted);
   `SQL_DEFAULT_PARAM` is the existing `07S01`; a data-at-execution marker enters
-  the existing streaming path, and the assembled text enters the same literal
-  conversion at the final `SQLParamData`.
+  the existing streaming path, and the assembled text enters the same host-local
+  literal conversion at the final `SQLParamData`.
 - **No blank trimming for interval targets.** The C to SQL: Character page
   ignores leading and trailing blanks only "when character C data is converted
   to numeric, date, time, or timestamp SQL data"; interval is not in that list.
@@ -751,14 +757,16 @@ to SQL: Numeric. Exactly one family row applies per target.
 
 | C source family | Six single-field interval targets 101-106 | Seven multi-field interval targets 107-113 | Any other SQL type |
 | --- | --- | --- | --- |
-| Character 1, -8 | defined; the follow-up implements success, `22015` on a valid literal whose field overflows the target, `22018` on an invalid literal | defined; the follow-up implements the same three outcomes | governed by the parent spec's character table, not this file |
+| Character 1, -8 | defined; the follow-up implements the host-local conversion (success value, `22015` on a valid literal whose field overflows the target, `22018` on an invalid literal); a non-NULL execute stays `HYC00` until a wire representation exists | defined; the follow-up implements the same three host-local outcomes; a non-NULL execute stays `HYC00` | governed by the parent spec's character table, not this file |
 | Exact integer -26, -28, -15, -17, -16, -18, -25, -27 | defined but deferred; `HYC00` (unchanged) | `07006` (footnote [a]: interval precision is not a single field) | governed by the parent spec's exact-numeric rows, not this file |
 | `SQL_C_NUMERIC` 2 | defined but deferred; `HYC00` (unchanged) | `07006` (footnote [a]) | parent spec (the numeric C-struct sibling freezes the non-interval pairs) |
 | Approximate 7, 8; Bit -7; Binary -2; Date/Time/Timestamp 9/10/11 and 91/92/93; GUID -11 | `07006` (target not in the governing table) | `07006` | parent spec |
 | `SQL_C_DEFAULT` 99 | outside this slice; `HYC00` today | same | parent spec |
 
 `07006` is the undefined-pair state. `HYC00` is the deferral of a *defined*
-pair: the follow-up removes it for the character pair only. The exact-numeric
+pair: the follow-up implements the character pair's host-local conversion, but a
+non-NULL execute still answers `HYC00` because the wire `Cell` has no interval
+variant, so a wire representation is a separate deferred item. The exact-numeric
 and `SQL_C_NUMERIC` pairs in this slice stay `HYC00`, as do the other deferred
 families (the interval C sources, `SQL_C_GUID`, character-to-binary, and the
 non-interval `SQL_C_NUMERIC` pairs) until their own slices. `HYC00` is never a
@@ -781,27 +789,29 @@ Precedence, in order:
 3. **Family check.** A target not in the governing table is `07006`; the exact
    numeric and `SQL_C_NUMERIC` sources reach only a single-field target
    (footnote [a]) and stay deferred (`HYC00`). For the character source every
-   interval target is defined; the follow-up removes its `HYC00` deferral.
+   interval target is defined; the follow-up implements its host-local
+   conversion, but a converted non-NULL value has no wire variant (item 7).
    `07006` wins over `HYC00` for an undefined target even on a deferred source.
 4. **NULL.** On the defined character pair, `SQL_NULL_DATA` is a NULL parameter
    with no buffer read. On an undefined pair the family check still runs in
    `convert`, so `SQL_NULL_DATA` is `07006`.
-5. **Literal validity (`22018`).** With the defined, implemented character pair,
-   the text is parsed against the frozen grammar. Text that is not a valid
-   interval literal is `22018`: a missing `INTERVAL` keyword, a missing or
-   mismatched qualifier, a sign inside the quotes, malformed or missing
-   separators, a non-digit field, more or fewer fields than the qualifier
-   declares, a trailing field outside its Gregorian range, an implied or
-   declared precision too small for the literal's own value, and leading or
+5. **Literal validity (`22018`).** With the defined character pair, the
+   host-local conversion parses the text against the frozen grammar. Text that
+   is not a valid interval literal is `22018`: a missing `INTERVAL` keyword, a
+   missing or mismatched qualifier, a sign inside the quotes, malformed or
+   missing separators, a non-digit field, more or fewer fields than the
+   qualifier declares, a trailing field outside its Gregorian range, an implied
+   or declared precision too small for the literal's own value, and leading or
    trailing blanks.
 6. **Field precision (`22015`).** A valid literal whose field does not fit the
-   *target's* precision is `22015`: the leading field beyond 2 digits, or a
-   fraction beyond the target seconds precision (6, or `DecimalDigits` for a
-   seconds-bearing target). This is the split above, not a second
-   literal-validity test.
-7. **Success.** The host holds the converted interval value host-locally (see
-   "Frozen wire scope"); the wire has no interval value variant, so no frame
-   can carry it. A rejected conversion sends no frame either.
+   *target's* precision is `22015` in the host-local conversion: the leading
+   field beyond 2 digits, or a fraction beyond the target seconds precision (6,
+   or `DecimalDigits` for a seconds-bearing target). This is the split above,
+   not a second literal-validity test.
+7. **Success.** The host-local conversion helper yields the interval value (see
+   "Frozen wire scope"); a non-NULL execute answers `HYC00` because the wire has
+   no interval value variant, so no frame can carry it. A rejected conversion
+   (`22015`/`22018`) sends no frame either.
 
 There is no `22003` and no `01S07` in the numeric interval row; a value that
 does not fit a field is a truncation (`22015`), not a range error. `22015` and
@@ -867,15 +877,18 @@ exist for an interval target (see the descriptor section).
 
 ## Frozen wire scope
 
-`proto/row.proto` carries `Parameter.value` as a `Cell`, and `Cell`'s `Value`
-has integer, decimal, double, bit, text, timestamp, binary, date, and time kinds
-but no interval kind (`proto/row.proto:22`). A successful conversion to a
-concise interval SQL target has no wire representation, so every interval-target
-success row is a host-local Rust unit test for the follow-up. This fixture
-proposes no proto or wire change, and no protocol decision is required now. A
-rejected conversion sends no frame ("Data is sent to the data source only if
-SQL\_SUCCESS is returned"), so the error rows need no wire representation
-either.
+`Parameter` is in `proto/statement.proto:52`, and its `value` field (3) is a
+`Cell` (`proto/statement.proto:55`); `Cell` is at `proto/row.proto:13` and its
+`Value` (field 4) at `proto/row.proto:22`. `Value` has integer, decimal, double,
+bit, text, timestamp, binary, date, and time kinds but no interval kind.
+`convert` returns that wire `Cell`, so the character-to-interval execute path
+stays `HYC00` at the wire boundary: there is no `Cell` variant to carry a
+converted interval. Every interval-target success row is therefore a host-local
+Rust unit test for the follow-up; a wire representation is a separate deferred
+item. This fixture proposes no proto or wire change, and no protocol decision is
+required now. A rejected conversion sends no frame ("Data is sent to the data
+source only if SQL\_SUCCESS is returned"), so the error rows need no wire
+representation either.
 
 ## Scenarios (host-local conformance cases)
 
@@ -893,8 +906,8 @@ descriptor tests for the IPD read-back row) unless a row says otherwise.
 | `bind_parameter_interval_scalar_bind_gates` | `SQLBindParameter` | 1 | 106; 101 | oversized; -1 DD | text | oversized `ColumnSize` `HY104`; negative DD on 106 `HY104`, on 101 ignored (`SQL_SUCCESS`); `BufferLength` -1 `HY090` | no |
 | `bind_parameter_interval_scalar_ipd_length_and_leading_precision` | `SQLBindParameter`, `SQLGetDescField` | 1 | 103; 106 | 8/0; 5/0 | text | IPD record 1: `SQL_DESC_LENGTH` = `ColumnSize` (8 then 5); `SQL_DESC_DATETIME_INTERVAL_PRECISION` = 2 | no |
 | `bind_parameter_interval_scalar_ipd_seconds_precision` | `SQLBindParameter`, `SQLGetDescField` | 1 | 106; 110; 113; 101 | 8/3; 8/4; 8/2; 8/3 | text | IPD record 1 `SQL_DESC_PRECISION` = 3; 4; 2; 6 (DD 3 on 101 is ignored) | no |
-| `character_interval_literal_converts_to_all_thirteen_targets` | conversion | 1 | 101..113 | target display length / 0 | a valid full literal for each target | `Ok`; each target gets its interval value | host-local |
-| `wide_character_interval_literal_converts_like_ansi` | conversion | `SQL_C_WCHAR` (-8) | 101..113 | target display length / 0 | the same literals in UTF-16 (indicator in bytes) | `Ok`; same value as ANSI | host-local |
+| `character_interval_literal_converts_to_all_thirteen_targets` | conversion | 1 | 101..113 | display length (context table) / 6 for 106, 110, 112, 113; / 0 otherwise | `INTERVAL '1' YEAR`; `INTERVAL '1' MONTH`; `INTERVAL '1' DAY`; `INTERVAL '1' HOUR`; `INTERVAL '1' MINUTE`; `INTERVAL '1.5' SECOND`; `INTERVAL '1-2' YEAR TO MONTH`; `INTERVAL '1 2' DAY TO HOUR`; `INTERVAL '1 2:3' DAY TO MINUTE`; `INTERVAL '1 2:3:4.5' DAY TO SECOND`; `INTERVAL '1:2' HOUR TO MINUTE`; `INTERVAL '1:2:3.5' HOUR TO SECOND`; `INTERVAL '1:2.5' MINUTE TO SECOND` | `Ok`; each target gets its interval value (host-local; a non-NULL execute stays `HYC00`) | host-local |
+| `wide_character_interval_literal_converts_like_ansi` | conversion | `SQL_C_WCHAR` (-8) | 101..113 | display length (context table) / 6 for 106, 110, 112, 113; / 0 otherwise | the same thirteen literals in UTF-16 (indicator in bytes) | `Ok`; same value as ANSI (host-local; a non-NULL execute stays `HYC00`) | host-local |
 | `character_interval_literal_uses_its_indicator` | conversion | 1 | 101 | 32/0 | `SQL_NTS`; explicit length | `Ok`; the same value | host-local |
 | `character_interval_literal_requires_the_full_form` | conversion | 1 | 101 | 32/0 | `1`; `'1' YEAR`; `INTERVAL '1'`; `INTERVAL '1' MONTH` | `Err 22018` each | no |
 | `character_interval_literal_sign_is_outside_the_quotes` | conversion | 1 | 101 | 32/0 | `INTERVAL -'1' YEAR`; `INTERVAL '-1' YEAR` | `Ok`; sign 1, magnitude 1; `Err 22018` | host-local; no |
@@ -905,9 +918,9 @@ descriptor tests for the IPD read-back row) unless a row says otherwise.
 | `character_interval_literal_declared_precision_overflow_is_22015` | conversion | 1 | 101; 106; 106; 107 | 32/0 | `INTERVAL '123' YEAR(3)`; `INTERVAL '123.1' SECOND(3,1)`; `INTERVAL '1.1234567' SECOND(2,7)`; `INTERVAL '123-01' YEAR(3) TO MONTH` | `Err 22015` each (valid literal, target leading 2 / seconds 6) | no |
 | `character_interval_literal_fits_the_target_precision` | conversion | 1 | 106; 106 | 32/4; 32/3 | `INTERVAL '1.1234' SECOND(2,4)` with DD 4; the same literal with DD 3 | `Ok`; `Err 22015` | host-local; no |
 | `character_interval_column_size_is_not_a_conversion_bound` | conversion | 1 | 101 | 0/0; 1/0 | `INTERVAL '1' YEAR` | `Ok` each; no `22001` | host-local |
-| `character_interval_null_data_is_a_null_parameter` | conversion | 1 | 101 (defined); `SQL_REAL` (undefined) | 32/0 | `SQL_NULL_DATA`; null value pointer | defined: NULL `Cell`; undefined: `Err 07006` | defined: host-local; undefined: no |
-| `interval_scalar_default_param_is_07s01` | conversion | 1 | 101; `SQL_REAL` | 32/0 | `SQL_DEFAULT_PARAM` | `Err 07S01` each (the default check precedes the family check) | no |
-| `character_interval_data_at_execution_runs_the_pair_check` | `SQLExecDirect`, `SQLParamData`, `SQLPutData` | 1 | 101 (defined); `SQL_REAL` (undefined) | 32/0 | `SQL_DATA_AT_EXEC`, then the literal | defined: `SQL_NEED_DATA`; the assembled literal passes the pair check and the host-local conversion (no mock execute success); undefined: `Err 07006` at the final `SQLParamData`, no frame | defined: host-local; undefined: no |
+| `character_interval_null_data_is_a_null_parameter` | conversion | 1 | 101 (defined); `SQL_GUID` (-11) (undefined) | 32/0 | `SQL_NULL_DATA`; null value pointer | defined: NULL `Cell` (`SQL_SUCCESS`); undefined: `Err 07006` | defined: host-local; undefined: no |
+| `interval_scalar_default_param_is_07s01` | conversion | 1 | 101; `SQL_GUID` (-11) | 32/0 | `SQL_DEFAULT_PARAM` | `Err 07S01` each (the default check precedes the family check) | no |
+| `character_interval_data_at_execution_runs_the_pair_check` | `SQLExecDirect`, `SQLParamData`, `SQLPutData` | 1 | 101 (defined); `SQL_GUID` (-11) (undefined) | 32/0 | `SQL_DATA_AT_EXEC`, then the literal | defined: `SQL_NEED_DATA`; the assembled literal passes the pair check and the host-local conversion (`22018`/`22015` on an invalid/overflowing literal); a non-NULL execute stays `HYC00` (no mock execute success); undefined: `Err 07006` at the final `SQLParamData`, no frame | defined: host-local; undefined: no |
 | `exact_numeric_interval_is_deferred_or_undefined` | conversion | -16; 2; each of -26/-28/-15/-17/-16/-18/-25/-27 | 101; 110 | 32/0 | a fixed value; a 19-byte struct | 101: `Err HYC00` each (defined-but-deferred); 110: `Err 07006` each | no |
 | `approximate_bit_binary_temporal_guid_to_interval_is_07006` | conversion | 7, 8, -7, -2, 9, 10, 11, 91, 92, 93, -11 | 101 | 32/0 | one value each | `Err 07006` each | no |
 
@@ -915,8 +928,9 @@ descriptor tests for the IPD read-back row) unless a row says otherwise.
 
 The Return and SQLSTATE columns are the reference's conversion outcomes. For a
 non-NULL interval value the host holds the converted value host-locally (the
-wire has no interval variant), so the success row is a conversion assertion,
-not a mock execute.
+wire has no interval variant), so the success row is a host-local conversion
+assertion, not a mock execute; an execute of such a value answers `HYC00` until
+a wire representation exists.
 
 | Call | Return | SQLSTATE | Source |
 | --- | --- | --- | --- |
@@ -927,17 +941,18 @@ not a mock execute.
 | `SQLBindParameter(..., DecimalDigits < 0)` on any other interval target | `SQL_SUCCESS` | — | ignored; `SQL_DESC_PRECISION` stays 6 |
 | IPD record read after a character bind, `SQL_DESC_LENGTH` and `SQL_DESC_DATETIME_INTERVAL_PRECISION` | — | — | `SQL_DESC_LENGTH` = `ColumnSize`; `SQL_DESC_DATETIME_INTERVAL_PRECISION` = 2 |
 | IPD record read after a character bind, `SQL_DESC_PRECISION` | — | — | 6 by default; `DecimalDigits` for 106/110/112/113 only |
-| execute character data to 101..113, valid literal, no field exceeds the target precision | `SQL_SUCCESS` | — | C to SQL: Character interval row, first test |
-| execute character data to an interval target, valid literal whose field exceeds the target precision | `SQL_ERROR` | `22015` | interval row, second test; literal validity decides the target-precision split |
-| execute character data to an interval target, not a valid interval literal | `SQL_ERROR` | `22018` | interval row, third test; includes bare text, a missing or mismatched qualifier, an inside-quote sign, an implied/declared literal precision that is too small, a calendar-invalid trailing field, and blanks |
+| host-local conversion of character data to 101..113, valid literal, no field exceeds the target precision | `Ok`; interval value | — | C to SQL: Character interval row, first test; the success is host-local because the wire has no interval variant |
+| execute character data to an interval target with a valid literal that fits the target precision (a converted interval value) | `SQL_ERROR` | `HYC00` | the wire `Cell` has no interval variant; a wire representation is a separate deferred item. An invalid or overflowing literal is `22018`/`22015` before this boundary. |
+| host-local conversion of character data to an interval target, valid literal whose field exceeds the target precision | `SQL_ERROR` | `22015` | interval row, second test; literal validity decides the target-precision split |
+| host-local conversion of character data to an interval target, not a valid interval literal | `SQL_ERROR` | `22018` | interval row, third test; includes bare text, a missing or mismatched qualifier, an inside-quote sign, an implied/declared literal precision that is too small, a calendar-invalid trailing field, and blanks |
 | execute an exact integer or `SQL_C_NUMERIC` source to 101..106 | `SQL_ERROR` | `HYC00` | defined-but-deferred; unchanged by the follow-up |
 | execute an exact integer or `SQL_C_NUMERIC` source to 107..113 | `SQL_ERROR` | `07006` | footnote [a]: interval precision is not a single field |
 | execute an approximate, bit, binary, date, time, timestamp, or GUID source to any interval target | `SQL_ERROR` | `07006` | target not in the governing table |
-| execute character data with `SQL_NTS` or an explicit length | `SQL_SUCCESS` | — | the indicator is the data length |
-| execute with `SQL_NULL_DATA` on the character interval pair | `SQL_SUCCESS`; NULL parameter | — | family check precedes the NULL value |
+| host-local conversion with `SQL_NTS` or an explicit length | `Ok`; interval value | — | the indicator is the data length |
+| execute with `SQL_NULL_DATA` on the character interval pair | `SQL_SUCCESS`; NULL parameter | — | family check precedes the NULL value; a NULL `Cell` is representable on the wire |
 | execute with `SQL_NULL_DATA` on an undefined pair | `SQL_ERROR` | `07006` | family check precedes the NULL value |
 | execute with `SQL_DEFAULT_PARAM` | `SQL_ERROR` | `07S01` | existing frozen rule |
-| data-at-execution to the character interval pair | `SQL_NEED_DATA`; then the assembled literal converts host-locally | — | existing streaming path; no mock execute success because the wire carries no interval value |
+| data-at-execution to the character interval pair | `SQL_NEED_DATA`; then the assembled literal converts host-locally; a converted non-NULL value stays `HYC00` at the wire, while an invalid or overflowing literal is `22018`/`22015` | — | existing streaming path; no mock execute success because the wire carries no interval value |
 | data-at-execution to an undefined pair | `SQL_ERROR` | `07006` | family check at the final `SQLParamData` |
 
 ## Host-local test contract
@@ -955,23 +970,24 @@ read-back rows also exercise the descriptor tests. Cite the real helpers:
 The character tests need a wide-source helper, as the character-binary sibling
 notes: either `character_binding_as(value_type, ...)` or a
 `wide_character_binding` that sets `value_type = SQL_C_WCHAR` and a UTF-16 byte
-buffer whose indicator is in bytes. Because the wire has no interval value
-variant, the success rows assert the host-local converted interval value through
-the module-private `convert` (or an equivalent host-local accessor), never
-through a wire `Cell` kind; the error rows assert `ConvertError::sql_state`
+buffer whose indicator is in bytes. Because `convert` returns a wire `Cell` with
+no interval variant, the success rows assert the host-local converted interval
+value through the new module-private decode/validate helper directly, never
+through `convert` or a wire `Cell` kind; the error rows assert the helper's
+`ConvertError::sql_state` (`22015`/`22018`), and the undefined-pair `07006`
 through `materialize_one`.
 
 The existing tests the follow-up must update:
 
 - `undefined_and_deferred_pairs_follow_the_family_check` (`parameter.rs:3869`):
   its character-to-interval assertion currently asserts `HYC00`; the follow-up
-  changes it to the implemented success/`22015`/`22018` behavior. The numeric,
+  changes it to the host-local success/`22015`/`22018` behavior. The numeric,
   GUID, and character-to-binary blocks in the same test are unchanged.
 - `interval_and_guid_family_boundaries_follow_the_tables` (`parameter.rs:3903`):
   it currently asserts `HYC00` for `SQL_C_SLONG -> SQL_INTERVAL_YEAR`; that
   exact-numeric pair stays `HYC00`, so the assertion is unchanged. Add the
-  character success/`22015`/`22018` assertions here and the IPD read-back
-  assertions.
+  character host-local success/`22015`/`22018` assertions here and the IPD
+  read-back assertions.
 - `bit_to_interval_is_undefined` (`parameter.rs:3975`) is unchanged; it guards
   the bit-source side and the C to SQL: Bit table has no interval row.
 - Integration tests in
@@ -984,19 +1000,21 @@ The existing tests the follow-up must update:
   `bind_parameter_interval_sources_reject_approximate_and_multi_field_exact_targets`
   (2071) is an interval *source* test and stays. No integration success case is
   added: the wire has no interval value variant, so an execute-against-mock
-  interval-target success cannot be modeled (see "Frozen wire scope").
+  interval-target success cannot be modeled and a non-NULL execute stays
+  `HYC00` (see "Frozen wire scope").
 - The parent-spec deferred rows ("character sources to the binary and interval
   SQL targets" and "exact numeric sources to the single-field interval SQL
   targets") stay as written until this follow-up lands; this spec does not edit
-  the parent. The follow-up resolves only the character row; the exact-numeric
-  row remains deferred.
+  the parent. The follow-up implements the character row host-locally; the
+  exact-numeric row remains deferred.
 
 ## Replay plan
 
 - **DriverApi methods needed:** none new. `bind_parameter`, `exec_direct`,
   `param_data`/`put_data`, and `expect_sqlstate` exist. The follow-up adds the
-  character literal decode, three IPD field values, and a host interval value;
-  no entrypoint, wire message, wide form, or mock change.
+  host-local character literal decode/validate helper, three IPD field values,
+  and a host interval value; the execute path stays `HYC00`, and there is no
+  entrypoint, wire message, wide form, or mock change.
 - **Replay test location and scenario filter:** `mod tests` of
   `sdk/src/odbc/convert/parameter.rs`, extended with a wide-source helper, plus
   the descriptor read-back tests. The data-at-execution defined and undefined
@@ -1012,18 +1030,21 @@ The existing tests the follow-up must update:
   case. No capture is possible (see "Capture evidence and the no-capture rule").
 - **Per-case outcome:** green today: every bind-gate row, every `07006` row,
   the exact-numeric/`SQL_C_NUMERIC` `HYC00` row (the deferral is unchanged by
-  the follow-up), `07S01`, and the undefined-pair NULL and data-at-execution
-  rows. Red today with `HYC00` and green in the follow-up: every character
-  conversion row (success, `22015`, `22018`), the character-pair NULL and
-  data-at-execution rows, and the IPD read-back rows (the follow-up adds the
-  `SQL_DESC_LENGTH` mapping, the default leading precision, and the seconds
-  precision, including the kind-aware identifier-26 read).
+  the follow-up), `07S01`, the non-NULL execute `HYC00` behavior (today's
+  unsupported `_` arm and unchanged by the follow-up), and the undefined-pair
+  NULL and data-at-execution rows. Red today with `HYC00` and green in the
+  follow-up: the host-local character conversion rows (success value, `22015`,
+  `22018`), the character-pair NULL and data-at-execution rows, and the IPD
+  read-back rows (the follow-up adds the `SQL_DESC_LENGTH` mapping, the default
+  leading precision, and the seconds precision, including the kind-aware
+  identifier-26 read).
 - **Assertions:** a successful conversion asserts `Ok` and the exact host-local
   interval value (type code, sign, and slots) through the module-private
-  `convert`; a rejected conversion asserts `Err` and the expected `sql_state`;
-  the NULL case asserts the `Cell` from `parameter_values` has `null == true`
-  with no value. No mock frame is asserted for an interval-target success
-  because the wire carries no interval value.
+  decode/validate helper (not `convert`, which returns a wire `Cell`); a
+  rejected conversion asserts `Err` and the expected `sql_state`; the NULL case
+  asserts the `Cell` from `parameter_values` has `null == true` with no value.
+  No mock frame is asserted for an interval-target success because the wire
+  carries no interval value.
 - **Mock observability:** none for interval-target success. A rejected
   conversion sends no frame, and the existing `config.reported()` unchanged
   assertion covers it. The mock's `parameter_literal`
@@ -1039,16 +1060,20 @@ The existing tests the follow-up must update:
 
 - **(a) Character sources convert to all thirteen interval targets.** C to SQL:
   Character's "All SQL interval types" row gives the character sources all
-  thirteen targets; the follow-up implements success, `22015`, and `22018`
-  there. The exact numeric and `SQL_C_NUMERIC` sources reach only the six
+  thirteen targets; the follow-up implements the host-local conversion there
+  (success value, `22015`, `22018`), and a non-NULL execute stays `HYC00`
+  because the wire has no interval variant. The exact numeric and
+  `SQL_C_NUMERIC` sources reach only the six
   single-field targets and stay defined-but-deferred: `HYC00` for 101..106 and
   `07006` for 107..113 (footnote [a]; `check_pair` in
   `sdk/src/odbc/convert/parameter.rs`). The approximate, bit, binary, date,
   time, timestamp, and GUID sources are absent from both tables, so they are
   `07006`.
 - **(b) `07006` is undefined; `HYC00` is the deferral of a defined pair.** The
-  follow-up makes the character interval pair implemented, so it no longer
-  answers `HYC00`. The exact-numeric and `SQL_C_NUMERIC` interval pairs stay
+  follow-up implements the character pair's host-local conversion, but a
+  non-NULL execute still answers `HYC00` because the wire `Cell` has no interval
+  variant; a wire representation is a separate deferred item. The exact-numeric
+  and `SQL_C_NUMERIC` interval pairs stay
   deferred, as do the other deferred families (interval C sources, GUID,
   character-to-binary, non-interval `SQL_C_NUMERIC`) until their own slices.
   `HYC00` is never a substitute for `07006`.
@@ -1096,12 +1121,13 @@ The existing tests the follow-up must update:
   screens it. A data-at-execution marker enters the existing streaming path, and
   the assembled text reaches `input_from_bytes`, where the same family check
   applies. Then an undefined pair is `07006` and a deferred pair is `HYC00`;
-  only a defined, implemented character pair reaches literal validity (`22018`)
-  and field precision (`22015`).
+  only a defined character pair reaches the host-local literal validity
+  (`22018`) and field precision (`22015`).
 - **(k) Host-local success; no wire change.** The wire has no interval value
-  variant, so an interval-target success is proven host-locally; this fixture
-  proposes no proto change. Data-at-execution enters the same conversion at the
-  final `SQLParamData`, after the family check; a rejected pair sends no frame.
+  variant, so an interval-target success is proven host-locally and a non-NULL
+  execute stays `HYC00`; this fixture proposes no proto change.
+  Data-at-execution enters the same conversion at the final `SQLParamData`,
+  after the family check; a rejected pair sends no frame.
 
 ## Recorded notes
 
@@ -1125,13 +1151,19 @@ reviewer and for the numeric C-struct slice; it is not an open question.
   parameter targets at bind with `HYC00` and ODBC Driver 18 renders interval C
   values in the frozen literal form; see "Capture evidence and the no-capture
   rule". No baseline scenario can pin this pair.
-- **Wire scope.** `proto/row.proto` carries `Parameter.value` as a `Cell` with no
-  interval variant; interval-target success rows are host-local unit tests and
-  this fixture proposes no proto or wire change.
-- **The existing `HYC00` assertions.** The two unit tests named in "Host-local
-  test contract" currently assert the deferral for the character pair; the
-  follow-up updates the character assertion and leaves the exact-numeric and
-  GUID assertions in place. This fixture changes no test code.
+- **Wire scope.** `Parameter` is in `proto/statement.proto:52` and its `value`
+  field is a `Cell` (`proto/statement.proto:55`); `Cell`/`Value` are in
+  `proto/row.proto:13` and `:22` with no interval variant. Interval-target
+  success rows are host-local unit tests, and this fixture proposes no proto or
+  wire change.
+- **The existing `HYC00` assertions.** Only
+  `undefined_and_deferred_pairs_follow_the_family_check` (`parameter.rs:3869`)
+  asserts the deferral for the character pair (the character-to-interval
+  `HYC00` block at 3892-3899); the follow-up updates that assertion.
+  `interval_and_guid_family_boundaries_follow_the_tables` (`:3903`) asserts the
+  `SQL_C_SLONG -> SQL_INTERVAL_YEAR` deferral (exact numeric), which is
+  unchanged. The GUID and character-to-binary assertions in both tests stay in
+  place. This fixture changes no test code.
 - **Identifier-26 collision.** `SQL_DESC_DATETIME_INTERVAL_PRECISION` shares 26
   with `SQL_DESC_ROWS_PROCESSED_PTR`; the follow-up must resolve it kind-aware
   for the IPD read-back (see the descriptor section and the 2026-12-06
