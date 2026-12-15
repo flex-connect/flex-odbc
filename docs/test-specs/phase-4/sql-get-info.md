@@ -703,6 +703,239 @@ is `Size`; 170 is plain `Integer`; 171 is `Text`. No omission was found, so
 this slice adds no `defined_format()` change beyond the capability values
 themselves.
 
+## Per-driver ODBCINST override
+
+This slice adds a host-local, per-driver override for the values the host
+answers itself without the sidecar. It is configuration only: no wire change,
+no sidecar change, no new SQL Server capture, and no `test-data/expected` edit.
+The [SQLGetInfo
+reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
+describes no configuration-supplied value mechanism, so validation and
+fallback are explicitly driver-defined; the rules below are the frozen
+contract, not a deviation from the reference.
+
+### Precedence
+
+One chain, highest first:
+
+1. **Per-driver `ODBCINST.INI` override** - a `SqlGetInfo.<InfoTypeName>`
+   value on the resolved driver key (this slice).
+2. **Host built-in default** - the driver identity values and the capability
+   defaults table above (the current `host_value`/`capability_value` answers).
+3. **Connector-side `SQLGetInfo` override** - last resort, implemented in
+   flex-powerbi-connector outside this repository; the host never sees it.
+
+The override replaces only the value. It never changes the InfoType's
+classification or output format, never crosses the process boundary, and when
+absent or unappliable reports (2) exactly as today.
+
+### Registry spelling
+
+- One string value per overridden InfoType on the same resolved driver key the
+  transport configuration comes from. The value name is
+  `SqlGetInfo.<InfoTypeName>`, where `<InfoTypeName>` is the ODBC InfoType name
+  including its `SQL_` prefix, for example `SqlGetInfo.SQL_GROUP_BY`.
+- The `SqlGetInfo.` prefix and the InfoType name match ASCII
+  case-insensitively (`sqlgetinfo.sql_group_by` is the same override; Windows
+  registry value names are themselves case-insensitive).
+- The value is a string (`REG_SZ`, or `REG_EXPAND_SZ` with `%VAR%` expanded by
+  the host, matching the driver-key type rule). An empty value counts as
+  absent, as for every other driver-key value. A non-string type, or a value
+  name that does not begin with `SqlGetInfo.`, is not an override.
+- `<InfoTypeName>` is matched against the **host-owned (overridable)
+  InfoType set** - the `is_host_owned` values, that is `host_value`'s set -
+  including that set's ODBC 2.0 aliases (for example `SQL_ACTIVE_STATEMENTS`
+  1, `SQL_QUALIFIER_TERM` 42, `SQL_QUALIFIER_LOCATION` 114,
+  `SQL_QUALIFIER_NAME_SEPARATOR` 41, and `SQL_QUALIFIER_USAGE` 92). A name
+  outside that set - an undefined name, a numeric id, a name without the
+  `SQL_` prefix, a value symbol such as `SQL_CL_START`, or a defined but
+  non-host-owned name such as `SQL_DBMS_NAME` or `SQL_TXN_CAPABLE` - is not an
+  override name and is treated like an unknown name (ignored).
+
+### Payload formats
+
+The payload is decoded at the format the InfoType already names in the Defined
+InfoTypes table (`defined_format`):
+
+| Format | Accepted text | Host-owned examples |
+|---|---|---|
+| Y/N character | exactly `Y` or `N` (uppercase) | `SQL_COLUMN_ALIAS`, `SQL_ORDER_BY_COLUMNS_IN_SELECT`, `SQL_CATALOG_NAME` |
+| other character | the literal text, used verbatim | `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`, `SQL_ODBC_VER`, `SQL_IDENTIFIER_QUOTE_CHAR`, `SQL_CATALOG_NAME_SEPARATOR`, `SQL_CATALOG_TERM`, `SQL_SCHEMA_TERM`, `SQL_TABLE_TERM` |
+| `SQLUSMALLINT` | one or more ASCII decimal digits, no sign, whitespace, or `0x`; value 0-65535 | InfoType 1, `SQL_GROUP_BY`, the max-column and max-name lengths, `SQL_CATALOG_LOCATION`, `SQL_MAX_IDENTIFIER_LEN` |
+| `SQLUINTEGER` | the same decimal form; value 0-4294967295 | `SQL_GETDATA_EXTENSIONS` and the capability bitmask/plain-value rows |
+| `SQLULEN` | the same decimal form; value 0-2^64-1 | none today: no host-owned InfoType is `SQLULEN`, so the arm exists for format completeness and a name resolving to a non-host-owned `SQLULEN` type is ignored by scope |
+
+A numeric text with a leading `+`/`-`, surrounding whitespace, `0x`, a letter,
+or a value outside the C width is malformed. Leading zeros are accepted. A Y/N
+override of any other text (including lowercase `y`/`n`, `yes`, or `1`) is
+malformed. Numeric values are not validated against the InfoType's enumerated
+value set (for example `SQL_GROUP_BY` accepts any `SQLUSMALLINT`); the operator
+owns semantic correctness.
+
+### Scope
+
+The override applies only to the InfoTypes the host answers itself without the
+sidecar: the `is_host_owned` set returned by `host_value` - `SQL_DRIVER_NAME`,
+`SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`, `SQL_ODBC_VER`,
+`SQL_MAX_CONCURRENT_ACTIVITIES` / `SQL_ACTIVE_STATEMENTS` (one ABI value),
+`SQL_GETDATA_EXTENSIONS`, and the capability group.
+
+It does **not** apply to:
+
+- `SQL_DBMS_NAME`/`SQL_DBMS_VER`, which the sidecar forwards;
+- the connection-scoped cursor values that depend on the hello bits:
+  `SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`, the cursor-attribute pairs,
+  `SQL_FETCH_DIRECTION`, `SQL_STATIC_SENSITIVITY`, `SQL_ROW_UPDATES`, and
+  `SQL_CURSOR_COMMIT_BEHAVIOR`/`SQL_CURSOR_ROLLBACK_BEHAVIOR`.
+
+A name outside the host-owned set is ignored (built-in behavior, unchanged),
+whether the name is defined-but-non-host-owned or unknown.
+
+### Availability
+
+- The override map is read at `SQLAllocHandle(SQL_HANDLE_ENV)` as part of the
+  same `DriverConfig` load that resolves the transport configuration, so it is
+  known before `SQLConnect`. It is read once per environment; a later registry
+  edit affects only a later environment.
+- An environment whose configuration loads and then fails to establish (for
+  example `08001`) keeps its override map. A host-only environment created
+  because discovery failed (`IM002`/`IM001`) has no loaded configuration and no
+  override map and reports the built-in values. An override value is not
+  connection configuration: a key whose only values are `SqlGetInfo.*` is
+  still `IM002`.
+- The override follows the replaced value's availability and changes nothing
+  else: host-owned values answer on an allocated-but-never-connected DBC (the
+  Windows DM probe path); after a later disconnect the existing `08003` rule
+  applies, except for `SQL_ODBC_VER`. The override never relaxes the connection
+  rule, the C-width/`HY090`/truncation rules, or the `HY096`/`HYC00` range
+  rules.
+- `SQLGetInfoW` shares this host path: the same override supplies the same
+  value, written as UTF-16LE with byte-counted `BufferLength`/
+  `StringLengthPtr` for character output and at the InfoType's ANSI width for
+  numeric output.
+
+### Validation and fallback
+
+Validation is driver-defined (the reference is silent). An override that
+cannot be applied is ignored and the built-in host default is reported: no
+SQLSTATE, no diagnostic record, and no connection failure. The cases are:
+
+- unknown/undefined InfoType name;
+- a defined but non-host-owned InfoType name (forwarded or cursor value);
+- a numeric payload that is unparsable, signed, spaced, `0x`-prefixed, or
+  outside the InfoType's C width;
+- a Y/N payload other than exact `Y`/`N`;
+- an empty value (absent, per the driver-key rule);
+- a non-string registry type;
+- two alias spellings resolving to one InfoType where any spelling is
+  malformed or their values disagree (ambiguous).
+
+All spellings that resolve to one InfoType are parsed together: if every one
+parses and they are equal, that value applies; otherwise the built-in default
+applies. Different InfoTypes are independent.
+
+### Implementation touch points
+
+- `sdk/src/config.rs`: enumerate the driver key's `SqlGetInfo.` values (with a
+  registry value-enumeration helper behind `sdk/src/platform.rs` if needed),
+  parse the name to an InfoType and the payload at its format, and keep the
+  result out of `has_any_connection_value` so an override never makes an
+  otherwise empty key usable.
+- `sdk/src/odbc/info.rs`: the name table for the host-owned (overridable)
+  InfoType set plus its ODBC 2.0 aliases, the host-owned scope filter, the
+  precedence apply, and the malformed/ambiguous fallback;
+  `host_value`/`capability_value` stay the built-in default.
+- `sdk/src/odbc/handles/env.rs`: store the parsed override map on
+  `Environment` at allocation and expose it to `info::get_info`.
+- `sdk/src/odbc/ffi/`: no behavior change beyond reading the resolved value;
+  `SQLGetInfo` and `SQLGetInfoW` keep their existing availability and output
+  rules.
+- `sdk/abi-tests/tests/connect.rs`: the fixture tests below.
+
+### Required tests
+
+**Host unit tests** (`sdk/src/config.rs`, `sdk/src/odbc/info.rs`):
+
+1. `sqlgetinfo_name_parses_to_info_type` - every **host-owned** InfoType name
+   and its ODBC 2.0 aliases map to its numeric InfoType; an unknown name, a
+   numeric id, a name without `SQL_`, `SQL_CL_START`, and representative
+   defined-but-non-host-owned names (`SQL_DBMS_NAME`, `SQL_TXN_CAPABLE`,
+   `SQL_ROW_UPDATES`) do not parse to an override.
+2. `sqlgetinfo_name_and_prefix_match_ascii_case_insensitively` -
+   `sqlgetinfo.sql_group_by` and `SQLGETINFO.SQL_GROUP_BY` apply.
+3. `numeric_payload_parses_at_the_information_type_width` - `SQLUSMALLINT`
+   0/65535, `SQLUINTEGER` 0/4294967295, and the `SQLULEN` arm (helper level)
+   parse; leading zeros are accepted.
+4. `numeric_payload_outside_the_width_is_malformed` - 65536 for a
+   `SQLUSMALLINT` InfoType and 4294967296 for a `SQLUINTEGER` InfoType.
+5. `malformed_numeric_payloads_fall_back` - `abc`, `-1`, ` 1`, `1 `, `0x10`,
+   `+1`, and an empty value each leave the built-in value.
+6. `yes_no_payload_accepts_only_uppercase_y_or_n` - `Y`/`N` apply; `y`, `n`,
+   `yes`, `1`, and empty leave the built-in value.
+7. `character_payload_is_literal_text` - a non-empty literal replaces
+   `SQL_CATALOG_TERM`/`SQL_DRIVER_ODBC_VER`; an empty value is absent.
+8. `override_takes_precedence_over_the_capability_default` - `SQL_GROUP_BY` 1
+   (not 3), `SQL_MAX_COLUMNS_IN_SELECT` 100 (not 255), `SQL_STRING_FUNCTIONS`
+   0 (not 6225), `SQL_COLUMN_ALIAS` `"N"` (not `"Y"`), `SQL_CATALOG_TERM`
+   `"katalog"` (not `"catalog"`).
+9. `absent_override_keeps_every_built_in_value` - an empty map reports the
+   current identity, alias, and 57 capability values unchanged.
+10. `non_host_owned_names_are_ignored` - the parser returns no override for
+    `SQL_DBMS_NAME`, `SQL_ROW_UPDATES`, `SQL_SCROLL_OPTIONS`, `SQL_TXN_CAPABLE`,
+    and `SQL_CURSOR_COMMIT_BEHAVIOR` (it does not need to recognize them as
+    defined); a connected path still returns the built-in value for each.
+11. `conflicting_alias_spellings_fall_back` -
+    `SqlGetInfo.SQL_MAX_CONCURRENT_ACTIVITIES=2` with
+    `SqlGetInfo.SQL_ACTIVE_STATEMENTS=3` reports 1; equal 2/2 reports 2; the
+    same for `SQL_CATALOG_TERM`/`SQL_QUALIFIER_TERM` (built-in `"catalog"` vs
+    equal text). A malformed spelling in the pair also falls back.
+12. `override_resolves_on_an_allocated_but_unconnected_dbc` - with the map
+    installed on an environment whose DBC was never connected, `get_info`
+    returns the override for `SQL_GROUP_BY`, `SQL_DRIVER_ODBC_VER`, and
+    `SQL_ODBC_VER`.
+13. `override_does_not_change_the_output_format` - a `SQL_GROUP_BY` override is
+    still `SmallInt` (2-byte width) and a character override is still `Text`;
+    `numeric_width` is unchanged.
+
+**ABI tests** (`sdk/abi-tests/tests/connect.rs`, under
+`FLEX_ODBC_ODBCINST_ROOT` via `DriverConfigFixture::with_sidecar`, with every
+`set(...)` before the `SQLAllocHandle(ENV)`):
+
+14. `get_info_override_changes_the_reported_value` -
+    `set("SqlGetInfo.SQL_GROUP_BY", "1")`; the allocated-but-unconnected DBC
+    returns `SQL_SUCCESS`, a 2-byte `1`, and `StringLengthPtr` 2 (not 3).
+15. `get_info_absent_override_keeps_the_default` - no `SqlGetInfo.*` value;
+    `SQL_MAX_COLUMNS_IN_SELECT` returns 255.
+16. `get_info_malformed_override_reports_the_default` -
+    `set("SqlGetInfo.SQL_MAX_COLUMNS_IN_SELECT", "not-a-number")` returns 255;
+    a second sub-case `"65536"` also returns 255.
+17. `get_info_override_is_visible_before_connect_and_in_the_wide_form` -
+    `set("SqlGetInfo.SQL_DRIVER_ODBC_VER", "03.60")`; the allocated-but-never-
+    connected DBC answers `SQLGetInfo` with exact bytes `"03.60"` and length 5,
+    and `SQLGetInfoW` with UTF-16LE `"03.60"` and `StringLengthPtr` 10.
+18. `get_info_override_does_not_relax_the_connection_rule` - with
+    `set("SqlGetInfo.SQL_GROUP_BY", "1")` and
+    `set("SqlGetInfo.SQL_ODBC_VER", "override")`: before connect both answer;
+    after connect and a later `SQLDisconnect`, `SQL_GROUP_BY` is
+    `SQL_ERROR`/`08003` while `SQL_ODBC_VER` still returns `"override"`.
+
+### Fixture and replay impact
+
+No `ScenarioDefinition` is added to
+`tools/sqlserver-baseline/Scenarios/`, no `REQUIRED_SCENARIOS` entry changes,
+and `test-data/expected/function-baselines.json`/`query-baselines.json` and
+the CSV views are untouched: this is host-local configuration with no SQL
+Server capture and no sidecar value. No baseline capture is run. The replay
+harness sets no `SqlGetInfo.*` value, so the existing 57 capability scenarios
+and every earlier `SQLGetInfo` scenario keep their built-in values and stay
+green; `PENDING_REPLAY` is unchanged (`get_info_reserved_undefined_info_type`
+stays the permanent reference-over-capture entry), and
+`replayable_scenarios_are_the_expected_set` does not change.
+
+The sidecar hello capability advertisement for these overrides is DEFERRED:
+this slice changes no proto, mock, server crate, sample, or `PROTOCOL_VERSION`;
+the architect records the deferral in `docs/deferred.md`.
+
 ## Scenarios
 
 All scenarios live in `tools/sqlserver-baseline/Scenarios/InfoScenarios.cs`
@@ -1278,6 +1511,10 @@ capture cannot portably assert:
   `BufferLength` on character output with a non-null `InfoValuePtr` ->
   `SQL_ERROR`/`HY090` (numeric output and a null `InfoValuePtr` ignore it);
   null connection handle -> `SQL_INVALID_HANDLE`.
+- **Per-driver `SqlGetInfo.*` override.** Enumerated in "Per-driver ODBCINST
+  override - Required tests" above. It adds no capture, scenario, or
+  `PENDING_REPLAY` change; the assertions in this section are unchanged because
+  the test fixtures set no override value.
 
 ### InfoType catalog audit (InfoTypes 110-173)
 
@@ -1452,3 +1689,10 @@ the Scenarios, Expected-outcomes, and Replay-plan sections above.
   are already defined from #682 and none of the 181 catalog rows is
   misclassified. Catalog size 181, matching the test count. InfoType 180 stays
   outside the catalog and answers `HY096`.
+- **Per-driver `SqlGetInfo.*` overrides have no SQL Server capture.** This is
+  host-local configuration; the reference page describes no configuration
+  override, so validation and fallback are explicitly driver-defined and frozen
+  in "Per-driver ODBCINST override" above. There is no scenario, no
+  `PENDING_REPLAY` change, and no baseline edit. The sidecar hello capability
+  advertisement is deferred (`docs/deferred.md`, architect) with no proto,
+  mock, server-crate, sample, or `PROTOCOL_VERSION` change.

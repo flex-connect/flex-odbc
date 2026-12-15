@@ -2243,6 +2243,24 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLGetInfo (Phase 4)
 
+### 2026-12-15 — Sidecar hello capability advertisement for `SQLGetInfo` values — open
+- Found by: architect, while `10-sqlgetinfo-driver-overrides`.
+- Observed: the per-driver `ODBCINST.INI` `SqlGetInfo.<InfoTypeName>` override
+  (BUILD.md "Driver configuration"; `docs/test-specs/phase-4/sql-get-info.md`
+  "Per-driver ODBCINST override") corrects a host-owned value without a new
+  driver build, but a sidecar cannot advertise a capability value itself.
+  flex-powerbi-connector/docs/flex-odbc-required-changes.md section 3 also asks
+  for the sidecar hello to carry capability values, behind the per-driver
+  override.
+- Expected: an additive `HelloRequest`/`HelloResponse` capability
+  advertisement (the sidecar reports `SQLGetInfo` values it knows) needs no
+  `PROTOCOL_VERSION` bump but needs an ADR and touches `proto/`, the mock, the
+  server crate, and every sample. Precedence stays: ODBCINST override > hello
+  advertisement > host built-in default > connector-side override.
+- Needed: an ADR and a separately queued slice. Not started; this task
+  changes no proto, mock, server crate, sample, or `PROTOCOL_VERSION`, and adds
+  no half-wired field.
+
 ### 2026-12-08 — `SQL_DRIVER_ODBC_VER` capture is "03.52"; the host reports "03.50" — documented deviation
 - Found by: tester, task `6-driver-odbc-3-5` (Phase 6)
 - Observed: the checked-in `get_info_driver_odbc_ver` scenario (SQLSRV32)

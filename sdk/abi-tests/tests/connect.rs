@@ -2707,6 +2707,334 @@ fn get_info_w_through_the_dll() {
 }
 
 #[test]
+fn get_info_override_changes_the_reported_value() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let config = DriverConfigFixture::with_sidecar(mock.as_path());
+    // Every override is written before SQLAllocHandle(ENV), which reads the
+    // driver key once.
+    config.set("SqlGetInfo.SQL_GROUP_BY", "1");
+
+    let library = library();
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_info: Symbol<'_, GetInfoFn> =
+        unsafe { library.get(b"SQLGetInfo\0") }.expect("SQLGetInfo");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut value: u16 = 0;
+        let mut length: i16 = -7;
+        assert_eq!(
+            get_info(dbc, 88, (&mut value as *mut u16).cast(), 0, &mut length,),
+            SQL_SUCCESS
+        );
+        assert_eq!(value, 1);
+        assert_eq!(length, 2);
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
+fn get_info_absent_override_keeps_the_default() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let library = library();
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let get_info: Symbol<'_, GetInfoFn> =
+        unsafe { library.get(b"SQLGetInfo\0") }.expect("SQLGetInfo");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut value: u16 = 0;
+        let mut length: i16 = -7;
+        assert_eq!(
+            get_info(dbc, 100, (&mut value as *mut u16).cast(), 0, &mut length,),
+            SQL_SUCCESS
+        );
+        assert_eq!(value, 255);
+        assert_eq!(length, 2);
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
+fn get_info_malformed_override_reports_the_default() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    for malformed in ["not-a-number", "65536"] {
+        let config = DriverConfigFixture::with_sidecar(mock.as_path());
+        config.set("SqlGetInfo.SQL_MAX_COLUMNS_IN_SELECT", malformed);
+
+        let library = library();
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let get_info: Symbol<'_, GetInfoFn> =
+            unsafe { library.get(b"SQLGetInfo\0") }.expect("SQLGetInfo");
+
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        // SAFETY: the driver owns whatever it allocates and we free it below.
+        unsafe {
+            assert_eq!(
+                alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+            let mut value: u16 = 0;
+            let mut length: i16 = -7;
+            assert_eq!(
+                get_info(dbc, 100, (&mut value as *mut u16).cast(), 0, &mut length,),
+                SQL_SUCCESS
+            );
+            assert_eq!(value, 255, "malformed {malformed:?}");
+            assert_eq!(length, 2);
+
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    }
+}
+
+#[test]
+fn get_info_override_is_visible_before_connect_and_in_the_wide_form() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let config = DriverConfigFixture::with_sidecar(mock.as_path());
+    config.set("SqlGetInfo.SQL_DRIVER_ODBC_VER", "03.60");
+
+    let library = library();
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let get_info: Symbol<'_, GetInfoFn> =
+        unsafe { library.get(b"SQLGetInfo\0") }.expect("SQLGetInfo");
+    let get_info_w: Symbol<'_, GetInfoFn> =
+        unsafe { library.get(b"SQLGetInfoW\0") }.expect("SQLGetInfoW");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut ansi = [0u8; 16];
+        let mut length: i16 = -7;
+        assert_eq!(
+            get_info(
+                dbc,
+                77,
+                ansi.as_mut_ptr().cast(),
+                ansi.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 5);
+        assert_eq!(&ansi[..5], b"03.60");
+
+        let mut wide_buf = [0xABCDu16; 16];
+        length = -7;
+        assert_eq!(
+            get_info_w(
+                dbc,
+                77,
+                wide_buf.as_mut_ptr().cast(),
+                (wide_buf.len() * 2) as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 10);
+        assert_eq!(&wide_buf[..5], &wide("03.60")[..5]);
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
+fn get_info_override_does_not_relax_the_connection_rule() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let config = DriverConfigFixture::with_sidecar(mock.as_path());
+    config.set("SqlGetInfo.SQL_GROUP_BY", "1");
+    config.set("SqlGetInfo.SQL_ODBC_VER", "override");
+
+    let library = library();
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let get_info: Symbol<'_, GetInfoFn> =
+        unsafe { library.get(b"SQLGetInfo\0") }.expect("SQLGetInfo");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        // Both overrides answer on the allocated-but-unconnected DBC.
+        let mut value: u16 = 0;
+        let mut length: i16 = -7;
+        assert_eq!(
+            get_info(dbc, 88, (&mut value as *mut u16).cast(), 0, &mut length,),
+            SQL_SUCCESS
+        );
+        assert_eq!(value, 1);
+
+        let mut text = [0u8; 32];
+        assert_eq!(
+            get_info(
+                dbc,
+                10,
+                text.as_mut_ptr().cast(),
+                text.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 8);
+        assert_eq!(&text[..8], b"override");
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+        // After the disconnect the connection rule is unchanged: an overridden
+        // capability is 08003, while SQL_ODBC_VER still answers.
+        value = 0;
+        length = -7;
+        assert_eq!(
+            get_info(dbc, 88, (&mut value as *mut u16).cast(), 0, &mut length,),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"08003"
+        );
+
+        text = [0u8; 32];
+        assert_eq!(
+            get_info(
+                dbc,
+                10,
+                text.as_mut_ptr().cast(),
+                text.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 8);
+        assert_eq!(&text[..8], b"override");
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
 fn config_missing_file_surfaces_im002_on_connect() {
     let _config = DriverConfigFixture::empty();
     let library = library();

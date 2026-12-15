@@ -99,7 +99,12 @@ pub enum InfoError {
 /// Resolve one information type for a connection.
 pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoError> {
     if let Some(value) = host_value(info_type) {
-        return Ok(value);
+        // A per-driver `ODBCINST.INI` override replaces only the value; the
+        // InfoType's classification, format, and availability are unchanged.
+        // The map is installed on the environment at allocation.
+        return Ok(handles::get_env(dbc.env)
+            .and_then(|env| env.info_override(info_type))
+            .unwrap_or(value));
     }
     if let Some(value) = cursor_value(dbc, info_type) {
         return Ok(value);
@@ -257,6 +262,153 @@ fn defined_format(info_type: SQLUSMALLINT) -> Option<InfoFormat> {
         }
         _ => return None,
     })
+}
+
+/// The `ODBCINST.INI` `SqlGetInfo.<InfoTypeName>` spellings the host accepts,
+/// including the ODBC 2.0 aliases that share an id. Only the values [`host_value`]
+/// answers itself are overridable; a name outside this table is not an override.
+pub(crate) const INFO_OVERRIDE_NAMES: &[(&str, SQLUSMALLINT)] = &[
+    ("SQL_ACTIVE_STATEMENTS", SQL_ACTIVE_STATEMENTS),
+    (
+        "SQL_MAX_CONCURRENT_ACTIVITIES",
+        SQL_MAX_CONCURRENT_ACTIVITIES,
+    ),
+    ("SQL_DRIVER_NAME", SQL_DRIVER_NAME),
+    ("SQL_DRIVER_VER", SQL_DRIVER_VER),
+    ("SQL_DRIVER_ODBC_VER", SQL_DRIVER_ODBC_VER),
+    ("SQL_ODBC_VER", SQL_ODBC_VER),
+    ("SQL_GETDATA_EXTENSIONS", SQL_GETDATA_EXTENSIONS),
+    ("SQL_GROUP_BY", SQL_GROUP_BY),
+    ("SQL_MAX_COLUMNS_IN_GROUP_BY", SQL_MAX_COLUMNS_IN_GROUP_BY),
+    ("SQL_MAX_COLUMNS_IN_ORDER_BY", SQL_MAX_COLUMNS_IN_ORDER_BY),
+    ("SQL_MAX_COLUMNS_IN_SELECT", SQL_MAX_COLUMNS_IN_SELECT),
+    ("SQL_MAX_IDENTIFIER_LEN", SQL_MAX_IDENTIFIER_LEN),
+    ("SQL_MAX_CATALOG_NAME_LEN", SQL_MAX_CATALOG_NAME_LEN),
+    ("SQL_MAX_SCHEMA_NAME_LEN", SQL_MAX_SCHEMA_NAME_LEN),
+    ("SQL_MAX_TABLE_NAME_LEN", SQL_MAX_TABLE_NAME_LEN),
+    ("SQL_MAX_COLUMN_NAME_LEN", SQL_MAX_COLUMN_NAME_LEN),
+    ("SQL_CATALOG_LOCATION", SQL_CATALOG_LOCATION),
+    ("SQL_QUALIFIER_LOCATION", SQL_QUALIFIER_LOCATION),
+    ("SQL_COLUMN_ALIAS", SQL_COLUMN_ALIAS),
+    ("SQL_CATALOG_NAME", SQL_CATALOG_NAME),
+    (
+        "SQL_ORDER_BY_COLUMNS_IN_SELECT",
+        SQL_ORDER_BY_COLUMNS_IN_SELECT,
+    ),
+    ("SQL_IDENTIFIER_QUOTE_CHAR", SQL_IDENTIFIER_QUOTE_CHAR),
+    ("SQL_CATALOG_NAME_SEPARATOR", SQL_CATALOG_NAME_SEPARATOR),
+    ("SQL_QUALIFIER_NAME_SEPARATOR", SQL_QUALIFIER_NAME_SEPARATOR),
+    ("SQL_CATALOG_TERM", SQL_CATALOG_TERM),
+    ("SQL_QUALIFIER_TERM", SQL_QUALIFIER_TERM),
+    ("SQL_SCHEMA_TERM", SQL_SCHEMA_TERM),
+    ("SQL_TABLE_TERM", SQL_TABLE_TERM),
+    ("SQL_OJ_CAPABILITIES", SQL_OJ_CAPABILITIES),
+    (
+        "SQL_SQL92_RELATIONAL_JOIN_OPERATORS",
+        SQL_SQL92_RELATIONAL_JOIN_OPERATORS,
+    ),
+    ("SQL_SQL92_VALUE_EXPRESSIONS", SQL_SQL92_VALUE_EXPRESSIONS),
+    ("SQL_CONVERT_FUNCTIONS", SQL_CONVERT_FUNCTIONS),
+    ("SQL_CONVERT_BIGINT", SQL_CONVERT_BIGINT),
+    ("SQL_CONVERT_BIT", SQL_CONVERT_BIT),
+    ("SQL_CONVERT_DECIMAL", SQL_CONVERT_DECIMAL),
+    ("SQL_CONVERT_DOUBLE", SQL_CONVERT_DOUBLE),
+    ("SQL_CONVERT_FLOAT", SQL_CONVERT_FLOAT),
+    ("SQL_CONVERT_INTEGER", SQL_CONVERT_INTEGER),
+    ("SQL_CONVERT_NUMERIC", SQL_CONVERT_NUMERIC),
+    ("SQL_CONVERT_REAL", SQL_CONVERT_REAL),
+    ("SQL_CONVERT_SMALLINT", SQL_CONVERT_SMALLINT),
+    ("SQL_CONVERT_TINYINT", SQL_CONVERT_TINYINT),
+    ("SQL_CONVERT_BINARY", SQL_CONVERT_BINARY),
+    ("SQL_CONVERT_VARBINARY", SQL_CONVERT_VARBINARY),
+    ("SQL_CONVERT_LONGVARBINARY", SQL_CONVERT_LONGVARBINARY),
+    ("SQL_CONVERT_CHAR", SQL_CONVERT_CHAR),
+    ("SQL_CONVERT_LONGVARCHAR", SQL_CONVERT_LONGVARCHAR),
+    ("SQL_CONVERT_VARCHAR", SQL_CONVERT_VARCHAR),
+    ("SQL_CONVERT_WCHAR", SQL_CONVERT_WCHAR),
+    ("SQL_CONVERT_WLONGVARCHAR", SQL_CONVERT_WLONGVARCHAR),
+    ("SQL_CONVERT_WVARCHAR", SQL_CONVERT_WVARCHAR),
+    ("SQL_CONVERT_DATE", SQL_CONVERT_DATE),
+    ("SQL_CONVERT_TIME", SQL_CONVERT_TIME),
+    ("SQL_CONVERT_TIMESTAMP", SQL_CONVERT_TIMESTAMP),
+    (
+        "SQL_CONVERT_INTERVAL_DAY_TIME",
+        SQL_CONVERT_INTERVAL_DAY_TIME,
+    ),
+    (
+        "SQL_CONVERT_INTERVAL_YEAR_MONTH",
+        SQL_CONVERT_INTERVAL_YEAR_MONTH,
+    ),
+    ("SQL_CONVERT_GUID", SQL_CONVERT_GUID),
+    ("SQL_STRING_FUNCTIONS", SQL_STRING_FUNCTIONS),
+    ("SQL_NUMERIC_FUNCTIONS", SQL_NUMERIC_FUNCTIONS),
+    ("SQL_TIMEDATE_FUNCTIONS", SQL_TIMEDATE_FUNCTIONS),
+    ("SQL_SYSTEM_FUNCTIONS", SQL_SYSTEM_FUNCTIONS),
+    ("SQL_TIMEDATE_ADD_INTERVALS", SQL_TIMEDATE_ADD_INTERVALS),
+    ("SQL_TIMEDATE_DIFF_INTERVALS", SQL_TIMEDATE_DIFF_INTERVALS),
+    ("SQL_SQL_CONFORMANCE", SQL_SQL_CONFORMANCE),
+    (
+        "SQL_ODBC_INTERFACE_CONFORMANCE",
+        SQL_ODBC_INTERFACE_CONFORMANCE,
+    ),
+    ("SQL_CATALOG_USAGE", SQL_CATALOG_USAGE),
+    ("SQL_QUALIFIER_USAGE", SQL_QUALIFIER_USAGE),
+    ("SQL_SCHEMA_USAGE", SQL_SCHEMA_USAGE),
+];
+
+/// The numeric InfoType a host-owned override name resolves to. The name is
+/// matched ASCII case-insensitively; a name outside [`INFO_OVERRIDE_NAMES`] is
+/// not an override.
+pub(crate) fn override_info_type(name: &str) -> Option<SQLUSMALLINT> {
+    INFO_OVERRIDE_NAMES
+        .iter()
+        .find(|(spelling, _)| spelling.eq_ignore_ascii_case(name))
+        .map(|(_, info_type)| *info_type)
+}
+
+/// Parse one override payload at the InfoType's defined output format.
+///
+/// The caller gates the name with [`override_info_type`]; this only decodes the
+/// text, so the `SQLULEN` arm (which no host-owned InfoType uses today) is
+/// reachable through a format-complete helper. An empty value is absent, and a
+/// malformed payload is `None`: the built-in default applies.
+pub(crate) fn parse_override_value(info_type: SQLUSMALLINT, value: &str) -> Option<InfoValue> {
+    if value.is_empty() {
+        return None;
+    }
+    parse_payload(defined_format(info_type)?, value)
+}
+
+/// Parse one `SqlGetInfo.<InfoTypeName>` name and payload into an override.
+pub(crate) fn parse_override(name: &str, value: &str) -> Option<(SQLUSMALLINT, InfoValue)> {
+    let info_type = override_info_type(name)?;
+    Some((info_type, parse_override_value(info_type, value)?))
+}
+
+/// Decode a payload at its format. Numeric text is ASCII decimal digits only
+/// (no sign, whitespace, or `0x`) and must fit the C width; a Y/N value is
+/// exactly `Y` or `N`; other character text is literal.
+fn parse_payload(format: InfoFormat, value: &str) -> Option<InfoValue> {
+    match format {
+        InfoFormat::YesNo => matches!(value, "Y" | "N").then(|| InfoValue::Text(value.to_owned())),
+        InfoFormat::Text => Some(InfoValue::Text(value.to_owned())),
+        InfoFormat::SmallInt => parse_unsigned(value, u64::from(u16::MAX))
+            .map(|value| InfoValue::SmallInt(value as SQLUSMALLINT)),
+        InfoFormat::Integer => parse_unsigned(value, u64::from(u32::MAX))
+            .map(|value| InfoValue::Integer(value as SQLUINTEGER)),
+        InfoFormat::Size => {
+            parse_unsigned(value, u64::MAX).map(|value| InfoValue::Size(value as SQLULEN))
+        }
+    }
+}
+
+/// One or more ASCII decimal digits (leading zeros accepted) within `max`.
+fn parse_unsigned(text: &str, max: u64) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let value: u64 = text.parse().ok()?;
+    (value <= max).then_some(value)
 }
 
 /// True for values the driver owns and answers without a sidecar session.
@@ -843,6 +995,256 @@ mod tests {
         assert_eq!(
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
             SQL_SUCCESS
+        );
+    }
+
+    fn with_env_and_dbc(overrides: Vec<(SQLUSMALLINT, InfoValue)>, body: impl FnOnce(&Connection)) {
+        let env = handles::alloc_env();
+        handles::get_env(env)
+            .expect("env")
+            .install_info_overrides(overrides);
+        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        body(&handles::get_dbc(dbc).expect("dbc"));
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn sqlgetinfo_name_parses_to_info_type() {
+        for (name, info_type) in INFO_OVERRIDE_NAMES {
+            assert_eq!(override_info_type(name), Some(*info_type), "{name}");
+        }
+
+        // Exactly the host-owned set, with no id missing and no extra id.
+        let host_owned: std::collections::BTreeSet<SQLUSMALLINT> = (0..=u16::MAX)
+            .filter(|info_type| host_value(*info_type).is_some())
+            .collect();
+        let spelled: std::collections::BTreeSet<SQLUSMALLINT> =
+            INFO_OVERRIDE_NAMES.iter().map(|(_, id)| *id).collect();
+        assert_eq!(spelled, host_owned);
+        assert_eq!(spelled.len(), 63);
+
+        for name in [
+            "SQL_NOT_A_REAL_NAME",
+            "88",
+            "GROUP_BY",
+            "SQL_CL_START",
+            "SQL_DBMS_NAME",
+            "SQL_TXN_CAPABLE",
+            "SQL_ROW_UPDATES",
+        ] {
+            assert_eq!(override_info_type(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn numeric_payload_parses_at_the_information_type_width() {
+        assert_eq!(
+            parse_override("SQL_GROUP_BY", "0"),
+            Some((SQL_GROUP_BY, InfoValue::SmallInt(0)))
+        );
+        assert_eq!(
+            parse_override("SQL_GROUP_BY", "65535"),
+            Some((SQL_GROUP_BY, InfoValue::SmallInt(u16::MAX)))
+        );
+        assert_eq!(
+            parse_override("SQL_GETDATA_EXTENSIONS", "0"),
+            Some((SQL_GETDATA_EXTENSIONS, InfoValue::Integer(0)))
+        );
+        assert_eq!(
+            parse_override("SQL_GETDATA_EXTENSIONS", "4294967295"),
+            Some((SQL_GETDATA_EXTENSIONS, InfoValue::Integer(u32::MAX)))
+        );
+        // No host-owned InfoType is SQLULEN today; the helper arm is complete.
+        assert_eq!(
+            parse_override_value(SQL_DRIVER_HDBC, "0"),
+            Some(InfoValue::Size(0))
+        );
+        assert_eq!(
+            parse_override_value(SQL_DRIVER_HDBC, "18446744073709551615"),
+            Some(InfoValue::Size(u64::MAX as usize))
+        );
+        // Leading zeros are accepted.
+        assert_eq!(
+            parse_override("SQL_GROUP_BY", "0007"),
+            Some((SQL_GROUP_BY, InfoValue::SmallInt(7)))
+        );
+    }
+
+    #[test]
+    fn numeric_payload_outside_the_width_is_malformed() {
+        assert_eq!(parse_override("SQL_GROUP_BY", "65536"), None);
+        assert_eq!(parse_override("SQL_GETDATA_EXTENSIONS", "4294967296"), None);
+        assert_eq!(
+            parse_override_value(SQL_DRIVER_HDBC, "18446744073709551616"),
+            None
+        );
+    }
+
+    #[test]
+    fn override_takes_precedence_over_the_capability_default() {
+        with_env_and_dbc(
+            vec![
+                (SQL_GROUP_BY, InfoValue::SmallInt(1)),
+                (SQL_MAX_COLUMNS_IN_SELECT, InfoValue::SmallInt(100)),
+                (SQL_STRING_FUNCTIONS, InfoValue::Integer(0)),
+                (SQL_COLUMN_ALIAS, InfoValue::Text("N".to_owned())),
+                (SQL_CATALOG_TERM, InfoValue::Text("katalog".to_owned())),
+            ],
+            |connection| {
+                assert_eq!(
+                    get_info(connection, SQL_GROUP_BY).unwrap(),
+                    InfoValue::SmallInt(1)
+                );
+                assert_eq!(
+                    get_info(connection, SQL_MAX_COLUMNS_IN_SELECT).unwrap(),
+                    InfoValue::SmallInt(100)
+                );
+                assert_eq!(
+                    get_info(connection, SQL_STRING_FUNCTIONS).unwrap(),
+                    InfoValue::Integer(0)
+                );
+                assert_eq!(
+                    get_info(connection, SQL_COLUMN_ALIAS).unwrap(),
+                    InfoValue::Text("N".to_owned())
+                );
+                assert_eq!(
+                    get_info(connection, SQL_CATALOG_TERM).unwrap(),
+                    InfoValue::Text("katalog".to_owned())
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn absent_override_keeps_every_built_in_value() {
+        with_env_and_dbc(Vec::new(), |connection| {
+            let mut host_owned = Vec::new();
+            for info_type in 0..=u16::MAX {
+                if let Some(built_in) = host_value(info_type) {
+                    host_owned.push(info_type);
+                    assert_eq!(
+                        get_info(connection, info_type).unwrap(),
+                        built_in,
+                        "InfoType {info_type}"
+                    );
+                }
+            }
+            assert_eq!(host_owned.len(), 63);
+            assert_eq!(
+                get_info(connection, SQL_DRIVER_NAME).unwrap(),
+                InfoValue::Text("flex_odbc.dll".to_owned())
+            );
+            assert_eq!(
+                get_info(connection, SQL_ACTIVE_STATEMENTS).unwrap(),
+                InfoValue::SmallInt(1)
+            );
+            assert_eq!(
+                get_info(connection, SQL_STRING_FUNCTIONS).unwrap(),
+                InfoValue::Integer(6_225)
+            );
+            assert_eq!(
+                get_info(connection, SQL_CATALOG_TERM).unwrap(),
+                InfoValue::Text("catalog".to_owned())
+            );
+        });
+    }
+
+    #[test]
+    fn non_host_owned_names_are_ignored() {
+        for name in [
+            "SQL_DBMS_NAME",
+            "SQL_ROW_UPDATES",
+            "SQL_SCROLL_OPTIONS",
+            "SQL_TXN_CAPABLE",
+            "SQL_CURSOR_COMMIT_BEHAVIOR",
+        ] {
+            assert_eq!(
+                override_info_type(name),
+                None,
+                "{name} is not an overridable InfoType"
+            );
+            assert_eq!(parse_override(name, "1"), None, "{name}");
+        }
+
+        // A connected path keeps the built-in/cursor value for each defined
+        // non-host-owned value even if a map somehow carries one of these ids.
+        // SQL_DBMS_NAME stays forwarded, so on a host-only environment it is an
+        // I/O error rather than an override.
+        with_env_and_dbc(
+            vec![
+                (SQL_DBMS_NAME, InfoValue::Text("ignored".to_owned())),
+                (SQL_ROW_UPDATES, InfoValue::Text("Y".to_owned())),
+                (SQL_SCROLL_OPTIONS, InfoValue::Integer(0)),
+                (26, InfoValue::Integer(1)),
+                (SQL_CURSOR_COMMIT_BEHAVIOR, InfoValue::SmallInt(0)),
+            ],
+            |connection| {
+                connection
+                    .connected
+                    .store(true, std::sync::atomic::Ordering::Release);
+                assert!(get_info(connection, SQL_DBMS_NAME).is_err());
+                assert_eq!(
+                    get_info(connection, SQL_ROW_UPDATES).unwrap(),
+                    InfoValue::Text("N".to_owned())
+                );
+                assert_eq!(
+                    get_info(connection, SQL_SCROLL_OPTIONS).unwrap(),
+                    InfoValue::Integer(SQL_SO_FORWARD_ONLY)
+                );
+                // SQL_TXN_CAPABLE (26) is defined but non-host-owned.
+                assert_eq!(get_info(connection, 26).unwrap(), InfoValue::Integer(0));
+                assert_eq!(
+                    get_info(connection, SQL_CURSOR_COMMIT_BEHAVIOR).unwrap(),
+                    InfoValue::SmallInt(SQL_CB_PRESERVE)
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn override_resolves_on_an_allocated_but_unconnected_dbc() {
+        with_env_and_dbc(
+            vec![
+                (SQL_GROUP_BY, InfoValue::SmallInt(1)),
+                (SQL_DRIVER_ODBC_VER, InfoValue::Text("03.60".to_owned())),
+                (SQL_ODBC_VER, InfoValue::Text("override".to_owned())),
+            ],
+            |connection| {
+                assert_eq!(
+                    get_info(connection, SQL_GROUP_BY).unwrap(),
+                    InfoValue::SmallInt(1)
+                );
+                assert_eq!(
+                    get_info(connection, SQL_DRIVER_ODBC_VER).unwrap(),
+                    InfoValue::Text("03.60".to_owned())
+                );
+                assert_eq!(
+                    get_info(connection, SQL_ODBC_VER).unwrap(),
+                    InfoValue::Text("override".to_owned())
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn override_does_not_change_the_output_format() {
+        assert_eq!(defined_format(SQL_GROUP_BY), Some(InfoFormat::SmallInt));
+        assert_eq!(defined_format(SQL_CATALOG_TERM), Some(InfoFormat::Text));
+        let parsed = parse_override("SQL_GROUP_BY", "7").expect("override");
+        assert_eq!(parsed.1.numeric_width(), Some(2));
+        let text = parse_override("SQL_CATALOG_TERM", "katalog").expect("override");
+        assert_eq!(text.1, InfoValue::Text("katalog".to_owned()));
+        assert_eq!(text.1.numeric_width(), None);
+        assert_eq!(
+            InfoValue::SmallInt(7).numeric_width(),
+            Some(std::mem::size_of::<SQLUSMALLINT>())
         );
     }
 }
