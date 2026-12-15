@@ -526,6 +526,7 @@ Run these before merging a workflow change; all must exit 0.
 .\scripts\queue-runner.ps1 -SelfTestTriage
 .\scripts\queue-runner.ps1 -SelfTestRepair
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
+.\scripts\queue-runner.ps1 -SelfTestRebalance
 .\scripts\queue-runner.ps1 -SelfTestLaneWorktree
 .\scripts\queue-runner.ps1 -SelfTestGracefulStop
 .\scripts\queue-control.ps1 -SelfTest
