@@ -80,6 +80,73 @@ SQLRETURN SQLDescribeCol(
   `ColumnSizePtr`, `DecimalDigitsPtr`, or `NullablePtr`; that is application
   undefined behavior (see "Conflicts / pending").
 
+### Reference digest (verbatim)
+
+From the SQLDescribeCol page above. Do not paraphrase.
+
+**Returns**
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or
+SQL_INVALID_HANDLE.
+
+**Diagnostics (SQLSTATE table)**
+
+When **SQLDescribeCol** returns either SQL_ERROR or SQL_SUCCESS_WITH_INFO, an
+associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a
+*HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The
+following table lists the SQLSTATE values commonly returned by
+**SQLDescribeCol** and explains each one in the context of this function; the
+notation "(DM)" precedes the descriptions of SQLSTATEs returned by the Driver
+Manager. The return code associated with each SQLSTATE value is SQL_ERROR,
+unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 01004 | String data, right truncated | The buffer \**ColumnName* was not large enough to return the entire column name, so the column name was truncated. The length of the untruncated column name is returned in \**NameLengthPtr*. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07005 | Prepared statement not a *cursor-specification* | The statement associated with the *StatementHandle* did not return a result set. There were no columns to describe. |
+| 07009 | Invalid descriptor index | (DM) The value specified for the argument *ColumnNumber* was equal to 0, and the SQL_ATTR_USE_BOOKMARKS statement option was SQL_UB_OFF. The value specified for the argument *ColumnNumber* was greater than the number of columns in the result set. |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation failure | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle*. Then the function was called again on the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle* from a different thread in a multithread application. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when **SQLDescribeCol** was called. (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for the *StatementHandle* and returned SQL_PARAM_DATA_AVAILABLE. This function was called before data was retrieved for all streamed parameters. (DM) An asynchronously executing function (not this one) was called for the *StatementHandle* and was still executing when this function was called. (DM) The function was called prior to calling **SQLPrepare**, **SQLExecute**, or a catalog function on the statement handle. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL_NEED_DATA. This function was called before data was sent for all data-at-execution parameters or columns. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | (DM) The value specified for argument *BufferLength* was less than 0. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see SQLEndTran Function. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | If the previous function call on the handle returns SQL_STILL_EXECUTING and if notification mode is enabled, **SQLCompleteAsync** must be called on the handle to do post-processing and complete the operation. |
+
+**SQLDescribeCol** can return any SQLSTATE that can be returned by
+**SQLPrepare** or **SQLExecute** when called after **SQLPrepare** and before
+**SQLExecute**, depending on when the data source evaluates the SQL statement
+associated with the statement handle.
+
+**Applicable argument rule (`NullablePtr`, verbatim)**
+
+*NullablePtr* [Output] Pointer to a buffer in which to return a value that
+indicates whether the column allows NULL values. This value is read from the
+SQL_DESC_NULLABLE field of the IRD. The value is one of the following:
+
+SQL_NO_NULLS: The column does not allow NULL values.
+
+SQL_NULLABLE: The column allows NULL values.
+
+SQL_NULLABLE_UNKNOWN: The driver cannot determine if the column allows NULL
+values.
+
+**Comments (verbatim)**
+
+ODBC supports SQL_NULLABLE_UNKNOWN as an extension, even though the Open Group
+and SQL Access Group Call Level Interface specification does not specify the
+option for **SQLDescribeCol**.
+
+The same three values are what the IRD's `SQL_DESC_NULLABLE` field carries;
+`SQLColAttribute`, `SQLGetDescField`, and `SQLGetDescRec` report that field
+directly.
+
 ## Scenarios
 
 All scenarios are Phase 1 and are matched only on their `role: "assert"` steps.
@@ -231,14 +298,21 @@ Captured (unmatched) detail:
 sidecar and holds no object lock across I/O.
 
 - **Source of truth:** the statement's IRD is materialized from `Result.columns`
-  when `SQLExecDirect` installs a result set (ADR 0003 section 3). A record owns
-  the wire `Column { name, type_code, column_size, decimal_digits, nullable }`.
-  The function maps, in order, `name` -> `ColumnName`/`NameLengthPtr`,
+  when a prepare, execute, or catalog function installs a result set (ADR 0003
+  section 3). A record owns the wire
+  `Column { name, type_code, column_size, decimal_digits, nullable, nullability }`.
+  The IRD's `SQL_DESC_NULLABLE` is the ODBC tri-state `SQL_NO_NULLS` (0),
+  `SQL_NULLABLE` (1), or `SQL_NULLABLE_UNKNOWN` (2), materialized once when the
+  result is installed: a present `nullability` is used verbatim and must be 0,
+  1, or 2, while an absent `nullability` derives 1 from `nullable == true`, else
+  0, so every existing sidecar and captured column keeps its exact meaning. The
+  function maps, in order, `name` -> `ColumnName`/`NameLengthPtr`,
   `type_code` -> `DataTypePtr`, `column_size` -> `ColumnSizePtr`,
-  `decimal_digits` -> `DecimalDigitsPtr`, and `nullable` -> `NullablePtr`
-  (`true` = `SQL_NULLABLE` 1, `false` = `SQL_NO_NULLS` 0). The wire carries a
-  bool, so `SQL_NULLABLE_UNKNOWN` (2) is not representable; the capture never
-  produces it.
+  `decimal_digits` -> `DecimalDigitsPtr`, and the IRD `SQL_DESC_NULLABLE` ->
+  `NullablePtr`. `SQLDescribeCol`'s `NullablePtr`, `SQLColAttribute`'s
+  `SQL_DESC_NULLABLE`, `SQLGetDescField`'s `SQL_DESC_NULLABLE`, and
+  `SQLGetDescRec`'s `NullablePtr` all report the IRD value verbatim; none
+  derives it independently.
 - **State gates:**
   - A stale token or a disconnected connection is `SQL_INVALID_HANDLE` (D1),
     checked before any metadata read.
@@ -275,6 +349,68 @@ sidecar and holds no object lock across I/O.
   `BufferLength` and `NameLengthPtr` count `SQLWCHAR` units. The ColumnName
   encoding follows the entrypoint width, not a C target type.
 
+## SQL_NULLABLE_UNKNOWN carriage (this fixture)
+
+This fixture freezes the additive wire and host carriage of
+`SQL_NULLABLE_UNKNOWN` (2). The trigger is the Java sample's arbitrary-SQL
+fallback: `H2Backend.deriveSchema` collapses JDBC
+`ResultSetMetaData.columnNullableUnknown` to "nullable" because
+`ColumnSpec.nullable` is a `boolean`, so the IRD cannot represent 2. The
+2026-12-02 deferred entry ("SQL_NULLABLE_UNKNOWN is not representable on the
+wire") conditioned any change on an unknown-nullability source appearing; this
+is that source.
+
+- **Wire shape (additive).** `Column` (`proto/result.proto`) gains
+  `optional int32 nullability = 6`, carrying the raw ODBC nullability:
+  `SQL_NO_NULLS` (0), `SQL_NULLABLE` (1), or `SQL_NULLABLE_UNKNOWN` (2). The
+  change is additive with no `PROTOCOL_VERSION` bump, following
+  `free_cursor = 40`/`more_results = 41` and `Value.date = 8`/`Value.time = 9`.
+  The legacy `bool nullable = 5` keeps its meaning and stays: an absent
+  `nullability` derives 1 from `nullable == true`, else 0, so every existing
+  sidecar and every captured column keeps its exact current meaning.
+- **Why not an enum or a field-5 type change.**
+  `ParameterMetadata.nullable = 4` (`proto/statement.proto`) already carries
+  this exact tri-state as an `int32` with the same host validation; proto3
+  enums share package scope, and changing field 5's type would break every
+  existing sidecar and every captured column.
+- **Malformed value.** A present value outside {0, 1, 2} is a malformed reply:
+  `SQL_ERROR`/`HY000`, and no result/IRD is installed. This mirrors the
+  `ParameterMetadata.nullable` validation in
+  `sdk/src/odbc/ffi/statement.rs`.
+- **Sidecar consistency.** A sidecar that sets `nullability` keeps `nullable`
+  consistent — `true` iff the value is 1, `false` for 0 and for 2 (legacy best
+  effort) — so an older host never reports a nullable column as not nullable.
+  The host prefers field 6 when present and does not reject an inconsistent
+  pair.
+- **IRD value.** The IRD record's `SQL_DESC_NULLABLE` becomes the tri-state
+  0/1/2 (a `SQLSMALLINT`/`SQLLEN` value, not a bool), materialized once when a
+  result is installed from the wire `Column`.
+- **Readers.** `SQLDescribeCol`'s `NullablePtr`, `SQLColAttribute`'s
+  `SQL_DESC_NULLABLE`, `SQLGetDescField`'s `SQL_DESC_NULLABLE`, and
+  `SQLGetDescRec`'s `NullablePtr` all report the IRD value verbatim. They do
+  not derive it independently.
+- **Sidecar mapping (implementation slice).** JDBC `isNullable`
+  `columnNoNulls` (0) -> 0, `columnNullable` (1) -> 1,
+  `columnNullableUnknown` (2) -> 2, any other value -> 2 (unknown). Only the
+  Java arbitrary-SQL fallback can produce unknown; the catalog paths, the
+  CSV-backed samples, and the mock keep known 0/1 values.
+- **Implementation-slice test plan.** No capture and no baseline change: SQL
+  Server never returns 2, and the reference defines the value as an ODBC
+  extension. The implementation slice (a later lane-1 task) proves the contract
+  with a host unit test (each reader reports 2; a malformed value is `HY000`),
+  a mock-sidecar wire test (a column with `nullability = 2`, plus the
+  absent-field fallback), and a Java JUnit test (`deriveSchema`/
+  `ResultProjection` map 0/1/2 and set both wire fields).
+
+`SQL_NO_NULLS`/`SQL_NULLABLE`, every captured column, the expected-outcomes
+table, and the replay golden pin are unchanged by this fixture. The
+implementation slice reconciles the parallel nullability statements in
+`docs/test-specs/phase-1/sql-col-attribute.md` (`SQL_DESC_NULLABLE` row),
+`docs/test-specs/phase-5/sql-get-desc-field.md`,
+`docs/test-specs/phase-0/sql-prepare.md`, and
+`docs/test-specs/phase-5/sql-describe-col-w.md`; those files are not edited
+here.
+
 ## Replay plan
 
 - `DriverApi` methods needed: a
@@ -302,6 +438,10 @@ sidecar and holds no object lock across I/O.
   in `SUPPORTED_CALLS`; `classify_scenario` reports the "no replay mapping"
   reason. No explicit entry is needed until a mapping exists and behaves
   differently from the capture.
+- `SQL_NULLABLE_UNKNOWN` adds no scenario and no `PENDING_REPLAY` entry: the
+  golden pin counts above are unchanged, and the implementation-slice
+  mock-sidecar wire test (a `nullability = 2` column and the absent-field
+  fallback) is outside the replay set.
 - Argument-screen follow-up (`describe_col_negative_buffer_length`,
   `describe_col_null_outputs`): both are `flex` / `dm` and excluded by policy
   like `describe_col_null_handle`; they never replay and add no
@@ -397,11 +537,19 @@ Per-scenario outcome:
   `SQLPrepare`/`SQLExecute` yet. Capturing it now would add a second pending
   entrypoint; the scenario belongs to the query-lifecycle PR (ADR 0003
   Sequencing step 4).
-- **`SQL_NULLABLE_UNKNOWN` is not representable on the wire.** The protocol's
-  `Column.nullable` is a bool, so the IRD cannot distinguish "known nullable"
-  from "unknown". SQL Server always returns 0 or 1 for these columns, so the
-  capture is unambiguous; a future wire or descriptor change is needed only if
-  an unknown-nullability source appears.
+- **`SQL_NULLABLE_UNKNOWN` is representable (resolved).** The reference defines
+  `SQL_NULLABLE_UNKNOWN` as an ODBC extension for `SQLDescribeCol`, and SQL
+  Server never returns 2, so no capture can observe it. The Java H2
+  arbitrary-SQL fallback is the unknown-nullability source
+  (`ResultSetMetaData.columnNullableUnknown`), and the wire change above is
+  additive with no `PROTOCOL_VERSION` bump. The 2026-12-02 entry in
+  `docs/deferred.md` is closed by this decision (the architect/main session
+  updates it). The implementation slice reconciles the "never emitted" /
+  "unrepresentable" statements in
+  `docs/test-specs/phase-1/sql-col-attribute.md` (`SQL_DESC_NULLABLE` row),
+  `docs/test-specs/phase-5/sql-get-desc-field.md`,
+  `docs/test-specs/phase-0/sql-prepare.md`, and
+  `docs/test-specs/phase-5/sql-describe-col-w.md`.
 - **Capture-tool crash in `disconnect_with_live_desc` (resolved).** A full
   `functions` capture temporarily aborted with an access violation inside
   `SQLFreeHandle(SQL_HANDLE_DESC, ...)` when the pre-existing
