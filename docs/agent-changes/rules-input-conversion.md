@@ -1,9 +1,10 @@
-# SQLBindParameter input-conversion rule — applyable proposal
+# Input-conversion rule — applyable proposal
 
 - Target: `.claude/rules/odbc-behavior.md`, the `SQLExecDirect` conversion
   sentence and the `SQLBindParameter` C-target sentence.
 - Status: proposal only; not applied. The task brief forbids writes under
-  `.claude/`, so a main session applies this file.
+  `.claude/`, so a main session applies this file. Both **Before** fragments
+  were checked verbatim against the current rule file on 2026-12-15.
 - Contract: the `SQLBindParameter` reference
   (https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
   and its C-to-SQL conversion tables. Spec:
@@ -40,9 +41,10 @@ fragments do not overlap.
   The C-to-SQL family check runs first: `07006` for a pair the reference's
   conversion tables do not define, and `HYC00` for a defined pair this driver
   does not implement (`SQL_C_NUMERIC`, `SQL_C_GUID`'s six character and GUID
-  targets, the interval C and SQL types, exact-numeric to a single-field
-  interval SQL type, and character-to-binary). An exact numeric source to a
-  multi-field interval SQL type, and an interval C source to an approximate or,
+  targets, `SQL_C_DEFAULT`, the interval C and SQL types, exact-numeric to a
+  single-field interval SQL type, and character-to-binary). An exact numeric
+  source to a multi-field interval SQL type, and an interval C source to an
+  approximate or,
   when the C interval is multi-field, to an exact numeric target, are `07006`.
   A character source reports `22018` for a
   non-numeric or invalid datetime literal, `22001` for fractional or
