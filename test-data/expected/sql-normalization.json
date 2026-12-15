@@ -489,6 +489,131 @@
         "name": "top_as_identifier_unchanged",
         "input": "SELECT top FROM t",
         "expected": "SELECT top FROM t"
+      },
+      {
+        "name": "count_big_star_rewritten",
+        "input": "SELECT COUNT_BIG(*) FROM t",
+        "expected": "SELECT CAST(COUNT(*) AS BIGINT) FROM t"
+      },
+      {
+        "name": "count_big_direct_query_rewritten",
+        "input": "select count_big(*) from \"flex_odbc_test\".\"dbo\".\"orders\"",
+        "expected": "select CAST(COUNT(*) AS BIGINT) from \"flex_odbc_test\".\"dbo\".\"orders\""
+      },
+      {
+        "name": "count_big_distinct_rewritten",
+        "input": "SELECT COUNT_BIG(DISTINCT x) FROM t",
+        "expected": "SELECT CAST(COUNT(DISTINCT x) AS BIGINT) FROM t"
+      },
+      {
+        "name": "count_big_all_rewritten",
+        "input": "SELECT COUNT_BIG(ALL x) FROM t",
+        "expected": "SELECT CAST(COUNT(ALL x) AS BIGINT) FROM t"
+      },
+      {
+        "name": "count_big_nested_expression_rewritten",
+        "input": "SELECT COUNT_BIG(COALESCE(a, b)) FROM t",
+        "expected": "SELECT CAST(COUNT(COALESCE(a, b)) AS BIGINT) FROM t"
+      },
+      {
+        "name": "count_big_nested_mapping_composes",
+        "input": "SELECT COUNT_BIG({fn CONVERT(x, SQL_INTEGER)}) FROM t",
+        "expected": "SELECT CAST(COUNT(CAST(x AS INTEGER)) AS BIGINT) FROM t"
+      },
+      {
+        "name": "count_big_lowercase_whitespace_rewritten",
+        "input": "select count_big ( * ) from t",
+        "expected": "select CAST(COUNT(*) AS BIGINT) from t"
+      },
+      {
+        "name": "count_big_marker_rewritten",
+        "input": "SELECT COUNT_BIG(?) FROM t",
+        "expected": "SELECT CAST(COUNT(?) AS BIGINT) FROM t"
+      },
+      {
+        "name": "count_big_bracket_compose",
+        "input": "SELECT COUNT_BIG(*) FROM [t]",
+        "expected": "SELECT CAST(COUNT(*) AS BIGINT) FROM \"t\""
+      },
+      {
+        "name": "qualified_count_big_unchanged",
+        "input": "SELECT dbo.COUNT_BIG(*) FROM t",
+        "expected": "SELECT dbo.COUNT_BIG(*) FROM t"
+      },
+      {
+        "name": "count_big_over_unchanged",
+        "input": "SELECT COUNT_BIG(*) OVER (PARTITION BY a) FROM t",
+        "expected": "SELECT COUNT_BIG(*) OVER (PARTITION BY a) FROM t"
+      },
+      {
+        "name": "count_big_inside_string_literal_unchanged",
+        "input": "SELECT 'COUNT_BIG(*)' FROM t",
+        "expected": "SELECT 'COUNT_BIG(*)' FROM t"
+      },
+      {
+        "name": "count_big_inside_line_comment_unchanged",
+        "input": "SELECT 1 -- COUNT_BIG(*)\nFROM t",
+        "expected": "SELECT 1 -- COUNT_BIG(*)\nFROM t"
+      },
+      {
+        "name": "count_big_inside_block_comment_unchanged",
+        "input": "SELECT 1 /* COUNT_BIG(*) */ FROM t",
+        "expected": "SELECT 1 /* COUNT_BIG(*) */ FROM t"
+      },
+      {
+        "name": "count_big_inside_quoted_identifier_unchanged",
+        "input": "SELECT \"COUNT_BIG(*)\" FROM t",
+        "expected": "SELECT \"COUNT_BIG(*)\" FROM t"
+      },
+      {
+        "name": "count_big_inside_bracket_identifier_rewritten_as_identifier",
+        "input": "SELECT [COUNT_BIG(*)] FROM [t]",
+        "expected": "SELECT \"COUNT_BIG(*)\" FROM \"t\""
+      },
+      {
+        "name": "my_count_big_unchanged",
+        "input": "SELECT my_count_big(a) FROM t",
+        "expected": "SELECT my_count_big(a) FROM t"
+      },
+      {
+        "name": "count_bigger_unchanged",
+        "input": "SELECT count_bigger(a) FROM t",
+        "expected": "SELECT count_bigger(a) FROM t"
+      },
+      {
+        "name": "count_big_empty_argument_unchanged",
+        "input": "SELECT COUNT_BIG() FROM t",
+        "expected": "SELECT COUNT_BIG() FROM t"
+      },
+      {
+        "name": "count_big_unterminated_unchanged",
+        "input": "SELECT COUNT_BIG(* FROM t",
+        "expected": "SELECT COUNT_BIG(* FROM t"
+      },
+      {
+        "name": "count_big_block_comment_before_over_unchanged",
+        "input": "SELECT COUNT_BIG(x) /* c */ OVER (PARTITION BY a) FROM t",
+        "expected": "SELECT COUNT_BIG(x) /* c */ OVER (PARTITION BY a) FROM t"
+      },
+      {
+        "name": "count_big_line_comment_before_over_unchanged",
+        "input": "SELECT COUNT_BIG(x) -- c\nOVER (PARTITION BY a) FROM t",
+        "expected": "SELECT COUNT_BIG(x) -- c\nOVER (PARTITION BY a) FROM t"
+      },
+      {
+        "name": "count_big_comment_around_qualifying_dot_unchanged",
+        "input": "SELECT dbo. /* c */ COUNT_BIG(*) FROM t",
+        "expected": "SELECT dbo. /* c */ COUNT_BIG(*) FROM t"
+      },
+      {
+        "name": "count_big_comment_after_argument_rewritten",
+        "input": "SELECT COUNT_BIG(x) /* c */ + 1 FROM t",
+        "expected": "SELECT CAST(COUNT(x) AS BIGINT) /* c */ + 1 FROM t"
+      },
+      {
+        "name": "count_big_comment_before_open_paren_unchanged",
+        "input": "SELECT COUNT_BIG /* c */ (*) FROM t",
+        "expected": "SELECT COUNT_BIG /* c */ (*) FROM t"
       }
     ],
     "ansi_cases": [
@@ -526,6 +651,11 @@
         "name": "braced_passthrough_is_idempotent",
         "input": "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t",
         "expected": "SELECT {guid '01234567-89ab-cdef-0123-456789abcdef'} FROM t"
+      },
+      {
+        "name": "count_big_rewrite_output_is_idempotent",
+        "input": "SELECT CAST(COUNT(*) AS BIGINT) FROM t",
+        "expected": "SELECT CAST(COUNT(*) AS BIGINT) FROM t"
       }
     ],
     "wide_cases": [
@@ -538,6 +668,16 @@
         "name": "wide_top_rewrite_next_to_lone_surrogate",
         "input_units": [83, 69, 76, 69, 67, 84, 32, 84, 79, 80, 32, 51, 32, 55296, 32, 70, 82, 79, 77, 32, 116],
         "expected_units": [83, 69, 76, 69, 67, 84, 32, 55296, 32, 70, 82, 79, 77, 32, 116, 32, 70, 69, 84, 67, 72, 32, 70, 73, 82, 83, 84, 32, 51, 32, 82, 79, 87, 83, 32, 79, 78, 76, 89]
+      },
+      {
+        "name": "wide_count_big_rewrite_next_to_lone_surrogate",
+        "input_units": [83, 69, 76, 69, 67, 84, 32, 67, 79, 85, 78, 84, 95, 66, 73, 71, 40, 42, 41, 44, 32, 55296, 32, 70, 82, 79, 77, 32, 116],
+        "expected_units": [83, 69, 76, 69, 67, 84, 32, 67, 65, 83, 84, 40, 67, 79, 85, 78, 84, 40, 42, 41, 32, 65, 83, 32, 66, 73, 71, 73, 78, 84, 41, 44, 32, 55296, 32, 70, 82, 79, 77, 32, 116]
+      },
+      {
+        "name": "wide_count_big_lone_surrogate_argument",
+        "input_units": [83, 69, 76, 69, 67, 84, 32, 67, 79, 85, 78, 84, 95, 66, 73, 71, 40, 55296, 41, 32, 70, 82, 79, 77, 32, 116],
+        "expected_units": [83, 69, 76, 69, 67, 84, 32, 67, 65, 83, 84, 40, 67, 79, 85, 78, 84, 40, 55296, 41, 32, 65, 83, 32, 66, 73, 71, 73, 78, 84, 41, 32, 70, 82, 79, 77, 32, 116]
       }
     ]
   },

@@ -342,3 +342,46 @@ fn restored_catalog_queries_convert_through_get_data_and_bind_col() {
     assert_eq!(bound_indicator, 6);
     assert_eq!(&text[..6], b"0001FF");
 }
+
+/// The `COUNT_BIG` mapping is driver-defined (ADR 0017 §3): the aggregate
+/// rewrites to `CAST(COUNT(...) AS BIGINT)` before the wire, while the
+/// analytic (windowed) form passes through byte for byte.
+#[test]
+fn exec_direct_rewrites_count_big_and_passes_the_window_form_through() {
+    let sidecar = config();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    let input = "select count_big(*) from \"flex_odbc_test\".\"dbo\".\"orders\"";
+    let expected = "select CAST(COUNT(*) AS BIGINT) from \"flex_odbc_test\".\"dbo\".\"orders\"";
+    execute(stmt, input);
+    assert_eq!(
+        last_exec_direct_query(&sidecar.reported()).as_deref(),
+        Some(expected),
+        "COUNT_BIG must reach the mock as CAST(COUNT(...) AS BIGINT)"
+    );
+    assert_eq!(
+        get_diag_rec(SQL_HANDLE_STMT, stmt, 1).0,
+        SQL_NO_DATA,
+        "no diagnostic for {input:?}"
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // The analytic form is not the aggregate rewrite: `OVER` keeps it as is.
+    let window = "select count_big(*) over (partition by a) from t";
+    execute(stmt, window);
+    assert_eq!(
+        last_exec_direct_query(&sidecar.reported()).as_deref(),
+        Some(window),
+        "the windowed COUNT_BIG must pass through byte for byte"
+    );
+    assert_eq!(
+        get_diag_rec(SQL_HANDLE_STMT, stmt, 1).0,
+        SQL_NO_DATA,
+        "no diagnostic for {window:?}"
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+}

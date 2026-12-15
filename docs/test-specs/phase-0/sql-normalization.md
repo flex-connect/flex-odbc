@@ -1668,9 +1668,10 @@ green. Outcomes:
     "fixtures":    { "pairs": [...] } }
   ```
 
-  Counts: `engine` 17/3/3 unchanged; `mappings` 73/7/2 unchanged (the eight
-  non-plain `TOP` cases stay out of `mappings`); `passthrough` 24/2;
-  `fixtures.pairs` unchanged.
+  Counts: `engine` 17/3/3 unchanged; `mappings` 98/8/4 (was 73/7/2 before
+  task `0-sql-normalize-count-big` added 25/1/2; the eight non-plain `TOP`
+  cases stay out of `mappings`); `passthrough` 24/2; `fixtures.pairs`
+  unchanged.
 - Capture: the captured-with driver is the legacy `SQLSRV32.DLL` the checked-in
   baseline records, so the run pins it and regenerates 939 scenarios (down from
   952); only the dropped scenarios disappear and the substituted ones change.
@@ -1698,3 +1699,273 @@ green. Outcomes:
 - `put_data_insert_multi_chunk_verified` still uses a `#` temp table, but it is
   `capture-only`/`server`, is not one of the 25 replayed scenarios, and is
   untouched by this task.
+
+## COUNT_BIG mapping (task `0-sql-normalize-count-big`)
+
+This section is the fixture for task `0-sql-normalize-count-big`: the mapping
+that rewrites the SQL Server-only aggregate `COUNT_BIG(<arg>)` to the ANSI
+`CAST(COUNT(<arg>) AS BIGINT)`. It is host-local and hand-authored, like the
+mapping section above: no SQL Server capture, no `ScenarioDefinition`, no
+`REQUIRED_SCENARIOS`, no `PENDING_REPLAY`, no baseline-tool run, and no
+`tools/sqlserver-baseline/` change. The rewrite rules below are settled by the
+architect; ADR 0017 §3 is their normative home.
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/t-sql/functions/count-big-transact-sql?view=sql-server-ver17
+
+`COUNT_BIG` is a Transact-SQL spelling; the mapping to ANSI is driver-defined.
+The consuming entrypoints are the engine's `native_sql`, `exec_direct`, and
+`prepare`, so the SQLNativeSql Returns/SQLSTATE digest in the engine section
+above is reused **by pointer** and is unchanged. This task adds no ODBC
+entrypoint behavior, no argument rule, and no SQLSTATE: the reference says
+`SQLNativeSql` returns the SQL string "as modified by the driver", and a
+conservative mapping cannot fail a call.
+
+### Reference digest
+
+Verbatim from the page above (page `updated_at` 2026-11-02). Do not paraphrase.
+
+**Summary.** This function returns the number of items found in a group.
+`COUNT_BIG` operates like the COUNT function. These functions differ only in
+the data types of their return values. `COUNT_BIG` always returns a **bigint**
+data type value. `COUNT` always returns an **int** data type value.
+
+#### Syntax
+
+Aggregation function syntax:
+
+```syntaxsql
+COUNT_BIG ( { [ [ ALL | DISTINCT ] expression ] | * } )
+```
+
+Analytic function syntax:
+
+```syntaxsql
+COUNT_BIG ( { [ ALL ] expression | * } ) OVER ( [ <partition_by_clause> ] )
+```
+
+#### Arguments
+
+- **ALL** - Applies the aggregate function to all values. `ALL` serves as the default.
+- **DISTINCT** - Specifies that `COUNT_BIG` returns the number of unique non-null values.
+- **expression** - An expression of any type. `COUNT_BIG` doesn't support aggregate functions or subqueries in an expression.
+- **\*** - Specifies that `COUNT_BIG` should count all rows to determine the total table row count to return. `COUNT_BIG(*)` takes no parameters and doesn't support the use of `DISTINCT`. `COUNT_BIG(*)` doesn't require an expression parameter because by definition, it doesn't use information about any particular column. `COUNT_BIG(*)` returns the number of rows in a specified table, and it preserves duplicate rows. It counts each row separately, including rows that contain null values.
+- **OVER ( [ *partition_by_clause* ] [ *order_by_clause* ] )** - The *partition_by_clause* divides the result set produced by the `FROM` clause into partitions to which the `COUNT_BIG` function is applied. If you don't specify the *partition_by_clause*, the function treats all rows of the query result set as a single group. The *order_by_clause* determines the logical order of the operation.
+
+#### Return types
+
+**bigint**
+
+#### Remarks
+
+`COUNT_BIG(*)` returns the number of items in a group. This count includes
+`NULL` values and duplicates.
+
+`COUNT_BIG(ALL <expression>)` evaluates *expression* for each row in a group,
+and returns the number of non-null values.
+
+`COUNT_BIG(DISTINCT <expression>)` evaluates *expression* for each row in a
+group, and returns the number of unique, non-null values.
+
+`COUNT_BIG` is a *deterministic* function when used *without* the `OVER` and
+`ORDER BY` clauses. `COUNT_BIG` is *nondeterministic* when used *with* the
+`OVER` and `ORDER BY` clauses.
+
+### Normative rewrite rules
+
+1. **Recognition.** Rewrite an unqualified `COUNT_BIG` (matched
+   case-insensitively, with optional whitespace before `(`, and only when a
+   word boundary precedes the name), only when a matching `)` closes the
+   argument and the following token is not `OVER`. The qualification check
+   (whether a `.` precedes the name) and the following-token check both skip
+   whitespace **and comments** (both `--` line comments and `/* */` block
+   comments), and only those two checks do: a comment between the name and `(`
+   is not optional whitespace. So `dbo. /* c */ COUNT_BIG(*)`,
+   `COUNT_BIG(*) /* c */ OVER (...)`, and `COUNT_BIG(x) -- c\nOVER (...)` pass
+   through, while `COUNT_BIG /* c */ (*)` passes through too (no rewrite). A
+   comment after the argument that is not `OVER` does not block the rewrite:
+   `COUNT_BIG(x) /* c */ + 1` still rewrites.
+2. **Output.** Emit exactly `CAST(COUNT(<inner>) AS BIGINT)`. `<inner>` is the
+   argument text with surrounding whitespace trimmed and then normalized
+   recursively, so nested mappings and bracket rewrites compose.
+3. **Inner text.** `COUNT_BIG(*)`, `COUNT_BIG(DISTINCT x)`,
+   `COUNT_BIG(ALL x)`, and a plain expression keep their inner text;
+   `DISTINCT` and `ALL` are not changed.
+4. **Pass-through.** Rewrite nothing for a schema-qualified name (a `.` before
+   the name, with whitespace or a comment allowed before the name), a matching
+   `)` followed by `OVER (...)`, an empty argument list
+   `COUNT_BIG()`, an unterminated `COUNT_BIG(`, or a longer word such as
+   `my_count_big(` or `count_bigger(`.
+5. **Protected regions.** A `COUNT_BIG(...)` inside a string literal, a `--`
+   or `/* */` comment, or a double-quoted identifier passes through unchanged;
+   inside a bracketed identifier the content is untouched and only the
+   brackets rewrite to `"..."`.
+6. **Idempotence and markers.** The output `CAST(COUNT(...) AS BIGINT)`
+   normalizes to itself. `?` markers inside the argument stay in place.
+7. **Width.** Match on `u16` units on the wide path; a lone surrogate never
+   blocks the rewrite and survives it.
+
+### Scenarios
+
+One line per golden case under `mappings`. Behavior is ADR 0017 §3 and §2
+(conservative, literal-safe, idempotent); no capture exists.
+
+Rewrites:
+
+- `count_big_star_rewritten` - `COUNT_BIG(*)` becomes `CAST(COUNT(*) AS BIGINT)`.
+- `count_big_direct_query_rewritten` - the DirectQuery evidence text rewrites the lowercase aggregate between double-quoted identifiers.
+- `count_big_distinct_rewritten` - `COUNT_BIG(DISTINCT x)` keeps `DISTINCT`.
+- `count_big_all_rewritten` - `COUNT_BIG(ALL x)` keeps `ALL`.
+- `count_big_nested_expression_rewritten` - a nested-paren `COALESCE(a, b)` argument is kept whole.
+- `count_big_nested_mapping_composes` - an inner `{fn CONVERT(...)}` maps before the outer `COUNT_BIG` rewrite.
+- `count_big_lowercase_whitespace_rewritten` - lowercase `count_big ( * )` matches with optional whitespace and trims the argument.
+- `count_big_marker_rewritten` - a `?` argument marker stays in place.
+- `count_big_bracket_compose` - the aggregate rewrite and the bracket rewrite happen in one pass.
+- `count_big_comment_after_argument_rewritten` - a `/* */` comment after the argument is not `OVER`, so the call still rewrites and the comment stays in place.
+
+Pass-throughs:
+
+- `qualified_count_big_unchanged` - `dbo.COUNT_BIG(*)` is schema-qualified and is not rewritten.
+- `count_big_over_unchanged` - the analytic `COUNT_BIG(*) OVER (...)` form is not rewritten.
+- `count_big_inside_string_literal_unchanged` - `COUNT_BIG(*)` inside `'...'` is literal content.
+- `count_big_inside_line_comment_unchanged` - a `--` comment through `\n` is untouched.
+- `count_big_inside_block_comment_unchanged` - a `/* */` comment is untouched.
+- `count_big_inside_quoted_identifier_unchanged` - a `"..."` identifier is untouched.
+- `count_big_inside_bracket_identifier_rewritten_as_identifier` - the content is kept and only the brackets rewrite to `"..."`.
+- `my_count_big_unchanged` - a `_`-prefixed longer word is not the aggregate.
+- `count_bigger_unchanged` - a longer word is not the aggregate.
+- `count_big_empty_argument_unchanged` - `COUNT_BIG()` has no argument and passes through.
+- `count_big_unterminated_unchanged` - a missing `)` passes the rest through.
+- `count_big_block_comment_before_over_unchanged` - a `/* */` comment between `)` and `OVER` is insignificant, so the analytic form passes through.
+- `count_big_line_comment_before_over_unchanged` - a `--` line comment before `OVER` is insignificant, so the analytic form passes through.
+- `count_big_comment_around_qualifying_dot_unchanged` - a `/* */` comment between the qualifying `.` and the name is insignificant, so the schema-qualified call passes through.
+- `count_big_comment_before_open_paren_unchanged` - a comment between the name and `(` is not optional whitespace, so the call passes through.
+
+Idempotence (`mappings.ansi_cases`):
+
+- `count_big_rewrite_output_is_idempotent` - `CAST(COUNT(...) AS BIGINT)` normalizes to itself.
+
+Wide `[u16]` cases (lone `0xD800`):
+
+- `wide_count_big_rewrite_next_to_lone_surrogate` - a `COUNT_BIG(*)` rewrite next to a lone surrogate; the surrogate survives.
+- `wide_count_big_lone_surrogate_argument` - a lone surrogate inside the argument survives the rewrite.
+
+### Expected outcomes
+
+Grouped by the JSON keys. `↦` separates input and expected. Newlines in inputs
+are shown as `\n`, and `<D800>` denotes the single code unit `0xD800` (decimal
+55296) in `wide_cases`, never a character in a JSON string.
+
+| Group | Case | Input ↦ Expected |
+|---|---|---|
+| cases | `count_big_star_rewritten` | `SELECT COUNT_BIG(*) FROM t` ↦ `SELECT CAST(COUNT(*) AS BIGINT) FROM t` |
+| cases | `count_big_direct_query_rewritten` | `select count_big(*) from "flex_odbc_test"."dbo"."orders"` ↦ `select CAST(COUNT(*) AS BIGINT) from "flex_odbc_test"."dbo"."orders"` |
+| cases | `count_big_distinct_rewritten` | `SELECT COUNT_BIG(DISTINCT x) FROM t` ↦ `SELECT CAST(COUNT(DISTINCT x) AS BIGINT) FROM t` |
+| cases | `count_big_all_rewritten` | `SELECT COUNT_BIG(ALL x) FROM t` ↦ `SELECT CAST(COUNT(ALL x) AS BIGINT) FROM t` |
+| cases | `count_big_nested_expression_rewritten` | `SELECT COUNT_BIG(COALESCE(a, b)) FROM t` ↦ `SELECT CAST(COUNT(COALESCE(a, b)) AS BIGINT) FROM t` |
+| cases | `count_big_nested_mapping_composes` | `SELECT COUNT_BIG({fn CONVERT(x, SQL_INTEGER)}) FROM t` ↦ `SELECT CAST(COUNT(CAST(x AS INTEGER)) AS BIGINT) FROM t` |
+| cases | `count_big_lowercase_whitespace_rewritten` | `select count_big ( * ) from t` ↦ `select CAST(COUNT(*) AS BIGINT) from t` |
+| cases | `count_big_marker_rewritten` | `SELECT COUNT_BIG(?) FROM t` ↦ `SELECT CAST(COUNT(?) AS BIGINT) FROM t` |
+| cases | `count_big_bracket_compose` | `SELECT COUNT_BIG(*) FROM [t]` ↦ `SELECT CAST(COUNT(*) AS BIGINT) FROM "t"` |
+| cases | `count_big_comment_after_argument_rewritten` | `SELECT COUNT_BIG(x) /* c */ + 1 FROM t` ↦ `SELECT CAST(COUNT(x) AS BIGINT) /* c */ + 1 FROM t` |
+| cases | `qualified_count_big_unchanged` | `SELECT dbo.COUNT_BIG(*) FROM t` ↦ same |
+| cases | `count_big_over_unchanged` | `SELECT COUNT_BIG(*) OVER (PARTITION BY a) FROM t` ↦ same |
+| cases | `count_big_inside_string_literal_unchanged` | `SELECT 'COUNT_BIG(*)' FROM t` ↦ same |
+| cases | `count_big_inside_line_comment_unchanged` | `SELECT 1 -- COUNT_BIG(*)\nFROM t` ↦ same |
+| cases | `count_big_inside_block_comment_unchanged` | `SELECT 1 /* COUNT_BIG(*) */ FROM t` ↦ same |
+| cases | `count_big_inside_quoted_identifier_unchanged` | `SELECT "COUNT_BIG(*)" FROM t` ↦ same |
+| cases | `count_big_inside_bracket_identifier_rewritten_as_identifier` | `SELECT [COUNT_BIG(*)] FROM [t]` ↦ `SELECT "COUNT_BIG(*)" FROM "t"` |
+| cases | `my_count_big_unchanged` | `SELECT my_count_big(a) FROM t` ↦ same |
+| cases | `count_bigger_unchanged` | `SELECT count_bigger(a) FROM t` ↦ same |
+| cases | `count_big_empty_argument_unchanged` | `SELECT COUNT_BIG() FROM t` ↦ same |
+| cases | `count_big_unterminated_unchanged` | `SELECT COUNT_BIG(* FROM t` ↦ same |
+| cases | `count_big_block_comment_before_over_unchanged` | `SELECT COUNT_BIG(x) /* c */ OVER (PARTITION BY a) FROM t` ↦ same |
+| cases | `count_big_line_comment_before_over_unchanged` | `SELECT COUNT_BIG(x) -- c\nOVER (PARTITION BY a) FROM t` ↦ same |
+| cases | `count_big_comment_around_qualifying_dot_unchanged` | `SELECT dbo. /* c */ COUNT_BIG(*) FROM t` ↦ same |
+| cases | `count_big_comment_before_open_paren_unchanged` | `SELECT COUNT_BIG /* c */ (*) FROM t` ↦ same |
+| ansi_cases | `count_big_rewrite_output_is_idempotent` | `SELECT CAST(COUNT(*) AS BIGINT) FROM t` ↦ same |
+| wide_cases | `wide_count_big_rewrite_next_to_lone_surrogate` | `SELECT COUNT_BIG(*), <D800> FROM t` ↦ `SELECT CAST(COUNT(*) AS BIGINT), <D800> FROM t` |
+| wide_cases | `wide_count_big_lone_surrogate_argument` | `SELECT COUNT_BIG(<D800>) FROM t` ↦ `SELECT CAST(COUNT(<D800>) AS BIGINT) FROM t` |
+
+### Fixture and acceptance
+
+The cases live under the existing `mappings` key of the hand-authored
+`test-data/expected/sql-normalization.json`; `engine`, `passthrough`, and
+`fixtures` are unchanged. Shape, identical to the mapping section above:
+
+```json
+"mappings": {
+  "cases":       [ { "name": "...", "input": "...", "expected": "..." } ],
+  "ansi_cases":  [ { "name": "...", "input": "...", "expected": "..." } ],
+  "wide_cases":  [ { "name": "...", "input_units": [0,0], "expected_units": [0,0] } ]
+}
+```
+
+Updated group counts: `mappings` is **98/8/4** (was 73/7/2; this task adds
+25 `cases`, 1 `ansi_cases`, and 2 `wide_cases`); `engine` stays 17/3/3,
+`passthrough` stays 24/2, and `fixtures.pairs` stays 37.
+
+**Test semantics the coder implements.** No new host test plumbing is needed:
+the existing `sdk/src/odbc/sql_normalize/mappings.rs` tests already read these
+groups — `ansi_cases_normalize_as_expected` (cases and ansi_cases),
+`expected_values_are_idempotent` (both), and `wide_cases_normalize_as_expected`
+(unit arrays).
+
+**Mock wire test.** One new `#[test]` in
+`test-harness/tests/sql_normalization_passthrough.rs` drives `SQLExecDirect`
+against the mock and asserts, with `last_exec_direct_query`:
+
+- input `select count_big(*) from "flex_odbc_test"."dbo"."orders"` reaches the
+  mock as
+  `select CAST(COUNT(*) AS BIGINT) from "flex_odbc_test"."dbo"."orders"`;
+- the pass-through input `select count_big(*) over (partition by a) from t`
+  reaches the mock byte-identical;
+- neither call posts a diagnostic (`SQLGetDiagRec` reports `SQL_NO_DATA`).
+
+The T-SQL spellings above are normalizer *inputs* only, like the `TOP` mapping
+cases; the wire text the ANSI-only mock sees is the ANSI output
+(`CAST(COUNT(...) AS BIGINT)`), so no SQL Server dialect reaches the mock.
+
+**Replay plan.** None of these cases is a `ScenarioDefinition`: they are a
+host-local unit fixture plus a mock-wire test, so `replay`/`portability`
+classification does not apply (`n/a`). None enters `function-baselines.json`,
+none is captured, and no `PENDING_REPLAY` entry or `REQUIRED_SCENARIOS` row is
+added or removed. Each scenario's outcome: against the landed implementation
+(`3e174996`) this revision is red on exactly three `cases` —
+`count_big_block_comment_before_over_unchanged`,
+`count_big_line_comment_before_over_unchanged`, and
+`count_big_comment_around_qualifying_dot_unchanged` — because rule 1's
+qualification and `OVER` checks still skip only whitespace. The other 22
+`cases` (including `count_big_comment_after_argument_rewritten` and
+`count_big_comment_before_open_paren_unchanged`), the `ansi_cases` idempotence
+case, the 2 wide cases, and both wire-test assertions are green. The temporary
+red is the intended test-first order and no case is weakened.
+
+**Acceptance commands** (PowerShell, from the repository root):
+
+```powershell
+cargo test -q -p flex-odbc --lib sql_normalize -- --test-threads=1
+cargo test -q -p flex-odbc-test-harness --test sql_normalization_passthrough -- --test-threads=1
+```
+
+The harness test target builds the mock from `CARGO_BIN_EXE_...`; the first
+command is the host golden and is red only on the three comment pass-through
+cases above until the coder's commit.
+
+### Conflicts / pending
+
+- No capture conflict and no reference ambiguity: `COUNT_BIG` has no ODBC
+  reference spelling. The page above defines the aggregate, its arguments, and
+  its `bigint` result; `SQLNativeSql` leaves the transformation to the driver
+  ("as modified by the driver"), so ADR 0017 §3 and the normative rules above
+  are the sole source for the ANSI form. Nothing is recorded in
+  `docs/deferred.md`.
+- The analytic `COUNT_BIG(...) OVER (...)` form stays unchanged: wrapping the
+  aggregate in `CAST(... AS BIGINT)` would move `OVER` off the aggregate.
+  Rule 4 is the contract; the reference's separate analytic syntax is why the
+  rewrite is aggregate-only.
+- Deliberately out of scope and passed through by rule 1's required `(`: a
+  bare `COUNT_BIG` identifier with no argument list. It has no golden case; it
+  is ordinary unrecognized text and the byte-for-byte pass-through contract of
+  ADR 0017 §2 covers it.

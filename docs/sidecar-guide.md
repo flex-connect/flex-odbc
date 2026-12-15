@@ -394,6 +394,7 @@ Rewrites:
 |---|---|---|
 | `SELECT TOP n ...`, `SELECT TOP (n) ...` | `... FETCH FIRST n ROWS ONLY` | Only a plain `TOP` whose operand is an integer literal in the outermost `SELECT`. Appended to that query; the host never invents an `ORDER BY`. |
 | `[identifier]` | `"identifier"` | ANSI delimited identifier; see the escaping rules above. |
+| `COUNT_BIG(<arg>)` | `CAST(COUNT(<arg>) AS BIGINT)` | T-SQL-only aggregate; `COUNT_BIG` returns `bigint`, so the cast preserves the value and type. Name matched case-insensitively with optional whitespace before `(`; `<arg>` is trimmed and normalized recursively. A schema-qualified name, an `OVER (...)` window, an empty argument list, or an unterminated argument passes through unchanged; comments count as whitespace in the qualification and `OVER` checks, but not before `(`. |
 | `{ fn CONVERT(expr, sql_type) }` | `CAST(expr AS <ANSI type>)` | Explicit type map below. |
 | `{ fn name(args) }` (any other function) | `name(args)` | Braces and the `fn` keyword dropped; name and arguments unchanged. |
 | `{ d 'yyyy-mm-dd' }` | `DATE 'yyyy-mm-dd'` | |
@@ -427,8 +428,9 @@ normalizer does neither. `{guid '...'}` is supported only when the data source
 supports the GUID type.
 
 Forwarded unchanged: `+` for string concatenation (it is also numeric addition
-and needs types); vendor functions, `NVARCHAR` literals, and `OPTION (...)`
-clauses; and any construct the normalizer does not recognize. This includes the
+and needs types); vendor functions other than the mapped `COUNT_BIG`,
+`NVARCHAR` literals, and `OPTION (...)` clauses; and any construct the
+normalizer does not recognize. This includes the
 T-SQL-only constructs a former interim rule rejected: a statement-initial `SET`
 with a T-SQL session directive, a standalone `GO` line, an unquoted `#`/`##`
 temp-table identifier, a `0x` binary literal, the bare `uniqueidentifier` type,
