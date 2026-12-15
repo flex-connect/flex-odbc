@@ -20,7 +20,7 @@ use crate::odbc::convert::types::{
     SQL_INTERVAL_MONTH, SQL_INTERVAL_SECOND, SQL_INTERVAL_YEAR, SQL_INTERVAL_YEAR_TO_MONTH,
     SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_TIME, SQL_TIMESTAMP,
     SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR,
-    SQL_WLONGVARCHAR, SQL_WVARCHAR, descriptor_c_type_size, is_character_c_type, is_known_c_type,
+    SQL_WLONGVARCHAR, SQL_WVARCHAR, c_type_size, is_character_c_type, is_known_c_type,
     is_known_sql_type,
 };
 use crate::odbc::descriptor::{
@@ -1291,7 +1291,7 @@ fn put_data_chunk(
                 read_chunk_exact(data_ptr.cast::<u8>(), length as usize)?
             }
         } else {
-            let size = descriptor_c_type_size(binding.value_type).ok_or_else(|| {
+            let size = c_type_size(binding.value_type).ok_or_else(|| {
                 ConvertError::unsupported(format!(
                     "SQLPutData C type {} is not implemented",
                     binding.value_type

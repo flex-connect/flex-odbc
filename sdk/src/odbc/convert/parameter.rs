@@ -193,6 +193,18 @@ fn target_family(sql_type: SQLSMALLINT) -> TargetFamily {
     }
 }
 
+/// Whether an SQL interval type is a single-field interval
+/// (`SQL_INTERVAL_YEAR` through `SQL_INTERVAL_SECOND`, 101..=106).
+fn is_single_field_interval_sql_type(sql_type: SQLSMALLINT) -> bool {
+    (101..=106).contains(&sql_type)
+}
+
+/// Whether an interval C type is a single-field interval
+/// (`SQL_C_INTERVAL_YEAR` through `SQL_C_INTERVAL_SECOND`, 101..=106).
+fn is_single_field_interval_c_type(value_type: SQLSMALLINT) -> bool {
+    (101..=106).contains(&value_type)
+}
+
 /// Whether the governing C source table lists the target SQL type.
 fn pair_is_defined(source: SourceFamily, target: TargetFamily) -> bool {
     match source {
@@ -208,13 +220,15 @@ fn pair_is_defined(source: SourceFamily, target: TargetFamily) -> bool {
                 | TargetFamily::Timestamp
                 | TargetFamily::Interval
         ),
+        // An exact numeric source reaches an interval target only when the
+        // interval is a single field (footnote [a]); the caller applies that
+        // boundary before this predicate.
         SourceFamily::ExactNumeric => matches!(
             target,
             TargetFamily::Character
                 | TargetFamily::ExactNumeric
                 | TargetFamily::Approximate
                 | TargetFamily::Bit
-                | TargetFamily::Interval
         ),
         // The C to SQL: Bit table lists only cut (the integral targets), not the
         // SQL interval types.
@@ -232,16 +246,19 @@ fn pair_is_defined(source: SourceFamily, target: TargetFamily) -> bool {
                 | TargetFamily::Approximate
                 | TargetFamily::Bit
         ),
+        // Every defined numeric source pair is deferred. The interval row is
+        // limited to a single-field target (footnote [a]); the caller applies
+        // that boundary before this predicate.
         SourceFamily::Numeric => matches!(
             target,
             TargetFamily::Character
                 | TargetFamily::ExactNumeric
                 | TargetFamily::Approximate
                 | TargetFamily::Bit
-                | TargetFamily::Interval
         ),
-        // SQL_C_GUID converts only to SQL_CHAR or SQL_WCHAR (C Data Types).
-        SourceFamily::Guid => target == TargetFamily::Character,
+        // The function-specific C to SQL: GUID table names the six character
+        // SQL types and SQL_GUID.
+        SourceFamily::Guid => matches!(target, TargetFamily::Character | TargetFamily::Guid),
         SourceFamily::Binary => matches!(
             target,
             TargetFamily::Character
@@ -268,13 +285,13 @@ fn pair_is_defined(source: SourceFamily, target: TargetFamily) -> bool {
                 | TargetFamily::Time
                 | TargetFamily::Timestamp
         ),
-        SourceFamily::Interval => matches!(
-            target,
-            TargetFamily::Character
-                | TargetFamily::ExactNumeric
-                | TargetFamily::Approximate
-                | TargetFamily::Interval
-        ),
+        // An interval source reaches an exact numeric target only when the C
+        // interval is a single field (footnote [b]); the caller applies that
+        // boundary before this predicate. An approximate target is never in
+        // either interval table.
+        SourceFamily::Interval => {
+            matches!(target, TargetFamily::Character | TargetFamily::Interval)
+        }
         SourceFamily::Default => true,
     }
 }
@@ -299,12 +316,18 @@ fn pair_is_deferred(source: SourceFamily, target: TargetFamily) -> bool {
 fn check_pair(value_type: SQLSMALLINT, parameter_type: SQLSMALLINT) -> Result<(), ConvertError> {
     let source = source_family(value_type);
     let target = target_family(parameter_type);
-    // SQL_C_GUID's table names only SQL_CHAR and SQL_WCHAR, not the variable
-    // character forms.
-    let defined = if source == SourceFamily::Guid {
-        matches!(parameter_type, SQL_CHAR | SQL_WCHAR)
-    } else {
-        pair_is_defined(source, target)
+    // A single-field interval boundary decides the cross-family pairs: an
+    // exact or numeric source reaches only a single-field interval target, and
+    // an interval C source reaches an exact numeric target only when the C
+    // interval structure is single-field.
+    let defined = match (source, target) {
+        (SourceFamily::ExactNumeric | SourceFamily::Numeric, TargetFamily::Interval) => {
+            is_single_field_interval_sql_type(parameter_type)
+        }
+        (SourceFamily::Interval, TargetFamily::ExactNumeric) => {
+            is_single_field_interval_c_type(value_type)
+        }
+        _ => pair_is_defined(source, target),
     };
     if !defined {
         return Err(ConvertError::restricted(format!(
@@ -470,9 +493,15 @@ pub unsafe fn parameter_values_with_data_at_execution(
             None
         } else if let Some(bytes) = assembled.and_then(|values| values.get(number)) {
             let input = match bytes {
-                // SAFETY: the assembled bytes came from the application's
-                // SQLPutData chunks, which the state machine validated.
-                Some(bytes) => Some(unsafe { input_from_bytes(binding, bytes)? }),
+                Some(bytes) => {
+                    // The family check precedes decoding an assembled value: a
+                    // deferred C type with an undefined target answers `07006`
+                    // rather than an unsupported-chunk error.
+                    check_pair(binding.value_type, binding.parameter_type)?;
+                    // SAFETY: the assembled bytes came from the application's
+                    // SQLPutData chunks, which the state machine validated.
+                    Some(unsafe { input_from_bytes(binding, bytes)? })
+                }
                 None => None,
             };
             Some(convert(input, binding)?)
@@ -3868,6 +3897,78 @@ mod tests {
             super::super::types::SQL_INTERVAL_DAY,
         );
         assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+    }
+
+    #[test]
+    fn interval_and_guid_family_boundaries_follow_the_tables() {
+        use super::super::types::{
+            SQL_C_INTERVAL_DAY_TO_SECOND, SQL_C_INTERVAL_YEAR, SQL_INTERVAL_DAY,
+            SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_YEAR,
+        };
+
+        // The function-specific C to SQL: GUID table defines the six character
+        // targets and SQL_GUID; this slice defers every defined GUID pair.
+        let mut guid = [0u8; 16];
+        let mut indicator: SQLLEN = guid.len() as SQLLEN;
+        let apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_VARCHAR);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+        let apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_GUID);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+        // A target outside the GUID table is undefined.
+        let apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_INTEGER);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
+
+        // Footnote [a]: an exact numeric source reaches a single-field interval
+        // target only; a multi-field interval target is undefined.
+        let mut value: i32 = 42;
+        let mut indicator: SQLLEN = 0;
+        let mut exact = binding(SQL_C_SLONG, SQL_INTERVAL_YEAR);
+        exact.value = (&mut value as *mut i32) as usize;
+        exact.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        assert_eq!(materialize_one(exact).unwrap_err().sql_state, "HYC00");
+        let mut exact = binding(SQL_C_SLONG, SQL_INTERVAL_DAY_TO_SECOND);
+        exact.value = (&mut value as *mut i32) as usize;
+        exact.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        assert_eq!(materialize_one(exact).unwrap_err().sql_state, "07006");
+
+        // Every defined SQL_C_NUMERIC pair is deferred, but a multi-field
+        // interval target is outside the numeric table.
+        let mut numeric = [0u8; 19];
+        let mut numeric_indicator: SQLLEN = numeric.len() as SQLLEN;
+        let apd = byte_binding(
+            &mut numeric,
+            &mut numeric_indicator,
+            SQL_C_NUMERIC,
+            SQL_INTERVAL_DAY_TO_SECOND,
+        );
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
+
+        // Footnote [b]: an interval C source reaches an exact numeric target
+        // only when its structure is single-field.
+        let mut interval = [0u8; 28];
+        let mut interval_indicator: SQLLEN = interval.len() as SQLLEN;
+        let apd = byte_binding(
+            &mut interval,
+            &mut interval_indicator,
+            SQL_C_INTERVAL_YEAR,
+            SQL_INTEGER,
+        );
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+        let apd = byte_binding(
+            &mut interval,
+            &mut interval_indicator,
+            SQL_C_INTERVAL_DAY_TO_SECOND,
+            SQL_INTEGER,
+        );
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
+
+        // An approximate source has no interval target.
+        let mut approximate: f64 = 1.0;
+        let mut approximate_indicator: SQLLEN = 0;
+        let mut apd = binding(SQL_C_DOUBLE, SQL_INTERVAL_DAY);
+        apd.value = (&mut approximate as *mut f64) as usize;
+        apd.indicator = (&mut approximate_indicator as *mut SQLLEN) as usize;
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
     }
 
     #[test]
