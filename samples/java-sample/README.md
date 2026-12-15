@@ -8,6 +8,8 @@ in-memory H2 database from the source CSVs and executes the host-normalized
 ANSI text. The implementer-facing contract is
 [docs/sidecar-guide.md](../../docs/sidecar-guide.md).
 
+A step-by-step Power BI Desktop demo is in [docs/java-power-bi-demo.md](../../docs/java-power-bi-demo.md).
+
 The catalog keys are the host normalizer's ANSI output; the host normalizes
 unconditionally (ADR 0017 §7), so a raw T-SQL spelling that reaches the backend
 misses with `HYC00`. `prepare`
