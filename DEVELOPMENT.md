@@ -980,6 +980,9 @@ cargo test -p flex-odbc-abi-tests                              # ABI (build both
 cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + SDK -> mock
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample, including gRPC
 mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, including gRPC and checkstyle
+.\scripts\start-sidecar.ps1                                    # start the Java H2 sidecar from the registered driver material
+.\scripts\start-sidecar.ps1 -Implementation rust -Build        # build and start the reduced Rust CSV starter
+.\scripts\start-sidecar.ps1 -DryRun                            # resolve the registration and print the command only
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
 .\scripts\gate.ps1                                             # fmt + clippy + test.ps1 -Parallel; docs-only skips the Rust gate, but the audit-ledger guard still runs
 .\scripts\gate.ps1 -Security                                   # the gate plus cargo deny check (needs cargo-deny)

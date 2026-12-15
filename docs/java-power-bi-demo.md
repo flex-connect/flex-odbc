@@ -191,6 +191,14 @@ On a successful bind the sidecar writes this to stderr:
 java-sidecar: grpc listening on 127.0.0.1:8443
 ```
 
+From the repository root, `.\scripts\start-sidecar.ps1` starts the same process
+from the registered driver key instead of the paths above. It reads
+`TransportEndpoint` and `TransportTokenFile`, finds the certificate and key
+beside the token (`server.pem` and `server-key.pem` here), sets
+`FLEX_ODBC_SAMPLE_DATA` to `test-data`, and binds the endpoint's loopback port.
+`-DryRun` resolves everything and prints the command without starting the
+sidecar; `-Build` builds the jar first.
+
 The process then stays up and logs to stderr only. A missing value, unknown
 flag, unreadable file, invalid configuration, or bind failure is a stderr
 message and exit 2.
