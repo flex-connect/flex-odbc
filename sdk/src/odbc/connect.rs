@@ -876,8 +876,16 @@ fn connect_test_connection(dbc_id: usize, connection_string: &str) -> TestOutcom
     test_outcome_from_diagnostics(&dbc.diags)
 }
 
+/// Send `connection_string` exactly as the caller rendered it: no prompt and no
+/// DSN merge, mirroring the Test path's `SQL_DRIVER_NOPROMPT` connect. The
+/// caller reads the DBC diagnostics on failure.
 #[cfg(windows)]
-fn test_outcome_from_diagnostics(diags: &crate::odbc::diag::DiagSink) -> TestOutcome {
+pub(crate) fn connect_with_string(dbc: &Connection, connection_string: &str) -> SQLRETURN {
+    connect_forwarded(dbc, connection_string, false)
+}
+
+#[cfg(windows)]
+pub(crate) fn test_outcome_from_diagnostics(diags: &crate::odbc::diag::DiagSink) -> TestOutcome {
     match diags.records().into_iter().next() {
         Some(record) => TestOutcome::Failed {
             sql_state: Some(record.state_str().to_owned()),
@@ -891,7 +899,7 @@ fn test_outcome_from_diagnostics(diags: &crate::odbc::diag::DiagSink) -> TestOut
 /// reaps the sidecar. The DBC must go first because a live child blocks the ENV
 /// free.
 #[cfg(windows)]
-fn free_test_connection(dbc_id: usize, env_id: usize) {
+pub(crate) fn free_test_connection(dbc_id: usize, env_id: usize) {
     if let Some(dbc) = handles::get_dbc(dbc_id) {
         dbc.release();
     }
@@ -900,7 +908,7 @@ fn free_test_connection(dbc_id: usize, env_id: usize) {
 }
 
 #[cfg(windows)]
-fn free_test_environment(env_id: usize) {
+pub(crate) fn free_test_environment(env_id: usize) {
     if let Some(env) = handles::get_env(env_id) {
         env.dissolve(env_handshake_deadline());
     }
