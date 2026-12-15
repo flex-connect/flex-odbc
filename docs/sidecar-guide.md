@@ -394,7 +394,7 @@ Rewrites:
 |---|---|---|
 | `SELECT TOP n ...`, `SELECT TOP (n) ...` | `... FETCH FIRST n ROWS ONLY` | Only a plain `TOP` whose operand is an integer literal in the outermost `SELECT`. Appended to that query; the host never invents an `ORDER BY`. |
 | `[identifier]` | `"identifier"` | ANSI delimited identifier; see the escaping rules above. |
-| `COUNT_BIG(<arg>)` | `CAST(COUNT(<arg>) AS BIGINT)` | T-SQL-only aggregate; `COUNT_BIG` returns `bigint`, so the cast preserves the value and type. Name matched case-insensitively with optional whitespace before `(`; `<arg>` is trimmed and normalized recursively. A schema-qualified name, an `OVER (...)` window, an empty argument list, or an unterminated argument passes through unchanged. |
+| `COUNT_BIG(<arg>)` | `CAST(COUNT(<arg>) AS BIGINT)` | T-SQL-only aggregate; `COUNT_BIG` returns `bigint`, so the cast preserves the value and type. Name matched case-insensitively with optional whitespace before `(`; `<arg>` is trimmed and normalized recursively. A schema-qualified name, an `OVER (...)` window, an empty argument list, or an unterminated argument passes through unchanged; comments count as whitespace in the qualification and `OVER` checks, but not before `(`. |
 | `{ fn CONVERT(expr, sql_type) }` | `CAST(expr AS <ANSI type>)` | Explicit type map below. |
 | `{ fn name(args) }` (any other function) | `name(args)` | Braces and the `fn` keyword dropped; name and arguments unchanged. |
 | `{ d 'yyyy-mm-dd' }` | `DATE 'yyyy-mm-dd'` | |
