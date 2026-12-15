@@ -1,9 +1,12 @@
-//! SDK conformance: `SQLBindParameter` input conversions from character C data
-//! (`SQL_C_CHAR`, `SQL_C_WCHAR`) to exact numeric (`SQL_DECIMAL`,
-//! `SQL_NUMERIC`) and timestamp (`SQL_TIMESTAMP`, `SQL_TYPE_TIMESTAMP`) SQL
-//! targets.
+//! SDK conformance: `SQLBindParameter` input conversions. The first group
+//! covers character C data (`SQL_C_CHAR`, `SQL_C_WCHAR`) to exact numeric
+//! (`SQL_DECIMAL`, `SQL_NUMERIC`) and timestamp (`SQL_TIMESTAMP`,
+//! `SQL_TYPE_TIMESTAMP`) SQL targets. The frozen matrix group adds the
+//! date/time targets (from character and temporal C sources, including the
+//! ODBC 2.x identifiers), approximate-to-exact numeric, binary values, and the
+//! deferred/undefined precedence.
 //!
-//! The host converts the bound text in `SQLExecDirect`/`SQLExecute` before the
+//! The host converts the bound value in `SQLExecDirect`/`SQLExecute` before the
 //! execute request is sent (ADR 0004); the mocked sidecar observes only a
 //! successfully converted value. The reference digest, the resolved conversion
 //! rules, and the expected states are in
@@ -20,6 +23,34 @@ const SQL_NUMERIC: SQLSMALLINT = 2;
 const SQL_TIMESTAMP: SQLSMALLINT = 11;
 const SQL_TYPE_TIMESTAMP: SQLSMALLINT = 93;
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
+
+// The remaining C and SQL identifiers the frozen matrix names. The ODBC 2.x
+// and 3.x datetime identifiers share numeric values but are interpreted by
+// argument position.
+const SQL_CHAR: SQLSMALLINT = 1;
+const SQL_VARCHAR: SQLSMALLINT = 12;
+const SQL_INTEGER: SQLSMALLINT = 4;
+const SQL_SMALLINT: SQLSMALLINT = 5;
+const SQL_BIT: SQLSMALLINT = -7;
+const SQL_BINARY: SQLSMALLINT = -2;
+const SQL_VARBINARY: SQLSMALLINT = -3;
+const SQL_GUID: SQLSMALLINT = -11;
+const SQL_INTERVAL_DAY: SQLSMALLINT = 103;
+const SQL_DATE: SQLSMALLINT = 9;
+const SQL_TIME: SQLSMALLINT = 10;
+const SQL_TYPE_DATE: SQLSMALLINT = 91;
+const SQL_TYPE_TIME: SQLSMALLINT = 92;
+const SQL_C_TYPE_DATE: SQLSMALLINT = 91;
+const SQL_C_TYPE_TIME: SQLSMALLINT = 92;
+const SQL_C_TYPE_TIMESTAMP: SQLSMALLINT = 93;
+const SQL_C_DATE: SQLSMALLINT = 9;
+const SQL_C_TIME: SQLSMALLINT = 10;
+const SQL_C_TIMESTAMP: SQLSMALLINT = 11;
+const SQL_C_BINARY: SQLSMALLINT = -2;
+const SQL_C_NUMERIC: SQLSMALLINT = 2;
+const SQL_C_GUID: SQLSMALLINT = -11;
+const SQL_C_DOUBLE: SQLSMALLINT = 8;
+const SQL_C_FLOAT: SQLSMALLINT = 7;
 
 /// The mock's parameterized lookup shape.
 const LOOKUP: &[u8] = b"select name from customers where customer_id = ?\0";
@@ -74,6 +105,22 @@ impl Param {
             indicator: buffer.len() as SQLLEN,
             buffer,
             value_type: SQL_C_WCHAR,
+        }
+    }
+
+    fn double(value: f64) -> Self {
+        Self {
+            buffer: value.to_le_bytes().to_vec(),
+            indicator: 8,
+            value_type: SQL_C_DOUBLE,
+        }
+    }
+
+    fn float(value: f32) -> Self {
+        Self {
+            buffer: value.to_le_bytes().to_vec(),
+            indicator: 4,
+            value_type: SQL_C_FLOAT,
         }
     }
 
@@ -801,5 +848,1177 @@ fn bind_parameter_wide_character_decimal_and_timestamp_text_converts_like_sql_c_
         query.as_mut_slice(),
         "22018",
         "wide timestamp invalid format",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Frozen C-to-SQL input-conversion matrix (date/time targets, approximate to
+// exact numeric, binary values, and the deferred/undefined precedence).
+//
+// The reference digest and the frozen rows are in
+// `docs/test-specs/phase-3/sql-bind-parameter.md` under "Frozen C-to-SQL
+// input-conversion matrix". These are direct SDK conformance tests: a success
+// reaches the mock as a converted literal, and a rejected conversion sends no
+// frame (the mock report file is unchanged).
+// ---------------------------------------------------------------------------
+
+/// The ODBC `DATE_STRUCT` layout (`um/sqltypes.h`): 6 bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DateStruct {
+    year: i16,
+    month: u16,
+    day: u16,
+}
+
+/// The ODBC `TIME_STRUCT` layout (`um/sqltypes.h`): 6 bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TimeStruct {
+    hour: u16,
+    minute: u16,
+    second: u16,
+}
+
+/// The ODBC `TIMESTAMP_STRUCT` layout (`um/sqltypes.h`): 16 bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TimestampStruct {
+    year: i16,
+    month: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    fraction: u32,
+}
+
+// The fixed C structures are read at exactly the C sizes the reference names.
+const _: () = {
+    assert!(std::mem::size_of::<DateStruct>() == 6);
+    assert!(std::mem::size_of::<TimeStruct>() == 6);
+    assert!(std::mem::size_of::<TimestampStruct>() == 16);
+};
+
+/// A fixed-size datetime structure or binary C value and its indicator, kept
+/// alive for the binding.
+struct FixedParam {
+    buffer: Vec<u8>,
+    indicator: SQLLEN,
+    value_type: SQLSMALLINT,
+}
+
+impl FixedParam {
+    fn date(year: i16, month: u16, day: u16) -> Self {
+        Self::from_struct(SQL_C_TYPE_DATE, &DateStruct { year, month, day })
+    }
+
+    fn time(hour: u16, minute: u16, second: u16) -> Self {
+        Self::from_struct(
+            SQL_C_TYPE_TIME,
+            &TimeStruct {
+                hour,
+                minute,
+                second,
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn timestamp(
+        year: i16,
+        month: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        fraction: u32,
+    ) -> Self {
+        Self::from_struct(
+            SQL_C_TYPE_TIMESTAMP,
+            &TimestampStruct {
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                second,
+                fraction,
+            },
+        )
+    }
+
+    fn binary(bytes: &[u8]) -> Self {
+        Self::raw(SQL_C_BINARY, bytes)
+    }
+
+    fn raw(value_type: SQLSMALLINT, bytes: &[u8]) -> Self {
+        Self {
+            buffer: bytes.to_vec(),
+            indicator: bytes.len() as SQLLEN,
+            value_type,
+        }
+    }
+
+    fn from_struct<T: Copy>(value_type: SQLSMALLINT, value: &T) -> Self {
+        // SAFETY: the value is a plain-integer `repr(C)` structure, so its
+        // bytes are readable for `size_of::<T>()`.
+        let bytes = unsafe {
+            std::slice::from_raw_parts((value as *const T).cast::<u8>(), std::mem::size_of::<T>())
+        };
+        Self {
+            buffer: bytes.to_vec(),
+            indicator: bytes.len() as SQLLEN,
+            value_type,
+        }
+    }
+
+    /// Reinterpret the same value under an ODBC 2.x C identifier.
+    fn with_type(mut self, value_type: SQLSMALLINT) -> Self {
+        self.value_type = value_type;
+        self
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.buffer
+    }
+
+    fn bind(
+        &mut self,
+        stmt: SQLHSTMT,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLULEN,
+        decimal_digits: SQLSMALLINT,
+    ) -> SQLRETURN {
+        let buffer_length = self.buffer.len() as SQLLEN;
+        let pointer: *mut c_void = self.buffer.as_mut_ptr().cast();
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            self.value_type,
+            parameter_type,
+            column_size,
+            decimal_digits,
+            pointer,
+            buffer_length,
+            &mut self.indicator,
+        )
+    }
+}
+
+/// Execute the bound parameter against the mock's one-row shape and assert the
+/// converted value reached the sidecar.
+fn assert_bound_success(stmt: SQLHSTMT, context: &str) {
+    let mut query = NULLABLE.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "{context}: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, context);
+}
+
+/// Like [`assert_bound_success`], but the reference permits an optional
+/// `SQL_SUCCESS_WITH_INFO`/`01S07` for fractional truncation.
+fn assert_bound_success_or_warning(stmt: SQLHSTMT, context: &str) {
+    let mut query = NULLABLE.to_vec();
+    let return_code = exec_direct(stmt, Some(query.as_mut_slice()), NTS);
+    assert!(
+        return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO,
+        "{context}: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    if return_code == SQL_SUCCESS_WITH_INFO {
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S07", context);
+    }
+    assert_one_row(stmt, context);
+}
+
+/// Execute the bound parameter and assert the conversion is rejected with
+/// `sqlstate` and no frame reached the mock.
+fn assert_bound_rejected(config: &SidecarConfig, stmt: SQLHSTMT, sqlstate: &str, context: &str) {
+    let mut query = NULLABLE.to_vec();
+    expect_rejected(config, stmt, query.as_mut_slice(), sqlstate, context);
+}
+
+#[test]
+fn bind_parameter_character_text_converts_to_date_and_time_targets() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut date = Param::char("2024-02-29");
+    assert_eq!(
+        date.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind character date"
+    );
+    assert_bound_success(stmt, "SQL_C_CHAR -> SQL_TYPE_DATE");
+
+    let mut time = Param::char("10:30:00");
+    assert_eq!(
+        time.bind(stmt, SQL_TYPE_TIME, 8, 0),
+        SQL_SUCCESS,
+        "bind character time"
+    );
+    assert_bound_success(stmt, "SQL_C_CHAR -> SQL_TYPE_TIME");
+
+    // The ODBC 2.x concise SQL names share the target rows.
+    let mut concise_date = Param::char("2024-02-29");
+    assert_eq!(
+        concise_date.bind(stmt, SQL_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind character concise date"
+    );
+    assert_bound_success(stmt, "SQL_C_CHAR -> SQL_DATE");
+
+    let mut concise_time = Param::char("10:30:00");
+    assert_eq!(
+        concise_time.bind(stmt, SQL_TIME, 8, 0),
+        SQL_SUCCESS,
+        "bind character concise time"
+    );
+    assert_bound_success(stmt, "SQL_C_CHAR -> SQL_TIME");
+
+    let mut wide_date = Param::wide("2024-02-29");
+    assert_eq!(
+        wide_date.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind wide character date"
+    );
+    assert_bound_success(stmt, "SQL_C_WCHAR -> SQL_TYPE_DATE");
+
+    // The timestamp targets keep their existing conversion path.
+    let mut timestamp = Param::char("2024-02-29 10:30:00");
+    assert_eq!(
+        timestamp.bind(stmt, SQL_TYPE_TIMESTAMP, 19, 0),
+        SQL_SUCCESS,
+        "bind character timestamp"
+    );
+    assert_bound_success(stmt, "SQL_C_CHAR -> SQL_TYPE_TIMESTAMP");
+
+    let mut concise_timestamp = Param::char("2024-02-29 10:30:00");
+    assert_eq!(
+        concise_timestamp.bind(stmt, SQL_TIMESTAMP, 19, 0),
+        SQL_SUCCESS,
+        "bind character concise timestamp"
+    );
+    assert_bound_success(stmt, "SQL_C_CHAR -> SQL_TIMESTAMP");
+}
+
+#[test]
+fn bind_parameter_character_date_and_time_text_with_invalid_values_is_22018() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    for (text, target, size, what) in [
+        ("not-a-date", SQL_TYPE_DATE, 10, "date non-literal"),
+        ("2024-02-30", SQL_TYPE_DATE, 10, "date invalid calendar"),
+        ("2024-13-01", SQL_DATE, 10, "concise date invalid calendar"),
+        ("not-a-time", SQL_TYPE_TIME, 8, "time non-literal"),
+        ("10:60:00", SQL_TYPE_TIME, 8, "time invalid calendar"),
+        ("25:00:00", SQL_TIME, 8, "concise time invalid hour"),
+    ] {
+        let mut param = Param::char(text);
+        assert_eq!(
+            param.bind(stmt, target, size, 0),
+            SQL_SUCCESS,
+            "bind {what}"
+        );
+        assert_bound_rejected(&config, stmt, "22018", &format!("character {what}"));
+    }
+
+    // The wide source shares the narrow states.
+    let mut wide = Param::wide("2024-02-30");
+    assert_eq!(
+        wide.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind wide invalid calendar"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22018",
+        "wide character invalid date calendar",
+    );
+}
+
+#[test]
+fn bind_parameter_character_time_text_with_fraction_beyond_the_precision_is_22008() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // Six fractional digits cannot fit a seconds precision of three.
+    let mut six = Param::char("10:30:00.123456");
+    assert_eq!(
+        six.bind(stmt, SQL_TYPE_TIME, 15, 3),
+        SQL_SUCCESS,
+        "bind six digits"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22008",
+        "time fraction truncated to three digits",
+    );
+
+    // A precision of zero cannot hold any fractional seconds.
+    let mut one = Param::char("10:30:00.1");
+    assert_eq!(
+        one.bind(stmt, SQL_TYPE_TIME, 8, 0),
+        SQL_SUCCESS,
+        "bind one digit"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22008",
+        "time fraction truncated to zero digits",
+    );
+}
+
+#[test]
+fn bind_parameter_character_timestamp_text_to_date_with_nonzero_time_is_22008() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The C to SQL: Character date row: a valid ODBC-timestamp-literal whose
+    // time portion is nonzero is a datetime field overflow for a date target.
+    let mut param = Param::char("2024-02-29 10:30:00");
+    assert_eq!(
+        param.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind timestamp text -> date"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22008",
+        "timestamp text with nonzero time -> SQL_TYPE_DATE",
+    );
+}
+
+#[test]
+fn bind_parameter_character_date_text_longer_than_the_column_is_22001() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The C to SQL: Character datetime rows define only validity states, so
+    // the over-length rule is the host's driver-defined right-truncation rule.
+    let mut date = Param::char("2024-02-29");
+    assert_eq!(
+        date.bind(stmt, SQL_TYPE_DATE, 5, 0),
+        SQL_SUCCESS,
+        "bind short date column"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22001",
+        "date text longer than the bound column",
+    );
+
+    let mut time = Param::char("10:30:00");
+    assert_eq!(
+        time.bind(stmt, SQL_TYPE_TIME, 4, 0),
+        SQL_SUCCESS,
+        "bind short time column"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22001",
+        "time text longer than the bound column",
+    );
+}
+
+#[test]
+fn bind_parameter_temporal_structures_convert_to_temporal_and_character_targets() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut date = FixedParam::date(2024, 2, 29);
+    assert_eq!(
+        date.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind date -> date"
+    );
+    assert_bound_success(stmt, "SQL_C_TYPE_DATE -> SQL_TYPE_DATE");
+
+    let mut date_timestamp = FixedParam::date(2024, 2, 29);
+    assert_eq!(
+        date_timestamp.bind(stmt, SQL_TYPE_TIMESTAMP, 23, 0),
+        SQL_SUCCESS,
+        "bind date -> timestamp"
+    );
+    assert_bound_success(stmt, "SQL_C_TYPE_DATE -> SQL_TYPE_TIMESTAMP");
+
+    let mut time = FixedParam::time(10, 30, 0);
+    assert_eq!(
+        time.bind(stmt, SQL_TYPE_TIME, 8, 0),
+        SQL_SUCCESS,
+        "bind time -> time"
+    );
+    assert_bound_success(stmt, "SQL_C_TYPE_TIME -> SQL_TYPE_TIME");
+
+    let mut time_timestamp = FixedParam::time(10, 30, 0);
+    assert_eq!(
+        time_timestamp.bind(stmt, SQL_TYPE_TIMESTAMP, 23, 0),
+        SQL_SUCCESS,
+        "bind time -> timestamp"
+    );
+    assert_bound_success(stmt, "SQL_C_TYPE_TIME -> SQL_TYPE_TIMESTAMP");
+
+    let mut timestamp = FixedParam::timestamp(2024, 2, 29, 10, 30, 0, 0);
+    assert_eq!(
+        timestamp.bind(stmt, SQL_TYPE_TIMESTAMP, 23, 0),
+        SQL_SUCCESS,
+        "bind timestamp -> timestamp"
+    );
+    assert_bound_success(stmt, "SQL_C_TYPE_TIMESTAMP -> SQL_TYPE_TIMESTAMP");
+
+    // A timestamp with zero time fields converts to a date.
+    let mut timestamp_date = FixedParam::timestamp(2024, 2, 29, 0, 0, 0, 0);
+    assert_eq!(
+        timestamp_date.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind timestamp -> date"
+    );
+    assert_bound_success(stmt, "SQL_C_TYPE_TIMESTAMP -> SQL_TYPE_DATE");
+
+    // A timestamp with zero fraction converts to a time; the date is ignored.
+    let mut timestamp_time = FixedParam::timestamp(2024, 2, 29, 10, 30, 0, 0);
+    assert_eq!(
+        timestamp_time.bind(stmt, SQL_TYPE_TIME, 8, 0),
+        SQL_SUCCESS,
+        "bind timestamp -> time"
+    );
+    assert_bound_success(stmt, "SQL_C_TYPE_TIMESTAMP -> SQL_TYPE_TIME");
+
+    let mut date_character = FixedParam::date(2024, 2, 29);
+    assert_eq!(
+        date_character.bind(stmt, SQL_CHAR, 10, 0),
+        SQL_SUCCESS,
+        "bind date -> character"
+    );
+    assert_bound_success(stmt, "SQL_C_TYPE_DATE -> SQL_CHAR");
+
+    let mut time_character = FixedParam::time(10, 30, 0);
+    assert_eq!(
+        time_character.bind(stmt, SQL_CHAR, 8, 0),
+        SQL_SUCCESS,
+        "bind time -> character"
+    );
+    assert_bound_success(stmt, "SQL_C_TYPE_TIME -> SQL_CHAR");
+
+    let mut timestamp_character = FixedParam::timestamp(2024, 2, 29, 10, 30, 0, 0);
+    assert_eq!(
+        timestamp_character.bind(stmt, SQL_CHAR, 19, 0),
+        SQL_SUCCESS,
+        "bind timestamp -> character"
+    );
+    assert_bound_success(stmt, "SQL_C_TYPE_TIMESTAMP -> SQL_CHAR");
+}
+
+#[test]
+fn bind_parameter_odbc2_temporal_c_identifiers_share_the_temporal_rows() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // 9/10/11 are distinct values from 91/92/93 and must map to the same rows.
+    let mut date = FixedParam::date(2024, 2, 29).with_type(SQL_C_DATE);
+    assert_eq!(
+        date.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind 2.x date -> date: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_bound_success(stmt, "SQL_C_DATE -> SQL_TYPE_DATE");
+
+    let mut time = FixedParam::time(10, 30, 0).with_type(SQL_C_TIME);
+    assert_eq!(
+        time.bind(stmt, SQL_TYPE_TIME, 8, 0),
+        SQL_SUCCESS,
+        "bind 2.x time -> time"
+    );
+    assert_bound_success(stmt, "SQL_C_TIME -> SQL_TYPE_TIME");
+
+    let mut timestamp = FixedParam::timestamp(2024, 2, 29, 10, 30, 0, 0).with_type(SQL_C_TIMESTAMP);
+    assert_eq!(
+        timestamp.bind(stmt, SQL_TYPE_TIMESTAMP, 23, 0),
+        SQL_SUCCESS,
+        "bind 2.x timestamp -> timestamp"
+    );
+    assert_bound_success(stmt, "SQL_C_TIMESTAMP -> SQL_TYPE_TIMESTAMP");
+
+    let mut date_character = FixedParam::date(2024, 2, 29).with_type(SQL_C_DATE);
+    assert_eq!(
+        date_character.bind(stmt, SQL_CHAR, 10, 0),
+        SQL_SUCCESS,
+        "bind 2.x date -> character"
+    );
+    assert_bound_success(stmt, "SQL_C_DATE -> SQL_CHAR");
+
+    let mut time_character = FixedParam::time(10, 30, 0).with_type(SQL_C_TIME);
+    assert_eq!(
+        time_character.bind(stmt, SQL_CHAR, 8, 0),
+        SQL_SUCCESS,
+        "bind 2.x time -> character"
+    );
+    assert_bound_success(stmt, "SQL_C_TIME -> SQL_CHAR");
+
+    let mut timestamp_character =
+        FixedParam::timestamp(2024, 2, 29, 10, 30, 0, 0).with_type(SQL_C_TIMESTAMP);
+    assert_eq!(
+        timestamp_character.bind(stmt, SQL_CHAR, 19, 0),
+        SQL_SUCCESS,
+        "bind 2.x timestamp -> character"
+    );
+    assert_bound_success(stmt, "SQL_C_TIMESTAMP -> SQL_CHAR");
+}
+
+#[test]
+fn bind_parameter_temporal_structures_with_invalid_values_are_22007() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut date = FixedParam::date(2024, 13, 1);
+    assert_eq!(
+        date.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind invalid date -> date"
+    );
+    assert_bound_rejected(&config, stmt, "22007", "invalid date -> SQL_TYPE_DATE");
+
+    let mut date_timestamp = FixedParam::date(2024, 2, 30);
+    assert_eq!(
+        date_timestamp.bind(stmt, SQL_TYPE_TIMESTAMP, 23, 0),
+        SQL_SUCCESS,
+        "bind invalid date -> timestamp"
+    );
+    assert_bound_rejected(&config, stmt, "22007", "invalid date -> SQL_TYPE_TIMESTAMP");
+
+    let mut time = FixedParam::time(24, 0, 0);
+    assert_eq!(
+        time.bind(stmt, SQL_TYPE_TIME, 8, 0),
+        SQL_SUCCESS,
+        "bind invalid time -> time"
+    );
+    assert_bound_rejected(&config, stmt, "22007", "invalid time -> SQL_TYPE_TIME");
+
+    let mut time_timestamp = FixedParam::time(10, 60, 0);
+    assert_eq!(
+        time_timestamp.bind(stmt, SQL_TYPE_TIMESTAMP, 23, 0),
+        SQL_SUCCESS,
+        "bind invalid time -> timestamp"
+    );
+    assert_bound_rejected(&config, stmt, "22007", "invalid time -> SQL_TYPE_TIMESTAMP");
+
+    let mut timestamp = FixedParam::timestamp(2024, 2, 30, 10, 30, 0, 0);
+    assert_eq!(
+        timestamp.bind(stmt, SQL_TYPE_TIMESTAMP, 23, 0),
+        SQL_SUCCESS,
+        "bind invalid timestamp -> timestamp"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22007",
+        "invalid timestamp -> SQL_TYPE_TIMESTAMP",
+    );
+}
+
+#[test]
+fn bind_parameter_temporal_structures_reject_datetime_overflow() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // Nonzero time fields cannot become a date.
+    let mut timestamp_date = FixedParam::timestamp(2024, 2, 29, 10, 30, 0, 0);
+    assert_eq!(
+        timestamp_date.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind timestamp -> date"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22008",
+        "timestamp with nonzero time -> SQL_TYPE_DATE",
+    );
+
+    // Nonzero fractional seconds cannot become a time.
+    let mut timestamp_time = FixedParam::timestamp(2024, 2, 29, 10, 30, 0, 500_000_000);
+    assert_eq!(
+        timestamp_time.bind(stmt, SQL_TYPE_TIME, 8, 0),
+        SQL_SUCCESS,
+        "bind timestamp -> time"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22008",
+        "timestamp with nonzero fraction -> SQL_TYPE_TIME",
+    );
+
+    // Fractional seconds beyond the bound precision are truncated.
+    let mut timestamp_timestamp = FixedParam::timestamp(2024, 2, 29, 10, 30, 0, 123_456_000);
+    assert_eq!(
+        timestamp_timestamp.bind(stmt, SQL_TYPE_TIMESTAMP, 23, 3),
+        SQL_SUCCESS,
+        "bind timestamp -> timestamp"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22008",
+        "timestamp fraction truncated at precision 3",
+    );
+}
+
+#[test]
+fn bind_parameter_temporal_structures_to_character_reject_invalid_and_short_targets() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // An invalid structure converted to character is the table's
+    // "Data value is not a valid ..." state (22008).
+    let mut invalid_date = FixedParam::date(2024, 13, 1);
+    assert_eq!(
+        invalid_date.bind(stmt, SQL_CHAR, 10, 0),
+        SQL_SUCCESS,
+        "bind invalid date -> character"
+    );
+    assert_bound_rejected(&config, stmt, "22008", "invalid date -> SQL_CHAR");
+
+    let mut invalid_time = FixedParam::time(24, 0, 0);
+    assert_eq!(
+        invalid_time.bind(stmt, SQL_CHAR, 8, 0),
+        SQL_SUCCESS,
+        "bind invalid time -> character"
+    );
+    assert_bound_rejected(&config, stmt, "22008", "invalid time -> SQL_CHAR");
+
+    let mut invalid_timestamp = FixedParam::timestamp(2024, 2, 30, 10, 30, 0, 0);
+    assert_eq!(
+        invalid_timestamp.bind(stmt, SQL_CHAR, 19, 0),
+        SQL_SUCCESS,
+        "bind invalid timestamp -> character"
+    );
+    assert_bound_rejected(&config, stmt, "22008", "invalid timestamp -> SQL_CHAR");
+
+    // The rendered text is longer than the bound column.
+    let mut short_date = FixedParam::date(2024, 2, 29);
+    assert_eq!(
+        short_date.bind(stmt, SQL_CHAR, 9, 0),
+        SQL_SUCCESS,
+        "bind short date -> character"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22001",
+        "date text longer than the character column",
+    );
+
+    let mut short_time = FixedParam::time(10, 30, 0);
+    assert_eq!(
+        short_time.bind(stmt, SQL_CHAR, 7, 0),
+        SQL_SUCCESS,
+        "bind short time -> character"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22001",
+        "time text longer than the character column",
+    );
+
+    let mut short_timestamp = FixedParam::timestamp(2024, 2, 29, 10, 30, 0, 0);
+    assert_eq!(
+        short_timestamp.bind(stmt, SQL_CHAR, 18, 0),
+        SQL_SUCCESS,
+        "bind short timestamp -> character"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22001",
+        "timestamp text longer than the character column",
+    );
+}
+
+#[test]
+fn bind_parameter_temporal_structures_reject_undefined_targets() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut date_time = FixedParam::date(2024, 2, 29);
+    assert_eq!(
+        date_time.bind(stmt, SQL_TYPE_TIME, 8, 0),
+        SQL_SUCCESS,
+        "bind date -> time"
+    );
+    assert_bound_rejected(&config, stmt, "07006", "date -> SQL_TYPE_TIME is undefined");
+
+    let mut time_date = FixedParam::time(10, 30, 0);
+    assert_eq!(
+        time_date.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind time -> date"
+    );
+    assert_bound_rejected(&config, stmt, "07006", "time -> SQL_TYPE_DATE is undefined");
+
+    let mut date_integer = FixedParam::date(2024, 2, 29);
+    assert_eq!(
+        date_integer.bind(stmt, SQL_INTEGER, 10, 0),
+        SQL_SUCCESS,
+        "bind date -> integer"
+    );
+    assert_bound_rejected(&config, stmt, "07006", "date -> SQL_INTEGER is undefined");
+}
+
+#[test]
+fn bind_parameter_approximate_values_convert_to_exact_numeric() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut double = Param::double(1234.56);
+    assert_eq!(
+        double.bind(stmt, SQL_DECIMAL, 6, 2),
+        SQL_SUCCESS,
+        "bind double -> decimal"
+    );
+    assert_bound_success(stmt, "SQL_C_DOUBLE -> SQL_DECIMAL(6,2)");
+
+    let mut float = Param::float(-1234.56);
+    assert_eq!(
+        float.bind(stmt, SQL_NUMERIC, 6, 2),
+        SQL_SUCCESS,
+        "bind float -> numeric"
+    );
+    assert_bound_success(stmt, "SQL_C_FLOAT -> SQL_NUMERIC(6,2)");
+
+    // Fractional digits beyond the scale are truncated; the reference permits
+    // SQL_SUCCESS or SQL_SUCCESS_WITH_INFO/01S07.
+    let mut truncated = Param::double(1234.56);
+    assert_eq!(
+        truncated.bind(stmt, SQL_DECIMAL, 6, 1),
+        SQL_SUCCESS,
+        "bind double -> decimal(6,1)"
+    );
+    assert_bound_success_or_warning(stmt, "SQL_C_DOUBLE -> SQL_DECIMAL(6,1)");
+}
+
+#[test]
+fn bind_parameter_approximate_values_reject_whole_digit_loss_and_range() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut whole = Param::double(12345.0);
+    assert_eq!(
+        whole.bind(stmt, SQL_DECIMAL, 4, 0),
+        SQL_SUCCESS,
+        "bind whole-digit loss"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22003",
+        "approximate value loses whole digits",
+    );
+
+    let mut range = Param::double(1e40);
+    assert_eq!(
+        range.bind(stmt, SQL_DECIMAL, 38, 0),
+        SQL_SUCCESS,
+        "bind out of range"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22003",
+        "approximate value outside the decimal range",
+    );
+
+    let mut float_whole = Param::float(12345.0);
+    assert_eq!(
+        float_whole.bind(stmt, SQL_NUMERIC, 4, 0),
+        SQL_SUCCESS,
+        "bind float whole-digit loss"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22003",
+        "approximate float value loses whole digits",
+    );
+}
+
+#[test]
+fn bind_parameter_approximate_to_interval_is_undefined() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = Param::double(1234.56);
+    assert_eq!(
+        param.bind(stmt, SQL_INTERVAL_DAY, 10, 0),
+        SQL_SUCCESS,
+        "bind double -> interval day"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "approximate -> SQL_INTERVAL_DAY is undefined",
+    );
+}
+
+#[test]
+fn bind_parameter_binary_values_convert_to_binary_and_character_targets() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // Binary-to-binary success is host-unit-tested in the conversion module: the
+    // mock and samples do not model a binary parameter literal (HYC00), so this
+    // direct test covers the binary-to-character and binary-to-fixed round trips
+    // only.
+    let bytes = [0x01u8, 0x02, 0x03, 0x04];
+
+    let mut character = FixedParam::binary(&bytes);
+    assert_eq!(
+        character.bind(stmt, SQL_CHAR, 4, 0),
+        SQL_SUCCESS,
+        "bind binary -> character"
+    );
+    assert_bound_success(stmt, "SQL_C_BINARY -> SQL_CHAR");
+
+    let mut varchar = FixedParam::binary(&bytes);
+    assert_eq!(
+        varchar.bind(stmt, SQL_VARCHAR, 4, 0),
+        SQL_SUCCESS,
+        "bind binary -> varchar"
+    );
+    assert_bound_success(stmt, "SQL_C_BINARY -> SQL_VARCHAR");
+}
+
+#[test]
+fn bind_parameter_binary_values_convert_to_fixed_targets() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut integer = FixedParam::binary(&42i32.to_le_bytes());
+    assert_eq!(
+        integer.bind(stmt, SQL_INTEGER, 4, 0),
+        SQL_SUCCESS,
+        "bind binary -> integer"
+    );
+    assert_bound_success(stmt, "SQL_C_BINARY -> SQL_INTEGER");
+
+    let mut smallint = FixedParam::binary(&7i16.to_le_bytes());
+    assert_eq!(
+        smallint.bind(stmt, SQL_SMALLINT, 2, 0),
+        SQL_SUCCESS,
+        "bind binary -> smallint"
+    );
+    assert_bound_success(stmt, "SQL_C_BINARY -> SQL_SMALLINT");
+
+    let mut bit = FixedParam::binary(&[1u8]);
+    assert_eq!(
+        bit.bind(stmt, SQL_BIT, 1, 0),
+        SQL_SUCCESS,
+        "bind binary -> bit"
+    );
+    assert_bound_success(stmt, "SQL_C_BINARY -> SQL_BIT");
+
+    // The fixed datetime targets expect the corresponding C structure bytes.
+    let date_bytes = FixedParam::date(2024, 2, 29).bytes().to_vec();
+    let mut date = FixedParam::binary(&date_bytes);
+    assert_eq!(
+        date.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind binary -> date"
+    );
+    assert_bound_success(stmt, "SQL_C_BINARY -> SQL_TYPE_DATE");
+
+    let time_bytes = FixedParam::time(10, 30, 0).bytes().to_vec();
+    let mut time = FixedParam::binary(&time_bytes);
+    assert_eq!(
+        time.bind(stmt, SQL_TYPE_TIME, 8, 0),
+        SQL_SUCCESS,
+        "bind binary -> time"
+    );
+    assert_bound_success(stmt, "SQL_C_BINARY -> SQL_TYPE_TIME");
+
+    let timestamp_bytes = FixedParam::timestamp(2024, 2, 29, 10, 30, 0, 0)
+        .bytes()
+        .to_vec();
+    let mut timestamp = FixedParam::binary(&timestamp_bytes);
+    assert_eq!(
+        timestamp.bind(stmt, SQL_TYPE_TIMESTAMP, 23, 0),
+        SQL_SUCCESS,
+        "bind binary -> timestamp"
+    );
+    assert_bound_success(stmt, "SQL_C_BINARY -> SQL_TYPE_TIMESTAMP");
+}
+
+#[test]
+fn bind_parameter_binary_values_reject_overflow_and_length_mismatch() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let bytes = [0x01u8, 0x02, 0x03, 0x04];
+
+    let mut varbinary = FixedParam::binary(&bytes);
+    assert_eq!(
+        varbinary.bind(stmt, SQL_VARBINARY, 2, 0),
+        SQL_SUCCESS,
+        "bind binary too long"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22001",
+        "binary data longer than the binary column",
+    );
+
+    let mut character = FixedParam::binary(&bytes);
+    assert_eq!(
+        character.bind(stmt, SQL_CHAR, 2, 0),
+        SQL_SUCCESS,
+        "bind binary -> short character"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22001",
+        "binary data longer than the character column",
+    );
+
+    let mut integer = FixedParam::binary(&bytes[..3]);
+    assert_eq!(
+        integer.bind(stmt, SQL_INTEGER, 4, 0),
+        SQL_SUCCESS,
+        "bind 3-byte integer"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22003",
+        "binary length does not equal the integer width",
+    );
+
+    let mut date = FixedParam::binary(&bytes);
+    assert_eq!(
+        date.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind 4-byte date"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22003",
+        "binary length does not equal the date structure size",
+    );
+
+    let mut timestamp = FixedParam::binary(&bytes);
+    assert_eq!(
+        timestamp.bind(stmt, SQL_TYPE_TIMESTAMP, 23, 0),
+        SQL_SUCCESS,
+        "bind 4-byte timestamp"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22003",
+        "binary length does not equal the timestamp structure size",
+    );
+}
+
+#[test]
+fn bind_parameter_binary_to_guid_is_undefined() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::binary(&[0u8; 16]);
+    assert_eq!(
+        param.bind(stmt, SQL_GUID, 16, 0),
+        SQL_SUCCESS,
+        "bind binary -> guid"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "SQL_C_BINARY -> SQL_GUID is undefined",
+    );
+}
+
+#[test]
+fn bind_parameter_deferred_sources_are_hyc00() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // SQL_C_NUMERIC and SQL_C_GUID are known C types whose defined pairs this
+    // slice defers to HYC00.
+    let mut numeric = FixedParam::raw(SQL_C_NUMERIC, &[0u8; 19]);
+    assert_eq!(
+        numeric.bind(stmt, SQL_DECIMAL, 6, 2),
+        SQL_SUCCESS,
+        "bind numeric -> decimal"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "HYC00",
+        "SQL_C_NUMERIC -> SQL_DECIMAL is deferred",
+    );
+
+    let mut guid = FixedParam::raw(SQL_C_GUID, &[0u8; 16]);
+    assert_eq!(
+        guid.bind(stmt, SQL_CHAR, 36, 0),
+        SQL_SUCCESS,
+        "bind guid -> character"
+    );
+    assert_bound_rejected(&config, stmt, "HYC00", "SQL_C_GUID -> SQL_CHAR is deferred");
+
+    // Character-to-binary is a defined C to SQL: Character row this slice
+    // defers.
+    let mut character_binary = Param::char("01FF");
+    assert_eq!(
+        character_binary.bind(stmt, SQL_BINARY, 4, 0),
+        SQL_SUCCESS,
+        "bind character -> binary"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "HYC00",
+        "SQL_C_CHAR -> SQL_BINARY is deferred",
+    );
+}
+
+#[test]
+fn bind_parameter_deferred_sources_still_reject_undefined_targets() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The family check comes first: a deferred C source answers 07006 for a
+    // target outside its table, not HYC00.
+    let mut numeric_date = FixedParam::raw(SQL_C_NUMERIC, &[0u8; 19]);
+    assert_eq!(
+        numeric_date.bind(stmt, SQL_TYPE_DATE, 10, 0),
+        SQL_SUCCESS,
+        "bind numeric -> date"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "SQL_C_NUMERIC -> SQL_TYPE_DATE is undefined",
+    );
+
+    let mut guid_integer = FixedParam::raw(SQL_C_GUID, &[0u8; 16]);
+    assert_eq!(
+        guid_integer.bind(stmt, SQL_INTEGER, 10, 0),
+        SQL_SUCCESS,
+        "bind guid -> integer"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "SQL_C_GUID -> SQL_INTEGER is undefined",
+    );
+}
+
+#[test]
+fn bind_parameter_data_at_execution_is_input_in_parts() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The reference's combination table makes SQL_PARAM_INPUT with
+    // SQL_DATA_AT_EXEC "Input in parts": execution enters SQL_NEED_DATA and
+    // sends no frame until SQLParamData/SQLPutData supply the value. This is
+    // the implemented DAE path (`feat/param-data-put-data`), not a conversion
+    // error. (The frozen matrix row's earlier HYC00 was stale.)
+    let mut query = NULLABLE.to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let mut indicator: SQLLEN = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_CHAR,
+            SQL_VARCHAR,
+            20,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind data-at-execution"
+    );
+    let before = config.reported();
+    assert_eq!(
+        execute(stmt),
+        SQL_NEED_DATA,
+        "data-at-execution execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "a data-at-execution parameter must not reach the sidecar before its value"
     );
 }
