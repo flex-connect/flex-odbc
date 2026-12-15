@@ -85,6 +85,7 @@ last line of the attempt.
 | `pr-submitted` | runner | the PR number is known (created or already open) |
 | `pr-followup` | runner | the architect's PR follow-up verdict after submission; `detail` is `PR #<n> architect follow-up: <action>[ - <reason>]`. A missing verdict records the fallback to the mechanical wait |
 | `pr-conflict` | runner | the PR conflicts with `origin/main`; `detail` names the paths |
+| `pr-conflict-unverified` | runner | mergeability reported a conflict but a refreshed local `git merge-tree` found no paths; `detail` is `PR #<n> mergeability reported a conflict but no local paths were found`. The runner waits one poll interval and re-samples without spending a repair attempt |
 | `pr-repair` | runner | the bounded architect-led `task-coder` delivery-repair pass succeeded, failed, or was exhausted; when the task had a known deterministic failure and a CI excerpt, the success detail says it pushed a replay plus the known failure fix |
 | `checks-passed` | runner | every PR check completed successfully |
 | `checks-failed` | runner | a check completed with a failure, or checks were still pending at the hard cap; `detail` names them. Also carries `fingerprint`, `tip`, `kind` (`deterministic`, `check-wait`, `stale-base`, `unknown`), and `scheme` (`distinct-v1`) |
@@ -100,7 +101,7 @@ last line of the attempt.
 | `architect-blocked` | architect | the architect needs a human decision; `detail` is the one-line question. The runner turns a trailing event into an operator block (`operator block: architect needs human input: ...`) |
 | `tooling-fix-queued` | runner | a triage `tooling` verdict queued a `fix/` hotfix task; `detail` names the fix task id and the original task stays blocked |
 | `tooling-fix-merged` | runner | a tooling hotfix merged and its original task was reset to `pending`; `detail` names the fix PR and original task id |
-| `blocked` | queue-control | `-Block` records an operator block; `detail` is `operator: <reason>` |
+| `blocked` | queue-control and runner | `-Block` records an operator block; `detail` is `operator: <reason>`. The runner writes it with the same `operator: <reason>` detail when it blocks a task before claiming it (a sensitive `.claude/` deliverable) and when it converts a trailing `architect-blocked` (`operator: architect needs human input: <question>`). An attempts-exhausted block sets `status` only |
 | `done` | queue-control | `-Done` marks a task merged; `detail` is `marked done by operator` |
 | `merged` | runner | the squash merge succeeded |
 

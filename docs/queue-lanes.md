@@ -867,10 +867,9 @@ Before claiming a `pr_open` task, the runner compares the trailing two
 attempt: re-running the same tree would only reproduce the same checks. The
 task then goes to triage (or `fix`/`repair`). A different tip, a different
 fingerprint, or a `check-wait`/`unknown` outcome does not trigger the guard.
-`checks-failed` entries recorded before the last `tooling-fix-merged` (or
-`runner-reloaded`) event are ignored: a runner fix changes the checks without
-changing the branch tip, so the failures from before the fix no longer predict
-the next run.
+`checks-failed` entries recorded before the last `tooling-fix-merged` event are
+ignored: a runner fix changes the checks without changing the branch tip, so the
+failures from before the fix no longer predict the next run.
 
 ### Sensitive deliverables
 
