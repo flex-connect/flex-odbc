@@ -1066,11 +1066,25 @@ behavior must not change.
 ### Bind rules
 
 - `SQL_PARAM_INPUT_OUTPUT` validates exactly like `SQL_PARAM_INPUT`.
-- `SQL_PARAM_OUTPUT` validates like input, except that `ParameterValuePtr` and
-  `StrLen_or_IndPtr` may **both** be null; the output value is then discarded.
-  The retained narrow deviation still applies: a null value pointer with an
-  ordinary indicator, and a null indicator with a non-null value, are `HY009`
-  (the reference permits the latter; recorded in `docs/deferred.md`).
+- A null `StrLen_or_IndPtr` with a non-null `ParameterValuePtr` is accepted at
+  implementation for `SQL_PARAM_INPUT` and `SQL_PARAM_INPUT_OUTPUT`: the
+  reference assumes every input value is non-NULL and that character and binary
+  data is null-terminated. Its `HY009` row excepts `SQL_PARAM_OUTPUT` and the
+  combination table says that indicator is "Ignored at input", so the same null
+  indicator with a non-null output value is accepted for `SQL_PARAM_OUTPUT` as
+  well. At `SQLExecDirect`/`SQLExecute` the binding is read as a non-NULL
+  value: `SQL_C_CHAR`/`SQL_C_WCHAR` data is read to its NUL terminator
+  (`SQL_NTS`) and a fixed-size C type at its C size, the rule `SQLBindCol`
+  already applies for a null indicator (`bound_column_value` in
+  `sdk/src/odbc/convert/parameter.rs`).
+- A null `ParameterValuePtr` with an ordinary indicator (neither
+  `SQL_NULL_DATA` nor a data-at-execution marker) is `HY009`. The reference's
+  `HY009` covers both null pointers and is otherwise silent, so this answer is
+  host-defined and `bind_parameter_null_value_ordinary_indicator` stays
+  `PENDING_REPLAY` (recorded in `docs/deferred.md`).
+- `SQL_PARAM_OUTPUT` may bind `ParameterValuePtr` and `StrLen_or_IndPtr` **both**
+  null; the output value is then discarded. The both-null case is the only
+  `SQL_PARAM_OUTPUT` discard rule.
 - `SQLBindParameter` sends no frame for any kind.
 
 ### Write-back rules
@@ -1216,13 +1230,13 @@ stray frame would be observable.
 | Scenario | Portability | What it proves |
 |---|---|---|
 | `bind_parameter_is_host_local_across_bind_rebind_and_null` | host-local | Bind and rebind succeed; a null `ParameterValuePtr` with `SQL_NULL_DATA` binds a NULL parameter (it does not unbind); no sidecar frame is sent. |
-| `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator; null indicator with a value), `HY104`, `HYC00` for the streamed kinds, `SQL_SUCCESS` for `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT`, and `SQL_SUCCESS` for a null value with a data-at-execution indicator. |
+| `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator), `HY104`, `HYC00` for the streamed kinds, `SQL_SUCCESS` for `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT`, and `SQL_SUCCESS` for a null value with a data-at-execution indicator and for a null indicator with a non-null value (input/input-output). |
 | `num_params_reports_the_marker_count_after_prepare` | mock sidecar | `HY010` before prepare; the prepared text's marker count afterwards; bindings and `SQL_RESET_PARAMS` do not change the count; a marker inside a string literal is not counted; a null output pointer is guarded. |
 | `describe_param_reports_the_sidecar_parameter_metadata` | mock sidecar | `HY010` before prepare; the mock's per-marker records (VARCHAR, ColumnSize `10 * n`, digits 0, `SQL_NULLABLE`) for parameters 1 and 2; `07009` for 0 and for a number past the markers; a binding does not change the answer; a statement with no markers reports no parameters. |
 | `describe_param_ignores_markers_inside_string_literals` | mock sidecar | A quoted `?` is a literal, not a marker: `select '?' ... where id = ?` has one parameter, so parameter 2 is `07009`. |
 | `describe_param_rejects_malformed_sidecar_metadata` | mock sidecar | A successful reply whose SQL type is not a valid ODBC type is `HY000`. |
 | `describe_param_reports_a_transport_failure` | mock sidecar | A sidecar that exits after prepare makes `SQLDescribeParam` `08S01` and leaves the process exited. |
-| `bind_parameter_accepts_output_and_input_output_kinds_host_locally` | host-local | `SQL_PARAM_OUTPUT` and `SQL_PARAM_INPUT_OUTPUT` bind; an OUTPUT bind with both pointers null succeeds and discards; a null value with an ordinary indicator, a null indicator with a value, and INPUT_OUTPUT with both null stay `HY009`; no frame is sent. |
+| `bind_parameter_accepts_output_and_input_output_kinds_host_locally` | host-local | `SQL_PARAM_OUTPUT` and `SQL_PARAM_INPUT_OUTPUT` bind; an OUTPUT bind with both pointers null succeeds and discards; a null value with an ordinary indicator and INPUT_OUTPUT with both null stay `HY009`; a null indicator with a non-null value is accepted for INPUT and INPUT_OUTPUT; no frame is sent. |
 | `describe_param_after_exec_direct_reports_the_sidecar_metadata` | mock sidecar | After a successful `SQLExecDirect` of a two-marker statement, parameters 1 and 2 report the mock's records (VARCHAR, ColumnSize `10 * n`, digits 0, `SQL_NULLABLE`); a number past the markers is `07009`. |
 | `describe_param_after_a_closed_direct_execute_cursor_is_hy010` | mock sidecar | Describing succeeds while a directly executed cursor is open; `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` return the statement to idle, so a later `SQLDescribeParam` is `HY010`. |
 | `describe_param_after_a_failed_exec_direct_is_hy010` | mock sidecar | A failed `SQLExecDirect` (the mock's `FAIL` marker) discards the execution state, so `SQLDescribeParam` is `HY010`. |
@@ -1289,7 +1303,7 @@ the scenario matched it, SQLSTATE.
 | `bind_parameter_output_kind` | flex / portable | `SQL_SUCCESS` (`SQL_PARAM_OUTPUT`) | golden |
 | `bind_parameter_input_output_kind` | flex / portable | `SQL_SUCCESS` (`SQL_PARAM_INPUT_OUTPUT`) | golden |
 | `bind_parameter_streamed_output_kinds` | flex / portable | `SQL_ERROR` / `HY105` (DM) for both streamed kinds | `PENDING_REPLAY` |
-| `bind_parameter_null_indicator` | flex / portable | `SQL_SUCCESS` (null `StrLen_or_IndPtr`, non-null value) | `PENDING_REPLAY` |
+| `bind_parameter_null_indicator` | flex / portable | `SQL_SUCCESS` (null `StrLen_or_IndPtr`, non-null value) | golden |
 | `bind_parameter_null_value_ordinary_indicator` | flex / portable | `SQL_SUCCESS` (null value, indicator 9) | `PENDING_REPLAY` |
 | `bind_parameter_negative_decimal_digits_ignored` | flex / portable | `SQL_SUCCESS` (SQL_INTEGER, DecimalDigits -1) | golden |
 | `bind_parameter_column_size_ignored_for_integer` | flex / portable | `SQL_SUCCESS` (SQL_INTEGER, ColumnSize `SQLULEN` max) | golden |
@@ -1323,7 +1337,7 @@ only on `return`.
 | execute with a deferred output C target (`SQL_C_NUMERIC`) | `SQL_ERROR` | `HYC00` | conversion matches SQLGetData |
 | execute with an output binding against a non-supporting sidecar | `SQL_ERROR` | `HYC00` | checked before any execute frame |
 | execute with an output binding whose reply fails | `SQL_ERROR`, buffer and indicator untouched | reply state | no write-back on failure |
-| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., StrLen_or_IndPtr = null)` | `SQL_ERROR` | `HY009` | host: a NULL value could not be expressed; the reference permits it and the capture's SQLSRV32 binds (deviation) |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., StrLen_or_IndPtr = null)` | `SQL_SUCCESS` | — | accepted at implementation: the reference assumes a non-NULL value and NUL-terminated character/binary data; the capture's SQLSRV32 binds |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_NULL_DATA)` | `SQL_SUCCESS` | — | a NULL parameter is bound |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = 9)` | `SQL_ERROR` | `HY009` | host: the reference defines `HY009` only for both null pointers and the capture binds (deviation) |
 | `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1, ParameterType = SQL_DECIMAL` / `SQL_NUMERIC` / timestamp / interval)` | `SQL_ERROR` | `HY104` | the captured SQLSRV32 agrees for SQL_DECIMAL |
@@ -1402,7 +1416,7 @@ only on `return`.
 | `bind_parameter_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_OUTPUT` |
 | `bind_parameter_input_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_INPUT_OUTPUT` |
 | `bind_parameter_streamed_output_kinds` | flex / portable | `PENDING_REPLAY`: DM `HY105`, host `HYC00`; the streamed kinds remain unimplemented |
-| `bind_parameter_null_indicator` | flex / portable | `PENDING_REPLAY`: capture binds, host `HY009` |
+| `bind_parameter_null_indicator` | flex / portable | golden; replays green once the host accepts a null indicator with a non-null value (coder removes the `PENDING_REPLAY` entry) |
 | `bind_parameter_null_value_ordinary_indicator` | flex / portable | `PENDING_REPLAY`: capture binds, host `HY009` |
 | `bind_parameter_negative_decimal_digits_ignored` | flex / portable | golden; replays green once validation is scoped to the mapped types (coder removes the `PENDING_REPLAY` entry) |
 | `bind_parameter_column_size_ignored_for_integer` | flex / portable | golden; replays green once validation is scoped to the mapped types (coder removes the `PENDING_REPLAY` entry) |
@@ -1424,6 +1438,16 @@ only on `return`.
   scenarios (`bind_parameter_negative_decimal_digits_numeric`,
   `bind_parameter_column_size_out_of_range_character`) stay golden and
   unchanged. No capture, `REQUIRED_SCENARIOS`, or baseline file changes.
+- **Null-indicator acceptance (follow-up implementation slice).** The reference
+  accepts a null `StrLen_or_IndPtr` with a non-null `ParameterValuePtr` for
+  input and input/output parameters (and for output, where the indicator is
+  ignored at input), assuming a non-NULL value and NUL-terminated character and
+  binary data. `bind_parameter_null_indicator` moves from `PENDING_REPLAY` to
+  the golden set and replays green once the host accepts it; the coder removes
+  its harness `PENDING_REPLAY` entry in that commit.
+  `bind_parameter_null_value_ordinary_indicator` stays `PENDING_REPLAY` with
+  the host-defined `HY009` reason. This slice adds no capture and changes
+  neither baseline file nor `REQUIRED_SCENARIOS`.
 - **Output-parameter write-back slice.** No capture is added: the execution
   oracle is reference-derived (the SQLExecute output rows and the SQL-to-C
   contract above) and mock-verified. `bind_parameter_output_kind` and
@@ -1539,16 +1563,26 @@ only on `return`.
   bind is recorded as a `PENDING_REPLAY` deviation. Bindings are cleared with
   `SQLFreeStmt(SQL_RESET_PARAMS)` (or by setting the APD `SQL_DESC_COUNT` to 0),
   not by a null value pointer.
-- **`SQLBindParameter` requires `StrLen_or_IndPtr` for input parameters.**
-  The reference's `HY009` covers a null value pointer *and* a null indicator; it
-  also permits a null indicator with a non-null value (the driver then assumes
-  the value is non-NULL and character/binary data is null-terminated). This
-  driver rejects the null indicator in both cases, because a NULL value could
-  not otherwise be expressed. The capture confirms the reference: `SQLSRV32`
-  binds a null `StrLen_or_IndPtr` with a non-null value successfully
-  (`bind_parameter_null_indicator`) and binds a null value with an ordinary
-  indicator (`bind_parameter_null_value_ordinary_indicator`). Both are
-  `PENDING_REPLAY` deviations. Deferred as a narrow deviation.
+- **A null `StrLen_or_IndPtr` with a non-null value is accepted (implementation
+  slice).** The reference's `HY009` covers a null value pointer *and* a null
+  indicator, but it also states that a null indicator means every input value is
+  non-NULL and character and binary data is null-terminated; the `HY009` row
+  excepts `SQL_PARAM_OUTPUT`, whose indicator is "Ignored at input". The rule
+  therefore covers the input value of input and input/output parameters, and a
+  null indicator with a non-null output value is accepted as well. At
+  `SQLExecDirect`/`SQLExecute` the binding is read as a non-NULL value:
+  `SQL_C_CHAR`/`SQL_C_WCHAR` data is read to its NUL terminator (`SQL_NTS`) and
+  a fixed-size C type at its C size, the rule `SQLBindCol` already applies for a
+  null indicator. The capture agrees: `SQLSRV32` binds a null `StrLen_or_IndPtr`
+  with a non-null value successfully (`bind_parameter_null_indicator`). The host
+  still answers `HY009` today, so the scenario stays `PENDING_REPLAY` until the
+  implementation slice lands; that slice makes it golden, removes the harness
+  entry, and retires the `docs/deferred.md` entry. The remaining host-defined
+  deviation is a null value pointer with an ordinary indicator
+  (`bind_parameter_null_value_ordinary_indicator`), which stays
+  `PENDING_REPLAY`. That slice also updates the `.claude/rules/odbc-behavior.md`
+  `SQLBindParameter` bullet (it still says a null `StrLen_or_IndPtr` is
+  `HY009`) through a `docs/agent-changes/` proposal.
 - **Output parameters are implemented; data-at-execution and the streamed kinds
   remain `HYC00`.** This slice makes `SQL_PARAM_OUTPUT` and
   `SQL_PARAM_INPUT_OUTPUT` bind and write the returned value back through the
@@ -1567,9 +1601,9 @@ only on `return`.
   existing SQLGetData matrix: a deferred C target is `HYC00`, no defined
   conversion is `07006`, whole-digit loss is `22003`, fractional truncation is
   `01S07`, and right truncation is `01004`. `22002` (NULL output with a null
-  indicator) is not reachable on this path because a null indicator for a
-  non-null output value is the retained `HY009` bind deviation, and an
-  all-null OUTPUT binding discards instead of writing.
+  indicator) is not reachable on this path because a null indicator is accepted
+  at bind and leaves no indicator buffer to write, and an all-null OUTPUT
+  binding discards instead of writing.
 - **Output support is capability-negotiated, not a protocol bump.** The new
   `input_output_type`, `output_parameters`, and `supports_output_parameters`
   fields are additive; protocol version stays 1, an old sidecar ignores them,
