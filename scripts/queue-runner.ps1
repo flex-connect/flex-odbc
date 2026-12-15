@@ -195,11 +195,11 @@ lane-worktree self-tests against a throwaway repo under `%TEMP%`,
 throwaway repo under `%TEMP%`, including a remote-only commit ahead of the
 local branch, an amended reviewed tip, a genuine divergence, and a stale lease,
 `-SelfTestTooling` covers the diagram, attempt-summary, delivery-checks
-classification, CodeQL test-alert dismissal, conflict-path, conflict-state,
-task-branch-gate, replay-subject-gate, architect-repair distinct-signature
-budget and failure-signal precondition, triage-fix gate, identical-delivery
-guard, runner-script reload, sensitive-deliverable, credential-hygiene, and
-normal-mode-denylist helpers.
+classification, CodeQL test-alert dismissal, delivery follow-up repair routing,
+conflict-path, conflict-state, task-branch-gate, replay-subject-gate,
+architect-repair distinct-signature budget and failure-signal precondition,
+triage-fix gate, identical-delivery guard, runner-script reload,
+sensitive-deliverable, credential-hygiene, and normal-mode-denylist helpers.
 `-SelfTestTriage` runs the blocked-task-recovery and PR-follow-up self-tests
 (the triage budget guard, verdict parsing, repair and fix routing, the
 follow-up brief and verdict, and the triage log path) the same way,
@@ -2193,6 +2193,48 @@ function Get-JsonObjectFromText([string]$Text) {
     $Text.Substring($start, $end - $start + 1)
 }
 
+# Every top-level JSON object in the text, in order. The follow-up architect's
+# stdout can carry more than one object (for example a relayed watcher report
+# before its own verdict), so the caller decides which one is authoritative.
+function Get-JsonObjectsFromText([string]$Text) {
+    $objects = [System.Collections.Generic.List[string]]::new()
+    if (-not $Text) { return @() }
+    $index = 0
+    while ($index -lt $Text.Length) {
+        $start = $Text.IndexOf('{', $index)
+        if ($start -lt 0) { break }
+        $depth = 0
+        $end = -1
+        $inString = $false
+        $escaped = $false
+        for ($i = $start; $i -lt $Text.Length; $i++) {
+            $ch = $Text[$i]
+            if ($inString) {
+                if ($escaped) {
+                    $escaped = $false
+                } elseif ($ch -eq [char]'\') {
+                    $escaped = $true
+                } elseif ($ch -eq [char]'"') {
+                    $inString = $false
+                }
+                continue
+            }
+            if ($ch -eq [char]'"') {
+                $inString = $true
+            } elseif ($ch -eq [char]'{') {
+                $depth++
+            } elseif ($ch -eq [char]'}') {
+                $depth--
+                if ($depth -eq 0) { $end = $i; break }
+            }
+        }
+        if ($end -lt 0) { break }
+        $objects.Add($Text.Substring($start, $end - $start + 1))
+        $index = $end + 1
+    }
+    return $objects.ToArray()
+}
+
 function ConvertFrom-TriageVerdict([string]$Text) {
     $json = Get-JsonObjectFromText $Text
     if (-not $json) { return $null }
@@ -2221,21 +2263,34 @@ function ConvertFrom-TriageVerdict([string]$Text) {
     }
 }
 
-# The architect's delivery-follow-up decision after it watches the PR.
+# The architect's delivery-follow-up decision after it watches the PR. The
+# architect's final answer is the last JSON object in stdout; an earlier object
+# may be a relayed watcher report, so take the last object that parses as a
+# valid verdict rather than the first.
 function ConvertFrom-PrFollowUpVerdict([string]$Text) {
-    $json = Get-JsonObjectFromText $Text
-    if (-not $json) { return $null }
-    try { $obj = $json | ConvertFrom-Json } catch { return $null }
-    if ($null -eq $obj -or -not $obj.PSObject.Properties['action']) { return $null }
-    $action = ([string]$obj.action).Trim().ToLowerInvariant()
-    if ($action -notin @('merge', 'pending', 'repair', 'blocked', 'escalate')) { return $null }
-    $reason = if ($obj.PSObject.Properties['reason']) { Remove-CredentialText ([string]$obj.reason) } else { '' }
-    $evidence = if ($obj.PSObject.Properties['evidence']) { Remove-CredentialText ([string]$obj.evidence) } else { '' }
-    [pscustomobject]@{
-        Action   = $action
-        Reason   = $reason
-        Evidence = $evidence
+    $objects = @(Get-JsonObjectsFromText $Text)
+    for ($i = $objects.Count - 1; $i -ge 0; $i--) {
+        try { $obj = $objects[$i] | ConvertFrom-Json } catch { continue }
+        if ($null -eq $obj -or -not $obj.PSObject.Properties['action']) { continue }
+        $action = ([string]$obj.action).Trim().ToLowerInvariant()
+        if ($action -notin @('merge', 'pending', 'repair', 'blocked', 'escalate')) { continue }
+        $reason = if ($obj.PSObject.Properties['reason']) { Remove-CredentialText ([string]$obj.reason) } else { '' }
+        $evidence = if ($obj.PSObject.Properties['evidence']) { Remove-CredentialText ([string]$obj.evidence) } else { '' }
+        return [pscustomobject]@{
+            Action   = $action
+            Reason   = $reason
+            Evidence = $evidence
+        }
     }
+    return $null
+}
+
+# A follow-up repair is advisory: the mechanical check wait owns CodeQL-only
+# dismissal and the stale-base refresh, then blocks the task itself when the
+# failure survives. Only blocked and escalate stop delivery before that wait.
+function Get-PrFollowUpDeliveryStop([string]$Action) {
+    if ($Action -in @('blocked', 'escalate')) { return $Action }
+    return ''
 }
 
 function Add-AttemptLogLine([string]$Path, [string]$Text) {
@@ -3901,8 +3956,9 @@ overrides it. The runner pushed the branch and opened the PR; from here you
 direct and the runner executes. Spawn task-pr-watcher (task-pr-watcher is a
 leaf and spawns no agents) to poll the PR read-only and report its state. Do
 not edit, commit, push, merge, comment, or mutate the queue: when the watcher
-reports a failure or conflict, report repair and the runner blocks the task,
-then starts you again in recovery where you can spawn task-coder.
+reports a failure or conflict, report repair; the runner runs its mechanical
+check wait, and blocks the task only when the failure survives, then starts you
+again in recovery where you can spawn task-coder.
 
 Return strict JSON only, with no prose and no code fence:
 {"action":"merge|pending|repair|blocked|escalate","reason":"one line","evidence":"short"}
@@ -3911,8 +3967,9 @@ Meaning:
 - merge: every required check is green and the PR is mergeable; the runner may merge.
 - pending: checks are still running or mergeability is unknown; the runner waits.
 - repair: checks failed for a reason a code fix can resolve, or the branch does
-  not merge cleanly; explain the defect in evidence. The runner blocks the task
-  so recovery can address it.
+  not merge cleanly; explain the defect in evidence. The runner still runs its
+  mechanical check wait first, so a non-required CodeQL-only failure or a stale
+  base is handled there rather than by a code fix.
 - blocked: an unrepairable failure; stop delivery.
 - escalate: an operator must decide; stop delivery.
 
@@ -4316,11 +4373,18 @@ Generated by the task queue.
             # wait, merge, or stop. The mechanical wait below still re-verifies
             # every check before the merge.
             $followUp = Invoke-ArchitectPrFollowUp $TaskId $prNumber
-            if ($followUp.Action -eq 'repair') {
-                throw ('PR follow-up requested repair for PR #{0}: {1}' -f $prNumber, $followUp.Reason)
+            $stop = Get-PrFollowUpDeliveryStop $followUp.Action
+            if ($stop) {
+                throw ('PR follow-up {0} for PR #{1}: {2}' -f $stop, $prNumber, $followUp.Reason)
             }
-            if ($followUp.Action -in @('blocked', 'escalate')) {
-                throw ('PR follow-up {0} for PR #{1}: {2}' -f $followUp.Action, $prNumber, $followUp.Reason)
+            if ($followUp.Action -eq 'repair') {
+                # A repair verdict is advisory: the mechanical check wait below
+                # dismisses a CodeQL-only failure and refreshes a stale base,
+                # and blocks the task itself when the failure survives. Throwing
+                # here would skip that remediation.
+                $detail = 'PR follow-up requested repair for PR #{0}; running the mechanical check wait: {1}' -f $prNumber, $followUp.Reason
+                Write-RunnerLog ('    ' + $detail)
+                Add-DeliveryProgress $TaskId 'pr-followup' $detail
             }
 
             # One stale-base refresh per delivery, shared by both waits below.
@@ -7045,6 +7109,34 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($baseDenied -contains 'PowerShell(*queue-runner.ps1*)') 'normal-mode-denylist' 'the architect cannot run the runner (PowerShell)'
     Assert-TlTrue (-not ($baseDenied -match 'queue-control\.ps1')) 'normal-mode-denylist' 'queue-control stays available for checkpoints'
     Write-Host 'PASS normal-mode-denylist'
+
+    # --- delivery-followup-repair ------------------------------------------
+    # A follow-up repair is advisory: the mechanical check wait owns CodeQL-only
+    # dismissal and the stale-base refresh, then blocks the task itself when the
+    # failure survives. Only blocked and escalate stop delivery before the wait.
+    Assert-TlEqual (Get-PrFollowUpDeliveryStop 'repair') '' 'delivery-followup-repair' 'repair proceeds to the mechanical wait'
+    Assert-TlEqual (Get-PrFollowUpDeliveryStop 'merge') '' 'delivery-followup-repair' 'merge proceeds to the mechanical wait'
+    Assert-TlEqual (Get-PrFollowUpDeliveryStop 'pending') '' 'delivery-followup-repair' 'pending proceeds to the mechanical wait'
+    Assert-TlEqual (Get-PrFollowUpDeliveryStop 'blocked') 'blocked' 'delivery-followup-repair' 'blocked stops delivery'
+    Assert-TlEqual (Get-PrFollowUpDeliveryStop 'escalate') 'escalate' 'delivery-followup-repair' 'escalate stops delivery'
+    $twoVerdicts = @'
+{"action":"repair","reason":"CodeQL check failed","evidence":"CodeQL"}
+{"action":"merge","reason":"only the non-required CodeQL check failed","evidence":"required checks green"}
+'@
+    $finalVerdict = ConvertFrom-PrFollowUpVerdict $twoVerdicts
+    Assert-TlEqual $finalVerdict.Action 'merge' 'delivery-followup-repair' 'the final verdict wins over an earlier relayed verdict'
+    $trailing = '{"action":"merge","reason":"r"}' + "`n" + '{"note":"not a verdict"}'
+    $trailingVerdict = ConvertFrom-PrFollowUpVerdict $trailing
+    Assert-TlEqual $trailingVerdict.Action 'merge' 'delivery-followup-repair' 'a trailing non-verdict object is skipped'
+    $singleRepair = ConvertFrom-PrFollowUpVerdict '{"action":"repair","reason":"r"}'
+    Assert-TlEqual $singleRepair.Action 'repair' 'delivery-followup-repair' 'a single repair verdict still parses'
+    Assert-TlTrue ($null -eq (ConvertFrom-PrFollowUpVerdict 'no verdict here')) 'delivery-followup-repair' 'missing JSON is still rejected'
+    Assert-TlTrue ($null -eq (ConvertFrom-PrFollowUpVerdict '{"action":"fix"}')) 'delivery-followup-repair' 'a triage-only action is still rejected'
+    $script:CiExcerptCache['pr:77'] = ''
+    $fuTask = [pscustomobject]@{ id = 'fu2'; branch = 'fix/fu2'; title = 'fu2' }
+    $fuBrief = Build-ArchitectPrFollowUpBrief $fuTask '77'
+    Assert-TlTrue ($fuBrief -match 'mechanical check wait') 'delivery-followup-repair' 'the brief says the mechanical wait runs before a block'
+    Write-Host 'PASS delivery-followup-repair'
 
 }
 
