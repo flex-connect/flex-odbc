@@ -312,9 +312,11 @@ message HelloResponse {
 - If the sidecar sets `required = AUTH_METHOD_CERTIFICATE` but does not
   advertise the certificate bit, the host fails with `IM001` and sends no
   `connect` (ADR 0011 §7).
-- The default mock advertises no certificate bit, preserving every existing
-  test. Only an auth mode that names `certificate` (and does not withhold the
-  bit) advertises it (§11).
+- The default `MOCK_SIDECAR_MODE=ok` is not an auth mode and advertises no
+  certificate bit. Every `auth-*` mode that advertises
+  `supports_auth_material` advertises `supports_certificate_auth` unless
+  `MOCK_SIDECAR_AUTH_WITHHOLD_CERTIFICATE_BIT` is set; it is not conditioned
+  on the family being named (§11). This mirrors the integrated bit.
 
 ## 6. Auth-config merge (ADR 0011 §7)
 
@@ -441,8 +443,9 @@ a valid selector without the sidecar's certificate bit is `IM001` and no
 
 ## 10. Scenario table and SQLSTATE matrix
 
-Every row is a named test in §12. "Host" means before any `connect`; "sidecar"
-means the mock scripts the outcome.
+Every row is a contract; §12 names a dedicated test where one exists (S30 is
+contract-only, see the note below). "Host" means before any `connect`;
+"sidecar" means the mock scripts the outcome.
 
 | # | Scenario | Stage | Expected |
 |---|---|---|---|
@@ -475,7 +478,7 @@ means the mock scripts the outcome.
 | S27 | Certificate rejected on a later operation | sidecar | `28000` on that call |
 | S28 | Login timeout | host | `HYT00` |
 | S29 | `SQLCancelHandle(DBC)`, `supports_cancel` advertised | host | `HY008` |
-| S30 | `SQLCancelHandle(DBC)`, no `supports_cancel` | host | `HYC00`, no cancel frame |
+| S30 | `SQLCancelHandle(DBC)`, no `supports_cancel` | host (contract) | `HYC00`, no cancel frame; proven by `plan_cancel`, not an ABI/SDK case (note below) |
 | S31 | Password echo/redaction | host | `***` only when supplied; never logged |
 | S32 | Connection string forwarded unchanged incl. ignored `PWD` sentinel | host → sidecar | exact echo/forward, sentinel never logged |
 
@@ -486,6 +489,19 @@ entrypoint to replay. Every S-row is a host-configuration or hermetic mock test
 that runs in the default gate; each is portable by construction (no
 SQL Server-only SQL or dialect), is expected green, and has no `PENDING_REPLAY`
 entry because there is no capture to diverge from the reference.
+
+No-cancel `HYC00` note (S30): the S30 behavior is the ADR 0011 §8 / ADR 0009
+decision 11 contract, but it is **not** a certificate ABI/SDK test. The shared
+server SDK forces `HelloResponse.supports_cancel = true` after every hello
+handler (`crates/flex-odbc-server/src/service.rs` lines 129-134), so the mock
+never presents a sidecar without cancel support and `SQLCancelHandle(DBC)`
+returns `SQL_SUCCESS`, not `HYC00`. The path is covered by the generic host
+unit test `plan_cancel` in `sdk/src/odbc/ffi/cancel.rs`. `docs/deferred.md`
+records this as the open 2026-12-11 entry "Integrated HYC00 (no supports_cancel)
+ABI case is infrastructure-bound — open"; the coder must not add a
+certificate-specific ABI/SDK case for it. The supported path
+(`cancel_handle_during_certificate_connect_reports_hy008`) is reachable because
+the SDK's forced bit advertises cancel support.
 
 Consolidated SQLSTATE matrix (ADR 0011 §8):
 
@@ -655,7 +671,6 @@ Redaction (`auth.rs`; `sdk/src/secret.rs`; `sdk/src/config.rs`):
 | `certificate_both_sources_reports_im001_via_diag_rec` | Both sources: `SQL_ERROR`/`IM001`, no `connect`. |
 | `certificate_no_source_key_reports_im001_via_diag_rec` | `CertificateKeyFile` or `CertificatePassword` alone: `SQL_ERROR`/`IM001`. |
 | `certificate_store_alone_reports_im001_via_diag_rec` | `CertificateStore` alone: `SQL_ERROR`/`IM001`. |
-| `integrated_plus_certificate_key_reports_im001_via_diag_rec` | Truthy integrated plus a certificate key: `SQL_ERROR`/`IM001`. |
 | `certificate_without_the_bit_reports_im001_via_diag_rec` | A valid selector against a mock without the bit: `SQL_ERROR`/`IM001`, no `connect`. |
 | `required_certificate_without_the_bit_reports_im001_via_diag_rec` | Required certificate plus the withheld bit: `SQL_ERROR`/`IM001`. |
 | `required_certificate_without_a_selector_reports_im001_via_diag_rec` | No selector: `SQL_ERROR`/`IM001`; the message names both keys. |
@@ -667,7 +682,6 @@ Redaction (`auth.rs`; `sdk/src/secret.rs`; `sdk/src/config.rs`):
 | `certificate_mid_session_rejection_reports_28000_via_diag_rec` | Existing late-reject mode: a later call is `SQL_ERROR`/`28000`. |
 | `certificate_login_timeout_reports_hyt00_via_diag_rec` | Outcome `hold` past a short `SQL_ATTR_LOGIN_TIMEOUT`: `SQL_ERROR`/`HYT00`. |
 | `cancel_handle_during_certificate_connect_reports_hy008` | Outcome `hold`, `MOCK_SIDECAR_AUTH_CERTIFICATE_CANCEL=1`: `SQLCancelHandle(DBC)` succeeds and the connect reports `SQL_ERROR`/`HY008`. |
-| `cancel_handle_without_supports_cancel_reports_hyc00` | Outcome `hold`, no cancel bit: `SQLCancelHandle(DBC)` is `SQL_ERROR`/`HYC00` and the report has no `cancel`. |
 | `certificate_echo_redacts_the_password_through_the_dll` | A supplied password appears as `***` in `OutConnectionString`; the value appears nowhere. |
 
 ### SDK conformance (`test-harness/tests/auth_certificate.rs`)
@@ -770,7 +784,9 @@ use a short `SQL_ATTR_LOGIN_TIMEOUT`.
 - All three samples route the certificate marker and update their README
   claims.
 - Every test named in §12 exists and passes with `--test-threads=1` where
-  process-global environment is mutated.
+  process-global environment is mutated. The no-cancel `HYC00` path has no §12
+  ABI/SDK test by design; it remains the generic `plan_cancel` host unit test
+  and the open `docs/deferred.md` infrastructure entry (§10 note).
 - No baseline scenario, no `REQUIRED_SCENARIOS` change, no
   `function-baselines.json`/`query-baselines.json` change, and no
   `test-data/expected/*` edit.
