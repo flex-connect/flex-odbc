@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use flex_odbc::config::DriverConfig;
 use flex_odbc::error::PlatformError;
 use flex_odbc::setup_engine::provider::{
-    DEFAULT_PROVIDER_TIMEOUT, MAX_PROVIDER_RESPONSE_BYTES, ProviderError, SETUP_CONTRACT,
-    SetupAction, SetupMode, SetupProvider, SetupRequest,
+    DEFAULT_PROVIDER_TIMEOUT, EnumerationResult, MAX_PROVIDER_RESPONSE_BYTES, ProviderError,
+    SETUP_CONTRACT, SetupAction, SetupEnumerateAction, SetupMode, SetupProvider, SetupRequest,
 };
 use flex_odbc::transport::TransportEndpoint;
 use flex_odbc_test_harness::process_exited;
@@ -357,4 +357,61 @@ fn an_oversize_response_kills_the_inherited_stdout_helper_and_joins_the_reader()
         "the provider reader thread was leaked: {} threads remain, baseline {baseline_threads}",
         process_thread_count()
     );
+}
+
+#[test]
+fn enumerate_action_parses_with_its_scope() {
+    let response = provider("enumerate-databases")
+        .invoke(&request())
+        .expect("invoke");
+
+    assert_eq!(response.contract, SETUP_CONTRACT);
+    assert_eq!(response.action, SetupAction::Enumerate);
+    assert_eq!(
+        response.enumeration,
+        Some(SetupEnumerateAction {
+            scope: "databases".to_owned()
+        })
+    );
+    assert!(response.diagnostics.is_empty());
+}
+
+#[test]
+fn an_ok_response_has_no_enumeration() {
+    let response = provider("ok").invoke(&request()).expect("invoke");
+
+    assert_eq!(response.action, SetupAction::Ok);
+    assert_eq!(response.enumeration, None);
+}
+
+#[test]
+fn a_request_without_enumeration_serializes_a_null_field() {
+    let json = serde_json::to_value(request()).expect("serialize the request");
+
+    assert_eq!(json["enumeration"], serde_json::Value::Null);
+}
+
+#[test]
+fn enumerate_re_invocation_echoes_the_received_result() {
+    let mut request = request();
+    request.enumeration = Some(EnumerationResult {
+        supported: true,
+        scope: "databases".to_owned(),
+        names: vec!["Sales".to_owned(), "Warehouse".to_owned()],
+        truncated: false,
+        diagnostics: Vec::new(),
+    });
+
+    let response = provider("enumerate-databases")
+        .invoke(&request)
+        .expect("invoke");
+
+    assert_eq!(response.action, SetupAction::Ok);
+    assert_eq!(response.diagnostics.len(), 1);
+    let echoed: serde_json::Value =
+        serde_json::from_str(&response.diagnostics[0].message).expect("the echo diagnosis");
+    assert_eq!(echoed["supported"], true);
+    assert_eq!(echoed["scope"], "databases");
+    assert_eq!(echoed["names"], serde_json::json!(["Sales", "Warehouse"]));
+    assert_eq!(echoed["truncated"], false);
 }

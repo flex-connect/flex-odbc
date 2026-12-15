@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flex_odbc::setup_engine::provider::{SETUP_CONTRACT, SetupRequest};
@@ -17,6 +17,15 @@ fn main() {
     let mut input = Vec::new();
     if let Err(error) = std::io::stdin().read_to_end(&mut input) {
         fail(&format!("failed to read stdin: {error}"));
+    }
+
+    if let Some(path) = args.record_request.as_ref()
+        && let Err(error) = std::fs::write(path, &input)
+    {
+        fail(&format!("failed to write {}: {error}", path.display()));
+    }
+    if let Some(path) = args.invocation_log.as_ref() {
+        append_invocation(path);
     }
 
     match args.mode.as_str() {
@@ -88,6 +97,33 @@ fn main() {
             stream_oversize();
         }
         "helper-sleep" => hold_without_response(),
+        "enumerate-databases" | "enumerate-unsupported" | "enumerate-failed" => {
+            // One shared behavior: ask for the list, then answer `ok` and echo
+            // whatever enumeration the host carried on the re-invocation. The
+            // test scripts the host outcome that distinguishes these modes.
+            let request = parse_request(&input, args.expect_hwnd);
+            let value: serde_json::Value = match serde_json::from_slice(&input) {
+                Ok(value) => value,
+                Err(error) => fail(&format!("invalid request: {error}")),
+            };
+            let carried = value.get("enumeration").filter(|it| !it.is_null());
+            let response = match carried {
+                Some(enumeration) => enumerate_echo_response(&request, enumeration),
+                None => enumerate_action("databases"),
+            };
+            write_stdout(&response);
+        }
+        "enumerate-forever" => {
+            // Ask on every invocation, never answer `ok`; drives the cap.
+            let _ = parse_request(&input, args.expect_hwnd);
+            write_stdout(&enumerate_action("databases"));
+        }
+        "enumerate-no-scope" => {
+            // A malformed enumerate action: no scope, so the host must treat the
+            // response as a provider failure.
+            let _ = parse_request(&input, args.expect_hwnd);
+            write_stdout(&enumerate_without_scope());
+        }
         "empty" => {}
         "stderr" => {
             eprintln!("flex-odbc-stub-provider: diagnostic line");
@@ -101,6 +137,8 @@ struct Args {
     mode: String,
     expect_hwnd: Option<u64>,
     pid_file: Option<PathBuf>,
+    record_request: Option<PathBuf>,
+    invocation_log: Option<PathBuf>,
 }
 
 fn parse_args() -> Args {
@@ -108,6 +146,8 @@ fn parse_args() -> Args {
     let mut mode = "ok".to_owned();
     let mut expect_hwnd = None;
     let mut pid_file = None;
+    let mut record_request = None;
+    let mut invocation_log = None;
     while let Some(argument) = args.next() {
         match argument.as_str() {
             "--mode" => {
@@ -130,6 +170,18 @@ fn parse_args() -> Args {
                 };
                 pid_file = Some(PathBuf::from(value));
             }
+            "--record-request" => {
+                let Some(value) = args.next() else {
+                    fail("--record-request needs a path");
+                };
+                record_request = Some(PathBuf::from(value));
+            }
+            "--invocation-log" => {
+                let Some(value) = args.next() else {
+                    fail("--invocation-log needs a path");
+                };
+                invocation_log = Some(PathBuf::from(value));
+            }
             _ => {}
         }
     }
@@ -137,6 +189,8 @@ fn parse_args() -> Args {
         mode,
         expect_hwnd,
         pid_file,
+        record_request,
+        invocation_log,
     }
 }
 
@@ -195,6 +249,51 @@ fn plain_ok() -> Vec<u8> {
         "diagnostics": [],
     }))
     .expect("serialize the stub response")
+}
+
+/// The provider's request for a list instead of `ok`/`cancel`.
+fn enumerate_action(scope: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "contract": SETUP_CONTRACT,
+        "action": "enumerate",
+        "enumeration": { "scope": scope },
+    }))
+    .expect("serialize the stub response")
+}
+
+/// A malformed enumerate action: the action carries no scope.
+fn enumerate_without_scope() -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "contract": SETUP_CONTRACT,
+        "action": "enumerate",
+    }))
+    .expect("serialize the stub response")
+}
+
+/// The re-invocation answer: `ok`, with the received enumeration echoed as one
+/// diagnostic so the test can assert what the host carried.
+fn enumerate_echo_response(request: &SetupRequest, enumeration: &serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "contract": SETUP_CONTRACT,
+        "action": "ok",
+        "dsn": request.dsn,
+        "values": request.values,
+        "diagnostics": [{ "severity": "info", "message": enumeration.to_string() }],
+    }))
+    .expect("serialize the stub response")
+}
+
+/// Append one line per invocation so a test can prove how many times the engine
+/// re-invoked the provider.
+fn append_invocation(path: &Path) {
+    use std::fs::OpenOptions;
+    let mut log = match OpenOptions::new().create(true).append(true).open(path) {
+        Ok(log) => log,
+        Err(error) => fail(&format!("failed to open {}: {error}", path.display())),
+    };
+    if let Err(error) = log.write_all(b"invoked\n") {
+        fail(&format!("failed to write {}: {error}", path.display()));
+    }
 }
 
 /// Stream past the response cap without ever exiting, so only a reader that

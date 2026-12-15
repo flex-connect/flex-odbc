@@ -18,8 +18,8 @@ use flex_odbc_setup::config_dsn::{
     ODBC_ADD_DSN, ODBC_CONFIG_DSN, ODBC_REMOVE_DSN, config_dsn, config_dsn_with,
 };
 use flex_odbc_setup::installer::{
-    ODBC_ERROR_INVALID_DSN, ODBC_ERROR_INVALID_KEYWORD_VALUE, ODBC_ERROR_INVALID_REQUEST_TYPE,
-    ODBC_ERROR_REQUEST_FAILED, ODBC_ERROR_USER_CANCELED,
+    ODBC_ERROR_DRIVER_SPECIFIC, ODBC_ERROR_INVALID_DSN, ODBC_ERROR_INVALID_KEYWORD_VALUE,
+    ODBC_ERROR_INVALID_REQUEST_TYPE, ODBC_ERROR_REQUEST_FAILED, ODBC_ERROR_USER_CANCELED,
 };
 use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
 
@@ -1220,4 +1220,54 @@ fn provider_requests_carry_the_test_flag_for_every_dialog_mode() {
             .is_none(),
         "remove is host-owned and sends no provider request"
     );
+}
+
+/// A unique path under the process temp directory; the caller removes it.
+fn temp_path(tag: &str) -> std::path::PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    std::env::temp_dir().join(format!(
+        "flex-odbc-{tag}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// The number of times the stub provider was invoked.
+fn invocations(path: &Path) -> usize {
+    std::fs::read_to_string(path)
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+}
+
+#[test]
+fn provider_enumerate_round_trip_cap_is_installer_error_for_configdsn() {
+    let log = temp_path("configdsn-enumerate-log");
+    let provider = format!(
+        "--mode enumerate-forever --invocation-log \"{}\"",
+        log.display()
+    );
+    let fixture = build_fixture("user", Some(TEST_SCHEMA), Some(&provider));
+    let attributes = attrs(&[("DSN", "Sales"), ("Server", "db")]);
+
+    let error = config_dsn(None, ODBC_ADD_DSN, Some("Sample Driver"), &attributes).unwrap_err();
+
+    assert_eq!(error.installer_code(), ODBC_ERROR_DRIVER_SPECIFIC);
+    assert_eq!(
+        invocations(&log),
+        9,
+        "eight round trips service the provider, the ninth fails ConfigDSN"
+    );
+    assert_nothing_written(&fixture.ini);
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn provider_enumerate_without_a_scope_is_installer_error() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), Some("enumerate-no-scope"));
+    let attributes = attrs(&[("DSN", "Sales"), ("Server", "db")]);
+
+    let error = config_dsn(None, ODBC_ADD_DSN, Some("Sample Driver"), &attributes).unwrap_err();
+
+    assert_eq!(error.installer_code(), ODBC_ERROR_DRIVER_SPECIFIC);
+    assert_nothing_written(&fixture.ini);
 }

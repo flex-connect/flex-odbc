@@ -1990,3 +1990,79 @@ fn driver_connect_reconnect_while_open_is_08002() {
     assert_eq!(connects, 1, "a rejected reconnect sent a request");
     free_pair(env, dbc);
 }
+
+/// A unique path under the process temp directory; the caller removes it.
+fn temp_path(tag: &str) -> std::path::PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    std::env::temp_dir().join(format!(
+        "flex-odbc-{tag}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// The number of times the stub provider was invoked.
+fn invocations(path: &Path) -> usize {
+    std::fs::read_to_string(path)
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+}
+
+#[test]
+fn provider_enumerate_round_trip_cap_is_im008() {
+    let log = temp_path("prompt-enumerate-log");
+    let provider = format!(
+        "--mode enumerate-forever --invocation-log \"{}\"",
+        log.display()
+    );
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), Some(provider.as_str()));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(
+        return_code,
+        SQL_ERROR,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    expect_state(dbc, "IM008");
+    assert!(
+        !fixture.sent_connect(),
+        "the capped dialog must not connect"
+    );
+    assert_eq!(
+        invocations(&log),
+        9,
+        "eight round trips service the provider, the ninth fails the dialog"
+    );
+    let _ = std::fs::remove_file(&log);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn provider_enumerate_without_scope_is_im008() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), Some("--mode enumerate-no-scope"));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(
+        return_code,
+        SQL_ERROR,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    expect_state(dbc, "IM008");
+    assert!(
+        !fixture.sent_connect(),
+        "a malformed action must not connect"
+    );
+    free_pair(env, dbc);
+}
