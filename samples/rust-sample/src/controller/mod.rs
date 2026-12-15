@@ -163,6 +163,10 @@ impl RequestRouter {
                 more.statement_id,
                 more.max_rows,
             ),
+            // The sample does not implement schema enumeration (ADR 0019).
+            request::Body::Enumerate(_) => {
+                ResponseFactory::failure("HYC00", "enumeration is not supported")
+            }
             request::Body::Prepare(prepare) => StatementHandler::prepare(
                 backend,
                 prepare.connection_id,

@@ -1042,6 +1042,7 @@ mod tests {
             supports_integrated_auth: true,
             supports_bookmarks: true,
             supports_set_pos: true,
+            supports_enumeration: true,
             supports_certificate_auth: true,
         })
     }
@@ -1070,6 +1071,7 @@ mod tests {
                 supports_integrated_auth: false,
                 supports_bookmarks: false,
                 supports_set_pos: false,
+                supports_enumeration: false,
                 supports_certificate_auth: false,
                 unimplemented_functions: Vec::new(),
             })),

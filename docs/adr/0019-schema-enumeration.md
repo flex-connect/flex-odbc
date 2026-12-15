@@ -1,9 +1,9 @@
 # 0019 — Optional sidecar-backed database and schema enumeration
 
-- **Status:** Proposed (2026-12-14, task architect). The four open decisions
-  are addressed across §1–§5 as the architect's recommended resolution for
-  project-owner sign-off. No wire or implementation change lands with this ADR;
-  `docs/deferred.md` (2026-12-05) stays open as the implementation tracker.
+- **Status:** Accepted (2026-12-15, project-owner sign-off). The project owner
+  accepted the four decisions across §1–§5 and the implementation gate. No wire
+  or implementation change lands with this ADR; `docs/deferred.md` (2026-12-05)
+  stays open as the implementation tracker.
 - **Date:** 2026-12-14
 - **Deciders:** project owner (sign-off), task architect (design)
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC
@@ -44,7 +44,7 @@ new transport or a live callback.
 
 ## Decisions
 
-### 1. Capability negotiation, not a protocol bump (open decision)
+### 1. Capability negotiation, not a protocol bump
 
 Enumeration is discovered by a `hello` capability, matching the existing
 `supports_*` pattern (`supports_cancel`, `supports_static_cursor`, the auth
@@ -61,12 +61,12 @@ change to any existing request.
 
 Both peers advertise the bit so the direction is explicit even though only the
 sidecar's bit gates the request, mirroring how the existing capability pairs
-are documented. Proposed field numbers (the implementation slice reserves
-them): `HelloRequest.supports_enumeration = 12` (1–11 are used), and
-`HelloResponse.supports_enumeration = 14` (field 12 is reserved and 13 is
-`unimplemented_functions`).
+are documented. Field numbers (the implementation slice reserves them):
+`HelloRequest.supports_enumeration = 12` (12 is the next free field), and
+`HelloResponse.supports_enumeration = 15` (field 12 is reserved, 13 is
+`unimplemented_functions`, and 14 is `supports_certificate_auth`).
 
-### 2. A connection-scoped `enumerate` entry in the v1 envelope (open decision)
+### 2. A connection-scoped `enumerate` entry in the v1 envelope
 
 The probe is a new entry in the version-1 envelope, not a reuse of an ODBC
 catalog request or `get_info`:
@@ -125,7 +125,7 @@ Why this shape:
   host to know backend-specific property meanings. A backend that needs a
   default database supplies one.
 
-### 3. A host-side enumeration service beside the setup engine (open decision)
+### 3. A host-side enumeration service beside the setup engine
 
 A new module, `sdk/src/setup_engine/enumerate.rs`, owns the probe. It is a
 service beside the setup engine, not a method on the ODBC object model:
@@ -174,7 +174,7 @@ The generic dialog calls the service directly from its "List…" action. The
 provider bridge (§5) calls the same function, so a provider in any language
 gets the host's enumeration without linking the SDK.
 
-### 4. Unsupported is a first-class, non-fatal answer (open decision)
+### 4. Unsupported is a first-class, non-fatal answer
 
 A provider that cannot enumerate answers "unsupported", and the setup surface
 falls back to free text. These cases are independent:
@@ -289,8 +289,8 @@ This is the invariant the four decisions above protect:
   contract stays one-shot and backward compatible.
 - The reply is bounded (`max_items`, the 64 MiB envelope cap), the transient
   session is freed on every path, and secrets are never logged.
-- The four open decisions are now written down with a recommended resolution so
-  the owner can accept or amend them before implementation.
+- The project owner accepted the four decisions on 2026-12-15; this ADR records
+  the accepted shape.
 
 ## Alternatives considered
 
@@ -320,7 +320,7 @@ This is the invariant the four decisions above protect:
   storage; `setup_engine::enumerate` with unit tests; the generic-dialog list
   control; the provider `enumerate` exchange; mock, sample, and conformance
   coverage; the `.claude/rules/` and current-facing docs update.
-- Resolve the four open decisions with the project owner before the proto
-  slice; this ADR records the recommended shape.
+- The project owner accepted the four decisions on 2026-12-15; the proto slice
+  implements the frozen shape.
 - No baseline, capture, or `PENDING_REPLAY` work: there is no SQL Server oracle
   for a setup-only probe (the phase-6 spec records this).

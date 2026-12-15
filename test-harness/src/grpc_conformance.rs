@@ -591,6 +591,7 @@ impl SessionHandler for StubSession {
                 supports_certificate_auth: false,
                 supports_bookmarks: false,
                 supports_set_pos: false,
+                supports_enumeration: false,
                 unimplemented_functions: Vec::new(),
             }),
             Some(StubCall::AllocConnect) => response::Body::Operation(OperationResponse {
@@ -647,6 +648,7 @@ impl SessionHandler for StubSession {
                     supports_certificate_auth: false,
                     supports_bookmarks: false,
                     supports_set_pos: false,
+                    supports_enumeration: false,
                     unimplemented_functions: Vec::new(),
                 });
             }

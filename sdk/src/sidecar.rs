@@ -57,6 +57,8 @@ pub struct Sidecar {
     /// Whether the sidecar serves positioned update/delete/refresh on its
     /// static snapshot (ADR 0010 decision 13).
     supports_set_pos: AtomicBool,
+    /// Whether the sidecar can answer `EnumerateRequest` (ADR 0019).
+    supports_enumeration: AtomicBool,
     /// ODBC functions the sidecar advertised as unimplemented (ADR 0015).
     unimplemented_functions: Mutex<Vec<String>>,
 }
@@ -91,6 +93,7 @@ impl Sidecar {
             supports_bookmarks: AtomicBool::new(false),
             supports_output_parameters: AtomicBool::new(false),
             supports_set_pos: AtomicBool::new(false),
+            supports_enumeration: AtomicBool::new(false),
             unimplemented_functions: Mutex::new(Vec::new()),
         }
     }
@@ -152,6 +155,18 @@ impl Sidecar {
     /// Whether the handshake reply advertised positioned update/delete/refresh.
     pub fn supports_set_pos(&self) -> bool {
         self.supports_set_pos
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Record whether the handshake reply advertised enumeration.
+    pub fn set_supports_enumeration(&self, supported: bool) {
+        self.supports_enumeration
+            .store(supported, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the handshake reply advertised enumeration.
+    pub fn supports_enumeration(&self) -> bool {
+        self.supports_enumeration
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
@@ -600,6 +615,7 @@ pub fn run_handshake(
             supports_integrated_auth: true,
             supports_bookmarks: true,
             supports_set_pos: true,
+            supports_enumeration: true,
             supports_certificate_auth: true,
         }),
         deadline,
@@ -612,6 +628,7 @@ pub fn run_handshake(
             sidecar.set_supports_auth_refresh(hello.supports_auth_refresh);
             sidecar.set_supports_output_parameters(hello.supports_output_parameters);
             sidecar.set_supports_set_pos(hello.supports_set_pos);
+            sidecar.set_supports_enumeration(hello.supports_enumeration);
             sidecar.set_unimplemented_functions(hello.unimplemented_functions.clone());
             sidecar.set_auth_capabilities(AuthCapabilities {
                 supports_auth_material: hello.supports_auth_material,
@@ -974,7 +991,9 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use flex_odbc_proto::{AllocEnvRequest, ConnectRequest, DescribeParamResponse, Response};
+    use flex_odbc_proto::{
+        AllocEnvRequest, ConnectRequest, DescribeParamResponse, HelloResponse, Response,
+    };
 
     use crate::oauth::config::OAuth2Config;
     use crate::oauth::http::{self, ScriptedTransport, TokenMode};
@@ -1006,6 +1025,7 @@ mod tests {
             supports_bookmarks: std::sync::atomic::AtomicBool::new(false),
             supports_output_parameters: std::sync::atomic::AtomicBool::new(false),
             supports_set_pos: std::sync::atomic::AtomicBool::new(false),
+            supports_enumeration: std::sync::atomic::AtomicBool::new(false),
             unimplemented_functions: Mutex::new(Vec::new()),
         };
         (sidecar, requests)
@@ -1022,6 +1042,63 @@ mod tests {
                 },
             )),
         }
+    }
+
+    /// Run the handshake against a scripted reply, returning the sidecar and the
+    /// `supports_enumeration` bit the host actually put on its hello.
+    fn handshake_with(advertised: bool) -> (Sidecar, bool) {
+        let aborts = Arc::new(AtomicUsize::new(0));
+        let (sidecar, requests) = test_sidecar(Arc::clone(&aborts));
+        let session = Arc::clone(&sidecar.session);
+        let host_advertised = std::thread::scope(|scope| {
+            let responder = scope.spawn(move || {
+                let hello = requests.recv().expect("hello reaches the writer");
+                let host_advertised = match &hello.body {
+                    Some(request::Body::Hello(request)) => request.supports_enumeration,
+                    _ => panic!("the first frame is hello"),
+                };
+                session.dispatch(Response {
+                    protocol_version: PROTOCOL_VERSION,
+                    request_id: hello.request_id,
+                    body: Some(response::Body::Hello(HelloResponse {
+                        version: PROTOCOL_VERSION,
+                        supports_enumeration: advertised,
+                        ..Default::default()
+                    })),
+                });
+                let alloc = requests.recv().expect("alloc_env reaches the writer");
+                session.dispatch(ok_operation(alloc.request_id));
+                host_advertised
+            });
+            run_handshake(&sidecar, 0, Duration::from_millis(100)).expect("handshake");
+            responder.join().expect("responder")
+        });
+        (sidecar, host_advertised)
+    }
+
+    #[test]
+    fn handshake_advertises_enumeration_and_records_an_omitted_bit() {
+        let (sidecar, host_advertised) = handshake_with(false);
+
+        assert!(
+            host_advertised,
+            "the host advertises enumeration on every hello"
+        );
+        assert!(
+            !sidecar.supports_enumeration(),
+            "a sidecar that omits the bit is recorded as unsupported"
+        );
+    }
+
+    #[test]
+    fn handshake_records_the_advertised_enumeration_bit() {
+        let (sidecar, host_advertised) = handshake_with(true);
+
+        assert!(host_advertised);
+        assert!(
+            sidecar.supports_enumeration(),
+            "the sidecar-advertised bit is recorded"
+        );
     }
 
     #[test]

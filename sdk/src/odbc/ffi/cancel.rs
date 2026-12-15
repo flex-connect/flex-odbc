@@ -427,6 +427,7 @@ mod tests {
                     supports_output_parameters: false,
                     supports_bookmarks: false,
                     supports_set_pos: false,
+                    supports_enumeration: false,
                     unimplemented_functions: Vec::new(),
                 }),
                 Some(request::Body::AllocConnect(_)) => {
