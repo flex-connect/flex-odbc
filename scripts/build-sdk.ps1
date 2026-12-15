@@ -869,6 +869,12 @@ if ($Register -or $RegisterOnly) {
         if (-not $TokenFile) {
             throw "-Register with -TransportEndpoint requires -TokenFile <PATH>."
         }
+        if (-not (Test-Path -LiteralPath $TokenFile -PathType Leaf)) {
+            throw "the token file was not found: $TokenFile"
+        }
+    }
+    if ($SampleData -and -not (Test-Path -LiteralPath $SampleData)) {
+        throw "-SampleData was not found: $SampleData"
     }
 }
 
