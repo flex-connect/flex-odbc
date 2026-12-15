@@ -589,6 +589,31 @@
         "name": "count_big_unterminated_unchanged",
         "input": "SELECT COUNT_BIG(* FROM t",
         "expected": "SELECT COUNT_BIG(* FROM t"
+      },
+      {
+        "name": "count_big_block_comment_before_over_unchanged",
+        "input": "SELECT COUNT_BIG(x) /* c */ OVER (PARTITION BY a) FROM t",
+        "expected": "SELECT COUNT_BIG(x) /* c */ OVER (PARTITION BY a) FROM t"
+      },
+      {
+        "name": "count_big_line_comment_before_over_unchanged",
+        "input": "SELECT COUNT_BIG(x) -- c\nOVER (PARTITION BY a) FROM t",
+        "expected": "SELECT COUNT_BIG(x) -- c\nOVER (PARTITION BY a) FROM t"
+      },
+      {
+        "name": "count_big_comment_around_qualifying_dot_unchanged",
+        "input": "SELECT dbo. /* c */ COUNT_BIG(*) FROM t",
+        "expected": "SELECT dbo. /* c */ COUNT_BIG(*) FROM t"
+      },
+      {
+        "name": "count_big_comment_after_argument_rewritten",
+        "input": "SELECT COUNT_BIG(x) /* c */ + 1 FROM t",
+        "expected": "SELECT CAST(COUNT(x) AS BIGINT) /* c */ + 1 FROM t"
+      },
+      {
+        "name": "count_big_comment_before_open_paren_unchanged",
+        "input": "SELECT COUNT_BIG /* c */ (*) FROM t",
+        "expected": "SELECT COUNT_BIG /* c */ (*) FROM t"
       }
     ],
     "ansi_cases": [

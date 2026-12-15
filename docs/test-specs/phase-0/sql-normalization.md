@@ -1668,8 +1668,8 @@ green. Outcomes:
     "fixtures":    { "pairs": [...] } }
   ```
 
-  Counts: `engine` 17/3/3 unchanged; `mappings` 93/8/4 (was 73/7/2 before
-  task `0-sql-normalize-count-big` added 20/1/2; the eight non-plain `TOP`
+  Counts: `engine` 17/3/3 unchanged; `mappings` 98/8/4 (was 73/7/2 before
+  task `0-sql-normalize-count-big` added 25/1/2; the eight non-plain `TOP`
   cases stay out of `mappings`); `passthrough` 24/2; `fixtures.pairs`
   unchanged.
 - Capture: the captured-with driver is the legacy `SQLSRV32.DLL` the checked-in
@@ -1777,7 +1777,15 @@ group, and returns the number of unique, non-null values.
 1. **Recognition.** Rewrite an unqualified `COUNT_BIG` (matched
    case-insensitively, with optional whitespace before `(`, and only when a
    word boundary precedes the name), only when a matching `)` closes the
-   argument and the following non-whitespace token is not `OVER`.
+   argument and the following token is not `OVER`. The qualification check
+   (whether a `.` precedes the name) and the following-token check both skip
+   whitespace **and comments** (both `--` line comments and `/* */` block
+   comments), and only those two checks do: a comment between the name and `(`
+   is not optional whitespace. So `dbo. /* c */ COUNT_BIG(*)`,
+   `COUNT_BIG(*) /* c */ OVER (...)`, and `COUNT_BIG(x) -- c\nOVER (...)` pass
+   through, while `COUNT_BIG /* c */ (*)` passes through too (no rewrite). A
+   comment after the argument that is not `OVER` does not block the rewrite:
+   `COUNT_BIG(x) /* c */ + 1` still rewrites.
 2. **Output.** Emit exactly `CAST(COUNT(<inner>) AS BIGINT)`. `<inner>` is the
    argument text with surrounding whitespace trimmed and then normalized
    recursively, so nested mappings and bracket rewrites compose.
@@ -1785,7 +1793,8 @@ group, and returns the number of unique, non-null values.
    `COUNT_BIG(ALL x)`, and a plain expression keep their inner text;
    `DISTINCT` and `ALL` are not changed.
 4. **Pass-through.** Rewrite nothing for a schema-qualified name (a `.` before
-   the name), a matching `)` followed by `OVER (...)`, an empty argument list
+   the name, with whitespace or a comment allowed before the name), a matching
+   `)` followed by `OVER (...)`, an empty argument list
    `COUNT_BIG()`, an unterminated `COUNT_BIG(`, or a longer word such as
    `my_count_big(` or `count_bigger(`.
 5. **Protected regions.** A `COUNT_BIG(...)` inside a string literal, a `--`
@@ -1813,6 +1822,7 @@ Rewrites:
 - `count_big_lowercase_whitespace_rewritten` - lowercase `count_big ( * )` matches with optional whitespace and trims the argument.
 - `count_big_marker_rewritten` - a `?` argument marker stays in place.
 - `count_big_bracket_compose` - the aggregate rewrite and the bracket rewrite happen in one pass.
+- `count_big_comment_after_argument_rewritten` - a `/* */` comment after the argument is not `OVER`, so the call still rewrites and the comment stays in place.
 
 Pass-throughs:
 
@@ -1827,6 +1837,10 @@ Pass-throughs:
 - `count_bigger_unchanged` - a longer word is not the aggregate.
 - `count_big_empty_argument_unchanged` - `COUNT_BIG()` has no argument and passes through.
 - `count_big_unterminated_unchanged` - a missing `)` passes the rest through.
+- `count_big_block_comment_before_over_unchanged` - a `/* */` comment between `)` and `OVER` is insignificant, so the analytic form passes through.
+- `count_big_line_comment_before_over_unchanged` - a `--` line comment before `OVER` is insignificant, so the analytic form passes through.
+- `count_big_comment_around_qualifying_dot_unchanged` - a `/* */` comment between the qualifying `.` and the name is insignificant, so the schema-qualified call passes through.
+- `count_big_comment_before_open_paren_unchanged` - a comment between the name and `(` is not optional whitespace, so the call passes through.
 
 Idempotence (`mappings.ansi_cases`):
 
@@ -1854,6 +1868,7 @@ are shown as `\n`, and `<D800>` denotes the single code unit `0xD800` (decimal
 | cases | `count_big_lowercase_whitespace_rewritten` | `select count_big ( * ) from t` ↦ `select CAST(COUNT(*) AS BIGINT) from t` |
 | cases | `count_big_marker_rewritten` | `SELECT COUNT_BIG(?) FROM t` ↦ `SELECT CAST(COUNT(?) AS BIGINT) FROM t` |
 | cases | `count_big_bracket_compose` | `SELECT COUNT_BIG(*) FROM [t]` ↦ `SELECT CAST(COUNT(*) AS BIGINT) FROM "t"` |
+| cases | `count_big_comment_after_argument_rewritten` | `SELECT COUNT_BIG(x) /* c */ + 1 FROM t` ↦ `SELECT CAST(COUNT(x) AS BIGINT) /* c */ + 1 FROM t` |
 | cases | `qualified_count_big_unchanged` | `SELECT dbo.COUNT_BIG(*) FROM t` ↦ same |
 | cases | `count_big_over_unchanged` | `SELECT COUNT_BIG(*) OVER (PARTITION BY a) FROM t` ↦ same |
 | cases | `count_big_inside_string_literal_unchanged` | `SELECT 'COUNT_BIG(*)' FROM t` ↦ same |
@@ -1865,6 +1880,10 @@ are shown as `\n`, and `<D800>` denotes the single code unit `0xD800` (decimal
 | cases | `count_bigger_unchanged` | `SELECT count_bigger(a) FROM t` ↦ same |
 | cases | `count_big_empty_argument_unchanged` | `SELECT COUNT_BIG() FROM t` ↦ same |
 | cases | `count_big_unterminated_unchanged` | `SELECT COUNT_BIG(* FROM t` ↦ same |
+| cases | `count_big_block_comment_before_over_unchanged` | `SELECT COUNT_BIG(x) /* c */ OVER (PARTITION BY a) FROM t` ↦ same |
+| cases | `count_big_line_comment_before_over_unchanged` | `SELECT COUNT_BIG(x) -- c\nOVER (PARTITION BY a) FROM t` ↦ same |
+| cases | `count_big_comment_around_qualifying_dot_unchanged` | `SELECT dbo. /* c */ COUNT_BIG(*) FROM t` ↦ same |
+| cases | `count_big_comment_before_open_paren_unchanged` | `SELECT COUNT_BIG /* c */ (*) FROM t` ↦ same |
 | ansi_cases | `count_big_rewrite_output_is_idempotent` | `SELECT CAST(COUNT(*) AS BIGINT) FROM t` ↦ same |
 | wide_cases | `wide_count_big_rewrite_next_to_lone_surrogate` | `SELECT COUNT_BIG(*), <D800> FROM t` ↦ `SELECT CAST(COUNT(*) AS BIGINT), <D800> FROM t` |
 | wide_cases | `wide_count_big_lone_surrogate_argument` | `SELECT COUNT_BIG(<D800>) FROM t` ↦ `SELECT CAST(COUNT(<D800>) AS BIGINT) FROM t` |
@@ -1883,8 +1902,8 @@ The cases live under the existing `mappings` key of the hand-authored
 }
 ```
 
-Updated group counts: `mappings` is **93/8/4** (was 73/7/2; this task adds
-20 `cases`, 1 `ansi_cases`, and 2 `wide_cases`); `engine` stays 17/3/3,
+Updated group counts: `mappings` is **98/8/4** (was 73/7/2; this task adds
+25 `cases`, 1 `ansi_cases`, and 2 `wide_cases`); `engine` stays 17/3/3,
 `passthrough` stays 24/2, and `fixtures.pairs` stays 37.
 
 **Test semantics the coder implements.** No new host test plumbing is needed:
@@ -1912,13 +1931,16 @@ cases; the wire text the ANSI-only mock sees is the ANSI output
 host-local unit fixture plus a mock-wire test, so `replay`/`portability`
 classification does not apply (`n/a`). None enters `function-baselines.json`,
 none is captured, and no `PENDING_REPLAY` entry or `REQUIRED_SCENARIOS` row is
-added or removed. Each scenario's outcome: the 9 rewrite `cases`, the 2 wide
-cases, and the wire test's rewrite assertion are red at the fixture commit
-until the coder lands the mapping; the 11 pass-through `cases`, the
-`ansi_cases` idempotence case, and the wire test's pass-through assertion are
-green immediately, because today's normalizer already leaves that text
-unchanged. The temporary red is the intended test-first order and no case is
-weakened.
+added or removed. Each scenario's outcome: against the landed implementation
+(`3e174996`) this revision is red on exactly three `cases` —
+`count_big_block_comment_before_over_unchanged`,
+`count_big_line_comment_before_over_unchanged`, and
+`count_big_comment_around_qualifying_dot_unchanged` — because rule 1's
+qualification and `OVER` checks still skip only whitespace. The other 22
+`cases` (including `count_big_comment_after_argument_rewritten` and
+`count_big_comment_before_open_paren_unchanged`), the `ansi_cases` idempotence
+case, the 2 wide cases, and both wire-test assertions are green. The temporary
+red is the intended test-first order and no case is weakened.
 
 **Acceptance commands** (PowerShell, from the repository root):
 
@@ -1928,8 +1950,8 @@ cargo test -q -p flex-odbc-test-harness --test sql_normalization_passthrough -- 
 ```
 
 The harness test target builds the mock from `CARGO_BIN_EXE_...`; the first
-command is the host golden and is red only on the new rewrite and wide cases
-until the coder's commit.
+command is the host golden and is red only on the three comment pass-through
+cases above until the coder's commit.
 
 ### Conflicts / pending
 
