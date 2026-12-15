@@ -383,14 +383,17 @@ the single-column lane N chain.
 
 `scripts/queue-proposer.ps1` is proposal-only. It reads the live queue without
 taking the lock, runs one `claude -p` process that follows the queue proposer
-agent brief, validates the proposal it wrote, and prints the proposal path. The
-brief resolves to `.claude/agents/queue-proposer.md` when it exists and
-otherwise the pre-rename `.claude/agents/queue-planner.md`; the script throws
-before starting `claude -p` when neither exists. It never writes `tasks.json`;
-apply the proposal with `scripts/queue-control.ps1 -ApplyProposal`.
+agent brief, validates the proposal the agent prints as its final answer (inside
+one ```json fenced block), and writes the proposal file itself under
+`proposals/`; it prints the proposal path. The brief resolves to
+`.claude/agents/queue-proposer.md` when it exists and otherwise the pre-rename
+`.claude/agents/queue-planner.md`; the script throws before starting `claude -p`
+when neither exists. It may write `proposals/` but never writes `tasks.json`;
+apply the proposal with `scripts/queue-control.ps1 -ApplyProposal`. When the
+agent prints no fenced JSON, the run fails with an error naming the log.
 
 ```powershell
-# Propose the next unlanded work; the agent writes one proposal file.
+# Propose the next unlanded work; the wrapper writes one proposal file.
 .\scripts\queue-proposer.ps1
 
 # Apply it under one queue lock.
@@ -468,8 +471,8 @@ Safety rules:
   refuses every operation that is not an add; a proposal carrying any other
   operation is refused whole and the queue is unchanged.
 - It never plans and never edits a spec, baseline, shadow file, or `.claude/`.
-  The proposer agent writes the proposal; the feeder only decides when to ask
-  and then applies it.
+  The proposer wrapper writes the proposal from the JSON the agent prints; the
+  feeder only decides when to ask and then applies it.
 - One pass runs at a time. A failed proposer or apply is logged in that pass's
   line, recorded against that lane's cooldown, and retried on a later pass only
   after the cooldown.
@@ -481,7 +484,9 @@ Safety rules:
 
 ### Proposals
 
-The proposer writes one JSON file under `target/queue/proposals/`:
+The agent prints the proposal JSON as its final answer (one ```json fenced
+block) and the wrapper writes it to one JSON file under
+`target/queue/proposals/`:
 
 ```json
 {"version":1,"created_at":"2026-12-12T10:15:00Z","mode":"full",
