@@ -1,5 +1,4 @@
-//! SQL character interval literals and exact numeric values to the C
-//! `SQL_INTERVAL_STRUCT`.
+//! SQL character interval literals to the C `SQL_INTERVAL_STRUCT`.
 //!
 //! `SQL_INTERVAL_STRUCT` is 28 bytes: a 4-byte interval type, a 2-byte sign,
 //! two bytes of padding, and a 20-byte union of the leading and trailing
