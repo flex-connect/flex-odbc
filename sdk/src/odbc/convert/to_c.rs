@@ -337,8 +337,10 @@ fn convert_guid(value: &SqlValue, column: &Column) -> Result<Conversion, Convert
     })
 }
 
-/// Interval targets: a character interval literal or an exact numeric source
-/// converts; every other source family has no defined conversion (`07006`).
+/// Interval targets: a character interval literal converts. An exact numeric
+/// source converts only to a single-field target; a multi-field target has no
+/// defined numeric conversion and is `07006` with no output. Every other source
+/// family is `07006`.
 fn convert_interval(value: &SqlValue, target: i16) -> Result<Conversion, ConvertError> {
     match value {
         SqlValue::Text(text) => interval::text_to_fixed(text, target),
