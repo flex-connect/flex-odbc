@@ -46,4 +46,4 @@ of the bullet is unchanged; do not reflow the surrounding lines.
    execute read path; no SQLSTATE outside `HY009` moves.
 3. The matching `docs/deferred.md` entry (2026-12-02, "SQLBindParameter requires
    StrLen_or_IndPtr for input parameters") is already marked resolved by the
-   task and names this proposal; no further deferred edit is needed.
+   task; no further deferred edit is needed.
