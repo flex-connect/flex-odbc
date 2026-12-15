@@ -1293,9 +1293,33 @@ const REPLAY_CASES: &[GoldenCase] = &[
         }],
         rows: &[],
     },
-    // New source families for the remaining SQL-to-C targets. The character
-    // cells carry the numeric, temporal, and interval text the conversion
-    // parses.
+    // New source families for the remaining SQL-to-C targets. A binary or GUID
+    // cell carries the canonical bytes; the character cells carry the numeric,
+    // temporal, and interval text the conversion parses. The vendor spellings
+    // (`0x` literal, `uniqueidentifier`) reach the mock unchanged because the
+    // host normalizer forwards unrecognized text (ADR 0017 §2).
+    GoldenCase {
+        sql: "select cast(0x0001ff as varbinary(3)) as bin_value",
+        columns: &[GoldenColumn {
+            name: "bin_value",
+            type_code: SQL_BINARY,
+            column_size: 3,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&[Some("0001ff")]],
+    },
+    GoldenCase {
+        sql: "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value",
+        columns: &[GoldenColumn {
+            name: "guid_value",
+            type_code: SQL_GUID,
+            column_size: 36,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&[Some("6f9619ff8b86d011b42d00c04fc964ff")]],
+    },
     GoldenCase {
         sql: "select cast('1234.56' as varchar(20)) as num_text",
         columns: &[GoldenColumn {
@@ -4007,9 +4031,9 @@ fn dml_reply(normalized: &str) -> Option<DmlReply> {
         "delete from #row_count_temp where id <= 2" => Some(DmlReply::Affected(2)),
         "update #row_count_temp set name = name where id = 99" => Some(DmlReply::NoData),
         "delete from #row_count_temp where id = 99" => Some(DmlReply::NoData),
-        // The same modeled DML on an ANSI table name. The host now rejects the
-        // `#` temp-table form before the wire (ADR 0017 §3), so host-local tests
-        // exercise these shapes with a forwarded identifier instead.
+        // The same modeled DML on an ANSI table name. The re-captured ANSI
+        // scenarios and the host-local row-count tests use this forwarded
+        // identifier; the `#` form above also passes through (ADR 0017 §2).
         "create table row_count_temp (id int not null, name varchar(20) null)" => {
             Some(DmlReply::NoCount)
         }
@@ -9559,13 +9583,22 @@ mod tests {
                 continue;
             }
             assert_eq!(
-                normalize_units(&units(&pair.raw)).expect("pair raw is not rejected"),
+                normalize_units(&units(&pair.raw)),
                 units(&pair.normalized),
                 "{} is not the host normalizer output",
                 pair.name
             );
         }
     }
+
+    /// Catalog shapes with no `fixtures.pairs` entry. Their captured scenarios
+    /// were dropped, but the mock keeps them so binary and GUID conversion stays
+    /// exercised end to end. They use vendor constructs the host forwards, so
+    /// they are normalizer fixed points (ADR 0017 §2).
+    const PASSTHROUGH_CATALOG: [&str; 2] = [
+        "select cast(0x0001ff as varbinary(3)) as bin_value",
+        "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value",
+    ];
 
     #[test]
     fn mock_catalog_matches_the_pair_normalized_text() {
@@ -9575,8 +9608,21 @@ mod tests {
                 .iter()
                 .filter(|pair| pair.name.starts_with(prefix))
                 .collect();
-            assert_eq!(group.len(), cases.len(), "{prefix} pair count");
+            let paired = cases
+                .iter()
+                .filter(|case| !PASSTHROUGH_CATALOG.contains(&case.sql))
+                .count();
+            assert_eq!(group.len(), paired, "{prefix} pair count");
             for case in cases {
+                if PASSTHROUGH_CATALOG.contains(&case.sql) {
+                    assert_eq!(
+                        normalize_units(&units(case.sql)),
+                        units(case.sql),
+                        "{} pass-through shape is a normalizer fixed point",
+                        case.sql
+                    );
+                    continue;
+                }
                 let matching: Vec<&FixturePair> = group
                     .iter()
                     .copied()
@@ -9589,7 +9635,7 @@ mod tests {
                     case.sql
                 );
                 assert_eq!(
-                    normalize_units(&units(case.sql)).expect("catalog SQL is not rejected"),
+                    normalize_units(&units(case.sql)),
                     units(case.sql),
                     "{} is not host-normalizer output",
                     case.sql
@@ -9622,7 +9668,7 @@ mod tests {
                 );
                 referenced.insert(matching[0].name.as_str());
                 assert_eq!(
-                    normalize_units(&units(fragment)).expect("fragment is not rejected"),
+                    normalize_units(&units(fragment)),
                     units(fragment),
                     "fragment {fragment} is not host-normalizer output"
                 );

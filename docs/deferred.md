@@ -324,7 +324,7 @@ driver behavior to resolve an item silently.
   request-side `HelloRequest.supports_normalized_sql` mirror was added; the
   response bit alone was sufficient.
 
-### 2026-12-13 — Restore ADR 0017 §2 pass-through after the normalized-SQL epic — open
+### 2026-12-13 — Restore ADR 0017 §2 pass-through after the normalized-SQL epic — resolved (2026-12-15, task `0-restore-passthrough`)
 - Found by: architect, while `0-drop-normalized-capability`
 - Observed: normalization is now unconditional, and ADR 0017 §2 has the host
   forward every construct it does not recognize byte for byte. Task
@@ -349,6 +349,14 @@ driver behavior to resolve an item silently.
   construct is ever rejected on the basis of a partial T-SQL recognizer.
 - Needed: the epic end (`0-host-reject-vendor-syntax` landed and the catalog
   consumers stable). Not queued separately; tracked by this entry.
+- Resolved (2026-12-15, task `0-restore-passthrough`): the interim rejection is
+  deleted from the normalizer, the six FFI call sites, and `SQLNativeSql`; the
+  normalizer is infallible and forwards every construct it does not rewrite.
+  The rejection goldens and the 25 `PENDING_REPLAY` entries are removed, and the
+  mock's binary and GUID replay catalog entries are restored. The formerly
+  excluded scenarios are re-captured in ANSI where an ANSI form exists, and the
+  ODBC-only constructs with no ANSI form are dropped and covered by unit and
+  mock wire pass-through tests (ODBC-only corpus rule).
 
 ### 2026-12-12 — Java H2 backend default flip and execution floor — resolved (2026-12-13, scheduled in the Java epic)
 - Found by: architect, while `0-adr-migration-sections` (ADR 0015 amendment)

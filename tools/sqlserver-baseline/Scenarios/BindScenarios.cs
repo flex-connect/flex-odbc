@@ -270,30 +270,6 @@ internal static partial class Scenarios
             context.BindCol(stmt, 1, Odbc.SQL_C_NUMERIC, 0);
             context.Fetch(stmt, match: ["return", "result"]);
         }),
-        new("bind_col_binary_target", 2, "flex", "portable", context =>
-        {
-            // BINARY(3) -> SQL_C_BINARY in a 16-byte buffer.
-            (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.ExecDirect(stmt, SelectBinary);
-            context.BindCol(stmt, 1, Odbc.SQL_C_BINARY, 16);
-            context.Fetch(stmt, match: ["return", "result"]);
-        }),
-        new("bind_col_binary_to_char", 2, "flex", "portable", context =>
-        {
-            // BINARY(3) -> SQL_C_CHAR: the bytes render as hex text.
-            (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.ExecDirect(stmt, SelectBinary);
-            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 16);
-            context.Fetch(stmt, match: ["return", "result"]);
-        }),
-        new("bind_col_guid_target", 2, "flex", "portable", context =>
-        {
-            // GUID -> the 16-byte SQLGUID structure.
-            (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.ExecDirect(stmt, SelectGuid);
-            context.BindCol(stmt, 1, Odbc.SQL_C_GUID, 0);
-            context.Fetch(stmt, match: ["return", "result"]);
-        }),
         new("bind_col_interval_targets", 2, "flex", "portable", context =>
         {
             // Every interval C target bound to its matching interval literal

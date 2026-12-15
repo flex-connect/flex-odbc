@@ -335,10 +335,7 @@ so `ExecDirectRequest.query` and `PrepareRequest.query` carry the ANSI subset
 below, and `SQLNativeSql`/`SQLNativeSqlW` return that same normalized text
 host-locally with no round trip. There is no capability bit, no driver-key
 opt-in, and no raw branch: normalization is unconditional, and text the
-normalizer does not recognize passes through unchanged. While the normalized-SQL
-epic is in flight the host is also map-or-reject: a recognized T-SQL-only
-construct is rejected host-locally with `SQL_ERROR`/`HYC00` and never reaches
-the sidecar (see below).
+normalizer does not recognize passes through unchanged.
 
 The protocol version stays 1. `HelloResponse` field 12 formerly carried
 `supports_normalized_sql`; it is removed and reserved, so a sidecar must neither
@@ -354,9 +351,7 @@ The normalizer is conservative, not a translator or validator:
 
 - It rewrites only the constructs in the tables below. Anything it does not
   recognize passes through unchanged, byte for byte; it never rejects or
-  short-circuits a statement because the text does not parse. The one interim
-  exception is the recognized-construct rejection below, which names a
-  T-SQL-only construct rather than judging whether the statement parses.
+  short-circuits a statement because the text does not parse.
 - It is idempotent: normalized ANSI in produces identical text out.
 - String literals, double-quoted and bracketed identifiers, and `--` / `/* */`
   comments are preserved lexically, and `?` parameter markers stay in place and
@@ -413,21 +408,13 @@ supports the GUID type.
 
 Forwarded unchanged: `+` for string concatenation (it is also numeric addition
 and needs types); vendor functions, `NVARCHAR` literals, and `OPTION (...)`
-clauses; and any construct the normalizer does not recognize.
-
-Interim recognized-construct rejection: while the normalized-SQL epic is in
-flight, `SQLExecDirect`/`W`, `SQLPrepare`/`W`, and `SQLNativeSql`/`W` return
-`SQL_ERROR`/`HYC00` with the one message
-`T-SQL-only construct rejected by host SQL normalization: <construct>` and send
-no request for a statement-initial `SET` with a known T-SQL session directive,
-a standalone `GO` line, an unquoted `#`/`##` temp-table identifier, a `0x`
-binary literal, the bare `uniqueidentifier` type, a `TOP` clause other than the
-mapped plain outermost `SELECT TOP n` / `TOP (n)`, or an `ISNULL(...)` /
-`GETDATE()` call. Only ordinary text is inspected: string literals, `--` and
-`/* */` comments, and quoted or bracketed identifiers are never inspected, and
-a bare `SET` (`UPDATE ... SET`), a rejected word used as an identifier, and
-unrecognized text still pass through. The rejection is removed when the epic
-ends, and these constructs then return to pass-through.
+clauses; and any construct the normalizer does not recognize. This includes the
+T-SQL-only constructs a former interim rule rejected: a statement-initial `SET`
+with a T-SQL session directive, a standalone `GO` line, an unquoted `#`/`##`
+temp-table identifier, a `0x` binary literal, the bare `uniqueidentifier` type,
+a `TOP` clause other than the mapped plain outermost `SELECT TOP n` /
+`TOP (n)`, and `ISNULL(...)` / `GETDATE()` calls. The sidecar owns executing or
+rejecting them.
 
 A sidecar that cannot execute a construct that passed through answers `HYC00`
 (unsupported) or `HY000` with a diagnostic. Normalized mode is not a promise

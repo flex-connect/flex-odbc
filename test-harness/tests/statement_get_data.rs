@@ -8,9 +8,10 @@
 //! after a disconnect.
 
 use flex_odbc::odbc::convert::types::{
-    SQL_C_BIT, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC,
-    SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME,
-    SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR,
+    SQL_C_BINARY, SQL_C_BIT, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID,
+    SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT,
+    SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG,
+    SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR,
 };
 use flex_odbc_test_harness::*;
 
@@ -319,25 +320,49 @@ fn statement_get_data() {
     assert_eq!(indicator, 19);
     assert_eq!(bytes, hex("04000188130000000000000000000000000000"));
 
-    // A SQL_BINARY or SQL_GUID source is reachable only through a binary
-    // literal or the `uniqueidentifier` type, both recognized T-SQL-only
-    // constructs that the host rejects before the wire (ADR 0017 §3). Their
-    // conversion matrix stays covered by the convert unit tests.
-    for (query, construct) in [
-        (BINARY_QUERY, "binary literal"),
-        (GUID_QUERY, "uniqueidentifier type"),
-    ] {
-        let mut text = query.to_vec();
-        assert_eq!(exec_direct(stmt, Some(text.as_mut_slice()), NTS), SQL_ERROR);
-        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "recognized T-SQL rejected");
-        assert!(
-            diagnostics(SQL_HANDLE_STMT, stmt).contains(&format!(
-                "T-SQL-only construct rejected by host SQL normalization: {construct}"
-            )),
-            "diagnostic names the construct: {}",
-            diagnostics(SQL_HANDLE_STMT, stmt)
-        );
-    }
+    // SQL_BINARY part reads: 2 of 3 bytes with the remaining length, then the
+    // last byte. Character rendering is uppercase hexadecimal; a numeric
+    // target is undefined (07006).
+    positioned(stmt, BINARY_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_BINARY, 2);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "binary part read");
+    assert_eq!((indicator, bytes), (3, vec![0x00, 0x01]));
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_BINARY, 8);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 1));
+    assert_eq!(&bytes[..1], [0xff]);
+    positioned(stmt, BINARY_QUERY);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, text.as_deref()),
+        (SQL_SUCCESS, Some("0001FF"))
+    );
+    assert_eq!(indicator, Some(6));
+    positioned(stmt, BINARY_QUERY);
+    assert_eq!(get_data_bytes(stmt, 1, SQL_C_SLONG, 0).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07006", "binary to integer");
+
+    // SQL_GUID -> SQLGUID (the first 10 wire bytes reordered), SQL_C_BINARY,
+    // character text, and the SQL_C_DEFAULT resolution.
+    positioned(stmt, GUID_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_GUID, 0);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 16));
+    assert_eq!(bytes, hex("ff19966f868b11d0b42d00c04fc964ff"));
+    positioned(stmt, GUID_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_BINARY, 16);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 16));
+    assert_eq!(bytes, hex("ff19966f868b11d0b42d00c04fc964ff"));
+    positioned(stmt, GUID_QUERY);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, text.as_deref()),
+        (SQL_SUCCESS, Some("6F9619FF-8B86-D011-B42D-00C04FC964FF"))
+    );
+    assert_eq!(indicator, Some(36));
+    positioned(stmt, GUID_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_DEFAULT, 16);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 16));
+    assert_eq!(bytes, hex("ff19966f868b11d0b42d00c04fc964ff"));
 
     // Character numeric text parses into the typed targets.
     positioned(stmt, NUM_TEXT_QUERY);

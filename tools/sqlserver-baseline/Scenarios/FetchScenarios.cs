@@ -485,7 +485,7 @@ internal static partial class Scenarios
         {
             // An executed statement with no result set is 24000.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.ExecDirect(stmt, "set nocount on");
+            context.ExecDirect(stmt, NonQuerySql);
             context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "sql_state"]);
         }),
         new("fetch_scroll_absolute_non_scrollable", 9, "flex", "portable", context =>
@@ -967,14 +967,14 @@ internal static partial class Scenarios
         {
             // An executed statement with no result set is 24000.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.ExecDirect(stmt, "set nocount on");
+            context.ExecDirect(stmt, NonQuerySql);
             context.Fetch(stmt, match: ["return", "sql_state"]);
         }),
         new("get_data_executed_no_result", 2, "flex", "portable", context =>
         {
             // An executed statement with no result set is 24000.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.ExecDirect(stmt, "set nocount on");
+            context.ExecDirect(stmt, NonQuerySql);
             context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "sql_state"]);
         }),
         // Phase 9: SQL_DIAG_CURSOR_ROW_COUNT and its SQLGetInfo availability
@@ -1042,8 +1042,8 @@ internal static partial class Scenarios
         {
             // SQL_C_DEFAULT resolves to the source's default C type: INTEGER ->
             // SLONG, DECIMAL -> CHAR, FLOAT -> DOUBLE, BIT -> BIT, VARCHAR ->
-            // CHAR, BINARY -> BINARY, TIMESTAMP -> TIMESTAMP. The result records
-            // the resolved target's bytes and indicator.
+            // CHAR, TIMESTAMP -> TIMESTAMP. The result records the resolved
+            // target's bytes and indicator.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.ExecDirect(stmt, SelectCustomerIds);
             context.Fetch(stmt);
@@ -1055,8 +1055,6 @@ internal static partial class Scenarios
             Reposition(context, stmt, SelectActive);
             context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
             Reposition(context, stmt, SelectCountry);
-            context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
-            Reposition(context, stmt, SelectBinary);
             context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
             Reposition(context, stmt, SelectCreatedAt);
             context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
@@ -1071,15 +1069,6 @@ internal static partial class Scenarios
             context.Fetch(stmt);
             context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
         }),
-        new("get_data_default_guid_deviation", 2, "flex", "portable", context =>
-        {
-            // The reference's default C type for SQL_GUID is SQL_C_GUID;
-            // SQLSRV32 returns the 36-character text form (docs/deferred.md).
-            (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.ExecDirect(stmt, SelectGuid);
-            context.Fetch(stmt);
-            context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
-        }),
         new("get_data_numeric_target", 2, "flex", "portable", context =>
         {
             // DECIMAL -> SQL_C_NUMERIC. The default scale is 0 (reference), so
@@ -1091,42 +1080,6 @@ internal static partial class Scenarios
             context.GetData(stmt, 1, Odbc.SQL_C_NUMERIC, 0, ["return", "sql_state", "result"]);
             context.Fetch(stmt);
             context.GetData(stmt, 1, Odbc.SQL_C_NUMERIC, 0, ["return", "sql_state", "result"]);
-        }),
-        new("get_data_binary_target", 2, "flex", "portable", context =>
-        {
-            // BINARY(3) -> SQL_C_BINARY: a full buffer returns all three bytes;
-            // a two-byte buffer right-truncates with 01004 and reports the
-            // three bytes available.
-            (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.ExecDirect(stmt, SelectBinary);
-            context.Fetch(stmt);
-            context.GetData(stmt, 1, Odbc.SQL_C_BINARY, 8, ["return", "sql_state", "result"]);
-            Reposition(context, stmt, SelectBinary);
-            context.GetData(stmt, 1, Odbc.SQL_C_BINARY, 2, ["return", "sql_state", "result"]);
-        }),
-        new("get_data_binary_to_character", 2, "flex", "portable", context =>
-        {
-            // BINARY -> ANSI and wide character: the binary bytes render as
-            // uppercase hexadecimal text.
-            (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.ExecDirect(stmt, SelectBinary);
-            context.Fetch(stmt);
-            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 16, ["return", "sql_state", "result"]);
-            Reposition(context, stmt, SelectBinary);
-            context.GetData(stmt, 1, Odbc.SQL_C_WCHAR, 16, ["return", "sql_state", "result"]);
-        }),
-        new("get_data_guid_target", 2, "flex", "portable", context =>
-        {
-            // GUID -> SQL_C_GUID (16-byte SQLGUID), SQL_C_CHAR (the
-            // 36-character text form), and SQL_C_BINARY (the 16 raw bytes).
-            (_, _, IntPtr stmt) = SetupWithStatement(context);
-            context.ExecDirect(stmt, SelectGuid);
-            context.Fetch(stmt);
-            context.GetData(stmt, 1, Odbc.SQL_C_GUID, 0, ["return", "sql_state", "result"]);
-            Reposition(context, stmt, SelectGuid);
-            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 40, ["return", "sql_state", "result"]);
-            Reposition(context, stmt, SelectGuid);
-            context.GetData(stmt, 1, Odbc.SQL_C_BINARY, 16, ["return", "sql_state", "result"]);
         }),
         new("get_data_interval_targets", 2, "flex", "portable", context =>
         {
