@@ -644,7 +644,7 @@ driver behavior to resolve an item silently.
   and outside this repository; a future encrypted-key or certificate-store
   mode needs its own decision.
 
-### 2026-12-09 — Windows integrated and certificate authentication contract proposed; integrated resolved, certificate open — open (certificate)
+### 2026-12-09 — Windows integrated and certificate authentication contract proposed; both resolved — resolved (2026-12-15, task `8-certificate-auth`)
 - Found by: architect, task `8-auth-integrated-cert-adr`
 - Observed: `Trusted_Connection`/SSPI and certificate-based data-source
   authentication have no family or wire shape. They are separate from the
@@ -663,11 +663,19 @@ driver behavior to resolve an item silently.
   gate, the completion-mode policy, mock outcome modes, the three samples'
   accept-and-route contract, and host unit/ABI/SDK/sample tests
   (`docs/test-specs/phase-8/integrated-auth.md`).
-- Needed for certificate: a follow-up task lands `CertificateAuth`,
-  `StoreCertificate`/`FileCertificate`, `AUTH_METHOD_CERTIFICATE`,
-  `supports_certificate_auth`, selector validation, and the store/file key
-  paths. Until then the host fails closed `IM001` on any recognized
-  `Certificate*` key and never builds certificate material.
+- Resolved for certificate: `8-certificate-auth` landed the certificate half —
+  `CertificateAuth` (`AuthMaterial.certificate = 8`),
+  `StoreCertificate`/`FileCertificate`, `AUTH_METHOD_CERTIFICATE = 8`,
+  `supports_certificate_auth = 14` in both hello directions, the five-key
+  inference and grammar matrix, the store/file capability gate, the auth-config
+  merge, mock outcome modes and report lines, the three samples'
+  accept-and-route contract, and host unit/ABI/SDK/sample tests
+  (`docs/test-specs/phase-8/certificate-auth.md`). The follow-ups (a connect-time
+  picker/enumeration, subject/issuer selection, a custom data-source CA or
+  revocation policy, combined certificate plus user/password, rotation without a
+  new connection, non-literal passphrase sources, a host→sidecar transport
+  store, real certificate loading in a sample, and the setup-schema `secret`
+  mark) remain deferred per ADR 0011 §10.
 
 ### 2026-12-11 — Integrated HYC00 (no `supports_cancel`) ABI case is infrastructure-bound — open
 - Found by: task-coder, task `8-oauth-integrated-auth`; confirmed by the

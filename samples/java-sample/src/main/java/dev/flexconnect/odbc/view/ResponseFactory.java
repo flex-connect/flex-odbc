@@ -131,7 +131,10 @@ public final class ResponseFactory {
                 .setSupportsAuthRefresh(true)
                 // The sample backend acknowledges the integrated marker; it does
                 // not run real SSPI (ADR 0011 decision 2).
-                .setSupportsIntegratedAuth(true))
+                .setSupportsIntegratedAuth(true)
+                // The sample backend acknowledges the certificate marker; it
+                // loads no real store, file, or TLS client certificate.
+                .setSupportsCertificateAuth(true))
             .build();
     }
 
@@ -162,7 +165,10 @@ public final class ResponseFactory {
             .build();
     }
 
-    /** The sample's auth configuration: anonymous, Basic, and integrated. */
+    /**
+     * The sample's auth configuration: anonymous, Basic, integrated, and
+     * certificate.
+     */
     public static AuthConfigResponse authConfig() {
         return AuthConfigResponse.newBuilder()
             .setSuccess(true)
@@ -170,6 +176,7 @@ public final class ResponseFactory {
             .addMethods(AuthMethod.AUTH_METHOD_ANONYMOUS)
             .addMethods(AuthMethod.AUTH_METHOD_BASIC)
             .addMethods(AuthMethod.AUTH_METHOD_INTEGRATED)
+            .addMethods(AuthMethod.AUTH_METHOD_CERTIFICATE)
             .build();
     }
 

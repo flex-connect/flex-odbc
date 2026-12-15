@@ -8,6 +8,8 @@ import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.AuthMethod;
 import dev.flexconnect.odbc.proto.CancelRequest;
 import dev.flexconnect.odbc.proto.Cell;
+import dev.flexconnect.odbc.proto.CertificateAuth;
+import dev.flexconnect.odbc.proto.CertificateStore;
 import dev.flexconnect.odbc.proto.ConnectRequest;
 import dev.flexconnect.odbc.proto.DescribeParamRequest;
 import dev.flexconnect.odbc.proto.DisconnectRequest;
@@ -37,6 +39,7 @@ import dev.flexconnect.odbc.proto.Parameter;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
 import dev.flexconnect.odbc.proto.SetEnvAttrRequest;
+import dev.flexconnect.odbc.proto.StoreCertificate;
 import dev.flexconnect.odbc.proto.Value;
 import dev.flexconnect.odbc.support.TestData;
 import java.util.List;
@@ -78,6 +81,62 @@ class RequestRouterTest {
 
         assertEquals(Response.BodyCase.HELLO, result.response().getBodyCase());
         assertTrue(result.response().getHello().getSupportsIntegratedAuth());
+    }
+
+    @Test
+    void helloAdvertisesSupportsCertificateAuth() {
+        H2Backend backend = TestData.backend();
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(21)
+            .setHello(HelloRequest.getDefaultInstance())
+            .build();
+
+        RoutingResult result = RequestRouter.route(request, backend);
+
+        assertEquals(Response.BodyCase.HELLO, result.response().getBodyCase());
+        assertTrue(result.response().getHello().getSupportsCertificateAuth());
+    }
+
+    @Test
+    void authConfigListsCertificate() {
+        H2Backend backend = TestData.backend();
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(22)
+            .setAuthConfig(AuthConfigRequest.getDefaultInstance())
+            .build();
+
+        RoutingResult result = RequestRouter.route(request, backend);
+
+        assertEquals(Response.BodyCase.AUTH_CONFIG, result.response().getBodyCase());
+        assertTrue(result.response().getAuthConfig().getMethodsList()
+            .contains(AuthMethod.AUTH_METHOD_CERTIFICATE));
+    }
+
+    @Test
+    void routesCertificateConnectRequest() {
+        H2Backend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(23)
+            .setConnect(ConnectRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setConnectionString(
+                    "DSN=mock;CertificateThumbprint=0123456789abcdef0123456789abcdef01234567")
+                .setAuth(AuthMaterial.newBuilder()
+                    .setCertificate(CertificateAuth.newBuilder()
+                        .setStore(StoreCertificate.newBuilder()
+                            .setStore(CertificateStore.CERTIFICATE_STORE_CURRENT_USER)
+                            .setThumbprint(
+                                "0123456789abcdef0123456789abcdef01234567")))))
+            .build();
+
+        RoutingResult result = RequestRouter.route(request, backend);
+
+        assertEquals(Response.BodyCase.OPERATION, result.response().getBodyCase());
+        assertTrue(result.response().getOperation().getSuccess());
     }
 
     @Test

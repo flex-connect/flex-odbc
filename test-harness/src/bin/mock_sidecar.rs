@@ -125,13 +125,14 @@ use serde::Deserialize;
 
 use flex_odbc_proto::{
     AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod,
-    CancelResponse, Cell, Column, ConnectRequest, DateValue, DecimalValue, DescribeParamResponse,
-    ExecDirectRequest, GetAttributeRequest, GetInfoResponse, HelloResponse, OAuth2ExpiryMode,
-    OAuth2Provider, OAuth2TokenResponseFields, OperationResponse, OperationStatus, OutputParameter,
-    Page, Parameter, ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
-    Result as ResultMeta, Row, SetAttributeRequest, SetPosOperation, SetPosRequest, TimeValue,
-    TimestampValue, Value, attribute_response, auth_material, get_info_response, request, response,
-    set_attribute_request, value,
+    CancelResponse, Cell, CertificateStore, Column, ConnectRequest, DateValue, DecimalValue,
+    DescribeParamResponse, ExecDirectRequest, GetAttributeRequest, GetInfoResponse, HelloResponse,
+    OAuth2ExpiryMode, OAuth2Provider, OAuth2TokenResponseFields, OperationResponse,
+    OperationStatus, OutputParameter, Page, Parameter, ParameterMetadata, RefreshAuthRequest,
+    RefreshAuthResponse, Request, Response, Result as ResultMeta, Row, SetAttributeRequest,
+    SetPosOperation, SetPosRequest, TimeValue, TimestampValue, Value, attribute_response,
+    auth_material, certificate_auth, get_info_response, request, response, set_attribute_request,
+    value,
 };
 
 const PROTOCOL_VERSION: u32 = 1;
@@ -5592,6 +5593,76 @@ fn integrated_outcome() -> String {
         .to_ascii_lowercase()
 }
 
+/// The scripted certificate connect outcome.
+fn certificate_outcome() -> String {
+    env_var("MOCK_SIDECAR_AUTH_CERTIFICATE_OUTCOME")
+        .unwrap_or_else(|| "ok".to_owned())
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// The `IM001` outcomes the mock scripts for certificate loading (ADR 0011 §6).
+fn certificate_load_failure(outcome: &str) -> bool {
+    matches!(
+        outcome,
+        "store_missing"
+            | "store_ambiguous"
+            | "store_no_key"
+            | "file_unreadable"
+            | "file_malformed"
+            | "file_missing_key"
+            | "file_key_mismatch"
+            | "file_bad_password"
+            | "file_insecure_dacl"
+    )
+}
+
+/// A Windows absolute path: drive-letter, UNC, or rooted (CLAUDE.md).
+fn wire_path_is_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    drive || path.starts_with("\\\\") || path.starts_with('\\') || path.starts_with('/')
+}
+
+fn is_thumbprint_wire_value(value: &str) -> bool {
+    let compact: String = value.chars().filter(|ch| *ch != ' ').collect();
+    compact.len() == 40 && compact.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Validate the certificate wire shape: exactly one source, a 40-hex
+/// thumbprint or an absolute sidecar-local path (ADR 0011 §3, §8).
+fn validate_certificate(certificate: &flex_odbc_proto::CertificateAuth) -> Result<(), String> {
+    match &certificate.source {
+        None => Err("CertificateAuth carries no source".to_owned()),
+        Some(certificate_auth::Source::Store(store)) => {
+            if !is_thumbprint_wire_value(&store.thumbprint) {
+                return Err("StoreCertificate.thumbprint is not 40 hex digits".to_owned());
+            }
+            if !matches!(
+                CertificateStore::try_from(store.store),
+                Ok(CertificateStore::Unspecified
+                    | CertificateStore::CurrentUser
+                    | CertificateStore::LocalMachine)
+            ) {
+                return Err("StoreCertificate.store is not a known value".to_owned());
+            }
+            Ok(())
+        }
+        Some(certificate_auth::Source::File(file)) => {
+            if !wire_path_is_absolute(&file.certificate_file) {
+                return Err("FileCertificate.certificate_file is not absolute".to_owned());
+            }
+            if !file.key_file.is_empty() && !wire_path_is_absolute(&file.key_file) {
+                return Err("FileCertificate.key_file is not absolute".to_owned());
+            }
+            Ok(())
+        }
+    }
+}
+
 /// The state and message a rejected post-connect data operation reports.
 fn late_rejection() -> (String, String) {
     let state =
@@ -5662,6 +5733,7 @@ fn parse_auth_method(name: &str) -> Option<AuthMethod> {
         "api_key" | "api-key" => Some(AuthMethod::ApiKey),
         "oauth2" => Some(AuthMethod::Oauth2),
         "integrated" => Some(AuthMethod::Integrated),
+        "certificate" => Some(AuthMethod::Certificate),
         _ => None,
     }
 }
@@ -5781,6 +5853,10 @@ fn validate_auth(material: &AuthMaterial) -> Result<&'static str, String> {
             Ok("oauth2")
         }
         auth_material::Kind::Integrated(_) => Ok("integrated"),
+        auth_material::Kind::Certificate(certificate) => {
+            validate_certificate(certificate)?;
+            Ok("certificate")
+        }
     }
 }
 
@@ -5792,14 +5868,15 @@ fn record_auth(material: &AuthMaterial) {
     let Some(report) = env_var("MOCK_SIDECAR_REPORT") else {
         return;
     };
-    let line = match material.kind.as_ref() {
-        Some(auth_material::Kind::Anonymous(_)) => "auth anonymous".to_owned(),
-        Some(auth_material::Kind::Basic(_)) => "auth basic".to_owned(),
-        Some(auth_material::Kind::UidOnly(_)) => "auth uid_only".to_owned(),
-        Some(auth_material::Kind::Bearer(_)) => "auth bearer".to_owned(),
-        Some(auth_material::Kind::Oauth2(_)) => "auth oauth2".to_owned(),
+    let mut lines: Vec<String> = Vec::new();
+    match material.kind.as_ref() {
+        Some(auth_material::Kind::Anonymous(_)) => lines.push("auth anonymous".to_owned()),
+        Some(auth_material::Kind::Basic(_)) => lines.push("auth basic".to_owned()),
+        Some(auth_material::Kind::UidOnly(_)) => lines.push("auth uid_only".to_owned()),
+        Some(auth_material::Kind::Bearer(_)) => lines.push("auth bearer".to_owned()),
+        Some(auth_material::Kind::Oauth2(_)) => lines.push("auth oauth2".to_owned()),
         Some(auth_material::Kind::Integrated(integrated)) => {
-            format!("auth integrated allow_ui={}", integrated.allow_ui)
+            lines.push(format!("auth integrated allow_ui={}", integrated.allow_ui))
         }
         Some(auth_material::Kind::ApiKey(api_key)) => {
             let name = if api_key.name.is_empty() {
@@ -5807,15 +5884,63 @@ fn record_auth(material: &AuthMaterial) {
             } else {
                 api_key.name.as_str()
             };
-            format!("auth api_key {name}")
+            lines.push(format!("auth api_key {name}"));
+        }
+        Some(auth_material::Kind::Certificate(certificate)) => {
+            // Only the source kind, the enum value, and presence booleans:
+            // never a path, a thumbprint value, a password, or key material.
+            match certificate.source.as_ref() {
+                Some(certificate_auth::Source::Store(store)) => {
+                    lines.push("auth certificate source=store".to_owned());
+                    let store_name = match CertificateStore::try_from(store.store) {
+                        Ok(CertificateStore::CurrentUser) => "current_user",
+                        Ok(CertificateStore::LocalMachine) => "local_machine",
+                        _ => "unspecified",
+                    };
+                    lines.push(format!("auth certificate store={store_name}"));
+                    lines.push(format!(
+                        "auth certificate thumbprint={}",
+                        if store.thumbprint.is_empty() {
+                            "absent"
+                        } else {
+                            "present"
+                        }
+                    ));
+                }
+                Some(certificate_auth::Source::File(file)) => {
+                    lines.push("auth certificate source=file".to_owned());
+                    lines.push(format!(
+                        "auth certificate key_file={}",
+                        if file.key_file.is_empty() {
+                            "absent"
+                        } else {
+                            "present"
+                        }
+                    ));
+                    lines.push(format!(
+                        "auth certificate password={}",
+                        if file.password.is_empty() {
+                            "absent"
+                        } else {
+                            "present"
+                        }
+                    ));
+                }
+                None => return,
+            }
         }
         None => return,
-    };
+    }
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(report)
-        .and_then(|mut file| writeln!(file, "{line}"));
+        .and_then(|mut file| {
+            for line in &lines {
+                writeln!(file, "{line}")?;
+            }
+            Ok::<(), std::io::Error>(())
+        });
 }
 
 /// Validate a received `RefreshAuthRequest` exactly as the spec's wire-shape
@@ -6196,7 +6321,18 @@ impl MockState {
                 } else {
                     PROTOCOL_VERSION
                 };
-                let (supports_auth_material, supports_auth_config) = auth_bits(&mode);
+                let (mut supports_auth_material, supports_auth_config) = auth_bits(&mode);
+                // Every material-advertising auth mode advertises certificate
+                // support unless a test withholds it (the same rule as the
+                // integrated bit). The bit-without-material switch proves the
+                // certificate bit alone changes nothing.
+                let mut supports_certificate_auth = supports_auth_material
+                    && is_auth_mode(&mode)
+                    && !env_flag("MOCK_SIDECAR_AUTH_WITHHOLD_CERTIFICATE_BIT");
+                if env_flag("MOCK_SIDECAR_AUTH_CERTIFICATE_BIT_WITHOUT_MATERIAL") {
+                    supports_auth_material = false;
+                    supports_certificate_auth = true;
+                }
                 let supports_integrated_auth = supports_auth_material
                     && is_auth_mode(&mode)
                     && !env_flag("MOCK_SIDECAR_AUTH_WITHHOLD_INTEGRATED_BIT");
@@ -6209,10 +6345,12 @@ impl MockState {
                             || mode.starts_with("cancel-")
                             || mode == "auth-refresh-cancel"
                             || (is_auth_mode(&mode)
-                                && env_flag("MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL")),
+                                && (env_flag("MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL")
+                                    || env_flag("MOCK_SIDECAR_AUTH_CERTIFICATE_CANCEL"))),
                         supports_auth_material,
                         supports_auth_config,
                         supports_integrated_auth,
+                        supports_certificate_auth,
                         // `no-static-cursor` omits the capability so the
                         // unsupported path is testable.
                         supports_static_cursor: mode != "no-static-cursor",
@@ -6366,10 +6504,10 @@ impl MockState {
                                     record_auth(material);
                                     let reject = env_var("MOCK_SIDECAR_AUTH_REJECT_FAMILY")
                                         .unwrap_or_else(|| "*".to_owned());
-                                    let outcome = if kind == "integrated" {
-                                        integrated_outcome()
-                                    } else {
-                                        String::new()
+                                    let outcome = match kind {
+                                        "integrated" => integrated_outcome(),
+                                        "certificate" => certificate_outcome(),
+                                        _ => String::new(),
                                     };
                                     if mode == "auth-reject"
                                         && (reject == "*" || reject.eq_ignore_ascii_case(kind))
@@ -6379,6 +6517,64 @@ impl MockState {
                                             false,
                                             "28000",
                                             "the sidecar rejected the authentication material",
+                                            connect.connection_id,
+                                            None,
+                                        )
+                                    } else if kind == "certificate"
+                                        && certificate_load_failure(&outcome)
+                                    {
+                                        // A store/file the sidecar cannot load is
+                                        // a configuration defect (ADR 0011 §6).
+                                        operation(
+                                            request_id,
+                                            false,
+                                            "IM001",
+                                            "the sidecar could not load the client certificate",
+                                            connect.connection_id,
+                                            None,
+                                        )
+                                    } else if kind == "certificate" && outcome == "malformed" {
+                                        // A well-formed failure with no SQLSTATE:
+                                        // the host maps it to HY000, the documented
+                                        // state for a malformed certificate reply.
+                                        operation(
+                                            request_id,
+                                            false,
+                                            "",
+                                            "malformed certificate reply",
+                                            connect.connection_id,
+                                            None,
+                                        )
+                                    } else if kind == "certificate" && outcome == "reject_28000" {
+                                        operation(
+                                            request_id,
+                                            false,
+                                            "28000",
+                                            "the data source rejected the certificate principal",
+                                            connect.connection_id,
+                                            None,
+                                        )
+                                    } else if kind == "certificate" && outcome == "handshake_08001"
+                                    {
+                                        operation(
+                                            request_id,
+                                            false,
+                                            "08001",
+                                            "the data source rejected the client certificate",
+                                            connect.connection_id,
+                                            None,
+                                        )
+                                    } else if kind == "certificate" && outcome == "hold" {
+                                        if held_connect.is_none() {
+                                            held_connect =
+                                                Some((request_id, connect.connection_id));
+                                            skip_reply = true;
+                                        }
+                                        operation(
+                                            request_id,
+                                            true,
+                                            "",
+                                            "",
                                             connect.connection_id,
                                             None,
                                         )
@@ -6438,6 +6634,13 @@ impl MockState {
                                             // the host never sends or sees this fixture.
                                             report_line(
                                                 "integrated identity flex-test-integrated-identity",
+                                            );
+                                        }
+                                        if kind == "certificate" {
+                                            // The mock owns the scripted certificate
+                                            // application; the host sends no identity.
+                                            report_line(
+                                                "certificate identity flex-test-certificate-identity",
                                             );
                                         }
                                         if is_refresh_mode(&mode) {

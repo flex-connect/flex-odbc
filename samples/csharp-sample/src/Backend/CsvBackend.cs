@@ -42,6 +42,10 @@ public sealed class CsvBackend : ISidecarBackend
     private readonly Dictionary<ulong, HeldToken> tokens = new();
     // The allow_ui value acknowledged from each connection's integrated marker.
     private readonly Dictionary<ulong, bool> integratedAllowUi = new();
+
+    // The source kind ("store" or "file") acknowledged from each connection's
+    // certificate marker. No real store, file, or TLS certificate is loaded.
+    private readonly Dictionary<ulong, string> certificateSource = new();
     private ulong nextConnectionId = 1;
 
     private CsvBackend(SampleData data)
@@ -133,6 +137,7 @@ public sealed class CsvBackend : ISidecarBackend
         cursors.Clear();
         preparedMarkers.Clear();
         integratedAllowUi.Clear();
+        certificateSource.Clear();
         RefreshAuthRules.ClearAll(tokens);
         return ResponseFactory.Success();
     }
@@ -175,16 +180,25 @@ public sealed class CsvBackend : ISidecarBackend
             }
             if (auth.KindCase != AuthMaterial.KindOneofCase.Anonymous
                 && auth.KindCase != AuthMaterial.KindOneofCase.Basic
-                && auth.KindCase != AuthMaterial.KindOneofCase.Integrated)
+                && auth.KindCase != AuthMaterial.KindOneofCase.Integrated
+                && auth.KindCase != AuthMaterial.KindOneofCase.Certificate)
             {
                 return ResponseFactory.Failure(
                     "28000",
-                    "the sample accepts only anonymous, Basic, or integrated authentication");
+                    "the sample accepts only anonymous, Basic, integrated, or certificate authentication");
             }
             if (auth.KindCase == AuthMaterial.KindOneofCase.Integrated)
             {
                 // Recorded only: the CSV backend never prompts or runs SSPI.
                 integratedAllowUi[connectionId] = auth.Integrated.AllowUi;
+            }
+            if (auth.KindCase == AuthMaterial.KindOneofCase.Certificate)
+            {
+                // Recorded only: the CSV backend loads no real certificate.
+                certificateSource[connectionId] =
+                    auth.Certificate.SourceCase == CertificateAuth.SourceOneofCase.Store
+                        ? "store"
+                        : "file";
             }
             connections[connectionId] = true;
             return ResponseFactory.Success(connectionId);
@@ -223,6 +237,23 @@ public sealed class CsvBackend : ISidecarBackend
             case AuthMaterial.KindOneofCase.Integrated:
                 // The marker is acknowledged, not authenticated: no SSPI.
                 return null;
+            case AuthMaterial.KindOneofCase.Certificate:
+                // The marker is routed only: no real store or file is opened.
+                return material.Certificate.SourceCase switch
+                {
+                    CertificateAuth.SourceOneofCase.Store
+                        when material.Certificate.Store.Store
+                            is CertificateStore.Unspecified
+                            or CertificateStore.CurrentUser
+                            or CertificateStore.LocalMachine => null,
+                    CertificateAuth.SourceOneofCase.Store =>
+                        "StoreCertificate.store is not a known value",
+                    CertificateAuth.SourceOneofCase.File
+                        when material.Certificate.File.CertificateFile.Length > 0 => null,
+                    CertificateAuth.SourceOneofCase.File =>
+                        "FileCertificate.certificate_file is empty",
+                    _ => "CertificateAuth carries no source",
+                };
             case AuthMaterial.KindOneofCase.Oauth2:
                 if (material.Oauth2.AccessToken.Length == 0)
                 {
@@ -289,6 +320,7 @@ public sealed class CsvBackend : ISidecarBackend
             token.Clear();
         }
         integratedAllowUi.Remove(connectionId);
+        certificateSource.Remove(connectionId);
     }
 
     /// <summary>The held token for a connection; used by tests.</summary>
@@ -302,6 +334,14 @@ public sealed class CsvBackend : ISidecarBackend
     {
         return integratedAllowUi.TryGetValue(connectionId, out bool allowUi)
             ? allowUi
+            : null;
+    }
+
+    /// <summary>The recorded certificate source kind; used by tests.</summary>
+    internal string? CertificateSourceForTest(ulong connectionId)
+    {
+        return certificateSource.TryGetValue(connectionId, out string? source)
+            ? source
             : null;
     }
 

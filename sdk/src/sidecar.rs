@@ -39,6 +39,9 @@ pub struct Sidecar {
     /// Whether the sidecar can run the Windows integrated SSPI exchange
     /// (ADR 0011 decision 4). Meaningful only with `supports_auth_material`.
     supports_integrated_auth: AtomicBool,
+    /// Whether the sidecar can load a client certificate (ADR 0011 decision 4).
+    /// Meaningful only with `supports_auth_material`.
+    supports_certificate_auth: AtomicBool,
     /// Whether the sidecar understands mid-session `refresh_auth` (ADR 0009
     /// decision 6).
     supports_auth_refresh: AtomicBool,
@@ -82,6 +85,7 @@ impl Sidecar {
             supports_auth_material: AtomicBool::new(false),
             supports_auth_config: AtomicBool::new(false),
             supports_integrated_auth: AtomicBool::new(false),
+            supports_certificate_auth: AtomicBool::new(false),
             supports_auth_refresh: AtomicBool::new(false),
             supports_static_cursor: AtomicBool::new(false),
             supports_bookmarks: AtomicBool::new(false),
@@ -170,6 +174,8 @@ impl Sidecar {
             .store(capabilities.supports_auth_config, Ordering::Release);
         self.supports_integrated_auth
             .store(capabilities.supports_integrated_auth, Ordering::Release);
+        self.supports_certificate_auth
+            .store(capabilities.supports_certificate_auth, Ordering::Release);
     }
 
     /// Record whether the handshake reply advertised mid-session refresh.
@@ -189,6 +195,7 @@ impl Sidecar {
             supports_auth_material: self.supports_auth_material.load(Ordering::Acquire),
             supports_auth_config: self.supports_auth_config.load(Ordering::Acquire),
             supports_integrated_auth: self.supports_integrated_auth.load(Ordering::Acquire),
+            supports_certificate_auth: self.supports_certificate_auth.load(Ordering::Acquire),
         }
     }
 
@@ -593,6 +600,7 @@ pub fn run_handshake(
             supports_integrated_auth: true,
             supports_bookmarks: true,
             supports_set_pos: true,
+            supports_certificate_auth: true,
         }),
         deadline,
     );
@@ -609,6 +617,7 @@ pub fn run_handshake(
                 supports_auth_material: hello.supports_auth_material,
                 supports_auth_config: hello.supports_auth_config,
                 supports_integrated_auth: hello.supports_integrated_auth,
+                supports_certificate_auth: hello.supports_certificate_auth,
             });
         }
         Ok(response::Body::Hello(hello)) => {
@@ -991,6 +1000,7 @@ mod tests {
             supports_auth_material: std::sync::atomic::AtomicBool::new(false),
             supports_auth_config: std::sync::atomic::AtomicBool::new(false),
             supports_integrated_auth: std::sync::atomic::AtomicBool::new(false),
+            supports_certificate_auth: std::sync::atomic::AtomicBool::new(false),
             supports_auth_refresh: std::sync::atomic::AtomicBool::new(false),
             supports_static_cursor: std::sync::atomic::AtomicBool::new(false),
             supports_bookmarks: std::sync::atomic::AtomicBool::new(false),

@@ -98,6 +98,7 @@ message HelloRequest {
     bool supports_integrated_auth = 9; // the host can send IntegratedAuth
     bool supports_bookmarks = 10; // the host can send bookmark fetches and reads Row.bookmark
     bool supports_set_pos = 11; // the host can send SetPosRequest
+    bool supports_certificate_auth = 14; // the host can send CertificateAuth
 }
 
 message HelloResponse {
@@ -116,6 +117,7 @@ message HelloResponse {
     // now normalizes unconditionally (ADR 0017 §7). Do not reuse this number.
     reserved 12;
     repeated string unimplemented_functions = 13; // ODBC functions the sidecar does not implement (ADR 0015)
+    bool supports_certificate_auth = 14; // the sidecar can load a certificate
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).

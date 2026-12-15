@@ -80,15 +80,19 @@ The harness sets the variable to `test-data` for every sidecar it starts.
 
 ## Data-source authentication
 
-The sidecar advertises `supports_auth_material`, `supports_auth_config`, and
-`supports_integrated_auth` in its hello reply (ADR 0009, ADR 0011). It answers
-`auth_config` with anonymous, Basic, and integrated as the accepted methods
-and no required family, and `connect` accepts `AnonymousAuth`, `BasicAuth`, or
-`IntegratedAuth`; any other received family is rejected with `28000`. The
+The sidecar advertises `supports_auth_material`, `supports_auth_config`,
+`supports_integrated_auth`, and `supports_certificate_auth` in its hello reply
+(ADR 0009, ADR 0011). It answers `auth_config` with anonymous, Basic,
+integrated, and certificate as the accepted methods and no required family,
+and `connect` accepts `AnonymousAuth`, `BasicAuth`, `IntegratedAuth`, or
+`CertificateAuth`; any other received family is rejected with `28000`. The
 integrated marker is acknowledged only: the CSV backend records its `allow_ui`
 value and performs no real SSPI exchange or credential prompt (ADR 0011
-decision 2). A malformed `AuthMaterial` (no single kind, an empty required
-field, or a non-`Bearer` token type) is `HY000`. When the host sends no `auth`
+decision 2). The certificate marker is routed only: the CSV backend records
+whether the source is a store or a file and loads no real certificate, store,
+file, or TLS client certificate. A malformed `AuthMaterial` (no single kind,
+an empty required field, or a non-`Bearer` token type) is `HY000`. When the
+host sends no `auth`
 field, the sample parses credentials from the connection string. The sidecar
 never logs the connection string or the material.
 

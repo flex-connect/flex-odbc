@@ -328,6 +328,7 @@ mod tests {
         supports_auth_material: bool,
         supports_auth_config: bool,
         supports_integrated_auth: bool,
+        supports_certificate_auth: bool,
         hold_auth_config: bool,
         auth_config_reply: AuthConfigResponse,
         records: Arc<Mutex<Vec<Record>>>,
@@ -343,6 +344,7 @@ mod tests {
                 supports_auth_material: true,
                 supports_auth_config: false,
                 supports_integrated_auth: true,
+                supports_certificate_auth: true,
                 hold_auth_config: false,
                 auth_config_reply: AuthConfigResponse {
                     success: true,
@@ -419,6 +421,7 @@ mod tests {
                     supports_auth_material: self.supports_auth_material,
                     supports_auth_config: self.supports_auth_config,
                     supports_integrated_auth: self.supports_integrated_auth,
+                    supports_certificate_auth: self.supports_certificate_auth,
                     supports_static_cursor: false,
                     supports_auth_refresh: false,
                     supports_output_parameters: false,

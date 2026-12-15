@@ -55,6 +55,76 @@ public class RequestRouterTests
         Assert.True(hello.SupportsOutputParameters);
         Assert.True(hello.SupportsAuthRefresh);
         Assert.True(hello.SupportsIntegratedAuth);
+        Assert.True(hello.SupportsCertificateAuth);
+    }
+
+    [Fact]
+    public void HelloAdvertisesSupportsCertificateAuth()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        var request = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 21,
+            Hello = new HelloRequest(),
+        };
+
+        RoutingResult result = RequestRouter.Route(request, backend);
+
+        Assert.Equal(Response.BodyOneofCase.Hello, result.Response.BodyCase);
+        Assert.True(result.Response.Hello.SupportsCertificateAuth);
+    }
+
+    [Fact]
+    public void AuthConfigListsCertificate()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        var request = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 22,
+            AuthConfig = new AuthConfigRequest(),
+        };
+
+        RoutingResult result = RequestRouter.Route(request, backend);
+
+        Assert.Equal(Response.BodyOneofCase.AuthConfig, result.Response.BodyCase);
+        Assert.Contains(AuthMethod.Certificate, result.Response.AuthConfig.Methods);
+    }
+
+    [Fact]
+    public void RoutesCertificateConnectRequest()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        ulong connectionId = backend.AllocConnect().ConnectionId;
+        var request = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 23,
+            Connect = new ConnectRequest
+            {
+                ConnectionId = connectionId,
+                ConnectionString =
+                    "DSN=mock;CertificateThumbprint=0123456789abcdef0123456789abcdef01234567",
+                Auth = new AuthMaterial
+                {
+                    Certificate = new CertificateAuth
+                    {
+                        Store = new StoreCertificate
+                        {
+                            Store = CertificateStore.CurrentUser,
+                            Thumbprint = "0123456789abcdef0123456789abcdef01234567",
+                        },
+                    },
+                },
+            },
+        };
+
+        RoutingResult result = RequestRouter.Route(request, backend);
+
+        Assert.Equal(Response.BodyOneofCase.Operation, result.Response.BodyCase);
+        Assert.True(result.Response.Operation.Success);
+        Assert.Equal("store", backend.CertificateSourceForTest(connectionId));
     }
 
     [Fact]

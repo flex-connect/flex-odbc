@@ -384,8 +384,9 @@ impl RequestRouter {
 #[cfg(test)]
 mod tests {
     use flex_odbc_proto::{
-        AuthConfigRequest, AuthMaterial, AuthMethod, ConnectRequest, HelloRequest, IntegratedAuth,
-        OAuth2Auth, RefreshAuthRequest, Request, auth_material, request, response,
+        AuthConfigRequest, AuthMaterial, AuthMethod, CertificateAuth, CertificateStore,
+        ConnectRequest, HelloRequest, IntegratedAuth, OAuth2Auth, RefreshAuthRequest, Request,
+        StoreCertificate, auth_material, certificate_auth, request, response,
     };
 
     use super::RequestRouter;
@@ -480,6 +481,74 @@ mod tests {
             Some(response::Body::Hello(hello)) => assert!(hello.supports_integrated_auth),
             other => panic!("expected a hello reply, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn hello_advertises_supports_certificate_auth() {
+        let mut backend = backend();
+        let routed = RequestRouter::route(
+            request(1, request::Body::Hello(HelloRequest::default())),
+            &mut backend,
+            CancelFlag::default(),
+        );
+
+        match routed.response.body {
+            Some(response::Body::Hello(hello)) => assert!(hello.supports_certificate_auth),
+            other => panic!("expected a hello reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn auth_config_lists_certificate() {
+        let mut backend = backend();
+        let routed = RequestRouter::route(
+            request(2, request::Body::AuthConfig(AuthConfigRequest::default())),
+            &mut backend,
+            CancelFlag::default(),
+        );
+
+        match routed.response.body {
+            Some(response::Body::AuthConfig(reply)) => assert!(
+                reply.methods.contains(&(AuthMethod::Certificate as i32)),
+                "{:?}",
+                reply.methods
+            ),
+            other => panic!("expected an auth_config reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn accepts_the_certificate_marker() {
+        let mut backend = backend();
+        let connection_id = backend.alloc_connect().connection_id;
+        let routed = RequestRouter::route(
+            request(
+                3,
+                request::Body::Connect(ConnectRequest {
+                    connection_id,
+                    connection_string:
+                        "DSN=mock;CertificateThumbprint=0123456789abcdef0123456789abcdef01234567"
+                            .to_owned(),
+                    auth: Some(AuthMaterial {
+                        kind: Some(auth_material::Kind::Certificate(CertificateAuth {
+                            source: Some(certificate_auth::Source::Store(StoreCertificate {
+                                store: CertificateStore::CurrentUser as i32,
+                                thumbprint: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+                            })),
+                        })),
+                    }),
+                }),
+            ),
+            &mut backend,
+            CancelFlag::default(),
+        );
+        match routed.response.body {
+            Some(response::Body::Operation(reply)) => {
+                assert!(reply.success, "{}", reply.error_message);
+            }
+            other => panic!("expected an operation reply, got {other:?}"),
+        }
+        assert_eq!(backend.certificate_source(connection_id), Some("store"));
     }
 
     #[test]
