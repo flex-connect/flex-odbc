@@ -203,7 +203,8 @@ The failure classes are:
 | Channel/TLS/handshake failure | `Failed` (`08001`/`08S01`) | inline message; save/connect unchanged |
 | Connect/auth failure | `Failed` (connect SQLSTATE) | inline message; save/connect unchanged |
 | Enumerate reply failure | `Failed` (reply SQLSTATE) | inline message; save/connect unchanged |
-| Malformed/unexpected reply | `Failed` (`HY000`) | inline message; save/connect unchanged |
+| Undecodable reply / protocol failure | `Failed` (`08S01`) | inline message; save/connect unchanged |
+| Well-formed but unexpected reply | `Failed` (`HY000`) | inline message; save/connect unchanged |
 | Deadline exceeded | `Failed` (`HYT00`) | inline message; save/connect unchanged |
 | More names than `max_items` | `Enumerated { truncated: true }` | list shows the prefix and a "more exist" note |
 

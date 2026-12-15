@@ -61,7 +61,7 @@ detail open, the implementation slice records it in this spec.
 | E5 | More names than `max_items` | the bounded prefix is returned with `truncated = true` |
 | E6 | Connect/auth failure | inline `Failed`; the dialog stays open; values unchanged |
 | E7 | Channel/handshake failure | inline `Failed`; no panic; no lingering child |
-| E8 | Malformed or unexpected reply | inline `Failed` (`HY000`) |
+| E8 | Undecodable or unexpected reply | transport/protocol failure is `08S01`; a well-formed but unexpected reply is `HY000`; both inline |
 | E9 | Probe deadline exceeded | inline `Failed` (`HYT00`); the dialog stays responsive |
 | E10 | Transient session teardown | the connection and environment are freed and the sidecar reaped on every path |
 | E11 | No probe on render/save/connect | opening, saving, or connecting sends no `enumerate`; no sidecar on render |
@@ -77,7 +77,8 @@ detail open, the implementation slice records it in this spec.
 | `enumerate(databases)` with the capability present | `Enumerated { names, truncated }` | none on success | names equal the mock's scripted list |
 | `enumerate(scope)` where the reply sets `supported = false` | `Unsupported` | none | no diagnostic promoted |
 | connect/auth rejection during the probe | `Failed { sql_state, message }` | inline only | never an installer error or DSN SQLSTATE |
-| malformed reply | `Failed { sql_state: "HY000", .. }` | inline only | no panic |
+| undecodable reply / protocol failure | `Failed { sql_state: "08S01", .. }` | inline only | no panic; sidecar shut down |
+| well-formed but unexpected reply | `Failed { sql_state: "HY000", .. }` | inline only | no panic |
 | deadline | `Failed { sql_state: "HYT00", .. }` | inline only | the dialog remains open |
 | truncated list | `Enumerated { truncated: true }` | "more results" note | the prefix matches `max_items` |
 | save or connect after any enumeration outcome | unchanged return | unchanged | probe count is zero on save/connect |
