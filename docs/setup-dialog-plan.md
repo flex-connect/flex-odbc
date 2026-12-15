@@ -223,7 +223,10 @@ the DSN from HKCU then HKLM, merge (explicit values win), forward.
 
 - Database/schema enumeration: optional setup aid, designed in ADR 0019;
   implementation deferred in `docs/deferred.md`.
-- `ConfigDriver` (driver installation; its own ADR).
+- `ConfigDriver` (driver installation) — designed in ADR 0020: the recommended
+  v1 decision is no setup-DLL export; install and uninstall stay with
+  `odbccp32` and the driver key. Owner sign-off and any implementation remain
+  deferred in `docs/deferred.md`.
 - File DSNs: `FILEDSN`, `SAVEFILE`, `.dsn` — decided by ADR 0014. The Driver
   Manager resolves and writes the file; the installer DLL (`odbccp32`) owns
   create/read/write. flex-odbc reads and writes no `.dsn` and adds no export.
