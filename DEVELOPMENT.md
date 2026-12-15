@@ -352,7 +352,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_bind_col.rs` | 1 | Column-wise binding, bound fetch buffers, unbind/rebind, and lifetime |
 | SDK conformance | `test-harness/tests/statement_bind_parameter.rs` | 12 | Host-local binding rules, `SQLNumParams`, and `SQLDescribeParam` |
 | SDK conformance | `test-harness/tests/statement_parameter_execution.rs` | 18 | Bound values sent with execute, data-at-execution input, output write-back, and mock substitution |
-| SDK conformance | `test-harness/tests/statement_parameter_conversions.rs` | 35 | The frozen C-to-SQL input-conversion matrix: every defined pair, the deferred `HYC00` pairs, and undefined-pair `07006` |
+| SDK conformance | `test-harness/tests/statement_parameter_conversions.rs` | 35 | The frozen C-to-SQL input-conversion matrix: every defined pair, the deferred `HYC00` pairs, undefined-pair `07006`, and rejection before any request |
 | SDK conformance | `test-harness/tests/statement_attributes.rs` | 14 | Host-local and sidecar-forwarded statement attributes, substitution, and cursor gates |
 | SDK conformance | `test-harness/tests/statement_num_result_cols.rs` | 1 | Host-local count, execution state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_describe_col.rs` | 1 | Host-local descriptor values, truncation, state, and invalidation |
@@ -715,8 +715,8 @@ cargo run -q -p flex-odbc-perf -- --local
   data-at-execution enters `SQL_NEED_DATA` and assembles host-side, and a
   successful reply writes back output and input/output values (a deferred
   output C target or a sidecar without `supports_output_parameters` is
-  `HYC00`). Unconvertible character values are `22018`/`22001` with no request
-  reaching the sidecar, and the mock's marker-count mismatch is `07002`. The
+  `HYC00`). Unconvertible character values are `22018`/`22001`, and the mock's
+  marker-count mismatch is `07002`. The
   SDK unit tests cover the remaining `ColumnSize` truncation and
   `SQL_DEFAULT_PARAM`. The mock and all three samples parse and substitute
   markers; see `docs/deferred.md`.
