@@ -360,10 +360,12 @@ No sentinel secret may appear in the report, the mock's stderr, or any
 - The mock maps `MOCK_SIDECAR_WITHHOLD_CANCEL` (truthy) to
   `advertise_cancel = false`; unset maps to `true`.
 - The no-cancel host path is therefore reachable end-to-end. With no
-  `supports_cancel`, an in-flight connect still makes `SQLCancelHandle` return
-  `SQL_ERROR`/`HYC00`, sends no cancel frame, and leaves the original login
-  deadline in effect (`HYT00`). The host sends a cancel only when the sidecar
-  advertises `supports_cancel`.
+  `supports_cancel`, an in-flight connect makes `SQLCancelHandle` return
+  `SQL_ERROR` and post no DBC diagnostic (the connect owns the DBC's records;
+  `HYC00` is the `CancelOutcome::Unsupported` capability classification,
+  asserted at the unit seam), sends no cancel frame, and leaves the original
+  login deadline in effect (`HYT00`). The host sends a cancel only when the
+  sidecar advertises `supports_cancel`.
 
 ## 8. Redaction and determinism
 
@@ -468,7 +470,7 @@ Redaction (`auth.rs`; `sdk/src/secret.rs`; `sdk/src/config.rs`):
 | `integrated_transport_break_reports_08001_via_diag_rec` | An existing transport-failure mode: `SQL_ERROR`/`08001`. |
 | `integrated_login_timeout_reports_hyt00_via_diag_rec` | Outcome `hold` past a short `SQL_ATTR_LOGIN_TIMEOUT`: `SQL_ERROR`/`HYT00`. |
 | `cancel_handle_during_integrated_connect_reports_hy008` | Outcome `hold` (cancel is advertised by default; `MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL=1` is a harmless no-op): `SQLCancelHandle(DBC)` returns `SQL_SUCCESS` and the connect reports `SQL_ERROR`/`HY008`. |
-| `cancel_handle_without_supports_cancel_reports_hyc00` | Mock `auth-both`, `MOCK_SIDECAR_AUTH_INTEGRATED_OUTCOME=hold`, `MOCK_SIDECAR_WITHHOLD_CANCEL=1`, short `SQL_ATTR_LOGIN_TIMEOUT`; `SQLCancelHandle(SQL_HANDLE_DBC)` while the connect is held is `SQL_ERROR`/`HYC00` with no cancel frame sent (the mock report contains no `request cancel` line), and the held connect then returns `SQL_ERROR`/`HYT00` on the login deadline. |
+| `cancel_handle_without_supports_cancel_reports_hyc00` | Mock `auth-both`, `MOCK_SIDECAR_AUTH_INTEGRATED_OUTCOME=hold`, `MOCK_SIDECAR_WITHHOLD_CANCEL=1`, short `SQL_ATTR_LOGIN_TIMEOUT`; `SQLCancelHandle(SQL_HANDLE_DBC)` while the connect is held returns `SQL_ERROR` and posts no DBC diagnostic (the `HYC00` `CancelOutcome::Unsupported` classification is asserted at the unit seam in `sdk/src/odbc/ffi/cancel.rs`, not as an ABI record); the mock report contains no `request cancel` line; the connect then returns `SQL_ERROR`/`HYT00` on its login deadline. |
 
 ### SDK conformance (`test-harness/tests/auth_integrated.rs`)
 
