@@ -382,10 +382,12 @@ the single-column lane N chain.
 ### Queue proposer
 
 `scripts/queue-proposer.ps1` is proposal-only. It reads the live queue without
-taking the lock, runs one `claude -p` process that follows
-`.claude/agents/queue-proposer.md`, validates the proposal it wrote, and prints
-the proposal path. It never writes `tasks.json`; apply the proposal with
-`scripts/queue-control.ps1 -ApplyProposal`.
+taking the lock, runs one `claude -p` process that follows the queue proposer
+agent brief, validates the proposal it wrote, and prints the proposal path. The
+brief resolves to `.claude/agents/queue-proposer.md` when it exists and
+otherwise the pre-rename `.claude/agents/queue-planner.md`; the script throws
+before starting `claude -p` when neither exists. It never writes `tasks.json`;
+apply the proposal with `scripts/queue-control.ps1 -ApplyProposal`.
 
 ```powershell
 # Propose the next unlanded work; the agent writes one proposal file.
@@ -471,10 +473,11 @@ Safety rules:
 - One pass runs at a time. A failed proposer or apply is logged in that pass's
   line, recorded against that lane's cooldown, and retried on a later pass only
   after the cooldown.
-- The feeder's proposer path needs the proposal-only agent brief that
-  `docs/agent-changes/queue-proposer-agent.md` applies. Until the main session
-  applies it, a top-up attempt fails and the feeder logs it; the next pass
-  retries after the cooldown.
+- The feeder's proposer path uses whichever agent brief exists: the proposer
+  resolves `.claude/agents/queue-proposer.md` after the main session applies
+  `docs/agent-changes/queue-proposer-agent.md`, and otherwise the pre-rename
+  `.claude/agents/queue-planner.md`. It fails before starting `claude -p` only
+  when neither brief exists.
 
 ### Proposals
 

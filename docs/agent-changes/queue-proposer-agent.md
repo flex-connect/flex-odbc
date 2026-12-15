@@ -17,10 +17,12 @@
 3. Apply `docs/agent-changes/queue-checkpoint-command.md` in the same change so
    every checkpoint and mutation names `scripts/queue-control.ps1`.
 
-There is no compatibility alias: the old file is deleted. Until the main
-session applies this, `scripts/queue-proposer.ps1` runs the `claude -p` brief
-that names `.claude/agents/queue-proposer.md`, so the agent file must exist for
-a live proposal run.
+There is no compatibility alias: the old file is deleted.
+`scripts/queue-proposer.ps1` resolves the brief to
+`.claude/agents/queue-proposer.md` when it exists and otherwise falls back to
+the pre-rename `.claude/agents/queue-planner.md`, so a live proposal run works
+both before and after the main session applies this step; it fails fast only
+when neither brief exists.
 
 ## New `.claude/agents/queue-proposer.md` (verbatim)
 
