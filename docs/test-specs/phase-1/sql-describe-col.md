@@ -394,20 +394,20 @@ is that source.
   `columnNullableUnknown` (2) -> 2, any other value -> 2 (unknown). Only the
   Java arbitrary-SQL fallback can produce unknown; the catalog paths, the
   CSV-backed samples, and the mock keep known 0/1 values.
-- **Implementation-slice test plan.** No capture and no baseline change: SQL
-  Server never returns 2, and the reference defines the value as an ODBC
-  extension. The implementation slice (a later lane-1 task) proves the contract
-  with a host unit test (each reader reports 2; a malformed value is `HY000`),
-  a mock-sidecar wire test (a column with `nullability = 2`, plus the
-  absent-field fallback), and a Java JUnit test (`deriveSchema`/
-  `ResultProjection` map 0/1/2 and set both wire fields).
+- **Implementation-slice test plan.** No capture and no baseline change: no
+  capture observes 2 (every captured column is 0/1), and the reference defines
+  the value as an ODBC extension. The implementation slice (a later lane-1
+  task) proves the contract with a host unit test (each reader reports 2; a
+  malformed value is `HY000`), a mock-sidecar wire test (a column with
+  `nullability = 2`, plus the absent-field fallback), and a Java JUnit test
+  (`deriveSchema`/`ResultProjection` map 0/1/2 and set both wire fields).
 
 `SQL_NO_NULLS`/`SQL_NULLABLE`, every captured column, the expected-outcomes
 table, and the replay golden pin are unchanged by this fixture. The
-implementation slice reconciles the parallel nullability statements in
-`docs/test-specs/phase-1/sql-col-attribute.md` (`SQL_DESC_NULLABLE` row),
-`docs/test-specs/phase-5/sql-get-desc-field.md`,
-`docs/test-specs/phase-0/sql-prepare.md`, and
+implementation slice reconciles the `SQL_DESC_NULLABLE` field mapping in
+`docs/test-specs/phase-1/sql-col-attribute.md` and
+`docs/test-specs/phase-5/sql-get-desc-field.md`, and the "never emitted" /
+"unrepresentable" statements in `docs/test-specs/phase-0/sql-prepare.md` and
 `docs/test-specs/phase-5/sql-describe-col-w.md`; those files are not edited
 here.
 
@@ -538,17 +538,16 @@ Per-scenario outcome:
   entrypoint; the scenario belongs to the query-lifecycle PR (ADR 0003
   Sequencing step 4).
 - **`SQL_NULLABLE_UNKNOWN` is representable (resolved).** The reference defines
-  `SQL_NULLABLE_UNKNOWN` as an ODBC extension for `SQLDescribeCol`, and SQL
-  Server never returns 2, so no capture can observe it. The Java H2
-  arbitrary-SQL fallback is the unknown-nullability source
+  `SQL_NULLABLE_UNKNOWN` as an ODBC extension for `SQLDescribeCol`, and no
+  capture observes 2 (every captured column is 0/1), so no capture can pin it.
+  The Java H2 arbitrary-SQL fallback is the unknown-nullability source
   (`ResultSetMetaData.columnNullableUnknown`), and the wire change above is
   additive with no `PROTOCOL_VERSION` bump. The 2026-12-02 entry in
   `docs/deferred.md` is closed by this decision (the architect/main session
-  updates it). The implementation slice reconciles the "never emitted" /
-  "unrepresentable" statements in
-  `docs/test-specs/phase-1/sql-col-attribute.md` (`SQL_DESC_NULLABLE` row),
-  `docs/test-specs/phase-5/sql-get-desc-field.md`,
-  `docs/test-specs/phase-0/sql-prepare.md`, and
+  updates it). The implementation slice reconciles the `SQL_DESC_NULLABLE`
+  field mapping in `docs/test-specs/phase-1/sql-col-attribute.md` and
+  `docs/test-specs/phase-5/sql-get-desc-field.md`, and the "never emitted" /
+  "unrepresentable" statements in `docs/test-specs/phase-0/sql-prepare.md` and
   `docs/test-specs/phase-5/sql-describe-col-w.md`.
 - **Capture-tool crash in `disconnect_with_live_desc` (resolved).** A full
   `functions` capture temporarily aborted with an access violation inside
