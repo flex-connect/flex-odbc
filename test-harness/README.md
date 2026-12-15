@@ -188,6 +188,8 @@ query lives in the data, not in code.
   order by c.country
   ```
 
+- `expected/customer_lookup_by_id.csv` — one customer name looked up through a
+  `<customer_id> = ?` filter, with the case's single input binding.
 - `expected/customers.csv` — every typed customer column, ordered by
   `customer_id`.
 - `expected/orders.csv` — every typed order column, ordered by `order_id`.
@@ -202,12 +204,13 @@ query lives in the data, not in code.
   crossing the 100-row page.
 - `expected/empty_result.csv` — a real three-column schema with zero rows.
 
-`query_cases()` returns all eight cases (`country_revenue`, `customer_types`,
-`order_types`, `scalar_edge_values`, `wide_text`, `unicode_wchar`, `many_rows`,
-`empty_result`; the names come from each file's `# name:` line). The mock and
-the host tier with the mock run the full eight-case matrix, as does the Java
-sample; the reduced Rust and C# starters (ADR 0015) implement `customer_types`
-only, and their CI waves run the query tier for that case.
+`query_cases()` returns all nine cases (`country_revenue`,
+`customer_lookup_by_id`, `customer_types`, `order_types`, `scalar_edge_values`,
+`wide_text`, `unicode_wchar`, `many_rows`, `empty_result`; the names come from
+each file's `# name:` line). The mock and the host tier with the mock run the
+full nine-case matrix, as does the Java sample; the reduced Rust and C#
+starters (ADR 0015) implement `customer_types` only, and their CI waves run the
+query tier for that case.
 
 ### SQL Server baselines
 
