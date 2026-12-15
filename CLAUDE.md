@@ -30,7 +30,7 @@ engine in `sdk/src/setup_engine/dialog.rs`, `setup/src/confirm.rs`, and
 
 ## Build, lint, test
 
-Run from the repository root in **PowerShell**, not Git Bash. In Git Bash
+Run from the repository root in **PowerShell 7 (`pwsh`)**, not Git Bash. In Git Bash
 `link` resolves to coreutils' `/usr/bin/link`, so `cargo build` / `cargo test`
 fail with a misleading linker error. Subagents inherit this rule
 (`.claude/agents/*`).
@@ -274,6 +274,28 @@ entry points); the harness CLI drives the compiled Rust sample. C# tests are in
 `samples/csharp-sample/test`; Java tests are in `samples/java-sample/src/test`.
 
 ## Working conventions
+
+### Shell commands
+
+The interactive shell is **PowerShell 7 (`pwsh`)** on 64-bit Windows. The Bash
+tool and a user's `!` prefix run Git Bash, which is a different language: a
+command that works in one often fails in the other.
+
+- Match the syntax to where the command runs, and label every code fence
+  `powershell` or `bash` so the reader knows which shell it is for. Give
+  PowerShell syntax for the user's prompt; give Bash syntax for a block you run
+  with the Bash tool or that the user will run with `!`.
+- PowerShell: backtick for continuation, `$env:NAME` for environment
+  variables, `.\script.ps1` for a local script, backslash paths. Git Bash:
+  backslash at end of line for continuation, `$NAME` environment variables,
+  `./script.sh`, forward-slash paths; a backtick starts command substitution
+  and is not a continuation.
+- Never paste a multi-line PowerShell command into `!` or the Bash tool.
+- Run `cargo`, `dotnet`, and `mvn` through the PowerShell tool. Git Bash
+  resolves `link` to coreutils' `/usr/bin/link`, so the MSVC linker fails with
+  a misleading error.
+- Use `pwsh` in any command shown to the user. Do not hand out
+  `powershell.exe` (Windows PowerShell 5.1) commands unless 5.1 is the target.
 
 - Never `Read` a file over ~300 lines whole. Search first (`Grep`, or
   `Select-String -Context`), then `Read` with `offset` and `limit`. Query
