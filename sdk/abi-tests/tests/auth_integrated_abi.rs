@@ -25,6 +25,35 @@ fn set_login_timeout(library: &Library, dbc: SqlHandle, seconds: usize) {
     );
 }
 
+/// Assert the handle currently has no diagnostic records.
+///
+/// The another-thread connect cancel must not append a DBC record, so record 1
+/// is `SQL_NO_DATA` until the connect itself posts its own result.
+fn assert_no_diagnostics(library: &Library, handle_type: i16, handle: SqlHandle) {
+    // SAFETY: the symbol has the ODBC ABI and the handle is live.
+    let get: Symbol<GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0").expect("SQLGetDiagRec") };
+    let mut state = [0u8; 6];
+    let mut native: i32 = 0;
+    // SAFETY: the buffers are sized and the handle is live.
+    let return_code = unsafe {
+        get(
+            handle_type,
+            handle,
+            1,
+            state.as_mut_ptr(),
+            &mut native,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(
+        return_code, SQL_NO_DATA,
+        "the refused cancel must post no DBC diagnostic"
+    );
+}
+
 #[test]
 fn integrated_connect_returns_success_through_the_dll() {
     with_mock_env("auth-both", &[], |library| {
@@ -346,8 +375,10 @@ fn cancel_handle_without_supports_cancel_reports_hyc00() {
         ],
         |library| {
             let handles = alloc_pair(library);
-            // Shorter than the mock's bounded hold, so the held connect
-            // reaches its login deadline after the cancel is refused.
+            // The mock's bounded hold is 2 s, and `SQL_ATTR_LOGIN_TIMEOUT` is
+            // whole seconds, so 1 s is the only value that lets the deadline
+            // fire before the hold succeeds. The cancel is issued immediately
+            // after the report appears, well inside that second.
             set_login_timeout(library, handles.dbc, 1);
 
             // SAFETY: the symbols have the ODBC ABI asserted in `common`.
@@ -401,6 +432,9 @@ fn cancel_handle_without_supports_cancel_reports_hyc00() {
                 SQL_ERROR,
                 "a cancel without advertised support is refused"
             );
+            // The refused cancel writes no DBC record; the connect owns its
+            // own `HYT00` record on the deadline below.
+            assert_no_diagnostics(library, SQL_HANDLE_DBC, handles.dbc);
 
             let return_code = receiver
                 .recv_timeout(std::time::Duration::from_secs(10))
