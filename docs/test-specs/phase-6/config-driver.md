@@ -181,6 +181,36 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlpostinstallererro
 > SQL\_ERROR will be returned if the value in the *dwErrorCode* argument is not
 > one of the specified installer error codes.
 
+**`SQLInstallerError`** (the retrieval side) —
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlinstallererror-function?view=sql-server-ver17
+
+> **Summary** **SQLInstallerError** returns error or status information for the
+> ODBC installer functions.
+>
+> *iError* [Input] Error record number. Valid numbers are from 1 through 8.
+>
+> **Returns** SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_NO\_DATA, or
+> SQL\_ERROR.
+>
+> **Comments** An application calls **SQLInstallerError** when a previous call
+> to the ODBC installer function returns FALSE. ODBC installer and driver or
+> translator setup functions post zero or more errors only when the function
+> fails (returns FALSE); therefore, an application calls **SQLInstallerError**
+> only after an ODBC installer function fails.
+>
+> The ODBC installer error queue is flushed each time a new installer function
+> is called. Therefore, an application cannot expect to retrieve errors for
+> functions other than from the last installer function call.
+>
+> To retrieve multiple errors for a function call, an application calls
+> **SQLInstallerError** multiple times.
+>
+> When there is no additional information, **SQLInstallerError** returns
+> SQL\_NO\_DATA, the *pfErrorCode* argument is undefined, the *pcbErrorMsg*
+> argument equals 0, and the *lpszErrorMsg* argument contains a single
+> null-termination character (unless the *cbErrorMsgMax* argument is equal to
+> 0).
+
 **`SQLRemoveDriver`** (uninstall order) —
 https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlremovedriver-function?view=sql-server-ver17
 
@@ -247,9 +277,9 @@ pending (ADR 0020 Follow-ups). The reasons are the ADR's:
 ### Absence semantics (what an installer observes)
 
 - `SQLConfigDriver(ODBC_INSTALL_DRIVER)` / `SQLConfigDriver(ODBC_REMOVE_DRIVER)`
-  may load `flex_odbc_setup.dll` and find no `ConfigDriver`; the setup program
-  continues without error, as the reference requires. This spec freezes no
-  driver-observed return for that call: `odbccp32` owns it, and the driver
+  may load `flex_odbc_setup.dll` and find no `ConfigDriver`; the reference
+  recommends that the calling program continue without error. This spec freezes
+  no driver-observed return for that call: `odbccp32` owns it, and the driver
   posts nothing.
 - `SQLConfigDriver(ODBC_CONFIG_DRIVER)` is handled entirely in `odbccp32` and
   never loads the setup DLL.
@@ -389,12 +419,18 @@ before any pointer is read, matching `ConfigDSN`), then `hwndParent`, then
 
 The implementation posts exactly one installer error per FALSE return through
 the existing `setup/src/installer.rs` layer (dynamically resolved
-`odbccp32.dll`, no link-time import). No success path posts. The installer
-error queue is append-only for the process, so a test reads with
-`SQLInstallerError` immediately after the call and must not rely on a record
-from an earlier call; record 1 can hold a previous test's error, so the ABI
-test reads until `SQL_NO_DATA` and keeps the last record (as the existing
-`latest_installer_error` helper does).
+`odbccp32.dll`, no link-time import). No success path posts.
+
+Retrieval follows the reference: `SQLInstallerError` addresses records 1
+through 8 and returns `SQL_NO_DATA` when there is no further record; the
+installer error queue is flushed each time a new installer function is called,
+so an application cannot retrieve errors from anything except the last
+installer-function call. In the direct setup-DLL ABI test the calls are the
+DLL, the post, and the read, and the existing `latest_installer_error` helper
+records that record 1 can hold an earlier test's error; each test therefore
+reads immediately after the call it asserts, reads until `SQL_NO_DATA`, keeps
+the last record, and never relies on a record from an earlier installer
+operation.
 
 | Condition | Return | Posted code |
 |---|---|---|
@@ -476,7 +512,7 @@ requests:
 | C8 | Panic containment | a panic returns `FALSE`, posts one error (driver-specific, retried once as general), never unwinds |
 | C9 | No registry mutation | full `ODBCINST.INI` and `ODBC.INI` snapshot unchanged across install, remove, and failure paths |
 | C10 | `ConfigDSN` unchanged | add/configure/remove still work; `ConfigDriver` is not a DSN path and does not call `ConfigDSN` |
-| C12 | Installer flow (opt-in DM tier) | `SQLInstallDriverEx` → `SQLConfigDriver(ODBC_INSTALL_DRIVER)` → `SQLRemoveDriver` drives the setup DLL through `odbccp32` |
+| C11 | Installer flow (opt-in DM tier) | `SQLInstallDriverEx` → `SQLConfigDriver(ODBC_INSTALL_DRIVER)` → `SQLRemoveDriver` drives the setup DLL through `odbccp32` |
 
 Conditional expected outcomes:
 
@@ -528,7 +564,7 @@ Installer tier — `scripts/test-dm.ps1` (opt-in, `odbccp32`):
 
 | Test | Proves |
 |---|---|
-| `install_configure_and_remove_driver_through_odbccp32` | C12: the installer flow loads the setup DLL and returns cleanly |
+| `install_configure_and_remove_driver_through_odbccp32` | C11: the installer flow loads the setup DLL and returns cleanly |
 
 ## Replay plan
 
