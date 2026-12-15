@@ -187,10 +187,11 @@ sets `finished_at`, and appends a `done` progress event.
 ## Runner behavior
 
 - On claim, the runner appends `claimed` (creating the array if it is absent).
-- While `claude -p` runs, `Invoke-Claude` re-reads the queue every 15 seconds
+- While `claude -p` runs, `Invoke-Claude` re-reads the queue every 10 seconds
   for the stage watchdog. It also prints each `progress` entry beyond the
-  count it saw at start as `[HH:mm:ss] <event> - <detail>` and appends the line
-  to the attempt log. A missing or empty array prints nothing.
+  count it saw at start as a `Format-LogLine` log4j line,
+  `<time> <actor>: <stage> - <message>`, and appends the line to the attempt
+  log. A missing or empty array prints nothing.
 - Delivery appends and prints `pr-submitted`, `pr-conflict` or `pr-repair` when
   a conflicting PR is detected or repaired, `checks-passed` or `checks-failed`
   (with the failing or pending check names), `branch-updated` when a required
@@ -229,8 +230,8 @@ into the lane, an `-Unblock`, or a task `scripts/queue-control.ps1` adds. It log
 when one of them changes:
 
 ```text
-[10:04:12] lane 1 idle: 12 done, 1 blocked, 3 pending, 0 running (check depends_on or attempts); checking every 10 seconds
-[10:05:42] lane 1 idle: 12 done, 1 blocked, 3 pending, 1 running (check depends_on or attempts)
+10:04:12 runner   : lane - lane 1 idle: 12 done, 1 blocked, 3 pending, 0 running (check depends_on or attempts); checking every 10 seconds
+10:05:42 runner   : lane - lane 1 idle: 12 done, 1 blocked, 3 pending, 1 running (check depends_on or attempts)
 ```
 
 The line always contains `(check depends_on or attempts)`. The signature is
@@ -467,7 +468,7 @@ first suite target, which is why the cached numbers are a floor, not a budget.
 ## Why the task record and not a separate progress file
 
 One source of truth, no extra file to create or clean, and the runner already
-reads the record every 15 seconds for the stage watchdog. `Save-Queue`'s
+reads the record every 10 seconds for the stage watchdog. `Save-Queue`'s
 temp-file-plus-move keeps each read valid while the architect writes.
 
 ## Agent files
