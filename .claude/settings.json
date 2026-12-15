@@ -77,6 +77,16 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-agent-worktree-isolation.mjs\"",
+            "timeout": 15
+          }
+        ]
       }
     ]
   }
