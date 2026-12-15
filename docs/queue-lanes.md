@@ -434,7 +434,7 @@ applies the result with `scripts/queue-control.ps1 -ApplyProposal <proposal>
 # Watch one lane and log the decision, writing nothing.
 .\scripts\queue-feeder.ps1 -Lane 2 -Once -DryRun
 
-# Defaults: threshold 2, count 2, 15-minute cooldown, 60-second pass.
+# Defaults: threshold 2, count 2, 15-minute cooldown (240-minute cap), 60-second pass.
 .\scripts\queue-feeder.ps1
 
 # Deterministic self-tests against fixture queues in a temp directory.
@@ -444,17 +444,27 @@ applies the result with `scripts/queue-control.ps1 -ApplyProposal <proposal>
 - `-Lane 1|2` restricts a pass to one lane; the default checks both.
 - `-Count <n>` bounds the adds requested per top-up (default `2`), so a drained
   lane is topped up rather than re-planned.
-- `-CooldownMinutes <n>` (default `15`) suppresses another top-up of the same
-  lane for that long. The cooldown starts when a top-up is attempted, including
-  a failed one, so a persistent failure is not retried every pass; the other
-  lane is unaffected.
+- `-CooldownMinutes <n>` (default `15`) is the base cooldown. After a top-up the
+  feeder re-reads the lane's depth: a runnable gain resets the wait to the base,
+  while a top-up that adds no runnable work (its adds are all
+  dependency-blocked) doubles it for each consecutive zero-gain top-up
+  (`15 -> 30 -> 60 -> 120 -> 240`), so a lane that cannot climb out of the
+  threshold stops rerunning the proposer every base cooldown. The cooldown
+  starts when a top-up is attempted, including a failed one, so a persistent
+  failure is not retried every pass; a depth change since the last attempt also
+  resets the wait to the base, and the other lane is unaffected.
+- `-MaxCooldownMinutes <n>` (default `240`) caps the doubled zero-gain cooldown.
+  It must be at least `-CooldownMinutes`; a cap below the base never shrinks the
+  wait.
 - `-IntervalSeconds <n>` (default `60`) is the delay between passes in watch
   mode; `-Once` runs exactly one pass and exits.
 - `-DryRun` logs each lane's depth and the decision it would make and runs
   neither the proposer nor the apply.
 - Each pass appends one timestamped line to `logs/feeder.log` beside the queue
   and prints it. The line names every managed lane's depth and the action
-  taken; a pass with nothing to do still logs its depths.
+  taken; a top-up that adds no runnable work is logged as `no runnable gain`
+  with the depth after the apply and the resulting backoff, and a pass with
+  nothing to do still logs its depths.
 
 The stop sentinel lives beside the queue. `feeder.stop` stops every feeder
 instance, and `feeder<N>.stop` stops only the one watching lane `<N>`. The
