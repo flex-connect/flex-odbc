@@ -321,7 +321,7 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 980 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 1066 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 22 | Attribute grammar, scope resolution |
 | Unit | `samples/rust-sample/src/**` | 41 | Reduced starter: CSV backend, data parsing, envelope handling, the one fixture query, and its `HYC00` gaps |
 | Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 112 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
@@ -350,9 +350,9 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_static_cursor.rs` | 3 | Static-cursor attributes, `SQLFetchScroll` orientations, and `SQLGetInfo` cursor values |
 | SDK conformance | `test-harness/tests/statement_get_data.rs` | 4 | Host-defined indicator/text translation and validation, plus a malformed-cell `HY000` |
 | SDK conformance | `test-harness/tests/statement_bind_col.rs` | 1 | Column-wise binding, bound fetch buffers, unbind/rebind, and lifetime |
-| SDK conformance | `test-harness/tests/statement_bind_parameter.rs` | 11 | Host-local binding rules, `SQLNumParams`, and `SQLDescribeParam` |
-| SDK conformance | `test-harness/tests/statement_parameter_execution.rs` | 5 | Bound values sent with execute, C-to-SQL conversion, and mock substitution |
-| SDK conformance | `test-harness/tests/statement_parameter_conversions.rs` | 10 | C-to-SQL parameter conversion and rejection for character and decimal values |
+| SDK conformance | `test-harness/tests/statement_bind_parameter.rs` | 12 | Host-local binding rules, `SQLNumParams`, and `SQLDescribeParam` |
+| SDK conformance | `test-harness/tests/statement_parameter_execution.rs` | 18 | Bound values sent with execute, data-at-execution input, output write-back, and mock substitution |
+| SDK conformance | `test-harness/tests/statement_parameter_conversions.rs` | 35 | The frozen C-to-SQL input-conversion matrix: every defined pair, the deferred `HYC00` pairs, and undefined-pair `07006` |
 | SDK conformance | `test-harness/tests/statement_attributes.rs` | 14 | Host-local and sidecar-forwarded statement attributes, substitution, and cursor gates |
 | SDK conformance | `test-harness/tests/statement_num_result_cols.rs` | 1 | Host-local count, execution state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_describe_col.rs` | 1 | Host-local descriptor values, truncation, state, and invalidation |
@@ -701,8 +701,8 @@ cargo run -q -p flex-odbc-perf -- --local
 - `statement_bind_parameter` covers the parameter surface:
   `SQLBindParameter` binding, rebinding, and NULL-parameter binding with no
   sidecar request, the reference argument rules (`07009`, `HY003`, `HY004`,
-  `HY090`, `HY105`, `HY009`, `HY104`, and `HYC00` for output/streamed
-  parameters), `SQLNumParams` counting the prepared text's `?` markers after a
+  `HY090`, `HY105`, `HY009`, `HY104`, and `HYC00` for the streamed parameter
+  kinds), `SQLNumParams` counting the prepared text's `?` markers after a
   successful prepare (`HY010` before it), and `SQLDescribeParam` reporting the
   mock sidecar's per-marker type/size/digits/nullability, with `07009` for
   parameter 0 and for a number past the markers, `HY000` for malformed
@@ -711,11 +711,15 @@ cargo run -q -p flex-odbc-perf -- --local
   the APD and sends `repeated Parameter` with `SQLExecDirect`/`SQLExecute`, a
   rebound value is sent by the next execute, a NULL binding arrives as a NULL
   cell, character text converts to the bound integer type, `SQL_C_WCHAR`
-  follows the same path, an approximate value truncates to an integer, and the
-  deferred or unconvertible cases are `HYC00`/`07002`/`22018`/`22001` with no
-  request reaching the sidecar. The SDK unit tests cover the remaining
-  `ColumnSize` truncation and `SQL_DEFAULT_PARAM`. The mock and all three
-  samples parse and substitute markers; see `docs/deferred.md`.
+  follows the same path, an approximate value truncates to an integer,
+  data-at-execution enters `SQL_NEED_DATA` and assembles host-side, and a
+  successful reply writes back output and input/output values (a deferred
+  output C target or a sidecar without `supports_output_parameters` is
+  `HYC00`). Unconvertible character values are `22018`/`22001` with no request
+  reaching the sidecar, and the mock's marker-count mismatch is `07002`. The
+  SDK unit tests cover the remaining `ColumnSize` truncation and
+  `SQL_DEFAULT_PARAM`. The mock and all three samples parse and substitute
+  markers; see `docs/deferred.md`.
 - `statement_num_result_cols` covers the host-local `SQLNumResultCols` contract:
   the IRD count after a successful select, 0 after a successful non-query,
   `HY010` before execute and after `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)`,
