@@ -54,14 +54,35 @@ sidecar:
 `.\scripts\build-sdk.ps1 -Register` additionally registers the built 64-bit
 driver and setup DLL in `HKLM\SOFTWARE\ODBC\ODBCINST.INI`, stages
 `config\setup-schema.json` beside the driver, and sets the user
-`FLEX_ODBC_SAMPLE_DATA` to `test-data`. Registration requires the sidecar's
-`-TransportEndpoint` and `-TokenFile`, because the driver key must carry a
-usable TLS gRPC configuration; server trust comes from the Windows system
-store (ADR 0008 decisions 1-2), and the script writes no `TransportTlsCa`
-value. A client certificate pair is configured by writing `TransportTlsCert`
-and `TransportTlsKey` into the driver key directly. Registration requires
-elevation; run the
-script from an elevated shell to avoid the prompt. The default build does not
+`FLEX_ODBC_SAMPLE_DATA` to `test-data` (or `-SampleData`).
+
+With no `-TransportEndpoint`, `-Register` provisions a working local loopback
+deployment. It mints (or reuses) a self-signed server certificate, its
+unencrypted PKCS#8 key, and a random bearer token under
+`%LOCALAPPDATA%\flex-odbc\local\<DriverName>\`, imports the public certificate
+into `Cert:\CurrentUser\Root` (the Windows store that provides the trust roots
+of ADR 0008 decisions 1-2), and registers `ProtocolType=protobuf`,
+`TransportEndpoint=https://127.0.0.1:<Port>`,
+`TransportTlsServerName=localhost`, and `TransportTokenFile`. `-Port` selects
+the loopback port (default 8443). `-NoTrustStore` skips the import and prints
+the manual command; the sidecar is not trusted until the certificate is
+imported. Remove a trusted certificate with
+`Get-ChildItem 'Cert:\CurrentUser\Root\<thumbprint>' | Remove-Item`. The script
+prints the sample-sidecar command (including `FLEX_ODBC_SAMPLE_DATA`) to run
+while connecting. Stale pre-gRPC values (`SidecarCommand`, `TransportType`,
+`IpcTimeoutMs`, `TransportTlsCa`) are removed from the driver key.
+
+Passing `-TransportEndpoint <https://host[:port]>` with the required
+`-TokenFile` keeps the explicit contract: the script mints nothing, writes no
+trust store, and registers the supplied endpoint, server name, and token file.
+A client certificate pair is configured by writing `TransportTlsCert` and
+`TransportTlsKey` into the driver key directly.
+
+Registration requires elevation; the mint and CurrentUser trust import happen
+unprivileged before the elevated registry write, so run the
+script from an elevated shell to avoid the prompt. `.\scripts\build-sdk.ps1
+-SelfTest` runs an unprivileged self-test of the mint, reuse, endpoint,
+driver-name, and trust-isolation helpers. The default build does not
 register; the Driver Manager steps at the end of CI's `abi` job run
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`, which provisions
 the driver itself. The required `dm-tier` check name is a gate that depends on

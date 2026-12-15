@@ -989,7 +989,8 @@ cargo install cargo-deny --locked --version 0.22.3             # once per machin
 cargo deny check                                               # advisories, licenses, sources, and bans
 cargo +nightly fuzz run protobuf                               # fuzz the protobuf envelope decode
 cargo +nightly fuzz run config                                 # fuzz the ODBCINST-free config parsers
-.\scripts\build-sdk.ps1 -Register                              # build and register the 64-bit driver locally (elevated)
+.\scripts\build-sdk.ps1 -Register                              # build, provision local TLS material and trust, and register the 64-bit driver locally (elevated)
+.\scripts\build-sdk.ps1 -SelfTest                              # unprivileged self-test of the local TLS provisioning helpers
 .\scripts\cleanup-local.ps1 -WhatIf                            # preview leftover worktree/target cleanup; no destructive action
 .\scripts\cleanup-local.ps1 -Register                          # re-register from the primary main checkout, then clean up
 .\scripts\test-dm.ps1                                          # DM lifecycle + query coverage against an already-provisioned DSN
