@@ -111,7 +111,16 @@ pub fn convert(
         SQL_C_BINARY => convert_binary(value, column, buffer_length),
         SQL_C_NUMERIC => numeric::to_numeric_struct(value),
         SQL_C_GUID => convert_guid(value, column),
-        _ if interval::interval_type(target).is_some() => convert_interval(value, target),
+        _ if interval::interval_type(target).is_some() => match value {
+            SqlValue::Integer(_) | SqlValue::Decimal { .. }
+                if interval::is_single_field_target(target) =>
+            {
+                Err(ConvertError::unsupported(
+                    "Optional feature not implemented: exact numeric to a single-field interval C type is not supported",
+                ))
+            }
+            _ => convert_interval(value, target),
+        },
         _ => {
             // Every remaining known target is fixed-size; `c_type_size` is the
             // guard that this assumption still holds as targets are added.
@@ -358,16 +367,12 @@ fn convert_guid(value: &SqlValue, column: &Column) -> Result<Conversion, Convert
     })
 }
 
-/// Interval targets: a character interval literal converts. An exact numeric
-/// source converts only to a single-field target; a multi-field target has no
-/// defined numeric conversion and is `07006` with no output. Every other source
-/// family is `07006`.
+/// Interval targets: a character interval literal converts. Every other source
+/// family is `07006`; the dispatch declines an exact numeric source to a
+/// single-field target as `HYC00` before calling this.
 fn convert_interval(value: &SqlValue, target: i16) -> Result<Conversion, ConvertError> {
     match value {
         SqlValue::Text(text) => interval::text_to_fixed(text, target),
-        SqlValue::Integer(_) | SqlValue::Decimal { .. } => {
-            interval::numeric_to_fixed(value, target)
-        }
         _ => Err(ConvertError::restricted(format!(
             "SQL data to an interval C type has no defined conversion from {}",
             source_name(value)
