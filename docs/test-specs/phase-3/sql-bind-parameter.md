@@ -1416,7 +1416,7 @@ only on `return`.
 | `bind_parameter_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_OUTPUT` |
 | `bind_parameter_input_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_INPUT_OUTPUT` |
 | `bind_parameter_streamed_output_kinds` | flex / portable | `PENDING_REPLAY`: DM `HY105`, host `HYC00`; the streamed kinds remain unimplemented |
-| `bind_parameter_null_indicator` | flex / portable | golden; replays green once the host accepts a null indicator with a non-null value (coder removes the `PENDING_REPLAY` entry) |
+| `bind_parameter_null_indicator` | flex / portable | green in the golden set |
 | `bind_parameter_null_value_ordinary_indicator` | flex / portable | `PENDING_REPLAY`: capture binds, host `HY009` |
 | `bind_parameter_negative_decimal_digits_ignored` | flex / portable | golden; replays green once validation is scoped to the mapped types (coder removes the `PENDING_REPLAY` entry) |
 | `bind_parameter_column_size_ignored_for_integer` | flex / portable | golden; replays green once validation is scoped to the mapped types (coder removes the `PENDING_REPLAY` entry) |
@@ -1575,14 +1575,12 @@ only on `return`.
   a fixed-size C type at its C size, the rule `SQLBindCol` already applies for a
   null indicator. The capture agrees: `SQLSRV32` binds a null `StrLen_or_IndPtr`
   with a non-null value successfully (`bind_parameter_null_indicator`). The host
-  still answers `HY009` today, so the scenario stays `PENDING_REPLAY` until the
-  implementation slice lands; that slice makes it golden, removes the harness
-  entry, and retires the `docs/deferred.md` entry. The remaining host-defined
-  deviation is a null value pointer with an ordinary indicator
+  accepts it, so the scenario is golden, the harness `PENDING_REPLAY` entry is
+  removed, and the `docs/deferred.md` entry is retired. The remaining
+  host-defined deviation is a null value pointer with an ordinary indicator
   (`bind_parameter_null_value_ordinary_indicator`), which stays
-  `PENDING_REPLAY`. That slice also updates the `.claude/rules/odbc-behavior.md`
-  `SQLBindParameter` bullet (it still says a null `StrLen_or_IndPtr` is
-  `HY009`) through a `docs/agent-changes/` proposal.
+  `PENDING_REPLAY`. A `docs/agent-changes/` proposal carries the updated
+  `.claude/rules/odbc-behavior.md` `SQLBindParameter` bullet.
 - **Output parameters are implemented; data-at-execution and the streamed kinds
   remain `HYC00`.** This slice makes `SQL_PARAM_OUTPUT` and
   `SQL_PARAM_INPUT_OUTPUT` bind and write the returned value back through the

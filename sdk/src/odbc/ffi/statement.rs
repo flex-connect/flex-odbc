@@ -1589,8 +1589,11 @@ pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLR
 /// trip: `ParameterNumber` below 1 is `SQL_ERROR`/`07009`; an invalid
 /// `InputOutputType` is `SQL_ERROR`/`HY105`; an unknown `ValueType` is
 /// `SQL_ERROR`/`HY003`; an invalid `ParameterType` is `SQL_ERROR`/`HY004`; a
-/// null `StrLen_or_IndPtr`, or a null value with an ordinary indicator, is
-/// `SQL_ERROR`/`HY009`; a negative `BufferLength` is `SQL_ERROR`/`HY090`. A
+/// null `StrLen_or_IndPtr` with a non-null value is accepted for input,
+/// input/output, and output (the reference assumes a non-NULL input value;
+/// character data is read NUL-terminated and a fixed C type at its C size);
+/// a null value with an ordinary indicator is `SQL_ERROR`/`HY009`; a negative
+/// `BufferLength` is `SQL_ERROR`/`HY090`. A
 /// `ColumnSize` that does not fit the descriptor's `SQLLEN` is
 /// `SQL_ERROR`/`HY104` only for a type the reference maps it to, and a
 /// negative `DecimalDigits` is `SQL_ERROR`/`HY104` only for a type the
@@ -1676,19 +1679,20 @@ pub unsafe extern "system" fn SQLBindParameter(
             );
             return SQL_ERROR;
         }
-        // Input and input/output parameters must carry a length indicator so a
-        // NULL value can be expressed. SQL_PARAM_OUTPUT additionally permits
-        // both pointers to be null: the output value is discarded. The
-        // reference's HY009 covers a null value pointer with a null indicator;
-        // this driver also rejects a null indicator with a non-null value as a
-        // documented narrow deviation.
-        let discards_output =
-            input_output_type == SQL_PARAM_OUTPUT && parameter_value_ptr.is_null();
-        if str_len_or_ind_ptr.is_null() && !discards_output {
+        // A null StrLen_or_IndPtr with a non-null value is accepted for every
+        // kind: the reference assumes the input value is non-NULL and that
+        // character and binary data is NUL-terminated, and an output parameter
+        // ignores the indicator at input. With a null value it is accepted only
+        // for SQL_PARAM_OUTPUT, which discards the output value; the
+        // reference's HY009 covers the both-null input and input/output forms.
+        let discards_output = input_output_type == SQL_PARAM_OUTPUT
+            && parameter_value_ptr.is_null()
+            && str_len_or_ind_ptr.is_null();
+        if str_len_or_ind_ptr.is_null() && parameter_value_ptr.is_null() && !discards_output {
             stmt.diags.set(
                 "HY009",
                 0,
-                "Invalid argument value: StrLen_or_IndPtr is null",
+                "Invalid argument value: ParameterValuePtr and StrLen_or_IndPtr are null",
             );
             return SQL_ERROR;
         }
@@ -8710,6 +8714,80 @@ mod tests {
             bind_parameter(stmt, SQL_C_SLONG, SQL_INTEGER, 10, -1),
             SQL_SUCCESS
         );
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn bind_parameter_accepts_a_null_indicator_with_a_non_null_value() {
+        let (env, dbc, stmt) = connected_statement();
+        let mut value = b"buffer\0".to_vec();
+
+        for kind in [SQL_PARAM_INPUT, SQL_PARAM_INPUT_OUTPUT, SQL_PARAM_OUTPUT] {
+            // SAFETY: the value buffer outlives the call and the indicator is
+            // null, so neither argument is dereferenced beyond the value's
+            // NUL terminator.
+            let return_code = unsafe {
+                SQLBindParameter(
+                    handles::to_handle(stmt),
+                    1,
+                    kind,
+                    SQL_C_CHAR,
+                    SQL_VARCHAR,
+                    20,
+                    0,
+                    value.as_mut_ptr().cast(),
+                    value.len() as SQLLEN,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS, "kind {kind}");
+        }
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn bind_parameter_rejects_a_null_value_and_indicator_except_output() {
+        let (env, dbc, stmt) = connected_statement();
+
+        for kind in [SQL_PARAM_INPUT, SQL_PARAM_INPUT_OUTPUT] {
+            // SAFETY: both pointers are null, so the call dereferences neither.
+            let return_code = unsafe {
+                SQLBindParameter(
+                    handles::to_handle(stmt),
+                    1,
+                    kind,
+                    SQL_C_CHAR,
+                    SQL_VARCHAR,
+                    20,
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(return_code, SQL_ERROR, "kind {kind}");
+            assert_eq!(first_sql_state(stmt), "HY009");
+        }
+
+        // SQL_PARAM_OUTPUT with both pointers null discards the output value.
+        // SAFETY: both pointers are null, so the call dereferences neither.
+        let return_code = unsafe {
+            SQLBindParameter(
+                handles::to_handle(stmt),
+                1,
+                SQL_PARAM_OUTPUT,
+                SQL_C_CHAR,
+                SQL_VARCHAR,
+                20,
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
 
         free_connected_statement(env, dbc, stmt);
     }

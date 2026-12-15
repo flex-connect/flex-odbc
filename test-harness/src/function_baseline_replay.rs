@@ -536,10 +536,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "capture deviation: SQLSRV32's Driver Manager rejects the ODBC 3.8 streamed kinds with HY105 even though the reference defines them; the host binds SQL_PARAM_OUTPUT and SQL_PARAM_INPUT_OUTPUT and reports HYC00 only for the streamed kinds, which remain unimplemented (docs/deferred.md)",
     ),
     (
-        "bind_parameter_null_indicator",
-        "known capture/host deviation: the reference assumes non-NULL input and NTS character data for a null StrLen_or_IndPtr and SQLSRV32 binds; the host rejects it with HY009 (docs/deferred.md)",
-    ),
-    (
         "bind_parameter_null_value_ordinary_indicator",
         "capture/host deviation: SQLSRV32 binds a null ParameterValuePtr with an ordinary length indicator; the host reports HY009 (docs/deferred.md)",
     ),
@@ -4242,6 +4238,7 @@ mod tests {
                 "bind_parameter_input_output_kind",
                 "bind_parameter_negative_decimal_digits_ignored",
                 "bind_parameter_negative_decimal_digits_numeric",
+                "bind_parameter_null_indicator",
                 "bind_parameter_null_value_data_at_exec",
                 "bind_parameter_null_value_null_data",
                 "bind_parameter_output_kind",
