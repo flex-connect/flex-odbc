@@ -16,7 +16,11 @@
 //! magnitude, truncated toward zero, is the count of the target field's unit;
 //! the default leading precision of 2 makes a whole magnitude of 100 or more
 //! `22015`, and `SECOND` keeps the first six fractional digits as nanoseconds.
-//! Approximate numeric sources are not part of the conversion (`07006`).
+//! A multi-field interval C target has no conversion from an exact numeric
+//! source: the SQL to C: Numeric table defines no successful outcome for the
+//! pair and the reference defines no field decomposition, so it is `07006` with
+//! no output. An approximate numeric source is not part of the conversion
+//! either (`07006`).
 
 use super::SQL_STATE_FRACTIONAL_TRUNCATION;
 use super::types::{
@@ -110,8 +114,13 @@ pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError
 /// fractional digits in the fraction slot as nanoseconds; every other
 /// single-field target discards the fraction. A nonzero discarded fraction
 /// warns `01S07`, and only a negative source whose magnitude is nonzero sets
-/// the sign bit. Multi-field targets have no numeric conversion (`07006`), and
-/// neither does an approximate or other non-exact-numeric source.
+/// the sign bit.
+///
+/// A multi-field interval C target has no defined conversion from an exact
+/// numeric source (`07006`, with no output): the SQL to C: Numeric table lists
+/// no successful outcome for the pair and the reference defines no field
+/// decomposition to attempt, so neither `22015` nor `01S07` is reachable. An
+/// approximate or other non-exact-numeric source is likewise `07006`.
 pub fn numeric_to_fixed(value: &SqlValue, target: i16) -> Result<Conversion, ConvertError> {
     let type_code =
         interval_type(target).expect("interval conversion is only called for interval targets");
@@ -341,9 +350,16 @@ fn parse_field(value: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use flex_odbc_proto::{
+        Cell, Column, Page, Result as ResultMeta, Row, TimestampValue, Value, value,
+    };
+
     use super::*;
     use crate::odbc::convert::to_c::convert;
-    use flex_odbc_proto::{Column, TimestampValue};
+    use crate::odbc::convert::types::SQL_INTEGER;
+    use crate::odbc::diag::DiagSink;
+    use crate::odbc::result_set::{CursorStep, ResultSet};
+    use crate::odbc::{SQL_ERROR, SQL_NULL_DATA, SQL_SUCCESS, SQLLEN, SQLPOINTER};
 
     fn bytes(target: i16, text: &str) -> Vec<u8> {
         match text_to_fixed(text, target).unwrap().data {
@@ -483,6 +499,16 @@ mod tests {
         SQL_C_INTERVAL_HOUR,
         SQL_C_INTERVAL_MINUTE,
         SQL_C_INTERVAL_SECOND,
+    ];
+
+    const MULTI_FIELD_TARGETS: [i16; 7] = [
+        SQL_C_INTERVAL_YEAR_TO_MONTH,
+        SQL_C_INTERVAL_DAY_TO_HOUR,
+        SQL_C_INTERVAL_DAY_TO_MINUTE,
+        SQL_C_INTERVAL_DAY_TO_SECOND,
+        SQL_C_INTERVAL_HOUR_TO_MINUTE,
+        SQL_C_INTERVAL_HOUR_TO_SECOND,
+        SQL_C_INTERVAL_MINUTE_TO_SECOND,
     ];
 
     #[test]
@@ -712,16 +738,7 @@ mod tests {
 
     #[test]
     fn numeric_to_interval_scope_guards() {
-        let multi_field = [
-            SQL_C_INTERVAL_YEAR_TO_MONTH,
-            SQL_C_INTERVAL_DAY_TO_HOUR,
-            SQL_C_INTERVAL_DAY_TO_MINUTE,
-            SQL_C_INTERVAL_DAY_TO_SECOND,
-            SQL_C_INTERVAL_HOUR_TO_MINUTE,
-            SQL_C_INTERVAL_HOUR_TO_SECOND,
-            SQL_C_INTERVAL_MINUTE_TO_SECOND,
-        ];
-        for target in multi_field {
+        for target in MULTI_FIELD_TARGETS {
             let error = numeric_to_fixed(&SqlValue::Integer(63), target).unwrap_err();
             assert_eq!(error.sql_state, "07006", "{target}");
         }
@@ -731,6 +748,258 @@ mod tests {
                 SQL_C_INTERVAL_YEAR_TO_MONTH
             )
             .is_ok()
+        );
+    }
+
+    /// A positioned result set whose one column is an exact integer cell.
+    fn positioned_integer(integer: i64) -> ResultSet {
+        let result = ResultMeta {
+            columns: vec![Column {
+                name: "value".to_owned(),
+                type_code: i32::from(SQL_INTEGER),
+                ..Default::default()
+            }],
+        };
+        let page = Page {
+            rows: vec![Row {
+                bookmark: 0,
+                cells: vec![Cell {
+                    null: false,
+                    value: Some(Value {
+                        kind: Some(value::Kind::Integer(integer)),
+                    }),
+                }],
+            }],
+            has_more: false,
+            ..Default::default()
+        };
+        let mut result_set = ResultSet::new(result, page);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        result_set
+    }
+
+    /// A positioned result set whose one column is a NULL cell.
+    fn positioned_null() -> ResultSet {
+        let result = ResultMeta {
+            columns: vec![Column {
+                name: "value".to_owned(),
+                type_code: i32::from(SQL_INTEGER),
+                ..Default::default()
+            }],
+        };
+        let page = Page {
+            rows: vec![Row {
+                bookmark: 0,
+                cells: vec![Cell {
+                    null: true,
+                    value: None,
+                }],
+            }],
+            has_more: false,
+            ..Default::default()
+        };
+        let mut result_set = ResultSet::new(result, page);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        result_set
+    }
+
+    #[test]
+    fn numeric_to_multifield_all_targets_are_07006() {
+        for target in MULTI_FIELD_TARGETS {
+            let error = numeric_to_fixed(&SqlValue::Integer(63), target).unwrap_err();
+            assert_eq!(error.sql_state, "07006", "target {target}");
+        }
+    }
+
+    #[test]
+    fn numeric_to_multifield_exact_source_values_are_07006() {
+        let values = [
+            SqlValue::Integer(0),
+            SqlValue::Integer(-63),
+            SqlValue::Integer(100),
+            SqlValue::Integer(i64::MIN),
+            SqlValue::Decimal {
+                unscaled: 0,
+                scale: 0,
+            },
+            SqlValue::Decimal {
+                unscaled: 202_412,
+                scale: 0,
+            },
+            SqlValue::Decimal {
+                unscaled: 123_456,
+                scale: 2,
+            },
+        ];
+        for target in MULTI_FIELD_TARGETS {
+            for value in &values {
+                let error = numeric_to_fixed(value, target).unwrap_err();
+                assert_eq!(error.sql_state, "07006", "{value:?} -> {target}");
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_to_multifield_22015_is_never_returned() {
+        let values = [
+            SqlValue::Integer(100),
+            SqlValue::Decimal {
+                unscaled: 123_456,
+                scale: 2,
+            },
+        ];
+        for target in MULTI_FIELD_TARGETS {
+            for value in &values {
+                let error = numeric_to_fixed(value, target).unwrap_err();
+                assert_ne!(error.sql_state, "22015", "{value:?} -> {target}");
+                assert_ne!(error.sql_state, "01S07", "{value:?} -> {target}");
+                assert_eq!(error.sql_state, "07006", "{value:?} -> {target}");
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_to_multifield_approximate_is_07006() {
+        let column = Column::default();
+        for target in MULTI_FIELD_TARGETS {
+            let error = convert(&SqlValue::Double(4.5), &column, target, 0).unwrap_err();
+            assert_eq!(error.sql_state, "07006", "target {target}");
+        }
+    }
+
+    #[test]
+    fn numeric_to_multifield_minute_to_second_absent_is_07006() {
+        let error =
+            numeric_to_fixed(&SqlValue::Integer(63), SQL_C_INTERVAL_MINUTE_TO_SECOND).unwrap_err();
+        assert_eq!(error.sql_state, "07006");
+    }
+
+    #[test]
+    fn numeric_to_multifield_error_writes_nothing() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned_integer(63);
+        let sentinel = [0xAA_u8; 28];
+        let sentinel_indicator: SQLLEN = 0x5A5A;
+        for target in MULTI_FIELD_TARGETS {
+            let mut data = sentinel;
+            let mut indicator = sentinel_indicator;
+            // SAFETY: the 28-byte interval target and the indicator are live.
+            let return_code = unsafe {
+                result_set.get_data(
+                    &diags,
+                    1,
+                    target,
+                    data.as_mut_ptr() as SQLPOINTER,
+                    0,
+                    &mut indicator,
+                )
+            };
+            assert_eq!(return_code, SQL_ERROR, "target {target}");
+            let records = diags.records();
+            assert_eq!(
+                records.last().map(|record| record.state_str()),
+                Some("07006"),
+                "target {target}"
+            );
+            assert_eq!(data, sentinel, "target {target} wrote the target buffer");
+            assert_eq!(
+                indicator, sentinel_indicator,
+                "target {target} wrote the indicator"
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_to_multifield_character_literal_still_parses() {
+        let cases = [
+            (
+                SQL_C_INTERVAL_YEAR_TO_MONTH,
+                "INTERVAL '63-11' YEAR TO MONTH",
+                "07000000000000003f0000000b000000000000000000000000000000",
+            ),
+            (
+                SQL_C_INTERVAL_DAY_TO_HOUR,
+                "INTERVAL '63 12' DAY TO HOUR",
+                "08000000000000003f0000000c000000000000000000000000000000",
+            ),
+            (
+                SQL_C_INTERVAL_DAY_TO_MINUTE,
+                "INTERVAL '63 12:39' DAY TO MINUTE",
+                "09000000000000003f0000000c000000270000000000000000000000",
+            ),
+            (
+                SQL_C_INTERVAL_DAY_TO_SECOND,
+                "INTERVAL '63 12:39:59.163' DAY TO SECOND(3)",
+                "0a000000000000003f0000000c000000270000003b000000c02eb709",
+            ),
+            (
+                SQL_C_INTERVAL_HOUR_TO_MINUTE,
+                "INTERVAL '12:39' HOUR TO MINUTE",
+                "0b00000000000000000000000c000000270000000000000000000000",
+            ),
+            (
+                SQL_C_INTERVAL_HOUR_TO_SECOND,
+                "INTERVAL '12:39:59.163' HOUR TO SECOND(3)",
+                "0c00000000000000000000000c000000270000003b000000c02eb709",
+            ),
+            (
+                SQL_C_INTERVAL_MINUTE_TO_SECOND,
+                "INTERVAL '39:59.163' MINUTE TO SECOND(3)",
+                "0d000000000000000000000000000000270000003b000000c02eb709",
+            ),
+        ];
+        for (target, text, expected) in cases {
+            let actual = hex(&bytes(target, text));
+            assert_eq!(actual, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn numeric_to_multifield_null_is_sql_null_data() {
+        let diags = DiagSink::new();
+        let sentinel = [0xAA_u8; 28];
+        for target in MULTI_FIELD_TARGETS {
+            let mut result_set = positioned_null();
+            let mut data = sentinel;
+            let mut indicator: SQLLEN = 0;
+            // SAFETY: the 28-byte interval target and the indicator are live.
+            let return_code = unsafe {
+                result_set.get_data(
+                    &diags,
+                    1,
+                    target,
+                    data.as_mut_ptr() as SQLPOINTER,
+                    0,
+                    &mut indicator,
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS, "target {target}");
+            assert_eq!(indicator, SQL_NULL_DATA, "target {target}");
+            assert_eq!(data, sentinel, "target {target} wrote the target buffer");
+        }
+    }
+
+    #[test]
+    fn numeric_to_multifield_single_field_tests_remain_green() {
+        let (year, warning) = numeric_hex(SqlValue::Integer(63), SQL_C_INTERVAL_YEAR);
+        assert_eq!(warning, None);
+        assert_eq!(
+            year,
+            "01000000000000003f00000000000000000000000000000000000000"
+        );
+
+        let (second, warning) = numeric_hex(SqlValue::Integer(59), SQL_C_INTERVAL_SECOND);
+        assert_eq!(warning, None);
+        assert_eq!(
+            second,
+            "06000000000000000000000000000000000000003b00000000000000"
+        );
+
+        assert_eq!(
+            numeric_to_fixed(&SqlValue::Integer(100), SQL_C_INTERVAL_YEAR)
+                .unwrap_err()
+                .sql_state,
+            "22015"
         );
     }
 }
