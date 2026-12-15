@@ -17,10 +17,16 @@ use std::sync::Mutex;
 use thiserror::Error;
 
 use crate::config;
+use crate::setup_engine::dialog::{EnumerateRequest, Enumerator};
+use crate::setup_engine::enumerate::{EnumerateOutcome, EnumerateScope};
 use crate::setup_engine::{dsn, provider, registry, schema, scheme};
 
 /// The password key; always secret and never persisted, declared or not.
 pub const PWD_KEY: &str = "PWD";
+
+/// The most `enumerate` actions the engine services for one invocation. The
+/// action past the limit is a provider failure.
+const ENUMERATE_ROUND_TRIP_LIMIT: usize = 8;
 
 /// The dialog mode the engine runs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -581,17 +587,31 @@ impl SetupEngine {
         })
     }
 
-    /// The only mutating entrypoint, with no confirmation.
+    /// The mutating entrypoint with no confirmation and no enumeration
+    /// service: a provider `enumerate` action is answered as unsupported.
     pub fn run(
         &self,
         ini: &registry::OdbcIni,
         options: &RunOptions,
         dialog: Option<&mut dyn SetupDialog>,
     ) -> Result<Outcome, EngineError> {
-        self.run_with_confirm(ini, options, dialog, None)
+        self.run_with_enumerator(ini, options, dialog, &mut UnsupportedEnumerator)
     }
 
-    /// As `run`, plus the host-owned overwrite confirmation for add.
+    /// As `run`, with the host's enumeration service for a provider
+    /// `enumerate` action.
+    pub fn run_with_enumerator(
+        &self,
+        ini: &registry::OdbcIni,
+        options: &RunOptions,
+        dialog: Option<&mut dyn SetupDialog>,
+        enumerator: &mut dyn Enumerator,
+    ) -> Result<Outcome, EngineError> {
+        self.run_inner(ini, options, dialog, None, enumerator)
+    }
+
+    /// As `run`, plus the host-owned overwrite confirmation for add and the
+    /// host's enumeration service.
     ///
     /// Configure and connect-prompt never confirm, and remove is host-owned and
     /// stays in the request path. An add confirms only after the final name is
@@ -601,8 +621,20 @@ impl SetupEngine {
         &self,
         ini: &registry::OdbcIni,
         options: &RunOptions,
+        dialog: Option<&mut dyn SetupDialog>,
+        confirm: Option<&mut dyn SetupConfirm>,
+        enumerator: &mut dyn Enumerator,
+    ) -> Result<Outcome, EngineError> {
+        self.run_inner(ini, options, dialog, confirm, enumerator)
+    }
+
+    fn run_inner(
+        &self,
+        ini: &registry::OdbcIni,
+        options: &RunOptions,
         mut dialog: Option<&mut dyn SetupDialog>,
         confirm: Option<&mut dyn SetupConfirm>,
+        enumerator: &mut dyn Enumerator,
     ) -> Result<Outcome, EngineError> {
         let mode = options.mode;
         let requested = options.dsn.as_deref().unwrap_or("");
@@ -671,8 +703,10 @@ impl SetupEngine {
         if let Some(provider) = self.provider.as_ref() {
             let mut values = prefilled.clone();
             let mut retry: Option<provider::SetupRetry> = None;
+            let mut enumeration: Option<provider::EnumerationResult> = None;
+            let mut round_trips = 0usize;
             loop {
-                let request = self
+                let mut request = self
                     .provider_request(
                         mode,
                         options.dsn.as_deref(),
@@ -683,10 +717,37 @@ impl SetupEngine {
                         options.required_only,
                     )
                     .expect("a dialog mode always builds a provider request");
+                request.enumeration = enumeration.clone();
                 let response = provider.invoke(&request)?;
 
-                if response.action == provider::SetupAction::Cancel {
-                    return Ok(Outcome::Cancelled);
+                match response.action {
+                    provider::SetupAction::Cancel => return Ok(Outcome::Cancelled),
+                    provider::SetupAction::Enumerate => {
+                        let action = response.enumeration.ok_or(EngineError::Provider(
+                            provider::ProviderError::EnumerateAction,
+                        ))?;
+                        let scope = enumerate_scope(&action.scope).ok_or(EngineError::Provider(
+                            provider::ProviderError::EnumerateAction,
+                        ))?;
+                        if round_trips >= ENUMERATE_ROUND_TRIP_LIMIT {
+                            return Err(EngineError::Provider(
+                                provider::ProviderError::EnumerateLimit,
+                            ));
+                        }
+                        let request = EnumerateRequest {
+                            driver: self.driver.clone(),
+                            values: values.clone(),
+                            secret_keys: self.secret_keys(),
+                            scope,
+                        };
+                        let outcome = enumerator.enumerate(&request);
+                        enumeration = Some(enumeration_result(&action.scope, outcome));
+                        round_trips += 1;
+                        // An enumerate action is not a rejected answer, so the
+                        // retry budget and values are untouched.
+                        continue;
+                    }
+                    provider::SetupAction::Ok => enumeration = None,
                 }
 
                 let completed = self.complete(&response.values);
@@ -811,6 +872,59 @@ impl SetupEngine {
                 values.insert(property.key.clone(), value.to_owned());
             }
         }
+    }
+}
+
+/// The enumerator behind `run` and `run_with_confirm`: no host service is
+/// supplied, so every scope is unsupported and no probe runs.
+struct UnsupportedEnumerator;
+
+impl Enumerator for UnsupportedEnumerator {
+    fn enumerate(&mut self, _request: &EnumerateRequest) -> EnumerateOutcome {
+        EnumerateOutcome::Unsupported
+    }
+}
+
+/// The scope a provider's `enumerate` action names, or `None` for an unknown
+/// string (a malformed action).
+fn enumerate_scope(scope: &str) -> Option<EnumerateScope> {
+    match scope {
+        "databases" => Some(EnumerateScope::Databases),
+        "schemas" => Some(EnumerateScope::Schemas),
+        _ => None,
+    }
+}
+
+/// The result the provider sees on the re-invocation request.
+fn enumeration_result(scope: &str, outcome: EnumerateOutcome) -> provider::EnumerationResult {
+    match outcome {
+        EnumerateOutcome::Unsupported => provider::EnumerationResult {
+            supported: false,
+            scope: scope.to_owned(),
+            names: Vec::new(),
+            truncated: false,
+            diagnostics: Vec::new(),
+        },
+        EnumerateOutcome::Enumerated { names, truncated } => provider::EnumerationResult {
+            supported: true,
+            scope: scope.to_owned(),
+            names,
+            truncated,
+            diagnostics: Vec::new(),
+        },
+        EnumerateOutcome::Failed { sql_state, message } => provider::EnumerationResult {
+            supported: true,
+            scope: scope.to_owned(),
+            names: Vec::new(),
+            truncated: false,
+            diagnostics: vec![provider::SetupDiagnostic {
+                severity: "error".to_owned(),
+                message: match sql_state {
+                    Some(state) => format!("{state}: {message}"),
+                    None => message,
+                },
+            }],
+        },
     }
 }
 
@@ -1491,6 +1605,69 @@ mod tests {
         let retry = provider_retry(&mixed);
         assert_eq!(retry.reason, "invalid_values");
         assert_eq!(retry.keys, vec!["Server".to_owned(), "Extra".to_owned()]);
+    }
+
+    #[test]
+    fn enumerate_scope_maps_only_the_two_known_strings() {
+        assert_eq!(
+            enumerate_scope("databases"),
+            Some(EnumerateScope::Databases)
+        );
+        assert_eq!(enumerate_scope("schemas"), Some(EnumerateScope::Schemas));
+        for unknown in ["", "tables", "Databases", "catalogs"] {
+            assert_eq!(enumerate_scope(unknown), None, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn enumeration_outcomes_map_to_the_provider_result() {
+        let unsupported = enumeration_result("databases", EnumerateOutcome::Unsupported);
+        assert!(!unsupported.supported);
+        assert_eq!(unsupported.scope, "databases");
+        assert!(unsupported.names.is_empty());
+        assert!(!unsupported.truncated);
+        assert!(unsupported.diagnostics.is_empty());
+
+        let enumerated = enumeration_result(
+            "schemas",
+            EnumerateOutcome::Enumerated {
+                names: vec!["dbo".to_owned()],
+                truncated: true,
+            },
+        );
+        assert!(enumerated.supported);
+        assert_eq!(enumerated.scope, "schemas");
+        assert_eq!(enumerated.names, vec!["dbo".to_owned()]);
+        assert!(enumerated.truncated);
+        assert!(enumerated.diagnostics.is_empty());
+
+        let failed = enumeration_result(
+            "databases",
+            EnumerateOutcome::Failed {
+                sql_state: Some("08001".to_owned()),
+                message: "connection refused".to_owned(),
+            },
+        );
+        assert!(failed.supported);
+        assert!(failed.names.is_empty());
+        assert!(!failed.truncated);
+        assert_eq!(failed.diagnostics.len(), 1);
+        assert_eq!(failed.diagnostics[0].severity, "error");
+        assert!(failed.diagnostics[0].message.contains("08001"));
+        assert!(failed.diagnostics[0].message.contains("connection refused"));
+
+        let statefree = enumeration_result(
+            "databases",
+            EnumerateOutcome::Failed {
+                sql_state: None,
+                message: "the enumeration connection failed".to_owned(),
+            },
+        );
+        assert_eq!(statefree.diagnostics.len(), 1);
+        assert_eq!(
+            statefree.diagnostics[0].message,
+            "the enumeration connection failed"
+        );
     }
 
     #[test]

@@ -729,7 +729,8 @@ fn run_prompt(
     options.required_only = required_only;
 
     if let Some(mut dialog) = take_scripted_dialog() {
-        let outcome = engine.run(ini, &options, Some(&mut dialog));
+        let mut enumerator = HostEnumerator::new();
+        let outcome = engine.run_with_enumerator(ini, &options, Some(&mut dialog), &mut enumerator);
         install_scripted_dialog(dialog);
         outcome
     } else {
@@ -738,7 +739,8 @@ fn run_prompt(
             Box::new(HostConnectionTester::new()),
             Box::new(HostEnumerator::new()),
         );
-        engine.run(ini, &options, Some(&mut dialog))
+        let mut enumerator = HostEnumerator::new();
+        engine.run_with_enumerator(ini, &options, Some(&mut dialog), &mut enumerator)
     }
 }
 

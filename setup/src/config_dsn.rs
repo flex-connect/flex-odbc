@@ -243,7 +243,14 @@ pub fn config_dsn_with(
     }
 
     let confirm = if hwnd.is_some() { confirm } else { None };
-    match engine.run_with_confirm(&OdbcIni::from_env(), &options, dialog, confirm) {
+    let mut enumerator = HostEnumerator::new();
+    match engine.run_with_confirm(
+        &OdbcIni::from_env(),
+        &options,
+        dialog,
+        confirm,
+        &mut enumerator,
+    ) {
         Ok(Outcome::Saved { .. } | Outcome::Removed { .. }) => Ok(()),
         Ok(Outcome::Cancelled) => Err(ConfigDsnError::new(
             ODBC_ERROR_USER_CANCELED,

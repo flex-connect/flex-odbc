@@ -79,6 +79,26 @@ pub struct SetupRetry {
     pub keys: Vec<String>,
 }
 
+/// The list the host collected for an `enumerate` action.
+///
+/// It travels on the re-invocation request; `supported` is false when the
+/// sidecar has no capability or does not offer the scope, in which case the
+/// provider falls back to free text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnumerationResult {
+    pub supported: bool,
+    pub scope: String,
+    pub names: Vec<String>,
+    pub truncated: bool,
+    pub diagnostics: Vec<SetupDiagnostic>,
+}
+
+/// A provider's request for a list instead of `ok`/`cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupEnumerateAction {
+    pub scope: String,
+}
+
 /// The JSON document written to a provider's stdin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetupRequest {
@@ -93,6 +113,10 @@ pub struct SetupRequest {
     pub secret_keys: Vec<String>,
     pub flags: SetupFlags,
     pub retry: Option<SetupRetry>,
+    /// The host's answer to the provider's previous `enumerate` action; `null`
+    /// on the first invocation and after an `ok` or `cancel`.
+    #[serde(default)]
+    pub enumeration: Option<EnumerationResult>,
 }
 
 impl SetupRequest {
@@ -110,6 +134,7 @@ impl SetupRequest {
             secret_keys: Vec::new(),
             flags: SetupFlags::default(),
             retry: None,
+            enumeration: None,
         }
     }
 }
@@ -120,6 +145,8 @@ impl SetupRequest {
 pub enum SetupAction {
     Ok,
     Cancel,
+    /// The provider asks the host for a database or schema list.
+    Enumerate,
 }
 
 /// A provider message shown to the user or logged.
@@ -140,6 +167,9 @@ pub struct SetupResponse {
     pub values: BTreeMap<String, String>,
     #[serde(default)]
     pub diagnostics: Vec<SetupDiagnostic>,
+    /// Present only on an `enumerate` action.
+    #[serde(default)]
+    pub enumeration: Option<SetupEnumerateAction>,
 }
 
 /// A provider discovery, spawn, or protocol failure.
@@ -174,6 +204,10 @@ pub enum ProviderError {
         found: String,
         expected: &'static str,
     },
+    #[error("the setup provider sent an invalid enumerate action")]
+    EnumerateAction,
+    #[error("the setup provider exceeded the enumeration round-trip limit")]
+    EnumerateLimit,
 }
 
 /// A configured provider command and its per-invocation deadline.
@@ -484,6 +518,7 @@ mod tests {
         assert!(request.secret_keys.is_empty());
         assert_eq!(request.flags, SetupFlags::default());
         assert!(request.retry.is_none());
+        assert!(request.enumeration.is_none());
     }
 
     #[test]
@@ -539,6 +574,7 @@ mod tests {
             "secret_keys",
             "flags",
             "retry",
+            "enumeration",
         ] {
             assert!(object.contains_key(key), "missing {key}");
         }
@@ -548,6 +584,7 @@ mod tests {
         assert_eq!(value["dsn"], serde_json::Value::Null);
         assert_eq!(value["hwnd"], serde_json::Value::Null);
         assert_eq!(value["retry"], serde_json::Value::Null);
+        assert_eq!(value["enumeration"], serde_json::Value::Null);
         assert_eq!(value["values"], serde_json::json!({"Server": "localhost"}));
         assert_eq!(value["secret_keys"], serde_json::json!(["Password"]));
 
@@ -575,6 +612,7 @@ mod tests {
         assert_eq!(minimal.dsn, None);
         assert!(minimal.values.is_empty());
         assert!(minimal.diagnostics.is_empty());
+        assert!(minimal.enumeration.is_none());
 
         let full: SetupResponse = serde_json::from_str(
             r#"{"contract":"flex-odbc-setup/1","action":"cancel","dsn":"MyDSN",
@@ -606,5 +644,60 @@ mod tests {
             serde_json::from_str(r#"{"contract":"flex-odbc-setup/2","action":"ok"}"#)
                 .expect("a wrong contract still parses");
         assert_ne!(response.contract, SETUP_CONTRACT);
+    }
+
+    #[test]
+    fn an_enumerate_action_parses_with_its_scope() {
+        let response: SetupResponse = serde_json::from_str(
+            r#"{"contract":"flex-odbc-setup/1","action":"enumerate",
+                "enumeration":{"scope":"databases"}}"#,
+        )
+        .expect("parse");
+        assert_eq!(response.action, SetupAction::Enumerate);
+        assert_eq!(
+            response.enumeration,
+            Some(SetupEnumerateAction {
+                scope: "databases".to_owned()
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(SetupAction::Enumerate).expect("serialize"),
+            serde_json::json!("enumerate")
+        );
+
+        let unscoped: SetupResponse =
+            serde_json::from_str(r#"{"contract":"flex-odbc-setup/1","action":"enumerate"}"#)
+                .expect("parse");
+        assert_eq!(unscoped.action, SetupAction::Enumerate);
+        assert!(unscoped.enumeration.is_none());
+    }
+
+    #[test]
+    fn an_enumeration_result_round_trips_every_field() {
+        let result = EnumerationResult {
+            supported: true,
+            scope: "schemas".to_owned(),
+            names: vec!["dbo".to_owned()],
+            truncated: true,
+            diagnostics: vec![SetupDiagnostic {
+                severity: "error".to_owned(),
+                message: "08001: connection refused".to_owned(),
+            }],
+        };
+        let value = serde_json::to_value(&result).expect("serialize");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "supported": true,
+                "scope": "schemas",
+                "names": ["dbo"],
+                "truncated": true,
+                "diagnostics": [{"severity": "error", "message": "08001: connection refused"}],
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<EnumerationResult>(value).expect("parse"),
+            result
+        );
     }
 }
