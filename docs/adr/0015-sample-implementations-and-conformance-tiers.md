@@ -247,11 +247,14 @@ replacement:
 
 ## Consequences
 
-- `scripts/test.ps1` and CI run the mock and Java strictly, and the C#/Rust
-  starters with `--allow-unsupported` plus their `--case` selection. The
-  unified run starts with lifecycle step 0; the deprecated aliases run in
-  parallel until removed. Workflow job names stay stable so required checks
-  are not renamed.
+- `scripts/test.ps1` and CI run the mock and Java through the full
+  function-replay wave, strictly, and gate the C#/Rust starters on lifecycle
+  plus their selected `--queries --case` (default `customer_types`). The
+  function-replay wave is not a starter gate: a starter answers `HYC00` for
+  its unimplemented functions, so the full wave stays its implementer to-do
+  list through the coverage table (§4). The unified run starts with lifecycle
+  step 0; the deprecated aliases run in parallel until removed. Workflow job
+  names stay stable so required checks are not renamed.
 - `CLAUDE.md`, `DEVELOPMENT.md`, `docs/sidecar-guide.md`, and the test specs
   stop describing per-sample full conformance and the tier switches.
 - The Java sample gains an H2 dependency, pinned and built by Maven. The CSV
