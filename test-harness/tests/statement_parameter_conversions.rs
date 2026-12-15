@@ -29,6 +29,7 @@ const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 // argument position.
 const SQL_CHAR: SQLSMALLINT = 1;
 const SQL_VARCHAR: SQLSMALLINT = 12;
+const SQL_WVARCHAR: SQLSMALLINT = -9;
 const SQL_INTEGER: SQLSMALLINT = 4;
 const SQL_SMALLINT: SQLSMALLINT = 5;
 const SQL_BIT: SQLSMALLINT = -7;
@@ -919,6 +920,16 @@ struct TimeStruct {
     second: u16,
 }
 
+// The ODBC `SQL_NUMERIC_STRUCT` layout (`um/sqltypes.h`): 19 bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NumericStruct {
+    precision: u8,
+    scale: u8,
+    sign: u8,
+    val: [u8; 16],
+}
+
 /// The ODBC `TIMESTAMP_STRUCT` layout (`um/sqltypes.h`): 16 bytes.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -937,6 +948,7 @@ const _: () = {
     assert!(std::mem::size_of::<DateStruct>() == 6);
     assert!(std::mem::size_of::<TimeStruct>() == 6);
     assert!(std::mem::size_of::<TimestampStruct>() == 16);
+    assert!(std::mem::size_of::<NumericStruct>() == 19);
 };
 
 /// A fixed-size datetime structure or binary C value and its indicator, kept
@@ -991,6 +1003,34 @@ impl FixedParam {
         Self::raw(SQL_C_BINARY, bytes)
     }
 
+    /// A 19-byte `SQL_NUMERIC_STRUCT` with the little-endian magnitude.
+    fn numeric(precision: u8, scale: i8, sign: u8, magnitude: u128) -> Self {
+        let mut value = NumericStruct {
+            precision,
+            scale: scale as u8,
+            sign,
+            val: [0u8; 16],
+        };
+        value.val.copy_from_slice(&magnitude.to_le_bytes());
+        Self::from_struct(SQL_C_NUMERIC, &value)
+    }
+
+    /// A `SQL_C_NUMERIC` binding whose indicator is `SQL_NULL_DATA`; the value
+    /// pointer is null.
+    fn numeric_null() -> Self {
+        Self {
+            buffer: Vec::new(),
+            indicator: SQL_NULL_DATA,
+            value_type: SQL_C_NUMERIC,
+        }
+    }
+
+    /// Replace the length indicator, keeping the same data buffer.
+    fn with_indicator(mut self, indicator: SQLLEN) -> Self {
+        self.indicator = indicator;
+        self
+    }
+
     fn raw(value_type: SQLSMALLINT, bytes: &[u8]) -> Self {
         Self {
             buffer: bytes.to_vec(),
@@ -1030,7 +1070,13 @@ impl FixedParam {
         decimal_digits: SQLSMALLINT,
     ) -> SQLRETURN {
         let buffer_length = self.buffer.len() as SQLLEN;
-        let pointer: *mut c_void = self.buffer.as_mut_ptr().cast();
+        // A NULL parameter is bound with a null value pointer, as the
+        // reference's SQL_NULL_DATA row describes.
+        let pointer: *mut c_void = if self.indicator == SQL_NULL_DATA {
+            std::ptr::null_mut()
+        } else {
+            self.buffer.as_mut_ptr().cast()
+        };
         bind_parameter(
             stmt,
             1,
@@ -2377,21 +2423,8 @@ fn bind_parameter_deferred_sources_are_hyc00() {
     )));
     let stmt = statement();
 
-    // SQL_C_NUMERIC and SQL_C_GUID are known C types whose defined pairs this
-    // slice defers to HYC00.
-    let mut numeric = FixedParam::raw(SQL_C_NUMERIC, &[0u8; 19]);
-    assert_eq!(
-        numeric.bind(stmt, SQL_DECIMAL, 6, 2),
-        SQL_SUCCESS,
-        "bind numeric -> decimal"
-    );
-    assert_bound_rejected(
-        &config,
-        stmt,
-        "HYC00",
-        "SQL_C_NUMERIC -> SQL_DECIMAL is deferred",
-    );
-
+    // SQL_C_GUID is a known C type whose defined pairs this slice defers to
+    // HYC00.
     let mut guid = FixedParam::raw(SQL_C_GUID, &[0u8; 16]);
     assert_eq!(
         guid.bind(stmt, SQL_CHAR, 36, 0),
@@ -2667,5 +2700,537 @@ fn bind_parameter_data_at_execution_is_input_in_parts() {
         config.reported(),
         before,
         "a data-at-execution parameter must not reach the sidecar before its value"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// SQL_C_NUMERIC (SQL_NUMERIC_STRUCT) input conversions.
+//
+// The frozen rows are in
+// `docs/test-specs/phase-3/sql-bind-parameter-numeric-c-struct.md`. The struct's
+// precision and scale bytes are ignored; the source scale is the APD's
+// `SQL_DESC_SCALE` (default 0), and the magnitude is a 16-byte little-endian
+// unsigned integer bounded by the host's signed 64-bit unscaled decimal domain.
+// ---------------------------------------------------------------------------
+
+/// Set the APD record's source `SQL_DESC_PRECISION`/`SQL_DESC_SCALE`.
+fn set_source_numeric(stmt: SQLHSTMT, precision: SQLLEN, scale: SQLLEN) {
+    let (return_code, apd) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "get_stmt_attr_handle(APD)");
+    assert!(!apd.is_null(), "the implicit APD is a handle");
+    assert_eq!(
+        set_desc_field_numeric(apd, 1, SQL_DESC_PRECISION as SQLSMALLINT, precision, 0),
+        SQL_SUCCESS,
+        "SQL_DESC_PRECISION"
+    );
+    assert_eq!(
+        set_desc_field_numeric(apd, 1, SQL_DESC_SCALE as SQLSMALLINT, scale, 0),
+        SQL_SUCCESS,
+        "SQL_DESC_SCALE"
+    );
+}
+
+/// Execute the bound parameter against the mock's one-row shape.
+fn exec_bound(stmt: SQLHSTMT) -> SQLRETURN {
+    let mut query = NULLABLE.to_vec();
+    exec_direct(stmt, Some(query.as_mut_slice()), NTS)
+}
+
+#[test]
+fn bind_parameter_numeric_struct_is_a_known_c_type() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::numeric(5, 2, 1, 12_345);
+    assert_eq!(
+        param.bind(stmt, SQL_NUMERIC, 5, 2),
+        SQL_SUCCESS,
+        "bind SQL_C_NUMERIC -> SQL_NUMERIC"
+    );
+
+    // ValueType 3 is not a defined C type.
+    let before = config.reported();
+    let mut buffer = [0u8; 19];
+    let mut indicator: SQLLEN = 19;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            3,
+            SQL_NUMERIC,
+            5,
+            2,
+            buffer.as_mut_ptr().cast(),
+            19,
+            &mut indicator,
+        ),
+        SQL_ERROR,
+        "ValueType 3 is unknown"
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY003", "unknown ValueType");
+    assert_eq!(
+        config.reported(),
+        before,
+        "a bind never reaches the sidecar"
+    );
+}
+
+#[test]
+fn bind_parameter_numeric_struct_exact_numeric_success_at_scale() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // 123.45 fits DECIMAL(5,2) exactly at the APD source scale.
+    let mut param = FixedParam::numeric(5, 2, 1, 12_345);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 5, 2), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 5, 2);
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_NUMERIC -> SQL_DECIMAL(5,2)");
+}
+
+#[test]
+fn bind_parameter_numeric_struct_apd_scale_governs_over_the_struct_byte() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The struct's scale byte says 0; the APD's source scale 2 makes the value
+    // 123.45. Reading the byte would scale the magnitude to 12345 and overflow
+    // DECIMAL(5,2).
+    let mut param = FixedParam::numeric(5, 0, 1, 12_345);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 5, 2), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 5, 2);
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "APD scale governs over the struct scale byte");
+}
+
+#[test]
+fn bind_parameter_numeric_struct_default_source_scale_is_zero() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // No APD override: the source scale is 0, so the magnitude is 12345 and the
+    // struct's scale byte 3 is ignored.
+    let mut param = FixedParam::numeric(5, 3, 1, 12_345);
+    assert_eq!(param.bind(stmt, SQL_INTEGER, 10, 0), SQL_SUCCESS, "bind");
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "default source scale is zero");
+}
+
+#[test]
+fn bind_parameter_numeric_struct_negative_sign() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // A sign byte of 0 is negative.
+    let mut param = FixedParam::numeric(5, 2, 0, 12_345);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 5, 2), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 5, 2);
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "sign byte 0 is negative");
+}
+
+#[test]
+fn bind_parameter_numeric_struct_fractional_truncation_warns_01s07() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // 123.45 -> DECIMAL(3,0) discards a nonzero fractional digit.
+    let mut param = FixedParam::numeric(5, 2, 1, 12_345);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 3, 0), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 5, 2);
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS_WITH_INFO,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "01S07",
+        "fractional truncation to DECIMAL(3,0)",
+    );
+    assert_one_row(stmt, "fractional truncation to DECIMAL(3,0)");
+}
+
+#[test]
+fn bind_parameter_numeric_struct_integer_target_fractional_truncation_warns_01s07() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::numeric(5, 2, 1, 12_345);
+    assert_eq!(param.bind(stmt, SQL_INTEGER, 10, 0), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 5, 2);
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS_WITH_INFO,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "01S07",
+        "fractional truncation to SQL_INTEGER",
+    );
+    assert_one_row(stmt, "fractional truncation to SQL_INTEGER");
+}
+
+#[test]
+fn bind_parameter_numeric_struct_zero_fraction_is_exact_success() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // 123.00 truncates only zero digits, so no 01S07.
+    let mut param = FixedParam::numeric(5, 2, 1, 12_300);
+    assert_eq!(param.bind(stmt, SQL_INTEGER, 10, 0), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 5, 2);
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "zero fractional digits are an exact success");
+}
+
+#[test]
+fn bind_parameter_numeric_struct_whole_digit_loss_is_22003() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // 12345 does not fit DECIMAL(4,0).
+    let mut param = FixedParam::numeric(5, 0, 1, 12_345);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 4, 0), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 5, 0);
+    assert_bound_rejected(&config, stmt, "22003", "whole-digit loss for DECIMAL(4,0)");
+}
+
+#[test]
+fn bind_parameter_numeric_struct_magnitude_beyond_i64_is_22003() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The 20-digit magnitude fits the 16-byte field but not the signed 64-bit
+    // unscaled decimal domain.
+    let mut param = FixedParam::numeric(38, 0, 1, 12_345_678_901_234_567_890);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 38, 0), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 38, 0);
+    assert_bound_rejected(&config, stmt, "22003", "magnitude beyond i64");
+}
+
+#[test]
+fn bind_parameter_numeric_struct_character_target_success() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // 123.45 renders as canonical ODBC numeric text at the source scale.
+    let mut param = FixedParam::numeric(5, 2, 1, 12_345);
+    assert_eq!(param.bind(stmt, SQL_VARCHAR, 6, 0), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 5, 2);
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_NUMERIC -> SQL_VARCHAR");
+    assert!(
+        config.reported().contains("'123.45'"),
+        "the mock substitutes the rendered text: {}",
+        config.reported()
+    );
+}
+
+#[test]
+fn bind_parameter_numeric_struct_character_target_over_length_is_22001() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // "-123.45" is 7 characters; the column holds 6.
+    let mut param = FixedParam::numeric(5, 2, 0, 12_345);
+    assert_eq!(param.bind(stmt, SQL_VARCHAR, 6, 0), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 5, 2);
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22001",
+        "character target over the column length",
+    );
+}
+
+#[test]
+fn bind_parameter_numeric_struct_wide_character_target_counts_characters() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // "-123.45" is 7 characters, so it fits a 7-character wide column.
+    let mut wide = FixedParam::numeric(5, 2, 0, 12_345);
+    assert_eq!(wide.bind(stmt, SQL_WVARCHAR, 7, 0), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 5, 2);
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "wide character target fits 7 characters");
+
+    // A 6-character column is the character-count right truncation.
+    let mut narrow = FixedParam::numeric(5, 2, 0, 12_345);
+    assert_eq!(narrow.bind(stmt, SQL_WVARCHAR, 6, 0), SQL_SUCCESS, "rebind");
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22001",
+        "wide character target over the column length",
+    );
+}
+
+#[test]
+fn bind_parameter_numeric_struct_bit_accepts_zero_and_one() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut one = FixedParam::numeric(1, 0, 1, 1);
+    assert_eq!(one.bind(stmt, SQL_BIT, 1, 0), SQL_SUCCESS, "bind one");
+    set_source_numeric(stmt, 1, 0);
+    // The zero-safe probe keeps a `0`-valued parameter from matching the
+    // mock's empty-result `where 1 = 0` shape.
+    let mut query = ZERO_SAFE.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_NUMERIC 1 -> SQL_BIT");
+
+    let mut zero = FixedParam::numeric(1, 0, 1, 0);
+    assert_eq!(zero.bind(stmt, SQL_BIT, 1, 0), SQL_SUCCESS, "bind zero");
+    let mut query = ZERO_SAFE.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_NUMERIC 0 -> SQL_BIT");
+}
+
+#[test]
+fn bind_parameter_numeric_struct_bit_fraction_is_22001() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // 1.5 is between 0 and 2 but not 1: fractional truncation.
+    let mut param = FixedParam::numeric(2, 1, 1, 15);
+    assert_eq!(param.bind(stmt, SQL_BIT, 1, 0), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 2, 1);
+    assert_bound_rejected(&config, stmt, "22001", "SQL_C_NUMERIC 1.5 -> SQL_BIT");
+}
+
+#[test]
+fn bind_parameter_numeric_struct_bit_out_of_range_is_22003() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut two = FixedParam::numeric(1, 0, 1, 2);
+    assert_eq!(two.bind(stmt, SQL_BIT, 1, 0), SQL_SUCCESS, "bind 2");
+    set_source_numeric(stmt, 1, 0);
+    assert_bound_rejected(&config, stmt, "22003", "SQL_C_NUMERIC 2 -> SQL_BIT");
+
+    let mut negative = FixedParam::numeric(1, 0, 0, 1);
+    assert_eq!(negative.bind(stmt, SQL_BIT, 1, 0), SQL_SUCCESS, "bind -1");
+    assert_bound_rejected(&config, stmt, "22003", "SQL_C_NUMERIC -1 -> SQL_BIT");
+}
+
+#[test]
+fn bind_parameter_numeric_struct_approximate_target_success() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::numeric(5, 2, 1, 12_345);
+    assert_eq!(param.bind(stmt, SQL_DOUBLE, 15, 0), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 5, 2);
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_NUMERIC -> SQL_DOUBLE");
+}
+
+#[test]
+fn bind_parameter_numeric_struct_single_field_interval_is_hyc00() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The single-field interval target stays a defined-but-deferred pair.
+    let mut param = FixedParam::numeric(1, 0, 1, 1);
+    assert_eq!(
+        param.bind(stmt, SQL_INTERVAL_DAY, 10, 0),
+        SQL_SUCCESS,
+        "bind"
+    );
+    set_source_numeric(stmt, 1, 0);
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "HYC00",
+        "SQL_C_NUMERIC -> SQL_INTERVAL_DAY is deferred",
+    );
+}
+
+#[test]
+fn bind_parameter_numeric_struct_multi_field_interval_is_07006() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::numeric(1, 0, 1, 1);
+    assert_eq!(
+        param.bind(stmt, SQL_INTERVAL_DAY_TO_SECOND, 10, 0),
+        SQL_SUCCESS,
+        "bind"
+    );
+    set_source_numeric(stmt, 1, 0);
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "SQL_C_NUMERIC -> SQL_INTERVAL_DAY_TO_SECOND is undefined",
+    );
+}
+
+#[test]
+fn bind_parameter_numeric_struct_date_target_is_07006() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::numeric(1, 0, 1, 1);
+    assert_eq!(param.bind(stmt, SQL_TYPE_DATE, 10, 0), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 1, 0);
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "SQL_C_NUMERIC -> SQL_TYPE_DATE is undefined",
+    );
+}
+
+#[test]
+fn bind_parameter_numeric_struct_ignores_the_length_indicator() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The driver assumes the buffer is the C type's size whatever the
+    // indicator says, so indicators 0 and 1 still read the full 19 bytes.
+    for indicator in [0, 1] {
+        let mut param = FixedParam::numeric(5, 2, 1, 12_345).with_indicator(indicator);
+        assert_eq!(
+            param.bind(stmt, SQL_DECIMAL, 5, 2),
+            SQL_SUCCESS,
+            "bind indicator {indicator}"
+        );
+        set_source_numeric(stmt, 5, 2);
+        assert_eq!(
+            exec_bound(stmt),
+            SQL_SUCCESS,
+            "indicator {indicator}: {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_one_row(stmt, &format!("indicator {indicator} reads 19 bytes"));
+    }
+}
+
+#[test]
+fn bind_parameter_numeric_struct_null_data_binds_a_null() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::numeric_null();
+    assert_eq!(
+        param.bind(stmt, SQL_DECIMAL, 5, 2),
+        SQL_SUCCESS,
+        "bind null"
+    );
+    set_source_numeric(stmt, 5, 2);
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_NULL_DATA parameter");
+    assert!(
+        config.reported().contains("1 = NULL"),
+        "the mock substitutes NULL: {}",
+        config.reported()
     );
 }
