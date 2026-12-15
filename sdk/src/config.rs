@@ -21,9 +21,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::error::ConfigError;
+use crate::odbc::SQLUSMALLINT;
+use crate::odbc::info::{self, InfoValue};
 use crate::platform;
 use crate::setup_engine::schema::{self, Schema};
 use crate::transport::TransportEndpoint;
+
+/// The value-name prefix of a per-driver `SQLGetInfo` override.
+#[cfg(windows)]
+const INFO_OVERRIDE_PREFIX: &str = "SqlGetInfo.";
 
 /// The test/deployment registry-base override, relative to `HKCU`.
 pub const ODBCINST_ROOT_ENV: &str = "FLEX_ODBC_ODBCINST_ROOT";
@@ -91,6 +97,10 @@ pub struct DriverConfig {
     pub setup_schema: Option<PathBuf>,
     /// Raw `SetupProvider` value.
     pub setup_provider: Option<String>,
+    /// Per-driver `SqlGetInfo.<InfoTypeName>` overrides for the host-owned
+    /// `SQLGetInfo` values. A malformed or ambiguous entry never appears here:
+    /// the built-in default applies instead.
+    pub info_overrides: Vec<(SQLUSMALLINT, InfoValue)>,
 }
 
 impl DriverConfig {
@@ -117,6 +127,7 @@ impl DriverConfig {
             grpc_auth: auth,
             setup_schema: None,
             setup_provider: None,
+            info_overrides: Vec::new(),
         }
     }
 }
@@ -333,6 +344,8 @@ struct RegistryValues {
     token_file: Option<String>,
     setup_schema: Option<String>,
     setup_provider: Option<String>,
+    /// Parsed `SqlGetInfo.*` overrides, sorted by InfoType.
+    info_overrides: Vec<(SQLUSMALLINT, InfoValue)>,
 }
 
 impl RegistryValues {
@@ -423,6 +436,7 @@ impl DriverConfig {
             grpc_auth,
             setup_schema: value(&values.setup_schema).map(PathBuf::from),
             setup_provider: value(&values.setup_provider),
+            info_overrides: values.info_overrides.clone(),
         })
     }
 }
@@ -478,7 +492,79 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         token_file: read(REGISTRY_TRANSPORT_TOKEN_FILE)?,
         setup_schema: read(REGISTRY_SETUP_SCHEMA)?,
         setup_provider: read(REGISTRY_SETUP_PROVIDER)?,
+        info_overrides: read_info_overrides(&key),
     })
+}
+
+/// The InfoType name after a leading `SqlGetInfo.` prefix, matched ASCII
+/// case-insensitively. A value name without the prefix is not an override.
+#[cfg(windows)]
+fn info_override_info_name(value_name: &str) -> Option<&str> {
+    value_name
+        .get(..INFO_OVERRIDE_PREFIX.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(INFO_OVERRIDE_PREFIX))
+        .map(|_| &value_name[INFO_OVERRIDE_PREFIX.len()..])
+}
+
+/// Read and parse the driver key's `SqlGetInfo.<InfoTypeName>` overrides.
+///
+/// The registry spelling knowledge stays here; the name table and payload
+/// decoding live in [`crate::odbc::info`]. Enumeration, a non-string type, an
+/// empty value, and a per-value read failure are all ignored: an override that
+/// cannot be applied never fails configuration or a connection.
+#[cfg(windows)]
+fn read_info_overrides(key: &platform::registry::Key) -> Vec<(SQLUSMALLINT, InfoValue)> {
+    use platform::registry::RegistryValueError;
+    use std::collections::BTreeMap;
+
+    let Ok(mut names) = platform::registry::enum_value_names(key) else {
+        return Vec::new();
+    };
+    // Iterate deterministically so alias resolution is reproducible.
+    names.sort_by_key(|name| name.to_ascii_lowercase());
+
+    // One InfoType may be spelled more than once (its ODBC 2.0 alias). All
+    // spellings of one id are parsed together: a malformed spelling or two
+    // disagreeing values leaves the built-in default.
+    let mut groups: BTreeMap<SQLUSMALLINT, Vec<Option<InfoValue>>> = BTreeMap::new();
+    for name in names {
+        let Some(info_name) = info_override_info_name(&name) else {
+            continue;
+        };
+        let Some(info_type) = info::override_info_type(info_name) else {
+            continue;
+        };
+        match platform::registry::read_string(key, &name) {
+            Ok(Some(value)) if !value.is_empty() => {
+                // The name resolved above; `parse_override` decodes the payload
+                // and yields `None` when it is malformed.
+                let parsed = info::parse_override(info_name, &value).map(|(_, value)| value);
+                groups.entry(info_type).or_default().push(parsed);
+            }
+            // Empty is absent; a non-string type or a vanished value is not a
+            // spelling, so it does not make an alias pair ambiguous.
+            Ok(_) | Err(RegistryValueError::Type(_)) => {}
+            Err(RegistryValueError::Read(_)) => {}
+        }
+    }
+
+    groups
+        .into_iter()
+        .filter_map(|(info_type, spellings)| {
+            resolve_spellings(spellings).map(|value| (info_type, value))
+        })
+        .collect()
+}
+
+/// Resolve every spelling of one InfoType: the shared value only when every
+/// spelling parsed and they agree, else `None` (the built-in default).
+#[cfg(windows)]
+fn resolve_spellings(spellings: Vec<Option<InfoValue>>) -> Option<InfoValue> {
+    let mut spellings = spellings.into_iter();
+    let first = spellings.next()??;
+    spellings
+        .all(|value| value.as_ref() == Some(&first))
+        .then_some(first)
 }
 
 #[cfg(not(windows))]
@@ -651,6 +737,11 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    use crate::odbc::{
+        SQL_CATALOG_TERM, SQL_COLUMN_ALIAS, SQL_DRIVER_ODBC_VER, SQL_GROUP_BY,
+        SQL_MAX_COLUMNS_IN_SELECT, SQL_MAX_CONCURRENT_ACTIVITIES,
+    };
     #[cfg(windows)]
     use test_support::TestDriverKey;
 
@@ -1290,5 +1381,138 @@ mod tests {
         );
         let plan = loaded.config.grpc_client_plan(temp.path()).expect("plan");
         assert_eq!(plan.idle_timeout, Some(Duration::from_millis(250)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sqlgetinfo_name_and_prefix_match_ascii_case_insensitively() {
+        let lower = grpc_key();
+        lower.set("sqlgetinfo.sql_group_by", "1");
+        assert_eq!(
+            load(&lower).expect("load").config.info_overrides,
+            vec![(SQL_GROUP_BY, InfoValue::SmallInt(1))]
+        );
+
+        let upper = grpc_key();
+        upper.set("SQLGETINFO.SQL_MAX_COLUMNS_IN_SELECT", "7");
+        assert_eq!(
+            load(&upper).expect("load").config.info_overrides,
+            vec![(SQL_MAX_COLUMNS_IN_SELECT, InfoValue::SmallInt(7))]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn malformed_numeric_payloads_fall_back() {
+        for value in ["abc", "-1", " 1", "1 ", "0x10", "+1", ""] {
+            let key = grpc_key();
+            key.set("SqlGetInfo.SQL_GROUP_BY", value);
+            let loaded = load(&key).expect("load");
+            assert!(
+                loaded.config.info_overrides.is_empty(),
+                "malformed {value:?} must leave the built-in default"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn yes_no_payload_accepts_only_uppercase_y_or_n() {
+        for value in ["y", "n", "yes", "1", ""] {
+            let key = grpc_key();
+            key.set("SqlGetInfo.SQL_COLUMN_ALIAS", value);
+            let loaded = load(&key).expect("load");
+            assert!(
+                loaded.config.info_overrides.is_empty(),
+                "{value:?} must leave the built-in default"
+            );
+        }
+        for value in ["Y", "N"] {
+            let key = grpc_key();
+            key.set("SqlGetInfo.SQL_COLUMN_ALIAS", value);
+            assert_eq!(
+                load(&key).expect("load").config.info_overrides,
+                vec![(SQL_COLUMN_ALIAS, InfoValue::Text(value.to_owned()))]
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn character_payload_is_literal_text() {
+        let key = grpc_key();
+        key.set("SqlGetInfo.SQL_CATALOG_TERM", "katalog");
+        key.set("SqlGetInfo.SQL_DRIVER_ODBC_VER", "03.60");
+        assert_eq!(
+            load(&key).expect("load").config.info_overrides,
+            vec![
+                (SQL_CATALOG_TERM, InfoValue::Text("katalog".to_owned())),
+                (SQL_DRIVER_ODBC_VER, InfoValue::Text("03.60".to_owned())),
+            ]
+        );
+
+        let empty = grpc_key();
+        empty.set("SqlGetInfo.SQL_CATALOG_TERM", "");
+        assert!(load(&empty).expect("load").config.info_overrides.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conflicting_alias_spellings_fall_back() {
+        let conflicting = grpc_key();
+        conflicting.set("SqlGetInfo.SQL_MAX_CONCURRENT_ACTIVITIES", "2");
+        conflicting.set("SqlGetInfo.SQL_ACTIVE_STATEMENTS", "3");
+        assert!(
+            load(&conflicting)
+                .expect("load")
+                .config
+                .info_overrides
+                .is_empty()
+        );
+
+        let agreeing = grpc_key();
+        agreeing.set("SqlGetInfo.SQL_MAX_CONCURRENT_ACTIVITIES", "2");
+        agreeing.set("SqlGetInfo.SQL_ACTIVE_STATEMENTS", "2");
+        assert_eq!(
+            load(&agreeing).expect("load").config.info_overrides,
+            vec![(SQL_MAX_CONCURRENT_ACTIVITIES, InfoValue::SmallInt(2))]
+        );
+
+        let malformed = grpc_key();
+        malformed.set("SqlGetInfo.SQL_MAX_CONCURRENT_ACTIVITIES", "2");
+        malformed.set("SqlGetInfo.SQL_ACTIVE_STATEMENTS", "two");
+        assert!(
+            load(&malformed)
+                .expect("load")
+                .config
+                .info_overrides
+                .is_empty()
+        );
+
+        let terms = grpc_key();
+        terms.set("SqlGetInfo.SQL_CATALOG_TERM", "katalog");
+        terms.set("SqlGetInfo.SQL_QUALIFIER_TERM", "catalog");
+        assert!(
+            load(&terms).expect("load").config.info_overrides.is_empty(),
+            "the built-in term is {SQL_CATALOG_TERM} but the spellings disagree"
+        );
+
+        let equal_terms = grpc_key();
+        equal_terms.set("SqlGetInfo.SQL_CATALOG_TERM", "katalog");
+        equal_terms.set("SqlGetInfo.SQL_QUALIFIER_TERM", "katalog");
+        assert_eq!(
+            load(&equal_terms).expect("load").config.info_overrides,
+            vec![(SQL_CATALOG_TERM, InfoValue::Text("katalog".to_owned()))]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn info_overrides_alone_do_not_make_the_key_usable() {
+        let key = TestDriverKey::new();
+        key.set("SqlGetInfo.SQL_GROUP_BY", "1");
+        let error = load(&key).expect_err("overrides are not connection configuration");
+        assert!(matches!(error, ConfigError::NotFound { .. }), "{error}");
+        assert_eq!(error.sql_state(), "IM002");
     }
 }

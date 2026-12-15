@@ -132,6 +132,46 @@ allocation. Unknown values, including a stale `TransportType`,
 configuration. TLS and token material paths resolve against the DLL directory.
 The process CWD is never used.
 
+### `SQLGetInfo` overrides
+
+The same driver key may override the values the host answers itself by adding
+one string value per InfoType named `SqlGetInfo.<InfoTypeName>` (for example
+`SqlGetInfo.SQL_GROUP_BY`). The `SqlGetInfo.` prefix and the InfoType name match
+ASCII case-insensitively. Only the host-owned InfoTypes are overridable - the
+driver identity values, `SQL_MAX_CONCURRENT_ACTIVITIES` /
+`SQL_ACTIVE_STATEMENTS`, `SQL_GETDATA_EXTENSIONS`, and the capability group,
+including their ODBC 2.0 alias spellings (`SQL_QUALIFIER_TERM`,
+`SQL_QUALIFIER_LOCATION`, `SQL_QUALIFIER_NAME_SEPARATOR`,
+`SQL_QUALIFIER_USAGE`). A name outside that set (an unknown name, a numeric id,
+or a defined but forwarded/cursor value such as `SQL_DBMS_NAME`) is ignored.
+
+The payload is decoded at the InfoType's output format:
+
+| Format | Accepted text |
+|---|---|
+| Y/N character | exactly `Y` or `N` |
+| other character | the literal text |
+| `SQLUSMALLINT` | ASCII decimal digits, `0`-`65535` |
+| `SQLUINTEGER` | ASCII decimal digits, `0`-`4294967295` |
+
+Leading zeros are accepted; a sign, surrounding whitespace, `0x`, a letter, or
+an out-of-range value is malformed.
+
+Precedence is one chain, highest first: the per-driver ODBCINST override (this
+section), the host built-in default, and finally a connector-side `SQLGetInfo`
+override outside this repository. An override that cannot be applied is
+ignored and the built-in default is reported, with no SQLSTATE, diagnostic, or
+connection failure. That covers an unknown or non-host-owned name, a malformed
+payload, an empty value, a non-string registry type, and two alias spellings of
+one InfoType that disagree (all spellings must parse and agree). The override
+never relaxes the connection, buffer-length, or `HY096`/`HYC00` rules, and a key
+whose only values are `SqlGetInfo.*` is still `IM002`.
+
+```powershell
+New-ItemProperty -Path $key -Name 'SqlGetInfo.SQL_GROUP_BY' -Value '1' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $key -Name 'SqlGetInfo.SQL_CATALOG_TERM' -Value 'katalog' -PropertyType String -Force | Out-Null
+```
+
 The ODBCINST.INI key name follows the driver: `ConfigDSN` uses its
 `lpszDriver` argument, and a connection uses the `DRIVER` keyword or the
 resolved DSN's `Driver=` value, with `flex-odbc` as the fallback. If that value

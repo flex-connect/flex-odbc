@@ -1246,6 +1246,7 @@ mod tests {
             grpc_auth: Default::default(),
             setup_schema: schema_path,
             setup_provider: provider_command.map(str::to_owned),
+            info_overrides: Vec::new(),
         }
     }
 

@@ -11,8 +11,10 @@ use crate::config::DriverConfig;
 use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::odbc::auth::AuthCapabilities;
 use crate::odbc::diag::DiagSink;
+use crate::odbc::info::InfoValue;
 use crate::odbc::{
     SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLINTEGER, SQLRETURN, SQLSMALLINT,
+    SQLUSMALLINT,
 };
 use crate::sidecar::{self, CancelOutcome, CancelTarget, EstablishFailure, Sidecar};
 use crate::transport::GrpcClientPlan;
@@ -40,6 +42,10 @@ pub struct Environment {
     /// The configuration failure that prevented spawning a sidecar, if any.
     /// A failed environment is host-only and every connect reports this.
     config_failure: Mutex<Option<ConfigFailure>>,
+    /// The per-driver `SQLGetInfo` overrides read with the driver configuration
+    /// at allocation. Read once per environment; a later registry edit affects
+    /// only a later environment.
+    info_overrides: Mutex<Vec<(SQLUSMALLINT, InfoValue)>>,
     pub diags: DiagSink,
     next_request_id: AtomicU64,
 }
@@ -51,9 +57,28 @@ impl Environment {
             connections: Mutex::new(HashSet::new()),
             channel: Arc::new(Channel::new()),
             config_failure: Mutex::new(None),
+            info_overrides: Mutex::new(Vec::new()),
             diags: DiagSink::new(),
             next_request_id: AtomicU64::new(0),
         }
+    }
+
+    /// Install the per-driver `SQLGetInfo` overrides read with the driver
+    /// configuration.
+    pub(crate) fn install_info_overrides(&self, overrides: Vec<(SQLUSMALLINT, InfoValue)>) {
+        *lock(&self.info_overrides) = overrides;
+    }
+
+    /// The installed override for `info_type`, if any.
+    ///
+    /// This is host-local configuration state, not a capability read: it is
+    /// available on a host-only environment whose configuration loaded but
+    /// whose sidecar failed to establish.
+    pub fn info_override(&self, info_type: SQLUSMALLINT) -> Option<InfoValue> {
+        lock(&self.info_overrides)
+            .iter()
+            .find(|(id, _)| *id == info_type)
+            .map(|(_, value)| value.clone())
     }
 
     /// Connect the sidecar for an environment and run the handshake and
@@ -74,6 +99,11 @@ impl Environment {
                 return Ok(());
             }
         };
+        // The override map follows a loaded configuration. It is installed
+        // before transport establishment so an establish failure (`08001`)
+        // keeps it; a discovery failure above has no map and reports the
+        // built-in values.
+        self.install_info_overrides(loaded.config.info_overrides.clone());
 
         let plan = match loaded.config.grpc_client_plan(&loaded.base) {
             Ok(plan) => plan,
