@@ -844,7 +844,9 @@ detected conflicting paths.
   `docs/test-specs/`, `proto/`, a CodeQL dismissal, or a standing approval) is
   refused: the task stays blocked with
   `triage escalate: tooling repair refused: <reason>` and a settling `triage`
-  event. The fix task is limited to `scripts/` and `docs/`; delivery refuses
+  event. Marker matching ignores a marker inside a negated clause ("not a
+  `test-data/expected/` change"), as for `repair`. The fix task is limited to
+  `scripts/` and `docs/`; delivery refuses
   its PR when the diff touches anything else, is empty, or edits a dismissed
   rule list or the standing approval, and a task that is itself a tooling fix
   never queues another. The hard budget is one tooling fix per task, counted
