@@ -16,6 +16,16 @@
   https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-from-c-to-sql-data-types?view=sql-server-ver17
 - C to SQL: Character:
   https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-character?view=sql-server-ver17
+- C to SQL: Numeric:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-numeric?view=sql-server-ver17
+- C to SQL: Binary:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-binary?view=sql-server-ver17
+- C to SQL: Date:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-date?view=sql-server-ver17
+- C to SQL: Time:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-time?view=sql-server-ver17
+- C to SQL: Timestamp:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-timestamp?view=sql-server-ver17
 - Numeric Literal Syntax:
   https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/numeric-literal-syntax?view=sql-server-ver17
 - Rules for Conversions:
@@ -26,6 +36,8 @@
   https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-data-conversion-examples?view=sql-server-ver17
 - C Data Types:
   https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver17
+- SQL Data Types:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-data-types?view=sql-server-ver17
 
 ## Reference digest
 
@@ -374,6 +386,7 @@ The following table shows the ODBC SQL data types to which C character data may 
 | SQL_DECIMAL SQL_NUMERIC SQL_TINYINT SQL_SMALLINT SQL_INTEGER SQL_BIGINT | Data converted without truncation Data converted with truncation of fractional digits[e] Conversion of data would result in loss of whole (as opposed to fractional) digits[e] Data value is not a *numeric-literal* | n/a 22001 22001 22018 |
 | SQL_REAL SQL_FLOAT SQL_DOUBLE | Data is within the range of the data type to which the number is being converted Data is outside the range of the data type to which the number is being converted Data value is not a *numeric-literal* | n/a 22003 22018 |
 | SQL_BIT | Data is 0 or 1 Data is greater than 0, less than 2, and not equal to 1 Data is less than 0 or greater than or equal to 2 Data is not a *numeric-literal* | n/a 22001 22003 22018 |
+| SQL_BINARY SQL_VARBINARY SQL_LONGVARBINARY | (Byte length of data) / 2 &lt;= column byte length (Byte length of data) / 2 &gt; column byte length Data value is not a hexadecimal value | n/a 22001 22018 |
 | SQL_TYPE_DATE | Data value is a valid *ODBC-date-literal* Data value is a valid *ODBC-timestamp-literal*; time portion is zero Data value is a valid *ODBC-timestamp-literal*; time portion is nonzero[a] Data value is not a valid *ODBC-date-literal* or *ODBC-timestamp-literal* | n/a n/a 22008 22018 |
 | SQL_TYPE_TIME | Data value is a valid *ODBC-time-literal* Data value is a valid *ODBC-timestamp-literal*; fractional seconds portion is zero[b] Data value is a valid *ODBC-timestamp-literal*; fractional seconds portion is nonzero[b] Data value is not a valid *ODBC-time-literal* or *ODBC-timestamp-literal* | n/a n/a 22008 22018 |
 | SQL_TYPE_TIMESTAMP | Data value is a valid *ODBC-timestamp-literal*; fractional seconds portion not truncated Data value is a valid *ODBC-timestamp-literal*; fractional seconds portion truncated Data value is a valid *ODBC-date-literal*[c] Data value is a valid *ODBC-time-literal*[d] Data value is not a valid *ODBC-date-literal*, *ODBC-time-literal*, or *ODBC-timestamp-literal* | n/a 22008 n/a n/a 22018 |
@@ -390,6 +403,10 @@ The following table shows the ODBC SQL data types to which C character data may 
 [e] The driver/data source effectively waits until the entire string has been received (even if the character data is sent in pieces by calls to **SQLPutData**) before attempting to perform the conversion.
 
 "When character C data is converted to numeric, date, time, or timestamp SQL data, leading and trailing blanks are ignored."
+
+"When character C data is converted to binary SQL data, each two bytes of character data are converted to a single byte (8 bits) of binary data. Each two bytes of character data represent a number in hexadecimal form. For example, "01" is converted to a binary 00000001 and "FF" is converted to a binary 11111111.
+
+The driver always converts pairs of hexadecimal digits to individual bytes and ignores the null-termination byte. Because of this, if the length of the character string is odd, the last byte of the string (excluding the null-termination byte, if any) is not converted."
 
 ### Numeric Literal Syntax
 
@@ -510,6 +527,199 @@ Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-
 
 [b] In addition to bytes for numbers, one byte is required for a sign and another byte is required for the decimal point.
 
+### C to SQL: Numeric — conversion table
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-numeric?view=sql-server-ver17.
+
+"The identifiers for the numeric ODBC C data types are:
+
+SQL\_C\_STINYINT
+
+SQL\_C\_SLONG
+
+SQL\_C\_UTINYINT
+
+SQL\_C\_ULONG
+
+SQL\_C\_TINYINT
+
+SQL\_C\_LONG
+
+SQL\_C\_SSHORT
+
+SQL\_C\_FLOAT
+
+SQL\_C\_USHORT
+
+SQL\_C\_DOUBLE
+
+SQL\_C\_SHORT
+
+SQL\_C\_NUMERIC
+
+SQL\_C\_SBIGINT
+
+SQL\_C\_UBIGINT
+
+The following table shows the ODBC SQL data types to which numeric C data may be converted. For an explanation of the columns and terms in the table, see [Converting Data from C to SQL Data Types](converting-data-from-c-to-sql-data-types)."
+
+| SQL type identifier | Test | SQLSTATE |
+| --- | --- | --- |
+| SQL\_CHAR SQL\_VARCHAR SQL\_LONGVARCHAR | Number of digits &lt;= Column byte length Number of digits &gt; Column byte length | n/a 22001 |
+| SQL\_WCHAR SQL\_WVARCHAR SQL\_WLONGVARCHAR | Number of characters &lt;= Column character length Number of characters &gt; Column character length | n/a 22001 |
+| SQL\_DECIMAL[b] SQL\_NUMERIC[b] SQL\_TINYINT[b] SQL\_SMALLINT[b] SQL\_INTEGER[b] SQL\_BIGINT[b] | Data converted without truncation or with truncated of fractional digits Data converted with truncation of whole digits | n/a 22003 |
+| SQL\_REAL SQL\_FLOAT SQL\_DOUBLE | Data is within the range of the data type to which the number is being converted Data is outside the range of the data type to which the number is being converted | n/a 22003 |
+| SQL\_BIT | Data is 0 or 1 Data is greater than 0, less than 2, and not equal to 1 Data is less than 0 or greater than or equal to 2 | n/a 22001 22003 |
+| SQL\_INTERVAL\_YEAR[a] SQL\_INTERVAL\_MONTH[a] SQL\_INTERVAL\_DAY[a] SQL\_INTERVAL\_HOUR[a] SQL\_INTERVAL\_MINUTE[a] SQL\_INTERVAL\_SECOND[a] | Data not truncated. Data truncated. | n/a 22015 |
+
+[a] These conversions are supported only for the exact numeric data types (SQL\_C\_STINYINT, SQL\_C\_UTINYINT, SQL\_C\_SSHORT, SQL\_C\_USHORT, SQL\_C\_SLONG, SQL\_C\_ULONG, or SQL\_C\_NUMERIC). They are not supported for the approximate numeric data types (SQL\_C\_FLOAT or SQL\_C\_DOUBLE). Exact numeric C data types cannot be converted to an interval SQL type whose interval precision is not a single field.
+
+[b] For the "n/a" case, a driver may optionally return SQL\_SUCCESS\_WITH\_INFO and 01S07 when there is a fractional truncation.
+
+"The driver ignores the length/indicator value when converting data from the numeric C data types and assumes that the size of the data buffer is the size of the numeric C data type. The length/indicator value is passed in the *StrLen\_or\_Ind* argument in **SQLPutData** and in the buffer specified with the *StrLen\_or\_IndPtr* argument in **SQLBindParameter**. The data buffer is specified with the *DataPtr* argument in **SQLPutData** and the *ParameterValuePtr* argument in **SQLBindParameter**."
+
+### C to SQL: Binary — conversion table
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-binary?view=sql-server-ver17.
+
+"The identifier for the binary ODBC C data type is:
+
+SQL\_C\_BINARY
+
+The following table shows the ODBC SQL data types to which binary C data may be converted. For an explanation of the columns and terms in the table, see [Converting Data from C to SQL Data Types](converting-data-from-c-to-sql-data-types)."
+
+| SQL type identifier | Test | SQLSTATE |
+| --- | --- | --- |
+| SQL\_CHAR SQL\_VARCHAR SQL\_LONGVARCHAR | Byte length of data &lt;= Column byte length Byte length of data &gt; Column byte length | n/a 22001 |
+| SQL\_WCHAR SQL\_WVARCHAR SQL\_WLONGVARCHAR | Character length of data &lt;= Column character length Character length of data &gt; Column character length | n/a 22001 |
+| SQL\_DECIMAL SQL\_NUMERIC SQL\_TINYINT SQL\_SMALLINT SQL\_INTEGER SQL\_BIGINT SQL\_REAL SQL\_FLOAT SQL\_DOUBLE SQL\_BIT SQL\_TYPE\_DATE SQL\_TYPE\_TIME SQL\_TYPE\_TIMESTAMP | Byte length of data = SQL data length Byte length of data &lt;&gt; SQL data length | n/a 22003 |
+| SQL\_BINARY SQL\_VARBINARY SQL\_LONGVARBINARY | Length of data &lt;= column length Length of data &gt; column length | n/a 22001 |
+
+### C to SQL: Date — conversion table
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-date?view=sql-server-ver17.
+
+"The identifier for the date ODBC C data type is:
+
+SQL\_C\_TYPE\_DATE
+
+The following table shows the ODBC SQL data types to which date C data may be converted. For an explanation of the columns and terms in the table, see [Converting Data from C to SQL Data Types](converting-data-from-c-to-sql-data-types)."
+
+| SQL type identifier | Test | SQLSTATE |
+| --- | --- | --- |
+| SQL\_CHAR SQL\_VARCHAR SQL\_LONGVARCHAR | Column byte length &gt;= 10 Column byte length &lt; 10 Data value is not a valid date | n/a 22001 22008 |
+| SQL\_WCHAR SQL\_WVARCHAR SQL\_WLONGVARCHAR | Column character length &gt;= 10 Column character length &lt; 10 Data value is not a valid date | n/a 22001 22008 |
+| SQL\_TYPE\_DATE | Data value is a valid date Data value is not a valid date | n/a 22007 |
+| SQL\_TYPE\_TIMESTAMP | Data value is a valid date[a] Data value is not a valid date | n/a 22007 |
+
+[a] The time portion of the timestamp is set to zero.
+
+"For information about what values are valid in a SQL\_C\_TYPE\_DATE structure, see [C Data Types](c-data-types), earlier in this appendix.
+
+When date C data is converted to character SQL data, the resulting character data is in the "*yyyy*-*mm*-*dd*" format.
+
+The driver ignores the length/indicator value when converting data from the date C data type and assumes that the size of the data buffer is the size of the date C data type. The length/indicator value is passed in the *StrLen\_or\_Ind* argument in **SQLPutData** and in the buffer specified with the *StrLen\_or\_IndPtr* argument in **SQLBindParameter**. The data buffer is specified with the *DataPtr* argument in **SQLPutData** and the *ParameterValuePtr* argument in **SQLBindParameter**."
+
+### C to SQL: Time — conversion table
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-time?view=sql-server-ver17.
+
+"The identifier for the time ODBC C data type is:
+
+SQL\_C\_TYPE\_TIME
+
+The following table shows the ODBC SQL data types to which time C data may be converted. For an explanation of the columns and terms in the table, see [Converting Data from C to SQL Data Types](converting-data-from-c-to-sql-data-types)."
+
+| SQL type identifier | Test | SQLSTATE |
+| --- | --- | --- |
+| SQL\_CHAR SQL\_VARCHAR SQL\_LONGVARCHAR | Column byte length &gt;= 8 Column byte length &lt; 8 Data value is not a valid time | n/a 22001 22008 |
+| SQL\_WCHAR SQL\_WVARCHAR SQL\_WLONGVARCHAR | Column character length &gt;= 8 Column character length &lt; 8 Data value is not a valid time | n/a 22001 22008 |
+| SQL\_TYPE\_TIME | Data value is a valid time Data value is not a valid time | n/a 22007 |
+| SQL\_TYPE\_TIMESTAMP | Data value is a valid time[a] Data value is not a valid time | n/a 22007 |
+
+[a] The date portion of the timestamp is set to the current date, and the fractional seconds portion of the timestamp is set to zero.
+
+"For information about what values are valid in a SQL\_C\_TYPE\_TIME structure, see [C Data Types](c-data-types), earlier in this appendix.
+
+When time C data is converted to character SQL data, the resulting character data is in the "*hh*:*mm*:*ss*" format.
+
+The driver ignores the length/indicator value when converting data from the time C data type and assumes that the size of the data buffer is the size of the time C data type. The length/indicator value is passed in the *StrLen\_or\_Ind* argument in **SQLPutData** and in the buffer specified with the *StrLen\_or\_IndPtr* argument in **SQLBindParameter**. The data buffer is specified with the *DataPtr* argument in **SQLPutData** and the *ParameterValuePtr* argument in **SQLBindParameter**."
+
+### C to SQL: Timestamp — conversion table
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-timestamp?view=sql-server-ver17.
+
+"The identifier for the timestamp ODBC C data type is:
+
+SQL\_C\_TYPE\_TIMESTAMP
+
+The following table shows the ODBC SQL data types to which timestamp C data may be converted. For an explanation of the columns and terms in the table, see [Converting Data from C to SQL Data Types](converting-data-from-c-to-sql-data-types)."
+
+| SQL type identifier | Test | SQLSTATE |
+| --- | --- | --- |
+| SQL\_CHAR SQL\_VARCHAR SQL\_LONGVARCHAR | Column byte length &gt;= Character byte length 19 &lt;= Column byte length &lt; Character byte length Column byte length &lt; 19 Data value is not a valid timestamp | n/a 22001 22001 22008 |
+| SQL\_WCHAR SQL\_WVARCHAR SQL\_WLONGVARCHAR | Column character length &gt;= Character length of data 19 &lt;= Column character length &lt; Character length of data Column character length &lt; 19 Data value is not a valid timestamp | n/a 22001 22001 22008 |
+| SQL\_TYPE\_DATE | Time fields are zero Time fields are nonzero Data value does not contain a valid date | n/a 22008 22007 |
+| SQL\_TYPE\_TIME | Fractional seconds fields are zero[a] Fractional seconds fields are nonzero[a] Data value does not contain a valid time | n/a 22008 22007 |
+| SQL\_TYPE\_TIMESTAMP | Fractional seconds fields are not truncated Fractional seconds fields are truncated Data value is not a valid timestamp | n/a 22008 22007 |
+
+[a] The date fields of the timestamp structure are ignored.
+
+"For information about what values are valid in a SQL\_C\_TIMESTAMP structure, see [C Data Types](c-data-types), earlier in this appendix.
+
+When timestamp C data is converted to character SQL data, the resulting character data is in the "*yyyy*-*mm*-*dd* *hh*:*mm*:*ss*[.*f...*]" format.
+
+The driver ignores the length/indicator value when converting data from the timestamp C data type and assumes that the size of the data buffer is the size of the timestamp C data type. The length/indicator value is passed in the *StrLen\_or\_Ind* argument in **SQLPutData** and in the buffer specified with the *StrLen\_or\_IndPtr* argument in **SQLBindParameter**. The data buffer is specified with the *DataPtr* argument in **SQLPutData** and the *ParameterValuePtr* argument in **SQLBindParameter**."
+
+### C Data Types — datetime structures, 2.x names, and SQL_C_GUID
+
+Verbatim excerpts from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver17.
+
+The datetime C structures:
+
+```
+struct tagDATE_STRUCT {
+   SQLSMALLINT year;
+   SQLUSMALLINT month;
+   SQLUSMALLINT day;
+} DATE_STRUCT;[a]
+
+struct tagTIME_STRUCT {
+   SQLUSMALLINT hour;
+   SQLUSMALLINT minute;
+   SQLUSMALLINT second;
+} TIME_STRUCT;[a]
+
+struct tagTIMESTAMP_STRUCT {
+   SQLSMALLINT year;
+   SQLUSMALLINT month;
+   SQLUSMALLINT day;
+   SQLUSMALLINT hour;
+   SQLUSMALLINT minute;
+   SQLUSMALLINT second;
+   SQLUINTEGER fraction;[b]
+} TIMESTAMP_STRUCT;[a]
+```
+
+- [a] "The values of the year, month, day, hour, minute, and second fields in the datetime C data types must conform to the constraints of the Gregorian calendar. (See [Constraints of the Gregorian Calendar](constraints-of-the-gregorian-calendar) later in this appendix.)"
+- [b] "The value of the fraction field is the number of billionths of a second and ranges from 0 through 999,999,999 (1 less than 1 billion). For example, the value of the fraction field for a half-second is 500,000,000, for a thousandth of a second (one millisecond) is 1,000,000, for a millionth of a second (one microsecond) is 1,000, and for a billionth of a second (one nanosecond) is 1."
+- [c] "In ODBC 2.*x*, the C date, time, and timestamp data types are SQL\_C\_DATE, SQL\_C\_TIME, and SQL\_C\_TIMESTAMP."
+- [k] "SQL\_C\_GUID can be converted only to SQL\_CHAR or SQL\_WCHAR."
+
+"All drivers must support all C data types. This is required because all drivers must support all C types to which SQL types that they support can be converted, and all drivers support at least one character SQL type. Because the character SQL type can be converted to and from all C types, all drivers must support all C types."
+
+### SQL Data Types — 2.x names and datetime ranges
+
+Verbatim excerpts from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-data-types?view=sql-server-ver17.
+
+| SQL type identifier[1] | Typical SQL datatype[2] | Typical type description |
+| --- | --- | --- |
+| SQL\_TYPE\_DATE[6] | DATE | Year, month, and day fields, conforming to the rules of the Gregorian calendar. (See [Constraints of the Gregorian Calendar](constraints-of-the-gregorian-calendar), later in this appendix.) |
+| SQL\_TYPE\_TIME[6] | TIME(*p*) | Hour, minute, and second fields, with valid values for hours of 00 to 23, valid values for minutes of 00 to 59, and valid values for seconds of 00 to 61. Precision *p* indicates the seconds precision. |
+| SQL\_TYPE\_TIMESTAMP[6] | TIMESTAMP(*p*) | Year, month, day, hour, minute, and second fields, with valid values as defined for the DATE and TIME data types. |
+
+[6] "In ODBC *3.x*, the SQL date, time, and timestamp data types are SQL\_TYPE\_DATE, SQL\_TYPE\_TIME, and SQL\_TYPE\_TIMESTAMP, respectively; in ODBC *2.x*, the data types are SQL\_DATE, SQL\_TIME, and SQL\_TIMESTAMP."
+
 ## Scope of this slice
 
 `SQLBindParameter` is host-local APD state and sends nothing to the sidecar at
@@ -569,6 +779,238 @@ before the execute request is built, so a rejected parameter sends no frame.
   field, is `22018`: the character table gives no separate calendar SQLSTATE
   for a character source (the `22007` rows describe the
   `SQL_C_TYPE_TIMESTAMP` structure path).
+
+## Frozen C-to-SQL input-conversion matrix
+
+This section freezes the reference contract for the input-conversion pairs
+`SQLBindParameter` still answers `HYC00` today. The "Resolved input-conversion
+rules" above keep their character-to-exact-numeric and character-to-timestamp
+resolutions unchanged; this section adds the date/time SQL targets,
+approximate-to-decimal, and binary values. It is a host-local spec only: no
+capture, implementation, baseline, or mock change is made here.
+
+The governing contract is the input-conversion contract above: the tables "describe
+how the driver or data source converts data sent to the data source; drivers are
+required to support conversions from all ODBC C data types to the ODBC SQL data
+types that they support." "Data is sent to the data source only if SQL_SUCCESS is
+returned." (Converting Data from C to SQL Data Types.)
+
+### Table selection and ODBC 2.x aliasing
+
+- The governing table is selected by the C source type (`ValueType`): the numeric
+  C types use C to SQL: Numeric, `SQL_C_BINARY` uses C to SQL: Binary,
+  `SQL_C_TYPE_DATE` uses C to SQL: Date, `SQL_C_TYPE_TIME` uses C to SQL: Time,
+  `SQL_C_TYPE_TIMESTAMP` uses C to SQL: Timestamp, and `SQL_C_CHAR`/`SQL_C_WCHAR`
+  use C to SQL: Character (digested above).
+- Within a table the rows are the mutually exclusive outcomes of one test; exactly
+  one row applies.
+- ODBC 2.x names share the same rows and behavior:
+  - C types: `SQL_C_DATE` (9), `SQL_C_TIME` (10), and `SQL_C_TIMESTAMP` (11)
+    are the ODBC 2.x C identifiers for the same data types that
+    `SQL_C_TYPE_DATE` (91), `SQL_C_TYPE_TIME` (92), and `SQL_C_TYPE_TIMESTAMP`
+    (93) name in ODBC 3.x. They are distinct values, not aliases: the driver
+    must map 9/10/11 to the same conversion rows and behavior as 91/92/93. The
+    host currently defines only the 3.x values, so a 2.x C identifier is
+    `HY003` (unknown application buffer type) today; the follow-up adds 9/10/11
+    to the known C types.
+  - SQL types: `SQL_DATE` (9), `SQL_TIME` (10), and `SQL_TIMESTAMP` (11) are the
+    ODBC 2.x concise names for the data types that `SQL_TYPE_DATE` (91),
+    `SQL_TYPE_TIME` (92), and `SQL_TYPE_TIMESTAMP` (93) name; they use the same
+    target rows. The C-to-SQL tables spell the 3.x identifiers; a 2.x concise
+    identifier is accepted as the same target type.
+  - The numeric values overlap across the two arguments: `SQL_C_DATE = 9 =
+    SQL_DATE`, `SQL_C_TIME = 10 = SQL_TIME`, and `SQL_C_TIMESTAMP = 11 =
+    SQL_TIMESTAMP`. The driver interprets 9/10/11 by argument position: as
+    `ValueType` they are the 2.x C types, and as `ParameterType` they are the
+    2.x concise SQL types.
+- Where the generic "Rules for Conversions" page conflicts with a
+  function-specific C-to-SQL table, the function-specific table governs. The
+  already-resolved exact-numeric `22001` case is one instance (the C to SQL Data
+  Conversion Examples' `22003` is the conflicting source and is not followed);
+  the same precedence applies to the new rows.
+
+### Accepted literal grammar and value validity
+
+- Character sources reuse the numeric-literal grammar and the date/time/timestamp
+  escape grammar above. `date-value` is `yyyy-mm-dd`, `time-value` is
+  `hh:mm:ss[.f...]`, and `timestamp-value` is `date-value`, one blank, and
+  `time-value`. Leading and trailing blanks are ignored for
+  character-to-numeric/date/time/timestamp.
+- Date fields must conform to the Gregorian calendar; time fields have valid
+  hours 00-23, minutes 00-59, and seconds 00-61 (SQL Data Types). The
+  year/month/day/hour/minute/second fields of the datetime C structures must
+  conform to the Gregorian calendar (C Data Types).
+- `TIMESTAMP_STRUCT.fraction` is nanoseconds, 0 through 999,999,999. The
+  binding's `DecimalDigits` is the timestamp precision (`SQL_DESC_PRECISION`);
+  fractional seconds beyond it are truncated.
+- A temporal C structure with an out-of-range calendar field or fraction is an
+  invalid structure.
+
+### SQLSTATE precedence, keyed by the governing C source type
+
+The family check comes first: an undefined pair is `07006`, a defined but
+deferred pair is `HYC00`, and only then are value-validity and length states
+applied.
+
+- **Undefined pair -> `07006`.** When the target SQL type is not in the governing
+  C source type's table, the pair is undefined: `07006`. Examples:
+  `SQL_C_TYPE_DATE -> SQL_TYPE_TIME`, `SQL_C_TYPE_TIME -> SQL_TYPE_DATE`,
+  `SQL_C_TYPE_DATE -> SQL_INTEGER`, `SQL_C_GUID -> SQL_INTEGER`,
+  `SQL_C_NUMERIC -> SQL_TYPE_DATE`, `SQL_C_BINARY -> SQL_GUID`, and
+  `SQL_C_FLOAT`/`SQL_C_DOUBLE -> SQL_INTERVAL_*` (footnote [a] limits interval
+  targets to exact numeric C types). A pair that is defined is never `07006`.
+- **Deferred pair -> `HYC00`.** `HYC00` is used only for a pair this slice
+  defers: data-at-execution, `SQL_C_NUMERIC`, `SQL_C_GUID` (its defined
+  `SQL_CHAR`/`SQL_WCHAR` pairs), interval C/SQL types, and any defined pair not
+  implemented. `HYC00` must not stand in for `07006`; a deferred C source still
+  answers `07006` for a target outside its table.
+- **Character source (`SQL_C_CHAR`/`SQL_C_WCHAR`)** (C to SQL: Character, already
+  digested):
+  - invalid date/time/timestamp text, including an invalid calendar field ->
+    `22018` (the character table has no separate calendar state);
+  - fractional seconds beyond the bound precision -> `22008`;
+  - data longer than `ColumnSize` -> `22001`. The C to SQL: Character
+    date/time/timestamp rows define only validity states (n/a / `22008` /
+    `22018`), so the reference is silent on over-length character data to a
+    datetime target; this `22001` is a driver-defined application of the host's
+    general right-truncation rule and is marked NOT reference-derived in the
+    planned scenario.
+- **Temporal source (`SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP`)** (C to SQL:
+  Date/Time/Timestamp):
+  - an invalid structure -> `22007` when the target preserves the value
+    (`date -> date`, `date -> timestamp`, `time -> time`,
+    `time -> timestamp`, `timestamp -> timestamp`);
+  - `timestamp -> date` with nonzero time fields -> `22008`; `timestamp -> time`
+    with nonzero fractional seconds -> `22008`; `timestamp -> timestamp` with
+    fractional seconds truncated -> `22008`; a timestamp whose date/time part is
+    invalid for the target -> `22007`;
+  - temporal -> character with an invalid structure -> `22008` (the
+    date/time/timestamp-to-character row's "Data value is not a valid ..."
+    state); character output longer than the column length -> `22001`.
+- **Numeric source -> exact numeric** (C to SQL: Numeric): data converted
+  without truncation or with fractional truncation -> `n/a` (a driver may
+  optionally return `SQL_SUCCESS_WITH_INFO`/`01S07`); truncation of whole digits
+  -> `22003`; a value outside the target's range -> `22003`. Numeric -> BIT
+  follows its row (0 or 1 -> `n/a`; between 0 and 2 but not 1 -> `22001`; below 0
+  or at least 2 -> `22003`).
+- **Character source -> exact numeric**: the already-resolved rule governs
+  (fractional or whole-digit loss -> `22001`, non-literal -> `22018`,
+  out-of-domain -> `22003`).
+- **Binary source (`SQL_C_BINARY`)** (C to SQL: Binary):
+  - to a character or binary target, data longer than the column length ->
+    `22001` (byte length for the ANSI character and binary targets, character
+    length for the wide character targets);
+  - to a numeric/date/time/timestamp target, a byte length that does not equal
+    the target's SQL data length -> `22003`. The reference does not define
+    "SQL data length"; this host defines it as the corresponding C structure
+    size (6 bytes for date and time, 16 for timestamp, and the fixed numeric
+    width otherwise). That choice is driver-defined, not a reference rule.
+
+### Implemented versus deferred pairs mapped to the current host state
+
+The host (`sdk/src/odbc/convert/parameter.rs`) currently answers `HYC00` for:
+`SQL_C_TYPE_DATE`/`SQL_C_TYPE_TIME`, `SQL_C_BINARY`, `SQL_C_NUMERIC`,
+`SQL_C_GUID`, the interval C types, the `SQL_TYPE_DATE`/`SQL_TYPE_TIME`/
+`SQL_DATE`/`SQL_TIME` targets, the binary SQL targets, approximate-to-decimal,
+and data-at-execution. The 2.x C identifiers `SQL_C_DATE`/`SQL_C_TIME`/
+`SQL_C_TIMESTAMP` (9/10/11) are not in the known-C-type set, so
+`SQLBindParameter` rejects them with `HY003` before conversion; the follow-up
+adds 9/10/11 to the known C types.
+
+The follow-up implementation slice implements the following frozen rows:
+
+- date/time SQL targets from character and temporal sources:
+  `SQL_C_CHAR`/`SQL_C_WCHAR -> SQL_TYPE_DATE`/`SQL_TYPE_TIME`/`SQL_TYPE_TIMESTAMP`
+  (and the 2.x concise SQL names), and
+  `SQL_C_TYPE_DATE`/`SQL_C_TYPE_TIME`/`SQL_C_TYPE_TIMESTAMP` (and the 2.x C
+  names) -> the date/time/timestamp targets and to the character targets (the
+  timestamp -> character direction already exists; date/time -> character is
+  added);
+- approximate-to-decimal: `SQL_C_FLOAT`/`SQL_C_DOUBLE -> SQL_DECIMAL`/
+  `SQL_NUMERIC`;
+- binary values: `SQL_C_BINARY -> SQL_BINARY`/`SQL_VARBINARY`/
+  `SQL_LONGVARBINARY`, to the character targets, and to the fixed numeric, bit,
+  date, time, and timestamp targets.
+
+Still deferred to `HYC00`: `SQL_C_NUMERIC`, `SQL_C_GUID`, interval C and SQL
+types, data-at-execution, character-to-binary (`SQL_C_CHAR`/`SQL_C_WCHAR ->
+`SQL_BINARY`/`SQL_VARBINARY`/`SQL_LONGVARBINARY`, a defined row that is not in
+the implement list), and any defined pair not implemented. Every undefined pair
+is `07006`, including for a deferred C source.
+
+### Planned capture scenarios (follow-up implementation slice)
+
+These are planned, not captured here. The follow-up implementation slice appends
+the `captured (SQL Server)` rows to `Scenarios.Bind` as `bind_parameter_*`
+scenarios, each binding parameter 1 and then executing a one-marker statement so
+the recorded outcome is the execute call's return and SQLSTATE. It asserts the
+`host-local (SDK)` rows in a direct SDK conformance test instead: `07006` and
+`HYC00`, the DM-screened states, the driver-defined over-length rule, and the
+optional `01S07` warning are host decisions the SQL Server capture cannot pin,
+and the SQL Server ODBC driver (SQLSRV32) or the Windows Driver Manager may not
+bind the deferred `SQL_C_NUMERIC`/`SQL_C_GUID`/interval pairs at all. All rows
+are planned
+flex/portable. A `captured` success is expected golden once implemented; a
+capture that contradicts the reference is a documented deviation and an explicit
+`PENDING_REPLAY` entry, never the host expectation. This spec-only slice adds no
+`ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, and no baseline change.
+
+| Planned scenario | C type | SQL target | ColumnSize / DecimalDigits | Value | Expected return / SQLSTATE | Capture / portability |
+| --- | --- | --- | --- | --- | --- | --- |
+| `bind_parameter_input_character_date` | `SQL_C_CHAR` | `SQL_TYPE_DATE` | 10 / 0 | `"2024-02-29"` | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_character_time` | `SQL_C_CHAR` | `SQL_TYPE_TIME` | 8 / 0 | `"10:30:00"` | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_character_date_concise` | `SQL_C_CHAR` | `SQL_DATE` | 10 / 0 | `"2024-02-29"` | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_character_time_concise` | `SQL_C_CHAR` | `SQL_TIME` | 8 / 0 | `"10:30:00"` | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_wide_character_date` | `SQL_C_WCHAR` | `SQL_TYPE_DATE` | 10 / 0 | `"2024-02-29"` | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_character_date_from_timestamp_nonzero_time` | `SQL_C_CHAR` | `SQL_TYPE_DATE` | 10 / 0 | `"2024-02-29 10:30:00"` | `SQL_ERROR` / `22008` | host-local (SDK) |
+| `bind_parameter_input_character_date_invalid_text` | `SQL_C_CHAR` | `SQL_TYPE_DATE` | 10 / 0 | `"not-a-date"` | `SQL_ERROR` / `22018` | host-local (SDK) |
+| `bind_parameter_input_character_date_invalid_calendar` | `SQL_C_CHAR` | `SQL_TYPE_DATE` | 10 / 0 | `"2024-02-30"` | `SQL_ERROR` / `22018` | host-local (SDK) |
+| `bind_parameter_input_character_date_too_long` | `SQL_C_CHAR` | `SQL_TYPE_DATE` | 5 / 0 | `"2024-02-29"` | `SQL_ERROR` / `22001` (driver-defined, NOT reference-derived) | host-local (SDK) |
+| `bind_parameter_input_character_binary_deferred` | `SQL_C_CHAR` | `SQL_BINARY` | 4 / 0 | `"01FF"` | `SQL_ERROR` / `HYC00` | host-local (SDK) |
+| `bind_parameter_input_date_structure_to_date` | `SQL_C_TYPE_DATE` | `SQL_TYPE_DATE` | 10 / 0 | 2024-02-29 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_date_structure_to_timestamp` | `SQL_C_TYPE_DATE` | `SQL_TYPE_TIMESTAMP` | 23 / 0 | 2024-02-29 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_time_structure_to_time` | `SQL_C_TYPE_TIME` | `SQL_TYPE_TIME` | 8 / 0 | 10:30:00 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_time_structure_to_timestamp` | `SQL_C_TYPE_TIME` | `SQL_TYPE_TIMESTAMP` | 23 / 0 | 10:30:00 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_timestamp_structure_to_timestamp` | `SQL_C_TYPE_TIMESTAMP` | `SQL_TYPE_TIMESTAMP` | 23 / 0 | 2024-02-29 10:30:00 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_timestamp_structure_to_date` | `SQL_C_TYPE_TIMESTAMP` | `SQL_TYPE_DATE` | 10 / 0 | 2024-02-29 00:00:00 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_timestamp_structure_to_time` | `SQL_C_TYPE_TIMESTAMP` | `SQL_TYPE_TIME` | 8 / 0 | 2024-02-29 10:30:00.000000000 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_date_structure_to_character` | `SQL_C_TYPE_DATE` | `SQL_CHAR` | 10 / 0 | 2024-02-29 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_time_structure_to_character` | `SQL_C_TYPE_TIME` | `SQL_CHAR` | 8 / 0 | 10:30:00 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_timestamp_structure_to_character` | `SQL_C_TYPE_TIMESTAMP` | `SQL_CHAR` | 19 / 0 | 2024-02-29 10:30:00 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_date_structure_invalid` | `SQL_C_TYPE_DATE` | `SQL_TYPE_DATE` | 10 / 0 | month 13 | `SQL_ERROR` / `22007` | host-local (SDK) |
+| `bind_parameter_input_time_structure_invalid` | `SQL_C_TYPE_TIME` | `SQL_TYPE_TIME` | 8 / 0 | hour 24 | `SQL_ERROR` / `22007` | host-local (SDK) |
+| `bind_parameter_input_timestamp_structure_invalid` | `SQL_C_TYPE_TIMESTAMP` | `SQL_TYPE_TIMESTAMP` | 23 / 0 | day 30 in February | `SQL_ERROR` / `22007` | host-local (SDK) |
+| `bind_parameter_input_timestamp_structure_to_date_nonzero_time` | `SQL_C_TYPE_TIMESTAMP` | `SQL_TYPE_DATE` | 10 / 0 | 2024-02-29 10:30:00 | `SQL_ERROR` / `22008` | host-local (SDK) |
+| `bind_parameter_input_timestamp_structure_to_time_nonzero_fraction` | `SQL_C_TYPE_TIMESTAMP` | `SQL_TYPE_TIME` | 8 / 0 | 10:30:00.500000000 | `SQL_ERROR` / `22008` | host-local (SDK) |
+| `bind_parameter_input_timestamp_structure_fraction_truncated` | `SQL_C_TYPE_TIMESTAMP` | `SQL_TYPE_TIMESTAMP` | 23 / 3 | 10:30:00.123456000 | `SQL_ERROR` / `22008` | host-local (SDK) |
+| `bind_parameter_input_date_structure_invalid_to_character` | `SQL_C_TYPE_DATE` | `SQL_CHAR` | 10 / 0 | month 13 | `SQL_ERROR` / `22008` | host-local (SDK) |
+| `bind_parameter_input_time_structure_invalid_to_character` | `SQL_C_TYPE_TIME` | `SQL_CHAR` | 8 / 0 | hour 24 | `SQL_ERROR` / `22008` | host-local (SDK) |
+| `bind_parameter_input_timestamp_structure_invalid_to_character` | `SQL_C_TYPE_TIMESTAMP` | `SQL_CHAR` | 19 / 0 | day 30 in February | `SQL_ERROR` / `22008` | host-local (SDK) |
+| `bind_parameter_input_date_structure_to_time_undefined` | `SQL_C_TYPE_DATE` | `SQL_TYPE_TIME` | 8 / 0 | 2024-02-29 | `SQL_ERROR` / `07006` | host-local (SDK) |
+| `bind_parameter_input_time_structure_to_date_undefined` | `SQL_C_TYPE_TIME` | `SQL_TYPE_DATE` | 10 / 0 | 10:30:00 | `SQL_ERROR` / `07006` | host-local (SDK) |
+| `bind_parameter_input_date_structure_to_integer_undefined` | `SQL_C_TYPE_DATE` | `SQL_INTEGER` | 10 / 0 | 2024-02-29 | `SQL_ERROR` / `07006` | host-local (SDK) |
+| `bind_parameter_input_double_decimal` | `SQL_C_DOUBLE` | `SQL_DECIMAL` | 6 / 2 | 1234.56 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_float_numeric` | `SQL_C_FLOAT` | `SQL_NUMERIC` | 6 / 2 | -1234.56 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_double_decimal_fraction_truncated` | `SQL_C_DOUBLE` | `SQL_DECIMAL` | 6 / 1 | 1234.56 | `SQL_SUCCESS_WITH_INFO` / `01S07` (or `SQL_SUCCESS`) | host-local (SDK) |
+| `bind_parameter_input_double_decimal_whole_digit_truncated` | `SQL_C_DOUBLE` | `SQL_DECIMAL` | 4 / 0 | 12345.0 | `SQL_ERROR` / `22003` | host-local (SDK) |
+| `bind_parameter_input_double_decimal_out_of_range` | `SQL_C_DOUBLE` | `SQL_DECIMAL` | 38 / 0 | `1e40` | `SQL_ERROR` / `22003` | host-local (SDK) |
+| `bind_parameter_input_double_interval_undefined` | `SQL_C_DOUBLE` | `SQL_INTERVAL_DAY` | 10 / 0 | 1234.56 | `SQL_ERROR` / `07006` | host-local (SDK) |
+| `bind_parameter_input_binary_binary` | `SQL_C_BINARY` | `SQL_BINARY` | 4 / 0 | 0x01020304 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_binary_varbinary` | `SQL_C_BINARY` | `SQL_VARBINARY` | 4 / 0 | 0x01020304 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_binary_character` | `SQL_C_BINARY` | `SQL_CHAR` | 4 / 0 | 0x01020304 | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_binary_integer` | `SQL_C_BINARY` | `SQL_INTEGER` | 4 / 0 | 4 bytes | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_binary_date` | `SQL_C_BINARY` | `SQL_TYPE_DATE` | 10 / 0 | 6 bytes | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_binary_timestamp` | `SQL_C_BINARY` | `SQL_TYPE_TIMESTAMP` | 23 / 0 | 16 bytes | `SQL_SUCCESS` | captured (SQL Server) |
+| `bind_parameter_input_binary_varbinary_too_long` | `SQL_C_BINARY` | `SQL_VARBINARY` | 2 / 0 | 4 bytes | `SQL_ERROR` / `22001` | host-local (SDK) |
+| `bind_parameter_input_binary_character_too_long` | `SQL_C_BINARY` | `SQL_CHAR` | 2 / 0 | 4 bytes | `SQL_ERROR` / `22001` | host-local (SDK) |
+| `bind_parameter_input_binary_integer_length_mismatch` | `SQL_C_BINARY` | `SQL_INTEGER` | 4 / 0 | 3 bytes | `SQL_ERROR` / `22003` | host-local (SDK) |
+| `bind_parameter_input_binary_date_length_mismatch` | `SQL_C_BINARY` | `SQL_TYPE_DATE` | 10 / 0 | 4 bytes | `SQL_ERROR` / `22003` | host-local (SDK) |
+| `bind_parameter_input_binary_guid_undefined` | `SQL_C_BINARY` | `SQL_GUID` | 16 / 0 | 16 bytes | `SQL_ERROR` / `07006` | host-local (SDK) |
+| `bind_parameter_input_numeric_decimal_deferred` | `SQL_C_NUMERIC` | `SQL_DECIMAL` | 6 / 2 | 12.34 | `SQL_ERROR` / `HYC00` | host-local (SDK) |
+| `bind_parameter_input_guid_character_deferred` | `SQL_C_GUID` | `SQL_CHAR` | 36 / 0 | a GUID | `SQL_ERROR` / `HYC00` | host-local (SDK) |
+| `bind_parameter_input_numeric_date_undefined` | `SQL_C_NUMERIC` | `SQL_TYPE_DATE` | 10 / 0 | 12.34 | `SQL_ERROR` / `07006` | host-local (SDK) |
+| `bind_parameter_input_guid_integer_undefined` | `SQL_C_GUID` | `SQL_INTEGER` | 10 / 0 | a GUID | `SQL_ERROR` / `07006` | host-local (SDK) |
+| `bind_parameter_input_data_at_execution_deferred` | `SQL_C_CHAR` | `SQL_VARCHAR` | 20 / 0 | indicator `SQL_DATA_AT_EXEC` | `SQL_ERROR` / `HYC00` | host-local (SDK) |
 
 `SQLNumParams` is host-local and counts the `?` parameter markers in the text a
 successful prepare stored, skipping string literals, quoted and bracketed
@@ -1025,6 +1467,15 @@ only on `return`.
   conformance file `test-harness/tests/statement_parameter_conversions.rs`; no
   replay filter applies. The file is the red-first contract: on the current
   tree every case fails `HYC00`, and it must pass once the conversion lands.
+- **Frozen C-to-SQL matrix (follow-up implementation slice).** The planned
+  `bind_parameter_input_*` scenarios under "Frozen C-to-SQL input-conversion
+  matrix" are not captured here and add no `ScenarioDefinition`,
+  `REQUIRED_SCENARIOS` entry, golden-list entry, or `PENDING_REPLAY` entry in
+  this slice. The follow-up implementation slice captures the 23
+  `captured (SQL Server)` success rows and asserts the 31 `host-local (SDK)`
+  rows in a direct SDK conformance test; each is classified flex/portable and is
+  expected golden once implemented, and a capture that contradicts the reference
+  becomes an explicit `PENDING_REPLAY` entry with the deviation recorded.
 - Assertions: direct return codes and `SQLSTATE`s; a successful conversion
   reaches the mock (a non-empty page, or the looked-up row for a scale-zero
   decimal), and a rejected conversion leaves the mock report file unchanged.
@@ -1175,10 +1626,13 @@ only on `return`.
   conversion, not the date.
 - **Remaining deferred conversions.** Date/time SQL targets (`SQL_TYPE_DATE`,
   `SQL_TYPE_TIME`, and the ODBC 2.x concise forms), binary values,
-  approximate-to-decimal, and data-at-execution stay `HYC00`; this slice changes
-  only character-to-exact-numeric and character-to-timestamp. The dated
-  `docs/deferred.md` entry for the conversion subset is addressed by this
-  slice; the architect closes it with the implementation.
+  approximate-to-decimal, and data-at-execution are still `HYC00` in the host.
+  This spec-only slice freezes their reference contract under "Frozen C-to-SQL
+  input-conversion matrix"; the follow-up implementation slice implements the
+  date/time, approximate-to-decimal, and binary rows, while `SQL_C_NUMERIC`,
+  `SQL_C_GUID`, interval types, and data-at-execution stay `HYC00` and every
+  undefined pair is `07006`. The dated `docs/deferred.md` entry for the
+  conversion subset is addressed by the follow-up implementation.
 - **Cross-implementation parameter gap.** The dated `docs/deferred.md` entry
   "No cross-implementation scenario binds a parameter — open" is addressed by
   this fixture and the `--parameters` tier; the architect closes it with the
