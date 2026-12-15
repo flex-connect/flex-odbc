@@ -5,8 +5,9 @@
 //! default C type. Every source family the appendix maps to a target this
 //! driver has not implemented is `HYC00`: `SQL_C_BINARY` accepts a binary
 //! source and reports `HYC00` for every other non-null family (character,
-//! exact and approximate numeric, bit, timestamp, and interval), because the
-//! appendix defines those pairs but this driver implements no byte layout.
+//! exact and approximate numeric, bit, date, time, timestamp, and interval),
+//! because the appendix defines those pairs but this driver implements no byte
+//! layout.
 //! `07006` remains for a source/target pair the appendix does not define; for
 //! `SQL_C_BINARY` that is unreachable on the representable standard families.
 //! Character targets apply the ODBC buffer-length rules here
@@ -146,8 +147,9 @@ fn default_c_type(type_code: i32) -> Option<i16> {
 /// Binary targets: raw binary data, or a GUID column's `SQLGUID` bytes.
 ///
 /// Every non-binary source family the driver represents (character, exact and
-/// approximate numeric, bit, timestamp, and interval) is `HYC00`: the appendix
-/// maps it to `SQL_C_BINARY`, but this driver implements no byte layout. A
+/// approximate numeric, bit, date, time, timestamp, and interval) is `HYC00`:
+/// the appendix maps it to `SQL_C_BINARY`, but this driver implements no byte
+/// layout. A
 /// pair the appendix does not define is `07006`; with the current value enum
 /// the only such arm is the defensive `SqlValue::Null` one, since the
 /// entrypoint handles NULL cells before conversion.
