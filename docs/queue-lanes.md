@@ -304,7 +304,7 @@ same temp-file-plus-move path as the runner. `-QueueNumber` is required only
 for `-SetLane`.
 
 ```powershell
-# Retry a blocked task.
+# Retry a blocked task; a done or claimed task is refused.
 .\scripts\queue-control.ps1 -Unblock 5-sqlgetcursornamew
 
 # Block a pending or blocked task with an operator reason; triage skips it.
