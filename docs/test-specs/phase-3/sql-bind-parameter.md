@@ -88,6 +88,26 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
 - *ParameterType* "must be one of the values listed in the SQL Data Types section of Appendix D ... This argument sets the SQL_DESC_TYPE, SQL_DESC_CONCISE_TYPE, and SQL_DESC_DATETIME_INTERVAL_CODE fields of the IPD."
 - "An application calls **SQLBindParameter** to bind each parameter marker in a SQL statement. Bindings remain in effect until the application calls **SQLBindParameter** again, calls **SQLFreeStmt** with the SQL_RESET_PARAMS option, or calls **SQLSetDescField** to set the SQL_DESC_COUNT header field of the APD to 0."
 
+### SQLBindParameter — ValueType datetime and interval rules
+
+Verbatim from the "*ValueType* Argument" section.
+
+- "If the *ValueType* argument is one of the interval data types, the
+  SQL_DESC_TYPE field of the *ParameterNumber* record of the APD is set to
+  SQL_INTERVAL, the SQL_DESC_CONCISE_TYPE field of the APD is set to the concise
+  interval data type, and the SQL_DESC_DATETIME_INTERVAL_CODE field of the
+  *ParameterNumber* record is set to a subcode for the specific interval data
+  type. ... The default interval leading precision (2) and default interval
+  seconds precision (6), as set in the SQL_DESC_DATETIME_INTERVAL_PRECISION and
+  SQL_DESC_PRECISION fields of the APD, respectively, are used for the data. ..."
+- "If the *ValueType* argument is one of the datetime data types, the
+  SQL_DESC_TYPE field of the *ParameterNumber* record of the APD is set to
+  SQL_DATETIME, the SQL_DESC_CONCISE_TYPE field of the *ParameterNumber* record
+  of the APD is set to the concise datetime C data type, and the
+  SQL_DESC_DATETIME_INTERVAL_CODE field of the *ParameterNumber* record is set to
+  a subcode for the specific datetime data type. (See [Appendix D: Data
+  Types](../appendixes/appendix-d-data-types).)"
+
 ### SQLBindParameter — InputOutputType values and combinations
 
 Verbatim from the "InputOutputType Argument" section (values abbreviated to their
@@ -1079,6 +1099,14 @@ Implemented pairs:
   `SQL_C_TIME`/`SQL_C_TIMESTAMP`, which map by argument position) to the
   date/time/timestamp and character targets.
 
+The ODBC 2.x temporal C identifiers are already accepted by the production
+path: the `3-sql-bind-parameter-input-conversion` dependency landed
+`is_known_c_type` (9/10/11), `c_type_size` (6/6/16), and the `source_family`
+mapping in `sdk/src/odbc/convert/`, and the FFI gate uses `is_known_c_type`, so
+`SQLBindParameter` accepts them today. This fixture freezes that acceptance;
+the coder adds only the regression tests named under "Frozen-matrix conformance
+cases" and no behavior change is expected.
+
 Deferred to `HYC00` (defined pairs this slice does not implement):
 
 - every defined `SQL_C_NUMERIC` pair;
@@ -1110,7 +1138,8 @@ matrix below is asserted in the direct SDK conformance test
 `test-harness/tests/statement_parameter_conversions.rs`, grouped by C-source
 family and state; every row is `host-local (SDK)` and mock-verified (a
 successful conversion reaches the mock, and a rejected one leaves the mock
-report file unchanged).
+report file unchanged), except the APD/descriptor row, which is
+`host-local (SDK unit)` and reads the descriptor host-locally without a frame.
 
 The rows are covered by these grouped tests:
 
@@ -1122,6 +1151,8 @@ The rows are covered by these grouped tests:
   (character sources);
 - `bind_parameter_temporal_structures_convert_to_temporal_and_character_targets`,
   `bind_parameter_odbc2_temporal_c_identifiers_share_the_temporal_rows`,
+  `bind_parameter_accepts_odbc2_temporal_c_types`,
+  `bind_parameter_apd_reports_odbc2_temporal_c_type_fields`,
   `bind_parameter_temporal_structures_with_invalid_values_are_22007`,
   `bind_parameter_temporal_structures_reject_datetime_overflow`,
   `bind_parameter_temporal_structures_to_character_reject_invalid_and_short_targets`,
@@ -1144,6 +1175,23 @@ The rows are covered by these grouped tests:
   `bind_parameter_data_at_execution_is_input_in_parts`, and
   `bind_parameter_data_at_execution_pair_check_precedes_the_deferred_c_type`
   (deferred/undefined precedence and data-at-execution).
+
+The six ODBC 2.x success rows are already asserted by
+`bind_parameter_odbc2_temporal_c_identifiers_share_the_temporal_rows` in
+`test-harness/tests/statement_parameter_conversions.rs` (green today); the coder
+extends that test with the undefined `SQL_C_DATE -> SQL_TYPE_TIME` `07006` pair.
+`bind_parameter_accepts_odbc2_temporal_c_types` and
+`bind_parameter_apd_reports_odbc2_temporal_c_type_fields` are new host unit
+tests in `sdk/src/odbc/ffi/statement.rs`; the first binds 9/10/11 successfully
+and keeps `HY003` for an identifier outside the known set, and the second reads
+the APD's `SQL_DESC_CONCISE_TYPE` (9/10/11) and `SQL_DESC_OCTET_LENGTH` (6/6/16)
+through `SQLGetDescField`. The reference's separate `SQL_DESC_TYPE` rule
+(`SQL_DATETIME` for a datetime *ValueType*) is a real gap recorded under
+"Conflicts / pending"; the row does not freeze the current concise-value answer
+as the expectation. 9/10/11 are inside `is_known_c_type`, so the
+`HY003` gate for an identifier outside the known set is unchanged; as
+`ParameterType` the same three values remain the already-accepted ODBC 2.x
+concise SQL types (`SQL_DATE`/`SQL_TIME`/`SQL_TIMESTAMP`).
 
 Binary-to-binary success (`SQL_C_BINARY -> SQL_BINARY`/`SQL_VARBINARY`/
 `SQL_LONGVARBINARY`) is covered by a host unit test in
@@ -1176,6 +1224,12 @@ cell the mock substitutes) and the binary-to-fixed-target round trip.
 | `bind_parameter_input_date_structure_to_character` | `SQL_C_TYPE_DATE` | `SQL_CHAR` | 10 / 0 | 2024-02-29 | `SQL_SUCCESS` | host-local (SDK) |
 | `bind_parameter_input_time_structure_to_character` | `SQL_C_TYPE_TIME` | `SQL_CHAR` | 8 / 0 | 10:30:00 | `SQL_SUCCESS` | host-local (SDK) |
 | `bind_parameter_input_timestamp_structure_to_character` | `SQL_C_TYPE_TIMESTAMP` | `SQL_CHAR` | 19 / 0 | 2024-02-29 10:30:00 | `SQL_SUCCESS` | host-local (SDK) |
+| `bind_parameter_input_odbc2_date_structure_to_date` | `SQL_C_DATE` (9) | `SQL_TYPE_DATE` | 10 / 0 | 2024-02-29 | `SQL_SUCCESS` | host-local (SDK) |
+| `bind_parameter_input_odbc2_time_structure_to_time` | `SQL_C_TIME` (10) | `SQL_TYPE_TIME` | 8 / 0 | 10:30:00 | `SQL_SUCCESS` | host-local (SDK) |
+| `bind_parameter_input_odbc2_timestamp_structure_to_timestamp` | `SQL_C_TIMESTAMP` (11) | `SQL_TYPE_TIMESTAMP` | 23 / 0 | 2024-02-29 10:30:00 | `SQL_SUCCESS` | host-local (SDK) |
+| `bind_parameter_input_odbc2_date_structure_to_character` | `SQL_C_DATE` (9) | `SQL_CHAR` | 10 / 0 | 2024-02-29 | `SQL_SUCCESS` | host-local (SDK) |
+| `bind_parameter_input_odbc2_time_structure_to_character` | `SQL_C_TIME` (10) | `SQL_CHAR` | 8 / 0 | 10:30:00 | `SQL_SUCCESS` | host-local (SDK) |
+| `bind_parameter_input_odbc2_timestamp_structure_to_character` | `SQL_C_TIMESTAMP` (11) | `SQL_CHAR` | 19 / 0 | 2024-02-29 10:30:00 | `SQL_SUCCESS` | host-local (SDK) |
 | `bind_parameter_input_date_structure_invalid` | `SQL_C_TYPE_DATE` | `SQL_TYPE_DATE` | 10 / 0 | month 13 | `SQL_ERROR` / `22007` | host-local (SDK) |
 | `bind_parameter_input_time_structure_invalid` | `SQL_C_TYPE_TIME` | `SQL_TYPE_TIME` | 8 / 0 | hour 24 | `SQL_ERROR` / `22007` | host-local (SDK) |
 | `bind_parameter_input_timestamp_structure_invalid` | `SQL_C_TYPE_TIMESTAMP` | `SQL_TYPE_TIMESTAMP` | 23 / 0 | day 30 in February | `SQL_ERROR` / `22007` | host-local (SDK) |
@@ -1188,6 +1242,8 @@ cell the mock substitutes) and the binary-to-fixed-target round trip.
 | `bind_parameter_input_date_structure_to_time_undefined` | `SQL_C_TYPE_DATE` | `SQL_TYPE_TIME` | 8 / 0 | 2024-02-29 | `SQL_ERROR` / `07006` | host-local (SDK) |
 | `bind_parameter_input_time_structure_to_date_undefined` | `SQL_C_TYPE_TIME` | `SQL_TYPE_DATE` | 10 / 0 | 10:30:00 | `SQL_ERROR` / `07006` | host-local (SDK) |
 | `bind_parameter_input_date_structure_to_integer_undefined` | `SQL_C_TYPE_DATE` | `SQL_INTEGER` | 10 / 0 | 2024-02-29 | `SQL_ERROR` / `07006` | host-local (SDK) |
+| `bind_parameter_input_odbc2_date_structure_to_time_undefined` | `SQL_C_DATE` (9) | `SQL_TYPE_TIME` | 8 / 0 | 2024-02-29 | `SQL_ERROR` / `07006` | host-local (SDK) |
+| `bind_parameter_apd_odbc2_temporal_c_type_fields` | `SQL_C_DATE` (9) / `SQL_C_TIME` (10) / `SQL_C_TIMESTAMP` (11) | APD record 1 (no SQL target) | — | — | `SQL_SUCCESS`; APD `SQL_DESC_CONCISE_TYPE` = 9/10/11 and `SQL_DESC_OCTET_LENGTH` = 6/6/16 (`SQL_DESC_TYPE`/`SQL_DESC_DATETIME_INTERVAL_CODE` are the separate gap in "Conflicts / pending") | host-local (SDK unit) |
 | `bind_parameter_input_double_decimal` | `SQL_C_DOUBLE` | `SQL_DECIMAL` | 6 / 2 | 1234.56 | `SQL_SUCCESS` | host-local (SDK) |
 | `bind_parameter_input_float_numeric` | `SQL_C_FLOAT` | `SQL_NUMERIC` | 6 / 2 | -1234.56 | `SQL_SUCCESS` | host-local (SDK) |
 | `bind_parameter_input_double_decimal_fraction_truncated` | `SQL_C_DOUBLE` | `SQL_DECIMAL` | 6 / 1 | 1234.56 | `SQL_SUCCESS_WITH_INFO` / `01S07` (or `SQL_SUCCESS`) | host-local (SDK) |
@@ -1812,6 +1868,28 @@ only on `return`.
   conversion module because the mock and samples do not model binary parameter
   literals; the direct SDK test covers binary-to-character and binary-to-fixed
   targets.
+- **ODBC 2.x temporal C identifiers (regression fixture, 2026-12-15).**
+  `SQL_C_DATE` (9), `SQL_C_TIME` (10), and `SQL_C_TIMESTAMP` (11) are accepted
+  as `ValueType` by the production path landed with
+  `3-sql-bind-parameter-input-conversion` (`is_known_c_type`, `c_type_size`,
+  and `source_family`), so this fixture freezes that contract and the coder
+  changes no behavior. No SQL Server capture is added or allowed (SQLSRV32
+  rejects the date/time parameter targets, recorded above); no
+  `ScenarioDefinition`, `REQUIRED_SCENARIOS` entry, capture file, golden-list
+  entry, or `PENDING_REPLAY` entry is added. The rows are host-local direct SDK
+  assertions: the six success rows already pass in
+  `bind_parameter_odbc2_temporal_c_identifiers_share_the_temporal_rows`, the
+  coder adds the undefined `SQL_C_DATE -> SQL_TYPE_TIME` `07006` assertion to
+  that test, and the APD row is asserted by the new
+  `bind_parameter_accepts_odbc2_temporal_c_types` and
+  `bind_parameter_apd_reports_odbc2_temporal_c_type_fields` unit tests in
+  `sdk/src/odbc/ffi/statement.rs`. Outcome: every row is `host-local (SDK)` /
+  `host-local (SDK unit)` and green on the current tree once the test code is
+  added; replay classification does not apply because none is a captured
+  `ScenarioDefinition`. The APD row asserts only the two green reference-correct
+  fields; the `SQL_DESC_TYPE`/`SQL_DESC_DATETIME_INTERVAL_CODE` reference rule
+  is the separate real gap under "Conflicts / pending", not part of this
+  fixture.
 - Assertions: direct return codes and `SQLSTATE`s; a successful conversion
   reaches the mock (a non-empty page, or the looked-up row for a scale-zero
   decimal), and a rejected conversion leaves the mock report file unchanged.
@@ -1846,6 +1924,27 @@ only on `return`.
   source does not support, so the rejection is SQLSRV32's limitation; the host
   implements both pairs. The scenarios stop at the failed
   bind and are `PENDING_REPLAY`; `docs/deferred.md` records the limitation.
+- **The ODBC 2.x temporal C identifiers are accepted, but the APD
+  `SQL_DESC_TYPE` rule is a real gap.** The `ValueType` section says verbatim:
+  "If the *ValueType* argument is one of the datetime data types, the
+  SQL_DESC_TYPE field of the *ParameterNumber* record of the APD is set to
+  SQL_DATETIME, the SQL_DESC_CONCISE_TYPE field of the *ParameterNumber* record
+  of the APD is set to the concise datetime C data type, and the
+  SQL_DESC_DATETIME_INTERVAL_CODE field of the *ParameterNumber* record is set to
+  a subcode for the specific datetime data type." The host currently reports the
+  concise value for `SQL_DESC_TYPE` on the APD through `SQLGetDescField` (so
+  9/10/11) and that path answers `HY091` for
+  `SQL_DESC_DATETIME_INTERVAL_CODE`; the same `SQLGetDescField` path already
+  returns 91/92/93 for the 3.x identifiers. `SQLGetDescRec` is closer but still
+  treats 9/10/11 as non-datetime (`ColumnFamily::of` and
+  `derived_datetime_interval_code` know only 91/92/93, so `TypePtr` is 9/10/11
+  and `SubTypePtr` is 0). This fixture therefore freezes only
+  `SQL_DESC_CONCISE_TYPE` = 9/10/11 and `SQL_DESC_OCTET_LENGTH` = 6/6/16 as the
+  green regression row; the `SQL_DESC_TYPE` = `SQL_DATETIME` +
+  `SQL_DESC_DATETIME_INTERVAL_CODE` rule is a separate decision (implement it,
+  which should reconcile the 3.x `SQLGetDescField` answer too, or defer it with
+  a `docs/deferred.md` entry). It is a host-versus-reference gap, not a capture
+  deviation, so no `PENDING_REPLAY` entry or baseline change applies.
 - **Bound-value execute captures the mock cannot model.** The mock sidecar
   models only the `customer_id = ?` literal lookup. A text-equality predicate,
   a temporal predicate, and the `{call}` procedure (whose output is the
