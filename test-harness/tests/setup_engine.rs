@@ -6,13 +6,16 @@
 //! a real DSN.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use flex_odbc::platform::registry as platform_registry;
+use flex_odbc::setup_engine::dialog::ScriptedEnumerator;
 use flex_odbc::setup_engine::engine::{
     DialogOutcome, EngineError, Mode, Outcome, ProblemKind, RunOptions, ScriptedDialog, SetupEngine,
 };
+use flex_odbc::setup_engine::enumerate::EnumerateOutcome;
 use flex_odbc::setup_engine::provider::{ProviderError, SetupProvider};
 use flex_odbc::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 use flex_odbc_test_support::EnvGuard;
@@ -40,6 +43,11 @@ fn quoted_stub() -> String {
 
 fn provider(mode: &str) -> SetupProvider {
     SetupProvider::from_command(&format!("{} --mode {mode}", quoted_stub()))
+        .expect("the stub provider command")
+}
+
+fn provider_with_args(arguments: &str) -> SetupProvider {
+    SetupProvider::from_command(&format!("{} {arguments}", quoted_stub()))
         .expect("the stub provider command")
 }
 
@@ -375,6 +383,183 @@ fn provider_request_carries_dsn_scope_and_hwnd_end_to_end() {
     );
     assert!(
         ini.read_dsn_in(Scope::User, "SystemSales")
+            .expect("read")
+            .is_none()
+    );
+}
+
+/// A unique path under the process temp directory; the caller removes it.
+fn temp_path(tag: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    std::env::temp_dir().join(format!(
+        "flex-odbc-{tag}-{}-{}.json",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// The enumeration the stub provider echoed from its re-invocation request.
+fn echoed_enumeration(outcome: &Outcome) -> serde_json::Value {
+    let Outcome::Saved { diagnostics, .. } = outcome else {
+        panic!("expected Saved, got {outcome:?}");
+    };
+    assert_eq!(diagnostics.len(), 1, "one echo diagnostic: {diagnostics:?}");
+    assert_eq!(diagnostics[0].severity, "info");
+    serde_json::from_str(&diagnostics[0].message).expect("the echoed enumeration JSON")
+}
+
+#[test]
+fn provider_enumerate_action_returns_names_on_reinvocation() {
+    let (ini, _root, _env) = fixture();
+    let engine = engine("enumerate-databases");
+    let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Enumerated {
+        names: vec!["Sales".to_owned(), "Warehouse".to_owned()],
+        truncated: false,
+    }]);
+    let mut options = add_options("Sales");
+    options.explicit = values(&[("Server", "db")]);
+
+    let outcome = engine
+        .run_with_enumerator(&ini, &options, None, &mut enumerator)
+        .expect("run");
+    let echoed = echoed_enumeration(&outcome);
+    assert_eq!(echoed["supported"], true);
+    assert_eq!(echoed["scope"], "databases");
+    assert_eq!(echoed["names"], serde_json::json!(["Sales", "Warehouse"]));
+    assert_eq!(echoed["truncated"], false);
+    assert_eq!(echoed["diagnostics"], serde_json::json!([]));
+    assert_eq!(enumerator.observed().len(), 1, "one host service call");
+    assert!(
+        ini.read_dsn_in(Scope::User, "Sales")
+            .expect("read")
+            .is_some()
+    );
+}
+
+#[test]
+fn provider_unsupported_is_supported_false_with_no_diagnostics() {
+    let (ini, _root, _env) = fixture();
+    let engine = engine("enumerate-unsupported");
+    let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Unsupported]);
+    let mut options = add_options("Sales");
+    options.explicit = values(&[("Server", "db")]);
+
+    let outcome = engine
+        .run_with_enumerator(&ini, &options, None, &mut enumerator)
+        .expect("run");
+    let echoed = echoed_enumeration(&outcome);
+    assert_eq!(echoed["supported"], false);
+    assert_eq!(echoed["scope"], "databases");
+    assert_eq!(echoed["names"], serde_json::json!([]));
+    assert_eq!(echoed["truncated"], false);
+    assert_eq!(echoed["diagnostics"], serde_json::json!([]));
+    assert_eq!(enumerator.observed().len(), 1);
+}
+
+#[test]
+fn provider_failed_enumeration_carries_diagnostics() {
+    let (ini, _root, _env) = fixture();
+    let engine = engine("enumerate-failed");
+    let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Failed {
+        sql_state: Some("08001".to_owned()),
+        message: "connection refused".to_owned(),
+    }]);
+    let mut options = add_options("Sales");
+    options.explicit = values(&[("Server", "db")]);
+
+    let outcome = engine
+        .run_with_enumerator(&ini, &options, None, &mut enumerator)
+        .expect("run");
+    let echoed = echoed_enumeration(&outcome);
+    assert_eq!(echoed["supported"], true);
+    assert_eq!(echoed["names"], serde_json::json!([]));
+    assert_eq!(echoed["truncated"], false);
+    let diagnostics = echoed["diagnostics"].as_array().expect("diagnostics");
+    assert_eq!(diagnostics.len(), 1, "one enumeration diagnostic");
+    let message = diagnostics[0]["message"].as_str().expect("message");
+    assert!(message.contains("08001"), "{message}");
+    assert!(message.contains("connection refused"), "{message}");
+    assert_eq!(enumerator.observed().len(), 1);
+    // An enumeration failure is informational: the dialog still saves.
+    assert!(
+        ini.read_dsn_in(Scope::User, "Sales")
+            .expect("read")
+            .is_some()
+    );
+}
+
+#[test]
+fn provider_without_enumerate_action_is_unchanged() {
+    let (ini, _root, _env) = fixture();
+    let recorded = temp_path("provider-request");
+    let engine = engine_with(provider_with_args(&format!(
+        "--mode ok --record-request \"{}\"",
+        recorded.display()
+    )));
+    // An empty script fails closed, so any host service call is a defect.
+    let mut enumerator = ScriptedEnumerator::new([]);
+    let mut options = add_options("Sales");
+    options.explicit = values(&[("Server", "db")]);
+
+    let outcome = engine
+        .run_with_enumerator(&ini, &options, None, &mut enumerator)
+        .expect("run");
+    assert!(matches!(outcome, Outcome::Saved { .. }));
+    assert!(
+        enumerator.observed().is_empty(),
+        "a provider that never asks performs no enumeration"
+    );
+
+    let request: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&recorded).expect("the recorded provider request"))
+            .expect("request JSON");
+    let mut keys: Vec<&str> = request
+        .as_object()
+        .expect("the request is an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "contract",
+            "driver",
+            "dsn",
+            "enumeration",
+            "flags",
+            "hwnd",
+            "mode",
+            "retry",
+            "schema",
+            "scope",
+            "secret_keys",
+            "values"
+        ],
+        "the pre-change request shape plus the optional enumeration field"
+    );
+    assert_eq!(request["enumeration"], serde_json::Value::Null);
+    let _ = std::fs::remove_file(&recorded);
+}
+
+#[test]
+fn provider_enumerate_without_a_scope_is_a_provider_error() {
+    let (ini, _root, _env) = fixture();
+    let engine = engine("enumerate-no-scope");
+    let mut enumerator = ScriptedEnumerator::new([]);
+    let mut options = add_options("Sales");
+    options.explicit = values(&[("Server", "db")]);
+
+    assert!(matches!(
+        engine.run_with_enumerator(&ini, &options, None, &mut enumerator),
+        Err(EngineError::Provider(_))
+    ));
+    assert!(
+        enumerator.observed().is_empty(),
+        "a malformed action runs no probe"
+    );
+    assert!(
+        ini.read_dsn_in(Scope::User, "Sales")
             .expect("read")
             .is_none()
     );

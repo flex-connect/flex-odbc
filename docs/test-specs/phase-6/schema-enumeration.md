@@ -516,7 +516,7 @@ test may be split further but the named test must exist and pass.
 | `status_text_never_contains_a_value_or_secret` | the inline text is value-free |
 | `save_after_enumeration_is_unchanged` | terminal action and persisted values identical |
 
-### Setup-engine provider loop — `sdk/src/setup_engine/engine.rs` (`#[cfg(test)]`)
+### Setup-engine provider loop — `test-harness/tests/setup_engine.rs` (the prompt and `ConfigDSN` mappings live in `test-harness/tests/connection_driver_connect_prompt.rs` and `setup_config_dsn.rs`; the sdk crate cannot spawn the stub provider binary)
 
 | Test | Proves |
 |---|---|
@@ -575,6 +575,15 @@ like every other request so the no-probe tests can assert a zero count.
 - `PENDING_REPLAY` entries this spec adds or removes: none.
 - Classification: every scenario is a host-internal unit test or a mock-sidecar
   wire test. None is `replay == "flex"` or `portability == "portable"`.
+- Slice-4 provider-loop tests: `provider_enumerate_action_returns_names_on_reinvocation`,
+  `provider_unsupported_is_supported_false_with_no_diagnostics`,
+  `provider_failed_enumeration_carries_diagnostics`,
+  `provider_without_enumerate_action_is_unchanged` (stub-provider engine tests),
+  `provider_enumerate_round_trip_cap_is_im008` (prompt),
+  `provider_enumerate_round_trip_cap_is_installer_error_for_configdsn`
+  (`ConfigDSN`), plus the `enumerate-no-scope` and direct provider-protocol
+  coverage: each is `replay = none`, `portability = none`, and drives the stub
+  provider with no baseline or `PENDING_REPLAY` entry.
 - Assertions: direct Rust assertions on `EnumerateOutcome`,
   `EnumerationStatus`, the provider request/response JSON, and
   `MOCK_SIDECAR_REPORT` frame counts; no UI automation (ADR 0005 §11).
