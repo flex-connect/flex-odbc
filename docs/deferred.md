@@ -2429,9 +2429,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLPrepare (Phase 0)
 
-### 2026-12-02 — Parameter markers are captured; bind/execute stays mock-verified — open
+### 2026-12-02 — Parameter markers are captured; bind/execute capture landed (2026-12-15) — sidecar-dependent `07002` open
 - Found by: tester, while capturing `SQLPrepare` (Phase 0)
-- Observed (updated 2026-12-11): the Phase 0 marker fixture
+- Observed (updated 2026-12-15): the Phase 0 marker fixture
   (`docs/test-specs/phase-0/sql-prepare.md`) captures seven scenarios through
   `odbc32.dll` against SQL Server. `SQLPrepare` succeeds with markers;
   `SQLNumParams` reports 1 for `customer_id = ?`, 3 for three markers, and 0
@@ -2455,16 +2455,21 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   reads data-source-defined IPD values and lists `07009` past the markers; the
   [SQLExecDirect reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecdirect-function?view=sql-server-ver17)
   lists `07002` for fewer bound parameters than markers.
-- Remaining gap: there is no SQL Server capture of `SQLBindParameter` or
-  `SQLExecute` with bound values; the binding and conversion expectations stay
-  reference-derived and mock-verified
-  (`docs/test-specs/phase-3/sql-bind-parameter.md`). The host does not itself
-  reject a marker/binding count mismatch: it sends the APD snapshot and relies
-  on the sidecar for the SQL Server driver's `07002`, so a sidecar that does
-  not count markers would not reproduce the captured error.
-- Status: open for the `SQLBindParameter`/`SQLExecute` capture and the
-  sidecar-dependent `07002`; the marker-count, describe, and unbound-marker
-  evidence is captured and the host parser matches it.
+- Resolved (2026-12-15, task `3-sql-bind-parameter-execute-capture`):
+  `docs/test-specs/phase-3/sql-bind-parameter.md` now carries thirteen
+  `SQLBindParameter`+`SQLExecute` scenarios captured through `odbc32.dll`
+  against SQL Server with real bound values (character/numeric/approximate,
+  NULL, and a procedure input/output and output write-back). Six replay green
+  against the mock; seven are `PENDING_REPLAY` with the reasons recorded in
+  the spec.
+- Remaining gap: the host does not itself reject a marker/binding count
+  mismatch: it sends the APD snapshot and relies on the sidecar for the SQL
+  Server driver's `07002`, so a sidecar that does not count markers would not
+  reproduce the captured error. The successful and NULL bindings are captured;
+  no capture exercises the count-mismatch `07002` against a sidecar that does
+  not count markers.
+- Status: the `SQLBindParameter`/`SQLExecute` capture is resolved; the
+  sidecar-dependent `07002` remains open.
 
 ### 2026-12-02 — Server-side prepare validation is deferred to SQLExecute — open
 - Found by: tester, while capturing `prepare_invalid_sql` and
@@ -3164,6 +3169,56 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   documented capture deviation below.
 - Needed: the ODBC 3.8 streamed parameter kinds still return `HYC00`; they are
   a separate surface from data-at-execution.
+
+### 2026-12-15 — SQLSRV32 rejects the SQL_TYPE_DATE/SQL_TYPE_TIME parameter targets with HYC00 — open (capture limitation)
+- Found by: tester, while capturing `SQLBindParameter`+`SQLExecute` bound
+  values (task `3-sql-bind-parameter-execute-capture`)
+- Observed: `SQLBindParameter` with `SQL_C_TYPE_DATE` to `SQL_TYPE_DATE` (91)
+  and `SQL_C_TYPE_TIME` to `SQL_TYPE_TIME` (92) returns `SQL_ERROR`/`HYC00`
+  ("Optional feature not implemented") from `SQLSRV32.DLL` 10.00.26100. The
+  ODBC 2.x concise spellings `SQL_DATE` (9) and `SQL_TIME` (10) are rejected
+  the same way. `SQL_C_TYPE_DATE` to `SQL_TYPE_TIMESTAMP` (93) binds and
+  executes (`bind_parameter_execute_date_to_timestamp`, Alice's date-cast row).
+- Expected: the
+  [SQLBindParameter reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
+  lists neither `HYC00` nor a failure for a valid ODBC 3.x SQL type; `HY004`
+  applies only to an invalid or unsupported data source type. The host's
+  C-to-SQL matrix implements both pairs and returns `SQL_SUCCESS`, and
+  `docs/test-specs/phase-3/sql-bind-parameter.md` records both as host-local
+  SDK expectations.
+- Resolution: none needed in the host. The two scenarios
+  (`bind_parameter_execute_date`, `bind_parameter_execute_time`) stop at the
+  failed bind and are `PENDING_REPLAY` because the host succeeds where the
+  capture errors; the paired `SQL_TYPE_TIMESTAMP` capture covers the temporal
+  execute path.
+- Remaining gap: no SQL Server capture exists for a successful bind/execute of
+  the `SQL_TYPE_DATE`/`SQL_TYPE_TIME` parameter targets; the legacy capture
+  driver cannot produce one.
+- Status: open as a documented capture limitation.
+
+### 2026-12-15 — Bound-value execute captures need mock-sidecar query modeling — open
+- Found by: tester, while reconciling the new `SQLBindParameter`+`SQLExecute`
+  captures with the replay
+- Observed: six of the thirteen new scenarios replay green
+  (`bind_parameter_execute_character_integer`, `_integer`, `_double`,
+  `_double_to_decimal`, `_float`, `_null`). The mock sidecar models only the
+  `select name from customers where customer_id = ?` literal lookup, so the
+  remaining seven fail replay:
+  - `_character_varchar` uses a `name = ?` predicate the mock does not model;
+  - `_timestamp` uses `created_at = ?` and `_date_to_timestamp` a date cast,
+    neither modeled;
+  - `_input_output_value` and `_output_value` call
+    `{call usp_parameter_echo(?, ?)}`; the mock does not model the call and
+    returns deterministic output parameters (`40 + parameter`) instead of the
+    procedure's value;
+  - `_date` and `_time` are the SQLSRV32 `HYC00` deviation above.
+- Expected: the reference and the host bind and execute these values; the
+  capture asserts the observed rows and output write-backs.
+- Needed: extend the mock's modeled statements with an equality predicate on a
+  text column and a temporal predicate, and with a procedure call that echoes
+  its input into an output parameter, so the replay can assert these captures.
+  The scenarios stay `PENDING_REPLAY` until then.
+- Status: open, mock-sidecar replay coverage.
 
 ### 2026-12-11 — SQLBindParameter validates DecimalDigits/ColumnSize where the reference ignores them — resolved (2026-12-12, task `3-sql-bind-parameter-validation-scope`)
 - Found by: tester, reconciling the SQL Server capture

@@ -89,10 +89,13 @@ internal static class Odbc
     internal const short SQL_DECIMAL = 3;
     internal const short SQL_INTEGER = 4;
     internal const short SQL_NUMERIC = 2;
+    internal const short SQL_REAL = 7;
     internal const short SQL_VARBINARY = -3;
     internal const short SQL_LONGVARCHAR = -1;
     internal const short SQL_DOUBLE = 8;
     internal const short SQL_VARCHAR = 12;
+    internal const short SQL_TYPE_DATE = 91;
+    internal const short SQL_TYPE_TIME = 92;
     internal const short SQL_TYPE_TIMESTAMP = 93;
     internal const short SQL_INTERVAL_YEAR = 101;
     internal const short SQL_BIT = -7;

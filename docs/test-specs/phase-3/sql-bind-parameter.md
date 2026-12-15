@@ -1101,15 +1101,15 @@ enters the same family check at the final `SQLParamData`, so a DAE
 
 ### Frozen-matrix conformance cases
 
-This slice adds no SQL Server capture. The capture tool never executes a
-parameterized statement, so execute-time conversion outcomes cannot be captured.
-The frozen matrix below is asserted in the direct SDK conformance test
+Until 2026-12-15 the capture tool never
+executed a parameterized statement; the bound-value execute capture now pins
+the character, numeric, approximate, NULL, and date-to-timestamp success paths
+against SQL Server (see "Captured SQL Server scenarios"). The remaining frozen
+matrix below is asserted in the direct SDK conformance test
 `test-harness/tests/statement_parameter_conversions.rs`, grouped by C-source
 family and state; every row is `host-local (SDK)` and mock-verified (a
 successful conversion reaches the mock, and a rejected one leaves the mock
-report file unchanged). This slice adds no `ScenarioDefinition`, no
-`REQUIRED_SCENARIOS` entry, no golden-list or `PENDING_REPLAY` entry, and no
-baseline change.
+report file unchanged).
 
 The rows are covered by these grouped tests:
 
@@ -1528,6 +1528,19 @@ the scenario matched it, SQLSTATE.
 | `bind_parameter_unknown_value_type` | flex / dm | `SQL_ERROR` / `HY003` (DM) | not replayed |
 | `bind_parameter_negative_buffer_length` | flex / dm | `SQL_ERROR` / `HY090` (DM) | not replayed |
 | `bind_parameter_null_value_and_indicator` | flex / dm | `SQL_ERROR` / `HY009` (DM) | not replayed |
+| `bind_parameter_execute_character_integer` | flex / portable | `SQL_SUCCESS`; `SQL_C_CHAR` `"3"` bound as `SQL_INTEGER` executes and fetches `Carol` (indicator 5) | golden |
+| `bind_parameter_execute_character_varchar` | flex / portable | `SQL_SUCCESS`; `SQL_C_CHAR` `"Alice"` bound as `SQL_VARCHAR(5)` executes and fetches `Alice` (indicator 5) | `PENDING_REPLAY` (mock modeling) |
+| `bind_parameter_execute_integer` | flex / portable | `SQL_SUCCESS`; `SQL_C_SLONG` 3 bound as `SQL_INTEGER` executes and fetches `Carol` (indicator 5) | golden |
+| `bind_parameter_execute_double` | flex / portable | `SQL_SUCCESS`; `SQL_C_DOUBLE` 3.0 bound as `SQL_DOUBLE` executes and fetches `Carol` | golden |
+| `bind_parameter_execute_double_to_decimal` | flex / portable | `SQL_SUCCESS`; `SQL_C_DOUBLE` 3.4 bound as `SQL_DECIMAL(10,0)` truncates to 3 and fetches `Carol` | golden |
+| `bind_parameter_execute_float` | flex / portable | `SQL_SUCCESS`; `SQL_C_FLOAT` 3.0 bound as `SQL_REAL` executes and fetches `Carol` | golden |
+| `bind_parameter_execute_timestamp` | flex / portable | `SQL_SUCCESS`; `SQL_C_TYPE_TIMESTAMP` 2023-01-15 10:30:00 bound as `SQL_TYPE_TIMESTAMP` executes and fetches `Alice` | `PENDING_REPLAY` (mock modeling) |
+| `bind_parameter_execute_date` | flex / portable | `SQL_ERROR` / `HYC00` at bind for `SQL_C_TYPE_DATE` → `SQL_TYPE_DATE` (SQLSRV32 limitation); the capture stops there | `PENDING_REPLAY` (capture deviation) |
+| `bind_parameter_execute_time` | flex / portable | `SQL_ERROR` / `HYC00` at bind for `SQL_C_TYPE_TIME` → `SQL_TYPE_TIME` (SQLSRV32 limitation); the capture stops there | `PENDING_REPLAY` (capture deviation) |
+| `bind_parameter_execute_date_to_timestamp` | flex / portable | `SQL_SUCCESS`; `SQL_C_TYPE_DATE` 2023-01-15 bound as `SQL_TYPE_TIMESTAMP` executes and fetches `Alice` | `PENDING_REPLAY` (mock modeling) |
+| `bind_parameter_execute_null` | flex / portable | `SQL_SUCCESS`; a NULL `SQL_INTEGER` binding executes, `customer_id = NULL` matches no row, fetch `SQL_NO_DATA` | golden |
+| `bind_parameter_execute_input_output_value` | flex / portable | `SQL_SUCCESS`; `SQL_PARAM_INPUT_OUTPUT` parameter 2 against `usp_parameter_echo` returns 4 (`04000000`, indicator 4) | `PENDING_REPLAY` (mock modeling) |
+| `bind_parameter_execute_output_value` | flex / portable | `SQL_SUCCESS`; `SQL_PARAM_OUTPUT` parameter 2 against `usp_parameter_echo` returns 4 (`04000000`, indicator 4) | `PENDING_REPLAY` (mock modeling) |
 
 The `connect` setup step in every scenario returns `SQL_SUCCESS_WITH_INFO` with
 the SQL Server `01000` informational records; it is `role: "setup"` and matched
@@ -1605,10 +1618,22 @@ only on `return`.
 | `SQL_C_CHAR` invalid timestamp text (`"not-a-timestamp"`, `"2024/02/29 10:30:00"`, `"2024-02-29T10:30:00"`) | `SQL_ERROR` | `22018` | not a valid timestamp/date/time literal, before the round trip |
 | `SQL_C_CHAR` invalid calendar text (`"2024-02-30 10:30:00"`, `"2024-13-01 00:00:00"`, `"2024-02-29 24:00:00"`, `"2024-02-29 10:60:00"`) | `SQL_ERROR` | `22018` | not a valid literal; the character table has no separate calendar SQLSTATE |
 | `SQL_C_WCHAR` `"3"` / `"3.56"` / `"2024-02-29 10:30:00"` / `"2024/02/29 10:30:00"` | as `SQL_C_CHAR` | as `SQL_C_CHAR` | wide parity: success, `22001`, and `22018` |
+| `SQL_C_CHAR` `"3"` bound as `SQL_INTEGER`, execute, fetch, `SQLGetData(SQL_C_CHAR)` | `SQL_SUCCESS`; text `Carol`, indicator 5 | — | bound-value execute lookup (captured) |
+| `SQL_C_CHAR` `"Alice"` bound as `SQL_VARCHAR(5)`, execute, fetch | `SQL_SUCCESS`; text `Alice`, indicator 5 | — | character target stays text (captured) |
+| `SQL_C_SLONG` 3 bound as `SQL_INTEGER`, execute, fetch | `SQL_SUCCESS`; text `Carol`, indicator 5 | — | integer input (captured) |
+| `SQL_C_DOUBLE` 3.0 bound as `SQL_DOUBLE`, execute, fetch | `SQL_SUCCESS`; text `Carol` | — | approximate to approximate (captured) |
+| `SQL_C_DOUBLE` 3.4 bound as `SQL_DECIMAL(10,0)`, execute, fetch | `SQL_SUCCESS`; text `Carol` | — | approximate to exact truncates the fraction (captured) |
+| `SQL_C_FLOAT` 3.0 bound as `SQL_REAL`, execute, fetch | `SQL_SUCCESS`; text `Carol` | — | float to REAL (captured) |
+| `SQL_C_TYPE_TIMESTAMP` 2023-01-15 10:30:00 bound as `SQL_TYPE_TIMESTAMP`, execute, fetch | `SQL_SUCCESS`; text `Alice` | — | timestamp target (captured) |
+| `SQL_C_TYPE_DATE` bound as `SQL_TYPE_DATE` / `SQL_C_TYPE_TIME` bound as `SQL_TYPE_TIME` | `SQL_ERROR` | `HYC00` | captured SQLSRV32 driver limitation; the host binds successfully (deviation) |
+| `SQL_C_TYPE_DATE` 2023-01-15 bound as `SQL_TYPE_TIMESTAMP`, execute, fetch | `SQL_SUCCESS`; text `Alice` | — | the temporal pair SQLSRV32 supports (captured) |
+| `SQL_C_SLONG` NULL (`SQL_NULL_DATA`) bound as `SQL_INTEGER`, execute, fetch | `SQL_SUCCESS`; `SQL_NO_DATA` | — | a NULL parameter matches no row (captured) |
+| `SQL_PARAM_INPUT_OUTPUT` / `SQL_PARAM_OUTPUT` parameter 2 on `{call usp_parameter_echo(?, ?)}`, execute | `SQL_SUCCESS`; output value 4, indicator 4 | — | real procedure write-back (captured) |
 
 ## Replay plan
 
-- **Parameter-capture fixture commit.** The 22 captured scenarios are in
+- **Parameter-capture fixture commit.** The 35 captured scenarios (22 bind
+  scenarios plus 13 execute scenarios) are in
   `function-baselines.json` and `REQUIRED_SCENARIOS`
   (`test-harness/src/function_baselines.rs`). The harness `DriverApi.bind_parameter`
   wrapper and the replay mapping in
@@ -1641,6 +1666,42 @@ only on `return`.
 | `bind_parameter_unknown_value_type` | flex / dm | not replayed |
 | `bind_parameter_negative_buffer_length` | flex / dm | not replayed |
 | `bind_parameter_null_value_and_indicator` | flex / dm | not replayed |
+| `bind_parameter_execute_character_integer` | flex / portable | green in the golden set |
+| `bind_parameter_execute_integer` | flex / portable | green in the golden set |
+| `bind_parameter_execute_double` | flex / portable | green in the golden set |
+| `bind_parameter_execute_double_to_decimal` | flex / portable | green in the golden set |
+| `bind_parameter_execute_float` | flex / portable | green in the golden set |
+| `bind_parameter_execute_null` | flex / portable | green in the golden set |
+| `bind_parameter_execute_character_varchar` | flex / portable | `PENDING_REPLAY`: the mock does not model the `name = ?` predicate |
+| `bind_parameter_execute_timestamp` | flex / portable | `PENDING_REPLAY`: the mock does not model the `created_at = ?` predicate |
+| `bind_parameter_execute_date_to_timestamp` | flex / portable | `PENDING_REPLAY`: the mock does not model the date-cast predicate |
+| `bind_parameter_execute_date` | flex / portable | `PENDING_REPLAY`: SQLSRV32 `HYC00` at bind, host `SQL_SUCCESS` (capture deviation) |
+| `bind_parameter_execute_time` | flex / portable | `PENDING_REPLAY`: SQLSRV32 `HYC00` at bind, host `SQL_SUCCESS` (capture deviation) |
+| `bind_parameter_execute_input_output_value` | flex / portable | `PENDING_REPLAY`: the mock does not model the `{call}` procedure and returns `40 + n` output parameters |
+| `bind_parameter_execute_output_value` | flex / portable | `PENDING_REPLAY`: same `{call}`/output-value gap |
+
+- **Bound-value execute capture (2026-12-15, task
+  `3-sql-bind-parameter-execute-capture`).** Thirteen scenarios in
+  `Scenarios.Bind` prepare, bind a real typed C value, execute, and fetch or
+  read the output write-back. `ScenarioContext` gains typed value seeding
+  (`textValue`/`typedIntegerValue`/`doubleValue`/`floatValue`/`dateValue`/
+  `timeValue`/`timestampValue`), an `inputOutputType` bind, and a `readOutputs`
+  execute hook; `Odbc32` gains `SQL_REAL`, `SQL_TYPE_DATE`, `SQL_TYPE_TIME`.
+  The replay mapping builds a `ParameterBinding` from the captured
+  `typedValue` (new `float`/`date`/`time` variants and `input_output_type` in
+  `parameter_baselines.rs`) and reads the execute write-back through the new
+  `DriverApi.parameter_output`. Six replay green and are added to the pinned
+  golden list; the seven in the table above are added to `PENDING_REPLAY`.
+  The `SQL_TYPE_DATE`/`SQL_TYPE_TIME` bind rejection is a documented SQLSRV32
+  limitation (`docs/deferred.md`), not a host expectation.
+  Reconciliation against the frozen matrix: the character-to-`SQL_INTEGER`
+  `"3"` success, the approximate-to-approximate `3.0`, the approximate-to-exact
+  truncation `3.4 → 3`, the float-to-`SQL_REAL`, the NULL binding, and the
+  date-structure-to-`SQL_TYPE_TIMESTAMP` capture all agree with their
+  `SQL_SUCCESS` rows. The only disagreement is the `SQL_C_TYPE_DATE`/
+  `SQL_C_TYPE_TIME` to their same-family SQL target, where SQLSRV32 is more
+  restrictive than the reference and the host; no expectation or `match`
+  field changes.
 
 - **ColumnSize/DecimalDigits validation scope.** This slice validates only the
   SQL types the reference maps (*ColumnSize* as `SQL_DESC_LENGTH`/`SQL_DESC_PRECISION`,
@@ -1687,8 +1748,9 @@ only on `return`.
   the current tree and must stay green (the rule is only for NULL data). The
   existing both-null discard and non-NULL output tests stay green. No capture, `ScenarioDefinition`,
   `REQUIRED_SCENARIOS` entry, golden-list entry, or `PENDING_REPLAY` entry is
-  added: the rule is reference-derived and output parameters have no SQL Server
-  capture.
+  added: the rule is reference-derived. The 2026-12-15 bound-value capture now
+  covers the successful procedure output write-back (see "Captured SQL Server
+  scenarios"), but it does not exercise this `22002` rule.
 - **Cross-implementation parameter fixture.** `parameter-baselines.json` is
   hand-authored, not a capture, so it adds no `ScenarioDefinition`, no
   `REQUIRED_SCENARIOS` entry, and no golden-list or `PENDING_REPLAY` change.
@@ -1722,14 +1784,18 @@ only on `return`.
   replay filter applies. The shipped conversion cases are green; the round-2
   corrections listed below are red-first until the coder changes the pair
   classification.
-- **Frozen C-to-SQL matrix.** This slice adds no capture: the capture tool never
-  executes a parameterized statement, so execute-time conversion outcomes
-  cannot be captured. Every row under "Frozen C-to-SQL input-conversion matrix"
-  is asserted in the direct SDK conformance test
+- **Frozen C-to-SQL matrix.** Until 2026-12-15 the capture tool never
+  executed a parameterized statement; the bound-value execute capture now
+  pins the character/numeric/approximate/NULL success paths and the temporal
+  date-to-timestamp pair against SQL Server, while the remaining rows under
+  "Frozen C-to-SQL input-conversion matrix" stay asserted in the direct SDK
+  conformance test
   `test-harness/tests/statement_parameter_conversions.rs`, grouped by family and
   state (the mapping is listed in that section). Every row is `host-local (SDK)`
-  and mock-verified. The slice adds no `ScenarioDefinition`, `REQUIRED_SCENARIOS`
-  entry, golden-list entry, or `PENDING_REPLAY` entry. The shipped matrix is
+  and mock-verified. The conversion slice itself added no `ScenarioDefinition`,
+  `REQUIRED_SCENARIOS` entry, golden-list entry, or `PENDING_REPLAY` entry; the
+  2026-12-15 bound-value execute capture adds the scenarios listed in
+  "Captured SQL Server scenarios". The shipped matrix is
   green on the current tree. The round-2 reference corrections add four
   red-first tests: `bind_parameter_guid_defined_targets_are_hyc00`,
   `bind_parameter_exact_numeric_to_multi_field_interval_is_undefined`,
@@ -1765,9 +1831,25 @@ only on `return`.
   (driver version 10.00.26100). The capture confirms the successful bind paths,
   the `07009`/`HY003`/`HY004`/`HY009`/`HY090`/`HY104`/`HY105` argument gates
   (`07009`, `HY009`, `HY090`, `HY105`, and the captured `HY003` are DM-screened),
-  and the value/indicator acceptance rules below. It does not execute a
-  parameterized statement, so the conversion expectations remain
-  reference-derived and mock-verified. Recorded in `docs/deferred.md`.
+  and the value/indicator acceptance rules below. The 2026-12-15 slice adds
+  thirteen bound-value execute scenarios (character, numeric, approximate,
+  NULL, temporal, and procedure input/output and output write-back); six
+  replay green against the mock and seven are `PENDING_REPLAY` for the
+  reasons in the replay plan. Recorded in `docs/deferred.md`.
+- **SQLSRV32 rejects the date/time SQL parameter targets.** The captured
+  `SQLBindParameter(SQL_C_TYPE_DATE → SQL_TYPE_DATE)` and
+  `(SQL_C_TYPE_TIME → SQL_TYPE_TIME)` return `SQL_ERROR`/`HYC00` ("optional
+  feature not implemented"); the ODBC 2.x `SQL_DATE`/`SQL_TIME` spellings are
+  rejected the same way, and only `SQL_TYPE_TIMESTAMP` binds. The
+  SQLBindParameter reference defines no such failure for a valid ODBC 3.x
+  type, and the host implements both pairs. The scenarios stop at the failed
+  bind and are `PENDING_REPLAY`; `docs/deferred.md` records the limitation.
+- **Bound-value execute captures the mock cannot model.** The mock sidecar
+  models only the `customer_id = ?` literal lookup. A text-equality predicate,
+  a temporal predicate, and the `{call}` procedure (whose output is the
+  mock's deterministic `40 + n`, not the procedure's value) are not modeled,
+  so the corresponding scenarios stay `PENDING_REPLAY` until the mock gains
+  them (`docs/deferred.md`). No `match` field is weakened.
 - **`SQLDescribeParam` metadata is data-source-defined.** The SQL Server
   capture reports `SQL_INTEGER` size 10, digits 0, `SQL_NO_NULLS` for
   `customer_id = ?` and `SQL_BIT` size 1, digits 0, `SQL_NO_NULLS` for

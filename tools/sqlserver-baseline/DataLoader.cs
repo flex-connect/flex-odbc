@@ -24,6 +24,11 @@ internal static class DataLoader
             """
             IF OBJECT_ID(N'dbo.usp_customers', N'P') IS NOT NULL DROP PROCEDURE dbo.usp_customers;
             IF OBJECT_ID(N'dbo.usp_orders', N'P') IS NOT NULL DROP PROCEDURE dbo.usp_orders;
+            -- The input/output parameter scenarios create this procedure only
+            -- for their own sequence and drop it again, so it never appears in
+            -- the catalog captures. The drop here clears a leftover from a
+            -- scenario that failed before its cleanup.
+            IF OBJECT_ID(N'dbo.usp_parameter_echo', N'P') IS NOT NULL DROP PROCEDURE dbo.usp_parameter_echo;
             IF OBJECT_ID(N'dbo.orders', N'U') IS NOT NULL DROP TABLE dbo.orders;
             IF OBJECT_ID(N'dbo.customers', N'U') IS NOT NULL DROP TABLE dbo.customers;
             CREATE TABLE dbo.customers (
