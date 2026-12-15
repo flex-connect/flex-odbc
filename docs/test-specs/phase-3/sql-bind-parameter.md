@@ -851,8 +851,9 @@ value }` with the request (ADR 0004); the mock and the three CSV samples
 substitute each `?` marker with the value's SQL literal. The input-conversion
 slice adds the character (`SQL_C_CHAR`/`SQL_C_WCHAR`) to exact-numeric
 (`SQL_DECIMAL`/`SQL_NUMERIC`) and character to timestamp
-(`SQL_TIMESTAMP`/`SQL_TYPE_TIMESTAMP`) input conversions. Date/time SQL targets,
-binary values, and approximate-to-decimal values remain `HYC00`; a
+(`SQL_TIMESTAMP`/`SQL_TYPE_TIMESTAMP`) input conversions; the frozen matrix
+later widened this to the implemented pairs under "Frozen C-to-SQL
+input-conversion matrix", with the deferred pairs named there. A
 data-at-execution bind is accepted and executes through the exported
 `SQLParamData`/`SQLPutData` (`SQL_NEED_DATA`). The output-parameter
 write-back is described under "Output and input/output parameter write-back
@@ -1841,8 +1842,9 @@ only on `return`.
   `(SQL_C_TYPE_TIME → SQL_TYPE_TIME)` return `SQL_ERROR`/`HYC00` ("optional
   feature not implemented"); the ODBC 2.x `SQL_DATE`/`SQL_TIME` spellings are
   rejected the same way, and only `SQL_TYPE_TIMESTAMP` binds. The
-  SQLBindParameter reference defines no such failure for a valid ODBC 3.x
-  type, and the host implements both pairs. The scenarios stop at the failed
+  SQLBindParameter reference's `HYC00` covers a valid ODBC SQL type the data
+  source does not support, so the rejection is SQLSRV32's limitation; the host
+  implements both pairs. The scenarios stop at the failed
   bind and are `PENDING_REPLAY`; `docs/deferred.md` records the limitation.
 - **Bound-value execute captures the mock cannot model.** The mock sidecar
   models only the `customer_id = ?` literal lookup. A text-equality predicate,

@@ -3181,8 +3181,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   executes (`bind_parameter_execute_date_to_timestamp`, Alice's date-cast row).
 - Expected: the
   [SQLBindParameter reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
-  lists neither `HYC00` nor a failure for a valid ODBC 3.x SQL type; `HY004`
-  applies only to an invalid or unsupported data source type. The host's
+  lists `HYC00` for a valid ODBC SQL type identifier the data source does not
+  support, which is what `SQLSRV32` reports here, so the failure is the data
+  source's limitation, not a host expectation. The host's
   C-to-SQL matrix implements both pairs and returns `SQL_SUCCESS`, and
   `docs/test-specs/phase-3/sql-bind-parameter.md` records both as host-local
   SDK expectations.

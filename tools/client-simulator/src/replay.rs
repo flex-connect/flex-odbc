@@ -637,6 +637,7 @@ fn step_binding(step: &Step) -> Result<ParameterBinding, String> {
     let value = ParameterValue::parse(value).map_err(|error| format!("{call}: {error}"))?;
     Ok(ParameterBinding {
         number: parameter,
+        input_output_type: SQL_PARAM_INPUT,
         value_type,
         parameter_type,
         column_size,
