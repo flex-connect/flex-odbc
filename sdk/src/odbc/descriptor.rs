@@ -126,6 +126,11 @@ enum NumericScale {
     Unchecked,
 }
 
+/// The driver-defined default `SQL_DESC_PRECISION` of a `SQL_C_NUMERIC`
+/// source value: the `SQL_NUMERIC_STRUCT` maximum. The C API's unset value is
+/// 0; the reference makes the actual default driver-defined.
+pub const NUMERIC_SOURCE_PRECISION_DEFAULT: SQLLEN = 38;
+
 /// The maximum `SQL_DESC_PRECISION` and the scale rule for a numeric type the
 /// consistency check recognizes, or `None` for a nonnumeric type. `SQL_BIT` is
 /// not numeric here: a single bit has no precision or scale.
@@ -311,6 +316,13 @@ pub struct ParameterBinding {
     pub column_size: SQLLEN,
     /// `DecimalDigits`: the scale.
     pub decimal_digits: SQLLEN,
+    /// The APD's effective `SQL_DESC_PRECISION`: the source precision of a
+    /// `SQL_C_NUMERIC` input value (default
+    /// [`NUMERIC_SOURCE_PRECISION_DEFAULT`] when unset).
+    pub source_precision: SQLLEN,
+    /// The APD's `SQL_DESC_SCALE`: the source scale of a `SQL_C_NUMERIC` input
+    /// value (default 0).
+    pub source_scale: SQLLEN,
 }
 
 /// The SQL type families the descriptor-field derivation distinguishes.
@@ -621,6 +633,23 @@ impl DescriptorRecord {
             SQL_DESC_INDICATOR_PTR | SQL_DESC_OCTET_LENGTH_PTR => Some(indicator),
             _ => None,
         }
+    }
+
+    /// The effective `SQL_DESC_PRECISION` of an APD record for a
+    /// `SQL_C_NUMERIC` source value: an application override, or the driver
+    /// default ([`NUMERIC_SOURCE_PRECISION_DEFAULT`]) when unset. A precision
+    /// of 0 is the C API's unset value.
+    pub fn source_precision(&self) -> SQLLEN {
+        match self.overrides.precision {
+            Some(precision) if precision > 0 => precision,
+            _ => NUMERIC_SOURCE_PRECISION_DEFAULT,
+        }
+    }
+
+    /// The effective `SQL_DESC_SCALE` of an APD record for a `SQL_C_NUMERIC`
+    /// source value (default 0).
+    pub fn source_scale(&self) -> SQLLEN {
+        self.overrides.scale.unwrap_or(0)
     }
 
     /// `SQL_DESC_PRECISION`: the column size for character and numeric types,
@@ -1178,6 +1207,8 @@ impl Descriptor {
                 indicator,
                 column_size,
                 decimal_digits,
+                source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+                source_scale: 0,
             });
         }
     }
@@ -1464,12 +1495,21 @@ impl Descriptor {
         lock(&self.records).clear();
     }
 
-    /// The bound parameters in ascending number order.
+    /// The bound parameters in ascending number order. Each binding carries
+    /// the record's effective APD source precision and scale, which govern a
+    /// `SQL_C_NUMERIC` input value; `ColumnSize`/`DecimalDigits` describe the
+    /// IPD target and do not supply the source scale.
     pub fn bound_parameters(&self) -> Vec<(usize, ParameterBinding)> {
         lock(&self.records)
             .iter()
             .enumerate()
-            .filter_map(|(index, record)| record.parameter.map(|binding| (index + 1, binding)))
+            .filter_map(|(index, record)| {
+                record.parameter.map(|mut binding| {
+                    binding.source_precision = record.source_precision();
+                    binding.source_scale = record.source_scale();
+                    (index + 1, binding)
+                })
+            })
             .collect()
     }
 
@@ -2342,8 +2382,8 @@ mod tests {
 
     use super::{
         ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
-        DescriptorSetError, MAX_IDENTIFIER_LEN, ParameterBinding, SQL_INTERVAL_TYPE_CODE,
-        SQL_INTERVAL_YEAR, SQL_TYPE_TIMESTAMP, set_field_value_kind,
+        DescriptorSetError, MAX_IDENTIFIER_LEN, NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding,
+        SQL_INTERVAL_TYPE_CODE, SQL_INTERVAL_YEAR, SQL_TYPE_TIMESTAMP, set_field_value_kind,
     };
     use crate::odbc::convert::types::{
         SQL_BINARY, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_NUMERIC, SQL_C_SLONG,
@@ -2835,6 +2875,8 @@ mod tests {
             indicator: 0x2000,
             column_size: 10,
             decimal_digits: 0,
+            source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+            source_scale: 0,
         };
         let replacement = super::ParameterBinding {
             column_size: 20,
@@ -2865,6 +2907,55 @@ mod tests {
         apd.clear_parameters();
         assert!(apd.bound_parameters().is_empty());
         assert_eq!(apd.record_count(), 0);
+    }
+
+    #[test]
+    fn numeric_struct_source_precision_and_scale_come_from_the_apd() {
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 1);
+        apd.bind_parameter(
+            1,
+            super::ParameterBinding {
+                value_type: crate::odbc::convert::types::SQL_C_NUMERIC,
+                parameter_type: crate::odbc::convert::types::SQL_NUMERIC,
+                parameter_kind: 1,
+                value: 0x1000,
+                buffer_length: 19,
+                indicator: 0,
+                column_size: 10,
+                decimal_digits: 2,
+                source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+                source_scale: 0,
+            },
+        );
+
+        // No override: the host default precision and scale.
+        let bindings = apd.bound_parameters();
+        assert_eq!(
+            bindings[0].1.source_precision,
+            NUMERIC_SOURCE_PRECISION_DEFAULT
+        );
+        assert_eq!(bindings[0].1.source_scale, 0);
+
+        // An effective precision/scale override is threaded into the snapshot.
+        apd.set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(38))
+            .expect("precision");
+        apd.set_field(1, SQL_DESC_SCALE, DescriptorFieldValue::Integer(2))
+            .expect("scale");
+        let bindings = apd.bound_parameters();
+        assert_eq!(bindings[0].1.source_precision, 38);
+        assert_eq!(bindings[0].1.source_scale, 2);
+
+        // 0 is the C API's unset value for both fields.
+        apd.set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(0))
+            .expect("precision");
+        apd.set_field(1, SQL_DESC_SCALE, DescriptorFieldValue::Integer(0))
+            .expect("scale");
+        let bindings = apd.bound_parameters();
+        assert_eq!(
+            bindings[0].1.source_precision,
+            NUMERIC_SOURCE_PRECISION_DEFAULT
+        );
+        assert_eq!(bindings[0].1.source_scale, 0);
     }
 
     #[test]
@@ -3644,6 +3735,8 @@ mod tests {
                     indicator: 0x2000,
                     column_size: 0,
                     decimal_digits: 0,
+                    source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+                    source_scale: 0,
                 },
             )]
         );
@@ -3681,6 +3774,8 @@ mod tests {
                     indicator: 0x2000,
                     column_size: 0,
                     decimal_digits: 0,
+                    source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+                    source_scale: 0,
                 },
             )]
         );
@@ -3726,6 +3821,8 @@ mod tests {
                 indicator: 0x9100,
                 column_size: 10,
                 decimal_digits: 0,
+                source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+                source_scale: 0,
             },
         );
         let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
@@ -3756,6 +3853,8 @@ mod tests {
                     indicator: 0x2000,
                     column_size: 10,
                     decimal_digits: 0,
+                    source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+                    source_scale: 0,
                 },
             )]
         );
@@ -4260,6 +4359,8 @@ mod tests {
             indicator: 0,
             column_size: 10,
             decimal_digits: 11,
+            source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+            source_scale: 0,
         };
         apd.bind_parameter(1, parameter);
         assert_eq!(

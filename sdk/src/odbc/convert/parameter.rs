@@ -9,10 +9,12 @@
 //! Character C data (`SQL_C_CHAR`/`SQL_C_WCHAR`) converts to the exact-numeric
 //! and timestamp SQL targets, and this module also implements the date/time
 //! targets from character and temporal C sources, approximate-to-exact numeric,
-//! and binary values. `SQL_C_NUMERIC`, `SQL_C_GUID`, the interval types, and
-//! character-to-binary stay deferred. The C source family selects the governing
-//! C-to-SQL table: an undefined pair is `07006` and a defined-but-deferred pair
-//! is `HYC00`, both before any value or length state.
+//! binary values, and the `SQL_C_NUMERIC` `SQL_NUMERIC_STRUCT` source for every
+//! pair its C-to-SQL table defines. `SQL_C_GUID`, the interval types,
+//! character-to-binary, and the single-field interval targets stay deferred. The
+//! C source family selects the governing C-to-SQL table: an undefined pair is
+//! `07006` and a defined-but-deferred pair is `HYC00`, both before any value or
+//! length state.
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -36,7 +38,7 @@ use super::types::{
 };
 use super::value::{integer_in_range, valid_date, valid_time, valid_timestamp};
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
-use crate::odbc::descriptor::{ColumnBinding, ParameterBinding};
+use crate::odbc::descriptor::{ColumnBinding, NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding};
 use crate::odbc::{
     SQL_DATA_AT_EXEC, SQL_DEFAULT_PARAM, SQL_LEN_DATA_AT_EXEC_OFFSET, SQL_NTS, SQL_NULL_DATA,
     SQL_PARAM_INPUT, SQL_PARAM_INPUT_OUTPUT, SQL_PARAM_OUTPUT, SQLLEN, SQLSMALLINT,
@@ -105,6 +107,30 @@ struct TimeStruct {
     second: u16,
 }
 
+/// The byte length of the C `SQL_NUMERIC_STRUCT`: precision, scale, sign, and
+/// the 16-byte `SQL_MAX_NUMERIC_LEN` magnitude.
+const NUMERIC_STRUCT_LEN: usize = 19;
+
+/// The maximum `SQL_NUMERIC_STRUCT` scale (`SQL_DESC_SCALE` range).
+const NUMERIC_MAX_SCALE: i32 = 38;
+
+/// A raw `SQL_C_NUMERIC` value: the 19-byte `SQL_NUMERIC_STRUCT` and the APD
+/// source scale. The family check precedes its value states, so the struct is
+/// decoded only after the pair is known to be defined and implemented.
+#[derive(Clone, Copy, Debug)]
+struct NumericInput {
+    bytes: [u8; NUMERIC_STRUCT_LEN],
+    source_scale: SQLLEN,
+}
+
+/// A decoded `SQL_C_NUMERIC` value: a signed unscaled magnitude and the source
+/// scale from the APD. The value is `unscaled / 10^scale`.
+#[derive(Clone, Copy, Debug)]
+struct DecodedNumeric {
+    unscaled: i64,
+    scale: i32,
+}
+
 /// One C buffer read from the application, before SQL-type conversion.
 enum InputValue {
     Integer(i64),
@@ -116,6 +142,7 @@ enum InputValue {
     Time(TimeValue),
     Timestamp(TimestampValue),
     Binary(Vec<u8>),
+    Numeric(NumericInput),
 }
 
 /// The C source family that selects the governing C-to-SQL conversion table.
@@ -247,8 +274,9 @@ fn pair_is_defined(source: SourceFamily, target: TargetFamily) -> bool {
                 | TargetFamily::Approximate
                 | TargetFamily::Bit
         ),
-        // Every defined numeric source pair is deferred. The interval row is
-        // limited to a single-field target (footnote [a]); the caller applies
+        // The C to SQL: Numeric table lists the character, exact numeric,
+        // approximate, bit, and single-field interval targets. The interval row
+        // is limited to a single-field target (footnote [a]); the caller applies
         // that boundary before this predicate.
         SourceFamily::Numeric => matches!(
             target,
@@ -300,10 +328,11 @@ fn pair_is_defined(source: SourceFamily, target: TargetFamily) -> bool {
 /// Whether a defined pair is one this slice does not implement (`HYC00`).
 fn pair_is_deferred(source: SourceFamily, target: TargetFamily) -> bool {
     match source {
-        SourceFamily::Numeric
-        | SourceFamily::Guid
-        | SourceFamily::Interval
-        | SourceFamily::Default => true,
+        // A `SQL_C_NUMERIC` value implements every defined pair except the
+        // single-field interval target, whose cross-family pair the caller
+        // narrows to `TargetFamily::Interval`.
+        SourceFamily::Numeric => target == TargetFamily::Interval,
+        SourceFamily::Guid | SourceFamily::Interval | SourceFamily::Default => true,
         SourceFamily::Character => {
             matches!(target, TargetFamily::Binary | TargetFamily::Interval)
         }
@@ -361,6 +390,14 @@ pub unsafe fn bound_column_value(
     sql_type: SQLSMALLINT,
     column_size: SQLLEN,
 ) -> Result<Cell, ConvertError> {
+    // A bound column has no APD source precision or scale, so a
+    // `SQL_C_NUMERIC` value is not converted on the `SQLSetPos` UPDATE input
+    // path; the pair stays deferred (`HYC00`).
+    if binding.target_type == SQL_C_NUMERIC {
+        return Err(ConvertError::unsupported(
+            "SQL_C_NUMERIC bound-column input is not implemented",
+        ));
+    }
     let local_indicator: SQLLEN;
     let indicator = if binding.indicator == 0 {
         local_indicator = match binding.target_type {
@@ -380,10 +417,39 @@ pub unsafe fn bound_column_value(
         indicator,
         column_size,
         decimal_digits: 0,
+        source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+        source_scale: 0,
     };
     // SAFETY: forwarded from the caller; the binding contract covers the read.
     let input = unsafe { read_input(&parameter)? };
-    convert(input, &parameter)
+    convert(input, &parameter).map(|converted| converted.cell)
+}
+
+/// One execution's wire parameters and the conversion warning, if any.
+///
+/// The slice dereference exposes the parameters in binding order.
+#[derive(Debug)]
+pub struct ParameterValues {
+    pub parameters: Vec<Parameter>,
+    /// The first parameter conversion's warning, posted after a successful
+    /// reply.
+    pub warning: Option<&'static str>,
+}
+
+impl std::ops::Deref for ParameterValues {
+    type Target = [Parameter];
+
+    fn deref(&self) -> &Self::Target {
+        &self.parameters
+    }
+}
+
+/// Keep the first conversion warning and return the converted cell.
+fn record_conversion(converted: Converted, warning: &mut Option<&'static str>) -> Cell {
+    if warning.is_none() {
+        *warning = converted.warning;
+    }
+    converted.cell
 }
 
 /// Materialize the APD bindings into the wire parameters of one execution.
@@ -395,7 +461,7 @@ pub unsafe fn bound_column_value(
 /// requires the application to keep them valid until the statement is executed.
 pub unsafe fn parameter_values(
     bindings: &[(usize, ParameterBinding)],
-) -> Result<Vec<Parameter>, ConvertError> {
+) -> Result<ParameterValues, ConvertError> {
     // SAFETY: forwarded from the caller.
     unsafe { parameter_values_with_data_at_execution(bindings, None) }
 }
@@ -482,10 +548,11 @@ pub unsafe fn validate_parameter_values(
 pub unsafe fn parameter_values_with_data_at_execution(
     bindings: &[(usize, ParameterBinding)],
     assembled: Option<&BTreeMap<usize, Option<Vec<u8>>>>,
-) -> Result<Vec<Parameter>, ConvertError> {
+) -> Result<ParameterValues, ConvertError> {
     use prost::Message as _;
 
     let mut parameters = Vec::with_capacity(bindings.len());
+    let mut warning = None;
     let mut total = 0usize;
     for (number, binding) in bindings {
         // An output-only binding carries its direction and no input value; the
@@ -505,12 +572,12 @@ pub unsafe fn parameter_values_with_data_at_execution(
                 }
                 None => None,
             };
-            Some(convert(input, binding)?)
+            Some(record_conversion(convert(input, binding)?, &mut warning))
         } else {
             // SAFETY: forwarded from the caller; the APD binding contract
             // guarantees the buffers outlive the execution.
             let input = unsafe { read_input(binding)? };
-            Some(convert(input, binding)?)
+            Some(record_conversion(convert(input, binding)?, &mut warning))
         };
         let number = u32::try_from(*number)
             .map_err(|_| ConvertError::out_of_range("parameter number exceeds the wire range"))?;
@@ -535,7 +602,10 @@ pub unsafe fn parameter_values_with_data_at_execution(
         total = element_len;
         parameters.push(parameter);
     }
-    Ok(parameters)
+    Ok(ParameterValues {
+        parameters,
+        warning,
+    })
 }
 
 /// Decode the bytes a data-at-execution parameter accumulated from its
@@ -618,6 +688,19 @@ unsafe fn input_from_bytes(
             InputValue::Time(time_value(time))
         }
         SQL_C_BINARY => InputValue::Binary(bytes.to_vec()),
+        SQL_C_NUMERIC => {
+            if bytes.len() < NUMERIC_STRUCT_LEN {
+                return Err(ConvertError::invalid_length(
+                    "a data-at-execution numeric value is shorter than SQL_NUMERIC_STRUCT",
+                ));
+            }
+            let mut raw = [0u8; NUMERIC_STRUCT_LEN];
+            raw.copy_from_slice(&bytes[..NUMERIC_STRUCT_LEN]);
+            InputValue::Numeric(NumericInput {
+                bytes: raw,
+                source_scale: binding.source_scale,
+            })
+        }
         other => {
             return Err(ConvertError::unsupported(format!(
                 "parameter C type {other} is not implemented"
@@ -764,6 +847,21 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
             // SAFETY: forwarded from the caller.
             let bytes = unsafe { binary_bytes(pointer, indicator, binding.buffer_length)? };
             InputValue::Binary(bytes)
+        }
+        SQL_C_NUMERIC => {
+            // The length/indicator and `BufferLength` are ignored: the buffer
+            // is assumed to be the C type's size, so the full 19-byte struct is
+            // read whatever the indicator says.
+            let mut bytes = [0u8; NUMERIC_STRUCT_LEN];
+            // SAFETY: the binding contract keeps a SQL_NUMERIC_STRUCT readable
+            // for its 19 bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(pointer, bytes.as_mut_ptr(), NUMERIC_STRUCT_LEN);
+            }
+            InputValue::Numeric(NumericInput {
+                bytes,
+                source_scale: binding.source_scale,
+            })
         }
         other => {
             return Err(ConvertError::unsupported(format!(
@@ -913,52 +1011,87 @@ unsafe fn binary_bytes(
     Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec())
 }
 
+/// One converted parameter cell and any conversion warning the caller surfaces
+/// as `SQL_SUCCESS_WITH_INFO`.
+struct Converted {
+    cell: Cell,
+    warning: Option<&'static str>,
+}
+
+impl Converted {
+    fn plain(cell: Cell) -> Self {
+        Self {
+            cell,
+            warning: None,
+        }
+    }
+}
+
 /// Convert one read C value to the binding's SQL type family.
 ///
 /// The family check runs first (an undefined pair is `07006`, a defined-but-
 /// deferred pair is `HYC00`), then the source-specific value and length states.
-fn convert(input: Option<InputValue>, binding: &ParameterBinding) -> Result<Cell, ConvertError> {
+/// A `SQL_C_NUMERIC` value that discards fractional digits reports the optional
+/// `01S07` warning.
+fn convert(
+    input: Option<InputValue>,
+    binding: &ParameterBinding,
+) -> Result<Converted, ConvertError> {
     check_pair(binding.value_type, binding.parameter_type)?;
     let Some(input) = input else {
-        return Ok(Cell {
+        return Ok(Converted::plain(Cell {
             null: true,
             value: None,
-        });
+        }));
     };
 
-    let kind = match input {
+    match input {
         // Binary C data is a byte string; each fixed target reads its SQL data
         // length from it.
-        InputValue::Binary(bytes) => return binary_cell(bytes, binding),
-        input => match target_family(binding.parameter_type) {
-            TargetFamily::Character => character_target(&input, binding)?,
-            TargetFamily::ExactNumeric => match binding.parameter_type {
-                SQL_NUMERIC | SQL_DECIMAL => {
-                    value::Kind::DecimalValue(decimal_target(input, binding)?)
+        InputValue::Binary(bytes) => Ok(Converted::plain(binary_cell(bytes, binding)?)),
+        InputValue::Numeric(raw) => {
+            // The numeric conversion path renders its own text after the
+            // family and value checks.
+            let numeric = decode_numeric(&raw.bytes, raw.source_scale)?;
+            let (kind, warning) = numeric_target(&numeric, binding)?;
+            Ok(Converted {
+                cell: Cell {
+                    null: false,
+                    value: Some(Value { kind: Some(kind) }),
+                },
+                warning,
+            })
+        }
+        input => {
+            let kind = match target_family(binding.parameter_type) {
+                TargetFamily::Character => character_target(&input, binding)?,
+                TargetFamily::ExactNumeric => match binding.parameter_type {
+                    SQL_NUMERIC | SQL_DECIMAL => {
+                        value::Kind::DecimalValue(decimal_target(input, binding)?)
+                    }
+                    _ => value::Kind::Integer(integer_target(input, binding.parameter_type)?),
+                },
+                TargetFamily::Approximate => {
+                    value::Kind::DoubleValue(double_target(input, binding.parameter_type)?)
                 }
-                _ => value::Kind::Integer(integer_target(input, binding.parameter_type)?),
-            },
-            TargetFamily::Approximate => {
-                value::Kind::DoubleValue(double_target(input, binding.parameter_type)?)
-            }
-            TargetFamily::Bit => value::Kind::Bit(bit_target(input)?),
-            TargetFamily::Date => temporal_date_target(input, binding)?,
-            TargetFamily::Time => temporal_time_target(input, binding)?,
-            TargetFamily::Timestamp => temporal_timestamp_target(input, binding)?,
-            // The family check already rejected every other target.
-            _ => {
-                return Err(ConvertError::unsupported(format!(
-                    "SQL parameter type {} is not implemented",
-                    binding.parameter_type
-                )));
-            }
-        },
-    };
-
-    Ok(Cell {
-        null: false,
-        value: Some(Value { kind: Some(kind) }),
-    })
+                TargetFamily::Bit => value::Kind::Bit(bit_target(input)?),
+                TargetFamily::Date => temporal_date_target(input, binding)?,
+                TargetFamily::Time => temporal_time_target(input, binding)?,
+                TargetFamily::Timestamp => temporal_timestamp_target(input, binding)?,
+                // The family check already rejected every other target.
+                _ => {
+                    return Err(ConvertError::unsupported(format!(
+                        "SQL parameter type {} is not implemented",
+                        binding.parameter_type
+                    )));
+                }
+            };
+            Ok(Converted::plain(Cell {
+                null: false,
+                value: Some(Value { kind: Some(kind) }),
+            }))
+        }
+    }
 }
 
 /// Convert a binary C value to the binding's SQL type family. The C to SQL:
@@ -1423,6 +1556,226 @@ fn binary_decimal(bytes: &[u8]) -> Result<DecimalValue, ConvertError> {
     Ok(DecimalValue { unscaled, scale })
 }
 
+/// Decode a 19-byte `SQL_NUMERIC_STRUCT` for input. The struct's precision and
+/// scale bytes are never used for input (the source scale comes from the APD),
+/// the sign byte is literal (0 negative, any nonzero positive), and bytes 3..19
+/// are a 16-byte little-endian unsigned magnitude. A signed magnitude that does
+/// not fit `i64` is outside the driver's representable exact-decimal domain.
+fn decode_numeric(
+    bytes: &[u8; NUMERIC_STRUCT_LEN],
+    source_scale: SQLLEN,
+) -> Result<DecodedNumeric, ConvertError> {
+    let scale = i32::try_from(source_scale).map_err(|_| {
+        ConvertError::out_of_range("a numeric parameter's source scale is out of range")
+    })?;
+    if !(0..=NUMERIC_MAX_SCALE).contains(&scale) {
+        return Err(ConvertError::out_of_range(
+            "a numeric parameter's source scale is out of range",
+        ));
+    }
+    let mut magnitude: u128 = 0;
+    for (index, &byte) in bytes[3..NUMERIC_STRUCT_LEN].iter().enumerate() {
+        magnitude |= u128::from(byte) << (8 * index);
+    }
+    let magnitude = i128::try_from(magnitude).map_err(|_| {
+        ConvertError::out_of_range(
+            "a numeric parameter is outside the representable numeric domain",
+        )
+    })?;
+    let signed = if bytes[2] == 0 { -magnitude } else { magnitude };
+    let unscaled = i64::try_from(signed).map_err(|_| {
+        ConvertError::out_of_range(
+            "a numeric parameter is outside the representable numeric domain",
+        )
+    })?;
+    Ok(DecodedNumeric { unscaled, scale })
+}
+
+/// A `SQL_C_NUMERIC` value's canonical ODBC numeric text at the source scale:
+/// an optional leading minus, the magnitude digits, and a decimal point with
+/// exactly `scale` fractional digits (trailing zeros kept, a leading `0.` when
+/// the value is below 1), and no exponent.
+fn render_numeric(numeric: &DecodedNumeric) -> String {
+    let digits = numeric.unscaled.unsigned_abs().to_string();
+    let mut text = String::new();
+    if numeric.unscaled < 0 {
+        text.push('-');
+    }
+    let scale = numeric.scale as usize;
+    if scale == 0 {
+        text.push_str(&digits);
+        return text;
+    }
+    if digits.len() <= scale {
+        text.push_str("0.");
+        for _ in 0..(scale - digits.len()) {
+            text.push('0');
+        }
+        text.push_str(&digits);
+    } else {
+        let split = digits.len() - scale;
+        text.push_str(&digits[..split]);
+        text.push('.');
+        text.push_str(&digits[split..]);
+    }
+    text
+}
+
+/// A `SQL_C_NUMERIC` value's exact magnitude: the unscaled integer at the
+/// source scale.
+fn numeric_magnitude(numeric: &DecodedNumeric) -> i128 {
+    i128::from(numeric.unscaled)
+}
+
+/// The power of ten a source or target scale names. The scale is bounded by
+/// [`NUMERIC_MAX_SCALE`], so the result fits `i128`.
+fn numeric_power(scale: i32) -> i128 {
+    10i128.pow(scale as u32)
+}
+
+/// Rescale an unscaled magnitude from one scale to another. Shifting toward a
+/// larger scale can exceed the representable domain; shifting toward a smaller
+/// one drops fractional digits, warning `01S07` when any NONZERO digit is
+/// discarded.
+fn rescale_numeric(
+    unscaled: i64,
+    from: i32,
+    to: i32,
+) -> Result<(i64, Option<&'static str>), ConvertError> {
+    let exponent = i128::from(to) - i128::from(from);
+    let value = i128::from(unscaled);
+    if exponent >= 0 {
+        let scaled = value
+            .checked_mul(numeric_power(exponent as i32))
+            .ok_or_else(|| {
+                ConvertError::out_of_range(
+                    "a numeric parameter is outside the representable numeric domain",
+                )
+            })?;
+        let unscaled = i64::try_from(scaled).map_err(|_| {
+            ConvertError::out_of_range(
+                "a numeric parameter is outside the representable numeric domain",
+            )
+        })?;
+        return Ok((unscaled, None));
+    }
+    let factor = numeric_power((-exponent) as i32);
+    let quotient = value / factor;
+    let remainder = value % factor;
+    let unscaled = i64::try_from(quotient).map_err(|_| {
+        ConvertError::out_of_range(
+            "a numeric parameter is outside the representable numeric domain",
+        )
+    })?;
+    let warning = (remainder != 0).then_some(super::SQL_STATE_FRACTIONAL_TRUNCATION);
+    Ok((unscaled, warning))
+}
+
+/// Truncate a `SQL_C_NUMERIC` value to its integer part. Any nonzero fractional
+/// digit is discarded with the `01S07` warning.
+fn numeric_integer(numeric: &DecodedNumeric) -> Result<(i64, Option<&'static str>), ConvertError> {
+    if numeric.scale == 0 {
+        return Ok((numeric.unscaled, None));
+    }
+    let factor = numeric_power(numeric.scale);
+    let quotient = numeric_magnitude(numeric) / factor;
+    let remainder = numeric_magnitude(numeric) % factor;
+    let whole = i64::try_from(quotient).map_err(|_| {
+        ConvertError::out_of_range(
+            "a numeric parameter is outside the representable numeric domain",
+        )
+    })?;
+    let warning = (remainder != 0).then_some(super::SQL_STATE_FRACTIONAL_TRUNCATION);
+    Ok((whole, warning))
+}
+
+/// Convert a `SQL_C_NUMERIC` value to the binding's SQL target family. The
+/// caller has already applied the family check, so only the target families the
+/// C to SQL: Numeric table defines reach here.
+fn numeric_target(
+    numeric: &DecodedNumeric,
+    binding: &ParameterBinding,
+) -> Result<(value::Kind, Option<&'static str>), ConvertError> {
+    match target_family(binding.parameter_type) {
+        TargetFamily::Character => Ok((character_text(render_numeric(numeric), binding)?, None)),
+        TargetFamily::ExactNumeric => match binding.parameter_type {
+            SQL_NUMERIC | SQL_DECIMAL => {
+                let scale = i32::try_from(binding.decimal_digits).map_err(|_| {
+                    ConvertError::out_of_range("decimal scale is outside the wire range")
+                })?;
+                if !(0..=NUMERIC_MAX_SCALE).contains(&scale) {
+                    return Err(ConvertError::out_of_range(format!(
+                        "decimal scale {scale} is outside 0..=38"
+                    )));
+                }
+                let (unscaled, warning) = rescale_numeric(numeric.unscaled, numeric.scale, scale)?;
+                let precision = binding.column_size;
+                if precision > 0 && digit_count(unscaled) > precision as usize {
+                    return Err(ConvertError::out_of_range(format!(
+                        "decimal parameter value does not fit precision {precision}"
+                    )));
+                }
+                Ok((
+                    value::Kind::DecimalValue(DecimalValue { unscaled, scale }),
+                    warning,
+                ))
+            }
+            _ => {
+                let (whole, warning) = numeric_integer(numeric)?;
+                let value = integer_in_target(whole, binding.parameter_type)?;
+                Ok((value::Kind::Integer(value), warning))
+            }
+        },
+        TargetFamily::Approximate => {
+            let value = numeric_magnitude(numeric) as f64 / numeric_power(numeric.scale) as f64;
+            if !value.is_finite() {
+                return Err(ConvertError::out_of_range(
+                    "an approximate parameter is outside the SQL type's range",
+                ));
+            }
+            if binding.parameter_type == SQL_REAL && value.abs() > f64::from(f32::MAX) {
+                return Err(ConvertError::out_of_range(
+                    "an approximate parameter is out of range for SQL_REAL",
+                ));
+            }
+            Ok((value::Kind::DoubleValue(value), None))
+        }
+        TargetFamily::Bit => Ok((value::Kind::Bit(numeric_to_bit(numeric)?), None)),
+        _ => Err(ConvertError::restricted(format!(
+            "a numeric parameter cannot bind to SQL type {}",
+            binding.parameter_type
+        ))),
+    }
+}
+
+/// The C to SQL: Numeric bit row: 0 and 1 convert, a value greater than 0 and
+/// less than 2 but not 1 is a fractional truncation (`22001`), and anything
+/// else is out of range (`22003`).
+fn numeric_to_bit(numeric: &DecodedNumeric) -> Result<bool, ConvertError> {
+    if numeric.unscaled == 0 {
+        return Ok(false);
+    }
+    if numeric.unscaled < 0 {
+        return Err(ConvertError::out_of_range(
+            "a numeric parameter is out of range for SQL_BIT",
+        ));
+    }
+    let factor = numeric_power(numeric.scale);
+    let whole = numeric_magnitude(numeric) / factor;
+    let remainder = numeric_magnitude(numeric) % factor;
+    if whole == 1 && remainder == 0 {
+        return Ok(true);
+    }
+    if whole == 0 || whole == 1 {
+        return Err(ConvertError::right_truncation(
+            "a numeric parameter truncates fractional digits for SQL_BIT",
+        ));
+    }
+    Err(ConvertError::out_of_range(
+        "a numeric parameter is out of range for SQL_BIT",
+    ))
+}
+
 fn binary_date(bytes: &[u8]) -> Result<DateValue, ConvertError> {
     require_binary_length(bytes, SQL_TYPE_DATE)?;
     // SAFETY: the length check covers the 6-byte `DATE_STRUCT` read.
@@ -1490,7 +1843,12 @@ fn text_target(
     input: &InputValue,
     binding: &ParameterBinding,
 ) -> Result<value::Kind, ConvertError> {
-    let text = text_form(input)?;
+    character_text(text_form(input)?, binding)
+}
+
+/// Apply the character-target right-truncation rule to rendered text: data
+/// longer than the column length is `22001` and is not sent.
+fn character_text(text: String, binding: &ParameterBinding) -> Result<value::Kind, ConvertError> {
     let limit = binding.column_size;
     if limit > 0 {
         let wide = matches!(
@@ -1527,6 +1885,13 @@ fn text_form(input: &InputValue) -> Result<String, ConvertError> {
             double.to_string()
         }
         InputValue::Bit(bit) => if *bit { "1" } else { "0" }.to_owned(),
+        // The `SQL_C_NUMERIC` path renders its text through
+        // [`numeric_target`] after the family and value checks.
+        InputValue::Numeric(_) => {
+            return Err(ConvertError::restricted(
+                "a numeric value is rendered by the numeric target path",
+            ));
+        }
         InputValue::Date(date) => format!("{:04}-{:02}-{:02}", date.year, date.month, date.day),
         InputValue::Time(time) => {
             format!("{:02}:{:02}:{:02}", time.hour, time.minute, time.second)
@@ -1578,6 +1943,7 @@ fn integer_target(input: InputValue, sql_type: SQLSMALLINT) -> Result<i64, Conve
         InputValue::Date(_)
         | InputValue::Time(_)
         | InputValue::Timestamp(_)
+        | InputValue::Numeric(_)
         | InputValue::Binary(_) => Err(ConvertError::restricted(
             "only a numeric or character C value can bind to an integer parameter",
         )),
@@ -1670,6 +2036,7 @@ fn double_target(input: InputValue, sql_type: SQLSMALLINT) -> Result<f64, Conver
         InputValue::Date(_)
         | InputValue::Time(_)
         | InputValue::Timestamp(_)
+        | InputValue::Numeric(_)
         | InputValue::Binary(_) => {
             return Err(ConvertError::restricted(
                 "only a numeric or character C value can bind to an approximate parameter",
@@ -1699,6 +2066,7 @@ fn bit_target(input: InputValue) -> Result<bool, ConvertError> {
         InputValue::Date(_)
         | InputValue::Time(_)
         | InputValue::Timestamp(_)
+        | InputValue::Numeric(_)
         | InputValue::Binary(_) => Err(ConvertError::restricted(
             "only a numeric or character C value can bind to a bit parameter",
         )),
@@ -1747,6 +2115,7 @@ fn decimal_target(
         InputValue::Date(_)
         | InputValue::Time(_)
         | InputValue::Timestamp(_)
+        | InputValue::Numeric(_)
         | InputValue::Binary(_) => {
             return Err(ConvertError::restricted(
                 "only a numeric or character C value can bind to a decimal parameter",
@@ -2507,6 +2876,8 @@ mod tests {
             indicator: 0,
             column_size: 0,
             decimal_digits: 0,
+            source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+            source_scale: 0,
         }
     }
 
@@ -2740,11 +3111,11 @@ mod tests {
     fn unsupported_c_types_and_data_at_execution_are_unimplemented() {
         let mut value: u8 = 0;
         let mut indicator: SQLLEN = 0;
-        let mut numeric = binding(super::super::types::SQL_C_NUMERIC, SQL_DECIMAL);
-        numeric.value = (&mut value as *mut u8) as usize;
-        numeric.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        let mut guid = binding(SQL_C_GUID, SQL_VARCHAR);
+        guid.value = (&mut value as *mut u8) as usize;
+        guid.indicator = (&mut indicator as *mut SQLLEN) as usize;
         // SAFETY: the buffers above outlive the call.
-        let error = unsafe { parameter_values(&[(1, numeric)]) }.expect_err("deferred target");
+        let error = unsafe { parameter_values(&[(1, guid)]) }.expect_err("deferred source");
         assert_eq!(error.sql_state, "HYC00");
 
         let mut data_at_exec: SQLLEN = SQL_DATA_AT_EXEC;
@@ -2753,6 +3124,114 @@ mod tests {
         // SAFETY: the indicator above outlives the call.
         let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("data at execution");
         assert_eq!(error.sql_state, "HYC00");
+    }
+
+    /// Build a 19-byte `SQL_NUMERIC_STRUCT`: precision and scale bytes, the
+    /// sign byte, and a 16-byte little-endian magnitude.
+    fn numeric_struct_bytes(precision: u8, scale: i8, sign: u8, value: u128) -> [u8; 19] {
+        let mut bytes = [0u8; 19];
+        bytes[0] = precision;
+        bytes[1] = scale as u8;
+        bytes[2] = sign;
+        bytes[3..].copy_from_slice(&value.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn numeric_struct_decodes_the_little_endian_magnitude() {
+        let bytes = numeric_struct_bytes(0, 0, 1, 12_345);
+        let decoded = decode_numeric(&bytes, 0).expect("decode");
+        assert_eq!(decoded.unscaled, 12_345);
+        assert_eq!(decoded.scale, 0);
+    }
+
+    #[test]
+    fn numeric_struct_ignores_its_precision_and_scale_bytes() {
+        // The struct's precision (9) and scale (7) bytes are ignored for input;
+        // the source scale comes from the APD.
+        let bytes = numeric_struct_bytes(9, 7, 1, 12_345);
+        let decoded = decode_numeric(&bytes, 2).expect("decode");
+        assert_eq!(decoded.unscaled, 12_345);
+        assert_eq!(decoded.scale, 2);
+
+        let mut buffer = bytes.to_vec();
+        let mut indicator: SQLLEN = buffer.len() as SQLLEN;
+        let mut apd = byte_binding(&mut buffer, &mut indicator, SQL_C_NUMERIC, SQL_NUMERIC);
+        apd.source_scale = 2;
+        apd.decimal_digits = 2;
+        apd.column_size = 5;
+        assert_eq!(
+            materialize_one(apd).expect("numeric -> decimal"),
+            value::Kind::DecimalValue(DecimalValue {
+                unscaled: 12_345,
+                scale: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn numeric_struct_sign_zero_is_negative() {
+        let bytes = numeric_struct_bytes(0, 0, 0, 12_345);
+        let decoded = decode_numeric(&bytes, 0).expect("decode");
+        assert_eq!(decoded.unscaled, -12_345);
+    }
+
+    #[test]
+    fn numeric_struct_zero_magnitude_is_zero() {
+        for sign in [0u8, 1] {
+            let bytes = numeric_struct_bytes(0, 0, sign, 0);
+            let decoded = decode_numeric(&bytes, 0).expect("decode");
+            assert_eq!(decoded.unscaled, 0);
+        }
+    }
+
+    #[test]
+    fn numeric_struct_rejects_a_magnitude_beyond_i64() {
+        // Fits the 16-byte magnitude but not the signed unscaled domain.
+        let bytes = numeric_struct_bytes(0, 0, 1, 12_345_678_901_234_567_890);
+        let error = decode_numeric(&bytes, 0).expect_err("beyond i64");
+        assert_eq!(error.sql_state, "22003");
+    }
+
+    #[test]
+    fn numeric_struct_uses_the_apd_scale() {
+        let bytes = numeric_struct_bytes(0, 0, 1, 12_345);
+        assert_eq!(decode_numeric(&bytes, 0).expect("scale 0").scale, 0);
+        assert_eq!(decode_numeric(&bytes, 2).expect("scale 2").scale, 2);
+    }
+
+    #[test]
+    fn numeric_struct_reads_nineteen_bytes_whatever_the_indicator() {
+        let mut buffer = numeric_struct_bytes(0, 0, 1, 12_345).to_vec();
+        // A zero indicator would mean a zero-length character value; the
+        // numeric reader ignores the length and reads the full struct.
+        let mut indicator: SQLLEN = 0;
+        let apd = byte_binding(&mut buffer, &mut indicator, SQL_C_NUMERIC, SQL_NUMERIC);
+        assert_eq!(
+            materialize_one(apd).expect("indicator ignored"),
+            value::Kind::DecimalValue(DecimalValue {
+                unscaled: 12_345,
+                scale: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn numeric_struct_decodes_assembled_data_at_execution_bytes() {
+        let bytes = numeric_struct_bytes(0, 0, 1, 12_345);
+        let mut apd = binding(SQL_C_NUMERIC, SQL_NUMERIC);
+        apd.source_scale = 2;
+        // SAFETY: the buffer holds the full 19-byte struct the state machine
+        // stores for this C type.
+        let input = unsafe { input_from_bytes(&apd, &bytes) }.expect("decode chunks");
+        let InputValue::Numeric(raw) = input else {
+            panic!("expected a numeric input");
+        };
+        assert_eq!(raw.bytes, bytes);
+        assert_eq!(raw.source_scale, 2);
+        let decoded = decode_numeric(&raw.bytes, raw.source_scale).expect("decode");
+        assert_eq!(decoded.unscaled, 12_345);
+        assert_eq!(decoded.scale, 2);
     }
 
     #[test]
@@ -3905,11 +4384,31 @@ mod tests {
     fn undefined_and_deferred_pairs_follow_the_family_check() {
         let mut numeric = [0u8; 19];
         let mut indicator: SQLLEN = numeric.len() as SQLLEN;
-        // A deferred source answers 07006 for a target outside its table and
-        // HYC00 for a target inside it.
+        // A defined pair answers 07006 for a target outside its table and
+        // HYC00 for a target inside it that this slice still defers.
         let apd = byte_binding(&mut numeric, &mut indicator, SQL_C_NUMERIC, SQL_TYPE_DATE);
         assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
-        let apd = byte_binding(&mut numeric, &mut indicator, SQL_C_NUMERIC, SQL_DECIMAL);
+        let apd = byte_binding(
+            &mut numeric,
+            &mut indicator,
+            SQL_C_NUMERIC,
+            super::super::types::SQL_INTERVAL_DAY,
+        );
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+
+        // The family check precedes the struct's value states: an out-of-domain
+        // magnitude still answers 07006 or HYC00 for the pair.
+        let mut beyond = [0u8; 19];
+        beyond[2] = 1;
+        beyond[3..].copy_from_slice(&12_345_678_901_234_567_890u128.to_le_bytes());
+        let apd = byte_binding(&mut beyond, &mut indicator, SQL_C_NUMERIC, SQL_TYPE_DATE);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
+        let apd = byte_binding(
+            &mut beyond,
+            &mut indicator,
+            SQL_C_NUMERIC,
+            super::super::types::SQL_INTERVAL_DAY,
+        );
         assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
 
         let mut guid = [0u8; 16];
@@ -3967,8 +4466,7 @@ mod tests {
         exact.indicator = (&mut indicator as *mut SQLLEN) as usize;
         assert_eq!(materialize_one(exact).unwrap_err().sql_state, "07006");
 
-        // Every defined SQL_C_NUMERIC pair is deferred, but a multi-field
-        // interval target is outside the numeric table.
+        // A multi-field interval target is outside the numeric table.
         let mut numeric = [0u8; 19];
         let mut numeric_indicator: SQLLEN = numeric.len() as SQLLEN;
         let apd = byte_binding(

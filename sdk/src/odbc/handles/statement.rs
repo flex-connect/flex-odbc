@@ -1178,6 +1178,8 @@ mod tests {
             indicator: 1,
             column_size: 0,
             decimal_digits: 0,
+            source_precision: 38,
+            source_scale: 0,
         };
         let mut state = DataAtExecutionState::new(
             DataAtExecutionTarget::Prepared,

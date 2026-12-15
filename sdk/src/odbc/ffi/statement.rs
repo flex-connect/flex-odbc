@@ -25,7 +25,8 @@ use crate::odbc::convert::types::{
 };
 use crate::odbc::descriptor::{
     ColumnBinding, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
-    DescriptorSetError, ParameterBinding, ParameterMetadata, is_header_field, set_field_value_kind,
+    DescriptorSetError, NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding, ParameterMetadata,
+    is_header_field, set_field_value_kind,
 };
 use crate::odbc::handles;
 use crate::odbc::parameters;
@@ -256,8 +257,8 @@ fn reply_row_count(
     }
 }
 
-/// The diagnostic message for an output-parameter write-back warning.
-fn output_warning_message(state: &str) -> &'static str {
+/// The diagnostic message for a parameter conversion warning, input or output.
+fn conversion_warning_message(state: &str) -> &'static str {
     match state {
         "01004" => "String data, right truncated",
         _ => "Fractional truncation",
@@ -323,15 +324,23 @@ fn exec_direct(
 
     // SAFETY: SQLBindParameter requires the application buffers to remain
     // valid until the statement is executed.
-    let parameters = match unsafe { parameter::parameter_values(&bindings) } {
-        Ok(parameters) => parameters,
+    let values = match unsafe { parameter::parameter_values(&bindings) } {
+        Ok(values) => values,
         Err(error) => {
             stmt.diags.set(error.sql_state, 0, error.message);
             return SQL_ERROR;
         }
     };
 
-    run_exec_direct(dbc, stmt, statement_id, query, bindings, parameters)
+    run_exec_direct(
+        dbc,
+        stmt,
+        statement_id,
+        query,
+        bindings,
+        values.parameters,
+        values.warning,
+    )
 }
 
 /// Send an `exec_direct` request and install or map its reply.
@@ -342,6 +351,7 @@ fn run_exec_direct(
     query: String,
     bindings: Vec<(usize, ParameterBinding)>,
     parameters: Vec<flex_odbc_proto::Parameter>,
+    parameter_warning: Option<&'static str>,
 ) -> SQLRETURN {
     let Some(env) = handles::get_env(dbc.env) else {
         stmt.diags
@@ -444,7 +454,11 @@ fn run_exec_direct(
                 }
             };
             if let Some(state) = output_warning {
-                stmt.diags.push(state, 0, output_warning_message(state));
+                stmt.diags.push(state, 0, conversion_warning_message(state));
+                return SQL_SUCCESS_WITH_INFO;
+            }
+            if let Some(state) = parameter_warning {
+                stmt.diags.push(state, 0, conversion_warning_message(state));
                 return SQL_SUCCESS_WITH_INFO;
             }
             return_code
@@ -968,15 +982,22 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
 
         // SAFETY: SQLBindParameter requires the application buffers to remain
         // valid until the statement is executed.
-        let parameters = match unsafe { parameter::parameter_values(&bindings) } {
-            Ok(parameters) => parameters,
+        let values = match unsafe { parameter::parameter_values(&bindings) } {
+            Ok(values) => values,
             Err(error) => {
                 stmt.diags.set(error.sql_state, 0, error.message);
                 return SQL_ERROR;
             }
         };
 
-        run_execute(&dbc, &stmt, stmt_id, bindings, parameters)
+        run_execute(
+            &dbc,
+            &stmt,
+            stmt_id,
+            bindings,
+            values.parameters,
+            values.warning,
+        )
     })
 }
 
@@ -987,6 +1008,7 @@ fn run_execute(
     statement_id: usize,
     bindings: Vec<(usize, ParameterBinding)>,
     parameters: Vec<flex_odbc_proto::Parameter>,
+    parameter_warning: Option<&'static str>,
 ) -> SQLRETURN {
     let Some(env) = handles::get_env(dbc.env) else {
         stmt.diags
@@ -1083,7 +1105,11 @@ fn run_execute(
                 }
             };
             if let Some(state) = output_warning {
-                stmt.diags.push(state, 0, output_warning_message(state));
+                stmt.diags.push(state, 0, conversion_warning_message(state));
+                return SQL_SUCCESS_WITH_INFO;
+            }
+            if let Some(state) = parameter_warning {
+                stmt.diags.push(state, 0, conversion_warning_message(state));
                 return SQL_SUCCESS_WITH_INFO;
             }
             return_code
@@ -1201,10 +1227,10 @@ fn finish_data_at_execution(
     let assembled = state.assembled_values();
     // SAFETY: the state machine validated each chunk and the binding contract
     // keeps the remaining application buffers valid until execution completes.
-    let parameters = match unsafe {
+    let values = match unsafe {
         parameter::parameter_values_with_data_at_execution(&state.bindings, Some(&assembled))
     } {
-        Ok(parameters) => parameters,
+        Ok(values) => values,
         Err(error) => {
             stmt.diags.set(error.sql_state, 0, error.message);
             return SQL_ERROR;
@@ -1212,12 +1238,23 @@ fn finish_data_at_execution(
     };
     let bindings = state.bindings.clone();
     match state.target {
-        handles::DataAtExecutionTarget::Direct(query) => {
-            run_exec_direct(dbc, stmt, statement_id, query, bindings, parameters)
-        }
-        handles::DataAtExecutionTarget::Prepared => {
-            run_execute(dbc, stmt, statement_id, bindings, parameters)
-        }
+        handles::DataAtExecutionTarget::Direct(query) => run_exec_direct(
+            dbc,
+            stmt,
+            statement_id,
+            query,
+            bindings,
+            values.parameters,
+            values.warning,
+        ),
+        handles::DataAtExecutionTarget::Prepared => run_execute(
+            dbc,
+            stmt,
+            statement_id,
+            bindings,
+            values.parameters,
+            values.warning,
+        ),
     }
 }
 
@@ -1754,6 +1791,8 @@ pub unsafe extern "system" fn SQLBindParameter(
             indicator: str_len_or_ind_ptr as usize,
             column_size,
             decimal_digits: SQLLEN::from(decimal_digits),
+            source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+            source_scale: 0,
         };
         let apd = stmt.effective_apd();
         apd.bind_parameter(parameter_number, binding);
