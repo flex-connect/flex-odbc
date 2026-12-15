@@ -16,6 +16,7 @@ const SQL_C_DOUBLE: SQLSMALLINT = 8;
 const SQL_C_SLONG: SQLSMALLINT = -16;
 const SQL_C_NUMERIC: SQLSMALLINT = 2;
 const SQL_TYPE_VARCHAR: SQLSMALLINT = 12;
+const SQL_TYPE_DATE: SQLSMALLINT = 91;
 const SQL_INTEGER: SQLSMALLINT = 4;
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
@@ -511,6 +512,178 @@ fn output_parameter_null_writes_sql_null_data_and_leaves_the_buffer_untouched() 
     assert_eq!(
         output, [0xAAu8; 16],
         "a NULL output leaves the buffer untouched"
+    );
+}
+
+#[test]
+fn output_parameter_null_with_a_null_indicator_is_22002() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // A non-null value with a null indicator binds; a NULL returned cell then
+    // has no indicator buffer to receive SQL_NULL_DATA.
+    let mut output = [0xAAu8; 16];
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            output.as_mut_ptr().cast(),
+            output.len() as SQLLEN,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS,
+        "bind output with a null indicator: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut query = b"select name from customers order by customer_id OUTPUT_NULL\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "22002",
+        "NULL output with a null indicator",
+    );
+    assert_eq!(
+        output, [0xAAu8; 16],
+        "22002 writes nothing to the output buffer"
+    );
+}
+
+#[test]
+fn input_output_parameter_null_with_a_null_indicator_is_22002() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The input value 3 is read to its NUL terminator; the null indicator then
+    // has nowhere to receive the NULL output.
+    let mut output = [0u8; 16];
+    output[0] = b'3';
+    let expected = output;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_INPUT_OUTPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            output.as_mut_ptr().cast(),
+            output.len() as SQLLEN,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS,
+        "bind input/output with a null indicator: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut query = b"select name from customers where customer_id = ? OUTPUT_NULL\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "22002",
+        "NULL input/output with a null indicator",
+    );
+    assert_eq!(
+        output, expected,
+        "22002 writes nothing to the input/output buffer"
+    );
+}
+
+#[test]
+fn output_parameter_value_with_a_null_indicator_writes_the_value() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // A non-NULL returned value still writes the data buffer and succeeds when
+    // the indicator is null: 22002 is only for NULL data.
+    let mut output = [0u8; 16];
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            output.as_mut_ptr().cast(),
+            output.len() as SQLLEN,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS,
+        "bind output with a null indicator: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(&output[..8], b"output-1");
+    assert_eq!(output[8], 0);
+}
+
+#[test]
+fn output_parameter_absent_record_with_a_null_indicator_is_22002() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // SQL_TYPE_DATE is a valid output SQL type the mock does not model, so it
+    // omits the record; the binding has no indicator to report the NULL.
+    let mut output = [0xAAu8; 16];
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_DATE,
+            20,
+            output.as_mut_ptr().cast(),
+            output.len() as SQLLEN,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS,
+        "bind output with a null indicator: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "22002",
+        "absent output record with a null indicator",
+    );
+    assert_eq!(
+        output, [0xAAu8; 16],
+        "22002 writes nothing to the output buffer"
     );
 }
 
