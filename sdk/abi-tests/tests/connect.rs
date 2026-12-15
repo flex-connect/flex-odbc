@@ -2012,14 +2012,15 @@ fn get_info_through_the_dll() {
 
         // SQL_CONVERT_WCHAR (122), SQL_CONVERT_WLONGVARCHAR (125), and
         // SQL_CONVERT_WVARCHAR (126) are SQLUINTEGER bitmasks ODBC 3.5 defines;
-        // an inapplicable value is the 0 default at 4 bytes.
+        // as character sources they report the character-source capability
+        // mask (0xE3F3FF).
         for info_type in [122u16, 125, 126] {
             assert_eq!(
                 get_info(dbc, info_type, numeric.as_mut_ptr().cast(), 0, &mut length),
                 SQL_SUCCESS
             );
             assert_eq!(length, 4);
-            assert_eq!(&numeric[..4], &0u32.to_le_bytes());
+            assert_eq!(&numeric[..4], &14_939_135u32.to_le_bytes());
         }
 
         // InfoType 180 is ODBC-reserved but undefined in ODBC 3.5 -> HY096.
@@ -2406,6 +2407,29 @@ fn get_info_w_through_the_dll() {
         assert_eq!(get_info_w(dbc, 81, uint_ptr, 0, &mut length), SQL_SUCCESS);
         assert_eq!(uint_value, 3);
         assert_eq!(length, 4);
+
+        // A representative numeric capability value (`SQL_STRING_FUNCTIONS`)
+        // keeps the ANSI numeric ABI.
+        assert_eq!(get_info_w(dbc, 50, uint_ptr, 0, &mut length), SQL_SUCCESS);
+        assert_eq!(uint_value, 6_225);
+        assert_eq!(length, 4);
+
+        // A representative character capability value (`SQL_CATALOG_TERM`) is
+        // widened like the other character strings and reports byte counts.
+        buf = [0xABCDu16; 32];
+        assert_eq!(
+            get_info_w(
+                dbc,
+                42,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 2) as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 14);
+        assert_eq!(&buf[..8], wide("catalog").as_slice());
+        assert_eq!(buf[8], 0xABCD);
 
         // 7. Numeric output ignores a negative, odd, or null destination.
         small_value = 0;

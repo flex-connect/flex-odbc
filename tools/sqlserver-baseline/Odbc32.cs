@@ -246,6 +246,69 @@ internal static class Odbc
     internal const ushort SQL_ASYNC_MODE = 10021;
     internal const ushort SQL_INFO_LAST = 114;
     internal const ushort SQL_INFO_DRIVER_START = 1000;
+    // Capability information types (values from um/sql.h and um/sqlext.h). The
+    // host now reports ANSI-sidecar capability defaults instead of the
+    // inapplicable default for these; SQL_CL_START is a value of
+    // SQL_CATALOG_LOCATION, not an InfoType of its own.
+    internal const ushort SQL_COLUMN_ALIAS = 87;
+    internal const ushort SQL_GROUP_BY = 88;
+    internal const ushort SQL_IDENTIFIER_QUOTE_CHAR = 29;
+    internal const ushort SQL_MAX_IDENTIFIER_LEN = 10005;
+    internal const ushort SQL_MAX_COLUMNS_IN_GROUP_BY = 97;
+    internal const ushort SQL_MAX_COLUMNS_IN_ORDER_BY = 99;
+    internal const ushort SQL_MAX_COLUMNS_IN_SELECT = 100;
+    internal const ushort SQL_MAX_CATALOG_NAME_LEN = 34;
+    internal const ushort SQL_MAX_SCHEMA_NAME_LEN = 32;
+    internal const ushort SQL_MAX_TABLE_NAME_LEN = 35;
+    internal const ushort SQL_MAX_COLUMN_NAME_LEN = 30;
+    internal const ushort SQL_OJ_CAPABILITIES = 115;
+    internal const ushort SQL_SQL92_RELATIONAL_JOIN_OPERATORS = 161;
+    internal const ushort SQL_SQL92_VALUE_EXPRESSIONS = 165;
+    internal const ushort SQL_CONVERT_FUNCTIONS = 48;
+    internal const ushort SQL_NUMERIC_FUNCTIONS = 49;
+    internal const ushort SQL_SYSTEM_FUNCTIONS = 51;
+    internal const ushort SQL_TIMEDATE_FUNCTIONS = 52;
+    internal const ushort SQL_TIMEDATE_ADD_INTERVALS = 109;
+    internal const ushort SQL_TIMEDATE_DIFF_INTERVALS = 110;
+    internal const ushort SQL_ORDER_BY_COLUMNS_IN_SELECT = 90;
+    internal const ushort SQL_SQL_CONFORMANCE = 118;
+    internal const ushort SQL_ODBC_INTERFACE_CONFORMANCE = 152;
+    internal const ushort SQL_CATALOG_NAME = 10003;
+    internal const ushort SQL_CATALOG_NAME_SEPARATOR = 41;
+    internal const ushort SQL_CATALOG_LOCATION = 114;
+    internal const ushort SQL_CATALOG_TERM = 42;
+    internal const ushort SQL_CATALOG_USAGE = 92;
+    internal const ushort SQL_SCHEMA_TERM = 39;
+    internal const ushort SQL_SCHEMA_USAGE = 91;
+    internal const ushort SQL_TABLE_TERM = 45;
+    // The per-target SQL_CONVERT_* family. 53-71 are the ODBC 1.0 block;
+    // 122-126 and 123/124 are the ODBC 3.0 header block the Learn page omits;
+    // 173 is SQL_CONVERT_GUID (ODBC 3.5).
+    internal const ushort SQL_CONVERT_BIGINT = 53;
+    internal const ushort SQL_CONVERT_BINARY = 54;
+    internal const ushort SQL_CONVERT_BIT = 55;
+    internal const ushort SQL_CONVERT_CHAR = 56;
+    internal const ushort SQL_CONVERT_DATE = 57;
+    internal const ushort SQL_CONVERT_DECIMAL = 58;
+    internal const ushort SQL_CONVERT_DOUBLE = 59;
+    internal const ushort SQL_CONVERT_FLOAT = 60;
+    internal const ushort SQL_CONVERT_INTEGER = 61;
+    internal const ushort SQL_CONVERT_LONGVARCHAR = 62;
+    internal const ushort SQL_CONVERT_NUMERIC = 63;
+    internal const ushort SQL_CONVERT_REAL = 64;
+    internal const ushort SQL_CONVERT_SMALLINT = 65;
+    internal const ushort SQL_CONVERT_TIME = 66;
+    internal const ushort SQL_CONVERT_TIMESTAMP = 67;
+    internal const ushort SQL_CONVERT_TINYINT = 68;
+    internal const ushort SQL_CONVERT_VARBINARY = 69;
+    internal const ushort SQL_CONVERT_VARCHAR = 70;
+    internal const ushort SQL_CONVERT_LONGVARBINARY = 71;
+    internal const ushort SQL_CONVERT_WCHAR = 122;
+    internal const ushort SQL_CONVERT_INTERVAL_DAY_TIME = 123;
+    internal const ushort SQL_CONVERT_INTERVAL_YEAR_MONTH = 124;
+    internal const ushort SQL_CONVERT_WLONGVARCHAR = 125;
+    internal const ushort SQL_CONVERT_WVARCHAR = 126;
+    internal const ushort SQL_CONVERT_GUID = 173;
     // Cursor and scroll information types (ADR 0010 section 8). The ODBC 2.x
     // SQL_FETCH_DIRECTION, SQL_SCROLL_CONCURRENCY, and SQL_STATIC_SENSITIVITY
     // (83) are deprecated in 3.x but a 3.x driver must still answer them; the

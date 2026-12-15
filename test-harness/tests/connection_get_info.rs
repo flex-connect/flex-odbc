@@ -49,10 +49,27 @@ fn connection_get_info() {
         assert_eq!((code, length), (SQL_SUCCESS, expected_length));
     }
 
-    // SQL_ODBC_VER is the sole value answerable without an open connection.
-    // The host is a driver, not the Driver Manager, so it returns the
-    // reference default for a defined but inapplicable other-character
-    // InfoType: the empty string with no diagnostic.
+    // Host-owned capability values are available before the first connect.
+    let (code, bytes, length) = get_info(dbc, SQL_STRING_FUNCTIONS, 4, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 4));
+    assert_eq!(
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        SQL_FN_STR_CONCAT
+            | SQL_FN_STR_LENGTH
+            | SQL_FN_STR_LCASE
+            | SQL_FN_STR_SUBSTRING
+            | SQL_FN_STR_UCASE
+    );
+    let (code, bytes, length) = get_info(dbc, SQL_CATALOG_TERM, 256, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 7));
+    assert_eq!(text_bytes(&bytes), b"catalog");
+
+    // SQL_ODBC_VER is the only value answerable both before the first connect
+    // and after a later disconnect. The host is a driver, not the Driver
+    // Manager, so it returns the reference default for a defined but
+    // inapplicable other-character InfoType: the empty string with no
+    // diagnostic. (The host-owned capability values are also answerable before
+    // connect, but they are 08003 after a disconnect.)
     let (code, bytes, length) = get_info(dbc, SQL_ODBC_VER, 256, false);
     assert_eq!((code, length), (SQL_SUCCESS, 0));
     assert_eq!(text_bytes(&bytes), b"");
@@ -134,12 +151,93 @@ fn connection_get_info() {
     assert_eq!((code, length), (SQL_SUCCESS, 2));
     assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), 0);
 
-    let (code, bytes, length) = get_info(dbc, SQL_STRING_FUNCTIONS, 4, false);
-    assert_eq!((code, length), (SQL_SUCCESS, 4));
-    assert_eq!(
-        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-        0
-    );
+    // The capability InfoTypes report the host-designed ANSI-sidecar defaults
+    // instead of the reference's inapplicable default. SQLUSMALLINT rows read
+    // 2 bytes and report 2.
+    for (info_type, expected) in [
+        (SQL_GROUP_BY, 3u16),
+        (SQL_MAX_COLUMNS_IN_GROUP_BY, 64),
+        (SQL_MAX_COLUMNS_IN_ORDER_BY, 64),
+        (SQL_MAX_COLUMNS_IN_SELECT, 255),
+        (SQL_MAX_IDENTIFIER_LEN, 128),
+        (SQL_CATALOG_LOCATION, 1),
+        (SQL_MAX_CATALOG_NAME_LEN, 128),
+        (SQL_MAX_SCHEMA_NAME_LEN, 128),
+        (SQL_MAX_TABLE_NAME_LEN, 128),
+        (SQL_MAX_COLUMN_NAME_LEN, 128),
+    ] {
+        let (code, bytes, length) = get_info(dbc, info_type, 2, false);
+        assert_eq!((code, length), (SQL_SUCCESS, 2));
+        assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), expected);
+    }
+
+    // SQLUINTEGER bitmask and plain rows read 4 bytes and report 4.
+    for (info_type, expected) in [
+        (SQL_OJ_CAPABILITIES, 63u32),
+        (SQL_SQL92_RELATIONAL_JOIN_OPERATORS, 346),
+        (SQL_SQL92_VALUE_EXPRESSIONS, 15),
+        (SQL_CONVERT_FUNCTIONS, 2),
+        (SQL_CONVERT_BIGINT, 14_709_759),
+        (SQL_CONVERT_BINARY, 265_216),
+        (SQL_CONVERT_BIT, 14_709_759),
+        (SQL_CONVERT_CHAR, 14_939_135),
+        (SQL_CONVERT_DATE, 14_844_673),
+        (SQL_CONVERT_DECIMAL, 14_709_759),
+        (SQL_CONVERT_DOUBLE, 14_709_759),
+        (SQL_CONVERT_FLOAT, 14_709_759),
+        (SQL_CONVERT_INTEGER, 14_709_759),
+        (SQL_CONVERT_LONGVARCHAR, 14_939_135),
+        (SQL_CONVERT_NUMERIC, 14_709_759),
+        (SQL_CONVERT_REAL, 14_709_759),
+        (SQL_CONVERT_SMALLINT, 14_709_759),
+        (SQL_CONVERT_TIME, 14_877_441),
+        (SQL_CONVERT_TIMESTAMP, 14_910_209),
+        (SQL_CONVERT_TINYINT, 14_709_759),
+        (SQL_CONVERT_VARBINARY, 265_216),
+        (SQL_CONVERT_VARCHAR, 14_939_135),
+        (SQL_CONVERT_LONGVARBINARY, 265_216),
+        (SQL_CONVERT_WCHAR, 14_939_135),
+        (SQL_CONVERT_INTERVAL_DAY_TIME, 1_048_576),
+        (SQL_CONVERT_INTERVAL_YEAR_MONTH, 524_288),
+        (SQL_CONVERT_WLONGVARCHAR, 14_939_135),
+        (SQL_CONVERT_WVARCHAR, 14_939_135),
+        (SQL_CONVERT_GUID, 31_458_049),
+        (SQL_STRING_FUNCTIONS, 6_225),
+        (SQL_NUMERIC_FUNCTIONS, 4_200_993),
+        (SQL_TIMEDATE_FUNCTIONS, 1_998_116),
+        (SQL_SYSTEM_FUNCTIONS, 4),
+        (SQL_TIMEDATE_ADD_INTERVALS, 350),
+        (SQL_TIMEDATE_DIFF_INTERVALS, 350),
+        (SQL_SQL_CONFORMANCE, 1),
+        (SQL_ODBC_INTERFACE_CONFORMANCE, 1),
+        (SQL_CATALOG_USAGE, 5),
+        (SQL_SCHEMA_USAGE, 5),
+    ] {
+        let (code, bytes, length) = get_info(dbc, info_type, 4, false);
+        assert_eq!((code, length), (SQL_SUCCESS, 4));
+        assert_eq!(
+            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            expected
+        );
+    }
+
+    // Character rows use a 256-byte buffer and report the untruncated ANSI
+    // byte count.
+    for (info_type, expected) in [
+        (SQL_COLUMN_ALIAS, &b"Y"[..]),
+        (SQL_IDENTIFIER_QUOTE_CHAR, &b"\""[..]),
+        (SQL_ORDER_BY_COLUMNS_IN_SELECT, &b"N"[..]),
+        (SQL_CATALOG_NAME, &b"Y"[..]),
+        (SQL_CATALOG_NAME_SEPARATOR, &b"."[..]),
+        (SQL_CATALOG_TERM, &b"catalog"[..]),
+        (SQL_SCHEMA_TERM, &b"schema"[..]),
+        (SQL_TABLE_TERM, &b"table"[..]),
+    ] {
+        let (code, bytes, length) = get_info(dbc, info_type, 256, false);
+        assert_eq!(code, SQL_SUCCESS);
+        assert_eq!(length as usize, expected.len());
+        assert_eq!(text_bytes(&bytes), expected);
+    }
 
     // SQL_ASYNC_MODE is a plain SQLUINTEGER (not in the reference's fallback
     // table); the architect decision returns 0 at 4 bytes.
@@ -287,6 +385,16 @@ fn connection_get_info() {
         dbc,
         "08003",
         "get_info forwarded value after disconnect",
+    );
+
+    // Capability values are host-owned as well, so they are 08003 after a
+    // later disconnect.
+    assert_eq!(get_info(dbc, SQL_STRING_FUNCTIONS, 4, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "get_info capability value after disconnect",
     );
 
     // Defaults are not host-owned, so they require a connection again after a

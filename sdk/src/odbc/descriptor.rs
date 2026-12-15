@@ -53,9 +53,8 @@ use crate::odbc::{
 };
 
 /// `SQL_MAX_IDENTIFIER_LEN`: the maximum identifier length this driver
-/// declares, in characters. `SQLGetInfo` does not report it yet; the ANSI
-/// `SQLSetDescField` write of an IPD `SQL_DESC_NAME` is the only place the
-/// limit is enforced.
+/// declares, in characters. `SQLGetInfo` reports it as a capability value and
+/// the ANSI `SQLSetDescField` write of an IPD `SQL_DESC_NAME` enforces it.
 pub const MAX_IDENTIFIER_LEN: SQLINTEGER = 128;
 
 /// `SQL_INTERVAL`: the verbose `SQL_DESC_TYPE` interval code. ODBC defines it
