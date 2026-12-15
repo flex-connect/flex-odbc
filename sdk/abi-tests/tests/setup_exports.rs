@@ -14,6 +14,15 @@ use flex_odbc_setup::installer::{
 
 type ConfigDsn = unsafe extern "system" fn(*mut c_void, u16, *const u8, *const u8) -> i32;
 type ConfigDsnW = unsafe extern "system" fn(*mut c_void, u16, *const u16, *const u16) -> i32;
+type ConfigDriver = unsafe extern "system" fn(
+    *mut c_void,
+    u16,
+    *const u8,
+    *const u8,
+    *mut u8,
+    u16,
+    *mut u16,
+) -> i32;
 type InstallerError = unsafe extern "system" fn(u16, *mut u32, *mut u8, i16, *mut i16) -> i16;
 
 /// Resolve the setup DLL to test.
@@ -125,6 +134,27 @@ fn loads_config_dsn_and_config_dsnw() {
         unsafe { library.get(b"ConfigDSN\0") }.expect("ConfigDSN export");
     // SAFETY: as above.
     let _wide: Symbol<'_, ConfigDsnW> =
+        unsafe { library.get(b"ConfigDSNW\0") }.expect("ConfigDSNW export");
+}
+
+#[test]
+fn config_driver_is_not_exported() {
+    let library = library();
+
+    // SAFETY: the symbols are only resolved; the asserted `ConfigDriver`
+    // signature is never called by this test.
+    let ansi: Result<Symbol<'_, ConfigDriver>, _> = unsafe { library.get(b"ConfigDriver\0") };
+    assert!(ansi.is_err(), "ConfigDriver must not be exported");
+    // SAFETY: as above.
+    let wide: Result<Symbol<'_, ConfigDriver>, _> = unsafe { library.get(b"ConfigDriverW\0") };
+    assert!(wide.is_err(), "ConfigDriverW must not be exported");
+
+    // SAFETY: the symbols are only resolved; the documented `ConfigDSN`
+    // signatures are not called by this test.
+    let _config_dsn: Symbol<'_, ConfigDsn> =
+        unsafe { library.get(b"ConfigDSN\0") }.expect("ConfigDSN export");
+    // SAFETY: as above.
+    let _config_dsnw: Symbol<'_, ConfigDsnW> =
         unsafe { library.get(b"ConfigDSNW\0") }.expect("ConfigDSNW export");
 }
 
