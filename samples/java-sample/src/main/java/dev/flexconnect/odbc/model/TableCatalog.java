@@ -8,7 +8,9 @@ import java.util.List;
  * {@code flex_odbc_test} catalog and the {@code dbo} schema and are
  * {@code TABLE}; {@code REMARKS} is NULL. The catalog, schema, and table
  * filters are SQL search patterns and {@code tableType} is a
- * comma-separated value list.
+ * comma-separated value list. An empty schema together with an empty table
+ * name under a concrete (or unconstrained) catalog is the Power BI schema
+ * enumeration: it returns one row per schema of the matched catalog.
  */
 public final class TableCatalog {
     static final String CATALOG = "flex_odbc_test";
@@ -43,6 +45,22 @@ public final class TableCatalog {
             return List.of(DataRow.of(
                 DataCell.text(CATALOG),
                 DataCell.NULL,
+                DataCell.NULL,
+                DataCell.NULL,
+                DataCell.NULL));
+        }
+
+        // The Power BI schema level: an empty schema together with an empty
+        // table name under a concrete (or unconstrained) catalog enumerates
+        // the matched catalog's schemas. Every column except TABLE_CAT and
+        // TABLE_SCHEM is NULL. An empty schema with a null table keeps the
+        // reference's literal rule.
+        if ("".equals(filters.schema())
+            && "".equals(filters.table())
+            && (filters.catalog() == null || CATALOG.equals(filters.catalog()))) {
+            return List.of(DataRow.of(
+                DataCell.text(CATALOG),
+                DataCell.text(SCHEMA),
                 DataCell.NULL,
                 DataCell.NULL,
                 DataCell.NULL));

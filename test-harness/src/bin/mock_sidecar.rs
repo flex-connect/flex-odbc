@@ -234,8 +234,8 @@ const SQL_BINARY: i32 = -2;
 const SQL_GUID: i32 = -11;
 
 /// The sample catalog's tables, in the reference's `TABLE_TYPE`, `TABLE_CAT`,
-/// `TABLE_SCHEM`, `TABLE_NAME` order. The mock has no catalog or schema, so
-/// those columns and `REMARKS` are NULL.
+/// `TABLE_SCHEM`, `TABLE_NAME` order. Every table reports the sample catalog
+/// and schema; `REMARKS` is NULL.
 const SAMPLE_TABLES: [&str; 2] = ["customers", "orders"];
 const TABLE_TYPE: &str = "TABLE";
 const SAMPLE_CATALOG: &str = "flex_odbc_test";
@@ -2295,13 +2295,13 @@ fn text_cell(text: &str) -> Cell {
     }
 }
 
-/// One catalog row: NULL catalog, NULL schema, name, type, NULL remarks.
+/// One table row: the sample catalog and schema, name, type, NULL remarks.
 fn table_row(name: &str) -> Row {
     Row {
         bookmark: 0,
         cells: vec![
-            null_cell(),
-            null_cell(),
+            text_cell(SAMPLE_CATALOG),
+            text_cell(SAMPLE_SCHEMA),
             text_cell(name),
             text_cell(TABLE_TYPE),
             null_cell(),
@@ -2424,22 +2424,49 @@ fn catalog_row() -> Row {
     }
 }
 
+/// One schema-enumeration row: the sample catalog, the schema, and NULLs in the
+/// remaining columns.
+fn schema_row(schema: &str) -> Row {
+    Row {
+        bookmark: 0,
+        cells: vec![
+            text_cell(SAMPLE_CATALOG),
+            text_cell(schema),
+            null_cell(),
+            null_cell(),
+            null_cell(),
+        ],
+    }
+}
+
 /// Apply the four `SQLTables` filters to the sample catalog.
+///
+/// Precedence: the `SQL_ALL_CATALOGS` enumeration, then the Power BI
+/// schema-level enumeration, then ordinary pattern/value-list filtering.
 fn filtered_tables(
     catalog: &Option<String>,
     schema: &Option<String>,
     table: &Option<String>,
     table_type: &Option<String>,
 ) -> Vec<Row> {
-    // `SQLTables("%", "", "", "")` is the SQL_ALL_CATALOGS enumeration.
+    // `SQLTables("%", "", "")` is the SQL_ALL_CATALOGS enumeration.
+    // `TableType` is not part of the reference's condition.
     if catalog.as_deref() == Some("%")
         && schema.as_deref() == Some("")
         && table.as_deref() == Some("")
-        && table_type.as_deref() == Some("")
     {
         return vec![catalog_row()];
     }
-    if !catalog_matches(catalog) || !schema_matches(schema) {
+    // The Power BI schema level: an empty schema together with an empty table
+    // name under a concrete (or unconstrained) catalog lists the matched
+    // catalog's schemas. This is the sample backends' documented divergence.
+    if schema.as_deref() == Some("")
+        && table.as_deref() == Some("")
+        && (catalog.is_none() || catalog.as_deref() == Some(SAMPLE_CATALOG))
+    {
+        return vec![schema_row(SAMPLE_SCHEMA)];
+    }
+    if !pattern_matches(catalog, SAMPLE_CATALOG) || !pattern_matches(schema, SAMPLE_SCHEMA) {
         return Vec::new();
     }
     SAMPLE_TABLES
@@ -8692,9 +8719,15 @@ mod tests {
             filtered_tables(&Some(String::new()), &None, &None, &None).is_empty(),
             "the sample catalog has no empty catalog name"
         );
-        assert!(
-            filtered_tables(&None, &Some("%".to_owned()), &None, &None).is_empty(),
-            "the sample catalog has no pattern schema"
+        assert_eq!(
+            names(&filtered_tables(&None, &Some("%".to_owned()), &None, &None)),
+            ["customers", "orders"],
+            "a schema pattern matches the sample schema"
+        );
+        assert_eq!(
+            names(&filtered_tables(&Some("%".to_owned()), &None, &None, &None)),
+            ["customers", "orders"],
+            "a catalog pattern matches the sample catalog"
         );
         assert_eq!(
             names(&filtered_tables(
@@ -8704,6 +8737,72 @@ mod tests {
                 &Some("VIEW".to_owned())
             )),
             Vec::<String>::new()
+        );
+
+        let rows = filtered_tables(&None, &None, &None, &None);
+        assert_eq!(text_cell_value(&rows[0].cells[0]), Some(SAMPLE_CATALOG));
+        assert_eq!(text_cell_value(&rows[0].cells[1]), Some(SAMPLE_SCHEMA));
+        assert_eq!(text_cell_value(&rows[0].cells[2]), Some("customers"));
+    }
+
+    #[test]
+    fn schema_enumeration_lists_the_sample_schema() {
+        let enumerated = filtered_tables(
+            &Some(SAMPLE_CATALOG.to_owned()),
+            &Some(String::new()),
+            &Some(String::new()),
+            &None,
+        );
+        assert_eq!(enumerated.len(), 1);
+        assert_eq!(
+            text_cell_value(&enumerated[0].cells[0]),
+            Some(SAMPLE_CATALOG)
+        );
+        assert_eq!(
+            text_cell_value(&enumerated[0].cells[1]),
+            Some(SAMPLE_SCHEMA)
+        );
+        assert!(
+            enumerated[0].cells[2..].iter().all(|cell| cell.null),
+            "TABLE_NAME, TABLE_TYPE, and REMARKS are NULL"
+        );
+
+        assert_eq!(
+            filtered_tables(&None, &Some(String::new()), &Some(String::new()), &None).len(),
+            1,
+            "a null catalog is unconstrained"
+        );
+        assert!(
+            filtered_tables(
+                &Some("other_catalog".to_owned()),
+                &Some(String::new()),
+                &Some(String::new()),
+                &None
+            )
+            .is_empty(),
+            "a non-matching catalog returns no rows"
+        );
+        assert!(
+            filtered_tables(
+                &Some(SAMPLE_CATALOG.to_owned()),
+                &Some(String::new()),
+                &None,
+                &None
+            )
+            .is_empty(),
+            "an empty schema with a null table keeps the literal rule"
+        );
+
+        let catalogs = filtered_tables(
+            &Some("%".to_owned()),
+            &Some(String::new()),
+            &Some(String::new()),
+            &None,
+        );
+        assert_eq!(catalogs.len(), 1);
+        assert!(
+            catalogs[0].cells[1..].iter().all(|cell| cell.null),
+            "SQL_ALL_CATALOGS keeps precedence with a null table type"
         );
     }
 

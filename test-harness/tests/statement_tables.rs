@@ -110,12 +110,17 @@ fn read_rows(stmt: SQLHSTMT) -> Vec<[Option<String>; 5]> {
 
 fn expected(name: &str) -> [Option<String>; 5] {
     [
-        None,
-        None,
+        Some("flex_odbc_test".to_owned()),
+        Some("dbo".to_owned()),
         Some(name.to_owned()),
         Some("TABLE".to_owned()),
         None,
     ]
+}
+
+/// One SQL_ALL_CATALOGS row: the catalog and NULLs in the other four columns.
+fn catalog_row() -> [Option<String>; 5] {
+    [Some("flex_odbc_test".to_owned()), None, None, None, None]
 }
 
 fn assert_columns(stmt: SQLHSTMT) {
@@ -259,8 +264,6 @@ fn statement_tables() {
             FilterArg::explicit(b"", 0),
             FilterArg::null(),
         ),
-        // The sample has no catalog/schema, so a pattern cannot match them.
-        (FilterArg::nts(b"%"), FilterArg::null(), FilterArg::null()),
     ] {
         assert_eq!(
             call_tables(stmt, catalog, schema, table, FilterArg::null()),
@@ -268,10 +271,24 @@ fn statement_tables() {
         );
         assert!(
             read_rows(stmt).is_empty(),
-            "an empty or pattern catalog/schema/table filter must not match"
+            "an empty catalog/schema/table filter must not match"
         );
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
     }
+
+    // --- A catalog filter is a search pattern; "%" matches the sample ---
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"%"),
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt), [expected("customers"), expected("orders")]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
     // --- A negative length other than SQL_NTS is HY090 ---
     assert_eq!(
@@ -291,8 +308,10 @@ fn statement_tables() {
     );
     assert_eq!(fetch(stmt), SQL_SUCCESS);
     let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 128);
-    assert_eq!((return_code, indicator), (SQL_SUCCESS, Some(SQL_NULL_DATA)));
-    assert_eq!(text, None);
+    assert_eq!(
+        (return_code, text.as_deref(), indicator),
+        (SQL_SUCCESS, Some("flex_odbc_test"), Some(14))
+    );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
     // --- An open cursor is 24000 before any state change ---
@@ -504,6 +523,88 @@ fn tables_well_formed_reply_unchanged() {
     let (config, env, dbc, stmt) = fresh_catalog_statement("ok");
     assert_eq!(call_all_null(stmt), SQL_SUCCESS);
     assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 5));
+    assert_eq!(read_rows(stmt), [expected("customers"), expected("orders")]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+/// The Power BI schema level: an empty schema with an empty table name under a
+/// concrete catalog enumerates the catalog's schemas, one row each.
+#[test]
+fn tables_empty_schema_enumerates_schemas() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("ok");
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::explicit(b"", 0),
+            FilterArg::explicit(b"", 0),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        read_rows(stmt),
+        [[
+            Some("flex_odbc_test".to_owned()),
+            Some("dbo".to_owned()),
+            None,
+            None,
+            None,
+        ]]
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+/// The empty-schema boundary: a null table name keeps the reference literal
+/// (tables without a schema), so the sample catalog has no rows.
+#[test]
+fn tables_empty_schema_null_table_is_empty() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("ok");
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"flex_odbc_test"),
+            FilterArg::explicit(b"", 0),
+            FilterArg::null(),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert!(read_rows(stmt).is_empty());
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+/// SQL_ALL_CATALOGS keeps precedence over the schema enumeration, and a
+/// wildcard catalog is still an ordinary search pattern.
+#[test]
+fn tables_all_catalogs_unchanged() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("ok");
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"%"),
+            FilterArg::explicit(b"", 0),
+            FilterArg::explicit(b"", 0),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(read_rows(stmt), [catalog_row()]);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    assert_eq!(
+        call_tables(
+            stmt,
+            FilterArg::nts(b"%"),
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
     assert_eq!(read_rows(stmt), [expected("customers"), expected("orders")]);
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
     free_catalog_statement(config, env, dbc, stmt);
