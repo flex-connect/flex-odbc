@@ -4,6 +4,8 @@ import dev.flexconnect.odbc.model.CancelToken;
 import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
+import dev.flexconnect.odbc.proto.EnumerateResponse;
+import dev.flexconnect.odbc.proto.EnumerateScope;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.OperationResponse;
@@ -269,4 +271,11 @@ public interface SidecarBackend {
             int maxRows);
 
     GetInfoResponse getInfo(long connectionId, int infoType);
+
+    /**
+     * Answer the setup enumeration probe for one scope (ADR 0019). A scope the
+     * backend does not offer is the frozen per-scope refusal
+     * ({@code supported = false}), never a failure.
+     */
+    EnumerateResponse enumerate(long connectionId, EnumerateScope scope, int maxItems);
 }

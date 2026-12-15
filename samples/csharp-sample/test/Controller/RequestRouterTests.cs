@@ -76,6 +76,46 @@ public class RequestRouterTests
     }
 
     [Fact]
+    public void Hello_OmitsEnumerationCapability()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        var request = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 22,
+            Hello = new HelloRequest(),
+        };
+
+        RoutingResult result = RequestRouter.Route(request, backend);
+
+        Assert.Equal(Response.BodyOneofCase.Hello, result.Response.BodyCase);
+        Assert.False(result.Response.Hello.SupportsEnumeration);
+    }
+
+    [Fact]
+    public void Enumerate_ReportsUnsupported()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        var request = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 23,
+            Enumerate = new EnumerateRequest
+            {
+                ConnectionId = 1,
+                Scope = EnumerateScope.Databases,
+                MaxItems = 0,
+            },
+        };
+
+        RoutingResult result = RequestRouter.Route(request, backend);
+
+        Assert.Equal(Response.BodyOneofCase.Operation, result.Response.BodyCase);
+        Assert.False(result.Response.Operation.Success);
+        Assert.Equal("HYC00", result.Response.Operation.SqlState);
+    }
+
+    [Fact]
     public void AuthConfigListsCertificate()
     {
         CsvBackend backend = FixtureData.Backend();

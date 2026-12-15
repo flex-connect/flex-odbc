@@ -389,8 +389,9 @@ impl RequestRouter {
 mod tests {
     use flex_odbc_proto::{
         AuthConfigRequest, AuthMaterial, AuthMethod, CertificateAuth, CertificateStore,
-        ConnectRequest, HelloRequest, IntegratedAuth, OAuth2Auth, RefreshAuthRequest, Request,
-        StoreCertificate, auth_material, certificate_auth, request, response,
+        ConnectRequest, EnumerateRequest, EnumerateScope, HelloRequest, IntegratedAuth, OAuth2Auth,
+        RefreshAuthRequest, Request, StoreCertificate, auth_material, certificate_auth, request,
+        response,
     };
 
     use super::RequestRouter;
@@ -499,6 +500,46 @@ mod tests {
         match routed.response.body {
             Some(response::Body::Hello(hello)) => assert!(hello.supports_certificate_auth),
             other => panic!("expected a hello reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hello_omits_the_enumeration_capability() {
+        let mut backend = backend();
+        let routed = RequestRouter::route(
+            request(1, request::Body::Hello(HelloRequest::default())),
+            &mut backend,
+            CancelFlag::default(),
+        );
+
+        match routed.response.body {
+            Some(response::Body::Hello(hello)) => assert!(!hello.supports_enumeration),
+            other => panic!("expected a hello reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn enumerate_request_is_refused_as_unsupported() {
+        let mut backend = backend();
+        let routed = RequestRouter::route(
+            request(
+                31,
+                request::Body::Enumerate(EnumerateRequest {
+                    connection_id: 1,
+                    scope: EnumerateScope::Schemas as i32,
+                    max_items: 0,
+                }),
+            ),
+            &mut backend,
+            CancelFlag::default(),
+        );
+
+        match routed.response.body {
+            Some(response::Body::Operation(reply)) => {
+                assert!(!reply.success);
+                assert_eq!(reply.sql_state, "HYC00");
+            }
+            other => panic!("expected an operation reply, got {other:?}"),
         }
     }
 

@@ -97,6 +97,12 @@ internal static class RequestRouter
                             request.GetInfo.ConnectionId,
                             request.GetInfo.InfoType)),
                     Close: false);
+            // The CSV fixture has no databases or schemas, so this starter
+            // advertises no enumeration and refuses an unexpected probe.
+            case Request.BodyOneofCase.Enumerate:
+                return Operation(
+                    request.RequestId,
+                    ResponseFactory.Failure("HYC00", "enumeration is not supported"));
             case Request.BodyOneofCase.GetTables:
                 return Operation(
                     request.RequestId,

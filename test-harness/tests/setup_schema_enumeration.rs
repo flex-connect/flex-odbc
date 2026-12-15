@@ -9,13 +9,13 @@
 //! no-enumerate guarantee. No handle is application-visible and no window is
 //! created.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use flex_odbc::config::DriverConfig;
 use flex_odbc::setup_engine::enumerate::{
-    EnumerateLimits, EnumerateOutcome, EnumerateScope, enumerate,
+    DEFAULT_MAX_ITEMS, EnumerateLimits, EnumerateOutcome, EnumerateScope, enumerate,
 };
 use flex_odbc_test_harness::*;
 
@@ -336,6 +336,55 @@ fn enumerate_transport_error_shuts_down_the_sidecar() {
         process_exited(config.read_pid()),
         "the rebuilt sidecar was not reaped"
     );
+}
+
+/// The cross-implementation tier: every sidecar the run configures through
+/// `FLEX_ODBC_CONFORMANCE_SIDECARS` answers the setup probe consistently.
+/// Enumeration is not an ODBC function, so the harness CLI has no mode for it;
+/// this test uses the existing command fixture and returns when the tier is
+/// absent.
+#[test]
+fn configured_sample_sidecars_answer_enumeration_consistently() {
+    let commands = configured_sidecar_commands();
+    if commands.is_empty() {
+        return;
+    }
+
+    for command in &commands {
+        let _config = SidecarConfig::from_command(command);
+        let driver = driver_config();
+        for scope in [EnumerateScope::Databases, EnumerateScope::Schemas] {
+            let outcome = enumerate(&driver, &values(), scope, EnumerateLimits::default());
+            match outcome {
+                EnumerateOutcome::Unsupported => {}
+                EnumerateOutcome::Enumerated { names, truncated } => {
+                    let mut seen = HashSet::new();
+                    for name in &names {
+                        assert!(
+                            seen.insert(name.clone()),
+                            "duplicate name {name:?} from {command} for {scope:?}: {names:?}"
+                        );
+                    }
+                    for pair in names.windows(2) {
+                        assert!(
+                            pair[0].to_lowercase() <= pair[1].to_lowercase(),
+                            "names are not case-insensitively ascending from {command} \
+                             for {scope:?}: {names:?}"
+                        );
+                    }
+                    assert!(
+                        !truncated || names.len() >= DEFAULT_MAX_ITEMS as usize,
+                        "truncated says more names exist, but only {} came back from \
+                         {command} for {scope:?}",
+                        names.len()
+                    );
+                }
+                EnumerateOutcome::Failed { sql_state, message } => panic!(
+                    "enumeration failed against {command} for {scope:?}: {sql_state:?} {message}"
+                ),
+            }
+        }
+    }
 }
 
 #[test]

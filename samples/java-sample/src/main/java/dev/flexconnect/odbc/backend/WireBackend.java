@@ -38,6 +38,8 @@ import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.CertificateAuth;
 import dev.flexconnect.odbc.proto.CertificateStore;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
+import dev.flexconnect.odbc.proto.EnumerateResponse;
+import dev.flexconnect.odbc.proto.EnumerateScope;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.OperationResponse;
@@ -54,6 +56,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * The sample's wire layer: it implements the gRPC sidecar surface and its
@@ -62,6 +65,8 @@ import java.util.Set;
  */
 abstract class WireBackend implements SessionBackend {
     private static final int SQL_ATTR_ODBC_VERSION = 200;
+    // The host's default when EnumerateRequest.max_items is 0 (ADR 0019).
+    private static final long DEFAULT_MAX_ITEMS = 1_024;
 
     @Override
     public boolean supportsSetPos() {
@@ -1290,6 +1295,40 @@ abstract class WireBackend implements SessionBackend {
             case 18 -> ResponseFactory.infoText("0.1.0");
             default -> ResponseFactory.infoFailure("HYC00", "unsupported information type");
         };
+    }
+
+    @Override
+    public EnumerateResponse enumerate(long connectionId, EnumerateScope scope, int maxItems) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.enumerateFailure("08003", "connection not open");
+        }
+        if (scope != EnumerateScope.ENUMERATE_SCOPE_SCHEMAS) {
+            // DATABASES, UNSPECIFIED, or an unknown scope is the frozen W4
+            // per-scope refusal: a normal answer, never a failure.
+            return ResponseFactory.enumerateUnsupported();
+        }
+        List<String> schemas;
+        try (Connection seam = connect("")) {
+            schemas = seam.schemas();
+        } catch (BackendException error) {
+            return ResponseFactory.enumerateFailure(error.sqlState(), error.getMessage());
+        }
+        // A flat display list: unique (case-insensitive, first wins),
+        // case-insensitively ascending, capped at max_items (0 means the
+        // default), with truncated set when more names exist.
+        Map<String, String> unique = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (String name : schemas) {
+            if (name != null && !name.isEmpty()) {
+                unique.putIfAbsent(name, name);
+            }
+        }
+        List<String> ordered = new ArrayList<>(unique.values());
+        long limit = maxItems == 0 ? DEFAULT_MAX_ITEMS : Integer.toUnsignedLong(maxItems);
+        boolean truncated = ordered.size() > limit;
+        if (truncated) {
+            ordered = new ArrayList<>(ordered.subList(0, (int) limit));
+        }
+        return ResponseFactory.enumerateSuccess(ordered, truncated);
     }
 
     /** Count {@code ?} markers with the substitution scan. */

@@ -5,6 +5,7 @@ import dev.flexconnect.odbc.proto.AuthConfigResponse;
 import dev.flexconnect.odbc.proto.AuthMethod;
 import dev.flexconnect.odbc.proto.CancelResponse;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
+import dev.flexconnect.odbc.proto.EnumerateResponse;
 import dev.flexconnect.odbc.proto.ParameterMetadata;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.HelloResponse;
@@ -14,6 +15,7 @@ import dev.flexconnect.odbc.proto.Page;
 import dev.flexconnect.odbc.proto.RefreshAuthResponse;
 import dev.flexconnect.odbc.proto.Response;
 import dev.flexconnect.odbc.proto.Result;
+import java.util.List;
 
 /** Builds operation responses and response envelopes. */
 public final class ResponseFactory {
@@ -134,7 +136,11 @@ public final class ResponseFactory {
                 .setSupportsIntegratedAuth(true)
                 // The sample backend acknowledges the certificate marker; it
                 // loads no real store, file, or TLS client certificate.
-                .setSupportsCertificateAuth(true))
+                .setSupportsCertificateAuth(true)
+                // H2 exposes real schemas, so this starter answers the setup
+                // enumeration probe for SCHEMAS (ADR 0019); DATABASES is the
+                // frozen per-scope refusal.
+                .setSupportsEnumeration(true))
             .build();
     }
 
@@ -208,6 +214,43 @@ public final class ResponseFactory {
             .setProtocolVersion(PROTOCOL_VERSION)
             .setRequestId(requestId)
             .setGetInfo(info)
+            .build();
+    }
+
+    /** A per-scope enumeration refusal: the scope is not offered (W4). */
+    public static EnumerateResponse enumerateUnsupported() {
+        return EnumerateResponse.newBuilder()
+            .setSupported(false)
+            .setSuccess(false)
+            .build();
+    }
+
+    /** A successful enumeration reply bounded by the caller's ordering and cap. */
+    public static EnumerateResponse enumerateSuccess(
+            List<String> names, boolean truncated) {
+        return EnumerateResponse.newBuilder()
+            .setSupported(true)
+            .setSuccess(true)
+            .setTruncated(truncated)
+            .addAllNames(names)
+            .build();
+    }
+
+    /** A scope the backend offers but could not enumerate (W5). */
+    public static EnumerateResponse enumerateFailure(String sqlState, String message) {
+        return EnumerateResponse.newBuilder()
+            .setSupported(true)
+            .setSuccess(false)
+            .setSqlState(sqlState)
+            .setErrorMessage(message)
+            .build();
+    }
+
+    public static Response enumerate(long requestId, EnumerateResponse reply) {
+        return Response.newBuilder()
+            .setProtocolVersion(PROTOCOL_VERSION)
+            .setRequestId(requestId)
+            .setEnumerate(reply)
             .build();
     }
 

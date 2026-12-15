@@ -174,26 +174,28 @@ Rules:
   with `retry`, then fails.
 - Properties and secrets never appear in argv or the command line.
 
-## Enumeration (ADR 0019, deferred)
+## Enumeration (ADR 0019)
 
 Database and schema enumeration is an optional setup aid, not part of the v1
-dialog or connect path. ADR 0019 records the design: a
+connect path. ADR 0019 records the design (accepted 2026-12-15): a
 `supports_enumeration` hello capability, a connection-scoped `enumerate`
 request/reply in the v1 envelope, a host-side service in
 `sdk/src/setup_engine/enumerate.rs` that runs a transient
 environment → connect → probe → free session, the `flex-odbc-setup/1`
 provider exchange, and the rule that an unsupported or failed probe is a
 non-fatal fallback to free text. Rendering, saving, and connecting never depend
-on it.
+on it. The capability is implemented in five slices: proto plus mock, the host
+service, the dialog seam, the provider exchange, and sample adoption with the
+cross-implementation probe.
 
 The provider contract above gains one optional response action, `enumerate`,
 and the request gains an `enumeration` result on re-invocation. The exact JSON,
 the frozen wire and provider contract, the capability-absent and failure
 outcomes, and the named host and setup-engine tests are in
-`docs/test-specs/phase-6/schema-enumeration.md`; ADR 0019 is the design record.
-Nothing in this section is implemented yet: the proto, host service, dialog
-control, provider exchange, and mock/sample support are separate slices, and
-the four ADR 0019 open decisions await project-owner sign-off.
+`docs/test-specs/phase-6/schema-enumeration.md`; the sample split and the
+cross-implementation coverage are in
+`docs/test-specs/phase-6/schema-enumeration-samples.md`; ADR 0019 is the design
+record.
 
 ## Registration and configuration
 
@@ -224,8 +226,6 @@ the DSN from HKCU then HKLM, merge (explicit values win), forward.
 
 ## Out of scope / deferred
 
-- Database/schema enumeration: optional setup aid, designed in ADR 0019;
-  implementation deferred in `docs/deferred.md`.
 - `ConfigDriver` (driver installation) — designed in ADR 0020: decision 1
   declines the setup-DLL export, so install and uninstall stay with
   `odbccp32` and the driver key. The no-export contract, its export-table
