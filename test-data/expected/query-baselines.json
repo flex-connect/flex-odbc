@@ -51,6 +51,37 @@
       ]
     },
     {
+      "name": "customer_lookup_by_id",
+      "sql": "select name from customers where customer_id = ?",
+      "ordered": true,
+      "parameters": [
+        {
+          "number": 1,
+          "valueType": 1,
+          "parameterType": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "value": {
+            "text": "3"
+          }
+        }
+      ],
+      "columns": [
+        {
+          "name": "name",
+          "typeCode": -9,
+          "columnSize": 64,
+          "decimalDigits": 0,
+          "nullable": false
+        }
+      ],
+      "rows": [
+        [
+          "Carol"
+        ]
+      ]
+    },
+    {
       "name": "customer_types",
       "sql": "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
       "ordered": true,

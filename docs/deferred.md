@@ -5196,7 +5196,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   capture is the oracle for the driver-defined metadata, so this is recorded,
   not contested.
 
-### 2026-12-13 — No captured query fixture exercises the v2 `parameters` path — open
+### 2026-12-13 — No captured query fixture exercises the v2 `parameters` path — resolved (2026-12-15, task `0-query-fixture-parameter-case`)
 - Found by: tester, while `0-query-fixture-cases`
 - Observed: `test-data/expected/query-baselines.json` is now `schemaVersion: 2`
   and the loader/runner accept a case-level `parameters` array, but none of the
@@ -5209,9 +5209,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   behavior gap. The binding path is covered by the parameter tier
   (`test-data/expected/parameter-baselines.json`) for the functions it names;
   the query fixture's own `parameters` field has no capture.
-- Needed: when a query-tier parameter fixture is wanted, author a case with a
-  `?` marker and extend the capture tool to emit its `parameters` bindings.
-  Owner: architect, to schedule; no host or mock change is implied.
+- Resolution: task `0-query-fixture-parameter-case` adds `customer_lookup_by_id`
+  (`select name from customers where customer_id = ?`) with one `# parameters:`
+  input binding captured through `SQLBindParameter` + `SQLExecDirect`, and the
+  capture tool now emits the case-level `parameters` array into
+  `query-baselines.json`. The mock's existing parameterized fallback and the Java
+  sample's `QueryCatalog.BY_ID_PREFIX` serve the case, so no host, mock, proto,
+  or sample change was needed.
 
 ## Function baselines (Phase 0a)
 

@@ -33,6 +33,8 @@ internal static class QueryBaselines
     private static readonly Regex NamePattern = new(@"^#\s*name:\s*(.+)$", RegexOptions.Compiled);
     private static readonly Regex ReadAsPattern = new(@"^#\s*readAs:\s*(.+)$", RegexOptions.Compiled);
     private static readonly Regex ExecAsPattern = new(@"^#\s*execAs:\s*(.+)$", RegexOptions.Compiled);
+    private static readonly Regex ParametersPattern =
+        new(@"^#\s*parameters:\s*(.+)$", RegexOptions.Compiled);
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -154,13 +156,14 @@ internal static class QueryBaselines
     {
         string[] lines = File.ReadAllLines(path);
 
-        // Leading '# name:' / '# query:' / '# readAs:' / '# execAs:'
-        // metadata lines are authoring input and are preserved verbatim in the
-        // rewritten CSV.
+        // Leading '# name:' / '# query:' / '# readAs:' / '# execAs:' /
+        // '# parameters:' metadata lines are authoring input and are preserved
+        // verbatim in the rewritten CSV.
         string? name = null;
         string? sql = null;
         string? readAs = null;
         string? execAs = null;
+        string? parametersJson = null;
         int metadataCount = 0;
         for (; metadataCount < lines.Length; metadataCount++)
         {
@@ -189,6 +192,11 @@ internal static class QueryBaselines
             {
                 execAs = execAsMatch.Groups[1].Value.Trim().ToLowerInvariant();
             }
+            Match parametersMatch = ParametersPattern.Match(line);
+            if (parametersMatch.Success)
+            {
+                parametersJson = parametersMatch.Groups[1].Value.Trim();
+            }
         }
 
         if (string.IsNullOrEmpty(sql))
@@ -210,14 +218,22 @@ internal static class QueryBaselines
         name = string.IsNullOrEmpty(name)
             ? Path.GetFileNameWithoutExtension(path)
             : name;
+        List<QueryParameterRecord>? parameters = parametersJson is null
+            ? null
+            : ParseParameters(parametersJson, path);
 
         IntPtr statement = IntPtr.Zero;
+        List<IntPtr> bindings = new();
         try
         {
             statement = AllocHandle(
                 Odbc.SQL_HANDLE_STMT,
                 connection,
                 "SQLAllocHandle(STMT)");
+            if (parameters is not null)
+            {
+                BindParameters(statement, parameters, path, bindings);
+            }
             ExecDirect(statement, sql, executeWide);
 
             short columnCount = NumResultCols(statement);
@@ -286,6 +302,7 @@ internal static class QueryBaselines
                 Ordered = true,
                 ReadAs = readAs,
                 ExecAs = execAs,
+                Parameters = parameters,
                 Columns = columns,
                 Rows = rows,
             };
@@ -296,7 +313,198 @@ internal static class QueryBaselines
             {
                 Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_STMT, statement);
             }
+            foreach (IntPtr allocation in bindings)
+            {
+                Marshal.FreeHGlobal(allocation);
+            }
         }
+    }
+
+    /// <summary>
+    /// Parse the authoring <c># parameters:</c> JSON array into binding records
+    /// and reject a number, duplicate, or value variant the tool cannot bind.
+    /// </summary>
+    private static List<QueryParameterRecord> ParseParameters(string json, string path)
+    {
+        List<QueryParameterRecord>? parameters;
+        try
+        {
+            parameters = JsonSerializer.Deserialize<List<QueryParameterRecord>>(json, JsonOptions);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException(
+                $"{path}: '# parameters:' is not a valid JSON array of binding records: {ex.Message}");
+        }
+        if (parameters is null)
+        {
+            throw new InvalidOperationException(
+                $"{path}: '# parameters:' must be a JSON array of binding records.");
+        }
+
+        HashSet<int> numbers = new();
+        foreach (QueryParameterRecord record in parameters)
+        {
+            if (record.Number < 1)
+            {
+                throw new InvalidOperationException(
+                    $"{path}: parameter number {record.Number} is not 1-based.");
+            }
+            if (!numbers.Add(record.Number))
+            {
+                throw new InvalidOperationException(
+                    $"{path}: duplicate parameter number {record.Number}.");
+            }
+            _ = ParameterVariant(record, path);
+        }
+        return parameters;
+    }
+
+    /// <summary>The single variant name and payload of one binding's value.</summary>
+    private static (string Variant, JsonElement Payload) ParameterVariant(
+        QueryParameterRecord record,
+        string path)
+    {
+        if (record.Value.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidOperationException(
+                $"{path}: parameter {record.Number} value must be a typed object.");
+        }
+        string? variant = null;
+        JsonElement payload = default;
+        foreach (JsonProperty property in record.Value.EnumerateObject())
+        {
+            if (variant is not null)
+            {
+                throw new InvalidOperationException(
+                    $"{path}: parameter {record.Number} value must name exactly one variant.");
+            }
+            variant = property.Name;
+            payload = property.Value;
+        }
+        if (variant is null)
+        {
+            throw new InvalidOperationException(
+                $"{path}: parameter {record.Number} value must name one variant.");
+        }
+        return (variant, payload);
+    }
+
+    /// <summary>
+    /// Bind every input parameter before the execute. Character text is encoded
+    /// in the active code page (or UTF-16LE for SQL_C_WCHAR) with a NUL
+    /// terminator, the fixed targets are their machine layout, and the
+    /// indicator carries the value's byte length. The allocated buffers stay
+    /// alive until the statement is freed.
+    /// </summary>
+    private static void BindParameters(
+        IntPtr statement,
+        List<QueryParameterRecord> parameters,
+        string path,
+        List<IntPtr> allocations)
+    {
+        foreach (QueryParameterRecord record in parameters)
+        {
+            (string variant, JsonElement payload) = ParameterVariant(record, path);
+            byte[] value;
+            long indicator;
+            switch (variant)
+            {
+                case "text":
+                {
+                    if (payload.ValueKind != JsonValueKind.String)
+                    {
+                        throw new InvalidOperationException(
+                            $"{path}: parameter {record.Number} value.text must be a string.");
+                    }
+                    string text = payload.GetString() ?? "";
+                    if (record.ValueType == Odbc.SQL_C_CHAR)
+                    {
+                        value = AnsiCodePage.Encode(text);
+                        indicator = value.Length - 1;
+                    }
+                    else if (record.ValueType == Odbc.SQL_C_WCHAR)
+                    {
+                        value = Wide(text);
+                        indicator = value.Length - 2;
+                    }
+                    else
+                    {
+                        throw ValueTypeMismatch(path, record, "text", "SQL_C_CHAR or SQL_C_WCHAR");
+                    }
+                    break;
+                }
+                case "integer":
+                {
+                    if (record.ValueType != Odbc.SQL_C_SLONG)
+                    {
+                        throw ValueTypeMismatch(path, record, "integer", "SQL_C_SLONG");
+                    }
+                    if (!payload.TryGetInt32(out int number))
+                    {
+                        throw new InvalidOperationException(
+                            $"{path}: parameter {record.Number} value.integer must fit SQL_C_SLONG.");
+                    }
+                    value = BitConverter.GetBytes(number);
+                    indicator = value.Length;
+                    break;
+                }
+                case "double":
+                {
+                    if (record.ValueType != Odbc.SQL_C_DOUBLE)
+                    {
+                        throw ValueTypeMismatch(path, record, "double", "SQL_C_DOUBLE");
+                    }
+                    if (!payload.TryGetDouble(out double real))
+                    {
+                        throw new InvalidOperationException(
+                            $"{path}: parameter {record.Number} value.double must be a number.");
+                    }
+                    value = BitConverter.GetBytes(real);
+                    indicator = value.Length;
+                    break;
+                }
+                default:
+                    throw new InvalidOperationException(
+                        $"{path}: parameter {record.Number} value variant '{variant}' is not "
+                        + "supported by the capture tool (text, integer, double).");
+            }
+
+            IntPtr valuePointer = Marshal.AllocHGlobal(Math.Max(1, value.Length));
+            IntPtr indicatorPointer = Marshal.AllocHGlobal(IntPtr.Size);
+            Marshal.Copy(value, 0, valuePointer, value.Length);
+            Marshal.WriteIntPtr(indicatorPointer, (nint)indicator);
+            short rc = Odbc.SQLBindParameter(
+                statement,
+                record.Number,
+                Odbc.SQL_PARAM_INPUT,
+                record.ValueType,
+                record.ParameterType,
+                (nuint)record.ColumnSize,
+                record.DecimalDigits,
+                valuePointer,
+                value.Length,
+                indicatorPointer);
+            if (rc != Odbc.SQL_SUCCESS && rc != Odbc.SQL_SUCCESS_WITH_INFO)
+            {
+                Marshal.FreeHGlobal(valuePointer);
+                Marshal.FreeHGlobal(indicatorPointer);
+                throw Failure("SQLBindParameter", rc, Odbc.SQL_HANDLE_STMT, statement);
+            }
+            allocations.Add(valuePointer);
+            allocations.Add(indicatorPointer);
+        }
+    }
+
+    private static InvalidOperationException ValueTypeMismatch(
+        string path,
+        QueryParameterRecord record,
+        string variant,
+        string expected)
+    {
+        return new InvalidOperationException(
+            $"{path}: parameter {record.Number} value variant '{variant}' must use "
+            + $"ValueType {expected}, not {record.ValueType}.");
     }
 
     /// <summary>

@@ -560,7 +560,7 @@ mod tests {
     #[test]
     fn checked_in_baselines_load_with_the_expected_cases() {
         let cases = query_cases().expect("query baselines load");
-        assert_eq!(cases.len(), 8);
+        assert_eq!(cases.len(), 9);
 
         let by_name = |name: &str| {
             cases
@@ -584,13 +584,29 @@ mod tests {
         for case in &cases {
             assert!(!case.sql.trim().is_empty(), "{} has no sql", case.name);
             assert!(case.ordered, "{} should preserve capture order", case.name);
-            assert!(case.parameters.is_empty(), "{} parameters", case.name);
+            let expected_parameters = usize::from(case.name == "customer_lookup_by_id");
+            assert_eq!(
+                case.parameters.len(),
+                expected_parameters,
+                "{} parameters",
+                case.name
+            );
             assert!(
                 case.columns.iter().all(|column| column.metadata.is_some()),
                 "{} should carry v2 metadata",
                 case.name
             );
         }
+
+        let parameterized = by_name("customer_lookup_by_id");
+        assert_eq!(parameterized.parameters.len(), 1);
+        let binding = &parameterized.parameters[0];
+        assert_eq!(binding.number, 1);
+        assert_eq!(binding.value_type, 1, "SQL_C_CHAR");
+        assert_eq!(binding.parameter_type, 4, "SQL_INTEGER");
+        assert_eq!(binding.column_size, 10);
+        assert_eq!(binding.decimal_digits, 0);
+        assert_eq!(binding.value, ParameterValue::Text("3".to_owned()));
 
         let scalar = by_name("scalar_edge_values");
         assert!(
@@ -632,7 +648,7 @@ mod tests {
             &std::fs::read_to_string(query_baselines_path()).expect("baseline text"),
         )
         .expect("text loads");
-        assert_eq!(from_path.len(), 8);
+        assert_eq!(from_path.len(), 9);
         assert_eq!(from_path, from_text);
     }
 

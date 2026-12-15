@@ -1,0 +1,5 @@
+# name: customer_lookup_by_id
+# query: select name from customers where customer_id = ?
+# parameters: [{"number":1,"valueType":1,"parameterType":4,"columnSize":10,"decimalDigits":0,"value":{"text":"3"}}]
+name
+Carol

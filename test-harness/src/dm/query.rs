@@ -1,13 +1,14 @@
 //! Driver Manager statement and query coverage.
 //!
-//! The query flow runs on the connection opened by the lifecycle run:
-//! `SQLExecDirect` -> result metadata -> mixed `SQLBindCol` -> `SQLFetch` ->
-//! `SQLGetData`, plus NULL handling and character/wide truncation. The row
-//! oracle is the checked-in query baseline, compared with
-//! [`compare_rows`](crate::query_baselines::compare_rows). The `--dm` tier
-//! reads each case with its `readAs` C target (`SQL_C_CHAR` or `SQL_C_WCHAR`)
-//! through the ANSI `SQLGetData` entrypoint, so it skips only a case whose
-//! expected rows contain a NULL cell; the dedicated NULL probe covers that.
+//! The query flow runs on the connection opened by the lifecycle run: a case's
+//! parameter bindings are bound first, then `SQLExecDirect` -> result metadata
+//! -> mixed `SQLBindCol` -> `SQLFetch` -> `SQLGetData`, plus NULL handling and
+//! character/wide truncation. The row oracle is the checked-in query baseline,
+//! compared with [`compare_rows`](crate::query_baselines::compare_rows). The
+//! `--dm` tier reads each case with its `readAs` C target (`SQL_C_CHAR` or
+//! `SQL_C_WCHAR`) through the ANSI `SQLGetData` entrypoint, so it skips only a
+//! case whose expected rows contain a NULL cell; the dedicated NULL probe
+//! covers that.
 
 use flex_odbc::odbc::convert::types::{
     SQL_C_BIT, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
@@ -15,8 +16,8 @@ use flex_odbc::odbc::convert::types::{
 };
 use flex_odbc::odbc::{
     SQL_DESC_COUNT, SQL_DESC_DISPLAY_SIZE, SQL_DESC_NAME, SQL_ERROR, SQL_HANDLE_DBC,
-    SQL_HANDLE_STMT, SQL_NO_DATA, SQL_NULL_DATA, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLHANDLE,
-    SQLHSTMT, SQLLEN, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
+    SQL_HANDLE_STMT, SQL_NO_DATA, SQL_NULL_DATA, SQL_PARAM_INPUT, SQL_SUCCESS,
+    SQL_SUCCESS_WITH_INFO, SQLHANDLE, SQLHSTMT, SQLLEN, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
 };
 use flex_odbc::platform::decode_ansi;
 
@@ -236,12 +237,40 @@ impl Drop for Statement<'_> {
 fn check_case(manager: &DriverManager, dbc: SQLHANDLE, case: &QueryCase) -> Result<(), Failure> {
     let stmt = Statement::allocate(manager, dbc)?;
     let handle = stmt.handle;
+
+    // Bind every case parameter, in order, before the execute. The encoded
+    // value bytes and indicators must outlive `SQLExecDirect`, so `values`
+    // stays alive until after it returns.
+    let mut values: Vec<(Vec<u8>, SQLLEN)> = case
+        .parameters
+        .iter()
+        .map(|binding| crate::parameter_value_bytes(&binding.value, binding.value_type))
+        .collect();
+    for (binding, (data, indicator)) in case.parameters.iter().zip(values.iter_mut()) {
+        let buffer_length = data.len() as SQLLEN;
+        let step = format!("SQLBindParameter({}, {})", case.name, binding.number);
+        let return_code = manager.bind_parameter(
+            handle,
+            binding.number,
+            SQL_PARAM_INPUT,
+            binding.value_type,
+            binding.parameter_type,
+            binding.column_size,
+            binding.decimal_digits,
+            data,
+            buffer_length,
+            indicator,
+        );
+        expect_pass(manager, &step, handle, return_code)?;
+    }
+
     let step = format!("SQLExecDirect({})", case.name);
     let return_code = match case.exec_as {
         ExecMode::Wchar => manager.exec_direct_w(handle, &case.sql),
         ExecMode::Char => manager.exec_direct(handle, case.sql.as_bytes()),
     };
     expect_pass(manager, &step, handle, return_code)?;
+    drop(values);
 
     // A successful execute caches 0 for an empty initial page (a zero-row
     // SELECT) and -1 for a non-empty SELECT.

@@ -13,9 +13,10 @@ fn golden_queries_against_the_mock() {
     )));
 
     let cases = query_baselines::query_cases().expect("query baselines load");
-    assert_eq!(cases.len(), 8, "unexpected golden query set");
+    assert_eq!(cases.len(), 9, "unexpected golden query set");
     for name in [
         "country_revenue",
+        "customer_lookup_by_id",
         "customer_types",
         "empty_result",
         "many_rows",

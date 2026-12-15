@@ -101,7 +101,7 @@ fn option_rows(rows: &[&[Option<&str>]]) -> Vec<Vec<Option<String>>> {
 #[test]
 fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
     let cases = query_cases().expect("checked-in v2 baseline loads");
-    assert_eq!(cases.len(), 8, "unexpected golden query set");
+    assert_eq!(cases.len(), 9, "unexpected golden query set");
 
     let mut names: Vec<&str> = cases.iter().map(|case| case.name.as_str()).collect();
     names.sort_unstable();
@@ -109,6 +109,7 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
         names,
         vec![
             "country_revenue",
+            "customer_lookup_by_id",
             "customer_types",
             "empty_result",
             "many_rows",
@@ -140,7 +141,13 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
 
     for case in &cases {
         assert!(case.ordered, "{} should preserve capture order", case.name);
-        assert!(case.parameters.is_empty(), "{} parameters", case.name);
+        let expected_parameters = usize::from(case.name == "customer_lookup_by_id");
+        assert_eq!(
+            case.parameters.len(),
+            expected_parameters,
+            "{} parameters",
+            case.name
+        );
         assert!(
             case.columns.iter().all(|column| column.metadata.is_some()),
             "{} should carry v2 metadata on every column",
@@ -159,6 +166,18 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
         };
         assert_eq!(case.exec_as, expected_exec, "{} execAs", case.name);
     }
+
+    // customer_lookup_by_id: the one parameterized case, a single SQL_C_CHAR
+    // binding into a SQL_INTEGER marker.
+    let parameterized = by_name("customer_lookup_by_id");
+    assert_eq!(parameterized.parameters.len(), 1);
+    let binding = &parameterized.parameters[0];
+    assert_eq!(binding.number, 1);
+    assert_eq!(binding.value_type, 1, "SQL_C_CHAR");
+    assert_eq!(binding.parameter_type, 4, "SQL_INTEGER");
+    assert_eq!(binding.column_size, 10);
+    assert_eq!(binding.decimal_digits, 0);
+    assert_eq!(binding.value, ParameterValue::Text("3".to_owned()));
 
     // scalar_edge_values: NULL / min / max / zero / empty in one row.
     let scalar = by_name("scalar_edge_values");
@@ -254,7 +273,7 @@ fn checked_in_document_is_v2_with_metadata_for_every_case() {
     );
 
     let cases = document["cases"].as_array().expect("cases array");
-    assert_eq!(cases.len(), 8);
+    assert_eq!(cases.len(), 9);
     for case in cases {
         let columns = case["columns"].as_array().expect("column array");
         assert!(!columns.is_empty());
@@ -279,7 +298,7 @@ fn checked_in_document_is_v2_with_metadata_for_every_case() {
 #[test]
 fn load_query_cases_reads_the_checked_in_v2_path() {
     let cases = load_query_cases(&query_baselines_path()).expect("checked-in path loads");
-    assert_eq!(cases.len(), 8);
+    assert_eq!(cases.len(), 9);
 }
 
 #[test]

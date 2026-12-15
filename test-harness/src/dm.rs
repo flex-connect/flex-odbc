@@ -212,6 +212,18 @@ mod windows {
         SQLLEN,
         *mut SQLLEN,
     ) -> SQLRETURN;
+    type BindParameterFn = unsafe extern "system" fn(
+        SQLHSTMT,
+        SQLUSMALLINT,
+        SQLSMALLINT,
+        SQLSMALLINT,
+        SQLSMALLINT,
+        SQLULEN,
+        SQLSMALLINT,
+        SQLPOINTER,
+        SQLLEN,
+        *mut SQLLEN,
+    ) -> SQLRETURN;
     type FetchFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
     type GetDataFn = unsafe extern "system" fn(
         SQLHSTMT,
@@ -276,6 +288,7 @@ mod windows {
         col_attribute_w: ColAttributeFn,
         row_count: RowCountFn,
         bind_col: BindColFn,
+        bind_parameter: BindParameterFn,
         fetch: FetchFn,
         get_data: GetDataFn,
         close_cursor: CloseCursorFn,
@@ -309,6 +322,7 @@ mod windows {
             let col_attribute_w = symbol::<ColAttributeFn>(&library, b"SQLColAttributeW\0")?;
             let row_count = symbol::<RowCountFn>(&library, b"SQLRowCount\0")?;
             let bind_col = symbol::<BindColFn>(&library, b"SQLBindCol\0")?;
+            let bind_parameter = symbol::<BindParameterFn>(&library, b"SQLBindParameter\0")?;
             let fetch = symbol::<FetchFn>(&library, b"SQLFetch\0")?;
             let get_data = symbol::<GetDataFn>(&library, b"SQLGetData\0")?;
             let close_cursor = symbol::<CloseCursorFn>(&library, b"SQLCloseCursor\0")?;
@@ -335,6 +349,7 @@ mod windows {
                 col_attribute_w,
                 row_count,
                 bind_col,
+                bind_parameter,
                 fetch,
                 get_data,
                 close_cursor,
@@ -947,6 +962,42 @@ mod windows {
                     column,
                     target_type,
                     target.as_mut_ptr().cast(),
+                    buffer_length,
+                    indicator,
+                )
+            }
+        }
+
+        /// `SQLBindParameter` with a writable value buffer and indicator.
+        ///
+        /// The caller keeps `value` and `indicator` alive until `SQLExecDirect`
+        /// returns; the Driver Manager keeps the pointers, not copies.
+        #[allow(clippy::too_many_arguments)]
+        pub fn bind_parameter(
+            &self,
+            stmt: SQLHSTMT,
+            number: SQLUSMALLINT,
+            input_output_type: SQLSMALLINT,
+            value_type: SQLSMALLINT,
+            parameter_type: SQLSMALLINT,
+            column_size: SQLULEN,
+            decimal_digits: SQLSMALLINT,
+            value: &mut [u8],
+            buffer_length: SQLLEN,
+            indicator: &mut SQLLEN,
+        ) -> SQLRETURN {
+            // SAFETY: `stmt` is live and the value/indicator buffers outlive the
+            // binding because the caller keeps them in scope for the execute.
+            unsafe {
+                (self.bind_parameter)(
+                    stmt,
+                    number,
+                    input_output_type,
+                    value_type,
+                    parameter_type,
+                    column_size,
+                    decimal_digits,
+                    value.as_mut_ptr().cast(),
                     buffer_length,
                     indicator,
                 )
