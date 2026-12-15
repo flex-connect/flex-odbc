@@ -2,14 +2,18 @@
 //!
 //! Target classification precedes conversion: an identifier that is not a
 //! known C type is `HY003`, and `SQL_C_DEFAULT` resolves to the column's
-//! default C type. Every source family the appendix maps to a target this
-//! driver has not implemented is `HYC00`: `SQL_C_BINARY` accepts a binary
-//! source and reports `HYC00` for every other non-null family (character,
-//! exact and approximate numeric, bit, date, time, timestamp, and interval),
-//! because the appendix defines those pairs but this driver implements no byte
-//! layout.
-//! `07006` remains for a source/target pair the appendix does not define; for
-//! `SQL_C_BINARY` that is unreachable on the representable standard families.
+//! default C type. `07006` remains for a source/target pair the appendix does
+//! not define.
+//!
+//! `SQL_C_BINARY` exposes every represented source family as a canonical
+//! little-endian image: a character source as its ANSI or UTF-16LE text bytes,
+//! exact numeric at its natural width or as exact-scale decimal text,
+//! approximate numeric as IEEE-754, bit as one byte, and temporal as the
+//! `SQL_C_TYPE_*` C struct. A character source returns the full image and the
+//! entrypoint applies `BufferLength` with `01004`; every other family rejects
+//! an undersized buffer here with `22003`. A binary source keeps its variable
+//! length, and a GUID column its 16-byte `SQLGUID` form.
+//!
 //! Character targets apply the ODBC buffer-length rules here
 //! (whole-digit loss for numeric sources and a too-short GUID form are
 //! `22003`); the entrypoint owns part-read offsets and the `01004`
@@ -144,69 +148,171 @@ fn default_c_type(type_code: i32) -> Option<i16> {
     })
 }
 
-/// Binary targets: raw binary data, or a GUID column's `SQLGUID` bytes.
+/// `SQL_C_BINARY`: the driver's canonical little-endian image of the source.
 ///
-/// Every non-binary source family the driver represents (character, exact and
-/// approximate numeric, bit, date, time, timestamp, and interval) is `HYC00`:
-/// the appendix maps it to `SQL_C_BINARY`, but this driver implements no byte
-/// layout. A
-/// pair the appendix does not define is `07006`; with the current value enum
-/// the only such arm is the defensive `SqlValue::Null` one, since the
-/// entrypoint handles NULL cells before conversion.
+/// A character source returns its ANSI or UTF-16LE text bytes and ignores
+/// `buffer_length`: the entrypoint applies `BufferLength` and reports `01004`
+/// on a part read. Every other represented family returns a fixed image — an
+/// exact integer at its column's natural width, a decimal as its exact-scale
+/// text, an approximate number as IEEE-754, a bit as one byte, and a temporal
+/// value as its `SQL_C_TYPE_*` struct — and an undersized buffer is `22003`
+/// here, before the entrypoint writes anything. A binary source stays variable
+/// length, and a GUID column's 16-byte `SQLGUID` form below 16 bytes is
+/// likewise `22003`.
 ///
-/// The reference fixes a GUID source's binary form at 16 bytes: a smaller
-/// buffer is `22003` rather than the entrypoint's `01004` part read. A
-/// non-GUID binary source stays variable length and ignores `buffer_length`
-/// here.
+/// The interval SQL source is unreachable: `SqlValue` has no interval variant
+/// and SQL Server has no interval column. If one is added it exposes the
+/// 28-byte `SQL_INTERVAL_STRUCT` image under the interval section's overflow
+/// rule. A pair the appendix does not define is `07006`; with the current
+/// value enum the defensive `SqlValue::Null` arm is the only such case, since
+/// the entrypoint handles NULL cells before conversion.
 fn convert_binary(
     value: &SqlValue,
     column: &Column,
     buffer_length: isize,
 ) -> Result<Conversion, ConvertError> {
-    let bytes = match value {
-        SqlValue::Binary(bytes) => bytes,
-        // Every non-binary source family the driver represents is mapped to
-        // `SQL_C_BINARY` by an appendix table, but this driver implements no
-        // byte layout for any of them.
-        SqlValue::Text(_)
-        | SqlValue::Integer(_)
-        | SqlValue::Decimal { .. }
-        | SqlValue::Double(_)
-        | SqlValue::Bit(_)
-        | SqlValue::Timestamp(_)
-        | SqlValue::Date(_)
-        | SqlValue::Time(_) => {
-            return Err(ConvertError::unsupported(format!(
-                "Optional feature not implemented: SQL data to SQL_C_BINARY from {}",
-                source_name(value)
-            )));
+    if let SqlValue::Binary(bytes) = value {
+        if column.type_code == i32::from(SQL_GUID) {
+            if buffer_length < 16 {
+                return Err(ConvertError::out_of_range(
+                    "Numeric value out of range: the buffer cannot hold the 16-byte GUID",
+                ));
+            }
+            let guid = guid::sqlguid_bytes(bytes)
+                .ok_or_else(|| ConvertError::protocol("a GUID value is not 16 bytes".to_owned()))?;
+            return Ok(Conversion {
+                data: TargetData::Binary(guid.to_vec()),
+                warning: None,
+            });
         }
-        // Defensive only: the appendix defines `SQL_C_BINARY` for every
-        // representable source family, and NULL cells are handled before
-        // conversion.
-        _ => {
-            return Err(ConvertError::restricted(format!(
-                "SQL data to SQL_C_BINARY has no defined conversion from {}",
-                source_name(value)
-            )));
-        }
-    };
-    if column.type_code == i32::from(SQL_GUID) {
-        if buffer_length < 16 {
-            return Err(ConvertError::out_of_range(
-                "Numeric value out of range: the buffer cannot hold the 16-byte GUID",
-            ));
-        }
-        let guid = guid::sqlguid_bytes(bytes)
-            .ok_or_else(|| ConvertError::protocol("a GUID value is not 16 bytes".to_owned()))?;
         return Ok(Conversion {
-            data: TargetData::Binary(guid.to_vec()),
+            data: TargetData::Binary(bytes.clone()),
             warning: None,
         });
     }
+
+    if let SqlValue::Text(text) = value {
+        // The wide columns carry UTF-16LE; every other character family uses
+        // the active code page. The entrypoint part-reads with `01004`.
+        let bytes = match i16::try_from(column.type_code).ok() {
+            Some(SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR) => utf16le_bytes(text),
+            _ => crate::platform::encode_ansi(text),
+        };
+        return Ok(Conversion {
+            data: TargetData::Binary(bytes),
+            warning: None,
+        });
+    }
+
+    match value {
+        SqlValue::Integer(integer) => bounded_binary(
+            integer_binary(*integer, column.type_code)?,
+            None,
+            buffer_length,
+        ),
+        SqlValue::Decimal { .. } => bounded_binary(
+            text::render_sql_c_char(value)?.into_bytes(),
+            None,
+            buffer_length,
+        ),
+        SqlValue::Double(double) => bounded_binary(
+            approximate_binary(*double, column.type_code)?,
+            None,
+            buffer_length,
+        ),
+        SqlValue::Bit(bit) => bounded_binary(vec![u8::from(*bit)], None, buffer_length),
+        SqlValue::Date(date) => temporal_binary(
+            temporal::date_to_fixed(date, SQL_C_TYPE_DATE)?,
+            buffer_length,
+        ),
+        SqlValue::Time(time) => temporal_binary(
+            temporal::time_to_fixed(time, SQL_C_TYPE_TIME)?,
+            buffer_length,
+        ),
+        SqlValue::Timestamp(timestamp) => temporal_binary(
+            temporal::timestamp_to_fixed(timestamp, SQL_C_TYPE_TIMESTAMP)?,
+            buffer_length,
+        ),
+        // Defensive only: the entrypoint handles NULL cells before conversion,
+        // and the interval SQL source has no `SqlValue` variant.
+        _ => Err(ConvertError::restricted(format!(
+            "SQL data to SQL_C_BINARY has no defined conversion from {}",
+            source_name(value)
+        ))),
+    }
+}
+
+/// The UTF-16LE bytes of a wide character value, two per code unit.
+fn utf16le_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len() * 2);
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+/// The natural-width little-endian image of an exact integer source. A width
+/// the appendix does not define for an integer SQL type is `07006`.
+fn integer_binary(integer: i64, type_code: i32) -> Result<Vec<u8>, ConvertError> {
+    let bytes = match i16::try_from(type_code).ok() {
+        Some(SQL_TINYINT) => vec![integer as u8],
+        Some(SQL_SMALLINT) => (integer as i16).to_le_bytes().to_vec(),
+        Some(SQL_INTEGER) => (integer as i32).to_le_bytes().to_vec(),
+        Some(SQL_BIGINT) => integer.to_le_bytes().to_vec(),
+        _ => {
+            return Err(ConvertError::restricted(format!(
+                "Restricted data type attribute violation: SQL type {type_code} has no \
+                 SQL_C_BINARY integer image"
+            )));
+        }
+    };
+    Ok(bytes)
+}
+
+/// The IEEE-754 little-endian image of an approximate numeric source.
+fn approximate_binary(double: f64, type_code: i32) -> Result<Vec<u8>, ConvertError> {
+    match i16::try_from(type_code).ok() {
+        Some(SQL_REAL) => Ok((double as f32).to_le_bytes().to_vec()),
+        Some(SQL_FLOAT | SQL_DOUBLE) => Ok(double.to_le_bytes().to_vec()),
+        _ => Err(ConvertError::restricted(format!(
+            "Restricted data type attribute violation: SQL type {type_code} has no \
+             SQL_C_BINARY approximate-numeric image"
+        ))),
+    }
+}
+
+/// Take a temporal helper's fixed `SQL_C_TYPE_*` struct bytes as the binary
+/// image, rejecting a buffer that cannot hold them with `22003`.
+fn temporal_binary(
+    conversion: Conversion,
+    buffer_length: isize,
+) -> Result<Conversion, ConvertError> {
+    let TargetData::Fixed(bytes) = conversion.data else {
+        return Err(ConvertError::protocol(
+            "a temporal conversion did not produce fixed bytes".to_owned(),
+        ));
+    };
+    bounded_binary(bytes, conversion.warning, buffer_length)
+}
+
+/// A fixed binary image that needs the whole buffer: an undersized
+/// `buffer_length` is `22003` with no data, unlike a character source's part
+/// read.
+fn bounded_binary(
+    bytes: Vec<u8>,
+    warning: Option<&'static str>,
+    buffer_length: isize,
+) -> Result<Conversion, ConvertError> {
+    let required = bytes.len();
+    if usize::try_from(buffer_length.max(0)).unwrap_or(0) < required {
+        return Err(ConvertError::out_of_range(format!(
+            "Numeric value out of range: the buffer cannot hold the {required}-byte \
+             SQL_C_BINARY image"
+        )));
+    }
     Ok(Conversion {
-        data: TargetData::Binary(bytes.clone()),
-        warning: None,
+        data: TargetData::Binary(bytes),
+        warning,
     })
 }
 
@@ -504,25 +610,230 @@ mod tests {
     }
 
     #[test]
-    fn non_binary_sources_to_binary_are_hyc00() {
+    fn binary_from_character_is_text_bytes() {
+        let ansi = convert(
+            &SqlValue::Text("Alice".to_owned()),
+            &column(SQL_VARCHAR, 0),
+            SQL_C_BINARY,
+            64,
+        )
+        .unwrap();
+        assert_eq!(ansi.warning, None);
+        assert_eq!(ansi.data, TargetData::Binary(b"Alice".to_vec()));
+
+        let wide = convert(
+            &SqlValue::Text("Alice".to_owned()),
+            &column(SQL_WVARCHAR, 0),
+            SQL_C_BINARY,
+            64,
+        )
+        .unwrap();
+        assert_eq!(
+            wide.data,
+            TargetData::Binary(vec![
+                0x41, 0x00, 0x6c, 0x00, 0x69, 0x00, 0x63, 0x00, 0x65, 0x00,
+            ])
+        );
+
+        // A zero buffer still returns the full image; the entrypoint part-reads
+        // it with `01004`.
+        let zero = convert(
+            &SqlValue::Text("Alice".to_owned()),
+            &column(SQL_VARCHAR, 0),
+            SQL_C_BINARY,
+            0,
+        )
+        .unwrap();
+        assert_eq!(zero.data, TargetData::Binary(b"Alice".to_vec()));
+    }
+
+    #[test]
+    fn binary_from_integer_is_natural_width() {
         let cases = [
-            (SqlValue::Text("abc".to_owned()), column(12, 0)),
-            (SqlValue::Integer(1), column(4, 0)),
+            (SqlValue::Integer(200), column(SQL_TINYINT, 0), vec![0xc8]),
             (
-                SqlValue::Decimal {
-                    unscaled: 1234,
-                    scale: 2,
-                },
-                column(3, 2),
+                SqlValue::Integer(-2),
+                column(SQL_SMALLINT, 0),
+                vec![0xfe, 0xff],
             ),
-            (SqlValue::Double(1.5), column(8, 0)),
-            (SqlValue::Bit(true), column(-7, 0)),
-            (SqlValue::Timestamp(timestamp()), column(93, 3)),
+            (
+                SqlValue::Integer(5000),
+                column(SQL_INTEGER, 0),
+                vec![0x88, 0x13, 0x00, 0x00],
+            ),
+            (
+                SqlValue::Integer(-9),
+                column(SQL_BIGINT, 0),
+                vec![0xf7, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            ),
         ];
-        for (value, col) in cases {
-            let error = convert(&value, &col, SQL_C_BINARY, 16).unwrap_err();
-            assert_eq!(error.sql_state, "HYC00", "{value:?}");
+        for (value, col, expected) in cases {
+            let conversion = convert(&value, &col, SQL_C_BINARY, expected.len() as isize).unwrap();
+            assert_eq!(conversion.warning, None);
+            assert_eq!(conversion.data, TargetData::Binary(expected), "{value:?}");
         }
+        // An undersized buffer is `22003` with no image.
+        assert_eq!(
+            convert(
+                &SqlValue::Integer(5000),
+                &column(SQL_INTEGER, 0),
+                SQL_C_BINARY,
+                3
+            )
+            .unwrap_err()
+            .sql_state,
+            "22003"
+        );
+    }
+
+    #[test]
+    fn binary_from_decimal_is_exact_text() {
+        let value = SqlValue::Decimal {
+            unscaled: 500_000,
+            scale: 2,
+        };
+        let conversion = convert(&value, &column(SQL_DECIMAL, 2), SQL_C_BINARY, 7).unwrap();
+        assert_eq!(conversion.warning, None);
+        assert_eq!(conversion.data, TargetData::Binary(b"5000.00".to_vec()));
+        assert_eq!(
+            convert(&value, &column(SQL_DECIMAL, 2), SQL_C_BINARY, 6)
+                .unwrap_err()
+                .sql_state,
+            "22003"
+        );
+    }
+
+    #[test]
+    fn binary_from_approximate_is_ieee() {
+        let real = convert(
+            &SqlValue::Double(4.5),
+            &column(SQL_REAL, 0),
+            SQL_C_BINARY,
+            4,
+        )
+        .unwrap();
+        assert_eq!(real.warning, None);
+        assert_eq!(real.data, TargetData::Binary(vec![0x00, 0x00, 0x90, 0x40]));
+
+        let double = convert(
+            &SqlValue::Double(4.5),
+            &column(SQL_DOUBLE, 0),
+            SQL_C_BINARY,
+            8,
+        )
+        .unwrap();
+        assert_eq!(
+            double.data,
+            TargetData::Binary(vec![0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x40])
+        );
+
+        assert_eq!(
+            convert(
+                &SqlValue::Double(4.5),
+                &column(SQL_REAL, 0),
+                SQL_C_BINARY,
+                3
+            )
+            .unwrap_err()
+            .sql_state,
+            "22003"
+        );
+    }
+
+    #[test]
+    fn binary_from_bit_is_one_byte() {
+        let yes = convert(&SqlValue::Bit(true), &column(SQL_BIT, 0), SQL_C_BINARY, 1).unwrap();
+        assert_eq!(yes.data, TargetData::Binary(vec![0x01]));
+        let no = convert(&SqlValue::Bit(false), &column(SQL_BIT, 0), SQL_C_BINARY, 1).unwrap();
+        assert_eq!(no.data, TargetData::Binary(vec![0x00]));
+        assert_eq!(
+            convert(&SqlValue::Bit(true), &column(SQL_BIT, 0), SQL_C_BINARY, 0)
+                .unwrap_err()
+                .sql_state,
+            "22003"
+        );
+    }
+
+    #[test]
+    fn binary_from_temporal_is_c_struct() {
+        let date_image = convert(
+            &SqlValue::Date(date()),
+            &column(SQL_TYPE_DATE, 0),
+            SQL_C_BINARY,
+            6,
+        )
+        .unwrap();
+        assert_eq!(
+            date_image.data,
+            TargetData::Binary(vec![0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00])
+        );
+
+        let time_image = convert(
+            &SqlValue::Time(time(0)),
+            &column(SQL_TYPE_TIME, 0),
+            SQL_C_BINARY,
+            6,
+        )
+        .unwrap();
+        assert_eq!(
+            time_image.data,
+            TargetData::Binary(vec![0x0a, 0x00, 0x1e, 0x00, 0x00, 0x00])
+        );
+
+        let timestamp_image = convert(
+            &SqlValue::Timestamp(timestamp()),
+            &column(SQL_TYPE_TIMESTAMP, 3),
+            SQL_C_BINARY,
+            16,
+        )
+        .unwrap();
+        assert_eq!(
+            timestamp_image.data,
+            TargetData::Binary(vec![
+                0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0x0a, 0x00, 0x1e, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00,
+            ])
+        );
+
+        assert_eq!(
+            convert(
+                &SqlValue::Date(date()),
+                &column(SQL_TYPE_DATE, 0),
+                SQL_C_BINARY,
+                5
+            )
+            .unwrap_err()
+            .sql_state,
+            "22003"
+        );
+    }
+
+    #[test]
+    fn binary_from_binary_and_guid_are_unchanged() {
+        let binary = SqlValue::Binary(vec![0x00, 0x01, 0xff]);
+        let full = convert(&binary, &column(SQL_BINARY, 0), SQL_C_BINARY, 3).unwrap();
+        assert_eq!(full.data, TargetData::Binary(vec![0x00, 0x01, 0xff]));
+        // A zero buffer returns the full image; the entrypoint part-reads it
+        // with `01004`.
+        let zero = convert(&binary, &column(SQL_BINARY, 0), SQL_C_BINARY, 0).unwrap();
+        assert_eq!(zero.data, TargetData::Binary(vec![0x00, 0x01, 0xff]));
+
+        let canonical = SqlValue::Binary(vec![
+            0x6f, 0x96, 0x19, 0xff, 0x8b, 0x86, 0xd0, 0x11, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
+            0x64, 0xff,
+        ]);
+        let expected = vec![
+            0xff, 0x19, 0x96, 0x6f, 0x86, 0x8b, 0x11, 0xd0, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
+            0x64, 0xff,
+        ];
+        let exact = convert(&canonical, &column(SQL_GUID, 0), SQL_C_BINARY, 16).unwrap();
+        assert_eq!(exact.data, TargetData::Binary(expected));
+        assert_eq!(
+            convert(&canonical, &column(SQL_GUID, 0), SQL_C_BINARY, 15)
+                .unwrap_err()
+                .sql_state,
+            "22003"
+        );
     }
 
     #[test]
@@ -921,12 +1232,6 @@ mod tests {
                 "target {target}"
             );
         }
-        assert_eq!(
-            convert(&value, &col, SQL_C_BINARY, 0)
-                .unwrap_err()
-                .sql_state,
-            "HYC00"
-        );
     }
 
     #[test]
@@ -1004,12 +1309,6 @@ mod tests {
                 "target {target}"
             );
         }
-        assert_eq!(
-            convert(&value, &col, SQL_C_BINARY, 0)
-                .unwrap_err()
-                .sql_state,
-            "HYC00"
-        );
     }
 
     #[test]

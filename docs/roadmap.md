@@ -174,8 +174,10 @@ same commit that completes a phase.
   `docs/test-specs/phase-2/sql-get-data-c-data-types.md`). Character numeric
   and temporal text parses into the matching typed target; binary and GUID
   sources render as uppercase hexadecimal and canonical GUID text. Fixed
-  targets ignore `BufferLength`; character and binary targets part-read and
-  return `01004` with the remaining length; conversion failures use `HY003`,
+  targets ignore `BufferLength`; character targets and `SQL_C_BINARY` from a
+  character or binary source part-read and return `01004` with the remaining
+  length, while `SQL_C_BINARY` from every other family rejects an undersized
+  buffer with `22003`; conversion failures use `HY003`,
   `07006`, `22018`, `22007`, `22003`, `01S07`, and `22015`. NULL cells return
   `SQL_NULL_DATA`, and a consumed column returns `SQL_NO_DATA`. A
   never-executed or prepared-not-executed statement is `HY010`; an executed

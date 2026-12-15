@@ -4036,7 +4036,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   entrypoint's `01004` part read. No captured scenario exercises a short GUID
   buffer; the `sdk/src/odbc/convert/to_c.rs` unit tests are the coverage.
 
-### 2026-12-11 — SQL_C_BINARY accepts only the binary source family — open
+### 2026-12-11 — SQL_C_BINARY accepts only the binary source family — resolved (2026-12-15, task `2-sql-binary-target-layout`)
 - Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
 - Observed: `SQL_C_BINARY` converts only a `SqlValue::Binary` source; every
   other non-null source family (character, exact and approximate numeric, bit,
@@ -4051,6 +4051,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   pair and this driver implements no byte layout. The reference defines no
   `07006` case for `SQL_C_BINARY` on a standard SQL type, so `07006` no longer
   arises for this target on the representable families.
+- Resolved (2026-12-15, task `2-sql-binary-target-layout`): `convert_binary`
+  in `sdk/src/odbc/convert/to_c.rs` exposes the canonical little-endian image
+  of every represented non-binary source family: character sources as ANSI or
+  UTF-16LE text bytes (the entrypoint applies `BufferLength` with `01004`),
+  `SQL_TINYINT`/`SMALLINT`/`INTEGER`/`BIGINT` at their natural 1/2/4/8 bytes,
+  `SQL_DECIMAL`/`NUMERIC` as exact-scale text, `SQL_REAL`/`FLOAT`/`DOUBLE` as
+  IEEE-754 LE, `SQL_BIT` as one byte, and `SQL_TYPE_DATE`/`TIME`/`TIMESTAMP` as
+  the 6/6/16-byte `SQL_C_TYPE_*` struct. The non-character families reject an
+  undersized buffer with `22003` and no part read, matching the reference's row
+  split; the interval SQL source stays unreachable because `SqlValue` has no
+  interval variant. The `to_c.rs` unit tests are the coverage.
 
 ### 2026-12-11 — Exact numeric to a single-field interval C type is 07006 — resolved (2026-12-12, task `2-exact-numeric-interval-22015`)
 - Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
