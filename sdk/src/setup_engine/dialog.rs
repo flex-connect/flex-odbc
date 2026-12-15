@@ -20,6 +20,7 @@ use crate::setup_engine::engine::{
     self, DialogOutcome, DialogPlan, Mode, ModePolicy, NameField, PWD_KEY, ProblemKind,
     PropertyProblem, SetupDialog, TerminalAction,
 };
+use crate::setup_engine::enumerate::{EnumerateOutcome, EnumerateScope};
 use crate::setup_engine::{dsn, schema};
 
 const PADDING: i32 = 8;
@@ -189,6 +190,75 @@ impl ConnectionTester for ScriptedConnectionTester {
     }
 }
 
+/// The current inline enumeration state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnumerationStatus {
+    /// Nothing has been listed in this dialog invocation.
+    Idle,
+    /// The last list action for `scope` succeeded.
+    Listed {
+        scope: EnumerateScope,
+        names: Vec<String>,
+        truncated: bool,
+    },
+    /// The sidecar does not offer `scope`. The control is disabled for the
+    /// rest of this dialog invocation; no further probe is sent.
+    Unsupported { scope: EnumerateScope },
+    /// The last attempt failed; shown inline like a failed Test.
+    Failed {
+        scope: EnumerateScope,
+        sql_state: Option<String>,
+        message: String,
+    },
+}
+
+/// One explicit list request: the dialog's current values, secrets included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumerateRequest {
+    pub driver: String,
+    pub values: BTreeMap<String, String>,
+    pub secret_keys: Vec<String>,
+    pub scope: EnumerateScope,
+}
+
+/// Runs the host service (production) or a script (tests). Never panics.
+pub trait Enumerator {
+    fn enumerate(&mut self, request: &EnumerateRequest) -> EnumerateOutcome;
+}
+
+/// Headless enumerator: one outcome per call; an empty script fails closed.
+pub struct ScriptedEnumerator {
+    outcomes: VecDeque<EnumerateOutcome>,
+    observed: Vec<EnumerateRequest>,
+}
+
+impl ScriptedEnumerator {
+    pub fn new(outcomes: impl IntoIterator<Item = EnumerateOutcome>) -> Self {
+        Self {
+            outcomes: outcomes.into_iter().collect(),
+            observed: Vec::new(),
+        }
+    }
+
+    /// The requests passed to `enumerate`, in order.
+    pub fn observed(&self) -> &[EnumerateRequest] {
+        &self.observed
+    }
+}
+
+impl Enumerator for ScriptedEnumerator {
+    /// Pops the next outcome; an empty script fails closed.
+    fn enumerate(&mut self, request: &EnumerateRequest) -> EnumerateOutcome {
+        self.observed.push(request.clone());
+        self.outcomes
+            .pop_front()
+            .unwrap_or_else(|| EnumerateOutcome::Failed {
+                sql_state: None,
+                message: "the scripted enumerator has no outcome".to_owned(),
+            })
+    }
+}
+
 /// The headless model: all dialog behavior outside any window procedure.
 pub struct DialogModel {
     mode: Mode,
@@ -200,6 +270,8 @@ pub struct DialogModel {
     secret_keys: Vec<String>,
     problems: Vec<PropertyProblem>,
     test_status: TestStatus,
+    enumeration_status: EnumerationStatus,
+    unsupported_scopes: Vec<EnumerateScope>,
     active_tab: usize,
     scroll: i32,
     required_only: bool,
@@ -229,6 +301,8 @@ impl DialogModel {
             secret_keys: plan.secret_keys.clone(),
             problems: Vec::new(),
             test_status: TestStatus::Idle,
+            enumeration_status: EnumerationStatus::Idle,
+            unsupported_scopes: Vec::new(),
             active_tab: 0,
             scroll: 0,
             required_only: plan.required_only,
@@ -404,6 +478,87 @@ impl DialogModel {
         &self.test_status
     }
 
+    /// The state of the last list attempt in this dialog invocation.
+    pub fn enumeration_status(&self) -> &EnumerationStatus {
+        &self.enumeration_status
+    }
+
+    /// Human-readable enumeration state; never contains a value or a secret.
+    pub fn enumeration_status_text(&self) -> String {
+        let text = match &self.enumeration_status {
+            EnumerationStatus::Idle => "No list requested.".to_owned(),
+            EnumerationStatus::Listed {
+                scope,
+                names,
+                truncated,
+            } => {
+                let note = if *truncated { "; more exist" } else { "" };
+                format!("{}: {} listed{note}.", scope_label(*scope), names.len())
+            }
+            EnumerationStatus::Unsupported { scope } => {
+                format!("{} list is not available.", scope_label(*scope))
+            }
+            EnumerationStatus::Failed {
+                scope,
+                sql_state: Some(state),
+                message,
+            } => format!("{} list failed ({state}): {message}", scope_label(*scope)),
+            EnumerationStatus::Failed {
+                scope,
+                sql_state: None,
+                message,
+            } => format!("{} list failed: {message}", scope_label(*scope)),
+        };
+        self.redact_secrets(text)
+    }
+
+    /// Whether the list action is enabled for `scope` in this invocation.
+    /// False only after a scope was recorded unsupported.
+    pub fn enumeration_available(&self, scope: EnumerateScope) -> bool {
+        !self.unsupported_scopes.contains(&scope)
+    }
+
+    /// Read the model's current values and call `enumerator` exactly once,
+    /// unless the scope is already recorded unsupported (then zero calls).
+    ///
+    /// It never changes a value, a secret, a validation problem, or the
+    /// terminal action; the dialog stays open in every case.
+    pub fn enumerate(
+        &mut self,
+        scope: EnumerateScope,
+        enumerator: &mut dyn Enumerator,
+    ) -> EnumerationStatus {
+        if !self.enumeration_available(scope) {
+            self.enumeration_status = EnumerationStatus::Unsupported { scope };
+            return self.enumeration_status.clone();
+        }
+        let request = EnumerateRequest {
+            driver: self.driver.clone(),
+            values: self.values.clone(),
+            secret_keys: self.secret_keys.clone(),
+            scope,
+        };
+        self.enumeration_status = match enumerator.enumerate(&request) {
+            EnumerateOutcome::Unsupported => {
+                if !self.unsupported_scopes.contains(&scope) {
+                    self.unsupported_scopes.push(scope);
+                }
+                EnumerationStatus::Unsupported { scope }
+            }
+            EnumerateOutcome::Enumerated { names, truncated } => EnumerationStatus::Listed {
+                scope,
+                names,
+                truncated,
+            },
+            EnumerateOutcome::Failed { sql_state, message } => EnumerationStatus::Failed {
+                scope,
+                sql_state,
+                message,
+            },
+        };
+        self.enumeration_status.clone()
+    }
+
     /// `None` when a problem blocks submission (and stores it); otherwise the
     /// outcome to return.
     pub fn try_submit(&mut self) -> Option<DialogOutcome> {
@@ -491,6 +646,13 @@ impl DialogModel {
     }
 }
 
+fn scope_label(scope: EnumerateScope) -> &'static str {
+    match scope {
+        EnumerateScope::Databases => "Databases",
+        EnumerateScope::Schemas => "Schemas",
+    }
+}
+
 fn clamp_offset(offset: i32, content: i32, page: i32) -> i32 {
     let page = page.max(0);
     let max = (content.saturating_sub(page)).max(0);
@@ -519,13 +681,23 @@ fn is_blank(value: &str) -> bool {
 pub struct Win32Dialog {
     owner: isize,
     tester: Box<dyn ConnectionTester>,
+    enumerator: Box<dyn Enumerator>,
 }
 
 impl Win32Dialog {
     /// `owner` is the installer-supplied parent `HWND` as an isize; `tester`
-    /// runs each Test click against the live host path.
-    pub fn new(owner: isize, tester: Box<dyn ConnectionTester>) -> Self {
-        Self { owner, tester }
+    /// runs each Test click and `enumerator` each List click against the live
+    /// host path.
+    pub fn new(
+        owner: isize,
+        tester: Box<dyn ConnectionTester>,
+        enumerator: Box<dyn Enumerator>,
+    ) -> Self {
+        Self {
+            owner,
+            tester,
+            enumerator,
+        }
     }
 
     /// Run the model's Test against this dialog's injected tester. The Win32
@@ -538,7 +710,12 @@ impl Win32Dialog {
 
 impl SetupDialog for Win32Dialog {
     fn run(&mut self, plan: &DialogPlan) -> DialogOutcome {
-        win32::run(self.owner, plan, self.tester.as_mut())
+        win32::run(
+            self.owner,
+            plan,
+            self.tester.as_mut(),
+            self.enumerator.as_mut(),
+        )
     }
 }
 
@@ -565,7 +742,8 @@ mod win32 {
 
     use super::{
         ConnectionTester, ControlKind, DialogModel, DialogOutcome, DialogPlan, ES_AUTOHSCROLL,
-        ROW_HEIGHT, TestStatus, WS_BORDER, control_kind, control_style,
+        EnumerateScope, EnumerationStatus, Enumerator, ROW_HEIGHT, TestStatus, WS_BORDER,
+        control_kind, control_style, scope_label,
     };
 
     // Window styles and messages; pinned so the adapter does not depend on the
@@ -626,6 +804,10 @@ mod win32 {
     const SBS_VERT: u32 = 0x0001;
     const SBM_SETRANGE: u32 = 0x00E2;
     const SBM_SETPOS: u32 = 0x00E0;
+    const WS_VSCROLL: u32 = 0x0020_0000;
+    const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
+    const LB_RESETCONTENT: u32 = 0x0184;
+    const LB_ADDSTRING: u32 = 0x0180;
 
     const VK_ESCAPE: usize = 0x1B;
     const VK_RETURN: usize = 0x0D;
@@ -646,6 +828,9 @@ mod win32 {
     const NAME_ID: i32 = 3;
     const TEST_ID: i32 = 4;
     const STATUS_ID: i32 = 5;
+    const ENUM_LIST_ID_BASE: i32 = 20;
+    const ENUM_BUTTON_ID_BASE: i32 = 22;
+    const ENUM_STATUS_ID: i32 = 24;
     const FIELD_ID_BASE: i32 = 100;
 
     const WINDOW_WIDTH: i32 = 700;
@@ -657,6 +842,12 @@ mod win32 {
     const LABEL_WIDTH: i32 = 170;
     const INPUT_WIDTH: i32 = 400;
     const SCROLL_WIDTH: i32 = 16;
+    const ENUM_LABEL_WIDTH: i32 = 90;
+    const ENUM_BUTTON_WIDTH: i32 = 90;
+    const ENUM_ROW_HEIGHT: i32 = 24;
+    const ENUM_BAND_HEIGHT: i32 = 2 * ENUM_ROW_HEIGHT + 20;
+    const ENUMERATE_SCOPES: [EnumerateScope; 2] =
+        [EnumerateScope::Databases, EnumerateScope::Schemas];
     // Off-page field controls stay WS_VISIBLE (dialog tab navigation skips
     // hidden windows) but are parked outside the client area.
     const OFFSCREEN_Y: i32 = -10_000;
@@ -671,9 +862,19 @@ mod win32 {
         input: HWND,
     }
 
+    /// One scope's display list, its label, and its `List…` button.
+    struct EnumerationControl {
+        scope: EnumerateScope,
+        id: i32,
+        label: HWND,
+        list: HWND,
+        button: HWND,
+    }
+
     struct DialogState<'a> {
         model: DialogModel,
         tester: &'a mut dyn ConnectionTester,
+        enumerator: &'a mut dyn Enumerator,
         outcome: Option<DialogOutcome>,
         done: bool,
         tab: HWND,
@@ -684,6 +885,8 @@ mod win32 {
         cancel: HWND,
         test: HWND,
         status: HWND,
+        enum_status: HWND,
+        enum_controls: Vec<EnumerationControl>,
         controls: Vec<Control>,
         field_top: i32,
         field_page: i32,
@@ -698,17 +901,24 @@ mod win32 {
         fn test_connection(&mut self) -> &TestStatus {
             self.model.test_connection(self.tester)
         }
+
+        /// Run the model's List for `scope` against the injected enumerator.
+        fn enumerate(&mut self, scope: EnumerateScope) {
+            let _ = self.model.enumerate(scope, self.enumerator);
+        }
     }
 
     pub fn run(
         owner: isize,
         plan: &DialogPlan,
         tester: &mut dyn ConnectionTester,
+        enumerator: &mut dyn Enumerator,
     ) -> DialogOutcome {
         register_windows();
         let mut state = Box::new(DialogState {
             model: DialogModel::new(plan),
             tester,
+            enumerator,
             outcome: None,
             done: false,
             tab: ptr::null_mut(),
@@ -719,6 +929,8 @@ mod win32 {
             cancel: ptr::null_mut(),
             test: ptr::null_mut(),
             status: ptr::null_mut(),
+            enum_status: ptr::null_mut(),
+            enum_controls: Vec::new(),
             controls: Vec::new(),
             field_top: MARGIN,
             field_page: 0,
@@ -1018,6 +1230,11 @@ mod win32 {
             // SAFETY: `hwnd` is a live parent and the class/text are terminated.
             state.test =
                 unsafe { child(hwnd, "BUTTON", "Test", BS_PUSHBUTTON | WS_TABSTOP, TEST_ID) };
+            // SAFETY: `hwnd` is a live parent; each scope gets a display list
+            // and a List button.
+            unsafe {
+                init_enumeration(hwnd, state);
+            }
         }
         // SAFETY: as above; the status area starts with the model's Idle text.
         state.status = unsafe {
@@ -1050,6 +1267,59 @@ mod win32 {
         unsafe {
             rebuild_fields(hwnd, state);
             relayout(hwnd, state);
+        }
+    }
+
+    /// Create one display list, label, and `List…` button per offered scope,
+    /// plus the inline enumeration status line.
+    ///
+    /// SAFETY: `hwnd` is a live parent window and `state` owns the new controls.
+    unsafe fn init_enumeration(hwnd: HWND, state: &mut DialogState<'_>) {
+        for (index, scope) in ENUMERATE_SCOPES.iter().enumerate() {
+            let id = ENUM_LIST_ID_BASE + index as i32;
+            // SAFETY: `hwnd` is a live parent and the class/text are terminated.
+            let label = unsafe { child(hwnd, "STATIC", scope_label(*scope), 0, id + 100) };
+            // SAFETY: as above; the list is a read-only display control.
+            let list = unsafe {
+                child(
+                    hwnd,
+                    "LISTBOX",
+                    "",
+                    WS_BORDER | LBS_NOINTEGRALHEIGHT | WS_VSCROLL,
+                    id,
+                )
+            };
+            // SAFETY: as above.
+            let button = unsafe {
+                child(
+                    hwnd,
+                    "BUTTON",
+                    "List...",
+                    BS_PUSHBUTTON | WS_TABSTOP,
+                    ENUM_BUTTON_ID_BASE + index as i32,
+                )
+            };
+            // SAFETY: the three handles are live children of `hwnd`, and the
+            // font outlives them.
+            unsafe {
+                set_control_font(label, state.font);
+                set_control_font(list, state.font);
+                set_control_font(button, state.font);
+            }
+            state.enum_controls.push(EnumerationControl {
+                scope: *scope,
+                id: ENUM_BUTTON_ID_BASE + index as i32,
+                label,
+                list,
+                button,
+            });
+        }
+        let status_text = state.model.enumeration_status_text();
+        // SAFETY: `hwnd` is a live parent and the class/text are terminated.
+        state.enum_status = unsafe { child(hwnd, "STATIC", &status_text, 0, ENUM_STATUS_ID) };
+        // SAFETY: the status control is a live child of `hwnd`.
+        unsafe {
+            set_control_font(state.enum_status, state.font);
         }
     }
 
@@ -1204,7 +1474,12 @@ mod win32 {
             top += NAME_HEIGHT;
         }
         state.field_top = top;
-        state.field_page = (height - top - BUTTON_HEIGHT - 2 * MARGIN).max(0);
+        let enum_band = if state.enum_controls.is_empty() {
+            0
+        } else {
+            ENUM_BAND_HEIGHT + MARGIN
+        };
+        state.field_page = (height - top - BUTTON_HEIGHT - 2 * MARGIN - enum_band).max(0);
         state.input_width = (width - 2 * MARGIN - LABEL_WIDTH - SCROLL_WIDTH).max(0);
         // SAFETY: the scrollbar is a live child of `hwnd`.
         unsafe {
@@ -1258,9 +1533,59 @@ mod win32 {
                 1,
             );
         }
+        // SAFETY: `state` owns the enumeration controls parented to `hwnd`.
+        unsafe {
+            layout_enumeration(state, width, button_y);
+        }
         // SAFETY: `state` owns the controls and `hwnd` is their parent.
         unsafe {
             layout_controls(state);
+        }
+    }
+
+    /// Place the inline enumeration status line and the per-scope label, list,
+    /// and `List…` button in the band above the button row.
+    ///
+    /// SAFETY: `state` owns live enumeration controls parented to the dialog.
+    unsafe fn layout_enumeration(state: &mut DialogState<'_>, width: i32, button_y: i32) {
+        if state.enum_controls.is_empty() {
+            return;
+        }
+        let top = button_y - MARGIN - ENUM_BAND_HEIGHT;
+        // SAFETY: the status control is a live child of the dialog window.
+        unsafe {
+            MoveWindow(
+                state.enum_status,
+                MARGIN,
+                top,
+                (width - 2 * MARGIN).max(0),
+                18,
+                1,
+            );
+        }
+        let list_width = (width - 3 * MARGIN - ENUM_LABEL_WIDTH - ENUM_BUTTON_WIDTH).max(0);
+        for (index, control) in state.enum_controls.iter().enumerate() {
+            let row_top = top + 20 + index as i32 * ENUM_ROW_HEIGHT;
+            // SAFETY: each handle is a live control owned by `state`.
+            unsafe {
+                MoveWindow(control.label, MARGIN, row_top, ENUM_LABEL_WIDTH, 18, 1);
+                MoveWindow(
+                    control.list,
+                    MARGIN + ENUM_LABEL_WIDTH,
+                    row_top,
+                    list_width,
+                    ENUM_ROW_HEIGHT - 2,
+                    1,
+                );
+                MoveWindow(
+                    control.button,
+                    MARGIN + ENUM_LABEL_WIDTH + list_width + MARGIN,
+                    row_top,
+                    ENUM_BUTTON_WIDTH,
+                    ENUM_ROW_HEIGHT - 4,
+                    1,
+                );
+            }
         }
     }
 
@@ -1494,7 +1819,24 @@ mod win32 {
                 }
             }
             _ => {
-                if let Some(index) = state.controls.iter().position(|control| control.id == id) {
+                let scope = state
+                    .enum_controls
+                    .iter()
+                    .find(|control| control.id == id)
+                    .map(|control| control.scope);
+                if let Some(scope) = scope {
+                    if notification == BN_CLICKED {
+                        // One probe per click, except after Unsupported (the
+                        // model returns without calling the enumerator).
+                        state.enumerate(scope);
+                        // SAFETY: `state` owns the live enumeration controls.
+                        unsafe {
+                            show_enumeration(state);
+                        }
+                    }
+                } else if let Some(index) =
+                    state.controls.iter().position(|control| control.id == id)
+                {
                     // SAFETY: the indexed control is live and owned by `state`.
                     unsafe {
                         sync_control(state, index);
@@ -1570,6 +1912,45 @@ mod win32 {
         // status control is live.
         unsafe {
             SetWindowTextW(state.status, text.as_ptr());
+        }
+    }
+
+    /// Refresh the inline enumeration status, the per-scope enabled state, and
+    /// the display list of the scope that last listed successfully.
+    ///
+    /// SAFETY: `state` owns its live enumeration controls.
+    unsafe fn show_enumeration(state: &mut DialogState<'_>) {
+        if state.enum_status.is_null() {
+            return;
+        }
+        let status = state.model.enumeration_status().clone();
+        for control in &state.enum_controls {
+            let available = state.model.enumeration_available(control.scope);
+            // SAFETY: each handle is a live control owned by `state`.
+            unsafe {
+                EnableWindow(control.button, available as i32);
+                EnableWindow(control.list, available as i32);
+            }
+            if let EnumerationStatus::Listed { scope, names, .. } = &status
+                && *scope == control.scope
+            {
+                // SAFETY: the list is a live control and every text buffer
+                // outlives its call.
+                unsafe {
+                    SendMessageW(control.list, LB_RESETCONTENT, 0, 0);
+                    for name in names {
+                        let mut text: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+                        SendMessageW(control.list, LB_ADDSTRING, 0, text.as_mut_ptr() as LPARAM);
+                    }
+                }
+            }
+        }
+        let text = state.model.enumeration_status_text();
+        let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: the buffer is NUL-terminated and outlives the call; the
+        // status control is live.
+        unsafe {
+            SetWindowTextW(state.enum_status, text.as_ptr());
         }
     }
 
@@ -1794,6 +2175,7 @@ mod win32 {
 mod tests {
     use super::*;
     use crate::setup_engine::engine::{DialogPlan, Mode};
+    use crate::setup_engine::enumerate::{EnumerateOutcome, EnumerateScope};
     use crate::setup_engine::provider;
 
     const SCHEMA: &str = r#"{
@@ -2520,7 +2902,11 @@ mod tests {
         let scripted = Rc::new(RefCell::new(ScriptedConnectionTester::new([
             TestOutcome::Success,
         ])));
-        let mut dialog = Win32Dialog::new(0, Box::new(SharedTester(scripted.clone())));
+        let mut dialog = Win32Dialog::new(
+            0,
+            Box::new(SharedTester(scripted.clone())),
+            Box::new(ScriptedEnumerator::new([EnumerateOutcome::Unsupported])),
+        );
         let mut model = model_with(
             Mode::Add,
             Some("Sales"),
@@ -2841,5 +3227,224 @@ mod tests {
                 "{expected:?} from the shipped schema"
             );
         }
+    }
+
+    #[test]
+    fn dialog_render_sends_no_enumerate() {
+        let model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let enumerator = ScriptedEnumerator::new([EnumerateOutcome::Enumerated {
+            names: vec!["Sales".to_owned()],
+            truncated: false,
+        }]);
+
+        assert_eq!(model.enumeration_status(), &EnumerationStatus::Idle);
+        assert!(enumerator.observed().is_empty());
+        assert!(model.enumeration_available(EnumerateScope::Databases));
+        assert!(model.enumeration_available(EnumerateScope::Schemas));
+        assert_eq!(model.enumeration_status_text(), "No list requested.");
+    }
+
+    #[test]
+    fn list_action_passes_current_values_and_scope() {
+        let mut model = model_with(Mode::Add, None, &[("Server", "db")]);
+        model.set_text("Port", "1433");
+        model.set_text("PWD", "hunter2");
+        let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Enumerated {
+            names: vec!["Sales".to_owned()],
+            truncated: false,
+        }]);
+
+        model.enumerate(EnumerateScope::Databases, &mut enumerator);
+
+        assert_eq!(enumerator.observed().len(), 1);
+        let request = &enumerator.observed()[0];
+        assert_eq!(request.driver, "Sample Driver");
+        assert_eq!(request.scope, EnumerateScope::Databases);
+        assert_eq!(request.values.get("Server").map(String::as_str), Some("db"));
+        assert_eq!(request.values.get("Port").map(String::as_str), Some("1433"));
+        assert_eq!(
+            request.values.get("PWD").map(String::as_str),
+            Some("hunter2")
+        );
+        assert_eq!(request.secret_keys, vec!["ApiKey", "PWD"]);
+    }
+
+    #[test]
+    fn enumerated_names_populate_without_touching_validation() {
+        let mut model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        model.set_text("Port", "abc");
+        assert!(model.try_submit().is_none());
+        let problems = model.problems().to_vec();
+        let fields_before: Vec<String> = model.tabs()[0]
+            .fields
+            .iter()
+            .map(|field| field.text.clone())
+            .collect();
+        let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Enumerated {
+            names: vec!["Sales".to_owned(), "Warehouse".to_owned()],
+            truncated: false,
+        }]);
+
+        let status = model.enumerate(EnumerateScope::Databases, &mut enumerator);
+
+        assert_eq!(
+            status,
+            EnumerationStatus::Listed {
+                scope: EnumerateScope::Databases,
+                names: vec!["Sales".to_owned(), "Warehouse".to_owned()],
+                truncated: false,
+            }
+        );
+        assert_eq!(model.enumeration_status(), &status);
+        assert_eq!(model.problems(), problems.as_slice());
+        let fields_after: Vec<String> = model.tabs()[0]
+            .fields
+            .iter()
+            .map(|field| field.text.clone())
+            .collect();
+        assert_eq!(fields_before, fields_after);
+        assert_eq!(enumerator.observed().len(), 1);
+    }
+
+    #[test]
+    fn unsupported_disables_the_list_control() {
+        let mut model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let mut enumerator = ScriptedEnumerator::new([
+            EnumerateOutcome::Unsupported,
+            EnumerateOutcome::Enumerated {
+                names: vec!["Sales".to_owned()],
+                truncated: false,
+            },
+        ]);
+
+        let first = model.enumerate(EnumerateScope::Databases, &mut enumerator);
+        assert_eq!(
+            first,
+            EnumerationStatus::Unsupported {
+                scope: EnumerateScope::Databases,
+            }
+        );
+        assert!(!model.enumeration_available(EnumerateScope::Databases));
+        assert!(
+            model.enumeration_available(EnumerateScope::Schemas),
+            "the other scope stays available"
+        );
+
+        let second = model.enumerate(EnumerateScope::Databases, &mut enumerator);
+        assert_eq!(
+            second,
+            EnumerationStatus::Unsupported {
+                scope: EnumerateScope::Databases,
+            }
+        );
+        assert_eq!(enumerator.observed().len(), 1, "one probe only");
+    }
+
+    #[test]
+    fn failed_enumeration_is_inline_and_keeps_values() {
+        let mut model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Failed {
+            sql_state: Some("IM002".to_owned()),
+            message: "missing configuration".to_owned(),
+        }]);
+
+        let status = model.enumerate(EnumerateScope::Databases, &mut enumerator);
+        assert_eq!(
+            status,
+            EnumerationStatus::Failed {
+                scope: EnumerateScope::Databases,
+                sql_state: Some("IM002".to_owned()),
+                message: "missing configuration".to_owned(),
+            }
+        );
+        assert!(
+            model.enumeration_available(EnumerateScope::Databases),
+            "a failed list stays available to retry"
+        );
+        assert!(model.problems().is_empty());
+        let text = model.enumeration_status_text();
+        assert!(text.contains("IM002"), "{text}");
+
+        let Some(DialogOutcome::Submit { values, .. }) = model.try_submit() else {
+            panic!("expected Submit");
+        };
+        assert_eq!(values.get("Server").map(String::as_str), Some("db"));
+    }
+
+    #[test]
+    fn truncated_list_notes_more_exist() {
+        let mut model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Enumerated {
+            names: vec!["Sales".to_owned()],
+            truncated: true,
+        }]);
+
+        let status = model.enumerate(EnumerateScope::Databases, &mut enumerator);
+        assert_eq!(
+            status,
+            EnumerationStatus::Listed {
+                scope: EnumerateScope::Databases,
+                names: vec!["Sales".to_owned()],
+                truncated: true,
+            }
+        );
+        let text = model.enumeration_status_text();
+        assert!(text.contains("more exist"), "{text}");
+    }
+
+    #[test]
+    fn status_text_never_contains_a_value_or_secret() {
+        let mut model = model_with(
+            Mode::Add,
+            Some("Sales"),
+            &[("Server", "prod-server"), ("PWD", "hunter2")],
+        );
+        let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Failed {
+            sql_state: None,
+            message: "the value hunter2 was rejected".to_owned(),
+        }]);
+
+        model.enumerate(EnumerateScope::Databases, &mut enumerator);
+        let text = model.enumeration_status_text();
+        assert!(!text.contains("hunter2"), "{text}");
+        assert!(!text.contains("prod-server"), "{text}");
+    }
+
+    #[test]
+    fn save_after_enumeration_is_unchanged() {
+        let mut before = model_with(
+            Mode::Add,
+            Some("Sales"),
+            &[("Server", "db"), ("Port", "1433")],
+        );
+        let mut after = model_with(
+            Mode::Add,
+            Some("Sales"),
+            &[("Server", "db"), ("Port", "1433")],
+        );
+        let Some(DialogOutcome::Submit {
+            dsn: dsn_before,
+            values: values_before,
+        }) = before.try_submit()
+        else {
+            panic!("expected Submit");
+        };
+
+        let mut enumerator = ScriptedEnumerator::new([EnumerateOutcome::Enumerated {
+            names: vec!["Sales".to_owned()],
+            truncated: false,
+        }]);
+        after.enumerate(EnumerateScope::Databases, &mut enumerator);
+        assert!(after.enumeration_available(EnumerateScope::Databases));
+
+        let Some(DialogOutcome::Submit {
+            dsn: dsn_after,
+            values: values_after,
+        }) = after.try_submit()
+        else {
+            panic!("expected Submit");
+        };
+        assert_eq!(dsn_before, dsn_after);
+        assert_eq!(values_before, values_after);
     }
 }
