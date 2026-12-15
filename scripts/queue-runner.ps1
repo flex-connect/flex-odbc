@@ -1676,17 +1676,17 @@ function Get-ToolingRepairRefusal($Task, $Verdict) {
         if ($Verdict.PSObject.Properties['Reason'] -and $Verdict.Reason) { $texts += [string]$Verdict.Reason }
         if ($Verdict.PSObject.Properties['Evidence'] -and $Verdict.Evidence) { $texts += [string]$Verdict.Evidence }
     }
-    $text = ($texts -join ' ')
-    foreach ($pattern in @(
-            'test-data/expected/',
-            'function-baselines\.json',
-            'query-baselines\.json',
-            'docs/test-specs/',
-            '(^|[^a-z])proto/',
-            'CodeQL dismissal',
-            'standing approval')) {
-        if ($text -match $pattern) {
-            return ('substantive item in the evidence: {0}' -f $pattern)
+    # Marker matching ignores a marker inside a negated clause, mirroring
+    # Get-ArchitectRepairRefusal: "not a test-data/expected/ change" is neutral.
+    # Each evidence field is evaluated on its own: a negation in one field
+    # must not neutralize a real marker in another.
+    foreach ($marker in @(
+            'test-data/expected/', 'function-baselines.json', 'query-baselines.json',
+            'docs/test-specs/', 'proto/', 'CodeQL dismissal', 'standing approval')) {
+        foreach ($text in $texts) {
+            if (Test-SubstantiveMarker $text $marker) {
+                return ('substantive item in the evidence: {0}' -f $marker)
+            }
         }
     }
     ''
@@ -7293,13 +7293,37 @@ function Invoke-TriageSelfTests {
     Assert-TrEqual (@($case.Queue.tasks).Count) 1 'triage-tooling' 'a refused repair queues nothing'
 
     $case = Invoke-ToolingTriageCase @{
-        id = 'tool4'; status = 'blocked'; stage = 'fixture'; attempts = 1
+        id = 'tool4'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'runner crash'
+    } @{ Action = 'tooling'; Reason = 'CI wiring bug'; Evidence = 'this is a CI wiring bug, not a test-data/expected/ change' }
+    Assert-TrEqual ([string]$case.Task.status) 'blocked' 'triage-tooling' 'a negated marker keeps the task blocked while the fix is queued'
+    Assert-TrTrue ([string]$case.Task.last_error -like 'triage tooling: fix queued as tooling-fix-tool4-1') 'triage-tooling' 'the negated-marker fix is named in last_error'
+    Assert-TrEqual (@($case.Queue.tasks | Where-Object { $_.id -eq 'tooling-fix-tool4-1' }).Count) 1 'triage-tooling' 'exactly one negated-marker fix task is queued'
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool5'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'runner crash'
+    } @{ Action = 'tooling'; Reason = 'baseline change'; Evidence = 'the fix needs a new baseline: test-data/expected/function-baselines.json' }
+    Assert-TrTrue ([string]$case.Task.last_error -like '*substantive item*') 'triage-tooling' 'an asserted marker is refused'
+    Assert-TrEqual (@($case.Queue.tasks | Where-Object { $_.id -like 'tooling-fix-tool5-*' }).Count) 0 'triage-tooling' 'an asserted marker queues no fix task'
+
+    # A negation in one evidence field must not neutralize a real marker in
+    # another field: each field is evaluated separately.
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool8'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'the merged tree does not build'
+    } @{ Action = 'tooling'; Reason = 'build fix'; Evidence = 'test-data/expected/function-baselines.json' }
+    Assert-TrTrue ([string]$case.Task.last_error -like '*substantive item*') 'triage-tooling' 'a cross-field negated marker is still refused'
+    Assert-TrEqual (@($case.Queue.tasks | Where-Object { $_.id -like 'tooling-fix-tool8-*' }).Count) 0 'triage-tooling' 'a cross-field negated marker queues no fix task'
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool6'; status = 'blocked'; stage = 'fixture'; attempts = 1
         claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'runner crash'
     } @{ Action = 'tooling'; Reason = 'crash'; Evidence = 'scripts/queue-runner.ps1' }
     Assert-TrTrue ([string]$case.Task.last_error -like '*not a delivery-stage*') 'triage-tooling' 'a non-delivery stage is refused'
 
     $case = Invoke-ToolingTriageCase @{
-        id = 'tool5'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        id = 'tool7'; status = 'blocked'; stage = 'pr_open'; attempts = 1
         claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'tooling fix PR #9 refused: paths outside scripts/ and docs/: sdk/x.rs'
         tooling_fix_for = 'tool1'
     } @{ Action = 'tooling'; Reason = 'guardrail refused'; Evidence = 'scripts/queue-runner.ps1' }
