@@ -183,7 +183,8 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlpostinstallererro
 > **Summary** **SQLPostInstallerError** provides a mechanism for a driver or
 > translator setup library to report errors for the **ConfigDriver**,
 > **ConfigDSN**, and **ConfigTranslator** functions to the installer error
-> queue.
+> queue. Applications do not use this API; they use **SQLInstallerError** to
+> retrieve the error.
 >
 > **Returns** SQL\_SUCCESS or SQL\_ERROR.
 >
@@ -282,9 +283,10 @@ BOOL ConfigDriver(
   accepted and are no-ops returning TRUE. `ODBC_CONFIG_DRIVER` (3) is never
   delivered by a conforming installer (it is handled entirely in `odbccp32`);
   if it arrives it is rejected. Driver-specific requests above
-  `ODBC_CONFIG_DRIVER_MAX` (101 and up) are rejected until the driver
-  documents one, with its own number and its own `lpszArgs` grammar. The
-  numeric overlap with `ConfigDSN`'s `ODBC_ADD_DSN` (1) and
+  `ODBC_CONFIG_DRIVER_MAX` (101 and up) are rejected with
+  `ODBC_ERROR_DRIVER_SPECIFIC` until the driver documents one, with its own
+  number and its own `lpszArgs` grammar. The numeric overlap with
+  `ConfigDSN`'s `ODBC_ADD_DSN` (1) and
   `ODBC_CONFIG_DSN` (2) is accidental: the two functions have separate request
   namespaces, and the implementation must not dispatch a `ConfigDriver`
   request through `ConfigDSN`'s `request_mode`.
@@ -334,17 +336,21 @@ the existing `setup/src/installer.rs` layer (dynamically resolved
 | `ODBC_REMOVE_DRIVER` accepted | TRUE | none |
 | `lpszDriver` null, unterminated, empty, or not registered in `ODBCINST.INI` | FALSE | `ODBC_ERROR_INVALID_NAME` (7) |
 | non-null `hwndParent` is not a valid window | FALSE | `ODBC_ERROR_INVALID_HWND` (3) |
-| `fRequest` is neither accepted value (including 3 and 101+) | FALSE | `ODBC_ERROR_INVALID_REQUEST_TYPE` (5) |
+| `fRequest` is neither accepted value and is at or below `ODBC_CONFIG_DRIVER_MAX` (0, 3, 99) | FALSE | `ODBC_ERROR_INVALID_REQUEST_TYPE` (5) |
+| `fRequest` is a driver-specific request above `ODBC_CONFIG_DRIVER_MAX` (101+, none defined) | FALSE | `ODBC_ERROR_DRIVER_SPECIFIC` (24), retried once with `ODBC_ERROR_GENERAL_ERR` (1) if rejected |
 | the driver key exists but cannot be read (for example, access denied) | FALSE | `ODBC_ERROR_REQUEST_FAILED` (11) |
 | panic | FALSE | `ODBC_ERROR_DRIVER_SPECIFIC` (24), retried once with `ODBC_ERROR_GENERAL_ERR` (1) |
 
-- `ODBC_ERROR_DRIVER_SPECIFIC` is used only for the panic fallback; every
-  defined failure uses a header-defined code, so the invented-code retry path
-  is off the normal branches.
+- `ODBC_ERROR_DRIVER_SPECIFIC` is used only for a driver-specific request that
+  this version does not implement and for the panic fallback; every other
+  defined failure uses a header-defined code. The existing posting layer
+  retries a rejected 24 once with `ODBC_ERROR_GENERAL_ERR`, so the documented
+  fallback is reachable on those two branches only.
 - The message text is secret-free and names no registry value: for example
   "the driver is not registered in ODBCINST.INI", "unsupported ConfigDriver
-  request <n>", "the parent window handle is invalid", "the driver
-  registration could not be read", "ConfigDriver panicked".
+  request <n>", "driver-specific ConfigDriver request <n> is not implemented",
+  "the parent window handle is invalid", "the driver registration could not be
+  read", "ConfigDriver panicked".
 - No success path posts. No path logs, prompts, or spawns a sidecar.
 - The installer's own codes (`ODBC_ERROR_LOAD_LIBRARY_FAILED`, for example)
   are posted by `odbccp32` around this call and are outside the driver's

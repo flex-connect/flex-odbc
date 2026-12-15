@@ -54,9 +54,12 @@ applicable assertions are C0 and C11 only.
   LPCSTR, LPSTR, WORD, WORD *) -> BOOL`. No `ConfigDriverW`. The setup DLL
   otherwise keeps `ConfigDSN` and `ConfigDSNW`.
 - **Requests:** `ODBC_INSTALL_DRIVER` (1) and `ODBC_REMOVE_DRIVER` (2) are
-  accepted no-ops returning TRUE. `ODBC_CONFIG_DRIVER` (3) and any
-  driver-specific request above `ODBC_CONFIG_DRIVER_MAX` (101+) are rejected.
-  The request namespace is separate from `ConfigDSN`'s.
+  accepted no-ops returning TRUE. `ODBC_CONFIG_DRIVER` (3) and any other
+  request at or below `ODBC_CONFIG_DRIVER_MAX` are rejected with
+  `ODBC_ERROR_INVALID_REQUEST_TYPE`; a driver-specific request above
+  `ODBC_CONFIG_DRIVER_MAX` (101+) is rejected with
+  `ODBC_ERROR_DRIVER_SPECIFIC`. The request namespace is separate from
+  `ConfigDSN`'s.
 - **Pointers:** a null `hwndParent` is the headless call; a non-null value is
   validated with `IsWindow`. `lpszDriver` is required, bounded ANSI, and must
   name an existing `ODBCINST.INI` key. `lpszArgs` is never parsed.
@@ -79,7 +82,7 @@ applicable assertions are C0 and C11 only.
 | C1 | `ODBC_INSTALL_DRIVER` accepted | `TRUE`, no message, no installer error |
 | C2 | `ODBC_REMOVE_DRIVER` accepted | `TRUE`, no message, no installer error; repeated call is idempotent |
 | C3 | Driver not registered | null/unterminated/empty/unregistered `lpszDriver` → `FALSE` + `ODBC_ERROR_INVALID_NAME` |
-| C4 | Invalid request type | 0, 3, 99, and 101+ → `FALSE` + `ODBC_ERROR_INVALID_REQUEST_TYPE` |
+| C4 | Invalid request type | 0, 3, and 99 → `FALSE` + `ODBC_ERROR_INVALID_REQUEST_TYPE`; 101+ → `FALSE` + `ODBC_ERROR_DRIVER_SPECIFIC` (retried once as general if rejected) |
 | C5 | Invalid parent handle | non-null non-window `hwndParent` → `FALSE` + `ODBC_ERROR_INVALID_HWND`; null is accepted |
 | C6 | Message buffer | exact fit, truncation to `cbMsgMax - 1`, null `pcbMsgOut`, null `lpszMsg`, `cbMsgMax = 0` |
 | C7 | Driver-key read failure | key exists but cannot be read → `FALSE` + `ODBC_ERROR_REQUEST_FAILED`; no write attempted |
@@ -96,7 +99,8 @@ applicable assertions are C0 and C11 only.
 | `ConfigDriver(null, ODBC_INSTALL_DRIVER, registered, ...)` | `TRUE` | none | unchanged |
 | `ConfigDriver(null, ODBC_REMOVE_DRIVER, registered, ...)` | `TRUE` | none | unchanged |
 | `ConfigDriver(null, ODBC_REMOVE_DRIVER, registered, ...)` again | `TRUE` | none | unchanged |
-| `ConfigDriver(null, <0/3/99/101>, ...)` | `FALSE` | `ODBC_ERROR_INVALID_REQUEST_TYPE` (5) | unchanged |
+| `ConfigDriver(null, <0/3/99>, ...)` | `FALSE` | `ODBC_ERROR_INVALID_REQUEST_TYPE` (5) | unchanged |
+| `ConfigDriver(null, <101+>, ...)` | `FALSE` | `ODBC_ERROR_DRIVER_SPECIFIC` (24), retried once as `ODBC_ERROR_GENERAL_ERR` (1) if rejected | unchanged |
 | `ConfigDriver(null, install/remove, null)` | `FALSE` | `ODBC_ERROR_INVALID_NAME` (7) | unchanged |
 | `ConfigDriver(null, install/remove, "Not Registered")` | `FALSE` | `ODBC_ERROR_INVALID_NAME` (7) | unchanged |
 | `ConfigDriver((HWND)0x1, install, registered, ...)` on a non-window | `FALSE` | `ODBC_ERROR_INVALID_HWND` (3) | unchanged |
@@ -108,8 +112,10 @@ applicable assertions are C0 and C11 only.
 
 - The error queue holds exactly one record per failing call; this driver posts
   once and never posts on success.
-- Codes are the `odbcinst.h` values cited in ADR 0020: 3, 5, 7, 11, and the
-  non-header driver-specific 24 with the existing one-shot general fallback.
+- Codes are the `odbcinst.h` values cited in ADR 0020: 3, 5, 7, and 11 for the
+  defined failures, plus the non-header 24 for an unimplemented driver-specific
+  request and for the panic fallback, with the existing one-shot general
+  retry.
 - The message text is ANSI, secret-free, and never echoes a registry value.
 - A failing call posts exactly one record, so `SQLInstallerError(1, ...)`
   retrieves it. The reference flushes the installer error queue on the next
