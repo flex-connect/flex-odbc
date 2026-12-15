@@ -285,7 +285,7 @@ through `handles::get_stmt(stmt).effective_apd()`
 State today: **green once written** — the behavior exists; these tests are not
 red. The existing conformance tests already pin the values and the two SQLSTATEs
 (`test-harness/tests/statement_bind_parameter.rs:103-238`: the tuple assertion
-over `(1, 2, 4, 8, 16)`, the `HY105` loop for an invalid kind, and the `HYC00`
+over `(1, 2, 4, 8, 16)`, the `HY105` assertion for an invalid kind, and the `HYC00`
 loop for the streamed kinds); the follow-up adds the host-local unit tests below.
 
 | Proposed test | Input | Expected | State today |
