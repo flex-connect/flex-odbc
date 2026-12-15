@@ -2170,35 +2170,33 @@ violation" and is also unmatched. The `01S07` text is "Fractional truncation".
   `test-harness/tests/function_baseline_replay.rs`;
   `cargo test -p flex-odbc-test-harness -- --test-threads=1` replays every
   green scenario and re-validates every explicit `PENDING_REPLAY` entry.
-- Golden set (`replayable_scenarios_are_the_expected_set`): `describe_col_time`
-  joins it, because the capture now records the reference's `SQL_TYPE_TIME`
-  (92) and replays green against the mock, which also reports 92. The four
-  coder-dependent scenarios stay out of the pin until the mock serves their
-  queries, so the fixture commit is green.
-- `PENDING_REPLAY` entries added: `describe_col_date`,
-  `get_data_date_targets`, `get_data_time_targets`, and
-  `get_data_time_fraction_targets` with the awaited-mock/Java-data reason. The
-  awaited entries are temporary: the coder removes each in the commit that
-  serves its query and adds it to the golden pin. The staleness test enforces
-  that removal. (`describe_col_time` is not pending; the capture tool records
-  the reference's 92, so it is already in the golden pin.)
-- Mock/Java replay dependency: the mock and the Java H2 sample must serve the
-  three normalized queries above with the column metadata and cells in "Mock
-  sidecar data". The coder adds them; until then the four scenarios are
-  explicit `PENDING_REPLAY` entries, so the fixture commit's replay is green.
-  The tester does not implement mock behavior.
+- Golden set (`replayable_scenarios_are_the_expected_set`): all five scenarios
+  are pinned. `describe_col_date`, `get_data_date_targets`,
+  `get_data_time_targets`, and `get_data_time_fraction_targets` joined it once
+  the mock and the Java H2 sample served their queries;
+  `describe_col_time` joins it now that the capture records the reference's
+  `SQL_TYPE_TIME` (92), which the mock and the Java H2 sample also report
+  (size 8, scale 0, nullable 1).
+- `PENDING_REPLAY` entries added: none. `describe_col_time`'s former
+  capture-deviation entry is removed, and the staleness test requires the
+  scenario to replay green.
+- Mock/Java replay dependency: the mock and the Java H2 sample serve the three
+  normalized queries above with the column metadata and cells in "Mock sidecar
+  data". The Java H2 sample models the `time(0)` metadata probe in its
+  `QueryCatalog` so the column is `SQL_NULLABLE` (1), not H2's
+  arbitrary-fallback `SQL_NULLABLE_UNKNOWN` (2).
 - Assertions: `step_matches` over the fields named in each step's `match`
   list; setup steps are skipped.
 
 Per-scenario classification and outcome:
 
-| Scenario | Classification | Fixture commit | After the coder adds mock/Java data |
-|---|---|---|---|
-| `get_data_date_targets` | flex / portable | `PENDING_REPLAY` — awaited mock/Java data for the `date` query | **green**; move to the golden set, remove the entry |
-| `get_data_time_targets` | flex / portable | `PENDING_REPLAY` — awaited mock/Java data for the `time(0)` query | **green**; move to the golden set, remove the entry |
-| `describe_col_date` | flex / portable | `PENDING_REPLAY` — awaited mock/Java data for the `date` query | **green**; move to the golden set, remove the entry |
-| `describe_col_time` | flex / portable | **green** — capture records `SQL_TYPE_TIME` (92), size 8, scale 0, nullable 1; the mock reports 92 | **green**; stays in the golden set |
-| `get_data_time_fraction_targets` | flex / portable | `PENDING_REPLAY` — awaited mock/Java data: the coder implements the `01S07` `SQL_C_TYPE_TIME` warning and the fractional character form | **green**; move to the golden set, remove the entry |
+| Scenario | Classification | Outcome |
+|---|---|---|
+| `get_data_date_targets` | flex / portable | **green** in the golden set |
+| `get_data_time_targets` | flex / portable | **green** in the golden set |
+| `describe_col_date` | flex / portable | **green** in the golden set |
+| `describe_col_time` | flex / portable | **green** in the golden set — the capture records `SQL_TYPE_TIME` (92), size 8, scale 0, nullable 1; the mock and the Java H2 sample report the same |
+| `get_data_time_fraction_targets` | flex / portable | **green** in the golden set |
 
 ### Mock sidecar data
 
