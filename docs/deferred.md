@@ -2102,15 +2102,22 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   under `.claude/` are guarded in this harness).
 - Needed: update the connection bullet when `.claude/` writes are permitted.
 
-### 2026-12-05 — Database/schema enumeration needs a wire probe — open
+### 2026-12-05 — Database/schema enumeration needs a wire probe — open (ADR 0019 design; implementation deferred)
 - Found by: architect, while designing the setup dialog
 - Observed: the dialog offers a Test button, but listing databases or
   schemas needs a live sidecar query, and the protocol has no probe or
   property-discovery message.
 - Expected: enumeration is an optional setup aid; it must not be required to
   render a dialog or connect.
-- Needed: design a probe request and a host-side service for out-of-process
-  providers in a later ADR; out of scope for the v1 setup dialog.
+- Needed: the design is recorded in ADR 0019 (2026-12-14): a
+  `supports_enumeration` hello capability, a connection-scoped `enumerate`
+  request/reply in the v1 envelope, the host-side
+  `setup_engine::enumerate` service, the `flex-odbc-setup/1` provider
+  exchange, and the non-fatal unsupported/failure rules. The four open
+  decisions await project-owner sign-off. Still open: the proto change, the
+  host service, the dialog control, the provider exchange, mock/sample
+  support, and the conformance tier
+  (`docs/test-specs/phase-6/schema-enumeration.md`).
 
 ### 2026-12-05 — ConfigDriver, file DSNs, and save-password are out of v1 — resolved except ConfigDriver (save-password: ADR 0013; file DSNs/SAVEFILE: ADR 0014)
 - Found by: architect, while designing the setup dialog

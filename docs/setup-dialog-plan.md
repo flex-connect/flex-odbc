@@ -174,6 +174,24 @@ Rules:
   with `retry`, then fails.
 - Properties and secrets never appear in argv or the command line.
 
+## Enumeration (ADR 0019, deferred)
+
+Database and schema enumeration is an optional setup aid, not part of the v1
+dialog or connect path. ADR 0019 records the design: a
+`supports_enumeration` hello capability, a connection-scoped `enumerate`
+request/reply in the v1 envelope, a host-side service in
+`sdk/src/setup_engine/enumerate.rs` that runs a transient
+environment → connect → probe → free session, the `flex-odbc-setup/1`
+provider exchange, and the rule that an unsupported or failed probe is a
+non-fatal fallback to free text. Rendering, saving, and connecting never depend
+on it.
+
+The provider contract above gains one optional response action, `enumerate`,
+and the request gains an `enumeration` result on re-invocation; the exact JSON
+and the bounded round-trip cap are in ADR 0019 and
+`docs/test-specs/phase-6/schema-enumeration.md`. Nothing in this section is
+implemented yet.
+
 ## Registration and configuration
 
 ODBCINST.INI driver key (HKLM, 64-bit view):
@@ -203,7 +221,8 @@ the DSN from HKCU then HKLM, merge (explicit values win), forward.
 
 ## Out of scope / deferred
 
-- Database/schema enumeration (wire probe; later ADR).
+- Database/schema enumeration: optional setup aid, designed in ADR 0019;
+  implementation deferred in `docs/deferred.md`.
 - `ConfigDriver` (driver installation; its own ADR).
 - File DSNs: `FILEDSN`, `SAVEFILE`, `.dsn` — decided by ADR 0014. The Driver
   Manager resolves and writes the file; the installer DLL (`odbccp32`) owns
