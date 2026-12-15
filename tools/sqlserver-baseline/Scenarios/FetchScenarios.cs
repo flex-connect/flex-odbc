@@ -1599,15 +1599,14 @@ internal static partial class Scenarios
         }),
         new("get_data_time_fraction_targets", 2, "flex", "portable", context =>
         {
-            // A TIME value with fractional seconds: the 6-byte time struct and
-            // the character form. The capture pins SQL Server's fractional
-            // rendering; the reference's Time page prose says hh:mm:ss but its
-            // truncation boundary implies a longer character length, so a
-            // fractional suffix is a documented deviation (see the spec).
+            // A TIME value with fractional seconds: the 6-byte time struct
+            // warns 01S07 (fraction truncated) and the character form keeps the
+            // fraction at the column's declared precision. The host adopts this
+            // as the reference-consistent behavior (see the spec).
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.ExecDirect(stmt, SelectTimeFractionValue);
             context.Fetch(stmt);
-            context.GetData(stmt, 1, Odbc.SQL_C_TYPE_TIME, 0, ["return", "result"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_TYPE_TIME, 0, ["return", "sql_state", "result"]);
             Reposition(context, stmt, SelectTimeFractionValue);
             context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
         }),
