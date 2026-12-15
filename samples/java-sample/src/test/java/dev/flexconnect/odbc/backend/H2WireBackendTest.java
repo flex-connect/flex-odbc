@@ -582,7 +582,7 @@ class H2WireBackendTest {
         assertEquals(2, response.getResult().getColumnsCount());
         assertEquals("customer_ref", response.getResult().getColumns(0).getName());
         assertEquals(4, response.getResult().getColumns(0).getTypeCode());
-        assertEquals(32L, response.getResult().getColumns(0).getColumnSize());
+        assertEquals(10L, response.getResult().getColumns(0).getColumnSize());
         assertEquals(0, response.getResult().getColumns(0).getDecimalDigits());
         assertFalse(response.getResult().getColumns(0).getNullable());
         assertEquals("customer_name", response.getResult().getColumns(1).getName());
@@ -731,7 +731,7 @@ class H2WireBackendTest {
         assertEquals(2, executed.getResult().getColumnsCount());
         assertEquals("customer_ref", executed.getResult().getColumns(0).getName());
         assertEquals(4, executed.getResult().getColumns(0).getTypeCode());
-        assertEquals(32L, executed.getResult().getColumns(0).getColumnSize());
+        assertEquals(10L, executed.getResult().getColumns(0).getColumnSize());
         assertEquals("customer_name", executed.getResult().getColumns(1).getName());
         assertEquals(12, executed.getResult().getColumns(1).getTypeCode());
         assertEquals(64L, executed.getResult().getColumns(1).getColumnSize());

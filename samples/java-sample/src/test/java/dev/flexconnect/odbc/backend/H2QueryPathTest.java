@@ -358,9 +358,10 @@ class H2QueryPathTest {
             QueryResult first = statement.execute(sql, MAX_ROWS);
 
             // No catalog entry, so the descriptor comes from JDBC's
-            // ResultSetMetaData: getColumnLabel plus the java.sql.Types map.
+            // ResultSetMetaData mapped to the ODBC shape: label plus the
+            // java.sql.Types map with the ODBC column size (INTEGER 10).
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("customer_ref", 4, 32, 0, false),
+                new ColumnSpec("customer_ref", 4, 10, 0, false),
                 new ColumnSpec("customer_name", 12, 64, 0, false))), first.schema());
             assertEquals(first.schema(), statement.schema());
             assertEquals(List.of(
@@ -391,7 +392,7 @@ class H2QueryPathTest {
             + " cast(-1 as tinyint) as tiny, cast(1.5 as real) as r,"
             + " cast('ab' as char(2)) as ch, cast(1 as numeric(10,2)) as num,"
             + " cast(x'0102' as varbinary(2)) as vb,"
-            + " timestamp '2024-01-02 03:04:05.123' as ts,"
+            + " cast(timestamp '2024-01-02 03:04:05.123' as timestamp(3)) as ts,"
             + " cast(1 as boolean) as b";
         H2Backend backend = H2Backend.load(TestData.dataDir());
         try (Connection connection = factory(backend).connect(CONNECTION_STRING);
@@ -399,14 +400,14 @@ class H2QueryPathTest {
             QueryResult result = statement.execute(sql, MAX_ROWS);
 
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("big", -5, 64, 0, true),
-                new ColumnSpec("small", 5, 16, 0, true),
-                new ColumnSpec("tiny", 5, 8, 0, true),
+                new ColumnSpec("big", -5, 19, 0, true),
+                new ColumnSpec("small", 5, 5, 0, true),
+                new ColumnSpec("tiny", 5, 5, 0, true),
                 new ColumnSpec("r", 7, 24, 0, true),
                 new ColumnSpec("ch", 1, 2, 0, true),
                 new ColumnSpec("num", 3, 10, 2, true),
                 new ColumnSpec("vb", -3, 2, 0, true),
-                new ColumnSpec("ts", 93, 29, 0, true),
+                new ColumnSpec("ts", 93, 23, 3, true),
                 new ColumnSpec("b", -7, 1, 0, true))), result.schema());
 
             assertEquals(1, result.page().rows().size());
@@ -466,7 +467,7 @@ class H2QueryPathTest {
             QueryResult count = statement.execute(
                 "select count(*) as n from customers", MAX_ROWS);
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("n", -5, 64, 0, true))), count.schema());
+                new ColumnSpec("n", -5, 19, 0, true))), count.schema());
             assertEquals(List.of(DataRow.of(DataCell.integer(6))), count.page().rows());
             assertFalse(count.page().hasMore());
 
