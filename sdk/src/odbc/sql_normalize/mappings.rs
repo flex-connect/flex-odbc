@@ -205,12 +205,65 @@ fn normalize_core(units: &[u16]) -> Vec<u16> {
                     index += 1;
                 }
             }
+        } else if is_ascii_letter(units[index])
+            && (index == 0 || !is_word_unit(units[index - 1]))
+            && let Some((after, replacement)) = rewrite_count_big(units, &tokens, index)
+        {
+            output.extend_from_slice(&replacement);
+            index = after;
         } else {
             output.push(units[index]);
             index += 1;
         }
     }
     output
+}
+
+/// Rewrite the aggregate `COUNT_BIG(<arg>)` starting at `start` to
+/// `CAST(COUNT(<arg>) AS BIGINT)`, or return `None` to pass the text through.
+///
+/// The argument is trimmed and normalized recursively, so nested mappings and
+/// bracket rewrites compose with the outer rewrite in this one pass. A
+/// qualified name, an analytic form (a following `OVER`), an empty argument,
+/// and an unterminated call are left unchanged.
+fn rewrite_count_big(units: &[u16], tokens: &[Token], start: usize) -> Option<(usize, Vec<u16>)> {
+    let (_, word_end) = word_at(units, start);
+    if !word_eq(&units[start..word_end], "count_big") {
+        return None;
+    }
+    if is_qualified_name(units, start) {
+        return None;
+    }
+    let open = skip_space(units, word_end);
+    if units.get(open) != Some(&OPEN_PAREN) {
+        return None;
+    }
+    let after = find_matching_paren(units, tokens, open)?;
+    let (inner_start, inner_end) = trim(units, open + 1, after - 1);
+    if inner_start >= inner_end {
+        return None;
+    }
+    let next = skip_space(units, after);
+    let (next_start, next_end) = word_at(units, next);
+    if next_start == next && word_eq(&units[next_start..next_end], "over") {
+        return None;
+    }
+
+    let mut output = Vec::new();
+    push_ascii(&mut output, "CAST(COUNT(");
+    output.extend_from_slice(&normalize_core(&units[inner_start..inner_end]));
+    push_ascii(&mut output, ") AS BIGINT)");
+    Some((after, output))
+}
+
+/// Whether the word at `start` carries a `.` qualifier before it, allowing
+/// whitespace around the dot.
+fn is_qualified_name(units: &[u16], start: usize) -> bool {
+    let mut index = start;
+    while index > 0 && is_space(units[index - 1]) {
+        index -= 1;
+    }
+    index > 0 && units[index - 1] == DOT
 }
 
 /// The index just past the `}` matching the `{` at `open`, when `open` starts a
@@ -688,6 +741,25 @@ mod tests {
                 expected,
                 "passthrough.wide_cases/{name}"
             );
+        }
+    }
+
+    #[test]
+    fn count_big_conservative_forms_pass_through() {
+        // The golden pins the tight qualified, empty, and unterminated forms.
+        // A whitespace-only argument, a bare name with no argument list, and a
+        // qualified name with spaces around the dot are also not the aggregate.
+        let cases = [
+            ("SELECT COUNT_BIG(  ) FROM t", "SELECT COUNT_BIG(  ) FROM t"),
+            ("SELECT COUNT_BIG FROM t", "SELECT COUNT_BIG FROM t"),
+            (
+                "SELECT dbo . COUNT_BIG(*) FROM t",
+                "SELECT dbo . COUNT_BIG(*) FROM t",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(ansi_roundtrip(input), expected, "{input}");
+            assert_eq!(ansi_roundtrip(expected), expected, "{input} idempotent");
         }
     }
 
