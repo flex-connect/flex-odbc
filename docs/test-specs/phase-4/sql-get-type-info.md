@@ -100,6 +100,150 @@ that is allowed by the reference and is not a conflict.
   already-open cursor (fetched or not) is `24000`; the capture shows the SQL
   Server driver returns it and does not replace or close the open cursor.
 
+## Type-name parity with SQLColumns
+
+`SQLColumns` is sidecar-backed, so its `TYPE_NAME` is data-source-dependent and
+each backend chooses it; `SQLGetTypeInfo` is host-local and publishes the
+driver's seven canonical names. An application (Power BI in particular) matches
+the two result sets by exact `TYPE_NAME`, so the sidecar column catalogs must
+publish the same seven names the host publishes.
+
+### Chosen set
+
+`TYPE_NAME` equals `LOCAL_TYPE_NAME`, in `DATA_TYPE` order:
+
+| `DATA_TYPE` | SQL type | `TYPE_NAME` | `SQLColumns` sidecar (before) | `SEARCHABLE` |
+|---|---|---|---|---|
+| -9 | `SQL_WVARCHAR` | `nvarchar` | `wvarchar` (changed) | 3 (`SQL_SEARCHABLE`) |
+| -7 | `SQL_BIT` | `bit` | `bit` | 2 (`SQL_PRED_BASIC`) |
+| 3 | `SQL_DECIMAL` | `decimal` | `decimal` | 2 |
+| 4 | `SQL_INTEGER` | `integer` | `int` (changed) | 2 |
+| 8 | `SQL_DOUBLE` | `double precision` | `double` (changed) | 2 |
+| 12 | `SQL_VARCHAR` | `varchar` | `varchar` | 3 |
+| 93 | `SQL_TYPE_TIMESTAMP` | `timestamp` | `timestamp` | 3 |
+
+### Side changed
+
+Only the sidecar side changes. The host `SQLGetTypeInfo` seven-row catalog in
+`sdk/src/odbc/type_info.rs` is unchanged; the two sidecar column catalogs adopt
+the host names:
+
+- `test-harness/src/bin/mock_sidecar.rs`, `type_name`: `SQL_INTEGER` `"int"` ->
+  `"integer"`, `SQL_WVARCHAR` `"wvarchar"` -> `"nvarchar"`, `SQL_DOUBLE`
+  `"double"` -> `"double precision"`.
+- `samples/java-sample/src/main/java/dev/flexconnect/odbc/model/ColumnCatalog.java`,
+  `typeName`: the same three changes.
+
+The other four names (`bit`, `decimal`, `varchar`, `timestamp`) already agree.
+`ProcedureColumnsCatalog.java` is `SQLProcedureColumns`, not `SQLColumns`, and
+is out of scope.
+
+### Rationale
+
+- `SQLGetTypeInfo.TYPE_NAME` is the driver-published DDL name: the reference
+  says applications must use it in `CREATE TABLE` and `ALTER TABLE`, and the
+  host seven-row table is the frozen host-defined contract.
+- `SQLColumns.TYPE_NAME` is data-source-dependent, so the two sidecar adapters
+  conform to the driver's names rather than the driver conforming to a
+  backend's spelling.
+- The reference leaves the concrete type names driver-defined, so neither side
+  is a reference conflict; the capture's SQL Server spellings (`int`,
+  `nvarchar`, ...) are reference-only and never matched.
+- Every host row already carries `SEARCHABLE` 2 (`SQL_PRED_BASIC`, the
+  reference's ODBC 2.x `SQL_ALL_EXCEPT_LIKE`) or 3 (`SQL_SEARCHABLE`), so name
+  alignment alone satisfies the searchable requirement; no new searchability
+  metadata is needed.
+
+### Invariant
+
+> Every `SQLColumns` row's `TYPE_NAME` resolves to a `SQLGetTypeInfo` row whose
+> `SEARCHABLE` is 2 or 3.
+
+The parity test below asserts the invariant directly against the mock and the
+host catalog.
+
+### No capture change
+
+The `get_columns`/`get_type_info` captures match only `return`/`sql_state`;
+their result rows are reference-only (`function-baselines.json` records the SQL
+Server driver's own type names but never matches them). This change adds no
+scenario, changes no `match`, leaves `REQUIRED_SCENARIOS` and
+`function-baselines.json` untouched, and needs no re-capture.
+
+### Reference digest (verbatim)
+
+From [SQLColumns function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolumns-function?view=sql-server-ver17)
+and [SQLGetTypeInfo function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgettypeinfo-function?view=sql-server-ver17):
+
+**Returns (both functions):** SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
+SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+**`SQLColumns` — `TYPE_NAME`, column 6, Varchar not NULL:**
+
+> Data source-dependent data type name; for example, "CHAR", "VARCHAR",
+> "MONEY", "LONG VARBINAR", or "CHAR ( ) FOR BIT DATA".
+
+**`SQLGetTypeInfo` — `TYPE_NAME`, column 1, Varchar not NULL:**
+
+> Data source-dependent data-type name; for example, "CHAR()", "VARCHAR()",
+> "MONEY", "LONG VARBINARY", or "CHAR ( ) FOR BIT DATA". Applications must use
+> this name in **CREATE TABLE** and **ALTER TABLE** statements.
+
+**`SQLGetTypeInfo` — `SEARCHABLE`, column 9, Smallint not NULL:**
+
+> How the data type is used in a **WHERE** clause: SQL_PRED_NONE if the column
+> cannot be used in a **WHERE** clause. (This is the same as the
+> SQL_UNSEARCHABLE value in ODBC 2.*x*.) SQL_PRED_CHAR if the column can be used
+> in a **WHERE** clause, but only with the **LIKE** predicate. (This is the same
+> as the SQL_LIKE_ONLY value in ODBC 2.*x*.) SQL_PRED_BASIC if the column can be
+> used in a **WHERE** clause with all the comparison operators except **LIKE**
+> (comparison, quantified comparison, **BETWEEN**, **DISTINCT**, **IN**,
+> **MATCH**, and **UNIQUE**). (This is the same as the SQL_ALL_EXCEPT_LIKE value
+> in ODBC 2.*x*.) SQL_SEARCHABLE if the column can be used in a **WHERE** clause
+> with any comparison operator.
+
+**`SQLGetTypeInfo` — `DataType` argument and the DDL note:**
+
+> The SQL data type. This must be one of the values in the SQL Data Types
+> section of Appendix D: Data Types, or a driver-specific SQL data type.
+> SQL_ALL_TYPES specifies that information about all data types should be
+> returned.
+
+> Applications must use the type names returned in the TYPE_NAME column of the
+> **SQLGetTypeInfo** result set in **ALTER TABLE** and **CREATE TABLE**
+> statements.
+
+The per-function SQLSTATE digests are unchanged and remain in this spec's
+"Reference-derived rules" and in `docs/test-specs/phase-4/sql-columns.md`; the
+parity rule adds no SQLSTATE path. `HY004` (invalid `DataType`) is the only
+`SQLGetTypeInfo` state relevant here, and it is already covered.
+
+### Tests for the coder (not in the fixture commit)
+
+These would be red before the implementation, so they are specified here, not
+written in the fixture commit. Names follow the entrypoint without the `SQL`
+prefix.
+
+1. `columns_type_names_resolve_to_get_type_info` — a harness test (for example
+   in `test-harness/tests/statement_columns.rs`) that calls `columns` on a
+   connected statement and reads every row's `TYPE_NAME` (column 6,
+   `SQL_C_CHAR`), then closes the cursor, calls `get_type_info(stmt,
+   SQL_ALL_TYPES)` and reads the seven rows' `TYPE_NAME` (column 1) and
+   `SEARCHABLE` (column 9). It asserts (a) every `SQLColumns` `TYPE_NAME`
+   resolves to a `SQLGetTypeInfo` row, (b) that row's `SEARCHABLE` is 2 or 3,
+   and (c) the three previously mismatched names are `integer`, `nvarchar`, and
+   `double precision`.
+2. `statement_columns` (mock coverage pin) — `test-harness/tests/statement_columns.rs`
+   currently asserts only row 0's `TYPE_NAME` is `"int"`. Update it to
+   `"integer"` and add pins for the other two changed names (`"nvarchar"` on
+   `customers.name`, `"double precision"` on `customers.rating`) and the
+   unchanged four.
+3. `columnsTypeNamesMatchTheHostCatalog` — a Java JUnit catalog test
+   (`samples/java-sample/src/test`) that drives `ColumnCatalog` and pins all
+   seven names against the canonical set. Update the existing
+   `H2WireBackendTest.getColumnsReturnsTheSampleCatalog` assertion from
+   `"int"` to `"integer"`.
+
 ## Scenarios
 
 All scenarios live in
@@ -259,6 +403,10 @@ Captured values recorded for reference only (never matched):
   add them to `replayable_scenarios_are_the_expected_set` in
   `test-harness/src/function_baseline_replay.rs` in the same commit; that test
   deliberately fails until the new replayable set is acknowledged.
+- **Type-name parity adds no scenario.** The parity tests under "Type-name
+  parity with SQLColumns" are host/mock/JUnit behavior, not replay fixtures;
+  no `PENDING_REPLAY` entry, no `SUPPORTED_CALLS`/`KNOWN_CALLS` change, and the
+  golden list above is unchanged.
 - **Host-local, no sidecar request.** The call is fully host-local: no
   `proto/`, mock-sidecar, or sample change is required. The harness still spawns
   its mock sidecar for environment and connection setup, but `SQLGetTypeInfo`

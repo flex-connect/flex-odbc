@@ -114,8 +114,29 @@ the same character family, so this is not a conflict.
   `customers` (`customer_id`, `name`, `country`, `created_at`, `credit_limit`,
   `active`, `rating`) and `orders` (`order_id`, `customer_id`, `revenue`,
   `order_ts`, `discount_rate`, `quantity`, `paid`) with the SQL types their
-  model defines (int, wvarchar/varchar, timestamp, decimal, bit, double). Values
-  are pinned by their own tests, not by this fixture.
+  model defines (integer, nvarchar/varchar, timestamp, decimal, bit, double
+  precision). Values are pinned by their own tests, not by this fixture.
+
+### Type-name parity with SQLGetTypeInfo
+
+`TYPE_NAME` is data-source-dependent and driver-defined (see the reference
+digest below), but it must name the same seven types the host `SQLGetTypeInfo`
+publishes, because applications match the two result sets by exact `TYPE_NAME`
+(Power BI does). The invariant is: **every `SQLColumns` row's `TYPE_NAME`
+resolves to a `SQLGetTypeInfo` row whose `SEARCHABLE` is 2 or 3.** The canonical
+set, the side changed, the rationale, and the parity tests are recorded in
+`docs/test-specs/phase-4/sql-get-type-info.md` ("Type-name parity with
+SQLColumns"). In short: the mock's `type_name` and the Java `ColumnCatalog`'s
+`typeName` publish `integer`, `nvarchar`, and `double precision` where they
+previously published `int`, `wvarchar`, and `double`; `bit`, `decimal`,
+`varchar`, and `timestamp` already agree. The host catalog is unchanged and no
+capture changes.
+
+`SQLColumns.TYPE_NAME` (column 6, Varchar not NULL), verbatim from
+[SQLColumns function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolumns-function?view=sql-server-ver17):
+
+> Data source-dependent data type name; for example, "CHAR", "VARCHAR",
+> "MONEY", "LONG VARBINAR", or "CHAR ( ) FOR BIT DATA".
 
 ### Capture helper
 
@@ -368,7 +389,8 @@ golden-list change.
   matcher skips it.
 - **Value policy.** The fixtures never pin a row value or column size. The mock
   and CSV samples expose `customers`/`orders` with their own column metadata;
-  their test layers pin those rows and types.
+  their test layers pin those rows and types. `TYPE_NAME` must equal the
+  `SQLGetTypeInfo` name (see "Type-name parity with SQLGetTypeInfo").
 
 Per-scenario replay outcome:
 
