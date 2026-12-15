@@ -274,15 +274,22 @@ enum AuthMethod {
 }
 
 message HelloRequest {
-    // existing fields 1-9
-    bool supports_certificate_auth = 10;    // new: host can send CertificateAuth
+    // existing fields 1-11 (10 supports_bookmarks, 11 supports_set_pos)
+    bool supports_certificate_auth = 14;    // new: host can send CertificateAuth
 }
 message HelloResponse {
-    // existing fields 1-9
-    bool supports_certificate_auth = 10;    // new: sidecar can load a certificate
+    // existing fields 1-11 (10 supports_bookmarks, 11 supports_set_pos);
+    // 12 is reserved and 13 is unimplemented_functions
+    bool supports_certificate_auth = 14;    // new: sidecar can load a certificate
 }
 ```
 
+- Field allocation note: ADR 0011 §"Wire impact" predates the bookmark and
+  set-position hello bits. The current proto already uses field 10 for
+  `supports_bookmarks` and field 11 for `supports_set_pos` in both directions;
+  field 12 is reserved in `HelloResponse` (a removed capability) and field 13 is
+  `unimplemented_functions`. `supports_certificate_auth` therefore takes the next
+  free number, 14, in both hello messages.
 - No `PROTOCOL_VERSION` bump: additive to protocol version 1.
 - `CertificateAuth` must set exactly one `source`. The host rejects both or
   neither source with `IM001` before sending (§3). A sidecar that receives a
@@ -634,7 +641,7 @@ Wire and capability (`auth.rs`):
 | `certificate_material_requires_exactly_one_source` | A `CertificateAuth` with no source fails `validate_material` with `IM001`. |
 | `certificate_material_never_carries_the_private_key` | The message has no key-bytes field; only a thumbprint or path plus an optional password. |
 | `certificate_password_is_held_behind_secret_and_zeroized` | The password uses `Secret`; its bytes are zeroized on drop. |
-| `hello_fields_carry_supports_certificate_auth_in_both_directions` | `HelloRequest` and `HelloResponse` round-trip field 10 independently. |
+| `hello_fields_carry_supports_certificate_auth_in_both_directions` | `HelloRequest` and `HelloResponse` round-trip field 14 independently. |
 | `protocol_version_remains_one` | The wire additions do not change `PROTOCOL_VERSION`. |
 | `certificate_bit_is_ignored_without_supports_auth_material` | With `supports_certificate_auth` set and `supports_auth_material` clear (the mock switch is `MOCK_SIDECAR_AUTH_CERTIFICATE_BIT_WITHOUT_MATERIAL`), the host sends no `CertificateAuth` and an inferred certificate family is `IM001`. |
 | `certificate_material_is_sent_only_when_both_bits_are_advertised` | Material+certificate sends it; material-only or certificate-only does not. |
@@ -766,7 +773,7 @@ use a short `SQL_ATTR_LOGIN_TIMEOUT`.
   `FileCertificate { certificate_file = 1, key_file = 2, password = 3 }`,
   `CertificateStore` with `UNSPECIFIED`/`CURRENT_USER`/`LOCAL_MACHINE`,
   `AuthMethod.AUTH_METHOD_CERTIFICATE = 8`, and
-  `supports_certificate_auth = 10` in both hello messages. No
+  `supports_certificate_auth = 14` in both hello messages. No
   `PROTOCOL_VERSION` bump.
 - Host: certificate inference and precedence, the key grammar and the
   incomplete/contradictory matrix, the peer-selector rule, the capability
