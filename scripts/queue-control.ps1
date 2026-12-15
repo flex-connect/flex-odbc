@@ -722,6 +722,25 @@ function Invoke-QueueControlSelfTests {
         Assert-QcTrue ([bool]$task.finished_at) 'done' '-Done saves finished_at'
         Assert-QcTrue ((@($task.progress) | Where-Object { $_.event -eq 'done' }).Count -eq 1) 'done' '-Done saves the progress event'
         Write-Host 'PASS done'
+
+        # --- unblock-status-guard -------------------------------------------
+        $guardQueue = Join-Path $testDir 'unblock-guard.json'
+        Write-QcJson $guardQueue ([pscustomobject]@{
+                version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
+                    [pscustomobject]@{ id = 'finished-one'; title = 'f'; status = 'done'; stage = 'merged'; attempts = 1; queue = 1; claimed_at = $null; claimed_by_pid = $null; last_error = $null },
+                    [pscustomobject]@{ id = 'held-one'; title = 'h'; status = 'claimed'; stage = 'implemented'; attempts = 1; queue = 1; claimed_at = '2026-12-12T00:00:00Z'; claimed_by_pid = 4321; last_error = $null }
+                )
+            })
+        $bytes = Get-QcBytes $guardQueue
+        $threw = $false
+        try { & $scriptPath -Unblock 'finished-one' -QueuePath $guardQueue | Out-Null } catch { $threw = $true }
+        Assert-QcTrue $threw 'unblock-status-guard' 'unblocking a done task is refused'
+        Assert-QcTrue (Test-QcBytesEqual (Get-QcBytes $guardQueue) $bytes) 'unblock-status-guard' 'a refused unblock of a done task writes nothing'
+        $threw = $false
+        try { & $scriptPath -Unblock 'held-one' -QueuePath $guardQueue | Out-Null } catch { $threw = $true }
+        Assert-QcTrue $threw 'unblock-status-guard' 'unblocking a claimed task is refused'
+        Assert-QcTrue (Test-QcBytesEqual (Get-QcBytes $guardQueue) $bytes) 'unblock-status-guard' 'a refused unblock of a claimed task writes nothing'
+        Write-Host 'PASS unblock-status-guard'
     } finally {
         if (Test-Path -LiteralPath $testDir) { Remove-Item -Recurse -Force $testDir }
     }
@@ -778,6 +797,12 @@ function Invoke-QueueControl {
             $queue = Read-Queue
             $task = Find-Task $queue $Unblock
             if (-not $task) { throw "No task with id '$Unblock'." }
+            if ($task.status -eq 'done') {
+                throw "Task '$Unblock' is done and cannot be unblocked."
+            }
+            if ($task.status -eq 'claimed') {
+                throw "Task '$Unblock' is claimed (attempt $($task.attempts)); wait for the runner to release it before unblocking it."
+            }
             $task.status = 'pending'
             $task.attempts = 0
             $task.claimed_at = $null
