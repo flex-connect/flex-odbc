@@ -91,6 +91,18 @@ internal static partial class Scenarios
         "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text";
     private const string SelectInvalidTemporalText =
         "select cast('2023-13-45' as varchar(20)) as bad_text";
+    // DATE and TIME source families, written as ANSI CAST expressions so the
+    // server describes a genuine SQL_TYPE_DATE (91) / SQL_TYPE_TIME (92)
+    // column. The ODBC escape literals ({d '...'}, {t '...'}) capture as
+    // SQL_TYPE_TIMESTAMP (93) on this driver, which would not exercise the
+    // date/time source families; the ANSI form passes through the host
+    // normalizer unchanged (docs/sidecar-guide.md §5b).
+    private const string SelectDateValue =
+        "select cast('2023-01-15' as date) as d";
+    private const string SelectTimeValue =
+        "select cast('10:30:00' as time(0)) as t";
+    private const string SelectTimeFractionValue =
+        "select cast('10:30:00.1234567' as time(7)) as t";
     // One interval literal per SQL_C_INTERVAL_* target, in target order. Each
     // leading field is two digits so it fits the SQLGetData default leading
     // precision (2); the character text is the full ODBC interval literal.

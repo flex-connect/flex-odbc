@@ -1553,6 +1553,64 @@ internal static partial class Scenarios
             context.GetInfo(dbc, Odbc.SQL_FETCH_DIRECTION, sizeof(uint), match: ["return"]);
             context.GetInfo(dbc, Odbc.SQL_BOOKMARK_PERSISTENCE, sizeof(uint), match: ["return"]);
         }),
+        new("get_data_date_targets", 2, "flex", "portable", context =>
+        {
+            // DATE source -> the 6-byte date struct (no warning), the 16-byte
+            // timestamp struct with zero time fields (no warning), the
+            // canonical 10-character text, a too-short character buffer
+            // (BufferLength < 11, 22003), and two cross-family targets
+            // (07006). The ANSI CAST passes through the host normalizer
+            // unchanged on the wire.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDateValue);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_TYPE_DATE, 0, ["return", "result"]);
+            Reposition(context, stmt, SelectDateValue);
+            context.GetData(stmt, 1, Odbc.SQL_C_TYPE_TIMESTAMP, 0, ["return", "result"]);
+            Reposition(context, stmt, SelectDateValue);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+            Reposition(context, stmt, SelectDateValue);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 10, ["return", "sql_state"]);
+            Reposition(context, stmt, SelectDateValue);
+            context.GetData(stmt, 1, Odbc.SQL_C_TYPE_TIME, 0, ["return", "sql_state"]);
+            Reposition(context, stmt, SelectDateValue);
+            context.GetData(stmt, 1, Odbc.SQL_C_SLONG, 0, ["return", "sql_state"]);
+        }),
+        new("get_data_time_targets", 2, "flex", "portable", context =>
+        {
+            // TIME source -> the 6-byte time struct, the canonical
+            // 8-character text, a too-short character buffer
+            // (BufferLength < 9, 22003), and two cross-family targets
+            // (07006). TIME -> SQL_C_TYPE_TIMESTAMP is host-local only: the
+            // reference sets the date fields to the current date, so it cannot
+            // be a deterministic capture (see the spec).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectTimeValue);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_TYPE_TIME, 0, ["return", "result"]);
+            Reposition(context, stmt, SelectTimeValue);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+            Reposition(context, stmt, SelectTimeValue);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 8, ["return", "sql_state"]);
+            Reposition(context, stmt, SelectTimeValue);
+            context.GetData(stmt, 1, Odbc.SQL_C_TYPE_DATE, 0, ["return", "sql_state"]);
+            Reposition(context, stmt, SelectTimeValue);
+            context.GetData(stmt, 1, Odbc.SQL_C_SLONG, 0, ["return", "sql_state"]);
+        }),
+        new("get_data_time_fraction_targets", 2, "flex", "portable", context =>
+        {
+            // A TIME value with fractional seconds: the 6-byte time struct and
+            // the character form. The capture pins SQL Server's fractional
+            // rendering; the reference's Time page prose says hh:mm:ss but its
+            // truncation boundary implies a longer character length, so a
+            // fractional suffix is a documented deviation (see the spec).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectTimeFractionValue);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_TYPE_TIME, 0, ["return", "result"]);
+            Reposition(context, stmt, SelectTimeFractionValue);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+        }),
     ];
 
     private static void Reposition(ScenarioContext context, IntPtr stmt, string sql)

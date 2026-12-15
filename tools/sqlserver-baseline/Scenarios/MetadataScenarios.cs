@@ -782,6 +782,24 @@ internal static partial class Scenarios
             context.DescribeColNullOutput(stmt, 2, DescribeColOutput.DecimalDigits);
             context.DescribeColNullOutput(stmt, 2, DescribeColOutput.Nullable);
         }),
+        new("describe_col_date", 1, "flex", "portable", context =>
+        {
+            // DATE source family: the source of the SQL_C_TYPE_DATE and
+            // SQL_C_TYPE_TIMESTAMP conversions. The ANSI CAST passes through
+            // the host normalizer unchanged on the wire.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDateValue);
+            context.DescribeCol(stmt, 1, out _);
+        }),
+        new("describe_col_time", 1, "flex", "portable", context =>
+        {
+            // TIME source family: the source of the SQL_C_TYPE_TIME and
+            // SQL_C_TYPE_TIMESTAMP conversions. The ANSI CAST passes through
+            // the host normalizer unchanged on the wire.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectTimeValue);
+            context.DescribeCol(stmt, 1, out _);
+        }),
     ];
 
     private static void NumericAttributes(

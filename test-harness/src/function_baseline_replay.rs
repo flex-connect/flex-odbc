@@ -683,13 +683,34 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "row_count_after_zero_row_delete",
         "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
     ),
+    (
+        "describe_col_time",
+        "capture deviation: SQL Server maps the ANSI TIME type to driver-specific SQL_SS_TIME2 (-154) with size 8 / scale 0; the reference and ANSI sidecars use SQL_TYPE_TIME (92), and the host follows the reference (docs/deferred.md)",
+    ),
+    (
+        "get_data_time_fraction_targets",
+        "awaited mock/Java replay data: the coder implements the 01S07 SQL_C_TYPE_TIME warning and the fractional character form, then moves this scenario to the golden set",
+    ),
+    (
+        "describe_col_date",
+        "awaited mock/Java replay data: the new ANSI DATE query is not served by the mock yet; the coder adds it and moves this scenario to the golden set (docs/test-specs/phase-2/sql-get-data-c-data-types.md)",
+    ),
+    (
+        "get_data_date_targets",
+        "awaited mock/Java replay data: the new ANSI DATE query is not served by the mock yet; the coder adds it and moves this scenario to the golden set (docs/test-specs/phase-2/sql-get-data-c-data-types.md)",
+    ),
+    (
+        "get_data_time_targets",
+        "awaited mock/Java replay data: the new ANSI TIME query is not served by the mock yet; the coder adds it and moves this scenario to the golden set (docs/test-specs/phase-2/sql-get-data-c-data-types.md)",
+    ),
 ];
 
 /// Java-only deviations from the strict acceptance run, with the
 /// owner-approved reason. This is a visibility list, not a skip:
 /// [`replay_coverage`], the replay, and the strict acceptance path never read
-/// it, so it never suppresses a scenario. The global [`PENDING_REPLAY`] stays
-/// capture-versus-reference only.
+/// it, so it never suppresses a scenario. The global [`PENDING_REPLAY`] holds
+/// capture-versus-reference deviations and awaited replay data, never a
+/// suppression of an implemented scenario.
 pub const JAVA_PENDING: &[(&str, &str)] = &[];
 
 /// Whether the replay policy admits a scenario.
