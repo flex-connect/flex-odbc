@@ -35,8 +35,9 @@ three W conversion InfoTypes (`SQL_CONVERT_WCHAR`,
 `SQL_CONVERT_WLONGVARCHAR`, `SQL_CONVERT_WVARCHAR`): its merged
 `SQL_CONVERT_*` row names 22 types, and the "Conversion Information" prose
 names 21 (it also omits `SQL_CONVERT_GUID`). This is a documentation omission,
-not a driver deviation; the values, the `SQLUINTEGER` format, and the 0
-default come from the ODBC 3.0 `sqlext.h` block. The page's own `SQL_CVT_*`
+not a driver deviation; the values and the `SQLUINTEGER` format come from the
+ODBC 3.0 `sqlext.h` block, and the 0 default is the reference's default-value
+rule for an inapplicable `SQLUINTEGER` bitmask. The page's own `SQL_CVT_*`
 labels agree on the versions: `SQL_CVT_INTERVAL_DAY_TIME` and
 `SQL_CVT_INTERVAL_YEAR_MONTH` are ODBC 3.0 (the merged row's version cell says
 1.0), and `SQL_CVT_GUID` is ODBC 3.5.
