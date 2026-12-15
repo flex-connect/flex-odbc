@@ -9,6 +9,7 @@
 //! handles and arguments, then call into this module (ADR 0003 §4).
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use flex_odbc_proto::{
     AllocConnectRequest, AuthMaterial, ConnectRequest, OAuth2Provider, request, response,
@@ -274,6 +275,19 @@ pub(crate) fn alloc_connect(
     env_id: usize,
     env: &handles::Environment,
 ) -> Result<(usize, SQLRETURN), SQLRETURN> {
+    alloc_connect_with_deadline(env_id, env, Some(env_handshake_deadline()))
+}
+
+/// [`alloc_connect`] bounded by a caller-supplied deadline.
+///
+/// The setup enumeration probe passes its one shared budget here so a hung
+/// `alloc_connect` cannot outlive the probe; the regular `SQLAllocHandle`
+/// path keeps the fixed handshake deadline.
+pub(crate) fn alloc_connect_with_deadline(
+    env_id: usize,
+    env: &handles::Environment,
+    deadline: Option<Duration>,
+) -> Result<(usize, SQLRETURN), SQLRETURN> {
     env.diags.clear();
     if env.config_failure().is_some() {
         return match handles::alloc_dbc(env_id, 0) {
@@ -283,7 +297,7 @@ pub(crate) fn alloc_connect(
     }
     match env.request(
         request::Body::AllocConnect(AllocConnectRequest {}),
-        Some(env_handshake_deadline()),
+        deadline,
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             if operation.connection_id == 0 {
@@ -342,6 +356,22 @@ pub(in crate::odbc) fn connect_forwarded(
     forwarded: &str,
     allow_interactive: bool,
 ) -> SQLRETURN {
+    let login_deadline = dbc.attributes.login_timeout();
+    connect_forwarded_with_deadline(dbc, forwarded, allow_interactive, login_deadline)
+}
+
+/// The `connect` exchange bounded by `login_deadline` instead of the DBC's
+/// `SQL_ATTR_LOGIN_TIMEOUT`.
+///
+/// The setup enumeration probe supplies its one shared budget here so the
+/// hoisted connect cannot outlive the probe; every other caller goes through
+/// [`connect_forwarded`], which reads the ODBC attribute.
+fn connect_forwarded_with_deadline(
+    dbc: &Connection,
+    forwarded: &str,
+    allow_interactive: bool,
+    login_deadline: Option<Duration>,
+) -> SQLRETURN {
     let Some(env) = handles::get_env(dbc.env) else {
         dbc.diags
             .set("08001", 0, "The environment is not available");
@@ -361,7 +391,6 @@ pub(in crate::odbc) fn connect_forwarded(
         );
     }
     let capabilities = env.auth_capabilities();
-    let login_deadline = dbc.attributes.login_timeout();
     dbc.clear_oauth2_cache_key();
     dbc.clear_refresh_context();
     // A DBC cancel signals this window; the host-side consent and token waits
@@ -876,6 +905,18 @@ fn connect_test_connection(dbc_id: usize, connection_string: &str) -> TestOutcom
     test_outcome_from_diagnostics(&dbc.diags)
 }
 
+/// Send `connection_string` exactly as the caller rendered it: no prompt and no
+/// DSN merge, mirroring the Test path's `SQL_DRIVER_NOPROMPT` connect, under
+/// the caller's `deadline`. The caller reads the DBC diagnostics on failure.
+#[cfg(windows)]
+pub(crate) fn connect_with_string(
+    dbc: &Connection,
+    connection_string: &str,
+    deadline: Option<Duration>,
+) -> SQLRETURN {
+    connect_forwarded_with_deadline(dbc, connection_string, false, deadline)
+}
+
 #[cfg(windows)]
 fn test_outcome_from_diagnostics(diags: &crate::odbc::diag::DiagSink) -> TestOutcome {
     match diags.records().into_iter().next() {
@@ -891,7 +932,7 @@ fn test_outcome_from_diagnostics(diags: &crate::odbc::diag::DiagSink) -> TestOut
 /// reaps the sidecar. The DBC must go first because a live child blocks the ENV
 /// free.
 #[cfg(windows)]
-fn free_test_connection(dbc_id: usize, env_id: usize) {
+pub(crate) fn free_test_connection(dbc_id: usize, env_id: usize) {
     if let Some(dbc) = handles::get_dbc(dbc_id) {
         dbc.release();
     }
@@ -900,7 +941,7 @@ fn free_test_connection(dbc_id: usize, env_id: usize) {
 }
 
 #[cfg(windows)]
-fn free_test_environment(env_id: usize) {
+pub(crate) fn free_test_environment(env_id: usize) {
     if let Some(env) = handles::get_env(env_id) {
         env.dissolve(env_handshake_deadline());
     }

@@ -13,6 +13,8 @@ pub mod dialog;
 pub mod dsn;
 #[cfg(windows)]
 pub mod engine;
+#[cfg(windows)]
+pub mod enumerate;
 pub mod provider;
 #[cfg(windows)]
 pub mod registry;
