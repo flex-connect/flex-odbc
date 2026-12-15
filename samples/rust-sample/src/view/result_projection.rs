@@ -16,6 +16,7 @@ impl ResultProjection {
             column_size: spec.column_size,
             decimal_digits: spec.decimal_digits,
             nullable: spec.nullable,
+            nullability: Some(if spec.nullable { 1 } else { 0 }),
         }
     }
 

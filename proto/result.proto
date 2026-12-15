@@ -15,7 +15,13 @@ message Column {
     sint32 type_code = 2; // ODBC SQL_TYPE_*
     uint64 column_size = 3;
     sint32 decimal_digits = 4;
+    // SQL_NO_NULLS or SQL_NULLABLE, kept for sidecars that predate field 6.
     bool nullable = 5;
+    // SQL_NO_NULLS (0), SQL_NULLABLE (1), or SQL_NULLABLE_UNKNOWN (2). When
+    // absent the host derives 0 or 1 from `nullable`; a present value outside
+    // the three is a malformed reply. A sidecar that sets it keeps `nullable`
+    // true only for SQL_NULLABLE (1).
+    optional int32 nullability = 6;
 }
 
 message Result {

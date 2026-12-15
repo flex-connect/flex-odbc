@@ -3674,7 +3674,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   nullable). The host installs the IRD from the prepare reply;
   `docs/test-specs/phase-0/sql-prepare.md` pins it.
 
-### 2026-12-02 — SQL_NULLABLE_UNKNOWN is not representable on the wire — open
+### 2026-12-02 — SQL_NULLABLE_UNKNOWN is not representable on the wire — resolved
 - Found by: tester, while capturing `SQLDescribeCol` (Phase 1)
 - Observed: the protocol `Column.nullable` is a `bool`, so the IRD cannot
   distinguish "known nullable" from `SQL_NULLABLE_UNKNOWN` (2) for a column whose
@@ -3687,6 +3687,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: no behavior change while the wire carries a bool. Extend the wire
   (or derive the value in the IRD) only if an unknown-nullability source
   appears; capture it first.
+- Resolved (task `1-sql-nullable-unknown-wire`): the Java H2 arbitrary-SQL
+  fallback (`ResultSetMetaData.columnNullableUnknown`) is the unknown source.
+  `Column` gains the additive `optional int32 nullability = 6` with no
+  `PROTOCOL_VERSION` bump; an absent field keeps the legacy `bool nullable = 5`
+  meaning, so every captured column stays 0/1. The IRD carries the tri-state and
+  the four readers report it verbatim. Frozen in
+  `docs/test-specs/phase-1/sql-describe-col.md` (§ SQL_NULLABLE_UNKNOWN
+  carriage); no capture observes 2, so no baseline changes.
 
 ### 2026-12-02 — Null output pointers and a negative BufferLength are not captured below the Driver Manager — resolved
 - Found by: coder, while implementing `SQLDescribeCol` (Phase 1)

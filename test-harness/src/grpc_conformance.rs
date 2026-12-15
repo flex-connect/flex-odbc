@@ -494,6 +494,14 @@ impl StubFactory {
         )
     }
 
+    /// Answer `ExecDirect` with `operation` and every other call with the
+    /// default success reply.
+    pub fn exec_direct_operation(operation: OperationResponse) -> Self {
+        Self {
+            state: Arc::new(StubState::new(None, Some(operation))),
+        }
+    }
+
     /// Answer `ExecDirect` with a `has_more` page, then hold the first `Fetch`
     /// until the control releases it.
     pub fn page_before_blocked_fetch(

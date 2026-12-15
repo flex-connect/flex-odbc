@@ -375,9 +375,23 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 shape.typeCode(),
                 shape.columnSize(),
                 shape.decimalDigits(),
-                meta.isNullable(index) != ResultSetMetaData.columnNoNulls));
+                odbcNullability(meta.isNullable(index))));
         }
         return new ResultSchema(columns);
+    }
+
+    /**
+     * Map the JDBC nullability to the ODBC tri-state. H2 cannot always
+     * determine a result column's nullability, so any value other than the two
+     * known JDBC states is reported as unknown.
+     */
+    static int odbcNullability(int jdbcNullability) {
+        return switch (jdbcNullability) {
+            case ResultSetMetaData.columnNoNulls -> ColumnSpec.NO_NULLS;
+            case ResultSetMetaData.columnNullable -> ColumnSpec.NULLABLE;
+            case ResultSetMetaData.columnNullableUnknown -> ColumnSpec.NULLABLE_UNKNOWN;
+            default -> ColumnSpec.NULLABLE_UNKNOWN;
+        };
     }
 
     /**

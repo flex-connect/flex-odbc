@@ -132,6 +132,12 @@ When an application calls **SQLGetDescField** to retrieve the value of a field t
 | `set_stmt_attr_implicit_descriptors_read_only`: IMP_ROW_DESC, IMP_PARAM_DESC with null | SQL_ERROR | HY017 | return, sql_state (x2) |
 | `set_stmt_attr_app_descriptor_assignment`: APP_ROW_DESC, APP_PARAM_DESC with desc | SQL_ERROR | HYC00 | return, sql_state (x2); host rule, capture is SQL_SUCCESS, pending |
 
+The IRD record field `SQL_DESC_NULLABLE` is the wire tri-state (`SQL_NO_NULLS` 0,
+`SQL_NULLABLE` 1, or `SQL_NULLABLE_UNKNOWN` 2), materialized with the IRD; an
+absent wire value derives 0/1 from the legacy `nullable` bool. Every captured
+column is 0/1, so `get_desc_field_ird_metadata_after_execute` keeps `NULLABLE 0`
+and no scenario asserts 2.
+
 Setup (non-asserted) steps: allocate ENV/DBC/STM; connect; the owning statement's SQLGetStmtAttr handle reads; SQLExecDirect / SQLPrepare / SQLCloseCursor; SQLBindCol / SQLBindParameter; SQLAllocHandle(DESC). Setup return codes are skipped by `step_matches`.
 
 ## Replay plan

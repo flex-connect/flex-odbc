@@ -532,8 +532,14 @@ A result set is split into metadata and bounded pages so the host can pull
 rows without resending descriptors.
 
 - `OperationResponse.result` is a `Result` whose `columns` carry `name`,
-  `type_code` (an ODBC SQL type), `column_size`, `decimal_digits`, and
-  `nullable`. Send it once, with the prepare, execute, or catalog reply.
+  `type_code` (an ODBC SQL type), `column_size`, `decimal_digits`, `nullable`,
+  and an optional `nullability`. `nullability` is the raw ODBC value
+  (`SQL_NO_NULLS` 0, `SQL_NULLABLE` 1, or `SQL_NULLABLE_UNKNOWN` 2): when it is
+  absent the host derives 0/1 from `nullable`, and a present value outside the
+  three is a malformed reply. A sidecar that sets it keeps `nullable` true only
+  for `SQL_NULLABLE`, so a host that predates the field never reports a
+  nullable column as not nullable. Send the result once, with the prepare,
+  execute, or catalog reply.
 - `OperationResponse.page` is a `Page` with `rows`, `has_more`, `first_row`,
   and `row_count`. `first_row` is the 1-based row number of `rows[0]` and
   `row_count` is the total snapshot size. A forward-only cursor ignores both;

@@ -8,7 +8,11 @@ into the SQL Server descriptor shape (`INTEGER` 10/11, `SMALLINT` 5/6,
 `BIGINT` 19/20, `TIMESTAMP(3)` 23/23, ...). This spec fixes the JDBC → ODBC
 map for every basic type. The checked-in catalog stays authoritative for every
 recognised fixture query and every catalog/metadata operation; only the
-arbitrary fallback is remapped.
+arbitrary fallback is remapped. Nullability is the ODBC tri-state: the fallback
+maps JDBC `columnNoNulls`/`columnNullable`/`columnNullableUnknown` to
+`SQL_NO_NULLS` (0)/`SQL_NULLABLE` (1)/`SQL_NULLABLE_UNKNOWN` (2), so only a
+catalog-miss query can produce 2; a recognised `QueryCatalog` entry keeps its
+captured known 0/1 shape.
 
 This is sample-only. There is no new SQL Server capture and no
 `tools/sqlserver-baseline/Scenarios/` change; the descriptor oracle is the
@@ -178,9 +182,15 @@ reference's `SQL_TYPE_TIME` (92).
 
 ## JDBC (H2) → ODBC wire mapping the coder must implement
 
-`nullable` is `metadata.isNullable(i) != ResultSetMetaData.columnNoNulls`
-(unchanged). `s` is `metadata.getScale(i)`; `p` is `metadata.getPrecision(i)`
-where noted.
+`ColumnSpec` carries the ODBC tri-state `nullability` — `SQL_NO_NULLS` (0),
+`SQL_NULLABLE` (1), or `SQL_NULLABLE_UNKNOWN` (2) — instead of a bool, and the
+legacy wire `bool nullable` stays consistent: `true` iff the tri-state is 1
+(unknown is not nullable for an older host). `H2Backend.odbcNullability` maps
+JDBC `metadata.isNullable(i)`: `columnNoNulls` -> 0, `columnNullable` -> 1,
+`columnNullableUnknown` -> 2, and any other value -> 2 (unknown). Only the
+catalog-miss arbitrary fallback produces 2; a recognised `QueryCatalog` entry
+(e.g. the captured date probe) keeps its known 0/1 shape. `s` is
+`metadata.getScale(i)`; `p` is `metadata.getPrecision(i)` where noted.
 
 | JDBC type (`java.sql.Types`) | `type_code` | `column_size` | `decimal_digits` | Notes |
 |---|---|---|---|---|
@@ -216,12 +226,14 @@ TIMESTAMP `20 + s`.
 
 One line per scenario. Every scenario is an in-process JUnit 5 test; a fresh
 `H2Backend.load(TestData.dataDir())` isolates each test. `_` below is the
-`ColumnSpec` tuple `(name, type_code, column_size, decimal_digits, nullable)`.
+`ColumnSpec` tuple `(name, type_code, column_size, decimal_digits, nullability)`,
+where `nullability` is 0 `SQL_NO_NULLS`, 1 `SQL_NULLABLE`, or 2
+`SQL_NULLABLE_UNKNOWN`.
 
 | # | Scenario / test | File | What it proves |
 |---|---|---|---|
 | 1 | `arbitraryFallbackMapsEveryBasicTypeToItsOdbcShape` (new) | `H2MetadataShapeTest` | every basic type in the mapping table emits its exact wire `ColumnSpec` |
-| 2 | `arbitraryFallbackKeepsJdbcNullability` (new) | `H2MetadataShapeTest` | a NOT NULL fixture column stays `false`; an expression stays `true` |
+| 2 | `arbitraryFallbackKeepsJdbcNullability` (new) | `H2MetadataShapeTest` | a NOT NULL fixture column stays `SQL_NO_NULLS` (0); an expression is `SQL_NULLABLE_UNKNOWN` (2) |
 | 3 | `arbitraryFallbackCarriesDecimalPrecisionAndScale` (new) | `H2MetadataShapeTest` | `DECIMAL(18,4)` and `NUMERIC(12,3)` keep `p`/`s` exactly |
 | 4 | `arbitraryFallbackCarriesTimeAndTimestampFractionalSeconds` (new) | `H2MetadataShapeTest` | TIME/TIMESTAMP `(0)` and `(7)`/`(3)` sizes and scales |
 | 5 | `arbitrarySelectMetadataComesFromJdbc` (revised) | `H2QueryPathTest` | INTEGER column size becomes 10 |
@@ -231,28 +243,31 @@ One line per scenario. Every scenario is an in-process JUnit 5 test; a fresh
 | 9 | `arbitrarySelectReturnsJdbcDerivedMetadata` (revised) | `H2WireBackendTest` | wire `Column.column_size` for INTEGER is 10 |
 | 10 | `preparedUnknownSelectReturnsJdbcMetadata` (revised) | `H2WireBackendTest` | prepared-execute wire column size is 10 |
 | 11 | catalog path (unchanged) | `H2QueryPathTest` | recognised fixture queries still match `QueryCatalog` (`name` -9/64, `created_at` 93/23/3, ...) |
+| 12 | `jdbcNullabilityMapsToTheOdbcTriState`, `arbitraryFallbackCarriesKnownAndUnknownNullability`, `resultProjectionSetsBothWireNullabilityFields` (new) | `H2NullabilityTest` | JDBC 0/1/2/other maps to 0/1/2/2; a NOT NULL column stays 0 and an expression is 2; the projection sets `nullability` 0/1/2 and keeps `nullable` true iff 1 |
 
 Scenarios 1–4 are the new focused coverage; 5–10 revise the existing
 JDBC-shaped expectations; 11 is the existing guard that the catalog path does
-not move.
+not move; 12 is the new tri-state nullability coverage.
 
 ## Expected outcomes
 
-`_` is `(name, type_code, column_size, decimal_digits, nullable)`.
+`_` is `(name, type_code, column_size, decimal_digits, nullability)`, with
+`nullability` 0 `SQL_NO_NULLS`, 1 `SQL_NULLABLE`, or 2 `SQL_NULLABLE_UNKNOWN`.
 
 | # | Expected |
 |---|---|
-| 1 | `integer _ (4,10,0,true)`, `smallint _ (5,5,0,true)`, `tinyint _ (5,5,0,true)`, `bigint _ (-5,19,0,true)`, `real _ (7,24,0,true)`, `float _ (6,53,0,true)`, `double _ (6,53,0,true)`, `decimal _ (3,10,2,true)`, `numeric _ (3,12,3,true)`, `flag _ (-7,1,0,true)`, `fixed_chars _ (1,2,0,true)`, `varying_chars _ (12,5,0,true)`, `fixed_bytes _ (-2,2,0,true)`, `varying_bytes _ (-3,4,0,true)`, `d _ (91,10,0,true)`, `t0 _ (92,8,0,true)`, `t7 _ (92,16,7,true)`, `ts0 _ (93,19,0,true)`, `ts3 _ (93,23,3,true)` |
-| 2 | `customer_id _ (4,10,0,false)`, `expr _ (-5,19,0,true)` for `select customer_id, cast(1 as bigint) as expr from customers` |
-| 3 | `d184 _ (3,18,4,true)`, `n123 _ (3,12,3,true)` |
-| 4 | `t0 _ (92,8,0,true)`, `t7 _ (92,16,7,true)`, `ts0 _ (93,19,0,true)`, `ts3 _ (93,23,3,true)` |
-| 5 | `(customer_ref 4/10/0/false, customer_name 12/64/0/false)`; paging and rows unchanged |
-| 6 | `(big -5/19/0, small 5/5/0, tiny 5/5/0, r 7/24/0, ch 1/2/0, num 3/10/2, vb -3/2/0, ts 93/23/3, b -7/1/0)`, all nullable `true`; cells unchanged |
-| 7 | `d 91/10/0/true`, `t 92/8/0/true`, `t 92/16/7/true`; cells unchanged |
-| 8 | `n -5/19/0/true` row `6`; `total 3/20/2/true` row `19001.25`; grouped `(country 12/2/0/false, total 3/20/2/true)` |
-| 9 | `customer_ref 4/10/0/false`, `customer_name 12/64/0/false` |
-| 10 | `customer_ref 4/10/0`, `customer_name 12/64/0` |
-| 11 | equals `QueryCatalog.lookup(sql).schema()` for every recognised key (`name -9/64/0/false`, `created_at 93/23/3/false`, `credit_limit 3/10/2/false`, `active -7/1/0/false`, `rating 6/53/0/false`) |
+| 1 | `integer _ (4,10,0,2)`, `smallint _ (5,5,0,2)`, `tinyint _ (5,5,0,2)`, `bigint _ (-5,19,0,2)`, `real _ (7,24,0,2)`, `float _ (6,53,0,2)`, `double _ (6,53,0,2)`, `decimal _ (3,10,2,2)`, `numeric _ (3,12,3,2)`, `flag _ (-7,1,0,2)`, `fixed_chars _ (1,2,0,2)`, `varying_chars _ (12,5,0,2)`, `fixed_bytes _ (-2,2,0,2)`, `varying_bytes _ (-3,4,0,2)`, `d _ (91,10,0,2)`, `t0 _ (92,8,0,2)`, `t7 _ (92,16,7,2)`, `ts0 _ (93,19,0,2)`, `ts3 _ (93,23,3,2)` |
+| 2 | `customer_id _ (4,10,0,0)`, `expr _ (-5,19,0,2)` for `select customer_id, cast(1 as bigint) as expr from customers` |
+| 3 | `d184 _ (3,18,4,2)`, `n123 _ (3,12,3,2)` |
+| 4 | `t0 _ (92,8,0,2)`, `t7 _ (92,16,7,2)`, `ts0 _ (93,19,0,2)`, `ts3 _ (93,23,3,2)` |
+| 5 | `(customer_ref 4/10/0/0, customer_name 12/64/0/0)`; paging and rows unchanged |
+| 6 | `(big -5/19/0, small 5/5/0, tiny 5/5/0, r 7/24/0, ch 1/2/0, num 3/10/2, vb -3/2/0, ts 93/23/3, b -7/1/0)`, all `SQL_NULLABLE_UNKNOWN` (2); cells unchanged |
+| 7 | `d 91/10/0/1`, `t 92/8/0/2`, `t 92/16/7/2`; cells unchanged. The date probe matches the `QueryCatalog` entry and keeps the captured `SQL_NULLABLE` (1) instead of H2's unknown |
+| 8 | `n -5/19/0/2` row `6`; `total 3/20/2/2` row `19001.25`; grouped `(country 12/2/0/0, total 3/20/2/2)` |
+| 9 | `customer_ref 4/10/0/0`, `customer_name 12/64/0/0` |
+| 10 | `customer_ref 4/10/0/0`, `customer_name 12/64/0/0` |
+| 11 | equals `QueryCatalog.lookup(sql).schema()` for every recognised key (`name -9/64/0/0`, `created_at 93/23/3/0`, `credit_limit 3/10/2/0`, `active -7/1/0/0`, `rating 6/53/0/0`) |
+| 12 | `odbcNullability` 0/1/2/other -> 0/1/2/2; `customer_id 4/10/0/0`, `expr -5/19/0/2`; `toColumn` sets `nullability` 0/1/2 and `nullable` true only for 1 |
 
 ## Replay plan
 
@@ -261,7 +276,8 @@ not move.
   `REQUIRED_SCENARIOS` change.
 - Replay test location and scenario filter:
   `samples/java-sample/src/test/java/dev/flexconnect/odbc/backend/H2MetadataShapeTest.java`
-  (new) plus the revised `H2QueryPathTest` and `H2WireBackendTest`; run
+  and `H2NullabilityTest.java` (new) plus the revised `H2QueryPathTest` and
+  `H2WireBackendTest`; run
   `mvn -q -f samples/java-sample/pom.xml test` from the repository root.
 - Classification: every scenario is `replay: n/a`, `portability: sample`.
   There is no SQL Server capture and no `PENDING_REPLAY` entry; none is added

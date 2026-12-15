@@ -357,7 +357,8 @@ sidecar and holds no object lock across I/O.
 
 - **Source of truth:** the statement's IRD is materialized from `Result.columns`
   when `SQLExecDirect` installs a result set (ADR 0003 section 3). A record owns
-  the wire `Column { name, type_code, column_size, decimal_digits, nullable }`.
+  the wire `Column { name, type_code, column_size, decimal_digits, nullable,
+  nullability }`.
   The host must add the derived fields the wire does not carry (ADR 0003
   section 3); the capture pins the derivation below. `name` is always the label
   the driver reported (the alias when one was used).
@@ -368,7 +369,7 @@ sidecar and holds no object lock across I/O.
 |---|---|
 | `SQL_DESC_CONCISE_TYPE` | `type_code`. |
 | `SQL_DESC_TYPE` | `type_code`, except datetime types (91/92/93) report `SQL_DATETIME` (9). |
-| `SQL_DESC_NULLABLE` | 1 when `Column.nullable`, else 0. The wire bool cannot express `SQL_NULLABLE_UNKNOWN` (2). |
+| `SQL_DESC_NULLABLE` | The wire tri-state: `Column.nullability` (`SQL_NO_NULLS` 0, `SQL_NULLABLE` 1, or `SQL_NULLABLE_UNKNOWN` 2) when present, otherwise 1 when `Column.nullable`, else 0. |
 | `SQL_DESC_PRECISION` | `column_size` for character, exact/approximate numeric, and BIT; `decimal_digits` (fractional seconds) for datetime. |
 | `SQL_COLUMN_PRECISION` | The ODBC 2.x column size: character `column_size`; INTEGER `column_size` (10); DECIMAL `column_size` (10); BIT `column_size` (1); TIMESTAMP `20 + decimal_digits` (23); FLOAT is the special case **15**, not `column_size` (53). |
 | `SQL_DESC_SCALE` | `decimal_digits` for DECIMAL/NUMERIC and datetime; 0 otherwise. |

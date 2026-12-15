@@ -400,15 +400,16 @@ class H2QueryPathTest {
             QueryResult result = statement.execute(sql, MAX_ROWS);
 
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("big", -5, 19, 0, true),
-                new ColumnSpec("small", 5, 5, 0, true),
-                new ColumnSpec("tiny", 5, 5, 0, true),
-                new ColumnSpec("r", 7, 24, 0, true),
-                new ColumnSpec("ch", 1, 2, 0, true),
-                new ColumnSpec("num", 3, 10, 2, true),
-                new ColumnSpec("vb", -3, 2, 0, true),
-                new ColumnSpec("ts", 93, 23, 3, true),
-                new ColumnSpec("b", -7, 1, 0, true))), result.schema());
+                new ColumnSpec("big", -5, 19, 0, ColumnSpec.NULLABLE_UNKNOWN),
+                new ColumnSpec("small", 5, 5, 0, ColumnSpec.NULLABLE_UNKNOWN),
+                new ColumnSpec("tiny", 5, 5, 0, ColumnSpec.NULLABLE_UNKNOWN),
+                new ColumnSpec("r", 7, 24, 0, ColumnSpec.NULLABLE_UNKNOWN),
+                new ColumnSpec("ch", 1, 2, 0, ColumnSpec.NULLABLE_UNKNOWN),
+                new ColumnSpec("num", 3, 10, 2, ColumnSpec.NULLABLE_UNKNOWN),
+                new ColumnSpec("vb", -3, 2, 0, ColumnSpec.NULLABLE_UNKNOWN),
+                new ColumnSpec("ts", 93, 23, 3, ColumnSpec.NULLABLE_UNKNOWN),
+                new ColumnSpec("b", -7, 1, 0, ColumnSpec.NULLABLE_UNKNOWN))),
+                result.schema());
 
             assertEquals(1, result.page().rows().size());
             DataRow row = result.page().rows().get(0);
@@ -436,22 +437,24 @@ class H2QueryPathTest {
                 Statement statement = connection.createStatement()) {
             QueryResult date = statement.execute(
                 "select cast('2023-01-15' as date) as d", MAX_ROWS);
+            // The captured typed-DATE metadata probe keeps its fixture shape;
+            // the catalog reports SQL_NULLABLE instead of H2's unknown.
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("d", 91, 10, 0, true))), date.schema());
+                new ColumnSpec("d", 91, 10, 0, ColumnSpec.NULLABLE))), date.schema());
             assertEquals(DataRow.of(DataCell.date(new DateValue(2023, 1, 15))),
                 date.page().rows().get(0));
 
             QueryResult time = statement.execute(
                 "select cast('10:30:00' as time(0)) as t", MAX_ROWS);
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("t", 92, 8, 0, true))), time.schema());
+                new ColumnSpec("t", 92, 8, 0, ColumnSpec.NULLABLE_UNKNOWN))), time.schema());
             assertEquals(DataRow.of(DataCell.time(new TimeValue(10, 30, 0, 0))),
                 time.page().rows().get(0));
 
             QueryResult fraction = statement.execute(
                 "select cast('10:30:00.1234567' as time(7)) as t", MAX_ROWS);
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("t", 92, 16, 7, true))), fraction.schema());
+                new ColumnSpec("t", 92, 16, 7, ColumnSpec.NULLABLE_UNKNOWN))), fraction.schema());
             assertEquals(DataRow.of(DataCell.time(new TimeValue(10, 30, 0, 123456700))),
                 fraction.page().rows().get(0));
         } finally {
@@ -467,14 +470,14 @@ class H2QueryPathTest {
             QueryResult count = statement.execute(
                 "select count(*) as n from customers", MAX_ROWS);
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("n", -5, 19, 0, true))), count.schema());
+                new ColumnSpec("n", -5, 19, 0, ColumnSpec.NULLABLE_UNKNOWN))), count.schema());
             assertEquals(List.of(DataRow.of(DataCell.integer(6))), count.page().rows());
             assertFalse(count.page().hasMore());
 
             QueryResult sum = statement.execute(
                 "select sum(credit_limit) as total from customers", MAX_ROWS);
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("total", 3, 20, 2, true))), sum.schema());
+                new ColumnSpec("total", 3, 20, 2, ColumnSpec.NULLABLE_UNKNOWN))), sum.schema());
             assertEquals(List.of(
                 DataRow.of(DataCell.decimal(new DecimalValue(1900125, 2)))),
                 sum.page().rows());
@@ -483,8 +486,9 @@ class H2QueryPathTest {
                 "select country, sum(credit_limit) as total from customers"
                     + " group by country order by country", MAX_ROWS);
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("country", 12, 2, 0, false),
-                new ColumnSpec("total", 3, 20, 2, true))), grouped.schema());
+                new ColumnSpec("country", 12, 2, 0, ColumnSpec.NO_NULLS),
+                new ColumnSpec("total", 3, 20, 2, ColumnSpec.NULLABLE_UNKNOWN))),
+                grouped.schema());
             List<DataRow> rows = new ArrayList<>(grouped.page().rows());
             assertTrue(grouped.page().hasMore());
             DataPage next = statement.fetch(MAX_ROWS);

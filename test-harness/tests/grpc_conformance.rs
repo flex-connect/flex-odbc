@@ -698,6 +698,7 @@ fn has_more_integer_page() -> (flex_odbc_proto::Result, flex_odbc_proto::Page) {
         column_size: 10,
         decimal_digits: 0,
         nullable: false,
+        nullability: None,
     };
     let row = Row {
         cells: vec![Cell {

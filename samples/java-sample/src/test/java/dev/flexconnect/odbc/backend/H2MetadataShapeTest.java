@@ -66,7 +66,7 @@ class H2MetadataShapeTest {
                             testCase.typeCode,
                             testCase.columnSize,
                             testCase.decimalDigits,
-                            true))),
+                            ColumnSpec.NULLABLE_UNKNOWN))),
                         result.schema(),
                         testCase.expression);
                 });
@@ -87,8 +87,9 @@ class H2MetadataShapeTest {
                 MAX_ROWS);
 
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("customer_id", 4, 10, 0, false),
-                new ColumnSpec("expr", -5, 19, 0, true))), result.schema());
+                new ColumnSpec("customer_id", 4, 10, 0, ColumnSpec.NO_NULLS),
+                new ColumnSpec("expr", -5, 19, 0, ColumnSpec.NULLABLE_UNKNOWN))),
+                result.schema());
         } finally {
             backend.close();
         }
@@ -104,8 +105,9 @@ class H2MetadataShapeTest {
                     + " cast(1.5 as numeric(12,3)) as n123", MAX_ROWS);
 
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("d184", 3, 18, 4, true),
-                new ColumnSpec("n123", 3, 12, 3, true))), result.schema());
+                new ColumnSpec("d184", 3, 18, 4, ColumnSpec.NULLABLE_UNKNOWN),
+                new ColumnSpec("n123", 3, 12, 3, ColumnSpec.NULLABLE_UNKNOWN))),
+                result.schema());
         } finally {
             backend.close();
         }
@@ -124,10 +126,11 @@ class H2MetadataShapeTest {
                 MAX_ROWS);
 
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("t0", 92, 8, 0, true),
-                new ColumnSpec("t7", 92, 16, 7, true),
-                new ColumnSpec("ts0", 93, 19, 0, true),
-                new ColumnSpec("ts3", 93, 23, 3, true))), result.schema());
+                new ColumnSpec("t0", 92, 8, 0, ColumnSpec.NULLABLE_UNKNOWN),
+                new ColumnSpec("t7", 92, 16, 7, ColumnSpec.NULLABLE_UNKNOWN),
+                new ColumnSpec("ts0", 93, 19, 0, ColumnSpec.NULLABLE_UNKNOWN),
+                new ColumnSpec("ts3", 93, 23, 3, ColumnSpec.NULLABLE_UNKNOWN))),
+                result.schema());
         } finally {
             backend.close();
         }
