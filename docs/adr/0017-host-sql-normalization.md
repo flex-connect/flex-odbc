@@ -88,6 +88,7 @@ directed.
 |---|---|---|
 | `SELECT TOP n ...`, `SELECT TOP (n) ...` | `... FETCH FIRST n ROWS ONLY` | Only a plain `TOP` whose operand is an integer literal in the outermost `SELECT` is rewritten. Appended to that query; the host never invents an `ORDER BY`. |
 | `[identifier]` | `"identifier"` | ANSI delimited identifier; see the escaping rules in §2. |
+| `COUNT_BIG(<arg>)` | `CAST(COUNT(<arg>) AS BIGINT)` | T-SQL-only aggregate. T-SQL `COUNT_BIG` returns `bigint`, so the ANSI `COUNT` cast preserves the value and type. The name is matched case-insensitively with optional whitespace before `(`; `<arg>` is trimmed and normalized recursively, and `*`, `DISTINCT`, `ALL`, or an expression keep their inner text. A schema-qualified name (`dbo.COUNT_BIG(...)`), an `OVER (...)` window clause, an empty argument list, or an unterminated argument passes through unchanged. |
 | `{ fn CONVERT(expr, sql_type) }` | `CAST(expr AS <ANSI type>)` | Explicit type map below. |
 | `{ fn name(args) }` (any other function) | `name(args)` | Braces and the `fn` keyword dropped; the function name and arguments are otherwise unchanged. |
 | `{ d 'yyyy-mm-dd' }` | `DATE 'yyyy-mm-dd'` | |
@@ -97,6 +98,10 @@ directed.
 | `{ interval '...' <qualifier> }` | `INTERVAL '...' <qualifier>` | The braced form is the ODBC interval escape (`{interval-literal}`); the unbraced interval literal is ANSI. |
 | `{ guid '...' }` | Unchanged | ANSI has no GUID literal; sidecar-owned, like `{call}` / `{escape}`. |
 | `catalog.schema.table` | Unchanged | Already ANSI. |
+
+`COUNT_BIG` is the only vendor function mapped: its result type is exactly
+`bigint` for every argument shape, so the rewrite needs no type analysis (§2).
+Every other vendor function stays in the pass-through list below.
 
 `{call ...}`, `{escape 'c'}`, and `{guid '...'}` are passed through unchanged
 and are sidecar-owned. Translating `{call}` needs the database's
@@ -177,13 +182,17 @@ not change; the former `supports_normalized_sql` field is removed and reserved.
 ### 6. Test corpus
 
 - A golden table of T-SQL input → ANSI output, including literals, comments,
-  bracketed identifiers, plain `TOP n` / `TOP (n)`, every escape in §3, and
-  idempotence.
+  bracketed identifiers, plain `TOP n` / `TOP (n)`, the `COUNT_BIG(<arg>)` →
+  `CAST(COUNT(<arg>) AS BIGINT)` mapping (`*`, `DISTINCT`, `ALL`, and an
+  expression argument), every escape in §3, and idempotence.
 - Negative golden cases: unterminated strings, identifiers, and comments pass
   through unchanged; an unrecognized construct or escape passes through
   unchanged; a `?`-looking byte inside a bracketed identifier is not treated
-  as a parameter marker; a non-plain `TOP` form passes through unchanged; and
-  normalized ANSI input normalizes to itself.
+  as a parameter marker; a non-plain `TOP` form passes through unchanged; a
+  schema-qualified or `OVER (...)`-windowed `COUNT_BIG`, an empty argument
+  list, and a `COUNT_BIG`-looking word inside a literal, comment, or
+  quoted/bracketed identifier pass through unchanged; and normalized ANSI
+  input normalizes to itself.
 - Pass-through golden cases: each formerly rejected T-SQL-only construct in §3
   (statement-initial `SET`, standalone `GO`, `#`/`##` temp tables, `0x`
   literals, `uniqueidentifier`, non-plain `TOP`, `ISNULL`/`GETDATE()`), each
