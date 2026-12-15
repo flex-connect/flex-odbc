@@ -883,7 +883,8 @@ impl Statement {
             let columns = lock(&self.prepared_columns);
             // The prepare reply's columns were validated when they were
             // installed, so they restore unchanged.
-            debug_assert!(self.ird.materialize(&columns));
+            let installed = self.ird.materialize(&columns);
+            debug_assert!(installed);
         } else {
             self.ird.clear_records();
         }

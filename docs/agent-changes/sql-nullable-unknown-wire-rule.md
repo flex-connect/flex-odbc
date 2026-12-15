@@ -148,3 +148,34 @@ The bullet below the insertion point is unchanged:
   "SQL_NULLABLE_UNKNOWN carriage (this fixture)" section fixes the wire shape,
   the derivation/validation rule, the IRD tri-state, the four readers, the
   sidecar mapping, and the implementation-slice test plan.
+
+# Behavior-rule `SQL_NULLABLE_UNKNOWN` proposal — applyable proposal
+
+- Target: `.claude/rules/odbc-behavior.md`, the `SQLDescribeCol` bullet.
+- Status: proposal only, not applied. The task forbids writes under `.claude/`;
+  a main session applies it.
+- Scope: the nullability sentence of that one bullet. No other rule text
+  changes.
+
+## Apply step
+
+In `.claude/rules/odbc-behavior.md`, in the `SQLDescribeCol` bullet, replace:
+
+```markdown
+  `decimal_digits`/`nullable` to `ColumnName`/`NameLengthPtr`, `DataTypePtr`,
+  `ColumnSizePtr`, `DecimalDigitsPtr`, and `NullablePtr` (`SQL_NO_NULLS` 0 /
+  `SQL_NULLABLE` 1). A statement that is neither prepared nor executed, or
+```
+
+with:
+
+```markdown
+  `decimal_digits`/`nullability` to `ColumnName`/`NameLengthPtr`, `DataTypePtr`,
+  `ColumnSizePtr`, `DecimalDigitsPtr`, and `NullablePtr` (the IRD tri-state:
+  `SQL_NO_NULLS` 0, `SQL_NULLABLE` 1, or `SQL_NULLABLE_UNKNOWN` 2; an absent
+  wire `Column.nullability` derives 0/1 from the legacy `nullable` bool). A
+  statement that is neither prepared nor executed, or
+```
+
+The `SQLColAttribute`, `SQLGetDescField`, and `SQLGetDescRec` bullets name no
+nullability value, so they need no change; the shared IRD field covers them.
