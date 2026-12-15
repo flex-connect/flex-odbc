@@ -2010,6 +2010,28 @@ fn get_info_through_the_dll() {
         assert_eq!(length, 4);
         assert_eq!(&numeric[..4], &3u32.to_le_bytes());
 
+        // SQL_CONVERT_WCHAR (122), SQL_CONVERT_WLONGVARCHAR (125), and
+        // SQL_CONVERT_WVARCHAR (126) are SQLUINTEGER bitmasks ODBC 3.5 defines;
+        // an inapplicable value is the 0 default at 4 bytes.
+        for info_type in [122u16, 125, 126] {
+            assert_eq!(
+                get_info(dbc, info_type, numeric.as_mut_ptr().cast(), 0, &mut length),
+                SQL_SUCCESS
+            );
+            assert_eq!(length, 4);
+            assert_eq!(&numeric[..4], &0u32.to_le_bytes());
+        }
+
+        // InfoType 180 is ODBC-reserved but undefined in ODBC 3.5 -> HY096.
+        assert_eq!(
+            get_info(dbc, 180, numeric.as_mut_ptr().cast(), 0, &mut length),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY096"
+        );
+
         // SQL_DBMS_NAME is forwarded to the sidecar.
         assert_eq!(
             get_info(
