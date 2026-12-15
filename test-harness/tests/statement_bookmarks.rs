@@ -482,3 +482,346 @@ fn non_off_bookmarks_without_capability_is_hyc00() {
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
+
+#[test]
+fn bookmark_descriptor_record_is_exposed_on_the_static_cursor() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = open(dbc);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_VARIABLE),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        exec_query(stmt),
+        SQL_SUCCESS,
+        "exec: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The bookmark record is virtual: it is not a result column.
+    let (return_code, count) = num_result_cols(stmt);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(count, 1);
+
+    let (return_code, name, name_length, data_type, column_size, decimal_digits, nullable) =
+        describe_col(stmt, 0, 32, false);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(name.as_deref(), Some(""));
+    assert_eq!(name_length, 0);
+    assert_eq!(data_type, -2);
+    assert_eq!(column_size, 8);
+    assert_eq!(decimal_digits, 0);
+    assert_eq!(nullable, 1);
+
+    assert_eq!(
+        col_attribute_numeric(stmt, 0, SQL_DESC_TYPE),
+        (SQL_SUCCESS, -2)
+    );
+    assert_eq!(
+        col_attribute_numeric(stmt, 0, SQL_DESC_OCTET_LENGTH),
+        (SQL_SUCCESS, 8)
+    );
+    assert_eq!(
+        col_attribute_numeric(stmt, 0, SQL_DESC_COUNT),
+        (SQL_SUCCESS, 1)
+    );
+
+    let (return_code, ird) = get_stmt_attr_handle(stmt, SQL_ATTR_IMP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(
+        get_desc_field_numeric(ird, 0, SQL_DESC_OCTET_LENGTH as SQLSMALLINT),
+        (SQL_SUCCESS, 8)
+    );
+    assert_eq!(
+        get_desc_field_numeric(ird, 0, SQL_DESC_TYPE as SQLSMALLINT),
+        (SQL_SUCCESS, -2)
+    );
+
+    let mut record_name = [0xFFu8; 32];
+    let mut record_name_length: SQLSMALLINT = -1;
+    let mut record_type: SQLSMALLINT = 0;
+    let mut sub_type: SQLSMALLINT = -1;
+    let mut length: SQLLEN = -1;
+    let mut precision: SQLSMALLINT = -1;
+    let mut scale: SQLSMALLINT = -1;
+    let mut record_nullable: SQLSMALLINT = -1;
+    let record_name_buffer_length = record_name.len() as SQLSMALLINT;
+    assert_eq!(
+        get_desc_rec(
+            ird,
+            0,
+            Some(&mut record_name[..]),
+            record_name_buffer_length,
+            Some(&mut record_name_length),
+            Some(&mut record_type),
+            Some(&mut sub_type),
+            Some(&mut length),
+            Some(&mut precision),
+            Some(&mut scale),
+            Some(&mut record_nullable),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(record_type, -2);
+    assert_eq!(sub_type, 0);
+    assert_eq!(length, 8);
+    assert_eq!(precision, 0);
+    assert_eq!(scale, 0);
+    assert_eq!(record_nullable, 1);
+    assert_eq!(record_name_length, 0);
+    assert_eq!(record_name[0], 0);
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn bookmark_descriptor_record_bind_and_fetch_still_work() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = open(dbc);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_VARIABLE),
+        SQL_SUCCESS
+    );
+
+    let mut bookmark = [0u8; 8];
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: a variable bookmark is an 8-byte SQL_C_VARBOOKMARK cell, and the
+    // caller keeps both buffers alive while the binding is in effect.
+    assert_eq!(
+        unsafe {
+            SQLBindCol(
+                stmt,
+                0,
+                SQL_C_VARBOOKMARK,
+                bookmark.as_mut_ptr().cast::<c_void>(),
+                8,
+                &mut indicator,
+            )
+        },
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        exec_query(stmt),
+        SQL_SUCCESS,
+        "exec: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The ARD record 0 is the SQLBindCol(0) binding, with both pointer fields
+    // holding the same StrLen_or_IndPtr address.
+    let (return_code, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(
+        get_desc_field_numeric(ard, 0, SQL_DESC_TYPE as SQLSMALLINT),
+        (SQL_SUCCESS, -2)
+    );
+    assert_eq!(
+        get_desc_field_numeric(ard, 0, SQL_DESC_OCTET_LENGTH as SQLSMALLINT),
+        (SQL_SUCCESS, 8)
+    );
+    assert_eq!(
+        get_desc_field_pointer(ard, 0, SQL_DESC_DATA_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, true)
+    );
+    let mut indicator_field: SQLPOINTER = std::ptr::null_mut();
+    // SAFETY: the descriptor handle is live and the output buffer is valid for
+    // a pointer.
+    assert_eq!(
+        unsafe {
+            SQLGetDescField(
+                ard,
+                0,
+                SQL_DESC_INDICATOR_PTR as SQLSMALLINT,
+                (&mut indicator_field as *mut SQLPOINTER).cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        },
+        SQL_SUCCESS
+    );
+    assert_eq!(indicator_field, (&mut indicator as *mut SQLLEN).cast());
+    let mut octet_length_field: SQLPOINTER = std::ptr::null_mut();
+    // SAFETY: the descriptor handle is live and the output buffer is valid for
+    // a pointer.
+    assert_eq!(
+        unsafe {
+            SQLGetDescField(
+                ard,
+                0,
+                SQL_DESC_OCTET_LENGTH_PTR as SQLSMALLINT,
+                (&mut octet_length_field as *mut SQLPOINTER).cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        },
+        SQL_SUCCESS
+    );
+    assert_eq!(octet_length_field, indicator_field);
+    assert_eq!(
+        col_attribute_numeric(stmt, 0, SQL_DESC_COUNT),
+        (SQL_SUCCESS, 1)
+    );
+
+    // SQLFetchScroll writes row 1's little-endian bookmark, SQLFetch row 2's.
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_NEXT, 0),
+        SQL_SUCCESS,
+        "fetch scroll: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(indicator, 8);
+    assert_eq!(u64::from_le_bytes(bookmark), 1);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 8);
+    assert_eq!(u64::from_le_bytes(bookmark), 2);
+    // The mock keeps one active cursor per connection, so release this
+    // statement before the fixed-mode one executes.
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+
+    // A fixed-mode statement reads the fixed C target and four-byte length.
+    let fixed = open(dbc);
+    assert_eq!(
+        set_attribute(fixed, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(fixed, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
+        SQL_SUCCESS
+    );
+    let mut fixed_bookmark = [0u8; 4];
+    let mut fixed_indicator: SQLLEN = 0;
+    // SAFETY: a fixed bookmark is a 4-byte SQL_C_BOOKMARK cell, and the caller
+    // keeps both buffers alive while the binding is in effect.
+    assert_eq!(
+        unsafe {
+            SQLBindCol(
+                fixed,
+                0,
+                SQL_C_BOOKMARK,
+                fixed_bookmark.as_mut_ptr().cast::<c_void>(),
+                4,
+                &mut fixed_indicator,
+            )
+        },
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        exec_query(fixed),
+        SQL_SUCCESS,
+        "fixed exec: {}",
+        diagnostics(SQL_HANDLE_STMT, fixed)
+    );
+    let (return_code, fixed_ard) = get_stmt_attr_handle(fixed, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(
+        get_desc_field_numeric(fixed_ard, 0, SQL_DESC_TYPE as SQLSMALLINT),
+        (SQL_SUCCESS, -18)
+    );
+    assert_eq!(
+        get_desc_field_numeric(fixed_ard, 0, SQL_DESC_OCTET_LENGTH as SQLSMALLINT),
+        (SQL_SUCCESS, 4)
+    );
+    assert_eq!(fetch(fixed), SQL_SUCCESS);
+    assert_eq!(fixed_indicator, 4);
+    assert_eq!(u32::from_le_bytes(fixed_bookmark), 1);
+
+    expect_success(free_handle(SQL_HANDLE_STMT, fixed), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn bookmark_record_zero_data_ptr_written_while_off_does_not_fetch() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = open(dbc);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+
+    // The implicit ARD record 0 exists with bookmarks off; the write is stored
+    // but is not an active fetch binding.
+    let (return_code, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS);
+    let mut cell = [0xAAu8; 8];
+    let mut indicator: SQLLEN = 1234;
+    assert_eq!(
+        set_desc_field_pointer(
+            ard,
+            0,
+            SQL_DESC_INDICATOR_PTR as SQLSMALLINT,
+            Some((&mut indicator as *mut SQLLEN).cast()),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_desc_field_pointer(
+            ard,
+            0,
+            SQL_DESC_DATA_PTR as SQLSMALLINT,
+            Some(cell.as_mut_ptr().cast()),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_desc_field_pointer(ard, 0, SQL_DESC_DATA_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, true)
+    );
+    assert_eq!(
+        get_desc_field_pointer(ard, 0, SQL_DESC_INDICATOR_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, true)
+    );
+    // The record count never includes the bookmark record.
+    assert_eq!(
+        get_desc_field_numeric(ard, 0, SQL_DESC_COUNT as SQLSMALLINT),
+        (SQL_SUCCESS, 0)
+    );
+
+    assert_eq!(
+        exec_query(stmt),
+        SQL_SUCCESS,
+        "exec: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch_scroll(stmt, SQL_FETCH_NEXT, 0),
+        SQL_SUCCESS,
+        "fetch scroll: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    // No column-0 cell was written while the mode is off.
+    assert_eq!(cell, [0xAAu8; 8]);
+    assert_eq!(indicator, 1234);
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}

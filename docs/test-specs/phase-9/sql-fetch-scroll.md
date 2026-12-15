@@ -22,8 +22,8 @@ Scope:
 Out of scope: positioned update/delete and bulk operations, sensitive and
 keyset-driven cursors, and dynamic cursors. Bookmarks are covered by the
 decision 12 section at the end of this file (the bookmark-column surface,
-`SQL_ATTR_FETCH_BOOKMARK_PTR`, `SQL_FETCH_BOOKMARK`, and the bookmark
-`SQLGetInfo` bits); the bookmark descriptor record stays deferred.
+`SQL_ATTR_FETCH_BOOKMARK_PTR`, `SQL_FETCH_BOOKMARK`, the bookmark
+`SQLGetInfo` bits, and the bookmark descriptor record).
 
 ## Reference
 
@@ -1334,8 +1334,435 @@ form is 8 bytes little-endian, the fixed form the low 4 bytes. The section
 covers column 0 (`SQLBindCol`/`SQLGetData`), `SQL_ATTR_USE_BOOKMARKS`,
 `SQL_ATTR_FETCH_BOOKMARK_PTR`, `SQL_FETCH_BOOKMARK` in `SQLFetchScroll` and
 `SQLExtendedFetch`, and the bookmark `SQLGetInfo` bits. The bookmark descriptor
-record (column 0 in the IRD, `SQLDescribeCol(0)`, `SQLColAttribute(0)`) stays
-`07009` and deferred (decision 10); no describe-column-0 scenario is added.
+record (column 0 in the IRD, `SQLDescribeCol(0)`, `SQLColAttribute(0)`, and the
+implicit/explicit ARD record 0) is specified in "Bookmark descriptor record"
+below. This is the section 10 deferral closed by task
+`9-bookmark-descriptor-record`; it adds no SQL Server scenario and no capture
+(the record is host-local and the wire already carries `Row.bookmark`).
+
+### Bookmark descriptor record
+
+This subsection replaces the decision 10 deferral: the record is no longer
+`07009` and is no longer deferred. It is host-only, so there is no new
+`ScenarioDefinition` in `tools/sqlserver-baseline/Scenarios/`, no
+`REQUIRED_SCENARIOS` entry, and no baseline row.
+
+Reference (fetched once for this subsection; do not refetch):
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribecol-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolattribute-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdescfield-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdescrec-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetdescfield-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetdescrec-function?view=sql-server-ver17
+
+#### Reference digest (verbatim)
+
+**SQLDescribeCol**
+
+> Returns: SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_STILL\_EXECUTING,
+> SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+> *ColumnNumber* [Input] Column number of result data, ordered sequentially in
+> increasing column order, starting at 1. The *ColumnNumber* argument can also
+> be set to 0 to describe the bookmark column.
+
+> *ColumnName* [Output] ... This value is read from the SQL\_DESC\_NAME field
+> of the IRD. If the column is unnamed or the column name cannot be determined,
+> the driver returns an empty string.
+
+> When *ColumnNumber* is equal to 0 (for a bookmark column), SQL\_BINARY is
+> returned in *\*DataTypePtr* for variable-length bookmarks. (SQL\_INTEGER is
+> returned if bookmarks are used by an ODBC 3.*x* application working with an
+> ODBC 2.*x* driver or by an ODBC 2.*x* application working with an ODBC 3.*x*
+> driver.)
+
+> *ColumnSizePtr* [Output] ... the size (in characters) of the column on the
+> data source. If the column size cannot be determined, the driver returns 0.
+
+> *DecimalDigitsPtr* [Output] ... If the number of decimal digits cannot be
+> determined or is not applicable, the driver returns 0.
+
+> *NullablePtr* [Output] ... This value is read from the SQL\_DESC\_NULLABLE
+> field of the IRD. The value is one of the following: SQL\_NO\_NULLS ...
+> SQL\_NULLABLE ... SQL\_NULLABLE\_UNKNOWN ...
+
+SQLSTATE rows that name column 0 or the result set:
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 07005 | Prepared statement not a *cursor-specification* | The statement associated with the *StatementHandle* did not return a result set. There were no columns to describe. |
+| 07009 | Invalid descriptor index | (DM) The value specified for the argument *ColumnNumber* was equal to 0, and the SQL\_ATTR\_USE\_BOOKMARKS statement option was SQL\_UB\_OFF. The value specified for the argument *ColumnNumber* was greater than the number of columns in the result set. |
+| HY010 | Function sequence error | (DM) ... The function was called prior to calling **SQLPrepare**, **SQLExecute**, or a catalog function on the statement handle. ... |
+| HY090 | Invalid string or buffer length | (DM) The value specified for argument *BufferLength* was less than 0. |
+
+**SQLColAttribute**
+
+> *ColumnNumber* [Input] The number of the record in the IRD from which the
+> field value is to be retrieved. ... Column 0 can be specified in this
+> argument, but all values except SQL\_DESC\_TYPE and SQL\_DESC\_OCTET\_LENGTH
+> will return undefined values.
+
+> SQL\_DESC\_TYPE (ODBC 3.0) [*NumericAttributePtr*] ... When *ColumnNumber* is
+> equal to 0, SQL\_BINARY is returned for variable-length bookmarks and
+> SQL\_INTEGER is returned for fixed-length bookmarks.
+
+> SQL\_DESC\_COUNT (ODBC 1.0) [*NumericAttributePtr*] The number of columns
+> available in the result set. This returns 0 if there are no columns in the
+> result set. The value in the *ColumnNumber* argument is ignored. This
+> information is returned from the SQL\_DESC\_COUNT header field of the IRD.
+
+> Returns: SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_STILL\_EXECUTING,
+> SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 07005 | Prepared statement not a *cursor-specification* | The statement associated with the *StatementHandle* did not return a result set and *FieldIdentifier* was not SQL\_DESC\_COUNT. There were no columns to describe. |
+| 07009 | Invalid descriptor index | (DM) The value specified for *ColumnNumber* was equal to 0, and the SQL\_ATTR\_USE\_BOOKMARKS statement attribute was SQL\_UB\_OFF. The value specified for the argument *ColumnNumber* was greater than the number of columns in the result set. |
+| HY010 | Function sequence error | (DM) ... The function was called prior to calling **SQLPrepare**, **SQLExecDirect**, or a catalog function for the *StatementHandle*. ... |
+
+**SQLGetDescField / SQLGetDescRec**
+
+> *RecNumber* [Input] ... Descriptor records are numbered from 0, with record
+> number 0 being the bookmark record. If the *FieldIdentifier* argument
+> indicates a header field, *RecNumber* is ignored. If *RecNumber* is less than
+> or equal to SQL\_DESC\_COUNT but the row does not contain data for a column or
+> parameter, a call to **SQLGetDescField** will return the default values of the
+> fields. (SQLGetDescField)
+
+> *RecNumber* [Input] ... Descriptor records are numbered from 1, with record
+> number 0 being the bookmark record. The *RecNumber* argument must be less
+> than or equal to the value of SQL\_DESC\_COUNT. If *RecNumber* is less than
+> or equal to SQL\_DESC\_COUNT but the row does not contain data for a column or
+> parameter, a call to **SQLGetDescRec** will return the default values of the
+> fields. (SQLGetDescRec)
+
+> Returns (SQLGetDescField): SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO,
+> SQL\_ERROR, SQL\_NO\_DATA, or SQL\_INVALID\_HANDLE.
+>
+> SQL\_NO\_DATA is returned if *RecNumber* is greater than the current number
+> of descriptor records.
+>
+> SQL\_NO\_DATA is returned if *DescriptorHandle* is an IRD handle and the
+> statement is in the prepared or executed state but there was no open cursor
+> associated with it.
+
+> Returns (SQLGetDescRec): SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO,
+> SQL\_ERROR, SQL\_NO\_DATA, or SQL\_INVALID\_HANDLE. (The same two
+> SQL\_NO\_DATA rows apply.)
+
+> A call to **SQLGetDescField** can return the setting of any field in any
+> descriptor type, including header fields, record fields, and bookmark fields.
+
+SQLSTATE rows that name record 0:
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 07009 | Invalid descriptor index | SQLGetDescField: (DM) The *RecNumber* argument was equal to 0, the SQL\_ATTR\_USE\_BOOKMARK statement attribute was SQL\_UB\_OFF, and the *DescriptorHandle* argument was an IRD handle. (This error can be returned for an explicitly allocated descriptor only if the descriptor is associated with a statement handle.) The *FieldIdentifier* argument was a record field, the *RecNumber* argument was 0, and the *DescriptorHandle* argument was an IPD handle. The *RecNumber* argument was less than 0. |
+| 07009 | Invalid descriptor index | SQLGetDescRec: The *FieldIdentifier* argument was a record field, the *RecNumber* argument was set to 0, and the *DescriptorHandle* argument was an IPD handle. (DM) The *RecNumber* argument was set to 0, and the SQL\_ATTR\_USE\_BOOKMARKS statement attribute was set to SQL\_UB\_OFF, and the *DescriptorHandle* argument was an IRD handle. The *RecNumber* argument was less than 0. |
+| HY007 | Associated statement is not prepared | *DescriptorHandle* was associated with a *StatementHandle* as an IRD, and the associated statement handle had not been prepared or executed. |
+
+**SQLSetDescField / SQLSetDescRec**
+
+> *RecNumber* [Input] ... Descriptor records are numbered from 0, with record
+> number 0 being the bookmark record. The *RecNumber* argument is ignored for
+> header fields. (SQLSetDescField)
+
+> *RecNumber* [Input] ... Descriptor records are numbered from 0, with record
+> number 0 being the bookmark record. This argument must be equal to or greater
+> than 0. If *RecNumber* is greater than the value of SQL\_DESC\_COUNT,
+> SQL\_DESC\_COUNT is changed to the value of *RecNumber*. (SQLSetDescRec)
+
+> A *RecNumber* of 0 is used to set bookmark fields.
+
+> The statement attribute SQL\_ATTR\_USE\_BOOKMARKS should always be set before
+> calling **SQLSetDescField** to set bookmark fields. While this is not
+> mandatory, it is strongly recommended.
+
+> If the value in SQL\_DESC\_COUNT is explicitly set to 0 and the field is in an
+> ARD, all data buffers except a bound bookmark column are released.
+
+> The record count in this field of an ARD does not include a bound bookmark
+> column. The only way to unbind a bookmark column is to set the
+> SQL\_DESC\_DATA\_PTR field to a null pointer.
+
+> The *DataPtr* argument can be set to a null pointer to set the
+> SQL\_DESC\_DATA\_PTR field to a null pointer. If the handle in the
+> *DescriptorHandle* argument is associated with an ARD, this unbinds the
+> column. (SQLSetDescRec)
+
+> After one of the fields listed in step 1 has been set, and data type
+> attributes have been set, the application can set SQL\_DESC\_DATA\_PTR. This
+> prompts a consistency check of descriptor fields. If the application changes
+> the data type or attributes after setting the SQL\_DESC\_DATA\_PTR field, the
+> driver sets SQL\_DESC\_DATA\_PTR to a null pointer, unbinding the record.
+
+Returns (both): SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or
+SQL\_INVALID\_HANDLE.
+
+The `07009` row (verbatim, both pages):
+
+> The *RecNumber* argument was set to 0, and the *DescriptorHandle* referred to
+> an IPD handle. The *RecNumber* argument was less than 0. The *RecNumber*
+> argument was greater than the maximum number of columns or parameters that the
+> data source can support, and the *DescriptorHandle* argument was an APD, IPD,
+> or ARD. The *RecNumber* argument was equal to 0, and the *DescriptorHandle*
+> argument referred to an implicitly allocated APD. (This error does not occur
+> with an explicitly allocated application descriptor because it is not known
+> whether an explicitly allocated application descriptor is an APD or ARD until
+> execute time.)
+
+`SQLSetDescField`'s `HY016` row:
+
+> The *DescriptorHandle* argument was associated with an IRD, and the
+> *FieldIdentifier* argument was not SQL\_DESC\_ARRAY\_STATUS\_PTR or
+> SQL\_DESC\_ROWS\_PROCESSED\_PTR.
+
+**SQLBindCol argument mappings (the ARD record 0 write path)**
+
+Verbatim from the SQLBindCol page (fetched for the bookmark section above; do
+not refetch), "Argument Mappings":
+
+> Sets the SQL\_DESC\_DATA\_PTR field to the value of *TargetValuePtr*.
+
+> Sets the SQL\_DESC\_OCTET\_LENGTH field to the value of *BufferLength*.
+
+> Sets the SQL\_DESC\_INDICATOR\_PTR field to the value of
+> *StrLen\_or\_IndPtr*.
+
+> Sets the SQL\_DESC\_OCTET\_LENGTH\_PTR field to the value of
+> *StrLen\_or\_IndPtr*.
+
+So `SQLBindCol(0)` sets both pointer fields to `StrLen_or_IndPtr` (the same
+address, or both null when the application passes a null indicator pointer),
+and a direct `SQLSetDescField`/`SQLSetDescRec` record-0 write sets them from its
+own `StringLengthPtr` and `IndicatorPtr` arguments independently. The record
+must expose the two pointer fields separately.
+
+#### Frozen record shape
+
+The reference fixes the bookmark column's type and name/unnamed state; it
+leaves the metadata values and the ARD record defaults to the driver. Those are
+driver-defined below (ADR 0010 decision 12: variable is 8 bytes, fixed is 4).
+
+**IRD column 0 (read-only; `SQLDescribeCol(0)`, `SQLColAttribute(0)`,
+`SQLGetDescField`/`SQLGetDescRec(IRD, 0)`):**
+
+| Field | Variable (`SQL_UB_VARIABLE`) | Fixed (`SQL_UB_FIXED`/`SQL_UB_ON`) | Basis |
+| --- | --- | --- | --- |
+| `SQL_DESC_NAME` | `""` (empty) | `""` (empty) | reference: unnamed column returns an empty string |
+| `SQL_DESC_UNNAMED` | `SQL_UNNAMED` (1) | `SQL_UNNAMED` (1) | reference: no name/alias -> `SQL_UNNAMED` |
+| `SQL_DESC_LABEL` | `""` (empty) | `""` (empty) | reference: unlabeled and unnamed -> empty string |
+| `SQL_DESC_TYPE` | `SQL_BINARY` (-2) | `SQL_INTEGER` (4) | reference (SQLColAttribute `SQL_DESC_TYPE`) |
+| `SQL_DESC_CONCISE_TYPE` | `SQL_BINARY` (-2) | `SQL_INTEGER` (4) | non-datetime: TYPE == CONCISE_TYPE |
+| `SQL_DESC_OCTET_LENGTH` | 8 | 4 | driver-defined: decision 12 protocol maximum / fixed width |
+| `SQL_DESC_PRECISION` | 0 | 10 | driver-defined: binary precision 0; integer column size 10 |
+| `SQL_DESC_SCALE` | 0 | 0 | reference: undefined for non-numeric -> 0 |
+| `SQL_DESC_NULLABLE` | `SQL_NULLABLE` (1) | `SQL_NULLABLE` (1) | driver-defined (reference silent) |
+| `SQL_DESC_DISPLAY_SIZE` | 16 | 11 | driver-defined: 2 hex digits per byte; integer 11 |
+| `SQL_DESC_COUNT` (header) | N | N | reference: the count excludes the bookmark record |
+
+`SQLDescribeCol(0)` outputs: `ColumnName` `""`, `NameLengthPtr` 0,
+`DataTypePtr` = `SQL_DESC_CONCISE_TYPE` (-2 variable / 4 fixed),
+`ColumnSizePtr` 8 variable / 10 fixed, `DecimalDigitsPtr` 0, `NullablePtr` 1.
+`ColumnSizePtr` is the character size, not the octet length: binary 8 bytes is
+8 characters; integer 10 digits is 10. `SQLColAttribute(0)` defines only
+`SQL_DESC_TYPE` and `SQL_DESC_OCTET_LENGTH`; `SQL_DESC_COUNT` ignores
+`ColumnNumber` and reports N; every other field is "undefined" per the
+reference, so the host may return the values above but the tests do not assert
+them through `SQLColAttribute` (they are asserted through `SQLGetDescField`).
+The ODBC 2.x aliases follow the existing mapping: the Driver Manager maps
+`SQL_COLUMN_COUNT`/`SQL_COLUMN_NAME`/`SQL_COLUMN_NULLABLE` to
+`SQL_DESC_COUNT`/`SQL_DESC_NAME`/`SQL_DESC_NULLABLE`, and an ODBC 3.x driver
+must accept the distinct `SQL_COLUMN_LENGTH` (3), `SQL_COLUMN_PRECISION` (4),
+and `SQL_COLUMN_SCALE` (5) identifiers; for column 0 they read the same
+driver-defined record fields as their `SQL_DESC_*` counterparts. The
+informational fields (`SQL_DESC_TYPE_NAME`, `SQL_DESC_LITERAL_PREFIX`/
+`SUFFIX`, `SQL_DESC_LOCAL_TYPE_NAME`, the table/schema/catalog names, and the
+searchable/updatable/case-sensitive family) are undefined for column 0 and are
+not asserted.
+
+**ARD record 0 (the column-0 bookmark binding; implicit or explicit
+application descriptor, after `SQLBindCol(0)` or a record-0 write):**
+
+Before any bind or record-0 write, the record reads the generic
+application-record defaults, not a mode-shaped record: `SQL_DESC_TYPE`/
+`SQL_DESC_CONCISE_TYPE` `SQL_C_DEFAULT` (99), `SQL_DESC_OCTET_LENGTH` 0, and
+`SQL_DESC_DATA_PTR`/`SQL_DESC_INDICATOR_PTR`/`SQL_DESC_OCTET_LENGTH_PTR` null.
+The bookmark mode decides the C target and length that `SQLBindCol(0)` writes,
+not the unbound defaults.
+
+| Field | Variable | Fixed | Basis |
+| --- | --- | --- | --- |
+| `SQL_DESC_TYPE` | `SQL_C_VARBOOKMARK` = `SQL_C_BINARY` (-2) | `SQL_C_BOOKMARK` = `SQL_C_ULONG` (-18) | decision 12 / `SQLBindCol(0)` target contract |
+| `SQL_DESC_CONCISE_TYPE` | -2 | -18 | non-datetime: TYPE == CONCISE_TYPE |
+| `SQL_DESC_OCTET_LENGTH` | 8 | 4 | decision 12; SQLBindCol mapping ("Sets the SQL_DESC_OCTET_LENGTH field to the value of BufferLength") |
+| `SQL_DESC_PRECISION` | 0 | 0 | not applicable to the C binding |
+| `SQL_DESC_SCALE` | 0 | 0 | not applicable |
+| `SQL_DESC_DATA_PTR` | `TargetValuePtr` | `TargetValuePtr` | SQLBindCol mapping; direct record-0 write sets it from `DataPtr` |
+| `SQL_DESC_INDICATOR_PTR` | `StrLen_or_IndPtr` | `StrLen_or_IndPtr` | SQLBindCol mapping; direct record-0 write sets it from `IndicatorPtr` |
+| `SQL_DESC_OCTET_LENGTH_PTR` | `StrLen_or_IndPtr` | `StrLen_or_IndPtr` | SQLBindCol mapping; direct record-0 write sets it from `StringLengthPtr` |
+| `SQL_DESC_COUNT` (header) | N (unchanged) | N (unchanged) | reference: ARD count excludes the bookmark |
+
+After `SQLBindCol(0)` the two pointer fields hold the same address
+(`StrLen_or_IndPtr`), or both are null when the application passed a null
+indicator pointer. A direct `SQLSetDescField`/`SQLSetDescRec` record-0 write
+sets them independently from `StringLengthPtr` and `IndicatorPtr`, so the
+record exposes them separately; the decision-12 fetch uses the indicator
+pointer as its one length/indicator cell (the existing single-`indicator`
+binding), and when both were set by `SQLBindCol` they are the same address.
+`SQLSetDescField`/`SQLSetDescRec` record 0 on the implicit ARD and on an
+explicitly allocated application descriptor write these fields; a non-null
+`SQL_DESC_DATA_PTR` installs/replaces the bookmark binding and a null one
+unbinds it, and `SQL_DESC_COUNT` never changes. `SQLBindCol(0)` and the ARD
+record 0 are one binding: after `SQLBindCol(0)` the record reads the buffer,
+indicator, and length pointer the bind supplied, and a record-0 write updates
+the buffer the fetch fills. The fixed/variable type and length follow the
+effective `SQL_ATTR_USE_BOOKMARKS` mode; the reference recommends setting the
+attribute before a record-0 write, and the host accepts the write either way.
+
+#### Accessibility, gating, and SQLSTATE matrix
+
+The IRD record is virtual: it never counts in `SQL_DESC_COUNT` (which stays N)
+and never changes `SQLNumResultCols` (N result columns; the bookmark is not
+counted). The tests open a bookmark-capable static cursor (the sidecar
+advertised both `supports_static_cursor` and `supports_bookmarks`); the record
+values follow the mode snapshotted at cursor open.
+
+| Operation | `SQL_UB_OFF` | bookmarks on, no open cursor | bookmarks on, open cursor | Driver-defined? |
+| --- | --- | --- | --- | --- |
+| `SQLDescribeCol(0)` | `SQL_ERROR`/07009 | `SQL_SUCCESS` (metadata known after prepare/execute) | `SQL_SUCCESS` | reference gates on USE_BOOKMARKS only |
+| `SQLColAttribute(0, SQL_DESC_COUNT)` | `SQL_SUCCESS`, N | `SQL_SUCCESS`, N | `SQL_SUCCESS`, N | no (reference) |
+| `SQLColAttribute(0, SQL_DESC_TYPE/OCTET_LENGTH)` | `SQL_ERROR`/07009 | `SQL_SUCCESS`, shape | `SQL_SUCCESS`, shape | no |
+| `SQLColAttribute(0, other field)` | `SQL_ERROR`/07009 | `SQL_SUCCESS`, undefined | `SQL_SUCCESS`, undefined | value driver-defined |
+| `SQLGetDescField`/`SQLGetDescRec(IRD, 0)` | `SQL_ERROR`/07009 | `SQL_NO_DATA` | `SQL_SUCCESS`, shape | no |
+| `SQLSetDescField`/`SQLSetDescRec(IRD, 0)` | `SQL_ERROR`/HY016 | `SQL_ERROR`/HY016 | `SQL_ERROR`/HY016 | no |
+| `SQLGetDescField`/`SQLGetDescRec(implicit ARD, 0)` | `SQL_SUCCESS` | `SQL_SUCCESS` | `SQL_SUCCESS` | reference (no 07009 row) |
+| `SQLSetDescField`/`SQLSetDescRec(implicit ARD, 0)` | `SQL_SUCCESS` | `SQL_SUCCESS` | `SQL_SUCCESS` | reference (no 07009 row) |
+| `SQLGet`/`SQLSetDesc*(explicit descriptor, 0)` | `SQL_SUCCESS` | `SQL_SUCCESS` | `SQL_SUCCESS` | reference (exempt from 07009) |
+| `SQLGet`/`SQLSetDesc*(APD or IPD, 0)` | `SQL_ERROR`/07009 | `SQL_ERROR`/07009 | `SQL_ERROR`/07009 | no |
+| any record field with a negative `RecNumber` | `SQL_ERROR`/07009 | `SQL_ERROR`/07009 | `SQL_ERROR`/07009 | no |
+
+Precedence is the existing one: a stale or disconnected handle is
+`SQL_INVALID_HANDLE`; `HY010` before prepare/execute; a non-query is `07005`
+before the column index (except `SQL_DESC_COUNT`, which succeeds with 0); then
+the column-0/bookmarks gate. The `SQLDescribeCol`/`SQLColAttribute` column-0
+07009 applies only when `SQL_ATTR_USE_BOOKMARKS` is `SQL_UB_OFF`; a bookmark
+mode cannot be non-OFF without the sidecar's bookmark capability (`HYC00`).
+
+**Bookmarks off (the ARD record 0 still exists).** The implicit and explicit
+ARD record 0 is readable and writable with `SQL_UB_OFF`; the mode only decides
+the shape that `SQLBindCol(0)` and the descriptor defaults use, not whether the
+record exists or is accessible. Never-written fields read the generic
+application-record defaults stated above (`SQL_C_DEFAULT` 99, OCTET_LENGTH 0,
+all three pointers null). A `SQL_DESC_DATA_PTR` written while OFF is stored and
+read back, but it is not an active fetch binding while the effective mode is
+OFF: the fetch writes no column-0 cell and does not error. This preserves the
+decision-12 invariant that a column-0 binding never reaches an OFF-mode fetch.
+If the application later opens the cursor with a non-OFF mode, the stored
+record-0 `SQL_DESC_DATA_PTR` is the bookmark binding the fetch fills.
+
+**Out of scope / unchanged (architect decision).** The generic reference rule
+that setting `SQL_DESC_TYPE` or a type attribute after `SQL_DESC_DATA_PTR`
+clears `SQL_DESC_DATA_PTR` and unbinds the record (SQLSetDescField "Sequence of
+Setting Descriptor Fields" step 3) is not implemented by this slice. It is
+pre-existing generic descriptor behavior and applies to every ARD record, not
+just the bookmark; this task leaves it unchanged. The architect records it in
+`docs/deferred.md`.
+
+#### Host-only coverage
+
+No SQL Server scenario or capture exists for this record (SQLSRV32 has no
+bookmark descriptor record to capture, and the host is the oracle). Proven by
+these tests; the implementation commit adds them and moves nothing else.
+
+Unit tests in `sdk/src/odbc/descriptor.rs`:
+
+- `bookmark_record_shape_follows_the_use_bookmarks_mode` - the IRD record 0 for
+  variable reads TYPE/CONCISE_TYPE `SQL_BINARY` (-2), OCTET_LENGTH 8,
+  PRECISION 0, SCALE 0, NULLABLE 1, UNNAMED 1, NAME `""`, LABEL `""`,
+  DISPLAY_SIZE 16; for fixed reads TYPE/CONCISE_TYPE `SQL_INTEGER` (4),
+  OCTET_LENGTH 4, PRECISION 10, SCALE 0, NULLABLE 1, DISPLAY_SIZE 11.
+- `bookmark_record_does_not_change_the_descriptor_count` - materialize two
+  result columns (`SQL_DESC_COUNT` 2); write record 0 on the ARD and read
+  record 0 on the IRD, and assert the count is still 2 and the record 1/2
+  metadata is untouched. The IRD record-0 write is `HY016`, so the test only
+  reads record 0 on the IRD.
+- `ard_bookmark_record_reflects_the_bind_col_binding` - bind a variable
+  bookmark (`bookmark_binding`) and read the ARD record 0: TYPE/CONCISE_TYPE
+  `SQL_C_BINARY` (-2), OCTET_LENGTH 8, DATA_PTR the buffer, INDICATOR_PTR the
+  indicator, OCTET_LENGTH_PTR the indicator (the same address, because
+  `SQLBindCol` sets both pointer fields from `StrLen_or_IndPtr`); a null
+  `SQL_DESC_DATA_PTR` write unbinds and the count is unchanged. Repeat for a
+  fixed binding: TYPE `SQL_C_ULONG` (-18), OCTET_LENGTH 4.
+- `ard_bookmark_record_zero_data_ptr_written_while_off_is_stored_but_inactive` -
+  with `SQL_UB_OFF`, an unbound ARD record 0 reads TYPE/CONCISE
+  `SQL_C_DEFAULT` (99), OCTET_LENGTH 0, and the three pointers null; a
+  record-0 `SQL_DESC_DATA_PTR`/`SQL_DESC_INDICATOR_PTR` write succeeds, is read
+  back, and does not change the count; the record is not an active fetch
+  binding while the mode is OFF (the host stores the pointers but the OFF-mode
+  fetch writes no column-0 cell and does not error).
+- `ird_bookmark_record_write_is_rejected` - a record-0 write on the IRD is
+  `DescriptorSetError::ImplementationRow` (HY016) for every field.
+- `explicit_descriptor_accepts_a_bookmark_record_while_apd_and_ipd_reject_it` -
+  `Descriptor::explicit` accepts a record-0 OCTET_LENGTH/TYPE write and reads it
+  back; an implicit APD and an implicit IPD reject record 0 with
+  `InvalidIndex` (07009); a negative record number is `InvalidIndex`.
+
+ABI tests in `sdk/abi-tests/tests/statement.rs` (through the DLL):
+
+- `describe_col_bookmark_record_through_the_dll` - open the mock static cursor
+  with `SQL_UB_VARIABLE`; `SQLDescribeCol(0)` is `SQL_SUCCESS` with `ColumnName`
+  `""`, `NameLengthPtr` 0, `DataTypePtr` -2, `ColumnSizePtr` 8,
+  `DecimalDigitsPtr` 0, `NullablePtr` 1; `SQLNumResultCols` is still 1. A second
+  statement with `SQL_UB_ON` reads `DataTypePtr` 4, `ColumnSizePtr` 10.
+- `col_attribute_bookmark_record_through_the_dll` - `SQLColAttribute(0,
+  SQL_DESC_TYPE)` -2 (variable) / 4 (fixed), `SQL_DESC_OCTET_LENGTH` 8 / 4, and
+  `SQL_DESC_COUNT` 1.
+- `get_desc_bookmark_record_through_the_dll` - obtain the IRD and ARD via
+  `SQLGetStmtAttr`; `SQLGetDescField(IRD, 0, OCTET_LENGTH/TYPE/PRECISION/
+  SCALE/NULLABLE/UNNAMED)` and `SQLGetDescRec(IRD, 0)` return the frozen shape;
+  after `SQLBindCol(0)`, `SQLGetDescField(ARD, 0, SQL_DESC_DATA_PTR/
+  INDICATOR_PTR/OCTET_LENGTH_PTR)` reports non-null/non-null/non-null
+  (`INDICATOR_PTR` and `OCTET_LENGTH_PTR` are both the bind's
+  `StrLen_or_IndPtr`) and `SQL_DESC_TYPE`/`OCTET_LENGTH` -2/8.
+- `set_desc_bookmark_record_through_the_dll` - `SQLSetDescRec(ARD, 0,
+  SQL_C_BINARY, 0, 8, 0, 0, buffer, null, indicator)` and `SQLSetDescField(ARD,
+  0, SQL_DESC_OCTET_LENGTH, 8)` return `SQL_SUCCESS` and read back; the write
+  sets the two pointer fields independently, so `SQL_DESC_INDICATOR_PTR` is the
+  indicator and `SQL_DESC_OCTET_LENGTH_PTR` is null for that call; a null
+  `SQL_DESC_DATA_PTR` unbinds; an explicit descriptor record 0 is accepted; an
+  implicit APD and the IPD record 0 are `07009`; an IRD record 0 write is
+  `HY016`; `SQL_DESC_COUNT` stays 1.
+
+Harness tests in `test-harness/tests/statement_bookmarks.rs` (mock sidecar):
+
+- `bookmark_descriptor_record_is_exposed_on_the_static_cursor` - set
+  `SQL_ATTR_CURSOR_TYPE` to `SQL_CURSOR_STATIC` and `SQL_ATTR_USE_BOOKMARKS` to
+  `SQL_UB_VARIABLE`, execute `STATIC_QUERY`, then read the metadata (the
+  `SQLDescribeCol(0)`/`SQLColAttribute(0)`/IRD values use the executed
+  statement). Assert `SQLNumResultCols` 1; `describe_col(0)` SQL_SUCCESS with
+  the variable shape above; `col_attribute_numeric(0,
+  SQL_DESC_TYPE/OCTET_LENGTH/COUNT)` = -2 / 8 / 1;
+  `get_desc_field_numeric(ird, 0, SQL_DESC_OCTET_LENGTH)` 8 and
+  `get_desc_field_numeric(ird, 0, SQL_DESC_TYPE)` -2; `get_desc_rec(ird, 0)`
+  TYPE -2, SUBTYPE 0, LENGTH 8, PRECISION 0, SCALE 0, NULLABLE 1, NAME `""`.
+- `bookmark_descriptor_record_bind_and_fetch_still_work` - in order: set
+  `SQL_ATTR_CURSOR_TYPE` to `SQL_CURSOR_STATIC` and `SQL_ATTR_USE_BOOKMARKS` to
+  `SQL_UB_VARIABLE`, call `SQLBindCol(0, SQL_C_VARBOOKMARK, buffer, 8,
+  &indicator)`, execute, then read the ARD record 0 (TYPE -2, OCTET_LENGTH 8,
+  DATA_PTR non-null, INDICATOR_PTR non-null, OCTET_LENGTH_PTR non-null - the
+  same address as the indicator, `SQL_DESC_COUNT` 1), then fetch.
+  `SQLFetchScroll(SQL_FETCH_NEXT)` writes the row-1 bookmark (indicator 8,
+  bytes 1 little-endian) and `SQLFetch` writes row 2. A separate fixed-mode
+  statement (`SQL_UB_ON`, `SQL_C_BOOKMARK`) reads TYPE -18, OCTET_LENGTH 4 and
+  fetches indicator 4. This test uses only the 3.x fetches; it does not mix
+  `SQLExtendedFetch` with them.
+- `bookmark_record_zero_data_ptr_written_while_off_does_not_fetch` - with
+  `SQL_UB_OFF`, write `SQL_DESC_DATA_PTR`/`SQL_DESC_INDICATOR_PTR` on the
+  implicit ARD record 0, read them back, execute and `SQLFetchScroll`, and
+  assert the fetch succeeds and writes no column-0 cell (the buffer and
+  indicator are unchanged); the count is unchanged.
 
 Reference (fetched for this section):
 
@@ -1675,3 +2102,18 @@ unadvertised and returns `HYC00`.
   1), but flex's bytes are driver-defined protocol values. No scenario asserts
   bytes or an exact bookmark value; row positioning is proven by
   `SQLGetData(1)`.
+- **Fixed bookmark described type.** `SQLColAttribute`'s `SQL_DESC_TYPE` row
+  says "SQL_INTEGER is returned for fixed-length bookmarks", but
+  `SQLDescribeCol`'s page names `SQL_INTEGER` only for the ODBC 2.x/3.x
+  cross-version mapping and names `SQL_BINARY` only for variable-length
+  bookmarks. The host describes the fixed record as `SQL_INTEGER` (4) so
+  `SQLDescribeCol(0)` and `SQLColAttribute(0, SQL_DESC_TYPE)` agree (both read
+  the IRD's concise type); the fixed `SQLDescribeCol` type is therefore
+  driver-defined.
+- **Bookmark metadata defaults.** `SQL_DESC_PRECISION` (0 binary / 10
+  integer), `SQL_DESC_NULLABLE` (`SQL_NULLABLE` 1), `SQL_DESC_DISPLAY_SIZE`
+  (16 variable / 11 fixed), and `SQLDescribeCol`'s `ColumnSizePtr` (8 / 10) are
+  not fixed by the reference. They are the frozen driver-defined choice in
+  "Frozen record shape" above; only `SQL_DESC_TYPE`/`SQL_DESC_OCTET_LENGTH`,
+  the empty/unnamed name state, and `SQL_DESC_COUNT` ignoring `ColumnNumber` are
+  reference-backed.

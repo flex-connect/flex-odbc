@@ -7,7 +7,8 @@
   (decision 5). Decision 12 amends the original scope to add static-cursor
   bookmarks, column 0, and `SQL_FETCH_BOOKMARK` (task `9-cursor-bookmarks`).
   Decision 13 adds positioned `SQL_POSITION`/`SQL_REFRESH`/`SQL_UPDATE`/
-  `SQL_DELETE` (task `9-sqlsetpos-positioned-updates`).
+  `SQL_DELETE` (task `9-sqlsetpos-positioned-updates`). Decision 14 implements
+  the bookmark descriptor record (task `9-bookmark-descriptor-record`).
   Decision 10 lists the remaining deferred cursor features.
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
@@ -508,12 +509,11 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
 
 - Keyset-driven, dynamic, and mixed cursors, row identity/versions, and live
   change detection.
-- The bookmark descriptor record: column 0 in the IRD (`SQLDescribeCol`,
-  `SQLColAttribute`, `SQLGetDescField` with `ColumnNumber`/`RecNumber` 0) and
-  an implicit or explicit ARD record 0 stay `07009`; only `SQLBindCol(0)` and
-  `SQLGetData(0)` expose the bookmark. The bookmark length is the fixed
-  protocol value of 8 bytes (decision 12). The bookmark-record model remains in
-  `docs/deferred.md`.
+- The bookmark descriptor record: resolved by decision 14 (task
+  `9-bookmark-descriptor-record`). Column 0 in the IRD and record 0 in an
+  implicit or explicitly allocated application descriptor are implemented
+  host-locally; the bookmark length stays the fixed protocol value of 8 bytes
+  (decision 12).
 - Bulk operations (`SQLBulkOperations`, `SQL_ADD`, `SQL_ATTR_ROW_OPERATION_PTR`)
   and the `RowNumber = 0` multirow form; positioned update/delete/refresh is
   decision 13.
@@ -684,6 +684,54 @@ row-operation array, data-at-execution columns, optimistic concurrency
 (`SQL_CONCUR_VALUES`/`SQL_CONCUR_ROWVER`), and position on a forward-only
 cursor. Recorded in `docs/deferred.md`.
 
+### 14. Bookmark descriptor record (amends decisions 10 and 12)
+
+The bookmark descriptor record stays host-local and adds no wire field:
+`Row.bookmark` (decision 12) already carries the value. Column 0 in the IRD
+and record 0 in an implicit or explicitly allocated application descriptor are
+one virtual record that never changes `SQL_DESC_COUNT` or
+`SQLNumResultCols`: the reference says the ARD record count does not include a
+bound bookmark column and the only way to unbind it is to null
+`SQL_DESC_DATA_PTR`. APD and IPD record 0 stay `07009`, as does a negative
+record; an IRD record write stays `HY016`.
+
+**IRD column 0.** `SQLDescribeCol(0)`, `SQLColAttribute(0)`, and
+`SQLGetDescField`/`SQLGetDescRec` on the IRD with `RecNumber` 0 describe the
+bookmark column once the statement has a result set. The type follows the
+effective `SQL_ATTR_USE_BOOKMARKS` mode: `SQL_BINARY` with `SQL_DESC_OCTET_LENGTH`
+8 in variable mode, `SQL_INTEGER` with octet length 4 in fixed mode. The name
+is empty and `SQL_DESC_UNNAMED` is `SQL_UNNAMED`; `SQL_DESC_NULLABLE` is
+`SQL_NULLABLE`; precision/scale/display size are driver-defined (0/0/16
+variable, 10/0/11 fixed). `SQLDescribeCol(0)` reports `ColumnSize` 8 (variable)
+or 10 (fixed) and `DecimalDigits` 0. `SQLColAttribute(0)` defines
+`SQL_DESC_TYPE` and `SQL_DESC_OCTET_LENGTH`; every other record field is
+undefined and `SQL_DESC_COUNT` ignores `ColumnNumber`. With `SQL_UB_OFF`, a
+column-0 describe/attribute (except `SQL_DESC_COUNT`) and an IRD record-0 read
+are `07009`; an IRD read before an open cursor on a prepared or executed
+statement is `SQL_NO_DATA`. `SQLNumResultCols` and the
+`SQLBindCol(0)`/`SQLGetData(0)` return-code contract are unchanged.
+
+**ARD record 0.** Record 0 on the implicit ARD and on an explicitly allocated
+application descriptor is readable and writable. `SQLBindCol(0)` and record 0
+are the same binding: the bind writes the target as `SQL_DESC_TYPE`/
+`SQL_DESC_CONCISE_TYPE` (`SQL_C_VARBOOKMARK` = `SQL_C_BINARY` -2 variable,
+`SQL_C_BOOKMARK` = `SQL_C_ULONG` -18 fixed), `SQL_DESC_OCTET_LENGTH` 8/4,
+`SQL_DESC_DATA_PTR` as the data buffer, and both `SQL_DESC_INDICATOR_PTR` and
+`SQL_DESC_OCTET_LENGTH_PTR` as the length/indicator buffer (SQLBindCol's
+argument mapping). A direct `SQLSetDescField`/`SQLSetDescRec` record-0 write
+sets those fields independently; a non-null `SQL_DESC_DATA_PTR` installs or
+replaces the binding and a null one unbinds it, and `SQL_DESC_COUNT` never
+changes. Writing record 0 while bookmarks are off is accepted and stored; the
+fetch writes no column-0 cell while the effective mode is off, so a stored
+record-0 data pointer becomes the fetch binding only when the cursor opens
+with a non-off mode. `SQL_DESC_LENGTH`/precision/scale defaults on record 0
+are driver-defined and reported from the written fields.
+
+**Deferred.** The generic reference rule that setting the type after
+`SQL_DESC_DATA_PTR` clears the data pointer and unbinds the record is
+descriptor-wide behavior, not specific to the bookmark record, and is
+unchanged. Recorded in `docs/deferred.md`.
+
 ## Alternatives considered
 
 - **Host-side buffering with a bound.** The host would keep every page it has
@@ -805,6 +853,13 @@ cursor. Recorded in `docs/deferred.md`.
   resolves a bookmark fetch from its buffered page without a request. The
   fixed-bookmark and 2.x success paths that SQLSRV32 cannot capture are
   covered host-only in `test-harness/tests/statement_bookmarks.rs`.
+- **Bookmark descriptor record (decision 14), task
+  `9-bookmark-descriptor-record`:** column 0 in the IRD and record 0 in an
+  implicit or explicitly allocated application descriptor are implemented
+  host-locally for `SQLDescribeCol`, `SQLColAttribute`,
+  `SQLGetDescField`/`SQLGetDescRec`, and `SQLSetDescField`/`SQLSetDescRec`;
+  no wire change. The frozen shape and the host-only coverage are in
+  `docs/test-specs/phase-9/sql-fetch-scroll.md`.
 - **Later fix (supersedes the deferred note in decisions 4 and 5):**
   `2-sql-fetch-executed-no-result` resolves the `SQLFetch` `HY010`/`24000`
   conflation. `SQLFetch` now reports `SQL_ERROR`/`24000` for an executed

@@ -25,14 +25,13 @@ use crate::odbc::convert::types::{
 };
 use crate::odbc::descriptor::{
     ColumnBinding, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
-    DescriptorRecord, DescriptorSetError, ParameterBinding, ParameterMetadata, is_header_field,
-    set_field_value_kind,
+    DescriptorSetError, ParameterBinding, ParameterMetadata, is_header_field, set_field_value_kind,
 };
 use crate::odbc::handles;
 use crate::odbc::parameters;
 use crate::odbc::result_set::{
-    self, BoundRow, CursorStep, CursorType, FetchMode, FetchOrientation, ResultSet, RowOutcome,
-    RowsetPosition, rowset_return_code, rowset_statuses,
+    self, BookmarkMode, BoundRow, CursorStep, CursorType, FetchMode, FetchOrientation, ResultSet,
+    RowOutcome, RowsetPosition, rowset_return_code, rowset_statuses,
 };
 use crate::odbc::sql_normalize::mappings;
 use crate::odbc::*;
@@ -2664,7 +2663,9 @@ unsafe fn set_pos(
                 };
                 let ard = stmt.effective_ard();
                 let bindings = ard.bound_columns();
-                let bookmark_binding = ard.bookmark_binding();
+                // A record-0 pointer stored while bookmarks were off is not an
+                // active fetch binding (ADR 0010 decision 14).
+                let bookmark_binding = ard.bookmark_binding(stmt.attributes.bookmark_mode());
                 let bind_type = ard.bind_type();
                 let retrieve_data = stmt.attributes.retrieve_data();
                 let bind_offset = if !retrieve_data || bindings.is_empty() {
@@ -2815,7 +2816,9 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
         let status_pointer = contract.row_status_pointer(&stmt);
         let rows_fetched_pointer = contract.row_count_pointer(&stmt);
         let bindings = ard.bound_columns();
-        let bookmark_binding = ard.bookmark_binding();
+        // A record-0 pointer stored while bookmarks were off is not an active
+        // fetch binding (ADR 0010 decision 14).
+        let bookmark_binding = ard.bookmark_binding(stmt.attributes.bookmark_mode());
         let bind_type = ard.bind_type();
         // `SQL_RD_OFF` positions without retrieving data, so no bound buffer
         // (and not even the bind-offset cell) is read or written.
@@ -3337,7 +3340,9 @@ unsafe fn fetch_static(
     let status_pointer = contract.row_status_pointer(stmt);
     let rows_fetched_pointer = contract.row_count_pointer(stmt);
     let bindings = ard.bound_columns();
-    let bookmark_binding = ard.bookmark_binding();
+    // A record-0 pointer stored while bookmarks were off is not an active
+    // fetch binding (ADR 0010 decision 14).
+    let bookmark_binding = ard.bookmark_binding(stmt.attributes.bookmark_mode());
     let bind_type = ard.bind_type();
     // `SQL_RD_OFF` positions without retrieving data, so no bound buffer (and
     // not even the bind-offset cell) is read or written.
@@ -3946,7 +3951,15 @@ unsafe fn describe_col(
     }
 
     let count = SQLUSMALLINT::try_from(count).unwrap_or(SQLUSMALLINT::MAX);
-    if column_number == 0 || column_number > count {
+    // Column 0 is the bookmark column (ADR 0010 decision 14). It is describeable
+    // once the statement has a result set and is `07009` only while bookmarks
+    // are off.
+    let bookmark_mode = stmt.attributes.bookmark_mode();
+    if column_number == 0 && bookmark_mode == BookmarkMode::Off {
+        stmt.diags.set("07009", 0, "Invalid descriptor index");
+        return SQL_ERROR;
+    }
+    if column_number > count {
         stmt.diags.set("07009", 0, "Invalid descriptor index");
         return SQL_ERROR;
     }
@@ -3957,9 +3970,14 @@ unsafe fn describe_col(
         return SQL_ERROR;
     }
 
-    let Some(record) = stmt.ird.record(column_number) else {
-        stmt.diags.set("07009", 0, "Invalid descriptor index");
-        return SQL_ERROR;
+    let record = if column_number == 0 {
+        stmt.ird.bookmark_record(bookmark_mode)
+    } else {
+        let Some(record) = stmt.ird.record(column_number) else {
+            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
+        };
+        record
     };
     // The IRD's SQL_DESC_NULLABLE is the single source for the tri-state; the
     // readers do not derive it from the legacy bool.
@@ -4155,14 +4173,26 @@ unsafe fn col_attribute(
     }
 
     let count = SQLUSMALLINT::try_from(count).unwrap_or(SQLUSMALLINT::MAX);
-    if column_number == 0 || column_number > count {
+    // Column 0 is the bookmark column (ADR 0010 decision 14); it is `07009`
+    // only while bookmarks are off.
+    let bookmark_mode = stmt.attributes.bookmark_mode();
+    if column_number == 0 && bookmark_mode == BookmarkMode::Off {
+        stmt.diags.set("07009", 0, "Invalid descriptor index");
+        return SQL_ERROR;
+    }
+    if column_number > count {
         stmt.diags.set("07009", 0, "Invalid descriptor index");
         return SQL_ERROR;
     }
 
-    let Some(record) = stmt.ird.record(column_number) else {
-        stmt.diags.set("07009", 0, "Invalid descriptor index");
-        return SQL_ERROR;
+    let record = if column_number == 0 {
+        stmt.ird.bookmark_record(bookmark_mode)
+    } else {
+        let Some(record) = stmt.ird.record(column_number) else {
+            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
+        };
+        record
     };
 
     let numeric = record.numeric_attribute(field_identifier);
@@ -7676,10 +7706,12 @@ unsafe fn get_stmt_attr(
 /// Host-local: the descriptor is host state and no sidecar frame is sent. A
 /// header field's `RecNumber` is ignored, so any non-negative value reads the
 /// header value; a negative `RecNumber` is still `07009`. Record fields are
-/// addressed by a 1-based `RecNumber`; 0 is the bookmark record, which this
-/// driver rejects on the IRD and IPD. Diagnostics post on the parent statement
-/// handle for an implicit descriptor and on the descriptor handle for a
-/// standalone explicit descriptor.
+/// addressed by a 1-based `RecNumber`; record 0 is the bookmark record, which
+/// an APD or IPD rejects, the IRD gates on `SQL_ATTR_USE_BOOKMARKS` and an open
+/// cursor, and an ARD or explicit application descriptor stores (ADR 0010
+/// decision 14). Diagnostics post on the parent statement handle for an
+/// implicit descriptor and on the descriptor handle for a standalone explicit
+/// descriptor.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLGetDescField(
     descriptor_handle: SQLHDESC,
@@ -7810,16 +7842,46 @@ unsafe fn get_desc_field(
         diags.set("07009", 0, "Invalid descriptor index");
         return SQL_ERROR;
     }
-    // Record 0 is the bookmark record; bookmarks are off for the IRD and IPD.
-    if record_number == 0 {
-        diags.set("07009", 0, "Invalid descriptor index");
-        return SQL_ERROR;
+    // Record 0 is the bookmark record. An APD or IPD rejects it; the IRD
+    // shapes it by the effective USE_BOOKMARKS mode and answers SQL_NO_DATA
+    // until its cursor is open; an ARD or explicit application descriptor
+    // always exposes the stored record (ADR 0010 decision 14).
+    let bookmark = record_number == 0;
+    let mut bookmark_mode = BookmarkMode::Off;
+    if bookmark {
+        match desc.kind() {
+            Some(DescriptorKind::Ird) => {
+                let Some(stmt) = handles::get_stmt(desc.parent()) else {
+                    diags.set("HY007", 0, "Associated statement is not prepared");
+                    return SQL_NO_DATA;
+                };
+                bookmark_mode = stmt.attributes.bookmark_mode();
+                if bookmark_mode == BookmarkMode::Off {
+                    diags.set("07009", 0, "Invalid descriptor index");
+                    return SQL_ERROR;
+                }
+                if !(stmt.is_prepared() || stmt.row_count().is_some()) {
+                    diags.set("HY007", 0, "Associated statement is not prepared");
+                    return SQL_NO_DATA;
+                }
+                // The metadata is known after prepare/execute, but the record
+                // itself exists only while the cursor is open.
+                if handles::lock(&stmt.result).is_none() {
+                    return SQL_NO_DATA;
+                }
+            }
+            Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => {
+                diags.set("07009", 0, "Invalid descriptor index");
+                return SQL_ERROR;
+            }
+            Some(DescriptorKind::Ard) | None => {}
+        }
     }
     // An IRD read needs a prepared or executed statement. A directly executed
     // statement returns to idle on SQLCloseCursor, so it also reports HY007.
     // The state check precedes the record-count check: an empty IRD before
     // prepare reports HY007 rather than a bare SQL_NO_DATA.
-    if desc.kind() == Some(DescriptorKind::Ird) {
+    if !bookmark && desc.kind() == Some(DescriptorKind::Ird) {
         let prepared_or_executed = handles::get_stmt(desc.parent())
             .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
         if !prepared_or_executed {
@@ -7827,21 +7889,37 @@ unsafe fn get_desc_field(
             return SQL_NO_DATA;
         }
     }
-    if record_number as usize > desc.record_count() {
+    if !bookmark && record_number as usize > desc.record_count() {
         return SQL_NO_DATA;
     }
 
-    let Some(record) = desc.record(record_number as SQLUSMALLINT) else {
-        return SQL_NO_DATA;
+    let record = if bookmark {
+        desc.bookmark_record(bookmark_mode)
+    } else {
+        let Some(record) = desc.record(record_number as SQLUSMALLINT) else {
+            return SQL_NO_DATA;
+        };
+        record
     };
     let kind = desc.kind();
-    if let Some(value) = record.descriptor_numeric(kind, field) {
-        // SAFETY: forwarded from the caller.
-        return unsafe { write_descriptor_integer(field, value, value_pointer) };
-    }
-    if let Some(pointer) = record.descriptor_pointer(kind, field) {
-        // SAFETY: forwarded from the caller.
-        return unsafe { write_descriptor_pointer(value_pointer, pointer) };
+    if bookmark {
+        if let Some(value) = desc.bookmark_numeric(bookmark_mode, field) {
+            // SAFETY: forwarded from the caller.
+            return unsafe { write_descriptor_integer(field, value, value_pointer) };
+        }
+        if let Some(pointer) = desc.bookmark_pointer(field) {
+            // SAFETY: forwarded from the caller.
+            return unsafe { write_descriptor_pointer(value_pointer, pointer) };
+        }
+    } else {
+        if let Some(value) = record.descriptor_numeric(kind, field) {
+            // SAFETY: forwarded from the caller.
+            return unsafe { write_descriptor_integer(field, value, value_pointer) };
+        }
+        if let Some(pointer) = record.descriptor_pointer(kind, field) {
+            // SAFETY: forwarded from the caller.
+            return unsafe { write_descriptor_pointer(value_pointer, pointer) };
+        }
     }
     if let Some(text) = record.character_attribute(field) {
         if buffer_length < 0 {
@@ -7891,9 +7969,10 @@ unsafe fn get_desc_field(
 /// non-null. `LengthPtr` carries `SQL_DESC_OCTET_LENGTH` on every descriptor
 /// type, matching `SQLGetDescField`.
 ///
-/// Record 0 is the bookmark record: it is `07009` on the implicit descriptors
-/// and `SQL_SUCCESS` with default field values on an explicit descriptor. A
-/// negative record is `07009`; a record past `SQL_DESC_COUNT` is `SQL_NO_DATA`.
+/// Record 0 is the bookmark record: it is `07009` on the APD and IPD, gated by
+/// the effective bookmark mode and an open cursor on the IRD, and readable on
+/// the ARD and an explicit descriptor (ADR 0010 decision 14). A negative
+/// record is `07009`; a record past `SQL_DESC_COUNT` is `SQL_NO_DATA`.
 /// An IRD whose statement is neither prepared nor executed is
 /// `SQL_NO_DATA`/`HY007`, matching `SQLGetDescField`. A negative character
 /// `BufferLength` is `HY090`, and truncation of the name is
@@ -8021,17 +8100,45 @@ unsafe fn get_desc_rec(
         desc.diags.set("07009", 0, "Invalid descriptor index");
         return SQL_ERROR;
     }
-    // Record 0 is the bookmark record. The implicit descriptors reject it;
-    // an explicit descriptor answers SQL_SUCCESS with the default fields.
-    let explicit_bookmark = record_number == 0 && desc.kind().is_none();
-    if record_number == 0 && !explicit_bookmark {
-        desc.diags.set("07009", 0, "Invalid descriptor index");
-        return SQL_ERROR;
+    // Record 0 is the bookmark record (ADR 0010 decision 14). An APD or IPD
+    // rejects it; the IRD shapes it by the effective USE_BOOKMARKS mode and
+    // answers SQL_NO_DATA until its cursor is open; an ARD or explicit
+    // application descriptor always exposes the stored record.
+    let bookmark = record_number == 0;
+    let mut bookmark_mode = BookmarkMode::Off;
+    if bookmark {
+        match desc.kind() {
+            Some(DescriptorKind::Ird) => {
+                let Some(stmt) = handles::get_stmt(desc.parent()) else {
+                    desc.diags
+                        .set("HY007", 0, "Associated statement is not prepared");
+                    return SQL_NO_DATA;
+                };
+                bookmark_mode = stmt.attributes.bookmark_mode();
+                if bookmark_mode == BookmarkMode::Off {
+                    desc.diags.set("07009", 0, "Invalid descriptor index");
+                    return SQL_ERROR;
+                }
+                if !(stmt.is_prepared() || stmt.row_count().is_some()) {
+                    desc.diags
+                        .set("HY007", 0, "Associated statement is not prepared");
+                    return SQL_NO_DATA;
+                }
+                if handles::lock(&stmt.result).is_none() {
+                    return SQL_NO_DATA;
+                }
+            }
+            Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => {
+                desc.diags.set("07009", 0, "Invalid descriptor index");
+                return SQL_ERROR;
+            }
+            Some(DescriptorKind::Ard) | None => {}
+        }
     }
     // An IRD read needs a prepared or executed statement. A directly executed
     // statement returns to idle on SQLCloseCursor, so it also reports HY007.
     // The state check precedes the record-count check.
-    if desc.kind() == Some(DescriptorKind::Ird) {
+    if !bookmark && desc.kind() == Some(DescriptorKind::Ird) {
         let prepared_or_executed = handles::get_stmt(desc.parent())
             .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
         if !prepared_or_executed {
@@ -8040,12 +8147,12 @@ unsafe fn get_desc_rec(
             return SQL_NO_DATA;
         }
     }
-    if record_number as usize > desc.record_count() {
+    if !bookmark && record_number as usize > desc.record_count() {
         return SQL_NO_DATA;
     }
 
-    let record = if explicit_bookmark {
-        DescriptorRecord::metadata(Column::default())
+    let record = if bookmark {
+        desc.bookmark_record(bookmark_mode)
     } else {
         let Some(record) = desc.record(record_number as SQLUSMALLINT) else {
             return SQL_NO_DATA;
@@ -8123,7 +8230,9 @@ unsafe fn get_desc_rec(
 /// `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and the data, octet-length, and
 /// indicator pointers; a record past `SQL_DESC_COUNT` grows the count to it.
 /// A null `DataPtr` on an ARD or an explicitly allocated descriptor releases
-/// the record, so the count shrinks. A negative record and record 0 are
+/// a 1-based record, so the count shrinks; on record 0 (the bookmark record of
+/// an application descriptor) it unbinds the bookmark without changing the
+/// count (ADR 0010 decision 14). A negative record and APD/IPD record 0 are
 /// `07009`; an IRD is `HY016`. Diagnostics post on the descriptor handle.
 ///
 /// # Safety

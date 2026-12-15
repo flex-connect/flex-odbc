@@ -4730,6 +4730,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQL_DESC_ROWS_PROCESSED_PTR` header (conflict 18), no record stores a leading
   precision, and `SQLSetDescRec` has no such argument. Only that bullet is
   deferred.
+- Deferred (2026-12-15, task `9-bookmark-descriptor-record`): the reference's
+  "Sequence of Setting Descriptor Fields" rule that setting `SQL_DESC_TYPE` or
+  a type attribute after `SQL_DESC_DATA_PTR` clears `SQL_DESC_DATA_PTR` and
+  unbinds the record is not implemented. It is generic descriptor-wide
+  behavior, applies to every ARD record (not only the bookmark record 0), and
+  is unchanged by the bookmark descriptor-record slice. The bookmark record's
+  own shape, gating, and unbind rule are implemented; the generic
+  clear-on-type-change rule is a separate follow-up.
 
 ## SQLSetDescFieldW (Phase 5)
 
@@ -4908,8 +4916,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   record reads `SQL_DESC_TYPE` as `SQL_DATETIME` (9) or `SQL_INTERVAL` (10).
   `set_desc_rec_datetime_subtype_timestamp` and
   `set_desc_rec_interval_subtype` became golden; the two captures match the
-  host. The bookmark-record model and the invalid
-  datetime/interval-code `HY021` consistency bullet remain deferred.
+  host. The bookmark-record model was still deferred at that point (closed
+  below); the invalid datetime/interval-code `HY021` consistency bullet remains
+  deferred.
 - Resolved (task `5-sql-set-desc-rec-consistency-followup`, 2026-12-15): a
   non-datetime/non-interval `Type` now clears `SQL_DESC_DATETIME_INTERVAL_CODE`
   to 0 (and `SQLGetDescRec` `SubTypePtr` reads 0), per the SQLSetDescField
@@ -4926,6 +4935,22 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   non-negative length passes. Proven by unit test
   `set_desc_rec_ipd_verbose_datetime_fixed_length_uses_the_concise_type` and
   the extended ABI test `set_desc_rec_through_the_dll`.
+- Resolved (task `9-bookmark-descriptor-record`, 2026-12-15): the bookmark
+  descriptor record is implemented and the ADR 0010 section 10 deferral is
+  closed. Column 0 is a virtual record exposed through `SQLDescribeCol(0)`,
+  `SQLColAttribute(0)`, `SQLGetDescField`/`SQLGetDescRec` (IRD record 0 and ARD
+  record 0), and `SQLSetDescField`/`SQLSetDescRec` (implicit or explicit
+  application descriptor record 0). It never changes `SQL_DESC_COUNT` or
+  `SQLNumResultCols`; the IRD record is read-only (`HY016` on write) and the
+  ARD record 0 is the same binding as `SQLBindCol(0)`. Variable mode is an
+  8-byte `SQL_BINARY`/`SQL_C_VARBOOKMARK`; fixed mode is a 4-byte
+  `SQL_INTEGER`/`SQL_C_BOOKMARK` (`SQL_C_ULONG`). APD/IPD record 0 stay
+  `07009`. The `set_desc_rec_implicit_ard_bookmark_rec_number` and
+  `set_desc_rec_explicit_bookmark_rec_number` captures (SQLSRV32
+  `SQL_ERROR`/`07006`) now deviate from the host's `SQL_SUCCESS` and remain
+  explicit `PENDING_REPLAY` entries; the capture is never the host
+  expectation. The frozen values and host-only tests are in
+  `docs/test-specs/phase-9/sql-fetch-scroll.md`.
 
 ## SQLGetDescRec (Phase 5)
 
@@ -4972,6 +4997,25 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   SQLGetDescField parity rule — SQL_ERROR/`HY090` for a negative BufferLength on
   the character NAME. `get_desc_rec_negative_buffer_length` is an explicit
   `PENDING_REPLAY` entry recording the captured HY009.
+
+### 2026-12-15 — SQLGetDescRec rejects populated implicit ARD record 0 with 07009 — capture deviation
+- Found by: task-coder while reinterpreting the record model for task
+  `9-bookmark-descriptor-record` (Phase 9)
+- Observed: SQLSRV32 returns SQL_ERROR/`07009` for `SQLGetDescRec(ARD, 0)` and
+  `SQLGetDescRecW(ARD, 0)` with bookmarks off
+  (`get_desc_rec_bookmark_rec_number_application`,
+  `get_desc_rec_w_bookmark_rec_number_application`), even though the ODBC 3.5
+  reference makes record 0 the bookmark record and its `07009` text names only
+  the IPD and the bookmarks-off IRD. The same scenarios' APD record 0 is
+  `07009` and an explicitly allocated descriptor record 0 is `SQL_SUCCESS` in
+  both the capture and the host.
+- Decision (reference-first; ADR 0010 decision 14): the host exposes the
+  bookmark record on the implicit and explicit ARD, so record 0 is
+  `SQL_SUCCESS` with bookmarks off; the APD and IPD stay `07009`. Both
+  `*_bookmark_rec_number_application` scenarios remain explicit
+  `PENDING_REPLAY` entries recording the captured `07009`; the capture is never
+  the host expectation. The host-only contract and its ABI coverage are in
+  `docs/test-specs/phase-9/sql-fetch-scroll.md`.
 
 ## Statement and connection attributes (Phase 5)
 
@@ -6233,7 +6277,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   fixed mode); the fixed bind/fetch and `SQLExtendedFetch` success paths are
   covered host-only in `test-harness/tests/statement_bookmarks.rs`. The
   bookmark descriptor record (column 0 in the IRD, `SQLDescribeCol(0)`,
-  `SQLColAttribute(0)`) remains `07009` and deferred (decision 10).
+  `SQLColAttribute(0)`, and the ARD record 0) is implemented by task
+  `9-bookmark-descriptor-record` (2026-12-15): the section 10 deferral is
+  closed, and the frozen record shape plus the host-only tests are in
+  `docs/test-specs/phase-9/sql-fetch-scroll.md`.
 
 ### 2026-12-08 — SQLSRV32 keeps `SQL_ROWSET_SIZE` separate from `SQL_ATTR_ROW_ARRAY_SIZE` — open
 - Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
