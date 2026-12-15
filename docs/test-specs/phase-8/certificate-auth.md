@@ -487,7 +487,7 @@ contract-only, see the note below). "Host" means before any `connect`;
 | S29 | `SQLCancelHandle(DBC)`, `supports_cancel` advertised | host | `HY008` |
 | S30 | `SQLCancelHandle(DBC)`, no `supports_cancel` | host (contract) | `HYC00`, no cancel frame; proven by `plan_cancel`, not an ABI/SDK case (note below) |
 | S31 | Password echo/redaction | host | `***` only when supplied; never logged |
-| S32 | Connection string forwarded unchanged incl. ignored `PWD` sentinel | host → sidecar | exact echo/forward, sentinel never logged |
+| S32 | Connection string forwarded unchanged incl. ignored `PWD` sentinel | host → sidecar | exact forward; report shows non-secret keys, `PWD` as `***`; sentinel never logged |
 
 Replay plan: not applicable. This task adds no
 `tools/sqlserver-baseline/Scenarios` entry, no `REQUIRED_SCENARIOS` row, and no
@@ -585,11 +585,17 @@ bit alone is ignored (§5).
 - `auth certificate password=present` / `auth certificate password=absent`
 - `certificate identity flex-test-certificate-identity`
 
-The report records only the source kind, the enum store value, and presence
-booleans. It never records a real path, a thumbprint value, a password, or any
-key material. The identity line is a fixed synthetic fixture emitted only by
-the mock after its own scripted TLS exchange; the host never sends it. Its
-presence proves the sidecar (not the host) owns the certificate application.
+The `auth certificate ...` lines record only the source kind, the enum store
+value, and presence booleans. They never record a real path or a thumbprint
+value. The pre-existing forwarded-connection-string line — the redacted
+`ConnectRequest.connection_string` — may carry the non-secret certificate keys
+unchanged (`CertificateStore`, `CertificateThumbprint`, `CertificateFile`,
+`CertificateKeyFile`; §9) and redacts `PWD` and `CertificatePassword` to
+`***`; no password or token value appears in any report line or on stderr, and
+no key material appears anywhere. The identity line is a fixed synthetic
+fixture emitted only by the mock after its own scripted TLS exchange; the host
+never sends it. Its presence proves the sidecar (not the host) owns the
+certificate application.
 
 ### 11.3 Synthetic fixture constants (clearly not real material)
 
@@ -700,7 +706,7 @@ Redaction (`auth.rs`; `sdk/src/secret.rs`; `sdk/src/config.rs`):
 | `certificate_bit_is_ignored_without_the_material_bit` | `MOCK_SIDECAR_AUTH_CERTIFICATE_BIT_WITHOUT_MATERIAL=1`: the certificate bit changes no other capability without material. |
 | `certificate_store_connect_records_source_and_store` | Report records `source=store` and the enum value; connects. |
 | `certificate_file_connect_records_source_and_presence_booleans` | Report records `source=file` and key-file/password presence; connects. |
-| `certificate_report_never_records_a_path_thumbprint_or_password` | No synthetic path, thumbprint, or password sentinel appears in any report line or stderr. |
+| `certificate_report_never_records_a_path_thumbprint_or_password` | The `auth certificate ...` lines carry no path or thumbprint value, and the password sentinel appears in no report line, stderr, or diagnostic. |
 | `mock_owns_the_certificate_identity_fixture` | The report carries `certificate identity flex-test-certificate-identity`; the host request carries no identity. |
 | `store_missing_is_im001` | Outcome `store_missing`: `SQL_ERROR`/`IM001`. |
 | `store_ambiguous_is_im001` | Outcome `store_ambiguous`: `SQL_ERROR`/`IM001`. |
@@ -718,7 +724,7 @@ Redaction (`auth.rs`; `sdk/src/secret.rs`; `sdk/src/config.rs`):
 | `required_certificate_without_a_selector_is_im001` | `required=certificate` and no selector: `SQL_ERROR`/`IM001`. |
 | `explicit_basic_with_required_certificate_is_28000_without_a_switch` | Report shows Basic; the connect is rejected `28000`. |
 | `empty_methods_list_uses_host_certificate_inference` | Empty `methods` plus a selector connects certificate. |
-| `connection_string_is_forwarded_unchanged` | The report's connection string equals the input, including certificate keys and any ignored `PWD`. |
+| `connection_string_is_forwarded_unchanged` | The wire string is forwarded unchanged for non-secret values; the report shows the certificate keys unchanged and an ignored `PWD` only as `***`. |
 | `certificate_gate_is_hermetic` | No real store, file, TLS, or network; the mock scripts every outcome. |
 
 ### Sample routing (`samples/rust-sample`, `samples/csharp-sample`, `samples/java-sample`)
