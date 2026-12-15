@@ -4982,6 +4982,25 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   the character NAME. `get_desc_rec_negative_buffer_length` is an explicit
   `PENDING_REPLAY` entry recording the captured HY009.
 
+### 2026-12-15 — SQLGetDescRec rejects populated implicit ARD record 0 with 07009 — capture deviation
+- Found by: task-coder while reinterpreting the record model for task
+  `9-bookmark-descriptor-record` (Phase 9)
+- Observed: SQLSRV32 returns SQL_ERROR/`07009` for `SQLGetDescRec(ARD, 0)` and
+  `SQLGetDescRecW(ARD, 0)` with bookmarks off
+  (`get_desc_rec_bookmark_rec_number_application`,
+  `get_desc_rec_w_bookmark_rec_number_application`), even though the ODBC 3.5
+  reference makes record 0 the bookmark record and its `07009` text names only
+  the IPD and the bookmarks-off IRD. The same scenarios' APD record 0 is
+  `07009` and an explicitly allocated descriptor record 0 is `SQL_SUCCESS` in
+  both the capture and the host.
+- Decision (reference-first; ADR 0010 decision 14): the host exposes the
+  bookmark record on the implicit and explicit ARD, so record 0 is
+  `SQL_SUCCESS` with bookmarks off; the APD and IPD stay `07009`. Both
+  `*_bookmark_rec_number_application` scenarios remain explicit
+  `PENDING_REPLAY` entries recording the captured `07009`; the capture is never
+  the host expectation. The host-only contract and its ABI coverage are in
+  `docs/test-specs/phase-9/sql-fetch-scroll.md`.
+
 ## Statement and connection attributes (Phase 5)
 
 ### 2026-12-11 — `.claude/rules` still say statement attributes are host-local — resolved

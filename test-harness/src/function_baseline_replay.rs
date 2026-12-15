@@ -429,6 +429,14 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture/host deviation: SQLSRV32/the Driver Manager returns HY009 for a negative BufferLength; the host follows the SQLGetDescField parity rule and returns HY090 (docs/deferred.md)",
     ),
     (
+        "get_desc_rec_bookmark_rec_number_application",
+        "known capture/host deviation: SQLSRV32 returns 07009 for record 0 on the populated implicit ARD with bookmarks off; the host follows the ODBC 3.5 reference and ADR 0010 decision 14 and accepts the bookmark record (SQL_SUCCESS), while the APD record-0 07009 and explicit-descriptor SQL_SUCCESS legs still match (docs/deferred.md)",
+    ),
+    (
+        "get_desc_rec_w_bookmark_rec_number_application",
+        "known capture/host deviation: SQLSRV32 returns 07009 for record 0 on the populated implicit ARD with bookmarks off; the host follows the ODBC 3.5 reference and ADR 0010 decision 14 and accepts the bookmark record (SQL_SUCCESS), while the APD record-0 07009 and explicit-descriptor SQL_SUCCESS legs still match (docs/deferred.md)",
+    ),
+    (
         "set_desc_rec_implicit_apd_rec_zero",
         "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an implicitly allocated APD; the host follows the ODBC 3.5 reference and returns 07009 (docs/deferred.md)",
     ),
@@ -4490,7 +4498,6 @@ mod tests {
                 "get_desc_field_w_unknown_field_identifier",
                 "get_desc_rec_apd_after_bind_param",
                 "get_desc_rec_ard_after_bind_col",
-                "get_desc_rec_bookmark_rec_number_application",
                 "get_desc_rec_bookmark_rec_number_ipd",
                 "get_desc_rec_bookmark_rec_number_ird",
                 "get_desc_rec_explicit_defaults",
@@ -4503,7 +4510,6 @@ mod tests {
                 "get_desc_rec_undefined_application_fields",
                 "get_desc_rec_w_apd_after_bind_param",
                 "get_desc_rec_w_ard_after_bind_col",
-                "get_desc_rec_w_bookmark_rec_number_application",
                 "get_desc_rec_w_bookmark_rec_number_ipd",
                 "get_desc_rec_w_bookmark_rec_number_ird",
                 "get_desc_rec_w_explicit_defaults",

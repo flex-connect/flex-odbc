@@ -113,7 +113,7 @@ When an application calls **SQLGetDescRec** to retrieve the value of a field tha
 - `get_desc_rec_undefined_application_fields` - NAME and NULLABLE on ARD and APD records return SQL_SUCCESS with undefined values.
 - `get_desc_rec_bookmark_rec_number_ird` - RecNumber 0 on the IRD with bookmarks off is SQL_ERROR/07009.
 - `get_desc_rec_bookmark_rec_number_ipd` - a record field on the IPD at the bookmark record is SQL_ERROR/07009.
-- `get_desc_rec_bookmark_rec_number_application` - RecNumber 0 on the populated ARD and APD is 07009; on an explicit descriptor it is SQL_SUCCESS.
+- `get_desc_rec_bookmark_rec_number_application` - RecNumber 0 on the APD is 07009 and on an explicit descriptor is SQL_SUCCESS; the capture also returns 07009 for the populated implicit ARD, but the host accepts the bookmark record (SQL_SUCCESS) per ADR 0010 decision 14, so the scenario stays `PENDING_REPLAY`.
 - `get_desc_rec_negative_rec_number` - RecNumber -1 is SQL_ERROR/07009.
 - `get_desc_rec_past_count` - RecNumber past SQL_DESC_COUNT (empty explicit descriptor record 5, executed IRD record 8) is SQL_NO_DATA.
 - `get_desc_rec_ird_before_prepare` - an IRD record read before prepare is SQL_NO_DATA in the capture (no SQLSTATE); the host returns HY007 per the reference and SQLGetDescField (conflict 2, resolved).
@@ -143,7 +143,8 @@ When an application calls **SQLGetDescRec** to retrieve the value of a field tha
 | `get_desc_rec_undefined_application_fields`: ARD NAME/NULLABLE, APD NAME/NULLABLE | SQL_SUCCESS | - | return (x2) |
 | `get_desc_rec_bookmark_rec_number_ird`: SQLGetDescRec(ird, 0) | SQL_ERROR | 07009 | return, sql_state |
 | `get_desc_rec_bookmark_rec_number_ipd`: SQLGetDescRec(ipd, 0) | SQL_ERROR | 07009 | return, sql_state |
-| `get_desc_rec_bookmark_rec_number_application`: ARD record 0, APD record 0 | SQL_ERROR | 07009 | return, sql_state (x2) |
+| `get_desc_rec_bookmark_rec_number_application`: ARD record 0 | SQL_ERROR (captured; host SQL_SUCCESS, bookmark record) | 07009 (capture; host none) | return, sql_state |
+| `get_desc_rec_bookmark_rec_number_application`: APD record 0 | SQL_ERROR | 07009 | return, sql_state |
 | `get_desc_rec_bookmark_rec_number_application`: explicit descriptor record 0 | SQL_SUCCESS | - | return, sql_state |
 | `get_desc_rec_negative_rec_number`: SQLGetDescRec(desc, -1) | SQL_ERROR | 07009 | return, sql_state |
 | `get_desc_rec_past_count`: explicit record 5, IRD record 8 | SQL_NO_DATA | - | return (x2) |
@@ -169,23 +170,24 @@ skipped by `step_matches`.
   - Dispatch on the recorded pointer-presence args (`name`, `stringLength`, `type`, `subType`, `length`, `precision`, `scale`, `nullable`): allocate a buffer for `"buffer"` and pass null for `"null"`. Build `{"text", "stringLength"}` from `bufferLength` (decode ANSI, stop at the NUL) and `{"type", "subType", "length", "precision", "scale", "nullable"}` from the numeric outputs actually read.
   - Read diagnostics from `SQL_HANDLE_DESC` on the descriptor handle, matching the capture.
 - Replay test location and scenario filter: `test-harness/tests/function_baseline_replay.rs::function_baselines_replay_against_the_mock` (mock sidecar) plus the in-module tests `every_flex_portable_scenario_is_replayed_or_pending`, `pending_entries_name_real_flex_portable_scenarios`, and `replayable_scenarios_are_the_expected_set`. Run `cargo test -p flex-odbc-test-harness -- --test-threads=1`.
-- `PENDING_REPLAY` entries this spec adds (7 explicit entries; the captured values stay unchanged). All 21 flex/portable scenarios auto-pend today because `SQLGetDescRec` is in `KNOWN_CALLS` but not in `SUPPORTED_CALLS`. The seven below carry an explicit reason in `test-harness/src/function_baseline_replay.rs` so the coder knows not to turn them green:
+- `PENDING_REPLAY` entries this spec adds (8 explicit entries; the captured values stay unchanged). All 21 flex/portable scenarios began as auto-pending because `SQLGetDescRec` was in `KNOWN_CALLS` but not yet in `SUPPORTED_CALLS`; once the replay arm landed, the eight below stay pending and the rest replay. The eight carry an explicit reason in `test-harness/src/function_baseline_replay.rs` so the coder knows not to turn them green:
   - conflict 1 (LengthPtr on the IRD returns SQL_DESC_LENGTH in the capture; the host returns SQL_DESC_OCTET_LENGTH): `get_desc_rec_ird_after_prepare` (10 vs 4), `get_desc_rec_ird_after_execute` (10 vs 4), `get_desc_rec_ird_datetime_subtype` (23 vs 16), `get_desc_rec_ird_after_prepared_close_cursor` (10 vs 4);
   - conflict 2 (a not-prepared/executed IRD has no SQLSTATE in the capture; the host returns HY007): `get_desc_rec_ird_before_prepare`, `get_desc_rec_ird_after_close_cursor`;
-  - conflict 3 (a negative BufferLength is HY009 in the capture; the host returns HY090, the SQLGetDescField parity rule): `get_desc_rec_negative_buffer_length`.
-- When the replay arm lands, add `SQLGetDescRec` to `SUPPORTED_CALLS` (it stays in `KNOWN_CALLS`), implement `DriverApi::get_desc_rec`, and add only the 14 golden names below to `replayable_scenarios_are_the_expected_set`. The seven explicit entries stay pending on the recorded deviations.
+  - conflict 3 (a negative BufferLength is HY009 in the capture; the host returns HY090, the SQLGetDescField parity rule): `get_desc_rec_negative_buffer_length`;
+  - conflict 9 (record 0 on the populated implicit ARD is 07009 in the capture; the host accepts the bookmark record with SQL_SUCCESS per ADR 0010 decision 14): `get_desc_rec_bookmark_rec_number_application`. The APD record-0 (`07009`) and explicit-descriptor record-0 (`SQL_SUCCESS`) legs still match the capture, and they remain host-only covered by the ABI test `set_desc_bookmark_record_through_the_dll` (APD/IPD record 0 `07009`, explicit record 0 accepted) plus `get_desc_bookmark_record_through_the_dll` (IRD/ARD record 0 read), so coverage does not silently vanish.
+- When the replay arm lands, add `SQLGetDescRec` to `SUPPORTED_CALLS` (it stays in `KNOWN_CALLS`), implement `DriverApi::get_desc_rec`, and add only the 13 golden names below to `replayable_scenarios_are_the_expected_set`. The eight explicit entries stay pending on the recorded deviations.
 - Assertions: `step_matches` (exact `result` JSON, exact return code, exact SQLSTATE when matched). Never drop a `match` field to make a deviation pass.
 - Per-scenario outcome (21 flex/portable; the other 2 are `dm`):
-  - golden targets once the replay arm lands, unaffected by the conflicts (14): `get_desc_rec_ard_after_bind_col`, `get_desc_rec_apd_after_bind_param`, `get_desc_rec_explicit_round_trip`, `get_desc_rec_explicit_defaults`, `get_desc_rec_name_truncation`, `get_desc_rec_null_output_pointers`, `get_desc_rec_null_name_returns_length`, `get_desc_rec_undefined_application_fields`, `get_desc_rec_bookmark_rec_number_ird`, `get_desc_rec_bookmark_rec_number_ipd`, `get_desc_rec_bookmark_rec_number_application`, `get_desc_rec_negative_rec_number`, `get_desc_rec_past_count`, `get_desc_rec_zero_buffer_length`.
-  - explicit `PENDING_REPLAY` on the recorded deviations (7): `get_desc_rec_ird_after_prepare`, `get_desc_rec_ird_after_execute`, `get_desc_rec_ird_datetime_subtype`, `get_desc_rec_ird_after_prepared_close_cursor` (conflict 1); `get_desc_rec_ird_before_prepare`, `get_desc_rec_ird_after_close_cursor` (conflict 2); `get_desc_rec_negative_buffer_length` (conflict 3).
+  - golden targets once the replay arm lands, unaffected by the conflicts (13): `get_desc_rec_ard_after_bind_col`, `get_desc_rec_apd_after_bind_param`, `get_desc_rec_explicit_round_trip`, `get_desc_rec_explicit_defaults`, `get_desc_rec_name_truncation`, `get_desc_rec_null_output_pointers`, `get_desc_rec_null_name_returns_length`, `get_desc_rec_undefined_application_fields`, `get_desc_rec_bookmark_rec_number_ird`, `get_desc_rec_bookmark_rec_number_ipd`, `get_desc_rec_negative_rec_number`, `get_desc_rec_past_count`, `get_desc_rec_zero_buffer_length`.
+  - explicit `PENDING_REPLAY` on the recorded deviations (8): `get_desc_rec_ird_after_prepare`, `get_desc_rec_ird_after_execute`, `get_desc_rec_ird_datetime_subtype`, `get_desc_rec_ird_after_prepared_close_cursor` (conflict 1); `get_desc_rec_ird_before_prepare`, `get_desc_rec_ird_after_close_cursor` (conflict 2); `get_desc_rec_negative_buffer_length` (conflict 3); `get_desc_rec_bookmark_rec_number_application` (conflict 9).
   - never replayed (`portability: dm`, reference-only): `get_desc_rec_invalid_handle`, `get_desc_rec_wrong_handle_type`.
 
 ## Conflicts / pending
 No capture was changed and `test-data/expected/*` was regenerated only by
-appending the 23 scenarios. Items 1-3 are reference/capture conflicts or
-reference gaps resolved reference-first by the architect; their captured
-values are kept as explicit `PENDING_REPLAY` entries. Items 4-8 follow the
-capture or are host rules.
+appending the 23 scenarios. Items 1-3 and 5 are reference/capture conflicts or
+reference gaps resolved reference-first by the architect; their captured values
+are kept as explicit `PENDING_REPLAY` entries. Items 4, 6-8 follow the capture
+or are host rules, and item 9 records the bookmark-record capture deviation.
 
 1. `LengthPtr` on the IRD - **resolved (reference-first).** The reference says
    `LengthPtr` returns SQL_DESC_OCTET_LENGTH. The capture returns
@@ -224,12 +226,16 @@ capture or are host rules.
    IPD, and NAME/NULLABLE are Unused for ARD/APD. The round-trip scenario uses
    only the application record fields that are accepted; the two failed writes
    were probes and are not in the baseline.
-5. Bookmark record 0 - **follow the capture (no PENDING_REPLAY).** RecNumber 0
-   is 07009 on the populated IRD and IPD (and, per the capture, on the populated
-   ARD and APD), while it is SQL_SUCCESS on an explicit descriptor whose
-   SQL_DESC_COUNT is 0. The reference's 07009 text names only the IPD and the
-   bookmarks-off IRD; the capture extends the same rejection to the application
-   descriptors.
+5. Bookmark record 0 - **resolved (reference-first; capture deviation).**
+   RecNumber 0 is 07009 on the populated IRD and IPD. On the application
+   descriptors the reference's 07009 text names only the IPD and the
+   bookmarks-off IRD and makes ARD record 0 the bookmark record, so the host
+   accepts record 0 on the populated implicit ARD and on an explicit descriptor
+   (`SQL_SUCCESS`, ADR 0010 decision 14) while the APD stays `07009`. SQLSRV32
+   also returns 07009 for the populated ARD, so
+   `get_desc_rec_bookmark_rec_number_application` is an explicit
+   `PENDING_REPLAY` entry recording that leg; the APD and explicit-descriptor
+   legs match the host (item 9).
 6. Prepared IRD reads - **follow the capture.** SQLSRV32 fills the IRD from
    SQLPrepare and keeps it after an executed prepared statement's cursor is
    closed, so those record reads succeed (SQL_SUCCESS) even though the Returns
@@ -245,3 +251,12 @@ capture or are host rules.
    posts SQLGetDescRec SQLSTATEs on SQL_HANDLE_DESC/the descriptor handle; the
    replay reads diagnostics from the descriptor. This matches the recorded
    SQLGetDescField decision.
+9. Populated implicit ARD record 0 - **capture deviation (reference-first).**
+   Found by the coder while reinterpreting the record model for task
+   `9-bookmark-descriptor-record`. SQLSRV32 returns SQL_ERROR/07009 for
+   `SQLGetDescRec(ARD, 0)` with bookmarks off, but ODBC 3.5 makes record 0 the
+   bookmark record and the host accepts it with SQL_SUCCESS (ADR 0010 decision
+   14); the APD record 0 stays 07009 and an explicitly allocated descriptor
+   record 0 is accepted. `get_desc_rec_bookmark_rec_number_application` is an
+   explicit `PENDING_REPLAY` entry; the deviation is recorded in
+   `docs/deferred.md`.

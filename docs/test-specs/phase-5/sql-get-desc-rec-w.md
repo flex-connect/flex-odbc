@@ -123,7 +123,7 @@ When an application calls **SQLGetDescRec** to retrieve the value of a field tha
 - `get_desc_rec_w_undefined_application_fields` - NAME and NULLABLE on ARD and APD records return `SQL_SUCCESS` with undefined values.
 - `get_desc_rec_w_bookmark_rec_number_ird` - `RecNumber` 0 on the IRD with bookmarks off is `SQL_ERROR`/07009.
 - `get_desc_rec_w_bookmark_rec_number_ipd` - a record field on the IPD at the bookmark record is `SQL_ERROR`/07009.
-- `get_desc_rec_w_bookmark_rec_number_application` - record 0 on the populated ARD and APD is 07009; on an explicit descriptor it is `SQL_SUCCESS`.
+- `get_desc_rec_w_bookmark_rec_number_application` - record 0 on the APD is 07009 and on an explicit descriptor is `SQL_SUCCESS`; the capture also returns 07009 for the populated implicit ARD, but the host accepts the bookmark record (`SQL_SUCCESS`) per ADR 0010 decision 14, so the scenario stays `PENDING_REPLAY`.
 - `get_desc_rec_w_negative_rec_number` - `RecNumber` -1 is `SQL_ERROR`/07009.
 - `get_desc_rec_w_past_count` - `RecNumber` past SQL_DESC_COUNT (empty explicit descriptor record 5, executed IRD record 8) is `SQL_NO_DATA`.
 - `get_desc_rec_w_ird_before_prepare` - an IRD record read before prepare is `SQL_NO_DATA` with no captured SQLSTATE; the host returns HY007 (conflict 2).
@@ -155,7 +155,8 @@ When an application calls **SQLGetDescRec** to retrieve the value of a field tha
 | `get_desc_rec_w_undefined_application_fields`: ARD NAME/NULLABLE, APD NAME/NULLABLE | SQL_SUCCESS | - | return (x2) |
 | `get_desc_rec_w_bookmark_rec_number_ird`: SQLGetDescRecW(ird, 0) | SQL_ERROR | 07009 | return, sql_state |
 | `get_desc_rec_w_bookmark_rec_number_ipd`: SQLGetDescRecW(ipd, 0) | SQL_ERROR | 07009 | return, sql_state |
-| `get_desc_rec_w_bookmark_rec_number_application`: ARD record 0, APD record 0 | SQL_ERROR | 07009 | return, sql_state (x2) |
+| `get_desc_rec_w_bookmark_rec_number_application`: ARD record 0 | SQL_ERROR (captured; host SQL_SUCCESS, bookmark record) | 07009 (capture; host none) | return, sql_state |
+| `get_desc_rec_w_bookmark_rec_number_application`: APD record 0 | SQL_ERROR | 07009 | return, sql_state |
 | `get_desc_rec_w_bookmark_rec_number_application`: explicit descriptor record 0 | SQL_SUCCESS | - | return, sql_state |
 | `get_desc_rec_w_negative_rec_number`: SQLGetDescRecW(desc, -1) | SQL_ERROR | 07009 | return, sql_state |
 | `get_desc_rec_w_past_count`: explicit record 5, IRD record 8 | SQL_NO_DATA | - | return (x2) |
@@ -212,10 +213,11 @@ SQLExecDirectW because the ANSI code page cannot encode U+1F600.
   `explicit_pending_entries_still_fail_replay`, and
   `replayable_scenarios_are_the_expected_set`. Run
   `cargo test -p flex-odbc-test-harness -- --test-threads=1`.
-- `PENDING_REPLAY` entries this spec adds (6 explicit entries; the values stay
-  unchanged). All 23 flex/portable scenarios auto-pend today because
-  `SQLGetDescRecW` is in `KNOWN_CALLS` but not in `SUPPORTED_CALLS`. The six
-  below carry an explicit reason so the coder knows not to turn them green:
+- `PENDING_REPLAY` entries this spec adds (7 explicit entries; the values stay
+  unchanged). All 23 flex/portable scenarios began as auto-pending because
+  `SQLGetDescRecW` was in `KNOWN_CALLS` but not yet in `SUPPORTED_CALLS`; once
+  the replay arm landed, the seven below stay pending and the rest replay. The
+  seven carry an explicit reason so the coder knows not to turn them green:
   - conflict 1 (`LengthPtr` on the IRD returns SQL_DESC_LENGTH in the capture;
     the host returns SQL_DESC_OCTET_LENGTH): `get_desc_rec_w_ird_metadata_after_execute`
     (10 vs 4), `get_desc_rec_w_ird_datetime_subtype` (23 vs 16),
@@ -225,15 +227,23 @@ SQLExecDirectW because the ANSI code page cannot encode U+1F600.
     `get_desc_rec_w_ird_after_close_cursor`;
   - conflict 3 (a negative BufferLength is HY009 in the capture; the host
     returns HY090, the SQLGetDescField parity rule):
-    `get_desc_rec_w_negative_buffer_length`.
+    `get_desc_rec_w_negative_buffer_length`;
+  - conflict 9 (record 0 on the populated implicit ARD is 07009 in the capture;
+    the host accepts the bookmark record with SQL_SUCCESS per ADR 0010 decision
+    14): `get_desc_rec_w_bookmark_rec_number_application`. The APD record-0
+    (`07009`) and explicit-descriptor record-0 (`SQL_SUCCESS`) legs still match
+    the capture and are host-only covered by the ABI test
+    `set_desc_bookmark_record_through_the_dll` (APD/IPD record 0 `07009`,
+    explicit record 0 accepted) plus `get_desc_bookmark_record_through_the_dll`
+    (IRD/ARD record 0 read), so coverage does not silently vanish.
 - When the replay arm lands, add `SQLGetDescRecW` to `SUPPORTED_CALLS` (it stays
-  in `KNOWN_CALLS`), implement `DriverApi::get_desc_rec_w`, and add only the 17
-  golden names below to `replayable_scenarios_are_the_expected_set`. The six
+  in `KNOWN_CALLS`), implement `DriverApi::get_desc_rec_w`, and add only the 16
+  golden names below to `replayable_scenarios_are_the_expected_set`. The seven
   explicit entries stay pending on the recorded deviations.
 - Assertions: `step_matches` (exact `result` JSON, exact return code, exact
   SQLSTATE when matched). Never drop a `match` field to make a deviation pass.
 - Per-scenario outcome (23 flex/portable; the other 2 are `dm`):
-  - golden targets once the replay arm lands, unaffected by the conflicts (17):
+  - golden targets once the replay arm lands, unaffected by the conflicts (16):
     `get_desc_rec_w_ird_names_after_execute`,
     `get_desc_rec_w_ard_after_bind_col`,
     `get_desc_rec_w_apd_after_bind_param`,
@@ -245,27 +255,27 @@ SQLExecDirectW because the ANSI code page cannot encode U+1F600.
     `get_desc_rec_w_undefined_application_fields`,
     `get_desc_rec_w_bookmark_rec_number_ird`,
     `get_desc_rec_w_bookmark_rec_number_ipd`,
-    `get_desc_rec_w_bookmark_rec_number_application`,
     `get_desc_rec_w_negative_rec_number`,
     `get_desc_rec_w_past_count`,
     `get_desc_rec_w_zero_buffer_length`,
     `get_desc_rec_w_odd_buffer_length`,
     `get_desc_rec_w_truncation_across_surrogate`.
-  - explicit `PENDING_REPLAY` on the recorded deviations (6):
+  - explicit `PENDING_REPLAY` on the recorded deviations (7):
     `get_desc_rec_w_ird_metadata_after_execute`,
     `get_desc_rec_w_ird_datetime_subtype`,
     `get_desc_rec_w_ird_after_prepared_close_cursor` (conflict 1);
     `get_desc_rec_w_ird_before_prepare`,
     `get_desc_rec_w_ird_after_close_cursor` (conflict 2);
-    `get_desc_rec_w_negative_buffer_length` (conflict 3).
+    `get_desc_rec_w_negative_buffer_length` (conflict 3);
+    `get_desc_rec_w_bookmark_rec_number_application` (conflict 9).
   - never replayed (`portability: dm`, reference-only):
     `get_desc_rec_w_invalid_handle`, `get_desc_rec_w_wrong_handle_type`.
 
 ## Conflicts / pending
 No capture was changed and `test-data/expected/*` was regenerated only by
-appending the 25 scenarios. Items 1-3 repeat the established ANSI
-SQLGetDescRec deviations; items 4-8 follow the reference or the capture. No
-new `docs/deferred.md` entry is needed.
+appending the 25 scenarios. Items 1-3 and 9 repeat the established ANSI
+SQLGetDescRec deviations; items 4-8 follow the reference or the capture. The
+item-9 deviation is recorded in `docs/deferred.md` under SQLGetDescRec.
 
 1. `LengthPtr` on the IRD - **follow the established ANSI resolution
    (reference-first).** The reference maps `LengthPtr` to SQL_DESC_OCTET_LENGTH;
@@ -305,3 +315,10 @@ new `docs/deferred.md` entry is needed.
    (the Windows Driver Manager access-violates outside its handle table); only
    the null and wrong-type probes are captured. The host contract is
    SQL_INVALID_HANDLE for a stale or bogus token.
+9. Populated implicit ARD record 0 - **capture deviation (reference-first).**
+   SQLSRV32 returns SQL_ERROR/07009 for `SQLGetDescRecW(ARD, 0)` with bookmarks
+   off, but ODBC 3.5 makes record 0 the bookmark record and the host accepts it
+   with SQL_SUCCESS (ADR 0010 decision 14); the APD record 0 stays 07009 and an
+   explicitly allocated descriptor record 0 is accepted.
+   `get_desc_rec_w_bookmark_rec_number_application` is an explicit
+   `PENDING_REPLAY` entry. See the ANSI spec conflict 9.
