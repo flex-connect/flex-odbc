@@ -50,10 +50,14 @@ and removes the `ApiKeyLocation` enum (`auth-wire.md` §2-§3).
 | `8-oauth-token-response-fields-contract` | `oauth-flows.md`, `auth-wire.md`, ADR 0009 decisions 4, 6 | Optional `OAuth2Provider.token_response_fields` JSON-key map and expiry mode, precedence, validation, fail-closed `IM001`, fallbacks, and the named unit and SDK-conformance tests; docs only, no code |
 | `8-oauth-token-response-fields` | `oauth-flows.md` | Proto field 9, effective-map parsing for every token response, expiry modes, mock-sidecar knobs, and the unit and SDK-conformance implementation |
 | `8-oauth-integrated-auth` | `integrated-auth.md`, ADR 0011 decisions 1-5 and 7-10 | Integrated family: highest-precedence inference, `IntegratedAuth { allow_ui }`, `AUTH_METHOD_INTEGRATED`, `supports_integrated_auth`, the dual capability gate, the completion-mode policy, fail-closed certificate keys, mock outcome modes, three-sample routing, and host/ABI/SDK/sample tests; the certificate family stays deferred |
+| `8-certificate-auth-spec` | `certificate-auth.md`, ADR 0011 decisions 1-4 and 6-10 | Certificate family contract: key grammar and the store/file split, incomplete/contradictory matrix, capability gate, auth-config merge, sidecar load outcomes, redaction, mock contract and synthetic fixtures, and the named host/ABI/SDK/sample tests; docs only, no code |
+| `8-certificate-auth` | `certificate-auth.md` | `CertificateAuth` proto, host grammar validation and material, the capability gate, the auth-config merge, mock certificate outcomes, and three-sample routing |
 
 ## Normative sources and Reference digest
 
 - ADR 0009: `docs/adr/0009-data-source-auth.md` (all twelve decisions).
+- ADR 0011: `docs/adr/0011-data-source-integrated-auth.md` (all ten
+  decisions; the certificate family is decisions 1-4 and 6-10).
 - `SQLDriverConnect`: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17
 - `SQLConnect`: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlconnect-function?view=sql-server-ver17
 - `SQLCancelHandle` (connection-handle cancel, another-thread path, `HY008`):
@@ -405,8 +409,9 @@ From ADR 0009 §9:
   frozen in `oauth-device-code.md` and is implemented by the follow-up
   `8-oauth-device-code`.
 - Certificate-based data-source authentication (ADR 0011 accepted 2026-12-11;
-  the integrated half landed in `8-oauth-integrated-auth`, the certificate half
-  remains deferred).
+  the integrated half landed in `8-oauth-integrated-auth`; the certificate half
+  is contract-frozen in `certificate-auth.md` and is implemented by
+  `8-certificate-auth`).
 - Encrypted client secrets, Windows Credential Manager, and certificate-store
   selection.
 - OAuth2 proxy authentication and proxy-credential storage; the frozen proxy
