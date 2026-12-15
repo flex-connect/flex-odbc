@@ -1585,8 +1585,8 @@ One line per test, in the existing `mod tests` of
 - `numeric_to_interval_scope_guards` — the existing character-literal tests
   (`every_capture_struct_matches`, `a_three_digit_leading_field_is_invalid`,
   `unparsable_text_and_a_mismatched_qualifier_are_invalid`) stay green, and an
-  exact numeric to a multi-field target stays `07006` (current behavior; see
-  Conflicts / pending).
+  exact numeric to a multi-field target stays `07006` (resolved in the
+  multi-field subsection below).
 
 ### Expected unit-test outcomes
 
@@ -1637,13 +1637,14 @@ warning unless the row names `01S07`; the indicator is 28 throughout.
 
 ### Conflicts / pending
 
-- **Multi-field targets.** The SQL to C: Numeric table lists the multi-field
-  interval C types with only "Whole part of number truncated" and `22015`, and
-  no success row, which reads as "a plain numeric has no representation in a
-  multi-field interval". This slice is scoped to the six single-field targets
-  and keeps the current `07006` for multi-field targets, as the plan directs;
-  no test asserts the multi-field pair. The architect can schedule the
-  multi-field rule separately.
+- **Multi-field targets.** Resolved in "Exact numeric source → multi-field
+  interval C targets (Phase 2, host-local)" below: exact numeric to any
+  multi-field interval C type is `SQL_ERROR`/`07006`. The SQL to C: Numeric
+  table defines no successful conversion for these targets (its only
+  multi-field row is a whole-part-truncation `22015` guard with no success
+  row), and `SQL_C_INTERVAL_MINUTE_TO_SECOND` is not in that table at all. The
+  single-field contract below points at that subsection; no capture can
+  exercise the pair.
 - **Fractional outcome for a non-SECOND single-field target.** The table's
   warning test says "Fractional seconds portion truncated" although `YEAR`,
   `MONTH`, `DAY`, `HOUR`, and `MINUTE` have no seconds field. The task decision
@@ -1659,6 +1660,255 @@ warning unless the row names `01S07`; the indicator is 28 throughout.
 - **Negative zero.** A negative source whose truncated magnitude is zero (for
   example `-0.5` to `DAY`) has no reference-defined sign; the contract writes
   sign 0 and no test asserts it.
+
+## Exact numeric source → multi-field interval C targets (Phase 2, host-local)
+
+Scope: the seven multi-field interval C targets (`SQL_C_INTERVAL_YEAR_TO_MONTH`,
+`SQL_C_INTERVAL_DAY_TO_HOUR`, `SQL_C_INTERVAL_DAY_TO_MINUTE`,
+`SQL_C_INTERVAL_DAY_TO_SECOND`, `SQL_C_INTERVAL_HOUR_TO_MINUTE`,
+`SQL_C_INTERVAL_HOUR_TO_SECOND`, `SQL_C_INTERVAL_MINUTE_TO_SECOND`) from the
+exact numeric SQL types (`SQL_DECIMAL`, `SQL_NUMERIC`, `SQL_TINYINT`,
+`SQL_SMALLINT`, `SQL_INTEGER`, `SQL_BIGINT`). SQL Server has no interval column,
+so no capture can exercise this pair; the reference is the whole oracle. This is
+a host-local converter contract with unit tests only: no `ScenarioDefinition`,
+`REQUIRED_SCENARIOS` name, baseline, CSV, golden-set, or `PENDING_REPLAY` entry
+changes. It resolves the "Multi-field targets" conflict in the single-field
+section above.
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-numeric?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-from-sql-to-c-data-types?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-year-month-intervals?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-day-time-intervals?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-interval-structure?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/interval-data-type-precision?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+  (the `07006` and `22015` definitions, digested above)
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/overriding-default-leading-and-seconds-precision-for-interval-data-types?view=sql-server-ver17
+
+### Reference digest
+
+Verbatim from the pages above. Do not paraphrase.
+
+Multi-field row (SQL to C: Numeric). It lists **six** C types, not seven:
+`SQL_C_INTERVAL_MINUTE_TO_SECOND` is absent from the page, and the row has no
+"Data not truncated" success outcome:
+
+| C type identifier | Test | \**TargetValuePtr* | \**StrLen\_or\_IndPtr* | SQLSTATE |
+| --- | --- | --- | --- | --- |
+| SQL\_C\_INTERVAL\_YEAR\_TO\_MONTH SQL\_C\_INTERVAL\_DAY\_TO\_HOUR SQL\_C\_INTERVAL\_DAY\_TO\_MINUTE SQL\_C\_INTERVAL\_DAY\_TO\_SECOND SQL\_C\_INTERVAL\_HOUR\_TO\_MINUTE SQL\_C\_INTERVAL\_HOUR\_TO\_SECOND | Whole part of number truncated | Undefined | Undefined | 22015 |
+
+Footnote [c] (SQL to C: Numeric), verbatim:
+
+> This conversion is supported only for the exact numeric data types
+> (SQL\_DECIMAL, SQL\_NUMERIC, SQL\_TINYINT, SQL\_SMALLINT, SQL\_INTEGER, and
+> SQL\_BIGINT). It is not supported for the approximate numeric data types
+> (SQL\_REAL, SQL\_FLOAT, or SQL\_DOUBLE).
+
+Required-support rule and unsupported pair (Converting Data from SQL to C Data
+Types), verbatim:
+
+> The tables in the following sections describe how the driver or data source
+> converts data retrieved from the data source; drivers are required to support
+> conversions to all ODBC C data types from the ODBC SQL data types that they
+> support.
+
+> If the *TargetType* argument in *SQLBindCol* or *SQLGetData* contains an
+> identifier for an ODBC C data type not shown in the table for a given ODBC
+> SQL data type, *SQLFetch*, *SQLFetchScroll*, or *SQLGetData* returns SQLSTATE
+> 07006 (Restricted data type attribute violation).
+
+SQLSTATE definitions (SQLGetData), verbatim:
+
+> 07006 | Restricted data type attribute violation | The data value of a column
+> in the result set cannot be converted to the C data type specified by the
+> argument *TargetType*.
+
+> 22015 | Interval field overflow | Assigning from an exact numeric or interval
+> SQL type to an interval C type caused a loss of significant digits in the
+> leading field. When returning data to an interval C type, there was no
+> representation of the value of the SQL type in the interval C type.
+
+Year-Month intervals (SQL to C: Year-Month Intervals). Its SQL data types are
+interval types (`SQL_INTERVAL_MONTH`, `SQL_INTERVAL_YEAR`,
+`SQL_INTERVAL_YEAR_TO_MONTH`); footnote [a] is:
+
+> A year-month interval SQL type can be converted to any year-month interval C
+> type.
+
+Day-Time intervals (SQL to C: Day-Time Intervals) has the same shape; footnote
+[a] is:
+
+> A day-time interval SQL type can be converted to any day-time interval C
+> type.
+
+All day-time C interval types row, verbatim:
+
+| C type identifier | Test | \**TargetValuePtr* | \**StrLen\_or\_IndPtr* | SQLSTATE |
+| --- | --- | --- | --- | --- |
+| All day-time C interval types | Trailing fields portion not truncated Trailing fields portion truncated Leading precision of target is not big enough to hold data from source | Data Truncated data Undefined | Length of data Length of data Undefined | n/a 01S07 22015 |
+
+Neither interval page defines a conversion from an exact numeric source; both
+convert from an interval SQL type.
+
+C interval structure (C Interval Structure). The multi-field type codes are
+`SQL_IS_YEAR_TO_MONTH = 7` through `SQL_IS_MINUTE_TO_SECOND = 13`; the struct and
+the `interval_sign` rule are digested in the single-field section above.
+Relevant verbatim text:
+
+> The *interval\_type* field of the SQL\_INTERVAL\_STRUCT indicates to the
+> application what structure is held in the union and also what members of the
+> structure are relevant.
+
+Interval precision (Interval Data Type Precision), verbatim:
+
+> The leading field of an interval is a signed numeric. The maximum number of
+> digits for the leading field is determined by a quantity called *interval
+> leading precision,* which is a part of the data type declaration. For
+> example, the declaration: INTERVAL HOUR(5) TO MINUTE has an interval leading
+> precision of 5; the HOUR field can take values from -99999 through 99999.
+
+> The SQL\_DESC\_DATETIME\_INTERVAL\_PRECISION field is automatically set to the
+> default interval leading precision of 2, and the SQL\_DESC\_PRECISION field is
+> automatically set to the default interval seconds precision of 6.
+
+`SQLGetData` defaults (Overriding Default Leading and Seconds Precision):
+
+> If the application calls **SQLGetData** to return data into a datetime or
+> interval C type, the default interval leading precision and interval seconds
+> precision are used.
+
+### Frozen decision
+
+Exact numeric (`SQL_DECIMAL`, `SQL_NUMERIC`, `SQL_TINYINT`, `SQL_SMALLINT`,
+`SQL_INTEGER`, `SQL_BIGINT`) → any of the seven multi-field interval C targets is
+`SQL_ERROR`/`07006` (Restricted data type attribute violation) with no output:
+no byte layout is written and `*StrLen\_or\_IndPtr*` is left untouched
+(`Undefined` in the table). This is a fixed rule for every value; no scalar is
+decomposed into fields. `SQL_C_INTERVAL_MINUTE_TO_SECOND` reaches the same answer
+through a second, independent rule: it is not in the numeric conversion table at
+all.
+
+Reconciliation of the competing `22015` reading:
+
+- The numeric table defines a supported conversion only where it lists a success
+  outcome. The multi-field row lists one test only, "Whole part of number
+  truncated", and no "Data not truncated" row, so the reference defines no
+  successful conversion from a plain exact numeric to a multi-field interval C
+  type. `07006` is the reference's SQLSTATE for a C target with no defined
+  conversion from the SQL type.
+- `22015` is defined as an *interval field overflow* — loss of significant
+  digits *in the leading field*. That condition presupposes a conversion that
+  maps the scalar into defined fields and identifies the leading one. The
+  reference never states how a scalar splits across `YEAR`/`MONTH`,
+  `DAY`/`HOUR`/..., or which field is leading; there is no decomposition to
+  overflow. Inventing one is prohibited, so no `22015` attempt is reachable and
+  the pair is reported as `07006`. `22015`'s "no representation" sentence
+  describes a value that does not fit a *defined* interval conversion (for
+  example an out-of-range interval literal); it does not declare the pair
+  supported.
+- This answer coincides with the host's existing behavior, but the agreement is
+  not the justification — the absent success outcome and the undefined
+  decomposition are.
+
+Precedence:
+
+1. A NULL cell writes `SQL_NULL_DATA` before the type-pair check.
+2. A non-exact-numeric source (approximate `SQL_REAL`/`SQL_FLOAT`/`SQL_DOUBLE`,
+   bit, timestamp, binary) is `07006` by footnote [c] and the unsupported-pair
+   rule.
+3. A character source keeps the interval-literal parser: a valid
+   `INTERVAL '63-11' YEAR TO MONTH` literal succeeds, and an invalid or
+   mismatched one is `22018`. Only the exact-numeric source is `07006` here.
+4. Whole-part truncation (`22015`) and fractional truncation (`01S07`) are never
+   reached for a multi-field target: with no defined conversion there is no
+   attempt to overflow or truncate, so `07006` wins.
+5. `BufferLength` is ignored and no indicator is written on the error; the
+   single-field "fixed 28-byte, indicator 28" rule does not apply because there
+   is no success.
+
+### Required unit tests
+
+One line per test, in the existing `mod tests` of
+`sdk/src/odbc/convert/interval.rs` (it reworks and extends
+`numeric_to_interval_scope_guards`). The converter returns `Err`/`07006` and
+produces no `Conversion`, so the caller writes nothing.
+
+- `numeric_to_multifield_all_targets_are_07006` — `Integer(63)` to each of the
+  seven multi-field targets returns `07006` with no `Conversion`.
+- `numeric_to_multifield_exact_source_values_are_07006` — `Integer(0)`,
+  `Integer(-63)`, `Integer(100)`, `i64::MIN`, `Decimal { 0, 0 }`,
+  `Decimal { 202412, 0 }`, and `Decimal { 123456, 2 }` each to each multi-field
+  target return `07006`; even a multi-field-shaped scalar is not decomposed.
+- `numeric_to_multifield_22015_is_never_returned` — `Integer(100)` and
+  `Decimal { 123456, 2 }` (whole-part-overflow values for a single-field target)
+  to each multi-field target return `07006`, never `22015` or `01S07`.
+- `numeric_to_multifield_approximate_is_07006` — `Double(4.5)` to each
+  multi-field target returns `07006` (footnote [c]).
+- `numeric_to_multifield_minute_to_second_absent_is_07006` — `Integer(63)` to
+  `SQL_C_INTERVAL_MINUTE_TO_SECOND` returns `07006`; the type is absent from the
+  numeric table, so the "not shown in the table" rule applies.
+- `numeric_to_multifield_error_writes_nothing` — a sentinel-filled 28-byte target
+  and a sentinel indicator are byte-for-byte unchanged after each `07006`
+  (`Undefined` per the table).
+- `numeric_to_multifield_character_literal_still_parses` —
+  `text_to_fixed("INTERVAL '63-11' YEAR TO MONTH",
+  SQL_C_INTERVAL_YEAR_TO_MONTH)` and the other multi-field literals still match
+  their captured structs.
+- `numeric_to_multifield_null_is_sql_null_data` — a NULL cell to each multi-field
+  target writes `SQL_NULL_DATA` before the type-pair check.
+- `numeric_to_multifield_single_field_tests_remain_green` — the single-field
+  numeric tests (`numeric_to_interval_*`) stay green.
+
+### Expected unit-test outcomes
+
+Not replay scenarios. A `07006` row means `SQL_ERROR`/`07006` and no output; the
+target buffer and the indicator are untouched.
+
+| Unit test | Input | Target | Expected |
+|---|---|---|---|
+| `numeric_to_multifield_all_targets_are_07006` | `Integer(63)` | each of the 7 | `07006`; no output |
+| `numeric_to_multifield_exact_source_values_are_07006` | `Integer(0)`, `Integer(-63)`, `Integer(100)`, `i64::MIN`, `Decimal {0,0}`, `Decimal {202412,0}`, `Decimal {123456,2}` | each | `07006`; no output |
+| `numeric_to_multifield_22015_is_never_returned` | `Integer(100)`, `Decimal {123456,2}` | each | `07006` (not `22015`) |
+| `numeric_to_multifield_approximate_is_07006` | `Double(4.5)` | each | `07006` |
+| `numeric_to_multifield_minute_to_second_absent_is_07006` | `Integer(63)` | `SQL_C_INTERVAL_MINUTE_TO_SECOND` | `07006` |
+| `numeric_to_multifield_error_writes_nothing` | sentinels | each | buffer and indicator unchanged |
+| `numeric_to_multifield_character_literal_still_parses` | interval literals | multi-field | existing structs match |
+| `numeric_to_multifield_null_is_sql_null_data` | NULL cell | each | `SQL_NULL_DATA` |
+| `numeric_to_multifield_single_field_tests_remain_green` | single-field values | single-field | unchanged |
+
+### Replay plan
+
+- `DriverApi` methods needed: none new; this is a converter unit-test contract.
+- Replay test location and scenario filter: none. The SQL Server baseline
+  replay, the golden-set pin, `REQUIRED_SCENARIOS`, the baseline JSON, and the
+  CSVs are unaffected.
+- `PENDING_REPLAY` entries this spec adds or removes: none.
+- Classification: host-local unit-test-only; no `replay`/`portability` value is
+  added because no `ScenarioDefinition` exists.
+- Validation: `cargo test -q -p flex-odbc --lib -- odbc::convert::interval`
+  (PowerShell), plus the existing `odbc::convert` tests.
+- Close-out: the architect records any `docs/deferred.md` follow-up; the tester
+  does not edit it.
+
+### Conflicts / pending
+
+- **Residual `22015` ambiguity (architect confirm).** A stricter reading of the
+  numeric multi-field row returns `22015` for the six types it lists
+  (`MINUTE_TO_SECOND` stays `07006`), because the pair *is* shown and the row
+  names `22015`. The frozen decision returns `07006` for all seven: `22015` is a
+  field-overflow outcome, and there is no defined field decomposition to
+  overflow. No capture can disambiguate (there is no interval column). If the
+  architect rules for `22015`, this subsection, its required tests, and the
+  single-field pointer change together. **Architect decision (2026-12-15):
+  `07006` stands for all seven.** The multi-field row has no success outcome and
+  the reference defines no field decomposition, so the pair is undefined and
+  `07006` is correct; the `22015` reading is recorded and rejected as above.
+- **Six versus seven.** The SQL to C: Numeric table lists six multi-field
+  targets; `SQL_C_INTERVAL_MINUTE_TO_SECOND` is not in it. The frozen answer is
+  `07006` for all seven, so the code and tests stay uniform, but the rationales
+  differ (no success outcome vs. not shown in the table).
 
 ## SQL_TYPE_DATE and SQL_TYPE_TIME result cells (Phase 2, wire and host carriage)
 
