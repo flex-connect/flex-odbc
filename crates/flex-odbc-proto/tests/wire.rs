@@ -1,9 +1,10 @@
 //! Pins the live envelope encoding so a file split cannot change the wire.
 
 use flex_odbc_proto::{
-    CancelRequest, Cell, Column, ConnectRequest, DecimalValue, ExecDirectRequest, ExecuteRequest,
-    FreeStmtRequest, HelloResponse, OperationResponse, OperationStatus, Page, Parameter, Request,
-    Result, Row, SetEnvAttrRequest, TimestampValue, Value, request, value,
+    CancelRequest, Cell, Column, ConnectRequest, DecimalValue, EnumerateRequest, EnumerateResponse,
+    EnumerateScope, ExecDirectRequest, ExecuteRequest, FreeStmtRequest, HelloRequest,
+    HelloResponse, OperationResponse, OperationStatus, Page, Parameter, Request, Response, Result,
+    Row, SetEnvAttrRequest, TimestampValue, Value, request, response, value,
 };
 use prost::Message;
 
@@ -568,6 +569,90 @@ fn operation_response_carries_result_and_page() {
     assert_eq!(decoded, operation);
     assert_eq!(decoded.result.expect("result").columns.len(), 1);
     assert_eq!(decoded.page.expect("page").rows.len(), 1);
+}
+
+#[test]
+fn hello_request_supports_enumeration_bytes_are_pinned() {
+    // Field 12, varint: tag = (12 << 3) | 0 = 96 (0x60).
+    let request = HelloRequest {
+        supports_enumeration: true,
+        ..Default::default()
+    };
+    assert_eq!(request.encode_to_vec(), [0x60, 0x01]);
+}
+
+#[test]
+fn hello_response_supports_enumeration_bytes_are_pinned() {
+    // Field 15, varint: tag = (15 << 3) | 0 = 120 (0x78). Field 12 (0x60) stays
+    // reserved (ADR 0017 §7) and field 14 (0x70) is certificate auth.
+    let response = HelloResponse {
+        supports_enumeration: true,
+        ..Default::default()
+    };
+    let encoded = response.encode_to_vec();
+    assert_eq!(encoded, [0x78, 0x01]);
+    assert!(!encoded.contains(&0x60), "field 12 stays reserved");
+    assert!(
+        !encoded.contains(&0x70),
+        "field 14 stays the certificate-auth bit"
+    );
+}
+
+#[test]
+fn enumerate_request_and_response_round_trip() {
+    // Request.enumerate = 43: tag = (43 << 3) | 2 = 346 -> 0xDA 0x02. An empty
+    // payload still carries the tag so the oneof number is pinned.
+    let minimal = Request {
+        protocol_version: 1,
+        request_id: 1,
+        body: Some(request::Body::Enumerate(EnumerateRequest::default())),
+    };
+    assert_eq!(
+        minimal.encode_to_vec(),
+        [0x08, 0x01, 0x10, 0x01, 0xDA, 0x02, 0x00]
+    );
+
+    // Response.enumerate = 17: tag = (17 << 3) | 2 = 138 -> 0x8A 0x01.
+    let minimal = Response {
+        protocol_version: 1,
+        request_id: 1,
+        body: Some(response::Body::Enumerate(EnumerateResponse::default())),
+    };
+    assert_eq!(
+        minimal.encode_to_vec(),
+        [0x08, 0x01, 0x10, 0x01, 0x8A, 0x01, 0x00]
+    );
+
+    let request = Request {
+        protocol_version: 1,
+        request_id: 5,
+        body: Some(request::Body::Enumerate(EnumerateRequest {
+            connection_id: 42,
+            scope: EnumerateScope::Schemas as i32,
+            max_items: 0,
+        })),
+    };
+    assert_eq!(
+        Request::decode(request.encode_to_vec().as_slice()).expect("decode"),
+        request
+    );
+
+    let response = Response {
+        protocol_version: 1,
+        request_id: 5,
+        body: Some(response::Body::Enumerate(EnumerateResponse {
+            supported: true,
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            names: vec!["dbo".to_owned(), "sales".to_owned()],
+            truncated: true,
+        })),
+    };
+    assert_eq!(
+        Response::decode(response.encode_to_vec().as_slice()).expect("decode"),
+        response
+    );
 }
 
 #[test]

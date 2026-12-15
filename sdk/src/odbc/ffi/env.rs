@@ -608,6 +608,7 @@ mod tests {
                     supports_output_parameters: false,
                     supports_bookmarks: false,
                     supports_set_pos: false,
+                    supports_enumeration: false,
                     unimplemented_functions: Vec::new(),
                 }),
                 Some(request::Body::FreeEnv(_)) => {
@@ -663,6 +664,7 @@ mod tests {
                     supports_output_parameters: false,
                     supports_bookmarks: false,
                     supports_set_pos: false,
+                    supports_enumeration: false,
                     unimplemented_functions: Vec::new(),
                 }),
                 Some(request::Body::Connect(_)) if !self.reject_hello => {
@@ -853,6 +855,7 @@ mod tests {
                     supports_output_parameters: false,
                     supports_bookmarks: false,
                     supports_set_pos: false,
+                    supports_enumeration: false,
                     unimplemented_functions: Vec::new(),
                 }),
                 Some(request::Body::ExecDirect(_))

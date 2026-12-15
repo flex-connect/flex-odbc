@@ -999,6 +999,7 @@ mod tests {
                             supports_certificate_auth: caps.certificate,
                             supports_bookmarks: false,
                             supports_set_pos: false,
+                            supports_enumeration: false,
                             unimplemented_functions: Vec::new(),
                         })
                     }

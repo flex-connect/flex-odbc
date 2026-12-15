@@ -209,6 +209,8 @@ impl ResponseFactory {
             supports_certificate_auth: true,
             // The CSV backend can update, delete, and refresh a snapshot row.
             supports_set_pos: true,
+            // The sample does not serve schema enumeration (ADR 0019).
+            supports_enumeration: false,
             unimplemented_functions: UNIMPLEMENTED_FUNCTIONS
                 .iter()
                 .map(|function| (*function).to_owned())

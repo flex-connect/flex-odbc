@@ -336,6 +336,7 @@ impl SessionHandler for PerfSession {
                         supports_certificate_auth: false,
                         supports_bookmarks: false,
                         supports_set_pos: false,
+                        supports_enumeration: false,
                         unimplemented_functions: Vec::new(),
                     }),
                 ),

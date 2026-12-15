@@ -126,13 +126,13 @@ use serde::Deserialize;
 use flex_odbc_proto::{
     AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod,
     CancelResponse, Cell, CertificateStore, Column, ConnectRequest, DateValue, DecimalValue,
-    DescribeParamResponse, ExecDirectRequest, GetAttributeRequest, GetInfoResponse, HelloResponse,
-    OAuth2ExpiryMode, OAuth2Provider, OAuth2TokenResponseFields, OperationResponse,
-    OperationStatus, OutputParameter, Page, Parameter, ParameterMetadata, RefreshAuthRequest,
-    RefreshAuthResponse, Request, Response, Result as ResultMeta, Row, SetAttributeRequest,
-    SetPosOperation, SetPosRequest, TimeValue, TimestampValue, Value, attribute_response,
-    auth_material, certificate_auth, get_info_response, request, response, set_attribute_request,
-    value,
+    DescribeParamResponse, EnumerateRequest, EnumerateResponse, EnumerateScope, ExecDirectRequest,
+    GetAttributeRequest, GetInfoResponse, HelloResponse, OAuth2ExpiryMode, OAuth2Provider,
+    OAuth2TokenResponseFields, OperationResponse, OperationStatus, OutputParameter, Page,
+    Parameter, ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
+    Result as ResultMeta, Row, SetAttributeRequest, SetPosOperation, SetPosRequest, TimeValue,
+    TimestampValue, Value, attribute_response, auth_material, certificate_auth, get_info_response,
+    request, response, set_attribute_request, value,
 };
 
 const PROTOCOL_VERSION: u32 = 1;
@@ -1764,6 +1764,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::FreeCursor(_) => "free_cursor",
         request::Body::MoreResults(_) => "more_results",
         request::Body::SetPos(_) => "set_pos",
+        request::Body::Enumerate(_) => "enumerate",
         request::Body::Cancel(_) => "cancel",
     }
 }
@@ -5607,6 +5608,106 @@ fn auth_bits(mode: &str) -> (bool, bool) {
     }
 }
 
+/// Whether any enumeration fixture variable opts the mock into advertising
+/// `HelloResponse.supports_enumeration` (ADR 0019).
+fn enumeration_advertised() -> bool {
+    [
+        "MOCK_SIDECAR_ENUMERATE",
+        "MOCK_SIDECAR_ENUMERATE_SCHEMAS",
+        "MOCK_SIDECAR_ENUMERATE_UNSUPPORTED_SCOPES",
+        "MOCK_SIDECAR_ENUMERATE_FAIL_SQLSTATE",
+        "MOCK_SIDECAR_ENUMERATE_FAIL_MESSAGE",
+        "MOCK_SIDECAR_ENUMERATE_HANG_MS",
+    ]
+    .iter()
+    .any(|name| env_var(name).is_some())
+}
+
+/// The scope names the fixture recognizes in a comma-separated list.
+fn enumeration_scope(name: &str) -> Option<EnumerateScope> {
+    match name {
+        "databases" => Some(EnumerateScope::Databases),
+        "schemas" => Some(EnumerateScope::Schemas),
+        _ => None,
+    }
+}
+
+/// Answer an `EnumerateRequest` from the fixture environment (ADR 0019).
+///
+/// Unconfigured frames answer defensively; the no-probe tests never send one.
+fn enumerate_reply(request_id: u64, request: &EnumerateRequest) -> Response {
+    if let Some(hang) =
+        env_var("MOCK_SIDECAR_ENUMERATE_HANG_MS").and_then(|value| value.trim().parse::<u64>().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(hang));
+    }
+
+    let reply = if !enumeration_advertised() {
+        EnumerateResponse {
+            supported: false,
+            success: false,
+            sql_state: "HYC00".to_owned(),
+            error_message: "enumeration is not configured".to_owned(),
+            ..Default::default()
+        }
+    } else if env_list("MOCK_SIDECAR_ENUMERATE_UNSUPPORTED_SCOPES")
+        .iter()
+        .filter_map(|name| enumeration_scope(name))
+        .any(|scope| scope as i32 == request.scope)
+    {
+        EnumerateResponse {
+            supported: false,
+            success: false,
+            ..Default::default()
+        }
+    } else if env_var("MOCK_SIDECAR_ENUMERATE_FAIL_SQLSTATE").is_some()
+        || env_var("MOCK_SIDECAR_ENUMERATE_FAIL_MESSAGE").is_some()
+    {
+        EnumerateResponse {
+            supported: true,
+            success: false,
+            sql_state: env_var("MOCK_SIDECAR_ENUMERATE_FAIL_SQLSTATE").unwrap_or_default(),
+            error_message: env_var("MOCK_SIDECAR_ENUMERATE_FAIL_MESSAGE").unwrap_or_default(),
+            ..Default::default()
+        }
+    } else if request.scope == EnumerateScope::Databases as i32 {
+        enumeration_success(env_list("MOCK_SIDECAR_ENUMERATE"), request.max_items)
+    } else if request.scope == EnumerateScope::Schemas as i32 {
+        enumeration_success(
+            env_list("MOCK_SIDECAR_ENUMERATE_SCHEMAS"),
+            request.max_items,
+        )
+    } else {
+        // The host never sends UNSPECIFIED; treat any unknown scope as not
+        // offered rather than panicking on an unexpected frame.
+        EnumerateResponse {
+            supported: false,
+            success: false,
+            ..Default::default()
+        }
+    };
+
+    response(request_id, response::Body::Enumerate(reply))
+}
+
+/// A successful enumeration reply bounded by `max_items` (0 means 1,024).
+fn enumeration_success(mut names: Vec<String>, max_items: u32) -> EnumerateResponse {
+    let limit = if max_items == 0 {
+        1_024
+    } else {
+        max_items as usize
+    };
+    let truncated = names.len() > limit;
+    names.truncate(limit);
+    EnumerateResponse {
+        supported: true,
+        success: true,
+        names,
+        truncated,
+        ..Default::default()
+    }
+}
+
 /// A comma-separated `MOCK_SIDECAR_*` list: each entry trimmed, empty entries
 /// dropped, and an unset or empty variable yields an empty list.
 fn env_list(name: &str) -> Vec<String> {
@@ -6410,6 +6511,8 @@ impl MockState {
                         supports_output_parameters: mode != "no-output-parameters",
                         // Only the `set-pos` mode mutates its static snapshot.
                         supports_set_pos: mode == "set-pos",
+                        // Advertised only when a fixture variable opts in.
+                        supports_enumeration: enumeration_advertised(),
                         // Advertised only when a test opts in (ADR 0015).
                         unimplemented_functions: env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS"),
                     }),
@@ -7699,6 +7802,7 @@ impl MockState {
                     )
                 }
             }
+            request::Body::Enumerate(enumerate) => enumerate_reply(request_id, &enumerate),
             request::Body::DescribeParam(describe) => {
                 if mode == "describe-param-malformed" {
                     describe_param_malformed(request_id)

@@ -68,6 +68,10 @@ message Request {
         // decision 13). Sent only when the sidecar advertised
         // `HelloResponse.supports_set_pos`.
         SetPosRequest set_pos = 42;
+        // Database/schema name enumeration for the setup engine (ADR 0019).
+        // Sent only when the sidecar advertised
+        // `HelloResponse.supports_enumeration`.
+        EnumerateRequest enumerate = 43;
     }
 }
 
@@ -82,6 +86,8 @@ message Response {
         AuthConfigResponse auth_config = 14;
         RefreshAuthResponse refresh_auth = 15;
         AttributeResponse attribute = 16;
+        // Database/schema name enumeration for the setup engine (ADR 0019).
+        EnumerateResponse enumerate = 17;
         CancelResponse cancel = 30;
     }
 }
@@ -98,6 +104,7 @@ message HelloRequest {
     bool supports_integrated_auth = 9; // the host can send IntegratedAuth
     bool supports_bookmarks = 10; // the host can send bookmark fetches and reads Row.bookmark
     bool supports_set_pos = 11; // the host can send SetPosRequest
+    bool supports_enumeration = 12; // the host can send EnumerateRequest
     bool supports_certificate_auth = 14; // the host can send CertificateAuth
 }
 
@@ -118,6 +125,7 @@ message HelloResponse {
     reserved 12;
     repeated string unimplemented_functions = 13; // ODBC functions the sidecar does not implement (ADR 0015)
     bool supports_certificate_auth = 14; // the sidecar can load a certificate
+    bool supports_enumeration = 15; // the sidecar can answer EnumerateRequest
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).
@@ -199,4 +207,26 @@ message OperationResponse {
     optional uint64 affected_rows = 9; // rows affected by a searched DML; absent otherwise
     optional bool affected_rows_unavailable = 10; // searched DML whose count the backend cannot report
     repeated OutputParameter output_parameters = 11; // returned output/input-output values
+}
+
+// Database/schema name enumeration for the setup engine (ADR 0019).
+enum EnumerateScope {
+    ENUMERATE_SCOPE_UNSPECIFIED = 0;
+    ENUMERATE_SCOPE_DATABASES = 1;
+    ENUMERATE_SCOPE_SCHEMAS = 2;
+}
+
+message EnumerateRequest {
+    uint64 connection_id = 1; // an open connection
+    EnumerateScope scope = 2;
+    uint32 max_items = 3; // 0 means the host default (1,024)
+}
+
+message EnumerateResponse {
+    bool supported = 1;    // false: this scope is not offered
+    bool success = 2;      // meaningful only when supported
+    string sql_state = 3;  // empty on success
+    string error_message = 4;
+    repeated string names = 5; // unique, UTF-8, stable order
+    bool truncated = 6;        // more names exist beyond max_items
 }
