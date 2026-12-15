@@ -1,9 +1,9 @@
 # 0019 — Optional sidecar-backed database and schema enumeration
 
-- **Status:** Proposed (2026-12-14, task architect). The four open decisions
-  are addressed across §1–§5 as the architect's recommended resolution for
-  project-owner sign-off. No wire or implementation change lands with this ADR;
-  `docs/deferred.md` (2026-12-05) stays open as the implementation tracker.
+- **Status:** Accepted (2026-12-15, project-owner sign-off). The project owner
+  accepted the four decisions across §1–§5 and the implementation gate. No wire
+  or implementation change lands with this ADR; `docs/deferred.md` (2026-12-05)
+  stays open as the implementation tracker.
 - **Date:** 2026-12-14
 - **Deciders:** project owner (sign-off), task architect (design)
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC
@@ -61,10 +61,10 @@ change to any existing request.
 
 Both peers advertise the bit so the direction is explicit even though only the
 sidecar's bit gates the request, mirroring how the existing capability pairs
-are documented. Proposed field numbers (the implementation slice reserves
-them): `HelloRequest.supports_enumeration = 12` (1–11 are used), and
-`HelloResponse.supports_enumeration = 14` (field 12 is reserved and 13 is
-`unimplemented_functions`).
+are documented. Field numbers (the implementation slice reserves them):
+`HelloRequest.supports_enumeration = 12` (12 is the next free field), and
+`HelloResponse.supports_enumeration = 15` (field 12 is reserved, 13 is
+`unimplemented_functions`, and 14 is `supports_certificate_auth`).
 
 ### 2. A connection-scoped `enumerate` entry in the v1 envelope (open decision)
 

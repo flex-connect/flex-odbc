@@ -114,9 +114,9 @@ else, and no existing request or response is modified:
 // HelloRequest: the next free field is 12.
 bool supports_enumeration = 12;   // the host can send EnumerateRequest
 
-// HelloResponse: 12 is reserved (ADR 0017 §7) and 13 is
-// unimplemented_functions.
-bool supports_enumeration = 14;   // the sidecar can answer EnumerateRequest
+// HelloResponse: 12 is reserved (ADR 0017 §7), 13 is
+// unimplemented_functions, and 14 is supports_certificate_auth.
+bool supports_enumeration = 15;   // the sidecar can answer EnumerateRequest
 
 enum EnumerateScope {
   ENUMERATE_SCOPE_UNSPECIFIED = 0;
@@ -148,10 +148,12 @@ message EnumerateResponse {
 - The host sends `EnumerateRequest` only when the sidecar's
   `HelloResponse.supports_enumeration` is `true`. Absent is `false`; no request
   is sent and no reply is awaited.
-- Field numbers are the ADR's proposal. The proto slice reserves them and must
-  not reuse `HelloResponse` field 12 (reserved by ADR 0017 §7) or field 13
-  (`unimplemented_functions`). A collision found at implementation time returns
-  to the architect for a spec revision rather than being renumbered silently.
+- Field numbers were the ADR's proposal and are now frozen. The proto slice
+  reserves them and must not reuse `HelloResponse` field 12 (reserved by ADR
+  0017 §7), field 13 (`unimplemented_functions`), or field 14
+  (`supports_certificate_auth`). The implementation-time collision with field
+  14 was resolved by the documented revision to field 15 (owner sign-off
+  2026-12-15), not a silent renumber.
 - `ENUMERATE_SCOPE_UNSPECIFIED` is never sent by the host. A reply may never
   carry it; an unknown or unspecified scope in a reply is well-formed but
   unexpected, so it maps to `HY000` (W7, `unexpected_reply_maps_hy000`), not to
@@ -604,16 +606,17 @@ like every other request so the no-probe tests can assert a zero count.
 
 ## Conflicts / pending
 
-- The four ADR 0019 open decisions (capability negotiation, envelope placement,
-  unsupported semantics, and setup-engine versus separate service) are recorded
-  with the architect's recommended resolution and await project-owner sign-off;
-  the implementation slices should not start before that sign-off. This spec
-  freezes the recommended resolution so the implementation has a contract when
-  sign-off lands.
-- Field numbers are the ADR's proposal (see "Frozen wire contract"); the proto
-  slice reserves them and returns to the architect on a collision.
-- `HelloResponse` field 12 is reserved by ADR 0017 §7 and field 13 is
-  `unimplemented_functions`; neither is reused.
+- The project owner accepted the four ADR 0019 decisions (capability
+  negotiation, envelope placement, unsupported semantics, and setup-engine
+  versus separate service) and the implementation gate on 2026-12-15; ADR 0019
+  is Accepted. This spec freezes the accepted resolution.
+- Field numbers are frozen in "Frozen wire contract"; the proto slice reserves
+  them. The proposed `HelloResponse` field 14 collided with
+  `supports_certificate_auth`, so it was revised to field 15 with owner
+  sign-off (2026-12-15).
+- `HelloResponse` field 12 is reserved by ADR 0017 §7, field 13 is
+  `unimplemented_functions`, and field 14 is `supports_certificate_auth`; none
+  is reused.
 - No reference/capture conflict: ODBC defines no enumeration function, so ADR
   0019 governs the behavior. The 2026-12-05 `docs/deferred.md` entry stays open
   for the implementation and is not closed by this slice.
