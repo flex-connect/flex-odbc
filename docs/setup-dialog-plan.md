@@ -187,10 +187,13 @@ non-fatal fallback to free text. Rendering, saving, and connecting never depend
 on it.
 
 The provider contract above gains one optional response action, `enumerate`,
-and the request gains an `enumeration` result on re-invocation; the exact JSON
-and the bounded round-trip cap are in ADR 0019 and
-`docs/test-specs/phase-6/schema-enumeration.md`. Nothing in this section is
-implemented yet.
+and the request gains an `enumeration` result on re-invocation. The exact JSON,
+the frozen wire and provider contract, the capability-absent and failure
+outcomes, and the named host and setup-engine tests are in
+`docs/test-specs/phase-6/schema-enumeration.md`; ADR 0019 is the design record.
+Nothing in this section is implemented yet: the proto, host service, dialog
+control, provider exchange, and mock/sample support are separate slices, and
+the four ADR 0019 open decisions await project-owner sign-off.
 
 ## Registration and configuration
 
