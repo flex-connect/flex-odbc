@@ -381,7 +381,9 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --quer
 > Superseded for the C# sample (phase-0 `csharp-starter`, ADR 0015): the
 > `OdbcBackend` stack and the `--odbc` flag were removed. The C# sample is now
 > a CSV starter that answers one `customer_types` query and `HYC00` elsewhere.
-> This section remains the historical contract for the deleted backend.
+> This section remains the historical contract for the deleted backend, and the
+> `docs/deferred.md` “`--odbc` does not materialize batch result sets” gap is
+> closed with it.
 
 `OdbcBackend` runs against a real DSN and is selected with `--odbc`. It keeps
 buffered cursor state keyed by `(connection_id, statement_id)` so a result set
@@ -423,9 +425,9 @@ Cursor state and page size:
 - The reader is disposed when a page reports `has_more = false` (exhaustion),
   when a new execution replaces it, and when state is released. Disposal is
   idempotent, and no reader or buffered row survives a release.
-- This contract supersedes the open `docs/deferred.md` entry “2026-12-01 — C#
-  OdbcBackend consumes a lookahead row to set has_more”; the architect marks
-  that entry resolved.
+- This contract supersedes the `docs/deferred.md` entry “2026-12-01 — C#
+  OdbcBackend consumes a lookahead row to set has_more”; that entry is
+  resolved.
 
 ### Unit-test plan (C# xunit, no DSN)
 
@@ -592,13 +594,13 @@ Resolved by this work (mark the existing entry `resolved` in the implementing
 PR):
 
 - `docs/deferred.md` “2026-12-01 — Query tier and CSV backend are the next
-  Phase 2 work — open”: the query tier drives `query_cases()`/`compare_rows`
+  Phase 2 work — resolved”: the query tier drives `query_cases()`/`compare_rows`
   against the samples, and the samples read the fixture CSVs.
 - `docs/deferred.md` “2026-12-01 — C# OdbcBackend ExecDirect uses placeholder
-  column metadata — open”: task 2-csharp-odbc-backend-metadata maps the reader
-  schema and typed cells per “OdbcBackend metadata contract (`--odbc`)” above.
-  The `--odbc` backend was later removed by the phase-0 C# starter reduction
-  (ADR 0015), so the section is historical.
+  column metadata — resolved”: task 2-csharp-odbc-backend-metadata maps the
+  reader schema and typed cells per “OdbcBackend metadata contract (`--odbc`)”
+  above. The `--odbc` backend was later removed by the phase-0 C# starter
+  reduction (ADR 0015), so the section is historical.
 
 Not resolved:
 

@@ -2357,7 +2357,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   separate deviation above; the default-value rule is the item below.
 - Needed: none for this slice.
 
-### 2026-12-02 — Character StringLengthPtr is wide bytes on the DM truncation paths — open
+### 2026-12-02 — Character StringLengthPtr is wide bytes on the DM truncation paths — resolved (2026-12-15)
 - Found by: tester, while capturing `get_info_name_truncated`,
   `get_info_buffer_length_zero`, and `get_info_null_info_value` (Phase 4)
 - Observed: SQL_DRIVER_NAME is 12 ANSI bytes ("SQLSRV32.DLL"), but the
@@ -2375,6 +2375,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   length; the fixture matches only `return`/`sql_state`, so the captured 24 is
   not pinned. The DM wide-byte artifact remains on the capture path; revisit
   only if the DM tier needs the captured value pinned.
+- Resolution: closed 2026-12-15. The host returns the reference's untruncated
+  ANSI byte count (`sdk/src/odbc/info.rs` and the `SQLGetInfo` adapter), and
+  `test-harness/tests/connection_get_info.rs` pins it for the truncation,
+  zero-buffer, and null-`InfoValuePtr` reads. The fixture matches only
+  `return`/`sql_state`, so the DM's wide-byte `StringLengthPtr` is a capture
+  artifact, never the host expectation.
 
 ## SQLColumns (Phase 4)
 
@@ -2526,6 +2532,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: implement the `SQLExecute` no-page 0 rule and update the
   CLAUDE.md/ADR 0003 non-query wording to distinguish the direct (-1) and
   prepared (0) paths.
+- Resolution: closed 2026-12-15. The `SQLExecute` no-page rule (`0`) is
+  implemented, and ADR 0003 section 6 distinguishes the direct `SQLExecDirect`
+  non-query (`-1`) from the prepared `SQLExecute` non-query (`0`); `CLAUDE.md`
+  carries no row-count wording to update.
 
 ## Driver Manager compatibility (DM tier)
 
@@ -3205,7 +3215,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   replayed for it, so it stays out of the golden replay. Documented so a later
   host decision starts from the general rule.
 
-### 2026-12-12 — SQLPutData after a SQL_NULL_DATA chunk: HY020 vs SQL_NEED_DATA — open (capture deviation)
+### 2026-12-12 — SQLPutData after a SQL_NULL_DATA chunk: HY020 vs SQL_NEED_DATA — resolved (capture deviation; scenario stays PENDING_REPLAY)
 - Found by: tester, while writing the Phase 3 data-at-execution spec
 - Observed: after a first `SQLPutData` with `SQL_NULL_DATA` for a character
   data-at-execution parameter, a second `SQLPutData` with data returns
@@ -3221,6 +3231,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `PENDING_REPLAY` because the captured oracle is `SQL_NEED_DATA`; the host
   returns `HY020` and the replay entry records the deviation
   (`docs/test-specs/phase-3/sql-param-data-put-data.md`).
+- Resolution: closed 2026-12-15. The host returns `HY020` for data after a
+  `SQL_NULL_DATA` chunk (`ConvertError::concatenate_null` in
+  `sdk/src/odbc/convert/mod.rs`, reached from the `SQLPutData` handler in
+  `sdk/src/odbc/ffi/statement.rs`). The captured `SQL_NEED_DATA` stays a
+  permanent capture deviation: `put_data_null_then_data` remains
+  `PENDING_REPLAY` in `docs/test-specs/phase-3/sql-param-data-put-data.md`.
 
 ### 2026-12-12 — `.claude/rules/odbc-behavior.md` still describes data-at-execution as `HYC00` — open (lane documentation lock)
 - Found by: coder, while implementing `SQLParamData`/`SQLPutData`
@@ -3397,7 +3413,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLMoreResults (Phase 2)
 
-### 2026-12-11 — SQLRowCount after a zero-row intermediate searched DML returns SQL_SUCCESS/0, not SQL_NO_DATA — open (deviation)
+### 2026-12-11 — SQLRowCount after a zero-row intermediate searched DML returns SQL_SUCCESS/0, not SQL_NO_DATA — resolved (deviation; scenario stays PENDING_REPLAY)
 - Found by: tester, while capturing `more_results_zero_row_searched_dml` (Phase 2)
 - Observed: the batch `select ...; update customers set name = name where 1 = 0;
   select ...` captured through SQLSRV32. `SQLMoreResults` stepping onto the
@@ -3413,8 +3429,16 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `PENDING_REPLAY` with this reason and never asserts the captured
   `SQL_SUCCESS`/0 as the host expectation. Revisit only if the reference or a
   later driver changes.
+- Resolution: closed 2026-12-15. `SQLMoreResults` marks a row-count-only
+  result whose count is 0 as a zero-row searched DML
+  (`Statement::mark_more_results_count` in `sdk/src/odbc/handles/statement.rs`),
+  and `SQLRowCount` then returns the reference's `SQL_NO_DATA` with no
+  diagnostic (`Statement::row_count_no_data` in the `SQLRowCount` adapter,
+  `sdk/src/odbc/ffi/statement.rs`). The captured `SQL_SUCCESS`/0 stays a
+  permanent capture deviation, so the scenario remains `PENDING_REPLAY` in
+  `docs/test-specs/phase-2/sql-more-results.md`.
 
-### 2026-12-11 — C# `--odbc` sample backend does not materialize batch result sets — open (sample gap)
+### 2026-12-11 — C# `--odbc` sample backend does not materialize batch result sets — resolved (sample removed)
 - Found by: reviewer, while reviewing the SQLMoreResults slice
 - Observed: `samples/csharp-sample/src/Backend/OdbcBackend.cs` retains no
   `OdbcDataReader` across execute/fetch, so its `more_results` reply is always
@@ -3427,6 +3451,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   test exercises a live ODBC provider in this repository (`OdbcBackendTests`
   covers only allocation and rejection paths and `--odbc` needs a provider
   DSN), so the gap is documented rather than implemented untested.
+- Resolution: closed 2026-12-15. The `OdbcBackend` and the `--odbc` flag were
+  removed by the phase-0 `csharp-starter` reduction (ADR 0015), so there is no
+  backend left to materialize batch results. `samples/csharp-sample/src/Backend`
+  holds only the CSV backend, and `--odbc` is now a usage error
+  (`samples/csharp-sample/test/Server/GrpcServerTests.cs` asserts
+  `unknown flag: --odbc`). `docs/test-specs/phase-2/query-tier.md` marks the
+  `--odbc` contracts historical.
 
 ### 2026-12-11 — `.claude/rules` SQLMoreResults and batch text is stale — resolved (documentation follow-up)
 - Found by: reviewer, while reviewing the SQLMoreResults slice

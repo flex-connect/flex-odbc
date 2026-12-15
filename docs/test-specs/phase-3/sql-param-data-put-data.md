@@ -327,11 +327,10 @@ in `ScenarioContext.cs` (`ParamData`, `ParamDataNullOutput`, `PutData`,
 - **`PENDING_REPLAY` entries this spec adds:** `put_data_null_then_data`, with
   the reason "capture deviation: the second SQLPutData after a SQL_NULL_DATA
   chunk returns SQL_NEED_DATA on SQLSRV32; the reference defines HY020, which
-  the host follows (docs/deferred.md)". It must be removed when the host
-  returns `HY020` and the replay is green (the scenario will then fail against
-  the captured `SQL_NEED_DATA`; it stays pending until a re-capture or an
-  accepted deviation remains the documented oracle). All other new scenarios
-  are pending through the call-coverage rule, not an explicit entry.
+  the host follows (docs/deferred.md)". The host returns `HY020`; the scenario
+  stays pending against the captured `SQL_NEED_DATA` as the accepted capture
+  deviation until a re-capture. All other new scenarios are pending through
+  the call-coverage rule, not an explicit entry.
 - **`DriverApi` methods needed:** `param_data` (returns the token written to
   `ValuePtrPtr`), `put_data` (character/binary chunk with an explicit length or
   `SQL_NTS`, a NULL chunk, and the fixed-width form), plus the existing

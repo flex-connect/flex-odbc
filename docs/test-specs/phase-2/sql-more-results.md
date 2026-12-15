@@ -309,8 +309,9 @@ Captured (unmatched) detail:
   "after SQLMoreResults positions on a zero-row intermediate searched DML,
   SQLSRV32 reports SQLRowCount SQL_SUCCESS/0; the reference says SQL_NO_DATA,
   which the host follows (docs/deferred.md)". The coder keeps this entry when
-  `SQLMoreResults` lands (the deviation remains); the host must return
-  `SQL_NO_DATA` from `SQLRowCount` for that state, never match the capture.
+  `SQLMoreResults` lands (the deviation remains); the host returns
+  `SQL_NO_DATA` from `SQLRowCount` for that state and never matches the
+  capture, so the scenario stays pending as the accepted capture deviation.
   The other fourteen scenarios are automatic pending on the unlanded
   `SQLMoreResults` mapping and move to the golden list when the entrypoint
   lands and they replay green.
