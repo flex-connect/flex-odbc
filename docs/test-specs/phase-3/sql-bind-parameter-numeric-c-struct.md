@@ -241,6 +241,7 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-
 
 - "The tables in the following sections describe how the driver or data source converts data sent to the data source; drivers are required to support conversions from all ODBC C data types to the ODBC SQL data types that they support. For a given ODBC C data type, the first column of the table lists the legal input values of the *ParameterType* argument in **SQLBindParameter**. The second column lists the outcomes of a test that the driver performs to determine if it can convert the data. The third column lists the SQLSTATE returned for each outcome by **SQLExecDirect**, **SQLExecute**, **SQLBulkOperations**, **SQLSetPos**, or **SQLPutData**. Data is sent to the data source only if SQL\_SUCCESS is returned."
 - "If the *ParameterType* argument in **SQLBindParameter** contains the identifier of an ODBC SQL data type that is not shown in the table for a given C data type, **SQLBindParameter** returns SQLSTATE 07006 (Restricted data type attribute violation). If the *ParameterType* argument contains a driver-specific identifier and the driver does not support the conversion from the specific ODBC C data type to that driver-specific SQL data type, **SQLBindParameter** returns SQLSTATE HYC00 (Optional feature not implemented)."
+- "**Number of digits** - Number of characters used to represent a number, including the minus sign, decimal point, and exponent (if needed)."
 
 ## Known-C-type arm and value overlap
 
@@ -292,11 +293,12 @@ numeric identifiers in `sql-bind-parameter.md`.
   `SQLBindParameter` first, then
   `SQLGetStmtAttr(SQL_ATTR_APP_PARAM_DESC)` and `SQLSetDescField` of
   `SQL_DESC_TYPE = SQL_C_NUMERIC`, `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and
-  `SQL_DESC_DATA_PTR`). This host's defaults are precision 38 (the
-  `SQL_NUMERIC_STRUCT` maximum) and scale 0. The descriptor consistency check
-  validates APD precision 1..=38, scale 0..=38, and `scale <= precision`, with
-  0 = unset (the frozen phase-5 numeric bullet); an inconsistent set is
-  `HY021`. The source precision declares the value's digit count and does not
+  `SQL_DESC_DATA_PTR`). This spec freezes the conversion's unset defaults as
+  precision 38 (the `SQL_NUMERIC_STRUCT` maximum) and scale 0: a 0 precision is
+  the C API's unset value (the frozen phase-5 numeric bullet), and the
+  conversion reads it as 38. The descriptor consistency check validates APD
+  precision 1..=38, scale 0..=38, and `scale <= precision`, with 0 = unset; an
+  inconsistent set is `HY021`. The source precision declares the value's digit count and does not
   by itself reject a magnitude wider than the declaration: the reference
   defines no SQLSTATE for that, and the frozen checks are the target precision
   and the `i64` domain below.
@@ -305,11 +307,12 @@ numeric identifiers in `sql-bind-parameter.md`.
   a decimal point with exactly `scale` fractional digits when `scale > 0`
   (trailing zeros kept; a leading "0." when the value is below 1 in magnitude,
   for example `0.50`), and no exponent. Scale 0 renders no decimal point. The
-  reference's character row says "Number of digits"; the host reads that test
-  as the rendered text length — the already-frozen 2.x numeric-identifiers
-  rendered-text rule — so the minus sign and the decimal point count (bytes for
-  ANSI, characters for wide). That is a host reading of the test, not a second
-  reference rule.
+  reference's character row tests "Number of digits", and the same Converting
+  Data from C to SQL Data Types page defines it as "Number of characters used
+  to represent a number, including the minus sign, decimal point, and exponent
+  (if needed)." The minus sign and the decimal point therefore count in the
+  rendered text length (bytes for ANSI, characters for wide); this host renders
+  no exponent, so the count is minus sign + digits + decimal point.
 - **Target precision and scale.** `ColumnSize` sets the IPD
   `SQL_DESC_PRECISION` for `SQL_DECIMAL`/`SQL_NUMERIC` (and
   `SQL_FLOAT`/`SQL_REAL`/`SQL_DOUBLE`); `DecimalDigits` sets the IPD
@@ -318,8 +321,12 @@ numeric identifiers in `sql-bind-parameter.md`.
   the integer types and `SQL_BIT`, the target type's own range governs and both
   arguments are ignored. A target precision of 0 is the host's "no
   target-precision limit" value, consistent with the existing exact-numeric
-  path: a mapped `ColumnSize` or `DecimalDigits` outside the data source's
-  range is `HY104`; an ignored value is not validated.
+  path: per the frozen phase-3 validation scope, `HY104` applies only to a
+  mapped value the IPD field cannot represent (a `ColumnSize` that does not fit
+  the descriptor's `SQLLEN`) or to a negative `DecimalDigits`. The 38-digit
+  bound is the APD source-precision rule (phase 5), not a bound on a mapped IPD
+  `ColumnSize`, so 39 for an exact-numeric target binds `SQL_SUCCESS`. An
+  ignored value is not validated.
 - **Magnitude and representable domain.** The magnitude is a 16-byte
   little-endian unsigned integer (up to 2^128 - 1). This host's exact-decimal
   wire value (`DecimalValue`) is a 64-bit signed unscaled integer, so a
@@ -336,9 +343,11 @@ numeric identifiers in `sql-bind-parameter.md`.
   a data-at-execution marker, or `SQL_DEFAULT_PARAM`. `SQL_NULL_DATA` is a NULL
   parameter with no buffer read (a null `ParameterValuePtr` is permitted).
   Data-at-execution is an input mode: at the final `SQLParamData` the assembled
-  19 bytes enter the same family check and conversion, with no new rule.
-  `SQL_DEFAULT_PARAM` is the existing `07S01`. `BufferLength` is ignored; the
-  buffer is assumed to be the C type's size.
+  19 bytes enter the same family check and decoder, so the follow-up must add a
+  `SQL_C_NUMERIC` arm to `input_from_bytes` (today that path answers `HYC00`,
+  as data-at-execution input is not implemented at all). `SQL_DEFAULT_PARAM` is
+  the existing `07S01`. `BufferLength` is ignored; the buffer is assumed to be
+  the C type's size.
 
 ## Pair matrix and SQLSTATE precedence
 
@@ -349,7 +358,7 @@ one row applies per target.
 | --- | --- | --- | --- |
 | `SQL_CHAR`/`SQL_VARCHAR`/`SQL_LONGVARCHAR`, `SQL_WCHAR`/`SQL_WVARCHAR`/`SQL_WLONGVARCHAR` | Number of digits <= Column byte length / characters <= Column character length; longer is `22001` | rendered text length <= `ColumnSize` (bytes for ANSI, characters for wide): n/a; longer: `22001` | reachable; the minus sign and decimal point count |
 | `SQL_DECIMAL`/`SQL_NUMERIC`/`SQL_TINYINT`/`SQL_SMALLINT`/`SQL_INTEGER`/`SQL_BIGINT` | without truncation or with fractional truncation: n/a; truncation of whole digits: `22003` | no truncation, or only zero fractional digits discarded: n/a; any NONZERO fractional digit discarded: `SQL_SUCCESS_WITH_INFO`/`01S07` (footnote [b] optional warning, host chooses it); whole-digit/precision loss or outside the target's range: `22003` | reachable |
-| `SQL_REAL`/`SQL_FLOAT`/`SQL_DOUBLE` | within range: n/a; outside range: `22003` | within range: n/a; `22003` is unreachable because the 128-bit magnitude always fits a `double`'s range | the `22003` row is unreachable; rounding is not "outside the range" |
+| `SQL_REAL`/`SQL_FLOAT`/`SQL_DOUBLE` | within range: n/a; outside range: `22003` | within range: n/a; `22003` is unreachable: decision (f)'s `i64` domain bound rejects any wider magnitude first, and the `i64` range fits all three approximate types (including `SQL_REAL`'s `f32`) | the `22003` row is unreachable; rounding is not "outside the range" |
 | `SQL_BIT` | 0 or 1: n/a; > 0 and < 2 and != 1: `22001`; < 0 or >= 2: `22003` | 0 or 1: n/a; a fractional value such as 1.5: `22001`; < 0 or >= 2: `22003` | reachable (unlike the integral C sources, a fractional value reaches the `22001` row) |
 | `SQL_INTERVAL_YEAR`/`MONTH`/`DAY`/`HOUR`/`MINUTE`/`SECOND` (footnote [a]) | not truncated: n/a; truncated: `22015` | defined by the reference for exact numeric C types, but this host's frozen matrix defers every exact-numeric-to-single-field-interval pair to `HYC00` | reachable; `HYC00` is the frozen host deferral, not the reference state |
 | A multi-field interval target | outside the table (footnote [a]) | `07006` | reachable |
@@ -357,14 +366,18 @@ one row applies per target.
 
 Precedence, in order:
 
-1. **Family check.** An undefined pair is `07006`; a defined pair the host
+1. **Indicator read.** The indicator is read first. `SQL_DEFAULT_PARAM` is
+   `07S01` before the family check (the existing `read_input` order); a
+   data-at-execution marker is `HYC00` today and, once implemented, defers to
+   the final `SQLParamData`.
+2. **Family check.** An undefined pair is `07006`; a defined pair the host
    defers is `HYC00`. `HYC00` is only the frozen single-field interval
-   deferral, never a substitute for `07006`.
-2. **NULL / data-at-execution / length handling.** `SQL_NULL_DATA` is a NULL
-   parameter; a data-at-execution marker defers to the final `SQLParamData`;
-   every other indicator is ignored and 19 bytes are read; `SQL_DEFAULT_PARAM`
-   is `07S01`.
-3. **Value states.** `01S07` (nonzero fractional truncation), `22001`
+   deferral, never a substitute for `07006`. This check also precedes the NULL
+   value: `SQL_NULL_DATA` suppresses the buffer read, but an undefined pair is
+   still `07006`.
+3. **NULL and length handling.** `SQL_NULL_DATA` is a NULL parameter; every
+   other indicator is ignored and 19 bytes are read.
+4. **Value states.** `01S07` (nonzero fractional truncation), `22001`
    (character over-length or the BIT fractional row), `22003` (whole-digit
    loss, out-of-range, or the driver's `i64` domain bound).
 
@@ -442,7 +455,7 @@ red today because `SourceFamily::Numeric` defers every defined pair to
 | execute with `SQL_NULL_DATA` | `SQL_SUCCESS`; NULL parameter | — | `StrLen_or_IndPtr` bullet; `ParameterValuePtr` may be null |
 | execute with `SQL_DEFAULT_PARAM` | `SQL_ERROR` | `07S01` | existing frozen rule |
 | `SQLSetDescField(APD, SQL_DESC_DATA_PTR)` with precision > 38, scale > 38, scale > precision, or negative | `SQL_ERROR` | `HY021` | SQLSetDescField consistency check; frozen phase-5 numeric bullet |
-| `SQLBindParameter` with a mapped `ColumnSize` > 38 or an out-of-range `DecimalDigits` for `SQL_NUMERIC`/`SQL_DECIMAL` | `SQL_ERROR` | `HY104` | SQLBindParameter `HY104` |
+| `SQLBindParameter` with a mapped `ColumnSize` of 39 for `SQL_NUMERIC` (bind only), or a negative `DecimalDigits` for `SQL_NUMERIC`/`SQL_DECIMAL` | 39: `SQL_SUCCESS`; negative: `SQL_ERROR` | 39: —; negative: `HY104` | frozen phase-3 validation scope: `HY104` is IPD representability, not a 38 bound on a mapped `ColumnSize` |
 
 ## Host-local unit-test contract
 
@@ -463,6 +476,7 @@ value. The 16-byte magnitude is `value.to_le_bytes()` for a `u128` in bytes
 | `numeric_struct_uses_the_apd_scale` | the same 19 bytes decoded with APD scale 0 and with 2 | scale 0 and scale 2 respectively |
 | `numeric_struct_reads_nineteen_bytes_whatever_the_indicator` | a binding with indicator 0 and a 19-byte buffer | the same decoded value (the reader ignores the indicator) |
 | `numeric_struct_source_precision_and_scale_come_from_the_apd` | an APD record with `SQL_DESC_PRECISION` 38 / `SQL_DESC_SCALE` 2 overrides, then unset | effective 38/2, then the host default 38/0 |
+| `numeric_struct_decodes_assembled_data_at_execution_bytes` | the data-at-execution decode of the 19 struct bytes with source scale 2 | `Ok`; the same decoded value (the assembled path shares the decoder) |
 
 The existing `binary_decimal` path (`SQL_C_BINARY` to `SQL_DECIMAL`) reads the
 struct's scale byte 1; the `SQL_C_NUMERIC` input decoder must share the 16-byte
@@ -472,7 +486,10 @@ little-endian magnitude read but take its scale from the APD, so
 APD overrides must be threaded from the descriptor record into the execution
 snapshot (today `ParameterBinding` carries only `ColumnSize`/`DecimalDigits`,
 which the reference maps to the IPD); the source precision and scale are new
-inputs to the conversion.
+inputs to the conversion. The follow-up also adds the `SQL_C_NUMERIC` arm to
+`input_from_bytes`; data-at-execution input is `HYC00` host-wide today, so this
+contract adds no execute case for it, and the decoder unit test keeps the
+follow-up from leaving the assembled path unsupported.
 
 ## Replay plan
 
@@ -506,15 +523,18 @@ inputs to the conversion.
   `SQL_SUCCESS_WITH_INFO`/`01S07` where the case expects it) plus
   `assert_one_row`. The exact-fraction and default-scale cases assert no
   `01S07`.
-- **Mock observability:** the mock report records the request
-  (`request exec_direct` and `exec_direct <connection> <statement> batch=N`) but
-  not the substituted literal. `SQL_SUCCESS` plus one row proves the converted
-  `Cell` reached the mock and routed: the host sends the value as the SQL
-  type's family variant (`DecimalValue` for decimal/numeric, `Integer` for the
-  integer types, `Text` for character, `Double` for approximate, `Bit` for
-  bit), the mock substitutes it into the query, and the modeled
-  `nullable_value` query answers one row. The exact source scale is pinned by the unit tests above, not by the
-  mock text. No mock logging change is part of this fixture.
+- **Mock observability:** the mock report records the request and, for a
+  single statement, the parameter-substituted SQL
+  (`exec_direct <connection> <statement> static_cursor=... row_limit=...
+  <substituted SQL>`); a multi-statement batch line prints `batch=N` instead.
+  `SQL_SUCCESS` plus one row proves the converted `Cell` reached the mock and
+  routed: the host sends the value as the SQL type's family variant
+  (`DecimalValue` for decimal/numeric, `Integer` for the integer types, `Text`
+  for character, `Double` for approximate, `Bit` for bit), the mock substitutes
+  it into the query, and the modeled `nullable_value` query answers one row. A
+  success case may additionally assert the substituted literal in
+  `config.reported()` to pin the rendered text and source scale. No mock
+  logging change is part of this fixture.
 - **Validation:** after the follow-up,
   `cargo test -q -p flex-odbc-test-harness --test statement_parameter_conversions -- --test-threads=1`
   and `cargo test -q -p flex-odbc --lib` (PowerShell). This fixture changes no
@@ -582,5 +602,5 @@ KB222831 on input precision/scale, and the KB sample's obsolete sign comment
 versus footnote [g] and the KB's 3.5 note — are resolved in "Resolved
 decisions", not left open. No SQL Server capture exists or is wanted: the
 capture tool never executes parameterized statements, so the Microsoft
-reference is the sole oracle. The mock-report observability limit is a test
-assertion detail, not a reference conflict.
+reference is the sole oracle. Mock-report observability is a test assertion
+detail, not a reference conflict.
