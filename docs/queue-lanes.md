@@ -243,7 +243,7 @@ hand-edit:
   `claimed_at`;
 - `-Status` shows the claimed task with its lane, attempt count, and last
   error. Restarting the lane with `scripts/start-lanes.ps1`, or waiting for an
-  already-running lane's 30-second idle poll, applies the reset; a task left
+  already-running lane's 10-second idle poll, applies the reset; a task left
   `blocked` is retried with `-Unblock <id>`.
 
 ## Commands
@@ -989,7 +989,7 @@ freshly fetched `origin/main`.
 
 ## Delivery overlap
 
-The runner polls the task record every 15 seconds during the architect's run.
+The runner polls the task record every 10 seconds during the architect's run.
 When the record reaches `stage: implemented`, the runner pushes the branch and
 opens (or finds) the PR itself, records `pr` and a `pr-submitted` event, and
 leaves the stage at `implemented`. Review then runs while CI works, instead of
