@@ -2,11 +2,13 @@
 //!
 //! `SQL_C_TYPE_TIMESTAMP` is the 16-byte `SQL_TIMESTAMP_STRUCT`
 //! (`i16 year, u16 month/day/hour/minute/second, u32 nanoseconds`),
-//! `SQL_C_TYPE_DATE` is 6 bytes, and `SQL_C_TYPE_TIME` is 6 bytes. Fixed C
-//! targets ignore `BufferLength`; the indicator is the struct size. The
-//! timestamp struct carries nanoseconds unchanged; the date struct discards a
-//! nonzero time and the time struct discards a nonzero fraction, each with
-//! `01S07`.
+//! `SQL_C_TYPE_DATE` is 6 bytes, and `SQL_C_TYPE_TIME` is 6 bytes. The ODBC 2.x
+//! `SQL_C_DATE`/`SQL_C_TIME`/`SQL_C_TIMESTAMP` identifiers select the same
+//! structures; the output converter normalizes them to the `SQL_C_TYPE_*`
+//! forms before calling these helpers. Fixed C targets ignore `BufferLength`;
+//! the indicator is the struct size. The timestamp struct carries nanoseconds
+//! unchanged; the date struct discards a nonzero time and the time struct
+//! discards a nonzero fraction, each with `01S07`.
 
 use flex_odbc_proto::{DateValue, TimeValue, TimestampValue};
 

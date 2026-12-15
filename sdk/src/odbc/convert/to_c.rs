@@ -8,11 +8,16 @@
 //! `SQL_C_BINARY` exposes every represented source family as a canonical
 //! little-endian image: a character source as its ANSI or UTF-16LE text bytes,
 //! exact numeric at its natural width or as exact-scale decimal text,
-//! approximate numeric as IEEE-754, bit as one byte, and temporal as the
-//! `SQL_C_TYPE_*` C struct. A character source returns the full image and the
-//! entrypoint applies `BufferLength` with `01004`; every other family rejects
-//! an undersized buffer here with `22003`. A binary source keeps its variable
-//! length, and a GUID column its 16-byte `SQLGUID` form.
+//! approximate numeric as IEEE-754, bit as one byte, and temporal as a
+//! date/time/timestamp C struct. A character source returns the full image and
+//! the entrypoint applies `BufferLength` with `01004`; every other family
+//! rejects an undersized buffer here with `22003`. A binary source keeps its
+//! variable length, and a GUID column its 16-byte `SQLGUID` form.
+//!
+//! The ODBC 2.x C datetime identifiers (`SQL_C_DATE`/`SQL_C_TIME`/
+//! `SQL_C_TIMESTAMP`) denote the same structures as their ODBC 3.x
+//! `SQL_C_TYPE_*` counterparts, so they are normalized before dispatch and
+//! follow the identical conversion rows, warnings, and SQLSTATEs.
 //!
 //! Character targets apply the ODBC buffer-length rules here
 //! (whole-digit loss for numeric sources and a too-short GUID form are
@@ -28,22 +33,22 @@ use super::numeric;
 use super::temporal;
 use super::text::{self, CharacterSource};
 use super::types::{
-    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT,
-    SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID, SQL_C_INTERVAL_DAY, SQL_C_INTERVAL_DAY_TO_HOUR,
-    SQL_C_INTERVAL_DAY_TO_MINUTE, SQL_C_INTERVAL_DAY_TO_SECOND, SQL_C_INTERVAL_HOUR,
-    SQL_C_INTERVAL_HOUR_TO_MINUTE, SQL_C_INTERVAL_HOUR_TO_SECOND, SQL_C_INTERVAL_MINUTE,
-    SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_MONTH, SQL_C_INTERVAL_SECOND,
-    SQL_C_INTERVAL_YEAR, SQL_C_INTERVAL_YEAR_TO_MONTH, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG,
-    SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP,
-    SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_GUID, SQL_INTEGER,
-    SQL_INTERVAL_DAY, SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_DAY_TO_MINUTE,
-    SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR, SQL_INTERVAL_HOUR_TO_MINUTE,
-    SQL_INTERVAL_HOUR_TO_SECOND, SQL_INTERVAL_MINUTE, SQL_INTERVAL_MINUTE_TO_SECOND,
-    SQL_INTERVAL_MONTH, SQL_INTERVAL_SECOND, SQL_INTERVAL_YEAR, SQL_INTERVAL_YEAR_TO_MONTH,
-    SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME,
-    SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY,
-    SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, c_type_size, is_character_c_type,
-    is_known_c_type,
+    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DATE,
+    SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID, SQL_C_INTERVAL_DAY,
+    SQL_C_INTERVAL_DAY_TO_HOUR, SQL_C_INTERVAL_DAY_TO_MINUTE, SQL_C_INTERVAL_DAY_TO_SECOND,
+    SQL_C_INTERVAL_HOUR, SQL_C_INTERVAL_HOUR_TO_MINUTE, SQL_C_INTERVAL_HOUR_TO_SECOND,
+    SQL_C_INTERVAL_MINUTE, SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_MONTH,
+    SQL_C_INTERVAL_SECOND, SQL_C_INTERVAL_YEAR, SQL_C_INTERVAL_YEAR_TO_MONTH, SQL_C_NUMERIC,
+    SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TIME, SQL_C_TIMESTAMP,
+    SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR, SQL_CHAR, SQL_DATE,
+    SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_GUID, SQL_INTEGER, SQL_INTERVAL_DAY,
+    SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_DAY_TO_MINUTE, SQL_INTERVAL_DAY_TO_SECOND,
+    SQL_INTERVAL_HOUR, SQL_INTERVAL_HOUR_TO_MINUTE, SQL_INTERVAL_HOUR_TO_SECOND,
+    SQL_INTERVAL_MINUTE, SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_MONTH, SQL_INTERVAL_SECOND,
+    SQL_INTERVAL_YEAR, SQL_INTERVAL_YEAR_TO_MONTH, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC,
+    SQL_REAL, SQL_SMALLINT, SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME,
+    SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
+    c_type_size, is_character_c_type, is_known_c_type,
 };
 use super::value::SqlValue;
 
@@ -74,6 +79,10 @@ pub struct Conversion {
 /// `buffer_length` is the caller's `BufferLength` in bytes. It is ignored for
 /// fixed-size targets and used for the character range rules, including the
 /// GUID source's fixed form, and the binary target's length.
+///
+/// The ODBC 2.x `SQL_C_DATE`/`SQL_C_TIME`/`SQL_C_TIMESTAMP` identifiers select
+/// the same structures as `SQL_C_TYPE_DATE`/`SQL_C_TYPE_TIME`/
+/// `SQL_C_TYPE_TIMESTAMP` and follow the same conversion rows.
 pub fn convert(
     value: &SqlValue,
     column: &Column,
@@ -91,7 +100,7 @@ pub fn convert(
             ))
         })?
     } else {
-        target_type
+        temporal_target_alias(target_type)
     };
 
     if is_character_c_type(target) {
@@ -109,6 +118,18 @@ pub fn convert(
             debug_assert!(c_type_size(target).is_some());
             convert_fixed(value, target)
         }
+    }
+}
+
+/// Normalize the ODBC 2.x C datetime identifiers to their ODBC 3.x
+/// `SQL_C_TYPE_*` counterparts, which select the same C structures. Every
+/// other identifier is returned unchanged.
+fn temporal_target_alias(c_type: i16) -> i16 {
+    match c_type {
+        SQL_C_DATE => SQL_C_TYPE_DATE,
+        SQL_C_TIME => SQL_C_TYPE_TIME,
+        SQL_C_TIMESTAMP => SQL_C_TYPE_TIMESTAMP,
+        other => other,
     }
 }
 
@@ -482,10 +503,12 @@ mod tests {
     use super::*;
     use crate::odbc::convert::SqlValue;
     use crate::odbc::convert::types::{
-        SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID,
-        SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC, SQL_C_SLONG,
-        SQL_C_STINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
-        SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_YEAR,
+        SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DATE, SQL_C_DEFAULT, SQL_C_DOUBLE,
+        SQL_C_FLOAT, SQL_C_GUID, SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_YEAR,
+        SQL_C_NUMERIC, SQL_C_SLONG, SQL_C_STINYINT, SQL_C_TIME, SQL_C_TIMESTAMP, SQL_C_TYPE_DATE,
+        SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR, SQL_DOUBLE, SQL_INTEGER,
+        SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_YEAR, SQL_TYPE_DATE,
+        SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARCHAR, c_type_size, is_known_c_type,
     };
 
     fn column(type_code: i16, decimal_digits: i32) -> Column {
@@ -1339,5 +1362,327 @@ mod tests {
         );
         assert_eq!(&bytes[6..12], &[0x0a, 0x00, 0x1e, 0x00, 0, 0]);
         assert_eq!(&bytes[12..], &[0, 0, 0, 0]);
+    }
+
+    fn fixed(conversion: &Conversion) -> &[u8] {
+        match &conversion.data {
+            TargetData::Fixed(bytes) => bytes,
+            other => panic!("expected a fixed target, got {other:?}"),
+        }
+    }
+
+    fn date_image(date: (i32, u32, u32)) -> Vec<u8> {
+        let (year, month, day) = date;
+        let mut image = Vec::with_capacity(6);
+        image.extend_from_slice(&(year as i16).to_le_bytes());
+        image.extend_from_slice(&(month as u16).to_le_bytes());
+        image.extend_from_slice(&(day as u16).to_le_bytes());
+        image
+    }
+
+    /// A time-only value converted to a timestamp target reads the clock, so
+    /// the 2.x and 3.x calls may legitimately straddle midnight; the date
+    /// prefix must be one of the two observed dates and everything else must
+    /// match.
+    fn assert_same_current_date(
+        aliased: &Conversion,
+        typed: &Conversion,
+        before: (i32, u32, u32),
+        after: (i32, u32, u32),
+    ) {
+        assert_eq!(aliased.warning, typed.warning);
+        let aliased = fixed(aliased);
+        let typed = fixed(typed);
+        assert_eq!(aliased.len(), 16);
+        assert_eq!(typed.len(), 16);
+        assert_eq!(&aliased[6..], &typed[6..]);
+        for bytes in [aliased, typed] {
+            assert!(
+                bytes[..6] == date_image(before)[..] || bytes[..6] == date_image(after)[..],
+                "date prefix {:?} is neither {before:?} nor {after:?}",
+                &bytes[..6]
+            );
+        }
+    }
+
+    #[test]
+    fn twodigit_date_target_aliases_type_date() {
+        let value = SqlValue::Date(date());
+        let col = column(SQL_TYPE_DATE, 0);
+        let aliased = convert(&value, &col, SQL_C_DATE, 0).unwrap();
+        let typed = convert(&value, &col, SQL_C_TYPE_DATE, 0).unwrap();
+        assert_eq!(aliased, typed);
+        assert_eq!(aliased.warning, None);
+        assert_eq!(
+            aliased.data,
+            TargetData::Fixed(vec![0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00])
+        );
+
+        let time = SqlValue::Time(time(0));
+        let time_col = column(SQL_TYPE_TIME, 0);
+        let aliased = convert(&time, &time_col, SQL_C_DATE, 0)
+            .unwrap_err()
+            .sql_state;
+        assert_eq!(aliased, "07006");
+        assert_eq!(
+            aliased,
+            convert(&time, &time_col, SQL_C_TYPE_DATE, 0)
+                .unwrap_err()
+                .sql_state
+        );
+    }
+
+    #[test]
+    fn twodigit_time_target_aliases_type_time() {
+        let value = SqlValue::Time(time(0));
+        let col = column(SQL_TYPE_TIME, 0);
+        let aliased = convert(&value, &col, SQL_C_TIME, 0).unwrap();
+        let typed = convert(&value, &col, SQL_C_TYPE_TIME, 0).unwrap();
+        assert_eq!(aliased, typed);
+        assert_eq!(aliased.warning, None);
+        assert_eq!(
+            aliased.data,
+            TargetData::Fixed(vec![0x0a, 0x00, 0x1e, 0x00, 0, 0])
+        );
+
+        let fractional = SqlValue::Time(time(123_456_700));
+        let fractional_col = column(SQL_TYPE_TIME, 7);
+        let aliased = convert(&fractional, &fractional_col, SQL_C_TIME, 0).unwrap();
+        let typed = convert(&fractional, &fractional_col, SQL_C_TYPE_TIME, 0).unwrap();
+        assert_eq!(aliased, typed);
+        assert_eq!(aliased.warning, Some("01S07"));
+        assert_eq!(
+            aliased.data,
+            TargetData::Fixed(vec![0x0a, 0x00, 0x1e, 0x00, 0, 0])
+        );
+
+        let date_value = SqlValue::Date(date());
+        let date_col = column(SQL_TYPE_DATE, 0);
+        assert_eq!(
+            convert(&date_value, &date_col, SQL_C_TIME, 0)
+                .unwrap_err()
+                .sql_state,
+            "07006"
+        );
+        assert_eq!(
+            convert(&date_value, &date_col, SQL_C_TYPE_TIME, 0)
+                .unwrap_err()
+                .sql_state,
+            "07006"
+        );
+    }
+
+    #[test]
+    fn twodigit_timestamp_target_aliases_type_timestamp() {
+        let value = SqlValue::Timestamp(timestamp());
+        let col = column(SQL_TYPE_TIMESTAMP, 0);
+        let aliased = convert(&value, &col, SQL_C_TIMESTAMP, 0).unwrap();
+        let typed = convert(&value, &col, SQL_C_TYPE_TIMESTAMP, 0).unwrap();
+        assert_eq!(aliased, typed);
+        assert_eq!(aliased.warning, None);
+        assert_eq!(
+            aliased.data,
+            TargetData::Fixed(vec![
+                0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0x0a, 0x00, 0x1e, 0x00, 0, 0, 0, 0, 0, 0
+            ])
+        );
+
+        let date_value = SqlValue::Date(date());
+        let date_col = column(SQL_TYPE_DATE, 0);
+        let aliased = convert(&date_value, &date_col, SQL_C_TIMESTAMP, 0).unwrap();
+        let typed = convert(&date_value, &date_col, SQL_C_TYPE_TIMESTAMP, 0).unwrap();
+        assert_eq!(aliased, typed);
+        assert_eq!(aliased.warning, None);
+        assert_eq!(
+            aliased.data,
+            TargetData::Fixed(vec![
+                0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ])
+        );
+
+        let time_value = SqlValue::Time(time(123_456_700));
+        let time_col = column(SQL_TYPE_TIME, 7);
+        let before = crate::odbc::convert::parameter::current_date();
+        let aliased = convert(&time_value, &time_col, SQL_C_TIMESTAMP, 0).unwrap();
+        let typed = convert(&time_value, &time_col, SQL_C_TYPE_TIMESTAMP, 0).unwrap();
+        let after = crate::odbc::convert::parameter::current_date();
+        assert_same_current_date(&aliased, &typed, before, after);
+        assert_eq!(&fixed(&aliased)[12..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn twodigit_targets_from_timestamp_truncate_like_type_targets() {
+        let whole = SqlValue::Timestamp(timestamp());
+        let col = column(SQL_TYPE_TIMESTAMP, 0);
+        let aliased = convert(&whole, &col, SQL_C_DATE, 0).unwrap();
+        let typed = convert(&whole, &col, SQL_C_TYPE_DATE, 0).unwrap();
+        assert_eq!(aliased, typed);
+        assert_eq!(aliased.warning, Some("01S07"));
+        assert_eq!(
+            aliased.data,
+            TargetData::Fixed(vec![0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00])
+        );
+
+        let mut fractional = timestamp();
+        fractional.nanosecond = 123_456_789;
+        let fractional_value = SqlValue::Timestamp(fractional);
+        let aliased = convert(&fractional_value, &col, SQL_C_TIME, 0).unwrap();
+        let typed = convert(&fractional_value, &col, SQL_C_TYPE_TIME, 0).unwrap();
+        assert_eq!(aliased, typed);
+        assert_eq!(aliased.warning, Some("01S07"));
+        assert_eq!(
+            aliased.data,
+            TargetData::Fixed(vec![0x0a, 0x00, 0x1e, 0x00, 0, 0])
+        );
+
+        let aliased = convert(&whole, &col, SQL_C_TIMESTAMP, 0).unwrap();
+        let typed = convert(&whole, &col, SQL_C_TYPE_TIMESTAMP, 0).unwrap();
+        assert_eq!(aliased, typed);
+        assert_eq!(aliased.warning, None);
+        assert_eq!(
+            aliased.data,
+            TargetData::Fixed(vec![
+                0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0x0a, 0x00, 0x1e, 0x00, 0, 0, 0, 0, 0, 0
+            ])
+        );
+    }
+
+    #[test]
+    fn twodigit_targets_from_text_parse_like_type_targets() {
+        let col = column(SQL_VARCHAR, 0);
+        let cases = [
+            (
+                "2023-01-15",
+                SQL_C_DATE,
+                SQL_C_TYPE_DATE,
+                vec![0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00],
+            ),
+            (
+                "10:30:00",
+                SQL_C_TIME,
+                SQL_C_TYPE_TIME,
+                vec![0x0a, 0x00, 0x1e, 0x00, 0, 0],
+            ),
+            (
+                "2023-01-15 10:30:00",
+                SQL_C_TIMESTAMP,
+                SQL_C_TYPE_TIMESTAMP,
+                vec![
+                    0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0x0a, 0x00, 0x1e, 0x00, 0, 0, 0, 0, 0, 0,
+                ],
+            ),
+        ];
+        for (text_value, two, three, expected) in cases {
+            let value = SqlValue::Text(text_value.to_owned());
+            let aliased = convert(&value, &col, two, 0).unwrap();
+            let typed = convert(&value, &col, three, 0).unwrap();
+            assert_eq!(aliased, typed, "{text_value}");
+            assert_eq!(aliased.warning, None, "{text_value}");
+            assert_eq!(aliased.data, TargetData::Fixed(expected), "{text_value}");
+        }
+
+        for target in [SQL_C_DATE, SQL_C_TIME, SQL_C_TIMESTAMP] {
+            assert_eq!(
+                convert(&SqlValue::Text("not a date".to_owned()), &col, target, 0)
+                    .unwrap_err()
+                    .sql_state,
+                "22007",
+                "target {target}"
+            );
+        }
+        assert_eq!(
+            convert(&SqlValue::Text("10:30:00".to_owned()), &col, SQL_C_DATE, 0)
+                .unwrap_err()
+                .sql_state,
+            "22018"
+        );
+        assert_eq!(
+            convert(
+                &SqlValue::Text("2023-01-15".to_owned()),
+                &col,
+                SQL_C_TIME,
+                0
+            )
+            .unwrap_err()
+            .sql_state,
+            "22018"
+        );
+    }
+
+    #[test]
+    fn twodigit_targets_reject_undefined_pairs_with_07006() {
+        let date_value = SqlValue::Date(date());
+        let time_value = SqlValue::Time(time(0));
+        for (value, sql_type, two, three) in [
+            (&date_value, SQL_TYPE_DATE, SQL_C_TIME, SQL_C_TYPE_TIME),
+            (&time_value, SQL_TYPE_TIME, SQL_C_DATE, SQL_C_TYPE_DATE),
+        ] {
+            let col = column(sql_type, 0);
+            let aliased = convert(value, &col, two, 0).unwrap_err().sql_state;
+            assert_eq!(aliased, "07006", "SQL type {sql_type} target {two}");
+            assert_eq!(
+                aliased,
+                convert(value, &col, three, 0).unwrap_err().sql_state
+            );
+        }
+
+        let integer = SqlValue::Integer(1);
+        let double = SqlValue::Double(1.5);
+        let bit = SqlValue::Bit(true);
+        for (value, sql_type) in [
+            (&integer, SQL_INTEGER),
+            (&double, SQL_DOUBLE),
+            (&bit, SQL_BIT),
+        ] {
+            let col = column(sql_type, 0);
+            for (two, three) in [
+                (SQL_C_DATE, SQL_C_TYPE_DATE),
+                (SQL_C_TIME, SQL_C_TYPE_TIME),
+                (SQL_C_TIMESTAMP, SQL_C_TYPE_TIMESTAMP),
+            ] {
+                let aliased = convert(value, &col, two, 0).unwrap_err().sql_state;
+                assert_eq!(aliased, "07006", "SQL type {sql_type} target {two}");
+                assert_eq!(
+                    aliased,
+                    convert(value, &col, three, 0).unwrap_err().sql_state
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn twodigit_fixed_targets_ignore_buffer_length() {
+        let cases = [
+            (SqlValue::Date(date()), SQL_TYPE_DATE, SQL_C_DATE, 6),
+            (SqlValue::Time(time(0)), SQL_TYPE_TIME, SQL_C_TIME, 6),
+            (
+                SqlValue::Timestamp(timestamp()),
+                SQL_TYPE_TIMESTAMP,
+                SQL_C_TIMESTAMP,
+                16,
+            ),
+        ];
+        for (value, sql_type, target, size) in cases {
+            let conversion = convert(&value, &column(sql_type, 0), target, 0).unwrap();
+            assert_eq!(conversion.warning, None);
+            assert_eq!(fixed(&conversion).len(), size, "target {target}");
+            assert_eq!(c_type_size(target), Some(size), "target {target}");
+        }
+    }
+
+    #[test]
+    fn twodigit_identifiers_stay_known_and_outside_id_is_hy003() {
+        for c_type in [SQL_C_DATE, SQL_C_TIME, SQL_C_TIMESTAMP] {
+            assert!(is_known_c_type(c_type), "C type {c_type}");
+        }
+        for target in [4, 5, 94] {
+            assert_eq!(
+                convert(&SqlValue::Integer(1), &column(SQL_INTEGER, 0), target, 64)
+                    .unwrap_err()
+                    .sql_state,
+                "HY003",
+                "C type {target}"
+            );
+        }
     }
 }

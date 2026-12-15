@@ -2964,7 +2964,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   separate fix PR across the parameter conversion paths (D4, a pre-existing
   defect gets its own change).
 
-### 2026-12-15 — ODBC 2.x C identifiers bind but the SQL-to-C output path does not alias them — open
+### 2026-12-15 — ODBC 2.x C identifiers bind but the SQL-to-C output path does not alias them — resolved (task `2-sql-get-data-2x-c-ids`)
 - Found by: reviewer, on `3-sql-bind-parameter-input-conversion`
 - Observed: `SQL_C_DATE` (9), `SQL_C_TIME` (10), and `SQL_C_TIMESTAMP` (11)
   are now in the shared `is_known_c_type`, so `SQLBindCol`, `SQLGetData`, and an
@@ -2979,6 +2979,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   output-conversion slice. That aliasing is a separate change (D18, one function
   per PR); the input matrix here does not change and `is_known_c_type` stays
   as-is.
+- Resolved: `sdk/src/odbc/convert/to_c.rs` normalizes 9/10/11 to 91/92/93
+  before dispatch, so `SQLGetData`, the `SQLBindCol`/`SQLFetch` write-back, and
+  output-parameter write-back share the same 6/6/16 layouts, conversion rows,
+  and SQLSTATEs as the 3.x identifiers. `is_known_c_type` and the input matrix
+  are unchanged (spec section "ODBC 2.x datetime C identifiers
+  (SQL_C_DATE/TIME/TIMESTAMP) (Phase 2, host-local)").
 
 ### 2026-12-02 — Bound parameter values are not sent at execute — resolved
 - Found by: architect, while completing the Phase 3 host-local slice
