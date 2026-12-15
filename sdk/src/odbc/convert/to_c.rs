@@ -171,7 +171,9 @@ fn convert_binary(
         | SqlValue::Decimal { .. }
         | SqlValue::Double(_)
         | SqlValue::Bit(_)
-        | SqlValue::Timestamp(_) => {
+        | SqlValue::Timestamp(_)
+        | SqlValue::Date(_)
+        | SqlValue::Time(_) => {
             return Err(ConvertError::unsupported(format!(
                 "Optional feature not implemented: SQL data to SQL_C_BINARY from {}",
                 source_name(value)
@@ -251,6 +253,8 @@ fn source_name(value: &SqlValue) -> &'static str {
         SqlValue::Bit(_) => "a bit",
         SqlValue::Text(_) => "character data",
         SqlValue::Timestamp(_) => "a timestamp",
+        SqlValue::Date(_) => "a date",
+        SqlValue::Time(_) => "a time",
         SqlValue::Binary(_) => "binary data",
     }
 }
@@ -267,6 +271,8 @@ fn convert_fixed(value: &SqlValue, target: i16) -> Result<Conversion, ConvertErr
         SqlValue::Double(double) => numeric::double_to_fixed(*double, target),
         SqlValue::Bit(bit) => numeric::bit_to_fixed(*bit, target),
         SqlValue::Timestamp(timestamp) => temporal::timestamp_to_fixed(timestamp, target),
+        SqlValue::Date(date) => temporal::date_to_fixed(date, target),
+        SqlValue::Time(time) => temporal::time_to_fixed(time, target),
         SqlValue::Text(text) => {
             if is_temporal_c_type(target) {
                 temporal::text_to_fixed(text, target)
@@ -322,6 +328,22 @@ fn convert_character(
                 ));
             }
         }
+        CharacterSource::Date => {
+            // The whole date form is 10 characters plus the terminator.
+            if units < 11 {
+                return Err(ConvertError::out_of_range(
+                    "Numeric value out of range: the buffer cannot hold the date",
+                ));
+            }
+        }
+        CharacterSource::Time => {
+            // The whole time form is 8 characters plus the terminator.
+            if units < 9 {
+                return Err(ConvertError::out_of_range(
+                    "Numeric value out of range: the buffer cannot hold the time",
+                ));
+            }
+        }
         CharacterSource::Guid => {
             // The canonical GUID form is 36 characters plus the terminator.
             if units < 37 {
@@ -345,7 +367,7 @@ fn convert_character(
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::{Column, TimestampValue};
+    use flex_odbc_proto::{Column, DateValue, TimeValue, TimestampValue};
 
     use super::*;
     use crate::odbc::convert::SqlValue;
@@ -374,6 +396,23 @@ mod tests {
             minute: 30,
             second: 0,
             nanosecond: 0,
+        }
+    }
+
+    fn date() -> DateValue {
+        DateValue {
+            year: 2023,
+            month: 1,
+            day: 15,
+        }
+    }
+
+    fn time(nanosecond: u32) -> TimeValue {
+        TimeValue {
+            hour: 10,
+            minute: 30,
+            second: 0,
+            nanosecond,
         }
     }
 
@@ -807,5 +846,195 @@ mod tests {
                 0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
             ])
         );
+    }
+
+    #[test]
+    fn date_source_converts_to_date_timestamp_and_character() {
+        let value = SqlValue::Date(date());
+        let col = column(91, 0);
+
+        let date_target = convert(&value, &col, SQL_C_TYPE_DATE, 0).unwrap();
+        assert_eq!(date_target.warning, None);
+        assert_eq!(
+            date_target.data,
+            TargetData::Fixed(vec![0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00])
+        );
+
+        let timestamp_target = convert(&value, &col, SQL_C_TYPE_TIMESTAMP, 0).unwrap();
+        assert_eq!(timestamp_target.warning, None);
+        assert_eq!(
+            timestamp_target.data,
+            TargetData::Fixed(vec![
+                0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ])
+        );
+
+        assert_eq!(
+            text(convert(&value, &col, SQL_C_CHAR, 64).unwrap()),
+            "2023-01-15"
+        );
+        assert_eq!(
+            text(convert(&value, &col, SQL_C_WCHAR, 22).unwrap()),
+            "2023-01-15"
+        );
+    }
+
+    #[test]
+    fn date_character_buffer_below_eleven_units_is_22003() {
+        let value = SqlValue::Date(date());
+        let col = column(91, 0);
+        for buffer in [0, 1, 10] {
+            assert_eq!(
+                convert(&value, &col, SQL_C_CHAR, buffer)
+                    .unwrap_err()
+                    .sql_state,
+                "22003",
+                "buffer {buffer}"
+            );
+        }
+        // Wide: 11 SQLWCHAR units is 22 bytes.
+        assert_eq!(
+            convert(&value, &col, SQL_C_WCHAR, 20)
+                .unwrap_err()
+                .sql_state,
+            "22003"
+        );
+        assert!(convert(&value, &col, SQL_C_WCHAR, 22).is_ok());
+    }
+
+    #[test]
+    fn date_to_time_numeric_or_binary_follows_the_matrix() {
+        let value = SqlValue::Date(date());
+        let col = column(91, 0);
+        for target in [
+            SQL_C_TYPE_TIME,
+            SQL_C_SLONG,
+            SQL_C_DOUBLE,
+            SQL_C_FLOAT,
+            SQL_C_BIT,
+        ] {
+            assert_eq!(
+                convert(&value, &col, target, 0).unwrap_err().sql_state,
+                "07006",
+                "target {target}"
+            );
+        }
+        assert_eq!(
+            convert(&value, &col, SQL_C_BINARY, 0)
+                .unwrap_err()
+                .sql_state,
+            "HYC00"
+        );
+    }
+
+    #[test]
+    fn time_source_converts_to_time_and_character() {
+        let value = SqlValue::Time(time(0));
+        let col = column(92, 0);
+
+        let time_target = convert(&value, &col, SQL_C_TYPE_TIME, 0).unwrap();
+        assert_eq!(time_target.warning, None);
+        assert_eq!(
+            time_target.data,
+            TargetData::Fixed(vec![0x0a, 0x00, 0x1e, 0x00, 0, 0])
+        );
+
+        assert_eq!(
+            text(convert(&value, &col, SQL_C_CHAR, 64).unwrap()),
+            "10:30:00"
+        );
+    }
+
+    #[test]
+    fn fractional_time_to_time_struct_warns_01s07() {
+        let value = SqlValue::Time(time(123_456_700));
+        let conversion = convert(&value, &column(92, 7), SQL_C_TYPE_TIME, 0).unwrap();
+        assert_eq!(conversion.warning, Some("01S07"));
+        assert_eq!(
+            conversion.data,
+            TargetData::Fixed(vec![0x0a, 0x00, 0x1e, 0x00, 0, 0])
+        );
+    }
+
+    #[test]
+    fn fractional_time_character_uses_the_column_scale() {
+        let value = SqlValue::Time(time(123_456_700));
+        assert_eq!(
+            text(convert(&value, &column(92, 7), SQL_C_CHAR, 64).unwrap()),
+            "10:30:00.1234567"
+        );
+        assert_eq!(
+            text(convert(&value, &column(92, 0), SQL_C_CHAR, 64).unwrap()),
+            "10:30:00"
+        );
+    }
+
+    #[test]
+    fn time_character_buffer_below_nine_units_is_22003() {
+        let value = SqlValue::Time(time(0));
+        let col = column(92, 0);
+        for buffer in [0, 1, 8] {
+            assert_eq!(
+                convert(&value, &col, SQL_C_CHAR, buffer)
+                    .unwrap_err()
+                    .sql_state,
+                "22003",
+                "buffer {buffer}"
+            );
+        }
+        assert!(convert(&value, &col, SQL_C_CHAR, 9).is_ok());
+    }
+
+    #[test]
+    fn time_to_date_numeric_or_binary_follows_the_matrix() {
+        let value = SqlValue::Time(time(0));
+        let col = column(92, 0);
+        for target in [
+            SQL_C_TYPE_DATE,
+            SQL_C_SLONG,
+            SQL_C_DOUBLE,
+            SQL_C_FLOAT,
+            SQL_C_BIT,
+        ] {
+            assert_eq!(
+                convert(&value, &col, target, 0).unwrap_err().sql_state,
+                "07006",
+                "target {target}"
+            );
+        }
+        assert_eq!(
+            convert(&value, &col, SQL_C_BINARY, 0)
+                .unwrap_err()
+                .sql_state,
+            "HYC00"
+        );
+    }
+
+    #[test]
+    fn time_to_timestamp_uses_the_current_date() {
+        use crate::odbc::convert::parameter::current_date;
+        let value = SqlValue::Time(time(123_456_700));
+        let before = current_date();
+        let conversion = convert(&value, &column(92, 7), SQL_C_TYPE_TIMESTAMP, 0).unwrap();
+        let after = current_date();
+        assert_eq!(conversion.warning, None);
+        let TargetData::Fixed(bytes) = conversion.data else {
+            panic!("expected a fixed timestamp");
+        };
+        let prefix = &bytes[..6];
+        let date_prefix = |date: (i32, u32, u32)| {
+            let (year, month, day) = date;
+            let mut prefix = Vec::with_capacity(6);
+            prefix.extend_from_slice(&(year as i16).to_le_bytes());
+            prefix.extend_from_slice(&(month as u16).to_le_bytes());
+            prefix.extend_from_slice(&(day as u16).to_le_bytes());
+            prefix
+        };
+        assert!(
+            prefix == &date_prefix(before)[..] || prefix == &date_prefix(after)[..],
+            "date prefix {prefix:?} is neither {before:?} nor {after:?}"
+        );
+        assert_eq!(&bytes[6..12], &[0x0a, 0x00, 0x1e, 0x00, 0, 0]);
+        assert_eq!(&bytes[12..], &[0, 0, 0, 0]);
     }
 }

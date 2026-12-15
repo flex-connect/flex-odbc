@@ -23,6 +23,12 @@ public sealed interface DataCell {
     record TimestampCell(TimestampValue value) implements DataCell {
     }
 
+    record DateCell(DateValue value) implements DataCell {
+    }
+
+    record TimeCell(TimeValue value) implements DataCell {
+    }
+
     record BinaryCell(byte[] value) implements DataCell {
     }
 
@@ -50,6 +56,14 @@ public sealed interface DataCell {
 
     static DataCell timestamp(TimestampValue value) {
         return new TimestampCell(value);
+    }
+
+    static DataCell date(DateValue value) {
+        return new DateCell(value);
+    }
+
+    static DataCell time(TimeValue value) {
+        return new TimeCell(value);
     }
 
     static DataCell binary(byte[] value) {

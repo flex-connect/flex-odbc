@@ -17,6 +17,7 @@ import dev.flexconnect.odbc.model.Customer;
 import dev.flexconnect.odbc.model.DataCell;
 import dev.flexconnect.odbc.model.DataPage;
 import dev.flexconnect.odbc.model.DataRow;
+import dev.flexconnect.odbc.model.DateValue;
 import dev.flexconnect.odbc.model.DecimalValue;
 import dev.flexconnect.odbc.model.EscapeCatalog;
 import dev.flexconnect.odbc.model.ForeignKeyCatalog;
@@ -43,6 +44,7 @@ import dev.flexconnect.odbc.model.TableCatalog;
 import dev.flexconnect.odbc.model.TableFilters;
 import dev.flexconnect.odbc.model.TablePrivilegeFilters;
 import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
+import dev.flexconnect.odbc.model.TimeValue;
 import dev.flexconnect.odbc.model.TimestampValue;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import java.math.BigDecimal;
@@ -54,7 +56,9 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
@@ -362,9 +366,10 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
         List<ColumnSpec> columns = new ArrayList<>(count);
         for (int index = 1; index <= count; index++) {
             int typeCode = wireType(meta.getColumnType(index));
-            int decimalDigits = typeCode == 3
-                ? Math.max(0, Math.min(38, meta.getScale(index)))
-                : 0;
+            int decimalDigits = switch (typeCode) {
+                case 3, 91, 92 -> Math.max(0, Math.min(38, meta.getScale(index)));
+                default -> 0;
+            };
             columns.add(new ColumnSpec(
                 meta.getColumnLabel(index),
                 typeCode,
@@ -392,6 +397,8 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             case Types.LONGVARCHAR -> -1;
             case Types.BINARY -> -2;
             case Types.VARBINARY -> -3;
+            case Types.DATE -> 91;
+            case Types.TIME -> 92;
             case Types.TIMESTAMP -> 93;
             default -> throw new BackendException(
                 "HY000", "unsupported result type " + jdbcType);
@@ -435,6 +442,10 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                 return DataCell.text(value.toString());
             case 93:
                 return DataCell.timestamp(toTimestamp(value));
+            case 91:
+                return DataCell.date(toDate(value));
+            case 92:
+                return DataCell.time(toTime(value));
             case -2:
             case -3:
             case -11:
@@ -459,6 +470,27 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             return toTimestamp(timestamp.toLocalDateTime());
         }
         throw new BackendException("HY000", "unsupported timestamp value");
+    }
+
+    private static DateValue toDate(Object value) throws BackendException {
+        if (value instanceof LocalDate local) {
+            return new DateValue(local.getYear(), local.getMonthValue(), local.getDayOfMonth());
+        }
+        if (value instanceof java.sql.Date date) {
+            return toDate(date.toLocalDate());
+        }
+        throw new BackendException("HY000", "unsupported date value");
+    }
+
+    private static TimeValue toTime(Object value) throws BackendException {
+        if (value instanceof LocalTime local) {
+            return new TimeValue(
+                local.getHour(), local.getMinute(), local.getSecond(), local.getNano());
+        }
+        if (value instanceof java.sql.Time time) {
+            return toTime(time.toLocalTime());
+        }
+        throw new BackendException("HY000", "unsupported time value");
     }
 
     /** A seam connection over the instance's held JDBC connection. */
@@ -673,9 +705,24 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
             List<ColumnSpec> columns = resultSchema.columns();
             List<DataCell> cells = new ArrayList<>(columns.size());
             for (int index = 0; index < columns.size(); index++) {
-                cells.add(toCell(columns.get(index), rows.getObject(index + 1)));
+                cells.add(toCell(columns.get(index), cellValue(rows, index + 1,
+                    columns.get(index).typeCode())));
             }
             return new DataRow(cells);
+        }
+
+        /**
+         * Read one cell value, asking JDBC for the temporal Java class a
+         * date/time column needs so H2 keeps the fractional seconds it stores.
+         */
+        private static Object cellValue(ResultSet rows, int index, int typeCode)
+                throws SQLException {
+            return switch (typeCode) {
+                case 91 -> rows.getObject(index, LocalDate.class);
+                case 92 -> rows.getObject(index, LocalTime.class);
+                case 93 -> rows.getObject(index, LocalDateTime.class);
+                default -> rows.getObject(index);
+            };
         }
 
         /** Read the next forward-only page from the live JDBC result set. */

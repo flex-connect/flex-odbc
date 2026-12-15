@@ -8,7 +8,7 @@
 //! nonzero time and the time struct discards a nonzero fraction, each with
 //! `01S07`.
 
-use flex_odbc_proto::TimestampValue;
+use flex_odbc_proto::{DateValue, TimeValue, TimestampValue};
 
 use super::types::{SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP};
 use super::value::valid_timestamp;
@@ -21,6 +21,77 @@ fn fixed(bytes: Vec<u8>, warning: Option<&'static str>) -> Conversion {
     }
 }
 
+fn date_bytes(year: i32, month: u32, day: u32) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(6);
+    bytes.extend_from_slice(&(year as i16).to_le_bytes());
+    bytes.extend_from_slice(&(month as u16).to_le_bytes());
+    bytes.extend_from_slice(&(day as u16).to_le_bytes());
+    bytes
+}
+
+fn timestamp_bytes(
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+    nanosecond: u32,
+) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(16);
+    bytes.extend_from_slice(&(year as i16).to_le_bytes());
+    bytes.extend_from_slice(&(month as u16).to_le_bytes());
+    bytes.extend_from_slice(&(day as u16).to_le_bytes());
+    bytes.extend_from_slice(&(hour as u16).to_le_bytes());
+    bytes.extend_from_slice(&(minute as u16).to_le_bytes());
+    bytes.extend_from_slice(&(second as u16).to_le_bytes());
+    bytes.extend_from_slice(&nanosecond.to_le_bytes());
+    bytes
+}
+
+/// Convert a date to `SQL_C_TYPE_DATE` or `SQL_C_TYPE_TIMESTAMP` (with zero
+/// time fields). Every other target has no defined conversion (`07006`).
+pub fn date_to_fixed(date: &DateValue, target: i16) -> Result<Conversion, ConvertError> {
+    match target {
+        SQL_C_TYPE_DATE => Ok(fixed(date_bytes(date.year, date.month, date.day), None)),
+        SQL_C_TYPE_TIMESTAMP => Ok(fixed(
+            timestamp_bytes(date.year, date.month, date.day, 0, 0, 0, 0),
+            None,
+        )),
+        _ => Err(ConvertError::restricted(format!(
+            "SQL date to C type {target} has no defined conversion"
+        ))),
+    }
+}
+
+/// Convert a time to `SQL_C_TYPE_TIME` (dropping a nonzero fraction with
+/// `01S07`) or `SQL_C_TYPE_TIMESTAMP` (with the current date and a zero
+/// fraction). Every other target has no defined conversion (`07006`).
+pub fn time_to_fixed(time: &TimeValue, target: i16) -> Result<Conversion, ConvertError> {
+    match target {
+        SQL_C_TYPE_TIME => {
+            let mut bytes = Vec::with_capacity(6);
+            bytes.extend_from_slice(&(time.hour as u16).to_le_bytes());
+            bytes.extend_from_slice(&(time.minute as u16).to_le_bytes());
+            bytes.extend_from_slice(&(time.second as u16).to_le_bytes());
+            Ok(fixed(
+                bytes,
+                (time.nanosecond != 0).then_some(SQL_STATE_FRACTIONAL_TRUNCATION),
+            ))
+        }
+        SQL_C_TYPE_TIMESTAMP => {
+            let (year, month, day) = super::parameter::current_date();
+            Ok(fixed(
+                timestamp_bytes(year, month, day, time.hour, time.minute, time.second, 0),
+                None,
+            ))
+        }
+        _ => Err(ConvertError::restricted(format!(
+            "SQL time to C type {target} has no defined conversion"
+        ))),
+    }
+}
+
 /// Convert a timestamp to `SQL_C_TYPE_TIMESTAMP`, `SQL_C_TYPE_DATE`, or
 /// `SQL_C_TYPE_TIME`. Any other target has no defined conversion (`07006`).
 pub fn timestamp_to_fixed(
@@ -28,28 +99,25 @@ pub fn timestamp_to_fixed(
     target: i16,
 ) -> Result<Conversion, ConvertError> {
     match target {
-        SQL_C_TYPE_TIMESTAMP => {
-            let mut bytes = Vec::with_capacity(16);
-            bytes.extend_from_slice(&(timestamp.year as i16).to_le_bytes());
-            bytes.extend_from_slice(&(timestamp.month as u16).to_le_bytes());
-            bytes.extend_from_slice(&(timestamp.day as u16).to_le_bytes());
-            bytes.extend_from_slice(&(timestamp.hour as u16).to_le_bytes());
-            bytes.extend_from_slice(&(timestamp.minute as u16).to_le_bytes());
-            bytes.extend_from_slice(&(timestamp.second as u16).to_le_bytes());
-            bytes.extend_from_slice(&timestamp.nanosecond.to_le_bytes());
-            Ok(fixed(bytes, None))
-        }
+        SQL_C_TYPE_TIMESTAMP => Ok(fixed(
+            timestamp_bytes(
+                timestamp.year,
+                timestamp.month,
+                timestamp.day,
+                timestamp.hour,
+                timestamp.minute,
+                timestamp.second,
+                timestamp.nanosecond,
+            ),
+            None,
+        )),
         SQL_C_TYPE_DATE => {
             let time_present = timestamp.hour != 0
                 || timestamp.minute != 0
                 || timestamp.second != 0
                 || timestamp.nanosecond != 0;
-            let mut bytes = Vec::with_capacity(6);
-            bytes.extend_from_slice(&(timestamp.year as i16).to_le_bytes());
-            bytes.extend_from_slice(&(timestamp.month as u16).to_le_bytes());
-            bytes.extend_from_slice(&(timestamp.day as u16).to_le_bytes());
             Ok(fixed(
-                bytes,
+                date_bytes(timestamp.year, timestamp.month, timestamp.day),
                 time_present.then_some(SQL_STATE_FRACTIONAL_TRUNCATION),
             ))
         }
@@ -265,6 +333,93 @@ mod tests {
                     .unwrap_err()
                     .sql_state,
                 "07006"
+            );
+        }
+    }
+
+    fn date() -> DateValue {
+        DateValue {
+            year: 2023,
+            month: 1,
+            day: 15,
+        }
+    }
+
+    fn time(nanosecond: u32) -> TimeValue {
+        TimeValue {
+            hour: 10,
+            minute: 30,
+            second: 0,
+            nanosecond,
+        }
+    }
+
+    #[test]
+    fn date_to_date_struct_has_no_warning() {
+        let conversion = date_to_fixed(&date(), SQL_C_TYPE_DATE).unwrap();
+        assert_eq!(conversion.warning, None);
+        assert_eq!(bytes(conversion), [0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00]);
+    }
+
+    #[test]
+    fn date_to_timestamp_zeroes_the_time() {
+        let conversion = date_to_fixed(&date(), SQL_C_TYPE_TIMESTAMP).unwrap();
+        assert_eq!(conversion.warning, None);
+        assert_eq!(
+            bytes(conversion),
+            [
+                0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ]
+        );
+    }
+
+    #[test]
+    fn date_to_time_or_numeric_is_07006() {
+        for target in [SQL_C_TYPE_TIME, -16, 8, 7, -7] {
+            assert_eq!(
+                date_to_fixed(&date(), target).unwrap_err().sql_state,
+                "07006",
+                "target {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn time_to_time_struct_drops_a_nonzero_fraction_with_01s07() {
+        let conversion = time_to_fixed(&time(0), SQL_C_TYPE_TIME).unwrap();
+        assert_eq!(conversion.warning, None);
+        assert_eq!(bytes(conversion), [0x0a, 0x00, 0x1e, 0x00, 0, 0]);
+
+        let conversion = time_to_fixed(&time(123_456_700), SQL_C_TYPE_TIME).unwrap();
+        assert_eq!(conversion.warning, Some("01S07"));
+        assert_eq!(bytes(conversion), [0x0a, 0x00, 0x1e, 0x00, 0, 0]);
+    }
+
+    #[test]
+    fn time_to_timestamp_uses_the_current_date_and_zero_fraction() {
+        // The conversion reads the clock itself, so accept the date captured
+        // on either side of the call; a midnight crossing cannot flake.
+        let before = super::super::parameter::current_date();
+        let conversion = time_to_fixed(&time(123_456_700), SQL_C_TYPE_TIMESTAMP).unwrap();
+        let after = super::super::parameter::current_date();
+        assert_eq!(conversion.warning, None);
+        let bytes = bytes(conversion);
+        let prefix = &bytes[..6];
+        assert!(
+            prefix == &date_prefix(before)[..] || prefix == &date_prefix(after)[..],
+            "date prefix {prefix:?} is neither {before:?} nor {after:?}"
+        );
+        assert_eq!(&bytes[6..12], &[0x0a, 0x00, 0x1e, 0x00, 0, 0]);
+        assert_eq!(&bytes[12..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn time_to_date_or_numeric_is_07006() {
+        for target in [SQL_C_TYPE_DATE, -16, 8, 7, -7] {
+            assert_eq!(
+                time_to_fixed(&time(0), target).unwrap_err().sql_state,
+                "07006",
+                "target {target}"
             );
         }
     }

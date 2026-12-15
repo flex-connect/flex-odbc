@@ -1,6 +1,7 @@
 use flex_odbc_proto::{
     Cell, Column, DecimalValue, Page, Result as ResultMeta, Row, TimestampValue, Value, value,
 };
+use flex_odbc_proto::{DateValue as ProtoDateValue, TimeValue as ProtoTimeValue};
 
 use crate::model::{ColumnSpec, DataCell, DataPage, DataRow, ResultSchema};
 
@@ -52,6 +53,17 @@ impl ResultProjection {
                 second: timestamp.second,
                 nanosecond: timestamp.nanosecond,
             }),
+            DataCell::Date(date) => value::Kind::Date(ProtoDateValue {
+                year: date.year,
+                month: date.month,
+                day: date.day,
+            }),
+            DataCell::Time(time) => value::Kind::Time(ProtoTimeValue {
+                hour: time.hour,
+                minute: time.minute,
+                second: time.second,
+                nanosecond: time.nanosecond,
+            }),
         }
     }
 
@@ -83,5 +95,46 @@ impl ResultProjection {
             first_row: page.first_row,
             row_count: page.row_count,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flex_odbc_proto::value;
+
+    use super::ResultProjection;
+    use crate::model::{DataCell, DateValue, TimeValue};
+
+    #[test]
+    fn projects_date_and_time_cells_to_their_wire_variants() {
+        let date = ResultProjection::cell(&DataCell::date(DateValue {
+            year: 2023,
+            month: 1,
+            day: 15,
+        }));
+        assert_eq!(
+            date.value.unwrap().kind,
+            Some(value::Kind::Date(flex_odbc_proto::DateValue {
+                year: 2023,
+                month: 1,
+                day: 15,
+            }))
+        );
+
+        let time = ResultProjection::cell(&DataCell::time(TimeValue {
+            hour: 10,
+            minute: 30,
+            second: 0,
+            nanosecond: 123_456_700,
+        }));
+        assert_eq!(
+            time.value.unwrap().kind,
+            Some(value::Kind::Time(flex_odbc_proto::TimeValue {
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 123_456_700,
+            }))
+        );
     }
 }

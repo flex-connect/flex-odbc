@@ -6,14 +6,14 @@
 //! surfaces it as `SQL_ERROR`/`HY000` rather than panicking or failing the
 //! fetch that produced the row.
 
-use flex_odbc_proto::{Cell, Column, TimestampValue, Value, value};
+use flex_odbc_proto::{Cell, Column, DateValue, TimeValue, TimestampValue, Value, value};
 
 use super::ConvertError;
 use super::types::{
     SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_CHAR, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_GUID,
     SQL_INTEGER, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT,
-    SQL_TINYINT, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR,
-    SQL_WVARCHAR,
+    SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR,
+    SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
 };
 
 /// One decoded, validated cell value.
@@ -26,6 +26,8 @@ pub enum SqlValue {
     Bit(bool),
     Text(String),
     Timestamp(TimestampValue),
+    Date(DateValue),
+    Time(TimeValue),
     Binary(Vec<u8>),
 }
 
@@ -94,6 +96,22 @@ impl SqlValue {
                 }
                 Ok(Self::Timestamp(*timestamp))
             }
+            Some(value::Kind::Date(date)) => {
+                if !valid_date(date) {
+                    return Err(ConvertError::protocol(
+                        "a date value has an invalid calendar field".to_owned(),
+                    ));
+                }
+                Ok(Self::Date(*date))
+            }
+            Some(value::Kind::Time(time)) => {
+                if !valid_time(time) {
+                    return Err(ConvertError::protocol(
+                        "a time value has an invalid clock field".to_owned(),
+                    ));
+                }
+                Ok(Self::Time(*time))
+            }
             Some(value::Kind::Binary(binary)) => Ok(Self::Binary(binary.clone())),
             None => Err(ConvertError::protocol(
                 "a non-NULL cell has no value kind".to_owned(),
@@ -126,6 +144,8 @@ impl SqlValue {
                     | SQL_WLONGVARCHAR
             ),
             Self::Timestamp(_) => type_code == SQL_TYPE_TIMESTAMP,
+            Self::Date(_) => type_code == SQL_TYPE_DATE,
+            Self::Time(_) => type_code == SQL_TYPE_TIME,
             Self::Binary(bytes) => {
                 matches!(
                     type_code,
@@ -164,6 +184,8 @@ impl SqlValue {
             Self::Bit(_) => "a bit",
             Self::Text(_) => "text",
             Self::Timestamp(_) => "a timestamp",
+            Self::Date(_) => "a date",
+            Self::Time(_) => "a time",
             Self::Binary(_) => "binary data",
         }
     }
@@ -190,6 +212,17 @@ pub(super) fn valid_timestamp(timestamp: &TimestampValue) -> bool {
         && timestamp.nanosecond <= 999_999_999
 }
 
+fn valid_date(date: &DateValue) -> bool {
+    (1..=9999).contains(&date.year)
+        && (1..=12).contains(&date.month)
+        && date.day >= 1
+        && date.day <= days_in_month(date.year, date.month)
+}
+
+fn valid_time(time: &TimeValue) -> bool {
+    time.hour <= 23 && time.minute <= 59 && time.second <= 59 && time.nanosecond <= 999_999_999
+}
+
 fn days_in_month(year: i32, month: u32) -> u32 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
@@ -206,7 +239,9 @@ fn is_leap_year(year: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::{Column, DecimalValue, TimestampValue, Value, value};
+    use flex_odbc_proto::{
+        Column, DateValue, DecimalValue, TimeValue, TimestampValue, Value, value,
+    };
 
     use super::{SqlValue, value_from_cell};
 
@@ -358,6 +393,137 @@ mod tests {
                 "{bad:?} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn validates_date_calendar_fields() {
+        let ok = DateValue {
+            year: 2024,
+            month: 2,
+            day: 29,
+        };
+        assert_eq!(
+            value_from_cell(&column(91, 0), &cell(value::Kind::Date(ok))),
+            Ok(SqlValue::Date(ok))
+        );
+
+        for bad in [
+            DateValue {
+                year: 2023,
+                month: 2,
+                day: 29,
+            },
+            DateValue {
+                year: 2023,
+                month: 13,
+                day: 1,
+            },
+            DateValue {
+                year: 2023,
+                month: 4,
+                day: 31,
+            },
+            DateValue {
+                year: 0,
+                month: 1,
+                day: 1,
+            },
+            DateValue {
+                year: 2023,
+                month: 1,
+                day: 0,
+            },
+        ] {
+            assert!(
+                value_from_cell(&column(91, 0), &cell(value::Kind::Date(bad))).is_err(),
+                "{bad:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_time_clock_fields() {
+        let ok = TimeValue {
+            hour: 23,
+            minute: 59,
+            second: 59,
+            nanosecond: 999_999_999,
+        };
+        assert_eq!(
+            value_from_cell(&column(92, 7), &cell(value::Kind::Time(ok))),
+            Ok(SqlValue::Time(ok))
+        );
+
+        for bad in [
+            TimeValue {
+                hour: 24,
+                minute: 0,
+                second: 0,
+                nanosecond: 0,
+            },
+            TimeValue {
+                hour: 0,
+                minute: 60,
+                second: 0,
+                nanosecond: 0,
+            },
+            TimeValue {
+                hour: 0,
+                minute: 0,
+                second: 60,
+                nanosecond: 0,
+            },
+            TimeValue {
+                hour: 0,
+                minute: 0,
+                second: 0,
+                nanosecond: 1_000_000_000,
+            },
+        ] {
+            assert!(
+                value_from_cell(&column(92, 7), &cell(value::Kind::Time(bad))).is_err(),
+                "{bad:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn date_and_time_belong_to_their_own_family() {
+        let date = DateValue {
+            year: 2023,
+            month: 1,
+            day: 15,
+        };
+        let time = TimeValue {
+            hour: 10,
+            minute: 30,
+            second: 0,
+            nanosecond: 0,
+        };
+        assert!(
+            value_from_cell(&column(93, 0), &cell(value::Kind::Date(date))).is_err(),
+            "a date is not a timestamp"
+        );
+        assert!(
+            value_from_cell(&column(92, 0), &cell(value::Kind::Date(date))).is_err(),
+            "a date is not a time"
+        );
+        assert!(
+            value_from_cell(&column(91, 0), &cell(value::Kind::Time(time))).is_err(),
+            "a time is not a date"
+        );
+        assert!(
+            value_from_cell(&column(93, 0), &cell(value::Kind::Time(time))).is_err(),
+            "a time is not a timestamp"
+        );
+        assert!(
+            value_from_cell(
+                &column(91, 0),
+                &cell(value::Kind::Timestamp(timestamp(2023, 1, 15, 0)))
+            )
+            .is_err(),
+            "a timestamp is not a date"
+        );
     }
 
     #[test]

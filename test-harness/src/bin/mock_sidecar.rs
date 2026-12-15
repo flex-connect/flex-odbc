@@ -125,12 +125,12 @@ use serde::Deserialize;
 
 use flex_odbc_proto::{
     AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod,
-    CancelResponse, Cell, Column, ConnectRequest, DecimalValue, DescribeParamResponse,
+    CancelResponse, Cell, Column, ConnectRequest, DateValue, DecimalValue, DescribeParamResponse,
     ExecDirectRequest, GetAttributeRequest, GetInfoResponse, HelloResponse, OAuth2ExpiryMode,
     OAuth2Provider, OAuth2TokenResponseFields, OperationResponse, OperationStatus, OutputParameter,
     Page, Parameter, ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
-    Result as ResultMeta, Row, SetAttributeRequest, SetPosOperation, SetPosRequest, TimestampValue,
-    Value, attribute_response, auth_material, get_info_response, request, response,
+    Result as ResultMeta, Row, SetAttributeRequest, SetPosOperation, SetPosRequest, TimeValue,
+    TimestampValue, Value, attribute_response, auth_material, get_info_response, request, response,
     set_attribute_request, value,
 };
 
@@ -217,6 +217,8 @@ const SQL_SCOPE_CURROW: u32 = 0;
 const SQL_PC_NOT_PSEUDO: i64 = 1;
 const SQL_WVARCHAR: i32 = -9;
 const SQL_TYPE_TIMESTAMP: i32 = 93;
+const SQL_TYPE_DATE: i32 = 91;
+const SQL_TYPE_TIME: i32 = 92;
 const SQL_DECIMAL: i32 = 3;
 const SQL_FLOAT: i32 = 6;
 const SQL_VARCHAR: i32 = 12;
@@ -1519,6 +1521,40 @@ const REPLAY_CASES: &[GoldenCase] = &[
         }],
         rows: &[&[Some("2")]],
     },
+    // The ANSI date/time sources the host normalizer forwards unchanged.
+    GoldenCase {
+        sql: "select cast('2023-01-15' as date) as d",
+        columns: &[GoldenColumn {
+            name: "d",
+            type_code: SQL_TYPE_DATE,
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: true,
+        }],
+        rows: &[&[Some("2023-01-15")]],
+    },
+    GoldenCase {
+        sql: "select cast('10:30:00' as time(0)) as t",
+        columns: &[GoldenColumn {
+            name: "t",
+            type_code: SQL_TYPE_TIME,
+            column_size: 8,
+            decimal_digits: 0,
+            nullable: true,
+        }],
+        rows: &[&[Some("10:30:00")]],
+    },
+    GoldenCase {
+        sql: "select cast('10:30:00.1234567' as time(7)) as t",
+        columns: &[GoldenColumn {
+            name: "t",
+            type_code: SQL_TYPE_TIME,
+            column_size: 16,
+            decimal_digits: 7,
+            nullable: true,
+        }],
+        rows: &[&[Some("10:30:00.1234567")]],
+    },
 ];
 
 fn normalize_sql(sql: &str) -> String {
@@ -2423,6 +2459,8 @@ fn type_name(type_code: i32) -> &'static str {
         SQL_WVARCHAR => "wvarchar",
         SQL_VARCHAR => "varchar",
         SQL_TYPE_TIMESTAMP => "timestamp",
+        SQL_TYPE_DATE => "date",
+        SQL_TYPE_TIME => "time",
         SQL_DECIMAL => "decimal",
         SQL_BIT => "bit",
         SQL_DOUBLE => "double",
@@ -2454,6 +2492,8 @@ fn buffer_length(type_code: i32, column_size: u64) -> u64 {
         SQL_DOUBLE => 8,
         SQL_FLOAT => 4,
         SQL_TYPE_TIMESTAMP => 16,
+        SQL_TYPE_DATE => 6,
+        SQL_TYPE_TIME => 6,
         SQL_DECIMAL => column_size + 2,
         SQL_WVARCHAR => column_size * 2,
         _ => column_size,
@@ -2464,15 +2504,17 @@ fn buffer_length(type_code: i32, column_size: u64) -> u64 {
 /// code, everything else reports its concise type.
 fn sql_data_type(type_code: i32) -> i32 {
     match type_code {
-        SQL_TYPE_TIMESTAMP => 9,
+        SQL_TYPE_TIMESTAMP | SQL_TYPE_DATE | SQL_TYPE_TIME => 9,
         other => other,
     }
 }
 
-/// `SQL_DATETIME_SUB`: the datetime subtype, `SQL_CODE_TIMESTAMP` (3) for a
-/// timestamp, otherwise NULL.
+/// `SQL_DATETIME_SUB`: the datetime subtype (`SQL_CODE_DATE` 1,
+/// `SQL_CODE_TIME` 2, `SQL_CODE_TIMESTAMP` 3), otherwise NULL.
 fn sql_datetime_sub(type_code: i32) -> Option<i64> {
     match type_code {
+        SQL_TYPE_DATE => Some(1),
+        SQL_TYPE_TIME => Some(2),
         SQL_TYPE_TIMESTAMP => Some(3),
         _ => None,
     }
@@ -3677,6 +3719,8 @@ fn typed_cell(type_code: i32, decimal_digits: i32, text: &str) -> Cell {
         ),
         SQL_BIT => value::Kind::Bit(matches!(text.to_ascii_lowercase().as_str(), "true" | "1")),
         SQL_TYPE_TIMESTAMP => value::Kind::Timestamp(parse_timestamp(text)),
+        SQL_TYPE_DATE => value::Kind::Date(parse_date(text)),
+        SQL_TYPE_TIME => value::Kind::Time(parse_time(text)),
         SQL_BINARY | SQL_GUID => value::Kind::Binary(parse_hex_bytes(text)),
         _ => value::Kind::Text(text.to_owned()),
     };
@@ -3767,6 +3811,32 @@ where
     field
         .parse()
         .unwrap_or_else(|error| panic!("invalid timestamp {what} {field:?}: {error}"))
+}
+
+fn parse_date(text: &str) -> DateValue {
+    let mut date = text.split('-');
+    DateValue {
+        year: parse_field(date.next(), "year"),
+        month: parse_field(date.next(), "month"),
+        day: parse_field(date.next(), "day"),
+    }
+}
+
+fn parse_time(text: &str) -> TimeValue {
+    let mut time = text.split(':');
+    let hour: u32 = parse_field(time.next(), "hour");
+    let minute: u32 = parse_field(time.next(), "minute");
+    let second_field = time.next().unwrap_or_default();
+    let (second, fraction) = second_field.split_once('.').unwrap_or((second_field, ""));
+    let second: u32 = parse_field(Some(second), "second");
+    let digits = format!("{fraction:0<9}");
+    let nanosecond: u32 = parse_field(Some(digits.get(..9).unwrap_or_default()), "nanosecond");
+    TimeValue {
+        hour,
+        minute,
+        second,
+        nanosecond,
+    }
 }
 
 fn response(request_id: u64, body: response::Body) -> Response {
@@ -4595,6 +4665,21 @@ fn parameter_literal(parameter: &Parameter) -> Result<String, (&'static str, Str
                 timestamp.hour,
                 timestamp.minute,
                 timestamp.second
+            ))
+        }
+        Some(value::Kind::Date(date)) => Ok(format!(
+            "'{:04}-{:02}-{:02}'",
+            date.year, date.month, date.day
+        )),
+        Some(value::Kind::Time(time)) => {
+            let fraction = if time.nanosecond == 0 {
+                String::new()
+            } else {
+                format!(".{:09}", time.nanosecond)
+            };
+            Ok(format!(
+                "'{:02}:{:02}:{:02}{fraction}'",
+                time.hour, time.minute, time.second
             ))
         }
         Some(value::Kind::Binary(_)) => Err((
@@ -8099,6 +8184,26 @@ mod tests {
             kind(golden_cell(&column(SQL_WVARCHAR, 0), Some("Alice"))),
             value::Kind::Text("Alice".to_owned())
         );
+        assert_eq!(
+            kind(golden_cell(&column(SQL_TYPE_DATE, 0), Some("2023-01-15"))),
+            value::Kind::Date(DateValue {
+                year: 2023,
+                month: 1,
+                day: 15,
+            })
+        );
+        assert_eq!(
+            kind(golden_cell(
+                &column(SQL_TYPE_TIME, 7),
+                Some("10:30:00.1234567")
+            )),
+            value::Kind::Time(TimeValue {
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 123_456_700,
+            })
+        );
         assert!(golden_cell(&column(SQL_INTEGER, 0), None).null);
     }
 
@@ -9434,9 +9539,9 @@ mod tests {
                 .count()
         };
         assert_eq!(count("golden."), 8, "golden pair count");
-        assert_eq!(count("replay."), 20, "replay pair count");
+        assert_eq!(count("replay."), 23, "replay pair count");
         assert_eq!(count("direct-query."), 12, "direct-query pair count");
-        assert_eq!(pairs.len(), 40, "total pair count");
+        assert_eq!(pairs.len(), 43, "total pair count");
     }
 
     #[test]

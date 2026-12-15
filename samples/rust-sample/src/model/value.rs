@@ -1,4 +1,4 @@
-use crate::model::{Decimal, Timestamp};
+use crate::model::{DateValue, Decimal, TimeValue, Timestamp};
 
 /// One result cell: a typed SQL value.
 #[derive(Debug, Clone, PartialEq)]
@@ -9,6 +9,12 @@ pub enum DataCell {
     Bit(bool),
     Text(String),
     Timestamp(Timestamp),
+    // The CSV fixture has no DATE/TIME column, so the sample never constructs
+    // these; they are the parity surface the projection and its tests cover.
+    #[allow(dead_code)]
+    Date(DateValue),
+    #[allow(dead_code)]
+    Time(TimeValue),
 }
 
 impl DataCell {
@@ -34,6 +40,16 @@ impl DataCell {
 
     pub fn timestamp(value: Timestamp) -> Self {
         Self::Timestamp(value)
+    }
+
+    #[allow(dead_code)]
+    pub fn date(value: DateValue) -> Self {
+        Self::Date(value)
+    }
+
+    #[allow(dead_code)]
+    pub fn time(value: TimeValue) -> Self {
+        Self::Time(value)
     }
 }
 
