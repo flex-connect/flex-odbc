@@ -385,6 +385,14 @@ function Get-ArchitectBlockReason($Task) {
     ''
 }
 
+# The architect's checkpoint detail opens with 'needs human input:', so
+# prefixing it again produced 'architect needs human input: needs human input:'.
+function Format-ArchitectBlockReason([string]$Detail) {
+    $question = ([string]$Detail).Trim()
+    if ($question -match '^needs human input:\s*') { return ('architect {0}' -f $question) }
+    'architect needs human input: {0}' -f $question
+}
+
 # A blocked task is still scheduler-blocked, but the display should distinguish
 # recovery-in-progress from a block that needs the operator. The persisted
 # `status` stays `blocked`; only the display string changes.
@@ -2033,7 +2041,7 @@ Create or resume the feature branch without checking out local main: git fetch o
 Publish progress after every stage transition and subagent spawn through scripts/queue-control.ps1 -Checkpoint; it also refreshes claimed_at in the same locked write.
 Checkpoint 'reviewer-done' when the reviewer returns; checkpoint 'review-fix-start' and 'review-fix-done' around any review fix, naming the fixer (task-coder or architect) and the gate result.
 If the coder raises a spec/test defect, resume task-tester; the tester may revise the spec/test code and scenarios. Commit the revised fixture, re-checkpoint 'fixture-committed', then resume the coder.
-Iteration: allow at most 3 rounds of coder<->tester spec/test revision and at most 3 rounds of coder<->reviewer finding resolution. After 3, you decide. If the decision still needs a human, checkpoint 'architect-blocked' with -Detail 'needs human input: <one-line question>' and stop; the runner turns it into an operator block.
+Iteration: allow at most 3 rounds of coder<->tester spec/test revision and at most 3 rounds of coder<->reviewer finding resolution. After 3, you decide. A correction you can make is not a human decision: a field-number collision with main, a stale field or name in the frozen spec or ADR, or another mechanical wire/doc defect is yours to resolve - resume task-tester to revise the spec/test contract and commit the revised fixture, re-checkpoint 'fixture-committed', and resume the coder; a documentation-only correction that changes no test contract you may commit yourself with the reason in -Notes. Reserve 'architect-blocked' for a genuine owner decision (an ADR sign-off, an unresolved trade-off, a spec/reference conflict): checkpoint it with -Detail 'needs human input: <one-line question>' and stop; the runner turns it into an operator block and moves the lane to its next runnable task.
 Do not write under .claude/; the harness guards it.
 Stop at stage 'reviewed'; the runner delivers (push, PR, checks, merge).
 The runner submits the PR automatically when you checkpoint stage 'implemented'; do not push or open a PR yourself.
@@ -6822,6 +6830,8 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual (Get-ArchitectBlockReason $blockedTask) 'needs a human decision on the reference conflict' 'architect-block' 'a trailing architect-blocked event carries the question'
     $normalTask = [pscustomobject]@{ progress = @([pscustomobject]@{ event = 'reviewed'; detail = 'reviewed' }) }
     Assert-TlEqual (Get-ArchitectBlockReason $normalTask) '' 'architect-block' 'a normal trailing event is not a block'
+    Assert-TlEqual (Format-ArchitectBlockReason 'needs human input: sign off the ADR') 'architect needs human input: sign off the ADR' 'architect-block' 'an already-prefixed question is not doubled'
+    Assert-TlEqual (Format-ArchitectBlockReason 'sign off the ADR') 'architect needs human input: sign off the ADR' 'architect-block' 'a bare question gets the prefix once'
     Write-Host 'PASS architect-block'
 
     # --- display-state ------------------------------------------------------
@@ -8008,7 +8018,7 @@ try {
         $after = Find-Task (Read-Queue) $task.id
         $architectBlock = if ($after) { Get-ArchitectBlockReason $after } else { '' }
         if ($architectBlock) {
-            $reason = 'architect needs human input: {0}' -f $architectBlock
+            $reason = Format-ArchitectBlockReason $architectBlock
             $lock = Enter-QueueLock
             try {
                 $queue = Read-Queue
