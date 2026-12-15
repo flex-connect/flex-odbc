@@ -456,6 +456,174 @@ Notes on the table:
   wide-entrypoint PASS line fails.
 - `test-harness/tests/dm_cli.rs` needs no new case: there is no new flag.
 
+## Cursor re-execute sequencing case
+
+Task: `6-dm-cursor-sequencing-spec`. This section extends the fixture above;
+it adds no new mode, no new flag, no capture, no baseline scenario, and no
+driver change. It drives a second `SQLExecDirect` on a statement whose cursor is
+already positioned through `odbc32.dll`, where the DM (not the direct-ABI
+tiers) screens the call. It is a follow-up to the deferred item "The DM screens
+cursor sequencing before the driver" (`docs/deferred.md`, 2026-12-02), which
+stays open until this case lands.
+
+The direct-ABI host `SQLExecDirect` does not gate on an open cursor: it replaces
+the open cursor as a close followed by a new open
+(`sdk/src/odbc/ffi/statement.rs`), pinned by `test-harness/tests/statement_attributes.rs`
+("A second SQLExecDirect while the cursor is open replaces it"). The host's
+prepared `SQLExecute` over an open cursor is the host's own `SQL_ERROR`/`24000`
+(`test-harness/tests/statement_execute.rs`), which this task does not change.
+So the DM's `24000` on a second `SQLExecDirect` is a DM-only screen that only
+the DM tier can observe.
+
+### Reference digest (verbatim)
+
+`SQLExecDirect`,
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecdirect-function?view=sql-server-ver17
+
+Returns:
+
+```text
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NEED_DATA, SQL_STILL_EXECUTING,
+SQL_ERROR, SQL_NO_DATA, SQL_INVALID_HANDLE, or SQL_PARAM_DATA_AVAILABLE.
+```
+
+SQLSTATE row used below:
+
+```text
+24000: Invalid cursor state. A cursor was positioned on the *StatementHandle*
+by SQLFetch or SQLFetchScroll. This error is returned by the Driver Manager if
+SQLFetch or SQLFetchScroll has not returned SQL_NO_DATA, and is returned by the
+driver if SQLFetch or SQLFetchScroll has returned SQL_NO_DATA. A cursor was
+open but not positioned on the *StatementHandle*. \**StatementText* contained a
+positioned update or delete statement, and the cursor was positioned before the
+start of the result set or after the end of the result set.
+```
+
+Argument rules used below:
+
+```text
+*StatementHandle* [Input] Statement handle.
+
+*StatementText* [Input] SQL statement to be executed.
+
+*TextLength* [Input] Length of *StatementText* in characters.
+```
+
+`SQLCloseCursor`,
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlclosecursor-function?view=sql-server-ver17
+
+Returns:
+
+```text
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
+```
+
+SQLSTATE row used below:
+
+```text
+24000: Invalid cursor state. No cursor was open on the *StatementHandle*. (This
+is returned only by an ODBC 3.x driver.)
+```
+
+Argument rule used below:
+
+```text
+*StatementHandle* [Input] Statement handle.
+```
+
+`SQLFetch`,
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17
+
+Returns:
+
+```text
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_STILL_EXECUTING,
+SQL_ERROR, or SQL_INVALID_HANDLE.
+```
+
+Argument rule used below:
+
+```text
+*StatementHandle* [Input] Statement handle.
+```
+
+### Scenario (one line)
+
+- `exec_direct_open_cursor_sequence`: on a statement from the lifecycle
+  connection, execute the `customer_types` case SQL (`SQL_SUCCESS`), `SQLFetch`
+  one row (`SQL_SUCCESS`, cursor still open), then a second `SQLExecDirect` on
+  the same statement (`SQL_ERROR`/`24000`, DM-screened before the driver),
+  `SQLCloseCursor` (`SQL_SUCCESS`), re-execute (`SQL_SUCCESS`), and free the
+  statement. Row content is not asserted; only cursor state is.
+
+### Harness contract
+
+- Reuse the existing `DriverManager` wrappers: `exec_direct(stmt, sql.as_bytes())`,
+  `fetch(stmt)`, `close_cursor(stmt)`, and the existing
+  `SQLFreeHandle(SQL_HANDLE_STMT)` path. Read the first diagnostic with the
+  existing `first_state` / `failure_from_diagnostic` helpers.
+- Add one check (for example `check_cursor_sequencing`) and call it from
+  `run_coverage` after the timestamp-binding case, printing
+  `PASS  query (cursor re-execute sequencing)`. The check allocates its own
+  statement from the lifecycle connection and frees it before returning; no
+  statement is live at `PASS  SQLDisconnect`.
+- Do not add a new flag, wrapper, or `scripts/` change.
+
+### Expected outcomes
+
+| # | Call | Return | SQLSTATE (first record) | State |
+|---|---|---|---|---|
+| 1 | `SQLExecDirect` (`customer_types` SQL) | `SQL_SUCCESS` | none | cursor opened, positioned before the first row |
+| 2 | `SQLFetch` | `SQL_SUCCESS` | none | cursor positioned on a row and still open (not `SQL_NO_DATA`) |
+| 3 | second `SQLExecDirect` (same statement) | `SQL_ERROR` | `24000` | DM rejects before the driver; no driver `ENTER SQLExecDirect`/`SQLExecDirectW` boundary follows in the trace |
+| 4 | `SQLCloseCursor` | `SQL_SUCCESS` | none | the failed execute left the cursor open; close releases it |
+| 5 | `SQLExecDirect` again | `SQL_SUCCESS` | none | closing the cursor permits re-execute |
+| 6 | `SQLFreeHandle(SQL_HANDLE_STMT)` | `SQL_SUCCESS` | none | statement freed; no cursor live at `PASS  SQLDisconnect` |
+
+Trace evidence: in the first-run trace `SQL.LOG.flow-with-24000`
+(`%TEMP%\flex-trace\`, local, outside the repo — cite it, do not copy it into
+the repo) the failed second `SQLExecDirect` has no following driver
+`ENTER SQLExecDirect`/`SQLExecDirectW` boundary, while the successful calls
+cross it. Do not assert the DM's diagnostic message text (DM-defined); only the
+`24000` SQLSTATE.
+
+### PASS, SKIP, and FAIL policy
+
+- Unchanged skip set: only a non-Windows host, an `odbc32.dll` load failure, or
+  `SQLConnectW` failing with `IM002`/`IM003` in the first diagnostic record
+  skips. The case runs only after that connect succeeded.
+- Any wrong return code or SQLSTATE after connect is
+  `FAIL <step>: <SQLSTATE> <message>` from the first diagnostic on the failing
+  statement and exits 1.
+- Best-effort cleanup on failure: free the statement, then the existing
+  lifecycle cleanup order. The statement is freed before the run reaches
+  `PASS  SQLDisconnect`.
+
+### Notes and classification
+
+- The harness prints a hyphen-free `PASS  query (cursor re-execute sequencing)`
+  line with a `NOTE` beside it: the DM returned `24000` before the driver,
+  whereas the direct-ABI `SQLExecDirect` replaces the open cursor, so only the
+  DM tier observes this screen; the host's prepared `SQLExecute` `24000` is
+  unchanged.
+- Portability class `dm`: it runs only through `odbc32.dll` on Windows, cannot
+  run in the direct-ABI or hermetic tiers, and is not added to
+  `REQUIRED_SCENARIOS`.
+- No baseline scenario, no `PENDING_REPLAY` entry, and no `test-data/expected/`
+  change. `--replay`/`--queries` and `scripts/test.ps1` stay DM-free.
+
+### Replay plan and classification
+
+- Portability class: `dm`. It is reference-only and never replays; it is not
+  added to `REQUIRED_SCENARIOS`.
+- Replay: fixture-internal. There is no capture, no baseline scenario, and no
+  `PENDING_REPLAY` entry; nothing in `test-data/expected/` changes.
+- Implementation lands under `test-harness/src/dm/` only. It adds no new flag
+  and does not require a `scripts/` edit: the existing `-RequireRun`
+  required-PASS set is unchanged, so the new `PASS  query (cursor re-execute
+  sequencing)` line is emitted but not required.
+- Confirming run: the provisioned `dm-tier` CI job.
+
 ## Acceptance
 
 - `cargo fmt --all -- --check`,
