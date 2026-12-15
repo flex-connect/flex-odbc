@@ -4207,6 +4207,8 @@ mod tests {
                 "bind_col_across_close_cursor",
                 "bind_col_across_free_stmt_close",
                 "bind_col_after_disconnect",
+                "bind_col_before_exec_direct",
+                "bind_col_before_prepare_execute",
                 "bind_col_bit_target",
                 "bind_col_char_target",
                 "bind_col_char_to_numeric",

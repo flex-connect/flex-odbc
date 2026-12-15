@@ -723,6 +723,56 @@ internal static partial class Scenarios
             context.Execute(stmt, match: ["return", "result"], readOutputs: [2]);
             context.ExecDirect(stmt, DropEchoProcedure, role: "setup");
         }),
+        // Bind before execute (Phase 2). The reference's binding is deferred:
+        // SQLBindCol stores the buffers and the next SQLFetch reads them, so a
+        // bind with no result set yet must succeed and the column-number check
+        // moves to the first fetch. These capture that timing on the direct and
+        // prepared paths, including a column outside the eventual result.
+        new("bind_col_before_exec_direct", 2, "flex", "portable", context =>
+        {
+            // bind -> exec_direct -> fetch: the bind succeeds with no result
+            // set, and the fetch writes the bound name buffer.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 64);
+            context.ExecDirect(stmt, SelectNames);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
+        new("bind_col_before_prepare_execute", 2, "flex", "portable", context =>
+        {
+            // The prepared path: bind -> prepare -> execute -> fetch. The
+            // binding survives the prepare and execute and fills the buffer at
+            // the fetch.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_SLONG, 0);
+            context.Prepare(stmt, SelectCustomerIds);
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
+        new("bind_col_before_execute_column_out_of_range", 2, "flex", "dm", context =>
+        {
+            // Column 2 of the eventual one-column result, bound before
+            // execute. The bind has no result set to check against and
+            // succeeds; SQL Server's fetch then also succeeds and writes an
+            // empty indicator, while the reference's 07009 says the fetch is
+            // an error. The host follows the reference, so the capture is
+            // reference-only (docs/deferred.md).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 2, Odbc.SQL_C_CHAR, 64);
+            context.ExecDirect(stmt, SelectNames);
+            context.Fetch(stmt, match: ["return", "sql_state"]);
+        }),
+        new("bind_col_before_prepare_execute_column_out_of_range", 2, "flex", "dm", context =>
+        {
+            // The same out-of-range bind ahead of SQLPrepare: the bind is
+            // stored before the prepared result exists, so the column check is
+            // still deferred to the fetch. The captured fetch succeeds like the
+            // direct path; the host follows the reference's 07009.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 2, Odbc.SQL_C_CHAR, 64);
+            context.Prepare(stmt, SelectNames);
+            context.Execute(stmt, match: ["return"]);
+            context.Fetch(stmt, match: ["return", "sql_state"]);
+        }),
     ];
 
     // The execution-capture statements. The lookups select the row a bound

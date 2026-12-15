@@ -3330,7 +3330,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLBindCol (Phase 2)
 
-### 2026-12-02 — SQLBindCol before execute and the ARD field API are not captured — partially resolved (pre-execute capture open)
+### 2026-12-02 — SQLBindCol before execute and the ARD field API are not captured — resolved
 - Found by: coder, while implementing `SQLBindCol` (Phase 2)
 - Observed: the host accepts a bind before the statement is executed and defers
   the column-number check to the first fetch; a binding to a column past the
@@ -3347,10 +3347,19 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Resolved (2026-12-07, task `5-row-wise-binding`): the descriptor field API
   landed in Phase 5, and `SQL_ATTR_ROW_BIND_TYPE`/`SQL_ATTR_ROW_BIND_OFFSET_PTR`
   now store the ARD `SQL_DESC_BIND_TYPE`/`SQL_DESC_BIND_OFFSET_PTR` headers that
-  `SQLFetch` applies in row-wise mode. Only the pre-execute bind capture
-  remains open.
-- Needed: capture pre-execute binding (including a column outside the eventual
-  result) before pinning the deferred check's fetch-time behavior.
+  `SQLFetch` applies in row-wise mode. The pre-execute bind capture remained
+  open.
+- Resolved (2026-12-15, task `sql-bind-col-pre-execute-capture`): four
+  scenarios pin the pre-execute timing. `bind_col_before_exec_direct` and
+  `bind_col_before_prepare_execute` bind before execute, succeed with no result
+  set, and the next fetch writes the buffer (both replay green).
+  `bind_col_before_execute_column_out_of_range` and
+  `bind_col_before_prepare_execute_column_out_of_range` bind a column outside
+  the eventual result: SQL Server accepts the bind and its fetch also returns
+  `SQL_SUCCESS` with an empty indicator, while the reference's `07009` makes
+  the fetch an error; the host follows the reference and the scenarios are
+  reference-only.
+- Needed: none.
 
 ### 2026-12-02 — SQLBindCol column out of range: reference 07009 vs capture SQL_SUCCESS — resolved
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)
@@ -3368,6 +3377,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   behavior. The scenario stays named `bind_col_column_out_of_range` and keeps
   its capture but is reclassified `flex`/`dm` (reference-only, never
   replayed); `docs/test-specs/phase-2/sql-bind-col.md` states the host rule.
+- Pre-execute form (2026-12-15, task `sql-bind-col-pre-execute-capture`): the
+  same deviation appears at fetch time when the bind precedes execute. SQL
+  Server accepts the bind (no result set exists yet) and its fetch returns
+  `SQL_SUCCESS` with an empty indicator for the missing column; the reference's
+  `07009` makes the fetch an error, so the host returns `SQL_ERROR`/`07009` at
+  the fetch. `bind_col_before_execute_column_out_of_range` and
+  `bind_col_before_prepare_execute_column_out_of_range` are `flex`/`dm`
+  reference-only.
 - Needed: none; the implementation adds the `07009` check.
 
 ### 2026-12-02 — SQLGetData on a bound column is Driver-Manager-screened — resolved

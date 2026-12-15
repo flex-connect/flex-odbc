@@ -12,8 +12,9 @@ capture); array binding (`SQL_ATTR_ROW_ARRAY_SIZE` above 1) and block cursors
 remain deferred.
 
 Captured from the SQL Server driver `SQLSRV32.DLL` 10.00.26100 against SQL
-Server 16.00.4245. `test-data/expected/function-baselines.json` has 172
-scenarios; the 24 `bind_col_*` scenarios are new.
+Server 16.00.4245. `test-data/expected/function-baselines.json` has 961
+scenarios; the 36 `bind_col_*` scenarios include the four pre-execute additions
+in this revision.
 
 ## Reference
 
@@ -25,6 +26,76 @@ scenarios; the 24 `bind_col_*` scenarios are new.
 - https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-timestamp?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+
+## Reference digest
+
+Verbatim from the SQLBindCol page above. Do not paraphrase.
+
+### Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### SQLSTATE
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07006 | Restricted data type attribute violation | (DM) The *ColumnNumber* argument was 0, and the *TargetType* argument was not SQL_C_BOOKMARK or SQL_C_VARBOOKMARK. |
+| 07009 | Invalid descriptor index | The value specified for the argument *ColumnNumber* exceeded the maximum number of columns in the result set. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory that is required to support execution or completion of the function. |
+| HY003 | Invalid application buffer type | The argument *TargetType* was neither a valid data type nor SQL_C_DEFAULT. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when **SQLBindCol** was called. (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for the *StatementHandle* and returned SQL_PARAM_DATA_AVAILABLE. This function was called before data was retrieved for all streamed parameters. (DM) An asynchronously executing function was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL_NEED_DATA. This function was called before data was sent for all data-at-execution parameters or columns. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | (DM) The value specified for the argument *BufferLength* was less than 0. (DM) The driver was an ODBC 2.*x* driver, the *ColumnNumber* argument was set to 0, and the value specified for the argument *BufferLength* was not equal to 4. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
+| HYC00 | Optional feature not implemented | The driver or data source does not support the conversion specified by the combination of the *TargetType* argument and the driver-specific SQL data type of the corresponding column. The argument *ColumnNumber* was 0 and the driver does not support bookmarks. The driver supports only ODBC 2.*x* and the argument *TargetType* was one of the following: SQL_C_NUMERIC SQL_C_SBIGINT SQL_C_UBIGINT and any of the interval C data types listed in [C Data Types](../appendixes/c-data-types) in Appendix D: Data Types. The driver only supports ODBC versions prior to 3.50, and the argument *TargetType* was SQL_C_GUID. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+
+### Argument rules
+
+- *ColumnNumber* [Input] "Number of the result set column to bind. Columns are
+  numbered in increasing column order starting at 0, where column 0 is the
+  bookmark column. If bookmarks are not used - that is, the
+  SQL_ATTR_USE_BOOKMARKS statement attribute is set to SQL_UB_OFF - then
+  column numbers start at 1."
+- *TargetType* [Input] "The identifier of the C data type of the
+  \**TargetValuePtr* buffer." Intervals take "the default interval leading
+  precision (2) and the default interval seconds precision (6)"; SQL_C_NUMERIC
+  takes "the default precision (driver-defined) and default scale (0)" from the
+  ARD.
+- *TargetValuePtr* [Deferred Input/Output] "Pointer to the data buffer to bind
+  to the column. **SQLFetch** and **SQLFetchScroll** return data in this
+  buffer." "If *TargetValuePtr* is a null pointer, the driver unbinds the data
+  buffer for the column." "An application can unbind the data buffer for a
+  column but still have a length/indicator buffer bound for the column, if the
+  *TargetValuePtr* argument in the call to **SQLBindCol** is a null pointer but
+  the *StrLen_or_IndPtr* argument is a valid value."
+- *BufferLength* [Input] "Length of the \**TargetValuePtr* buffer in bytes."
+  "Notice that the driver counts the null-termination character when it returns
+  character data to \**TargetValuePtr*." "When the driver returns fixed-length
+  data, such as an integer or a date structure, the driver ignores
+  *BufferLength* and assumes the buffer is large enough to hold the data."
+  "**SQLBindCol** returns SQLSTATE HY090 (Invalid string or buffer length) when
+  *BufferLength* is less than 0 but not when *BufferLength* is 0. However, if
+  *TargetType* specifies a character type, an application should not set
+  *BufferLength* to 0, because ISO CLI-compliant drivers return SQLSTATE HY090
+  (Invalid string or buffer length) in that case."
+- *StrLen_or_IndPtr* [Deferred Input/Output] "Pointer to the length/indicator
+  buffer to bind to the column. **SQLFetch** and **SQLFetchScroll** return a
+  value in this buffer." "If *StrLen_or_IndPtr* is a null pointer, no length or
+  indicator value is used. This is an error when fetching data and the data is
+  NULL."
+- Deferred buffers: "The use of these buffers is deferred; that is, the
+  application binds them in **SQLBindCol** but the driver accesses them from
+  other functions - namely **SQLBulkOperations**, **SQLFetch**,
+  **SQLFetchScroll**, or **SQLSetPos**." "The binding remains in effect until
+  it is replaced by a new binding, the column is unbound, or the statement is
+  freed."
+- Rebinding: "A column can be bound, unbound, or rebound at any time, even
+  after data has been fetched from the result set. The new binding takes effect
+  the next time that a function that uses bindings is called."
 
 Key points used here (the SQLBindCol reference):
 
@@ -134,6 +205,23 @@ Errors and handle state:
 - `bind_col_null_handle` (flex / dm) — a null statement handle is
   `SQL_INVALID_HANDLE`.
 
+Pre-execute binding (this revision):
+
+- `bind_col_before_exec_direct` (flex / portable) — bind column 1
+  `SQL_C_CHAR` before `SQLExecDirect`, then execute and fetch: the bind
+  succeeds with no result set and the fetch writes `"Alice"`.
+- `bind_col_before_prepare_execute` (flex / portable) — bind column 1
+  `SQL_C_SLONG` before `SQLPrepare`, then prepare, execute, and fetch: the
+  binding survives the prepare/execute and the fetch writes `1`.
+- `bind_col_before_execute_column_out_of_range` (flex / dm) — bind column 2
+  (past the eventual one-column result) before `SQLExecDirect`, then execute
+  and fetch. The bind succeeds; SQL Server's fetch also succeeds and writes an
+  empty indicator, a server deviation from the reference's `07009`; the host
+  follows the reference.
+- `bind_col_before_prepare_execute_column_out_of_range` (flex / dm) — the same
+  out-of-range bind on the prepared path; identical captured bind/fetch
+  answers, reference-only.
+
 The capture helper records every bind's handle name, column, target-type
 symbol, authored `BufferLength`, and whether the target/indicator pointer was
 `buffer` or `null`; a fetch with tracked bindings records
@@ -181,6 +269,14 @@ asserted.
 | `bind_col_stale_handle` | `bind_col` | bind after `SQLFreeHandle(STMT)` | `SQL_INVALID_HANDLE` | — | — | return |
 | `bind_col_after_disconnect` | `bind_col` | bind after `SQLDisconnect` | `SQL_INVALID_HANDLE` | — | — | return, sql_state |
 | `bind_col_null_handle` | `bind_col` | null statement handle | `SQL_INVALID_HANDLE` | — | — | return |
+| `bind_col_before_exec_direct` | `bind_col` | `SQLBindCol(stmt, 1, SQL_C_CHAR, buffer, 64, ind)` before execute | `SQL_SUCCESS` | — | — | return |
+| `bind_col_before_exec_direct` | `exec_direct` / `fetch` | `SQLExecDirect` then `SQLFetch` | `SQL_SUCCESS` | — | indicator 5, text `"Alice"` | return, result |
+| `bind_col_before_prepare_execute` | `bind_col` / `prepare` / `execute` | bind, prepare, execute | `SQL_SUCCESS` | — | — | return |
+| `bind_col_before_prepare_execute` | `fetch` | `SQLFetch(stmt)` | `SQL_SUCCESS` | — | indicator 4, `hex 01000000` | return, result |
+| `bind_col_before_execute_column_out_of_range` | `bind_col` | bind column 2 (past the one-column result) before execute | `SQL_SUCCESS` | — | — | return |
+| `bind_col_before_execute_column_out_of_range` | `fetch` | `SQLFetch(stmt)` | `SQL_SUCCESS` (capture; host returns `07009`) | — | indicator 0, text `""` (not matched) | return, sql_state |
+| `bind_col_before_prepare_execute_column_out_of_range` | `bind_col` / `prepare` / `execute` | the same bind on the prepared path | `SQL_SUCCESS` | — | — | return |
+| `bind_col_before_prepare_execute_column_out_of_range` | `fetch` | `SQLFetch(stmt)` | `SQL_SUCCESS` (capture; host returns `07009`) | — | indicator 0, text `""` (not matched) | return, sql_state |
 
 Captured detail the coder needs:
 
@@ -204,6 +300,7 @@ Captured detail the coder needs:
 | Event | Captured behavior |
 |---|---|
 | Bind | `SQL_SUCCESS`; binding takes effect on the next fetch only. |
+| Bind before execute | `SQL_SUCCESS`; there is no result set to check, so the column-number check is deferred to the first fetch. |
 | Unbind via `SQLBindCol(..., TargetValuePtr = NULL, ...)` | `SQL_SUCCESS`, including when the column was not bound; no data on later fetches. |
 | Unbind via `SQLFreeStmt(SQL_UNBIND)` | `SQL_SUCCESS`; later fetches write no bound data. |
 | Rebind | `SQL_SUCCESS`; the already-fetched row is not written to the new buffer, the next row is. |
@@ -312,14 +409,16 @@ behavior but is never replayed.
     and `text` for character targets / `hex` for fixed targets). The runner
     must read the buffers only for `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`.
   - Existing mappings used by the bind scenarios: `alloc_handle`,
-    `set_env_attr`, `driver_connect`, `exec_direct`, `fetch`, `close_cursor`,
-    `free_stmt`, `get_data`, `get_diag_rec`, `get_diag_field`.
-- Catalog classification: `SQLBindCol` is added to `KNOWN_CALLS` in
-  `test-harness/src/function_baseline_replay.rs` but **not** to
-  `SUPPORTED_CALLS`, so the catalog validates and every flex/portable bind
-  scenario auto-pends on the missing mapping. No `PENDING_REPLAY` entry is
-  added; the golden-set pin (`replayable_scenarios_are_the_expected_set`) is
-  unchanged because all new scenarios are pending.
+    `set_env_attr`, `driver_connect`, `exec_direct`, `prepare`, `execute`,
+    `fetch`, `close_cursor`, `free_stmt`, `get_data`, `get_diag_rec`,
+    `get_diag_field`.
+- Catalog classification: `SQLBindCol` is in both `KNOWN_CALLS` and
+  `SUPPORTED_CALLS` in `test-harness/src/function_baseline_replay.rs`, so the
+  flex/portable bind scenarios replay against the mock. The pre-execute capture
+  adds two of them to the golden-set pin
+  (`replayable_scenarios_are_the_expected_set`); the two out-of-range
+  scenarios are `flex`/`dm` and are not replayed. No `PENDING_REPLAY` entry is
+  added.
 - Replay test location and scenario filter: `replay_document` in
   `test-harness/src/function_baseline_replay.rs`, driven by
   `test-harness/tests/function_baseline_replay.rs`; the harness CLI runs the
@@ -368,11 +467,36 @@ Per-scenario outcome at this fixture commit:
 | `bind_col_stale_handle` | flex / dm | excluded | reference-only |
 | `bind_col_null_handle` | flex / dm | excluded | reference-only |
 
-Fixture-commit totals: 172 scenarios; 17 new flex/portable auto-pending plus 7
-flex/dm reference-only. The replayable golden set is unchanged at this fixture
-commit (109 scenarios); after the `SQLBindCol` implementation commit the 17
-flex/portable bind scenarios enter the golden set, growing it from **109 to
-126** (17 new, none removed). The suite stays green.
+Original `SQLBindCol` fixture-commit totals: 172 scenarios; 17 new
+flex/portable auto-pending plus 7 flex/dm reference-only. The replayable golden
+set was unchanged at that commit (109 scenarios); after the `SQLBindCol`
+implementation commit the 17 flex/portable bind scenarios entered the golden
+set (109 → 126). Those scenarios all replay today.
+
+### Pre-execute binding (this fixture revision)
+
+The capture pins the deferral rule's timing:
+
+- `SQLBindCol` before either execute entrypoint succeeds with no result set to
+  check; the binding is stored and applies at the next `SQLFetch`.
+- The column-number check is deferred to the first fetch. On both the direct
+  and prepared paths SQL Server's fetch returns `SQL_SUCCESS` and writes an
+  empty indicator for the missing column; that is a server deviation from the
+  reference's `07009`, so the host follows the reference and returns
+  `SQL_ERROR`/`07009` at the fetch. The two out-of-range scenarios are
+  reference-only.
+
+| Scenario | Classification | This fixture revision |
+|---|---|---|
+| `bind_col_before_exec_direct` | flex / portable | replays green; added to the golden set |
+| `bind_col_before_prepare_execute` | flex / portable | replays green; added to the golden set |
+| `bind_col_before_execute_column_out_of_range` | flex / dm | excluded (reference-only; SQL Server fetch deviation) |
+| `bind_col_before_prepare_execute_column_out_of_range` | flex / dm | excluded (reference-only; SQL Server fetch deviation) |
+
+No `PENDING_REPLAY` entry is added. The baseline now has 961 scenarios; the
+golden set grows by the two in-range pre-execute scenarios (none removed), and
+the suite stays green. The pre-execute bind sends nothing to the sidecar (it is
+host-local ARD state), so no mock reply is needed for the new steps.
 
 ## Architect decisions
 
@@ -399,12 +523,22 @@ flex/portable bind scenarios enter the golden set, growing it from **109 to
   `SQL_C_INTERVAL_YEAR` at bind time (captured). The host implements none of
   their conversions yet; the bind returns are pinned and fetch conversion is
   deferred.
+- **Pre-execute bind is accepted and the column check moves to the fetch.**
+  The reference permits binding at any time and defers buffer access; with no
+  result set the bind cannot return `07009`, so the host stores the binding and
+  applies the column-number check on the first fetch. SQL Server's captured
+  fetch `SQL_SUCCESS` (empty indicator for the missing column) is a server
+  deviation from the reference's `07009`; the host returns `07009` at the
+  fetch. `bind_col_before_execute_column_out_of_range` and
+  `bind_col_before_prepare_execute_column_out_of_range` are `flex / dm` and
+  reference-only.
 
 ## Conflicts / pending
 
-- **Out-of-range bind** and the **bound-column SQLGetData** are resolved by the
-  architect decisions above and recorded in `docs/deferred.md`; no further
-  action is needed before implementation.
+- **Out-of-range bind** (including the pre-execute fetch form) and the
+  **bound-column SQLGetData** are resolved by the architect decisions above and
+  recorded in `docs/deferred.md`; no further action is needed before
+  implementation.
 - **Deferred C targets.** The five captured targets bind successfully but
   their conversions are not implemented; capture the fetch conversions when
   they land.
