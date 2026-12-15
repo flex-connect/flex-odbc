@@ -275,6 +275,7 @@ pub fn server_config(pki: &Pki, token: Option<&str>, client_ca_pem: Option<&str>
         idle_timeout: Duration::ZERO,
         principal: "sidecar".to_owned(),
         policy: None,
+        advertise_cancel: true,
     }
 }
 

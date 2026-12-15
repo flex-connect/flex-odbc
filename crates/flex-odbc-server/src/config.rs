@@ -153,6 +153,10 @@ pub struct ServerConfig {
     /// When set, every governed request is decided before dispatch. `None`
     /// allows every governed request and writes no audit line.
     pub policy: Option<Arc<dyn AuthorizationPolicy>>,
+    /// Whether the `hello` reply advertises `HelloResponse.supports_cancel`.
+    /// `true` advertises cancellation; `false` withholds it, so a client never
+    /// sends a cancel control request.
+    pub advertise_cancel: bool,
 }
 
 impl fmt::Debug for ServerConfig {
@@ -163,6 +167,7 @@ impl fmt::Debug for ServerConfig {
             .field("token", &self.token)
             .field("idle_timeout", &self.idle_timeout)
             .field("principal", &self.principal)
+            .field("advertise_cancel", &self.advertise_cancel)
             .field(
                 "policy",
                 &if self.policy.is_some() {

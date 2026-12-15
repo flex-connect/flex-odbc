@@ -26,6 +26,8 @@ recognized certificate key is `IM001`.
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17
 - `SQLConnect`:
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlconnect-function?view=sql-server-ver17
+- `SQLCancelHandle`:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancelhandle-function?view=sql-server-ver17
 - Appendix A, ODBC error codes:
   https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/appendix-a-odbc-error-codes?view=sql-server-ver17
 
@@ -117,6 +119,10 @@ Verbatim from the pages above. Do not paraphrase.
   but a local connect cancellation via `SQLCancelHandle` is `HY008` (or `HYC00`
   without `supports_cancel`). The spec follows ADR 0011: `SQL_NO_DATA` for a
   prompt the user cancels, `HY008`/`HYC00` for `SQLCancelHandle`.
+- The `SQLCancelHandle` page defines no `HYC00` row and leaves whether a cancel
+  is processed to the driver and data source. The no-`supports_cancel`
+  `HYC00` with no frame is therefore the host capability-gate contract from
+  ADR 0009 decision 11 and ADR 0011, not a reference SQLSTATE.
 - The reference defines `28000` as the data source rejecting the user
   identifier or authorization string. ADR 0011 §8 uses it for an insufficient
   ambient identity under `allow_ui = false`, rejected prompted credentials, and
@@ -310,7 +316,8 @@ existing test.
 | `MOCK_SIDECAR_AUTH_REQUIRED` | one family; add `integrated` | `auth_config.required` |
 | `MOCK_SIDECAR_AUTH_WITHHOLD_INTEGRATED_BIT` | `1` (truthy) | withhold `supports_integrated_auth` in auth modes for the `IM001` gate test |
 | `MOCK_SIDECAR_AUTH_INTEGRATED_OUTCOME` | `ok` (default), `prompt_cancel`, `cannot_prompt`, `malformed`, `hold` | script the integrated connect outcome |
-| `MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL` | `1` (truthy) | advertise `supports_cancel` in auth modes (default off) |
+| `MOCK_SIDECAR_WITHHOLD_CANCEL` | `1` (truthy) | set the mock's `ServerConfig.advertise_cancel = false`, so its `hello` reply does not advertise `supports_cancel`; unset advertises cancel (default) |
+| `MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL` | `1` (truthy) | compatibility remnant: cancel is advertised by default in every mode, so setting it changes no reply; retained so existing tests that set it keep passing |
 | `MOCK_SIDECAR_AUTH_REJECT_FAMILY` | existing; add `integrated` | reject the connect with `28000` |
 
 Outcome meanings: `ok` connects; `prompt_cancel` replies
@@ -319,7 +326,9 @@ success with `HY000`; `malformed` replies a malformed payload (host `HY000`);
 `hold` holds the `connect` request without replying, for the login-timeout and
 cancel tests. All auth modes advertise `supports_integrated_auth` when
 `supports_auth_material` is advertised, unless
-`MOCK_SIDECAR_AUTH_WITHHOLD_INTEGRATED_BIT` is set.
+`MOCK_SIDECAR_AUTH_WITHHOLD_INTEGRATED_BIT` is set. Cancel is advertised by
+default in every mode; `MOCK_SIDECAR_WITHHOLD_CANCEL=1` withholds
+`supports_cancel` for the no-cancel gate (§7.3).
 
 ### 7.2 Report lines
 
@@ -337,6 +346,26 @@ the host) owns the exchange. The report records the received `allow_ui` and this
 fixture only: never an SSPI token, a user name, a password, or any credential.
 No sentinel secret may appear in the report, the mock's stderr, or any
 `SQLGetDiagRec` text.
+
+### 7.3 Server SDK cancellation advertisement
+
+- `crates/flex-odbc-server`'s `ServerConfig` gains a public
+  `advertise_cancel: bool`. Every literal construction site sets it to `true`,
+  so the default is on and existing servers keep advertising cancel.
+- After each `hello` handler reply, `service.rs` sets
+  `HelloResponse.supports_cancel = config.advertise_cancel` instead of the
+  unconditional `true`.
+- No proto field change and no `PROTOCOL_VERSION` bump: this only makes the
+  existing reply field configurable.
+- The mock maps `MOCK_SIDECAR_WITHHOLD_CANCEL` (truthy) to
+  `advertise_cancel = false`; unset maps to `true`.
+- The no-cancel host path is therefore reachable end-to-end. With no
+  `supports_cancel`, an in-flight connect makes `SQLCancelHandle` return
+  `SQL_ERROR` and post no DBC diagnostic (the connect owns the DBC's records;
+  `HYC00` is the `CancelOutcome::Unsupported` capability classification,
+  asserted at the unit seam), sends no cancel frame, and leaves the original
+  login deadline in effect (`HYT00`). The host sends a cancel only when the
+  sidecar advertises `supports_cancel`.
 
 ## 8. Redaction and determinism
 
@@ -440,8 +469,8 @@ Redaction (`auth.rs`; `sdk/src/secret.rs`; `sdk/src/config.rs`):
 | `malformed_integrated_reply_reports_hy000_via_diag_rec` | Outcome `malformed`: `SQL_ERROR`/`HY000`. |
 | `integrated_transport_break_reports_08001_via_diag_rec` | An existing transport-failure mode: `SQL_ERROR`/`08001`. |
 | `integrated_login_timeout_reports_hyt00_via_diag_rec` | Outcome `hold` past a short `SQL_ATTR_LOGIN_TIMEOUT`: `SQL_ERROR`/`HYT00`. |
-| `cancel_handle_during_integrated_connect_reports_hy008` | Outcome `hold`, `MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL=1`: `SQLCancelHandle(DBC)` returns `SQL_SUCCESS` and the connect reports `SQL_ERROR`/`HY008`. |
-| `cancel_handle_without_supports_cancel_reports_hyc00` | Outcome `hold`, no cancel bit: `SQLCancelHandle(DBC)` is `SQL_ERROR`/`HYC00` and the report has no `cancel`. |
+| `cancel_handle_during_integrated_connect_reports_hy008` | Outcome `hold` (cancel is advertised by default; `MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL=1` is a harmless no-op): `SQLCancelHandle(DBC)` returns `SQL_SUCCESS` and the connect reports `SQL_ERROR`/`HY008`. |
+| `cancel_handle_without_supports_cancel_reports_hyc00` | Mock `auth-both`, `MOCK_SIDECAR_AUTH_INTEGRATED_OUTCOME=hold`, `MOCK_SIDECAR_WITHHOLD_CANCEL=1`, short `SQL_ATTR_LOGIN_TIMEOUT`; `SQLCancelHandle(SQL_HANDLE_DBC)` while the connect is held returns `SQL_ERROR` and posts no DBC diagnostic (the `HYC00` `CancelOutcome::Unsupported` classification is asserted at the unit seam in `sdk/src/odbc/ffi/cancel.rs`, not as an ABI record); the mock report contains no `request cancel` line; the connect then returns `SQL_ERROR`/`HYT00` on its login deadline. |
 
 ### SDK conformance (`test-harness/tests/auth_integrated.rs`)
 
@@ -514,9 +543,13 @@ Java (`samples/java-sample/src/test/java/dev/flexconnect/odbc/controller/Request
   `MOCK_SIDECAR_AUTH_REQUIRED` (the default methods list stays the existing
   six); the integrated bit advertised in each auth mode;
   `MOCK_SIDECAR_AUTH_WITHHOLD_INTEGRATED_BIT`,
-  `MOCK_SIDECAR_AUTH_INTEGRATED_OUTCOME`, and
-  `MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL`; `MOCK_SIDECAR_AUTH_REJECT_FAMILY=integrated`;
-  the report lines in §7.2.
+  `MOCK_SIDECAR_AUTH_INTEGRATED_OUTCOME`, and `MOCK_SIDECAR_WITHHOLD_CANCEL`
+  (`MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL` stays as a harmless compatibility
+  remnant); `MOCK_SIDECAR_AUTH_REJECT_FAMILY=integrated`; the report lines in
+  §7.2.
+- Server SDK: `ServerConfig.advertise_cancel` (every literal construction
+  site sets `true`) drives `HelloResponse.supports_cancel` after each `hello`
+  handler; no proto field change and no `PROTOCOL_VERSION` bump (§7.3).
 - All three samples route the integrated marker and update their README
   claims.
 - Every test named in §9 exists and passes with `--test-threads=1` where

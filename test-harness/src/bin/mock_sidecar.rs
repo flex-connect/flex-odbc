@@ -6516,12 +6516,11 @@ impl MockState {
                     response::Body::Hello(HelloResponse {
                         version,
                         implementation: "mock-sidecar".to_owned(),
-                        supports_cancel: mode == "cancel-hang"
-                            || mode.starts_with("cancel-")
-                            || mode == "auth-refresh-cancel"
-                            || (is_auth_mode(&mode)
-                                && (env_flag("MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL")
-                                    || env_flag("MOCK_SIDECAR_AUTH_CERTIFICATE_CANCEL"))),
+                        // Cancel is advertised by default in every mode; the
+                        // server SDK overwrites this field from
+                        // `ServerConfig.advertise_cancel`, which
+                        // `MOCK_SIDECAR_WITHHOLD_CANCEL` maps to `false`.
+                        supports_cancel: !env_flag("MOCK_SIDECAR_WITHHOLD_CANCEL"),
                         supports_auth_material,
                         supports_auth_config,
                         supports_integrated_auth,
@@ -8155,7 +8154,8 @@ mod grpc_mode {
     };
 
     use super::{
-        GRPC_USAGE, HangMode, MockState, Request, env_var, hold, operation, report_line, request,
+        GRPC_USAGE, HangMode, MockState, Request, env_flag, env_var, hold, operation, report_line,
+        request,
     };
 
     pub(super) fn run(args: &[String]) {
@@ -8224,6 +8224,7 @@ mod grpc_mode {
             idle_timeout: options.idle_timeout,
             principal: "sidecar".to_owned(),
             policy: None,
+            advertise_cancel: !env_flag("MOCK_SIDECAR_WITHHOLD_CANCEL"),
         };
         let bound = match flex_odbc_server::bind(
             config,

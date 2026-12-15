@@ -64,6 +64,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<()> {
         idle_timeout: Duration::from_millis(options.idle_timeout_ms),
         principal: options.principal,
         policy: None,
+        advertise_cancel: true,
     };
 
     let bound = bind(config, CsvSessionFactory::new()).map_err(server_usage)?;
@@ -462,6 +463,7 @@ mod tests {
             idle_timeout: Duration::ZERO,
             principal: "sidecar".to_owned(),
             policy: None,
+            advertise_cancel: true,
         };
         let bound = bind(config, CsvSessionFactory::from_dir(data_dir())).expect("bind");
 

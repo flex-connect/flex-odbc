@@ -169,6 +169,7 @@ async fn serve_connection(
         method,
         config.principal.clone(),
         config.policy.clone(),
+        config.advertise_cancel,
     );
     let generated = SidecarServer::new(service)
         .max_encoding_message_size(MAX_MESSAGE_SIZE)

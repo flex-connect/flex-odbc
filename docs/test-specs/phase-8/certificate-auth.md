@@ -485,7 +485,7 @@ contract-only, see the note below). "Host" means before any `connect`;
 | S27 | Certificate rejected on a later operation | sidecar | `28000` on that call |
 | S28 | Login timeout | host | `HYT00` |
 | S29 | `SQLCancelHandle(DBC)`, `supports_cancel` advertised | host | `HY008` |
-| S30 | `SQLCancelHandle(DBC)`, no `supports_cancel` | host (contract) | `HYC00`, no cancel frame; proven by `plan_cancel`, not an ABI/SDK case (note below) |
+| S30 | `SQLCancelHandle(DBC)`, no `supports_cancel` | host (contract) | `HYC00` classification, no cancel frame, no DBC diagnostic from the cancel; proven by `plan_cancel` and the generic integrated ABI case (note below) |
 | S31 | Password echo/redaction | host | `***` only when supplied; never logged |
 | S32 | Connection string forwarded unchanged incl. ignored `PWD` sentinel | host → sidecar | exact forward; report shows non-secret keys, `PWD` as `***`; sentinel never logged |
 
@@ -499,17 +499,15 @@ entry because there is no capture to diverge from the reference.
 
 No-cancel `HYC00` note (S30): the S30 behavior is the ADR 0011 §8 / ADR 0009
 decision 11 contract, but it is **not** a certificate ABI/SDK test. The shared
-server SDK forces `HelloResponse.supports_cancel = true` after every hello
-handler (`crates/flex-odbc-server/src/service.rs` lines 129-134), so the mock
-never presents a sidecar without cancel support and `SQLCancelHandle(DBC)`
-returns `SQL_SUCCESS`, not `HYC00`. The path is covered by the generic host
-unit test `plan_cancel` in `sdk/src/session.rs` (definition at line 226,
-tests in the same module). `docs/deferred.md`
-records this as the open 2026-12-11 entry "Integrated HYC00 (no supports_cancel)
-ABI case is infrastructure-bound — open"; the coder must not add a
-certificate-specific ABI/SDK case for it. The supported path
+server SDK's public `ServerConfig.advertise_cancel` (default `true`) now drives
+`HelloResponse.supports_cancel` after every hello handler, and the mock withholds
+it with `MOCK_SIDECAR_WITHHOLD_CANCEL=1` (`integrated-auth.md` §7.3), so the
+no-support path is reachable end-to-end. It is covered by the generic host unit
+test `plan_cancel` in `sdk/src/session.rs` and by the family-agnostic integrated
+ABI case `cancel_handle_without_supports_cancel_reports_hyc00`; the coder must
+not add a certificate-specific ABI/SDK case for it. The supported path
 (`cancel_handle_during_certificate_connect_reports_hy008`) is reachable because
-the SDK's forced bit advertises cancel support.
+cancel support is advertised by default.
 
 Consolidated SQLSTATE matrix (ADR 0011 §8):
 
@@ -550,7 +548,7 @@ test.
 | `MOCK_SIDECAR_AUTH_WITHHOLD_CERTIFICATE_BIT` | `1` (truthy) | withhold `supports_certificate_auth` in auth modes for the `IM001` gate tests |
 | `MOCK_SIDECAR_AUTH_CERTIFICATE_BIT_WITHOUT_MATERIAL` | `1` (truthy) | set `supports_certificate_auth` and clear `supports_auth_material`, for the ignored-bit case |
 | `MOCK_SIDECAR_AUTH_CERTIFICATE_OUTCOME` | `ok` (default), `store_missing`, `store_ambiguous`, `store_no_key`, `file_unreadable`, `file_malformed`, `file_missing_key`, `file_key_mismatch`, `file_bad_password`, `file_insecure_dacl`, `malformed`, `reject_28000`, `handshake_08001`, `hold` | script the certificate connect outcome |
-| `MOCK_SIDECAR_AUTH_CERTIFICATE_CANCEL` | `1` (truthy) | advertise `supports_cancel` in certificate auth modes (default off) |
+| `MOCK_SIDECAR_AUTH_CERTIFICATE_CANCEL` | `1` (truthy) | compatibility remnant: cancel is advertised by default in every mode; set `MOCK_SIDECAR_WITHHOLD_CANCEL=1` to withhold `supports_cancel` |
 | `MOCK_SIDECAR_AUTH_REJECT_FAMILY` | existing; add `certificate` | reject the connect with `28000` |
 
 Outcome meanings: `ok` connects; `store_missing`, `store_ambiguous`,

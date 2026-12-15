@@ -30,6 +30,7 @@ pub(crate) struct SidecarService {
     method: AuthMethod,
     principal: String,
     policy: Option<Arc<dyn AuthorizationPolicy>>,
+    advertise_cancel: bool,
 }
 
 impl SidecarService {
@@ -39,6 +40,7 @@ impl SidecarService {
         method: AuthMethod,
         principal: String,
         policy: Option<Arc<dyn AuthorizationPolicy>>,
+        advertise_cancel: bool,
     ) -> Self {
         Self {
             slot,
@@ -46,6 +48,7 @@ impl SidecarService {
             method,
             principal,
             policy,
+            advertise_cancel,
         }
     }
 
@@ -129,7 +132,7 @@ impl SidecarService {
                 let mut response = reply.response;
                 if is_hello {
                     if let Some(response::Body::Hello(hello)) = &mut response.body {
-                        hello.supports_cancel = true;
+                        hello.supports_cancel = self.advertise_cancel;
                     }
                 }
                 Ok(response)
