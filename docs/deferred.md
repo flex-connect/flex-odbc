@@ -28,6 +28,22 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-15 — Host-launched sidecar (“auto-spin”) — open
+- Found by: architect, project-owner direction.
+- Observed: ADR 0007 decision 6 removed the process supervisor and states
+  “There is no local-process production mode”; `SidecarCommand`,
+  `TransportType`, and `IpcTimeoutMs` are retired and ignored. Every local
+  deployment, including the Java Power BI demo, therefore needs an
+  operator-started sidecar shell.
+- Expected: ADR 0021 defines an opt-in loopback launch mode with
+  `TransportLaunch`, `TransportLaunchArgs`, and `TransportLaunchTimeoutMs`; a
+  shared host-started process with per-environment sessions; bounded
+  readiness; a kill-on-close Job Object; and unchanged TLS/token
+  authentication.
+- Needed: implement the config, launcher, lifecycle, and tests in ADR 0021 §6;
+  update `docs/grpc-deployment.md`, `BUILD.md`, and the sample READMEs. Not
+  started.
+
 ### 2026-12-14 — ADR 0015 §7 three-part names narrowed for the Java sample — resolved (2026-12-14, `java-catalog-identity`)
 - Found by: architect, while reviewing the `java-catalog-identity` fixture.
 - Observed: ADR 0015 §7 says the quoted three-part names
