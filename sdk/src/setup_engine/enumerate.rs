@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{
     EnumerateRequest as WireEnumerateRequest, EnumerateScope as WireScope, request, response,
@@ -27,13 +27,40 @@ use crate::odbc::handles::{self, Environment};
 use crate::odbc::{SQL_SUCCESS, SQL_SUCCESS_WITH_INFO};
 use crate::platform;
 use crate::setup_engine::dsn;
-use crate::sidecar::{self, EstablishFailure, Sidecar, env_handshake_deadline};
+use crate::sidecar::{self, EstablishFailure, Sidecar};
 
 /// The host's default cap when the caller passes `max_items == 0`.
 pub const DEFAULT_MAX_ITEMS: u32 = 1_024;
 
 /// The default upper bound on one probe.
 pub const DEFAULT_ENUMERATE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// One budget shared by every stage of a probe.
+///
+/// The caller's [`EnumerateLimits::deadline`] bounds the whole cycle, so each
+/// stage is handed whatever remains rather than the full limit. A stage that
+/// starts with no remainder reports the probe timeout directly, without a
+/// request.
+#[derive(Clone, Copy)]
+struct ProbeBudget {
+    started: Instant,
+    limit: Duration,
+}
+
+impl ProbeBudget {
+    fn new(limit: Duration) -> Self {
+        Self {
+            started: Instant::now(),
+            limit,
+        }
+    }
+
+    /// The time left in the budget, or `None` once it is spent.
+    fn remaining(&self) -> Option<Duration> {
+        let left = self.limit.saturating_sub(self.started.elapsed());
+        (!left.is_zero()).then_some(left)
+    }
+}
 
 /// The list a dialog asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +125,8 @@ fn enumerate_resolved(
     scope: EnumerateScope,
     limits: EnumerateLimits,
 ) -> EnumerateOutcome {
+    // The one budget that bounds the whole probe.
+    let budget = ProbeBudget::new(limits.deadline);
     let driver_config = match driver_config {
         Ok(config) => config,
         Err(error) => return failure(error.sql_state(), error.to_string()),
@@ -118,18 +147,23 @@ fn enumerate_resolved(
             "could not allocate the enumeration environment",
         );
     };
-    if let Err(outcome) = establish(&env, plan) {
+    if let Err(outcome) = establish(&env, plan, budget) {
         connect::free_test_environment(env_id);
         return outcome;
     }
-    run_probe(env_id, &env, values, scope, limits)
+    run_probe(env_id, &env, values, scope, limits, budget)
 }
 
-/// Connect the sidecar from the resolved plan and run the handshake.
+/// Connect the sidecar from the resolved plan and run the handshake, bounded by
+/// the probe's shared budget.
 fn establish(
     env: &Environment,
     plan: crate::transport::GrpcClientPlan,
+    budget: ProbeBudget,
 ) -> Result<(), EnumerateOutcome> {
+    if budget.remaining().is_none() {
+        return Err(probe_timeout("the probe timed out before the handshake"));
+    }
     let sidecar = match Sidecar::connect_grpc(&plan) {
         Ok(sidecar) => sidecar,
         Err(SidecarError::Config(error)) => {
@@ -142,22 +176,26 @@ fn establish(
             ));
         }
     };
-    match sidecar::run_handshake(&sidecar, 0, env_handshake_deadline()) {
+    let Some(handshake_deadline) = budget.remaining() else {
+        sidecar.shutdown();
+        return Err(probe_timeout("the probe timed out before the handshake"));
+    };
+    match sidecar::run_handshake(&sidecar, 0, handshake_deadline) {
         Ok(next_request_id) => {
             env.install_sidecar(Arc::new(sidecar), plan, next_request_id);
             Ok(())
         }
-        Err(EstablishFailure::Transport(message) | EstablishFailure::Timeout(message)) => {
+        Err(EstablishFailure::Timeout(message)) => {
             sidecar.shutdown();
-            Err(state_failure(Some("08001"), message))
+            Err(probe_timeout(format!("the handshake timed out: {message}")))
+        }
+        Err(EstablishFailure::Transport(message) | EstablishFailure::Rejected(message)) => {
+            sidecar.shutdown();
+            Err(state_failure("08001", message))
         }
         Err(EstablishFailure::Server(message)) => {
             sidecar.shutdown();
-            Err(state_failure(Some("HY000"), message))
-        }
-        Err(EstablishFailure::Rejected(message)) => {
-            sidecar.shutdown();
-            Err(state_failure(Some("08001"), message))
+            Err(state_failure("HY000", message))
         }
     }
 }
@@ -169,6 +207,7 @@ fn run_probe(
     values: &BTreeMap<String, String>,
     scope: EnumerateScope,
     limits: EnumerateLimits,
+    budget: ProbeBudget,
 ) -> EnumerateOutcome {
     let advertised = env
         .sidecar_handle()
@@ -178,36 +217,53 @@ fn run_probe(
         return EnumerateOutcome::Unsupported;
     }
 
-    let dbc_id = match connect::alloc_connect(env_id, env) {
+    let Some(remaining) = budget.remaining() else {
+        connect::free_test_environment(env_id);
+        return probe_timeout("the probe timed out before alloc_connect");
+    };
+    let dbc_id = match connect::alloc_connect_with_deadline(env_id, env, Some(remaining)) {
         Ok((dbc_id, _)) => dbc_id,
         Err(_) => {
-            let outcome = outcome_from_diagnostics(&env.diags);
+            let outcome = if budget.remaining().is_none() {
+                probe_timeout("the probe timed out during alloc_connect")
+            } else {
+                outcome_from_diagnostics(&env.diags)
+            };
             connect::free_test_environment(env_id);
             return outcome;
         }
     };
-    let outcome = probe_connection(env, dbc_id, values, scope, limits);
+    let outcome = probe_connection(env, dbc_id, values, scope, limits, budget);
     connect::free_test_connection(dbc_id, env_id);
     outcome
 }
 
-/// Connect with the rendered values and send one `EnumerateRequest`.
+/// Connect with the rendered values and send one `EnumerateRequest`, each under
+/// the remaining probe budget.
 fn probe_connection(
     env: &Environment,
     dbc_id: usize,
     values: &BTreeMap<String, String>,
     scope: EnumerateScope,
     limits: EnumerateLimits,
+    budget: ProbeBudget,
 ) -> EnumerateOutcome {
     let Some(dbc) = handles::get_dbc(dbc_id) else {
         return state_failure(Some("08001"), "the enumeration connection is not available");
     };
     let connection_string = render_values(values);
-    let return_code = connect::connect_with_string(&dbc, &connection_string);
+    let Some(connect_deadline) = budget.remaining() else {
+        return probe_timeout("the probe timed out before connect");
+    };
+    let return_code =
+        connect::connect_with_string(&dbc, &connection_string, Some(connect_deadline));
     if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
         return outcome_from_diagnostics(&dbc.diags);
     }
 
+    let Some(enumerate_deadline) = budget.remaining() else {
+        return probe_timeout("the probe timed out before the enumerate request");
+    };
     let reply = env.request_with_connection(
         &dbc,
         |connection_id| {
@@ -217,7 +273,7 @@ fn probe_connection(
                 max_items: limits.max_items,
             })
         },
-        Some(limits.deadline),
+        Some(enumerate_deadline),
     );
     match reply {
         Ok(response::Body::Enumerate(reply)) => reply_outcome(reply, limits.max_items),
@@ -338,6 +394,11 @@ fn state_failure(
     }
 }
 
+/// A probe stage exhausted the caller's shared budget.
+fn probe_timeout(message: impl Into<String>) -> EnumerateOutcome {
+    state_failure("HYT00", message)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -372,6 +433,8 @@ mod tests {
             sql_state: &'static str,
             message: &'static str,
         },
+        /// Accept the frame, then stall before answering it.
+        Hang(Duration),
     }
 
     struct State {
@@ -431,16 +494,31 @@ mod tests {
                         state
                             .connection_strings
                             .push(connect.connection_string.clone());
-                        let reply = match state.connect {
-                            ConnectReply::Success => operation(true, connect.connection_id),
-                            ConnectReply::Failure { sql_state, message } => OperationResponse {
-                                success: false,
-                                sql_state: sql_state.to_owned(),
-                                error_message: message.to_owned(),
-                                ..Default::default()
-                            },
-                        };
-                        (Some(response::Body::Operation(reply)), None)
+                        match state.connect {
+                            ConnectReply::Success => (
+                                Some(response::Body::Operation(operation(
+                                    true,
+                                    connect.connection_id,
+                                ))),
+                                None,
+                            ),
+                            ConnectReply::Failure { sql_state, message } => (
+                                Some(response::Body::Operation(OperationResponse {
+                                    success: false,
+                                    sql_state: sql_state.to_owned(),
+                                    error_message: message.to_owned(),
+                                    ..Default::default()
+                                })),
+                                None,
+                            ),
+                            ConnectReply::Hang(duration) => (
+                                Some(response::Body::Operation(operation(
+                                    true,
+                                    connect.connection_id,
+                                ))),
+                                Some(duration),
+                            ),
+                        }
                     }
                     Some(request::Body::Enumerate(enumerate)) => {
                         state.frames.push("enumerate");
@@ -1027,6 +1105,36 @@ mod tests {
             "the probe outlived its deadline: {:?}",
             started.elapsed()
         );
+        assert_eq!(fixture.count("free_connect"), 1);
+        assert_eq!(fixture.count("free_env"), 1);
+    }
+
+    #[test]
+    fn probe_deadline_bounds_a_hung_connect_frame() {
+        let fixture = Fixture::new(
+            true,
+            ConnectReply::Hang(Duration::from_millis(500)),
+            success_names(&["Sales"]),
+        );
+        let started = std::time::Instant::now();
+        let outcome = enumerate(
+            &fixture.config,
+            &values(&[("Server", "db")]),
+            EnumerateScope::Databases,
+            EnumerateLimits {
+                deadline: Duration::from_millis(50),
+                ..EnumerateLimits::default()
+            },
+        );
+
+        assert_eq!(sql_state(&outcome), Some("HYT00"));
+        assert!(
+            started.elapsed() < WAIT,
+            "the probe outlived its deadline: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(fixture.count("connect"), 1);
+        assert_eq!(fixture.count("enumerate"), 0);
         assert_eq!(fixture.count("free_connect"), 1);
         assert_eq!(fixture.count("free_env"), 1);
     }

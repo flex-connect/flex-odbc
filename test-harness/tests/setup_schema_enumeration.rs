@@ -176,6 +176,10 @@ fn enumerate_forwards_connection_id_and_max_items() {
         index(&report, "request alloc_connect").expect("alloc_connect frame") < connect,
         "{report}"
     );
+    assert!(
+        process_exited(config.read_pid()),
+        "the sidecar was not reaped"
+    );
 }
 
 #[test]
