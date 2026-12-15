@@ -638,8 +638,9 @@ sidecar's ANSI `CAST`:
   `0x601E`), approximate numerics (`FLOAT`, `REAL`, `DOUBLE` = `0xE0`), and
   `BIT` (`0x1000`). Used for every exact-numeric, approximate-numeric, and
   `BIT` source.
-- `0xE3F3FF` (14939135) = the character mask plus the temporal targets
-  (`DATE`, `TIME`, `TIMESTAMP` = `0x38000`). Used for every character source.
+- `0xE3F3FF` (14939135) = the numeric-family mask `0xE073FF` plus the temporal
+  targets (`DATE`, `TIME`, `TIMESTAMP` = `0x38000`). Used for every character
+  source.
 - `0x40C00` (265216) = `BINARY|VARBINARY|LONGVARBINARY` only. A binary source
   has no character cast in the host matrix (`SQL_C_BINARY` accepts a binary
   source only, and no other C target defines the pair).

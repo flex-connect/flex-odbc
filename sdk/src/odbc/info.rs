@@ -7,9 +7,11 @@
 //! Host-owned values are answered without IPC. `SQL_DBMS_NAME` and
 //! `SQL_DBMS_VER` are backend-specific and cross the process boundary through
 //! the versioned `get_info` request. Every other information type is
-//! classified by ODBC 3.5: a defined type that does not apply returns its
-//! default at the named C width, an ODBC-reserved value ODBC 3.5 does not
-//! define is `HY096`, and an unsupported driver-specific value is `HYC00`.
+//! classified by ODBC 3.5: the ANSI-sidecar capability defaults in
+//! [`capability_value`] and the driver identity values are host-owned, a
+//! defined type that does not apply returns its default at the named C width,
+//! an ODBC-reserved value ODBC 3.5 does not define is `HY096`, and an
+//! unsupported driver-specific value is `HYC00`.
 
 use flex_odbc_proto::{GetInfoRequest, get_info_response, request, response};
 
@@ -281,6 +283,185 @@ fn host_value(info_type: SQLUSMALLINT) -> Option<InfoValue> {
         SQL_ODBC_VER => InfoValue::Text(String::new()),
         // `SQLGetData` may read any column in any order.
         SQL_GETDATA_EXTENSIONS => InfoValue::Integer(SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER),
+        _ => return capability_value(info_type),
+    })
+}
+
+/// All character conversion targets the host can run through its SQL/C
+/// conversion matrix plus the sidecar's ANSI `CAST` (`0xE00301`).
+fn character_targets() -> SQLUINTEGER {
+    SQL_CVT_CHAR
+        | SQL_CVT_VARCHAR
+        | SQL_CVT_LONGVARCHAR
+        | SQL_CVT_WCHAR
+        | SQL_CVT_WLONGVARCHAR
+        | SQL_CVT_WVARCHAR
+}
+
+/// The exact numeric conversion targets (`0x601E`).
+fn exact_numeric_targets() -> SQLUINTEGER {
+    SQL_CVT_NUMERIC
+        | SQL_CVT_DECIMAL
+        | SQL_CVT_INTEGER
+        | SQL_CVT_SMALLINT
+        | SQL_CVT_TINYINT
+        | SQL_CVT_BIGINT
+}
+
+/// The approximate numeric conversion targets (`0xE0`).
+fn approximate_numeric_targets() -> SQLUINTEGER {
+    SQL_CVT_FLOAT | SQL_CVT_REAL | SQL_CVT_DOUBLE
+}
+
+/// The temporal conversion targets (`0x38000`).
+fn temporal_targets() -> SQLUINTEGER {
+    SQL_CVT_DATE | SQL_CVT_TIME | SQL_CVT_TIMESTAMP
+}
+
+/// The conversion targets of an exact- or approximate-numeric or `BIT` source:
+/// character, numeric, and `BIT` targets (`0xE073FF`).
+fn numeric_source_targets() -> SQLUINTEGER {
+    character_targets() | exact_numeric_targets() | approximate_numeric_targets() | SQL_CVT_BIT
+}
+
+/// The conversion targets of a character source: every numeric-family target
+/// plus the temporal targets (`0xE3F3FF`).
+fn character_source_targets() -> SQLUINTEGER {
+    numeric_source_targets() | temporal_targets()
+}
+
+/// The conversion targets of a binary source: binary targets only
+/// (`0x40C00`); the host conversion matrix defines no character cast from
+/// `SQL_C_BINARY`.
+fn binary_targets() -> SQLUINTEGER {
+    SQL_CVT_BINARY | SQL_CVT_VARBINARY | SQL_CVT_LONGVARBINARY
+}
+
+/// The ANSI-sidecar capability defaults.
+///
+/// These are host-designed values (the SQL Server capture is a checklist and
+/// its values are never matched): a folding client gets grouping, sorting,
+/// conversion, function, interval, conformance, and catalog identity
+/// capabilities the ANSI sidecar contract exercises. The composed bitmasks
+/// are checked against the spec's hex literals by the unit tests.
+fn capability_value(info_type: SQLUSMALLINT) -> Option<InfoValue> {
+    Some(match info_type {
+        // `SQL_GB_NO_RELATION` lets a folding client group without the
+        // select-list relationship constraint.
+        SQL_GROUP_BY => InfoValue::SmallInt(SQL_GB_NO_RELATION),
+        SQL_MAX_COLUMNS_IN_GROUP_BY | SQL_MAX_COLUMNS_IN_ORDER_BY => InfoValue::SmallInt(64),
+        SQL_MAX_COLUMNS_IN_SELECT => InfoValue::SmallInt(255),
+        SQL_MAX_IDENTIFIER_LEN => {
+            InfoValue::SmallInt(descriptor::MAX_IDENTIFIER_LEN as SQLUSMALLINT)
+        }
+        SQL_MAX_CATALOG_NAME_LEN
+        | SQL_MAX_SCHEMA_NAME_LEN
+        | SQL_MAX_TABLE_NAME_LEN
+        | SQL_MAX_COLUMN_NAME_LEN => {
+            InfoValue::SmallInt(descriptor::MAX_IDENTIFIER_LEN as SQLUSMALLINT)
+        }
+        SQL_CATALOG_LOCATION => InfoValue::SmallInt(SQL_CL_START),
+        SQL_COLUMN_ALIAS | SQL_CATALOG_NAME => InfoValue::Text("Y".to_owned()),
+        SQL_ORDER_BY_COLUMNS_IN_SELECT => InfoValue::Text("N".to_owned()),
+        SQL_IDENTIFIER_QUOTE_CHAR => InfoValue::Text("\"".to_owned()),
+        SQL_CATALOG_NAME_SEPARATOR => InfoValue::Text(".".to_owned()),
+        SQL_CATALOG_TERM => InfoValue::Text("catalog".to_owned()),
+        SQL_SCHEMA_TERM => InfoValue::Text("schema".to_owned()),
+        SQL_TABLE_TERM => InfoValue::Text("table".to_owned()),
+        SQL_OJ_CAPABILITIES => InfoValue::Integer(
+            SQL_OJ_LEFT
+                | SQL_OJ_RIGHT
+                | SQL_OJ_FULL
+                | SQL_OJ_NESTED
+                | SQL_OJ_NOT_ORDERED
+                | SQL_OJ_INNER,
+        ),
+        SQL_SQL92_RELATIONAL_JOIN_OPERATORS => InfoValue::Integer(
+            SQL_SRJO_CROSS_JOIN
+                | SQL_SRJO_FULL_OUTER_JOIN
+                | SQL_SRJO_INNER_JOIN
+                | SQL_SRJO_LEFT_OUTER_JOIN
+                | SQL_SRJO_RIGHT_OUTER_JOIN,
+        ),
+        SQL_SQL92_VALUE_EXPRESSIONS => {
+            InfoValue::Integer(SQL_SVE_CASE | SQL_SVE_CAST | SQL_SVE_COALESCE | SQL_SVE_NULLIF)
+        }
+        SQL_CONVERT_FUNCTIONS => InfoValue::Integer(SQL_FN_CVT_CAST),
+        // Exact- and approximate-numeric and `BIT` sources.
+        SQL_CONVERT_BIGINT | SQL_CONVERT_BIT | SQL_CONVERT_DECIMAL | SQL_CONVERT_DOUBLE
+        | SQL_CONVERT_FLOAT | SQL_CONVERT_INTEGER | SQL_CONVERT_NUMERIC | SQL_CONVERT_REAL
+        | SQL_CONVERT_SMALLINT | SQL_CONVERT_TINYINT => {
+            InfoValue::Integer(numeric_source_targets())
+        }
+        // Binary sources.
+        SQL_CONVERT_BINARY | SQL_CONVERT_VARBINARY | SQL_CONVERT_LONGVARBINARY => {
+            InfoValue::Integer(binary_targets())
+        }
+        // Character sources.
+        SQL_CONVERT_CHAR
+        | SQL_CONVERT_LONGVARCHAR
+        | SQL_CONVERT_VARCHAR
+        | SQL_CONVERT_WCHAR
+        | SQL_CONVERT_WLONGVARCHAR
+        | SQL_CONVERT_WVARCHAR => InfoValue::Integer(character_source_targets()),
+        // Temporal sources: a date-to-time cast has no defined pair, a
+        // time-to-timestamp uses the current date, and a timestamp-to-date or
+        // -time truncates.
+        SQL_CONVERT_DATE => {
+            InfoValue::Integer(character_targets() | SQL_CVT_DATE | SQL_CVT_TIMESTAMP)
+        }
+        SQL_CONVERT_TIME => {
+            InfoValue::Integer(character_targets() | SQL_CVT_TIME | SQL_CVT_TIMESTAMP)
+        }
+        SQL_CONVERT_TIMESTAMP => InfoValue::Integer(
+            character_targets() | SQL_CVT_DATE | SQL_CVT_TIME | SQL_CVT_TIMESTAMP,
+        ),
+        SQL_CONVERT_INTERVAL_DAY_TIME => InfoValue::Integer(SQL_CVT_INTERVAL_DAY_TIME),
+        SQL_CONVERT_INTERVAL_YEAR_MONTH => InfoValue::Integer(SQL_CVT_INTERVAL_YEAR_MONTH),
+        SQL_CONVERT_GUID => InfoValue::Integer(character_targets() | SQL_CVT_GUID),
+        SQL_STRING_FUNCTIONS => InfoValue::Integer(
+            SQL_FN_STR_CONCAT
+                | SQL_FN_STR_LENGTH
+                | SQL_FN_STR_LCASE
+                | SQL_FN_STR_SUBSTRING
+                | SQL_FN_STR_UCASE,
+        ),
+        SQL_NUMERIC_FUNCTIONS => InfoValue::Integer(
+            SQL_FN_NUM_ABS
+                | SQL_FN_NUM_CEILING
+                | SQL_FN_NUM_FLOOR
+                | SQL_FN_NUM_MOD
+                | SQL_FN_NUM_SIGN
+                | SQL_FN_NUM_ROUND,
+        ),
+        SQL_TIMEDATE_FUNCTIONS => InfoValue::Integer(
+            SQL_FN_TD_CURRENT_DATE
+                | SQL_FN_TD_CURRENT_TIME
+                | SQL_FN_TD_CURRENT_TIMESTAMP
+                | SQL_FN_TD_EXTRACT
+                | SQL_FN_TD_YEAR
+                | SQL_FN_TD_MONTH
+                | SQL_FN_TD_DAYOFMONTH
+                | SQL_FN_TD_HOUR
+                | SQL_FN_TD_MINUTE
+                | SQL_FN_TD_SECOND
+                | SQL_FN_TD_TIMESTAMPADD
+                | SQL_FN_TD_TIMESTAMPDIFF,
+        ),
+        SQL_SYSTEM_FUNCTIONS => InfoValue::Integer(SQL_FN_SYS_IFNULL),
+        SQL_TIMEDATE_ADD_INTERVALS | SQL_TIMEDATE_DIFF_INTERVALS => InfoValue::Integer(
+            SQL_FN_TSI_YEAR
+                | SQL_FN_TSI_MONTH
+                | SQL_FN_TSI_DAY
+                | SQL_FN_TSI_HOUR
+                | SQL_FN_TSI_MINUTE
+                | SQL_FN_TSI_SECOND,
+        ),
+        SQL_SQL_CONFORMANCE => InfoValue::Integer(SQL_SC_SQL92_ENTRY),
+        SQL_ODBC_INTERFACE_CONFORMANCE => InfoValue::Integer(SQL_OIC_CORE),
+        // Usage bits advertise DML and table-definition qualification only.
+        SQL_CATALOG_USAGE => InfoValue::Integer(SQL_CU_DML_STATEMENTS | SQL_CU_TABLE_DEFINITION),
+        SQL_SCHEMA_USAGE => InfoValue::Integer(SQL_SU_DML_STATEMENTS | SQL_SU_TABLE_DEFINITION),
         _ => return None,
     })
 }
@@ -465,12 +646,22 @@ mod tests {
     fn wide_conversion_information_types_are_uint_bitmasks() {
         // SQL_CONVERT_WCHAR (122), SQL_CONVERT_WLONGVARCHAR (125), and
         // SQL_CONVERT_WVARCHAR (126) are SQLUINTEGER bitmasks from the ODBC
-        // 3.0 block; an inapplicable type defaults to 0 at 4 bytes.
-        for info_type in [122, 125, 126] {
+        // 3.0 block; as character sources they advertise the character-source
+        // conversion mask.
+        for info_type in [
+            SQL_CONVERT_WCHAR,
+            SQL_CONVERT_WLONGVARCHAR,
+            SQL_CONVERT_WVARCHAR,
+        ] {
             assert_eq!(defined_format(info_type), Some(InfoFormat::Integer));
-            let default = defined_format(info_type).unwrap().default_value();
-            assert_eq!(default, InfoValue::Integer(0));
-            assert_eq!(default.numeric_width(), Some(4));
+            assert_eq!(
+                host_value(info_type),
+                Some(InfoValue::Integer(character_source_targets()))
+            );
+            assert_eq!(
+                host_value(info_type).unwrap().numeric_width(),
+                Some(std::mem::size_of::<SQLUINTEGER>())
+            );
         }
     }
 
@@ -497,5 +688,161 @@ mod tests {
         assert!(matches!(range_error(9999), InfoError::Unsupported));
         assert!(matches!(range_error(20000), InfoError::Unsupported));
         assert!(matches!(range_error(u16::MAX), InfoError::Unsupported));
+    }
+
+    #[test]
+    fn capability_values_replace_the_inapplicable_default() {
+        let expected = [
+            (SQL_GROUP_BY, InfoValue::SmallInt(SQL_GB_NO_RELATION)),
+            (SQL_MAX_COLUMNS_IN_GROUP_BY, InfoValue::SmallInt(64)),
+            (SQL_MAX_COLUMNS_IN_ORDER_BY, InfoValue::SmallInt(64)),
+            (SQL_MAX_COLUMNS_IN_SELECT, InfoValue::SmallInt(255)),
+            (SQL_OJ_CAPABILITIES, InfoValue::Integer(63)),
+            (SQL_COLUMN_ALIAS, InfoValue::Text("Y".to_owned())),
+            (SQL_MAX_IDENTIFIER_LEN, InfoValue::SmallInt(128)),
+            (SQL_IDENTIFIER_QUOTE_CHAR, InfoValue::Text("\"".to_owned())),
+            (SQL_SQL92_RELATIONAL_JOIN_OPERATORS, InfoValue::Integer(346)),
+            (SQL_SQL92_VALUE_EXPRESSIONS, InfoValue::Integer(15)),
+            (SQL_CONVERT_FUNCTIONS, InfoValue::Integer(2)),
+            (SQL_CONVERT_BIGINT, InfoValue::Integer(14_709_759)),
+            (SQL_CONVERT_BINARY, InfoValue::Integer(265_216)),
+            (SQL_CONVERT_BIT, InfoValue::Integer(14_709_759)),
+            (SQL_CONVERT_CHAR, InfoValue::Integer(14_939_135)),
+            (SQL_CONVERT_DATE, InfoValue::Integer(14_844_673)),
+            (SQL_CONVERT_DECIMAL, InfoValue::Integer(14_709_759)),
+            (SQL_CONVERT_DOUBLE, InfoValue::Integer(14_709_759)),
+            (SQL_CONVERT_FLOAT, InfoValue::Integer(14_709_759)),
+            (SQL_CONVERT_INTEGER, InfoValue::Integer(14_709_759)),
+            (SQL_CONVERT_LONGVARCHAR, InfoValue::Integer(14_939_135)),
+            (SQL_CONVERT_NUMERIC, InfoValue::Integer(14_709_759)),
+            (SQL_CONVERT_REAL, InfoValue::Integer(14_709_759)),
+            (SQL_CONVERT_SMALLINT, InfoValue::Integer(14_709_759)),
+            (SQL_CONVERT_TIME, InfoValue::Integer(14_877_441)),
+            (SQL_CONVERT_TIMESTAMP, InfoValue::Integer(14_910_209)),
+            (SQL_CONVERT_TINYINT, InfoValue::Integer(14_709_759)),
+            (SQL_CONVERT_VARBINARY, InfoValue::Integer(265_216)),
+            (SQL_CONVERT_VARCHAR, InfoValue::Integer(14_939_135)),
+            (SQL_CONVERT_LONGVARBINARY, InfoValue::Integer(265_216)),
+            (SQL_CONVERT_WCHAR, InfoValue::Integer(14_939_135)),
+            (SQL_CONVERT_INTERVAL_DAY_TIME, InfoValue::Integer(1_048_576)),
+            (SQL_CONVERT_INTERVAL_YEAR_MONTH, InfoValue::Integer(524_288)),
+            (SQL_CONVERT_WLONGVARCHAR, InfoValue::Integer(14_939_135)),
+            (SQL_CONVERT_WVARCHAR, InfoValue::Integer(14_939_135)),
+            (SQL_CONVERT_GUID, InfoValue::Integer(31_458_049)),
+            (SQL_STRING_FUNCTIONS, InfoValue::Integer(6_225)),
+            (SQL_NUMERIC_FUNCTIONS, InfoValue::Integer(4_200_993)),
+            (SQL_TIMEDATE_FUNCTIONS, InfoValue::Integer(1_998_116)),
+            (SQL_SYSTEM_FUNCTIONS, InfoValue::Integer(4)),
+            (SQL_TIMEDATE_ADD_INTERVALS, InfoValue::Integer(350)),
+            (SQL_TIMEDATE_DIFF_INTERVALS, InfoValue::Integer(350)),
+            (
+                SQL_ORDER_BY_COLUMNS_IN_SELECT,
+                InfoValue::Text("N".to_owned()),
+            ),
+            (SQL_SQL_CONFORMANCE, InfoValue::Integer(1)),
+            (SQL_ODBC_INTERFACE_CONFORMANCE, InfoValue::Integer(1)),
+            (SQL_CATALOG_NAME, InfoValue::Text("Y".to_owned())),
+            (SQL_CATALOG_NAME_SEPARATOR, InfoValue::Text(".".to_owned())),
+            (SQL_CATALOG_LOCATION, InfoValue::SmallInt(SQL_CL_START)),
+            (SQL_CATALOG_USAGE, InfoValue::Integer(5)),
+            (SQL_SCHEMA_USAGE, InfoValue::Integer(5)),
+            (SQL_MAX_CATALOG_NAME_LEN, InfoValue::SmallInt(128)),
+            (SQL_MAX_SCHEMA_NAME_LEN, InfoValue::SmallInt(128)),
+            (SQL_MAX_TABLE_NAME_LEN, InfoValue::SmallInt(128)),
+            (SQL_MAX_COLUMN_NAME_LEN, InfoValue::SmallInt(128)),
+            (SQL_CATALOG_TERM, InfoValue::Text("catalog".to_owned())),
+            (SQL_SCHEMA_TERM, InfoValue::Text("schema".to_owned())),
+            (SQL_TABLE_TERM, InfoValue::Text("table".to_owned())),
+        ];
+        assert_eq!(expected.len(), 57);
+        for (info_type, value) in expected {
+            assert_eq!(host_value(info_type), Some(value), "InfoType {info_type}");
+        }
+    }
+
+    #[test]
+    fn composed_conversion_masks_match_the_spec_literals() {
+        assert_eq!(character_targets(), 0x00E0_0301);
+        assert_eq!(exact_numeric_targets(), 0x0000_601E);
+        assert_eq!(approximate_numeric_targets(), 0x0000_00E0);
+        assert_eq!(numeric_source_targets(), 0x00E0_73FF);
+        assert_eq!(character_source_targets(), 0x00E3_F3FF);
+        assert_eq!(binary_targets(), 0x0004_0C00);
+        assert_eq!(
+            character_targets() | SQL_CVT_DATE | SQL_CVT_TIMESTAMP,
+            0x00E2_8301
+        );
+        assert_eq!(
+            character_targets() | SQL_CVT_TIME | SQL_CVT_TIMESTAMP,
+            0x00E3_0301
+        );
+        assert_eq!(character_targets() | temporal_targets(), 0x00E3_8301);
+        assert_eq!(character_targets() | SQL_CVT_GUID, 0x01E0_0301);
+        assert_eq!(SQL_CVT_INTERVAL_DAY_TIME, 0x0010_0000);
+        assert_eq!(SQL_CVT_INTERVAL_YEAR_MONTH, 0x0008_0000);
+        assert_eq!(
+            SQL_OJ_LEFT
+                | SQL_OJ_RIGHT
+                | SQL_OJ_FULL
+                | SQL_OJ_NESTED
+                | SQL_OJ_NOT_ORDERED
+                | SQL_OJ_INNER,
+            63
+        );
+        assert_eq!(
+            SQL_SRJO_CROSS_JOIN
+                | SQL_SRJO_FULL_OUTER_JOIN
+                | SQL_SRJO_INNER_JOIN
+                | SQL_SRJO_LEFT_OUTER_JOIN
+                | SQL_SRJO_RIGHT_OUTER_JOIN,
+            346
+        );
+        assert_eq!(
+            SQL_SVE_CASE | SQL_SVE_CAST | SQL_SVE_COALESCE | SQL_SVE_NULLIF,
+            15
+        );
+    }
+
+    #[test]
+    fn capability_values_are_host_owned_without_a_connection() {
+        for info_type in [
+            SQL_GROUP_BY,
+            SQL_MAX_COLUMNS_IN_SELECT,
+            SQL_OJ_CAPABILITIES,
+            SQL_COLUMN_ALIAS,
+            SQL_CONVERT_GUID,
+            SQL_STRING_FUNCTIONS,
+            SQL_SQL_CONFORMANCE,
+            SQL_CATALOG_TERM,
+        ] {
+            assert!(
+                is_host_owned(info_type),
+                "InfoType {info_type} is host-owned"
+            );
+        }
+        assert!(!is_host_owned(SQL_ROW_UPDATES));
+        assert!(!is_host_owned(SQL_DBMS_NAME));
+
+        // A host-owned value resolves without the environment, so an
+        // allocated-but-never-connected DBC still returns it.
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let connection = handles::get_dbc(dbc).expect("dbc");
+        assert_eq!(
+            get_info(&connection, SQL_STRING_FUNCTIONS).unwrap(),
+            InfoValue::Integer(6_225)
+        );
+        assert_eq!(
+            get_info(&connection, SQL_CATALOG_TERM).unwrap(),
+            InfoValue::Text("catalog".to_owned())
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            SQL_SUCCESS
+        );
     }
 }
