@@ -198,8 +198,8 @@ local branch, an amended reviewed tip, a genuine divergence, and a stale lease,
 classification, CodeQL test-alert dismissal, conflict-path, conflict-state,
 task-branch-gate, replay-subject-gate, architect-repair distinct-signature
 budget and failure-signal precondition, triage-fix gate, identical-delivery
-guard, runner-script reload, sensitive-deliverable, and credential-hygiene
-helpers.
+guard, runner-script reload, sensitive-deliverable, credential-hygiene, and
+normal-mode-denylist helpers.
 `-SelfTestTriage` runs the blocked-task-recovery and PR-follow-up self-tests
 (the triage budget guard, verdict parsing, repair and fix routing, the
 follow-up brief and verdict, and the triage log path) the same way,
@@ -3424,6 +3424,26 @@ function Test-ArchitectConflictRepairBrief([string]$Brief) {
     return ($Brief -match 'You are the task architect in delivery-conflict-repair mode') -and
         ($Brief -match 'task-coder in its delivery-conflict-repair') -and
         ($Brief -match '\.claude/agents/task-architect\.md')
+}
+
+# The normal task-architect launch is the orchestrator, not the deliverer: the
+# runner alone pushes, opens and merges PRs, and mutates the queue. This base
+# denylist enforces that in the launch itself rather than relying only on the
+# out-of-repo allowlist.
+function Get-BaseDeniedTools {
+    @(
+        'Bash(git push:*)', 'PowerShell(git push:*)',
+        'Bash(gh pr create:*)', 'PowerShell(gh pr create:*)',
+        'Bash(gh pr merge:*)', 'PowerShell(gh pr merge:*)',
+        'Bash(gh pr comment:*)', 'PowerShell(gh pr comment:*)',
+        'Bash(gh pr ready:*)', 'PowerShell(gh pr ready:*)',
+        'Bash(git reset:*)', 'PowerShell(git reset:*)',
+        'Bash(git checkout -B:*)', 'PowerShell(git checkout -B:*)',
+        'Bash(git branch -f:*)', 'PowerShell(git branch -f:*)',
+        'Bash(git worktree:*)', 'PowerShell(git worktree:*)',
+        'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
+        'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
+    )
 }
 
 function Get-ConflictRepairDeniedTools {
@@ -6981,6 +7001,21 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ([string]$fix.goal -like '*CodeQL dismissal policy*') 'tooling-repair' 'the goal forbids policy changes'
     Write-Host 'PASS tooling-repair-helpers'
 
+    # --- normal-mode-denylist ----------------------------------------------
+    # The normal task-architect launch carries a base denylist so the runner
+    # remains the sole pusher, PR owner, branch rewriter, and queue mutator.
+    $baseDenied = @(Get-BaseDeniedTools)
+    Assert-TlTrue ($baseDenied -contains 'Bash(git push:*)') 'normal-mode-denylist' 'the architect cannot push'
+    Assert-TlTrue ($baseDenied -contains 'Bash(gh pr create:*)') 'normal-mode-denylist' 'the architect cannot open a PR'
+    Assert-TlTrue ($baseDenied -contains 'Bash(gh pr merge:*)') 'normal-mode-denylist' 'the architect cannot merge a PR'
+    Assert-TlTrue ($baseDenied -contains 'Bash(git reset:*)') 'normal-mode-denylist' 'the architect cannot reset the branch'
+    Assert-TlTrue ($baseDenied -contains 'Bash(git checkout -B:*)') 'normal-mode-denylist' 'the architect cannot recreate the branch'
+    Assert-TlTrue ($baseDenied -contains 'Bash(git branch -f:*)') 'normal-mode-denylist' 'the architect cannot force the branch'
+    Assert-TlTrue ($baseDenied -contains 'Bash(git worktree:*)') 'normal-mode-denylist' 'the architect cannot manage worktrees'
+    Assert-TlTrue ($baseDenied -contains 'Bash(*queue-control.ps1*)') 'normal-mode-denylist' 'the architect cannot mutate the queue'
+    Assert-TlTrue ($baseDenied -contains 'Bash(*queue-runner.ps1*)') 'normal-mode-denylist' 'the architect cannot run the runner'
+    Write-Host 'PASS normal-mode-denylist'
+
 }
 
 # Deterministic drain cases: the pure decision and the lane-scoped sentinel
@@ -7837,7 +7872,7 @@ try {
         } else {
             $brief = Build-ArchitectBrief $task $QueuePath $QueueNumber
         }
-        $result = Invoke-Claude $brief $timeout $task.id $stageTimeout 'acceptEdits' @() 'task-architect'
+        $result = Invoke-Claude $brief $timeout $task.id $stageTimeout 'acceptEdits' @(Get-BaseDeniedTools) 'task-architect'
         Write-ProcessOutput $result
         $ran++
 
