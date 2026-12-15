@@ -76,6 +76,13 @@ pub const SQL_C_TYPE_TIMESTAMP: SQLSMALLINT = 93;
 pub const SQL_C_DATE: SQLSMALLINT = 9;
 pub const SQL_C_TIME: SQLSMALLINT = 10;
 pub const SQL_C_TIMESTAMP: SQLSMALLINT = 11;
+/// ODBC 2.x numeric C identifiers. The values equal the 2.x concise SQL types
+/// (`SQL_INTEGER`/`SQL_SMALLINT`/`SQL_TINYINT`); the driver interprets a value
+/// by argument position. They name the same data types as `SQL_C_SLONG`,
+/// `SQL_C_SSHORT`, and `SQL_C_STINYINT`.
+pub const SQL_C_LONG: SQLSMALLINT = 4;
+pub const SQL_C_SHORT: SQLSMALLINT = 5;
+pub const SQL_C_TINYINT: SQLSMALLINT = -6;
 
 /// The remaining ODBC 3.x C target identifiers. `SQL_C_DEFAULT` asks the
 /// driver to choose the default C type from the column's SQL type.
@@ -141,6 +148,14 @@ pub fn is_known_c_type(c_type: SQLSMALLINT) -> bool {
     )
 }
 
+/// Whether `c_type` is a C value type the driver accepts at `SQLBindParameter`'s
+/// *ValueType* position. It adds the ODBC 2.x numeric identifiers 4, 5, and -6
+/// to [`is_known_c_type`]; the output gates keep the narrower set so
+/// `SQLBindCol`/`SQLGetData` still answer `HY003` for them.
+pub fn is_known_parameter_c_type(c_type: SQLSMALLINT) -> bool {
+    matches!(c_type, SQL_C_LONG | SQL_C_SHORT | SQL_C_TINYINT) || is_known_c_type(c_type)
+}
+
 /// Whether `sql_type` is a valid ODBC SQL type identifier this driver
 /// recognizes, implemented or deferred. An identifier outside this set is
 /// `HY004` (invalid SQL data type) at `SQLBindParameter`.
@@ -198,9 +213,9 @@ pub fn is_character_c_type(c_type: SQLSMALLINT) -> bool {
 /// binary, and other variable-length targets.
 pub fn c_type_size(c_type: SQLSMALLINT) -> Option<usize> {
     match c_type {
-        SQL_C_BIT | SQL_C_STINYINT | SQL_C_UTINYINT => Some(1),
-        SQL_C_SSHORT | SQL_C_USHORT => Some(2),
-        SQL_C_SLONG | SQL_C_ULONG | SQL_C_FLOAT => Some(4),
+        SQL_C_BIT | SQL_C_STINYINT | SQL_C_UTINYINT | SQL_C_TINYINT => Some(1),
+        SQL_C_SSHORT | SQL_C_USHORT | SQL_C_SHORT => Some(2),
+        SQL_C_SLONG | SQL_C_ULONG | SQL_C_FLOAT | SQL_C_LONG => Some(4),
         SQL_C_SBIGINT | SQL_C_UBIGINT | SQL_C_DOUBLE => Some(8),
         SQL_C_TYPE_DATE | SQL_C_TYPE_TIME | SQL_C_DATE | SQL_C_TIME => Some(6),
         SQL_C_TYPE_TIMESTAMP | SQL_C_TIMESTAMP | SQL_C_GUID => Some(16),
@@ -321,5 +336,29 @@ mod tests {
         assert_eq!(descriptor_c_type_size(SQL_C_NUMERIC), None);
         assert_eq!(descriptor_c_type_size(SQL_C_GUID), None);
         assert_eq!(descriptor_c_type_size(SQL_C_INTERVAL_YEAR), None);
+    }
+
+    #[test]
+    fn odbc2_numeric_c_types_are_known_parameter_value_types() {
+        assert_eq!((SQL_C_LONG, SQL_C_SHORT, SQL_C_TINYINT), (4, 5, -6));
+        for c_type in [SQL_C_LONG, SQL_C_SHORT, SQL_C_TINYINT] {
+            assert!(is_known_parameter_c_type(c_type), "C type {c_type}");
+            // The output gates stay narrower: 4/5/-6 are not SQLBindCol or
+            // SQLGetData targets.
+            assert!(!is_known_c_type(c_type), "C type {c_type}");
+        }
+        assert_eq!(c_type_size(SQL_C_LONG), Some(4));
+        assert_eq!(c_type_size(SQL_C_SHORT), Some(2));
+        assert_eq!(c_type_size(SQL_C_TINYINT), Some(1));
+        assert_eq!(descriptor_c_type_size(SQL_C_LONG), Some(4));
+        assert_eq!(descriptor_c_type_size(SQL_C_SHORT), Some(2));
+        assert_eq!(descriptor_c_type_size(SQL_C_TINYINT), Some(1));
+
+        // The parameter set includes the 3.x signed names and rejects 3 and 6,
+        // which are outside both sets.
+        assert!(is_known_parameter_c_type(SQL_C_SLONG));
+        for unknown in [3, 6] {
+            assert!(!is_known_parameter_c_type(unknown), "C type {unknown}");
+        }
     }
 }
