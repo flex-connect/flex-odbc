@@ -434,11 +434,11 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     ),
     (
         "set_desc_rec_implicit_ard_bookmark_rec_number",
-        "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an implicitly allocated ARD with bookmarks off; the host has no bookmark record model and returns 07009 (docs/deferred.md)",
+        "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an implicitly allocated ARD with bookmarks off; the host accepts the bookmark record and returns SQL_SUCCESS (docs/deferred.md)",
     ),
     (
         "set_desc_rec_explicit_bookmark_rec_number",
-        "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an explicitly allocated application descriptor; the host has no bookmark record model and returns 07009 (docs/deferred.md)",
+        "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an explicitly allocated application descriptor; the host accepts the bookmark record and returns SQL_SUCCESS (docs/deferred.md)",
     ),
     (
         "set_desc_rec_inconsistent_length",
