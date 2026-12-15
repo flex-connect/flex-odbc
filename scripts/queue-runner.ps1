@@ -3431,6 +3431,8 @@ function Get-ConflictRepairDeniedTools {
         'Bash(git push:*)', 'PowerShell(git push:*)',
         'Bash(gh pr:*)', 'PowerShell(gh pr:*)',
         'Bash(git reset:*)', 'PowerShell(git reset:*)',
+        'Bash(git rebase:*)', 'PowerShell(git rebase:*)',
+        'Bash(git merge:*)', 'PowerShell(git merge:*)',
         'Bash(git worktree:*)', 'PowerShell(git worktree:*)',
         'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
         'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
@@ -3904,6 +3906,8 @@ function Get-PrFollowUpDeniedTools {
         'Bash(gh pr comment:*)', 'PowerShell(gh pr comment:*)',
         'Bash(gh pr ready:*)', 'PowerShell(gh pr ready:*)',
         'Bash(git reset:*)', 'PowerShell(git reset:*)',
+        'Bash(git checkout -B:*)', 'PowerShell(git checkout -B:*)',
+        'Bash(git branch -f:*)', 'PowerShell(git branch -f:*)',
         'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
         'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
     )
@@ -5700,6 +5704,8 @@ function Invoke-RepairSelfTests {
         Assert-RpTrue ($denied -contains 'Bash(git push:*)') 'repair-brief-agent' 'the coder still cannot push'
         Assert-RpTrue ($denied -contains 'Bash(gh pr:*)') 'repair-brief-agent' 'the coder still cannot touch the PR'
         Assert-RpTrue ($denied -contains 'Bash(git reset:*)') 'repair-brief-agent' 'the coder still cannot rewrite the branch'
+        Assert-RpTrue ($denied -contains 'Bash(git rebase:*)') 'repair-brief-agent' 'the coder still cannot rebase the branch'
+        Assert-RpTrue ($denied -contains 'Bash(git merge:*)') 'repair-brief-agent' 'the coder still cannot merge into the branch'
         Write-Host 'PASS repair-brief-agent'
 
         # A reviewed tip amended after the early PR push: the pushed commit is
@@ -7345,6 +7351,8 @@ Done.
     Assert-TrTrue ($followDenied -contains 'Write') 'pr-followup-parsing' 'the follow-up cannot edit files'
     Assert-TrTrue ($followDenied -contains 'Bash(git push:*)') 'pr-followup-parsing' 'the follow-up cannot push'
     Assert-TrTrue ($followDenied -contains 'Bash(gh pr merge:*)') 'pr-followup-parsing' 'the follow-up cannot merge'
+    Assert-TrTrue ($followDenied -contains 'Bash(git checkout -B:*)') 'pr-followup-parsing' 'the follow-up cannot recreate the branch'
+    Assert-TrTrue ($followDenied -contains 'Bash(git branch -f:*)') 'pr-followup-parsing' 'the follow-up cannot force the branch'
     Write-Host 'PASS pr-followup-parsing'
 
     # --- triage-log-path ---------------------------------------------------
