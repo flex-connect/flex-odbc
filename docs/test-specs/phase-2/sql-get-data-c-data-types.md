@@ -1834,9 +1834,10 @@ timestamp SQL data type.)
   not in the Time table and is `07006`; every numeric C target is `07006`.
 - Timestamp source: unchanged. See the digest above and the earlier matrix.
 - `SQL_C_BINARY` is a deliberate `HYC00` for date, time, and timestamp sources:
-  the reference defines a byte layout, but this driver implements none (the
-  existing `SQL_C_BINARY` scope). It is host-local and is not captured, because
-  a capture would contradict the deliberate driver behavior.
+  the reference defines the conversion pair but leaves the byte image
+  driver-defined, and this driver implements none (the existing `SQL_C_BINARY`
+  scope). It is host-local and is not captured, because a capture would
+  contradict the deliberate driver behavior.
 - Character and fixed-target conversion failures use the SQLGetData digest's
   `07006` (undefined pair), `22003` (whole-part/character length loss), `01004`
   (right truncation), and `01S07` (fractional truncation) rules.
@@ -2010,10 +2011,11 @@ architect decides otherwise.
   the character time-only → timestamp contract above). The date →
   `SQL_C_TYPE_TIMESTAMP` conversion is deterministic (zero time) and is
   captured.
-- **`SQL_C_BINARY` is not captured.** The reference defines a byte layout for
-  all three source families, but the driver deliberately returns `HYC00`
-  (existing scope: no byte layout). A capture would contradict the deliberate
-  behavior, so this pair is host-local; the coder adds a unit test.
+- **`SQL_C_BINARY` is not captured.** The reference defines the conversion pair
+  for all three source families but leaves the byte image driver-defined, and
+  the driver deliberately returns `HYC00` (existing scope: no byte layout). A
+  capture would contradict the deliberate behavior, so this pair is host-local;
+  the coder adds a unit test.
 - **No `SQL_TYPE_TIMESTAMP` change.** The timestamp scenarios and converter are
   unchanged; `get_data_timestamp_targets` and `describe_col_timestamp` are not
   re-captured and stay in the golden set.
