@@ -13056,29 +13056,87 @@ fn get_data_c_targets_through_the_dll() {
             ][..]
         );
 
-        // A SQL_BINARY or SQL_GUID source is reachable only through a binary
-        // literal or the `uniqueidentifier` type, both recognized T-SQL-only
-        // constructs that SQLExecDirect rejects before the wire (ADR 0017 §3).
-        // The conversion matrix for these source families stays covered by the
-        // convert unit tests.
-        for (sql, construct) in [
-            (&binary[..], "binary literal"),
-            (&guid[..], "uniqueidentifier type"),
-        ] {
-            let mut text = sql.to_vec();
-            assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_ERROR);
-            assert_eq!(
-                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
-                *b"HYC00"
-            );
-            let message =
-                String::from_utf8_lossy(&diagnostic_message(*get_diag_rec, SQL_HANDLE_STMT, stmt))
-                    .into_owned();
-            assert_eq!(
-                message,
-                format!("T-SQL-only construct rejected by host SQL normalization: {construct}")
-            );
-        }
+        // SQL_BINARY part reads and character rendering.
+        positioned(*exec_direct, *fetch, stmt, binary);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_BINARY,
+                big.as_mut_ptr().cast(),
+                2,
+                &mut indicator,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            b"01004"
+        );
+        assert_eq!((indicator, &big[..2]), (3, &[0x00, 0x01][..]));
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_BINARY,
+                big.as_mut_ptr().cast(),
+                8,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &big[..1]), (1, &[0xff][..]));
+        positioned(*exec_direct, *fetch, stmt, binary);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                big.as_mut_ptr().cast(),
+                64,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &big[..6]), (6, &b"0001FF"[..]));
+
+        // SQL_GUID -> SQLGUID and character text.
+        positioned(*exec_direct, *fetch, stmt, guid);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_GUID,
+                value.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(indicator, 16);
+        assert_eq!(
+            &value[..16],
+            &[
+                0xff, 0x19, 0x96, 0x6f, 0x86, 0x8b, 0x11, 0xd0, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
+                0x64, 0xff
+            ][..]
+        );
+        positioned(*exec_direct, *fetch, stmt, guid);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                big.as_mut_ptr().cast(),
+                64,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            (indicator, &big[..36]),
+            (36, &b"6F9619FF-8B86-D011-B42D-00C04FC964FF"[..])
+        );
 
         // Character numeric and temporal text parse into the typed targets.
         positioned(*exec_direct, *fetch, stmt, num_text);
@@ -14256,6 +14314,208 @@ fn native_sql_w_returns_normalized_units() {
             assert_eq!(short[9], 0);
 
             assert_eq!(std::fs::read_to_string(&report).unwrap_or_default(), before);
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// Every formerly rejected T-SQL class passes through the six SQL-bearing
+/// entrypoints: `SQLNativeSql`/`W` returns the input unchanged (or the mapped
+/// form for an unwrapped escape and a plain `TOP`), and `SQLExecDirect`/`W`
+/// and `SQLPrepare`/`W` forward without `HYC00` and post no rejection
+/// diagnostic (ADR 0017 §2).
+#[test]
+fn recognized_t_sql_passes_through_the_dll() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+
+    with_mock_env(
+        "",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            let handles = alloc_pair(library);
+            // SAFETY: the symbol has the ODBC ABI asserted above.
+            let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+                unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+            assert_eq!(
+                sql_connect(library, handles.dbc, "", ""),
+                SQL_SUCCESS,
+                "connect: {}",
+                String::from_utf8_lossy(&diagnostic_message(
+                    *get_diag_rec,
+                    SQL_HANDLE_DBC,
+                    handles.dbc
+                ))
+            );
+
+            // SAFETY: symbols resolved with the signatures the driver exports.
+            let alloc: Symbol<'_, AllocHandleFn> =
+                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+            let free: Symbol<'_, FreeHandleFn> =
+                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+            let free_stmt: Symbol<'_, FreeStmtFn> =
+                unsafe { library.get(b"SQLFreeStmt\0") }.expect("SQLFreeStmt");
+            let native_sql: Symbol<'_, NativeSqlFn> =
+                unsafe { library.get(b"SQLNativeSql\0") }.expect("SQLNativeSql");
+            let native_sql_w: Symbol<'_, NativeSqlWFn> =
+                unsafe { library.get(b"SQLNativeSqlW\0") }.expect("SQLNativeSqlW");
+            let exec_direct: Symbol<'_, ExecDirectFn> =
+                unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+            let exec_direct_w: Symbol<'_, ExecDirectWFn> =
+                unsafe { library.get(b"SQLExecDirectW\0") }.expect("SQLExecDirectW");
+            let prepare: Symbol<'_, PrepareFn> =
+                unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+            let prepare_w: Symbol<'_, PrepareWFn> =
+                unsafe { library.get(b"SQLPrepareW\0") }.expect("SQLPrepareW");
+
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            // SAFETY: the output pointer is writable and the connection is live.
+            assert_eq!(
+                unsafe { alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt) },
+                SQL_SUCCESS
+            );
+
+            // The ANSI form returns the input unchanged for every formerly
+            // rejected class, except where a §3 mapping applies.
+            for (input, expected) in [
+                ("set nocount on", "set nocount on"),
+                ("SELECT 1\nGO\nSELECT 2", "SELECT 1\nGO\nSELECT 2"),
+                ("SELECT name FROM #temp", "SELECT name FROM #temp"),
+                ("SELECT 0x0001ff", "SELECT 0x0001ff"),
+                (
+                    "SELECT CAST('6f9619ff-8b86-d011-b42d-00c04fc964ff' AS uniqueidentifier)",
+                    "SELECT CAST('6f9619ff-8b86-d011-b42d-00c04fc964ff' AS uniqueidentifier)",
+                ),
+                (
+                    "SELECT TOP (5) PERCENT a FROM t",
+                    "SELECT TOP (5) PERCENT a FROM t",
+                ),
+                ("SELECT ISNULL(a, 0) FROM t", "SELECT ISNULL(a, 0) FROM t"),
+                ("SELECT GETDATE()", "SELECT GETDATE()"),
+                ("SELECT {fn GETDATE()}", "SELECT GETDATE()"),
+                (
+                    "SELECT TOP 5 a FROM t",
+                    "SELECT a FROM t FETCH FIRST 5 ROWS ONLY",
+                ),
+            ] {
+                let mut text = encode_ansi(input);
+                let mut out = vec![0xAAu8; expected.len() + 1];
+                let mut length: i32 = -1;
+                // SAFETY: the connection is live and the buffers outlive the call.
+                let return_code = unsafe {
+                    native_sql(
+                        handles.dbc,
+                        text.as_mut_ptr(),
+                        text.len() as i32,
+                        out.as_mut_ptr(),
+                        out.len() as i32,
+                        &mut length,
+                    )
+                };
+                assert_eq!(return_code, SQL_SUCCESS, "SQLNativeSql({input:?})");
+                assert_eq!(length, expected.len() as i32, "SQLNativeSql({input:?})");
+                assert_eq!(
+                    decode_ansi(&out[..expected.len()]),
+                    expected,
+                    "SQLNativeSql({input:?})"
+                );
+            }
+
+            // The wide form keeps the same text as code units.
+            for (input, expected) in [
+                (
+                    "SELECT TOP (5) PERCENT a FROM t",
+                    "SELECT TOP (5) PERCENT a FROM t",
+                ),
+                ("SELECT {fn GETDATE()}", "SELECT GETDATE()"),
+            ] {
+                let expected_units: Vec<u16> = expected.encode_utf16().collect();
+                let mut text: Vec<u16> = input.encode_utf16().collect();
+                let mut out = vec![0xAAAAu16; expected_units.len() + 1];
+                let mut length: i32 = -1;
+                // SAFETY: the connection is live and the buffers outlive the call.
+                let return_code = unsafe {
+                    native_sql_w(
+                        handles.dbc,
+                        text.as_mut_ptr(),
+                        text.len() as i32,
+                        out.as_mut_ptr(),
+                        out.len() as i32,
+                        &mut length,
+                    )
+                };
+                assert_eq!(return_code, SQL_SUCCESS, "SQLNativeSqlW({input:?})");
+                assert_eq!(length, expected_units.len() as i32);
+                assert_eq!(&out[..expected_units.len()], expected_units.as_slice());
+            }
+
+            // ExecDirect forwards the text without a rejection diagnostic; the
+            // restored binary and GUID catalog shapes reach the mock.
+            for query in [
+                "select cast(0x0001ff as varbinary(3)) as bin_value",
+                "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value",
+                "set nocount on",
+            ] {
+                let mut text = encode_ansi(query);
+                // SAFETY: the statement is live and the text outlives the call.
+                assert_eq!(
+                    unsafe { exec_direct(stmt, text.as_mut_ptr(), text.len() as i32) },
+                    SQL_SUCCESS,
+                    "SQLExecDirect({query:?})"
+                );
+                assert_eq!(
+                    diagnostic_return(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                    SQL_NO_DATA,
+                    "SQLExecDirect({query:?}) posted a diagnostic"
+                );
+                // SAFETY: the statement is live.
+                assert_eq!(unsafe { free_stmt(stmt, SQL_CLOSE) }, SQL_SUCCESS);
+            }
+
+            // Wide exec and both prepare forms forward too.
+            let mut wide_guid: Vec<u16> =
+                "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value"
+                    .encode_utf16()
+                    .collect();
+            // SAFETY: the statement is live and the text outlives the call.
+            assert_eq!(
+                unsafe { exec_direct_w(stmt, wide_guid.as_mut_ptr(), wide_guid.len() as i32) },
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                diagnostic_return(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                SQL_NO_DATA
+            );
+            // SAFETY: the statement is live.
+            assert_eq!(unsafe { free_stmt(stmt, SQL_CLOSE) }, SQL_SUCCESS);
+
+            let mut binary = encode_ansi("select cast(0x0001ff as varbinary(3)) as bin_value");
+            // SAFETY: the statement is live and the text outlives the call.
+            assert_eq!(
+                unsafe { prepare(stmt, binary.as_mut_ptr(), binary.len() as i32) },
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                diagnostic_return(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                SQL_NO_DATA
+            );
+
+            let mut wide_binary: Vec<u16> = "select cast(0x0001ff as varbinary(3)) as bin_value"
+                .encode_utf16()
+                .collect();
+            // SAFETY: the statement is live and the text outlives the call.
+            assert_eq!(
+                unsafe { prepare_w(stmt, wide_binary.as_mut_ptr(), wide_binary.len() as i32) },
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                diagnostic_return(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                SQL_NO_DATA
+            );
+
+            // SAFETY: the statement and the pair are live.
+            assert_eq!(unsafe { free(SQL_HANDLE_STMT, stmt) }, SQL_SUCCESS);
             free_pair(library, &handles);
         },
     );

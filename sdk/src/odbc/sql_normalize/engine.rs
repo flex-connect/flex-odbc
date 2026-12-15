@@ -1,11 +1,15 @@
-//! The conservative host SQL normalizer (ADR 0017 section 2).
+//! The conservative host SQL scanner (ADR 0017 section 2).
 //!
 //! The engine works on a `[u16]` code-unit sequence so a wide call can preserve
 //! lone surrogates; it never round-trips through a Rust `String`. It recognizes
 //! string literals, double-quoted and bracketed identifiers, `--` and nested
 //! `/* */` comments, and `?` markers, leaves all of them in place, and rewrites
 //! a bracketed identifier to an ANSI delimited identifier. Everything it does
-//! not recognize passes through code unit for code unit.
+//! not recognize passes through code unit for code unit. The scan is infallible:
+//! there is no rejection path.
+//!
+//! The wire entry points that compose this scan with the section 3 mappings are
+//! [`super::mappings::normalize_units`] and [`super::mappings::normalize_ansi`].
 
 const SINGLE_QUOTE: u16 = b'\'' as u16;
 const DOUBLE_QUOTE: u16 = b'"' as u16;
@@ -102,35 +106,6 @@ pub(crate) fn scan_units(units: &[u16]) -> Vec<Token> {
         index = end;
     }
     tokens
-}
-
-/// Normalize a `[u16]` code-unit SQL text to its ANSI form.
-///
-/// Bracket identifiers are rewritten; literals, quoted identifiers, comments,
-/// markers, and unrecognized text are copied unchanged. Unterminated
-/// constructs pass the rest of the text through unchanged.
-pub fn normalize_units(units: &[u16]) -> Vec<u16> {
-    let mut output = Vec::with_capacity(units.len());
-    for token in scan_units(units) {
-        if token.kind == TokenKind::BracketIdentifier && token.terminated {
-            push_bracket_identifier(&mut output, &units[token.start + 1..token.end - 1]);
-        } else {
-            output.extend_from_slice(&units[token.start..token.end]);
-        }
-    }
-    output
-}
-
-/// Normalize SQL text supplied through an ANSI entrypoint.
-///
-/// The input is decoded from the active code page, normalized, and re-encoded
-/// to the active code page.
-pub fn normalize_ansi(bytes: &[u8]) -> Vec<u8> {
-    let text = crate::platform::decode_ansi(bytes);
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let normalized = normalize_units(&units);
-    let text = String::from_utf16_lossy(&normalized);
-    crate::platform::encode_ansi(&text)
 }
 
 /// Whether `units` at `index` begins the given code-unit sequence.
@@ -246,6 +221,32 @@ pub(crate) fn push_bracket_identifier(output: &mut Vec<u16>, content: &[u16]) {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    /// The scanner-level normalizer: rewrite bracketed identifiers only.
+    ///
+    /// The wire normalizer composes this scan with the section 3 mappings in
+    /// [`super::super::mappings`]; these tests pin the scanner boundary, so a
+    /// mapping construct such as a plain `SELECT TOP n` stays untouched here.
+    fn normalize_units(units: &[u16]) -> Vec<u16> {
+        let mut output = Vec::with_capacity(units.len());
+        for token in scan_units(units) {
+            if token.kind == TokenKind::BracketIdentifier && token.terminated {
+                push_bracket_identifier(&mut output, &units[token.start + 1..token.end - 1]);
+            } else {
+                output.extend_from_slice(&units[token.start..token.end]);
+            }
+        }
+        output
+    }
+
+    /// Decode `CP_ACP`, normalize the units, and re-encode `CP_ACP`.
+    fn normalize_ansi(bytes: &[u8]) -> Vec<u8> {
+        let text = crate::platform::decode_ansi(bytes);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let normalized = normalize_units(&units);
+        let text = String::from_utf16_lossy(&normalized);
+        crate::platform::encode_ansi(&text)
+    }
 
     /// Load the hand-authored engine golden (`test-data/expected/`).
     fn golden() -> Value {

@@ -525,15 +525,8 @@ pub unsafe extern "system" fn SQLExecDirect(
             }
         };
         // Normalize the validated CP_ACP bytes to ANSI before the wire.
-        // Normalization is unconditional (ADR 0017 §7); a recognized T-SQL-only
-        // construct is rejected before any request is built.
-        let normalized = match mappings::normalize_ansi(&bytes) {
-            Ok(normalized) => normalized,
-            Err(rejection) => {
-                stmt.diags.set("HYC00", 0, rejection.message());
-                return SQL_ERROR;
-            }
-        };
+        // Normalization is unconditional and infallible (ADR 0017 §2, §7).
+        let normalized = mappings::normalize_ansi(&bytes);
         let query = decode_ansi(&normalized);
 
         exec_direct(&dbc, &stmt, stmt_id, query)
@@ -594,16 +587,9 @@ pub unsafe extern "system" fn SQLExecDirectW(
                 return SQL_ERROR;
             }
         };
-        // Normalize the validated code units unconditionally (ADR 0017 §7); a
-        // recognized T-SQL-only construct is rejected before the lossy UTF-8
-        // conversion and before any request.
-        let normalized = match mappings::normalize_units(&units) {
-            Ok(normalized) => normalized,
-            Err(rejection) => {
-                stmt.diags.set("HYC00", 0, rejection.message());
-                return SQL_ERROR;
-            }
-        };
+        // Normalize the validated code units unconditionally before the lossy
+        // UTF-8 conversion (ADR 0017 §2, §7).
+        let normalized = mappings::normalize_units(&units);
         let query = String::from_utf16_lossy(&normalized);
 
         exec_direct(&dbc, &stmt, stmt_id, query)
@@ -753,15 +739,8 @@ pub unsafe extern "system" fn SQLPrepare(
         }
 
         // Normalize the validated CP_ACP bytes to ANSI before the wire.
-        // Normalization is unconditional (ADR 0017 §7); a recognized T-SQL-only
-        // construct is rejected before any request is built.
-        let normalized = match mappings::normalize_ansi(&bytes) {
-            Ok(normalized) => normalized,
-            Err(rejection) => {
-                stmt.diags.set("HYC00", 0, rejection.message());
-                return SQL_ERROR;
-            }
-        };
+        // Normalization is unconditional and infallible (ADR 0017 §2, §7).
+        let normalized = mappings::normalize_ansi(&bytes);
         let query = decode_ansi(&normalized);
 
         prepare(&dbc, &stmt, stmt_id, query)
@@ -835,16 +814,9 @@ pub unsafe extern "system" fn SQLPrepareW(
             return SQL_ERROR;
         }
 
-        // Normalize the validated code units unconditionally (ADR 0017 §7); a
-        // recognized T-SQL-only construct is rejected before the lossy UTF-8
-        // conversion and before any request.
-        let normalized = match mappings::normalize_units(&units) {
-            Ok(normalized) => normalized,
-            Err(rejection) => {
-                stmt.diags.set("HYC00", 0, rejection.message());
-                return SQL_ERROR;
-            }
-        };
+        // Normalize the validated code units unconditionally before the lossy
+        // UTF-8 conversion (ADR 0017 §2, §7).
+        let normalized = mappings::normalize_units(&units);
         let query = String::from_utf16_lossy(&normalized);
 
         prepare(&dbc, &stmt, stmt_id, query)
