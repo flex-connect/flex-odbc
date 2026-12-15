@@ -8620,7 +8620,9 @@ unsafe fn write_descriptor_pointer(value_pointer: SQLPOINTER, value: usize) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::odbc::convert::types::{SQL_C_SLONG, SQL_INTEGER};
+    use crate::odbc::convert::types::{
+        SQL_C_DATE, SQL_C_SLONG, SQL_C_TIME, SQL_C_TIMESTAMP, SQL_INTEGER,
+    };
 
     #[test]
     fn header_field_ignores_rec_number_on_ard_and_explicit_descriptor() {
@@ -8810,6 +8812,92 @@ mod tests {
             bind_parameter(stmt, SQL_C_SLONG, SQL_INTEGER, 10, -1),
             SQL_SUCCESS
         );
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn bind_parameter_accepts_odbc2_temporal_c_types() {
+        let (env, dbc, stmt) = connected_statement();
+
+        // The ODBC 2.x C identifiers 9/10/11 are inside the known C-type set
+        // and bind like their 3.x counterparts.
+        for (value_type, parameter_type, column_size) in [
+            (SQL_C_DATE, SQL_TYPE_DATE, 10),
+            (SQL_C_TIME, SQL_TYPE_TIME, 8),
+            (SQL_C_TIMESTAMP, SQL_TYPE_TIMESTAMP, 23),
+        ] {
+            assert_eq!(
+                bind_parameter(stmt, value_type, parameter_type, column_size, 0),
+                SQL_SUCCESS,
+                "C type {value_type}"
+            );
+            let apd = handles::get_stmt(stmt).expect("stmt").effective_apd();
+            assert_eq!(apd.bound_parameters()[0].1.value_type, value_type);
+        }
+
+        // An identifier outside the known set still fails the ValueType gate.
+        for unknown in [-80, 9999] {
+            assert_eq!(
+                bind_parameter(stmt, unknown, SQL_TYPE_DATE, 10, 0),
+                SQL_ERROR,
+                "C type {unknown}"
+            );
+            assert_eq!(first_sql_state(stmt), "HY003", "C type {unknown}");
+        }
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn bind_parameter_apd_reports_odbc2_temporal_c_type_fields() {
+        let (env, dbc, stmt) = connected_statement();
+        // The implicit APD is the effective APD; its registry token is the
+        // second implicit descriptor handle.
+        let apd =
+            handles::to_handle(handles::get_stmt(stmt).expect("stmt").descriptor_handles()[1]);
+
+        for (value_type, parameter_type, column_size, expected_octet_length) in [
+            (SQL_C_DATE, SQL_TYPE_DATE, 10, 6),
+            (SQL_C_TIME, SQL_TYPE_TIME, 8, 6),
+            (SQL_C_TIMESTAMP, SQL_TYPE_TIMESTAMP, 23, 16),
+        ] {
+            assert_eq!(
+                bind_parameter(stmt, value_type, parameter_type, column_size, 0),
+                SQL_SUCCESS,
+                "bind C type {value_type}"
+            );
+
+            let mut concise_type: SQLUSMALLINT = SQLUSMALLINT::MAX;
+            // SAFETY: SQL_DESC_CONCISE_TYPE writes one SQLUSMALLINT.
+            let return_code = unsafe {
+                SQLGetDescField(
+                    apd,
+                    1,
+                    SQL_DESC_CONCISE_TYPE as SQLSMALLINT,
+                    std::ptr::addr_of_mut!(concise_type).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(concise_type, SQLUSMALLINT::try_from(value_type).unwrap());
+
+            let mut octet_length: SQLULEN = 0;
+            // SAFETY: SQL_DESC_OCTET_LENGTH writes one SQLULEN.
+            let return_code = unsafe {
+                SQLGetDescField(
+                    apd,
+                    1,
+                    SQL_DESC_OCTET_LENGTH as SQLSMALLINT,
+                    std::ptr::addr_of_mut!(octet_length).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(octet_length, expected_octet_length);
+        }
 
         free_connected_statement(env, dbc, stmt);
     }

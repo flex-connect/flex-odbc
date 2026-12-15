@@ -1363,7 +1363,7 @@ fn bind_parameter_temporal_structures_convert_to_temporal_and_character_targets(
 
 #[test]
 fn bind_parameter_odbc2_temporal_c_identifiers_share_the_temporal_rows() {
-    let _config = SidecarConfig::new(std::path::Path::new(env!(
+    let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
     let stmt = statement();
@@ -1418,6 +1418,16 @@ fn bind_parameter_odbc2_temporal_c_identifiers_share_the_temporal_rows() {
         "bind 2.x timestamp -> character"
     );
     assert_bound_success(stmt, "SQL_C_TIMESTAMP -> SQL_CHAR");
+
+    // A date structure has no defined conversion to a time target, under
+    // either spelling of the ODBC 2.x identifier.
+    let mut date_time_undefined = FixedParam::date(2024, 2, 29).with_type(SQL_C_DATE);
+    assert_eq!(
+        date_time_undefined.bind(stmt, SQL_TYPE_TIME, 8, 0),
+        SQL_SUCCESS,
+        "bind 2.x date -> time"
+    );
+    assert_bound_rejected(&config, stmt, "07006", "SQL_C_DATE -> SQL_TYPE_TIME");
 }
 
 #[test]
