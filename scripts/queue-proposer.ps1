@@ -4,10 +4,12 @@ Propose flex-odbc task-queue operations with a fresh queue-proposer agent.
 
 .DESCRIPTION
 Proposal-only: this script reads the live queue, runs one `claude -p` process
-that reads `.claude/agents/queue-proposer.md` and follows it, validates the
-proposal it wrote, and prints the proposal path. It never writes `tasks.json`
-and never takes the queue lock. Apply the proposal with
-`scripts/queue-control.ps1 -ApplyProposal`.
+that reads the queue proposer agent brief and follows it, validates the
+proposal it wrote, and prints the proposal path. The brief resolves to
+`.claude/agents/queue-proposer.md` when it exists, else the pre-rename
+`.claude/agents/queue-planner.md`; the run fails fast before any side effect
+when neither exists. It never writes `tasks.json` and never takes the queue
+lock. Apply the proposal with `scripts/queue-control.ps1 -ApplyProposal`.
 
 A missing queue file is an empty task list. The proposal directory is
 `proposals/` beside the queue (normally `target/queue/proposals/`).
@@ -108,6 +110,23 @@ function New-ProposalPath([string]$Path) {
         $suffix++
     }
     $candidate
+}
+
+# Resolve the agent brief the proposer hands to `claude -p`. The post-rename
+# queue-proposer.md wins; the pre-rename queue-planner.md is the fallback so the
+# proposer keeps working until docs/agent-changes/queue-proposer-agent.md is
+# applied. Missing both is a fail-fast error naming every candidate.
+function Resolve-ProposerBriefPath([string]$AgentDirectory) {
+    $proposer = Join-Path $AgentDirectory 'queue-proposer.md'
+    if (Test-Path -LiteralPath $proposer -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $proposer).Path
+    }
+    $planner = Join-Path $AgentDirectory 'queue-planner.md'
+    if (Test-Path -LiteralPath $planner -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $planner).Path
+    }
+    throw ("No queue proposer agent brief found. Expected '{0}' (post-rename) or '{1}' (pre-rename); apply docs/agent-changes/queue-proposer-agent.md or restore the planner brief." -f `
+            $proposer, $planner)
 }
 
 # Read the live queue without holding the lock and without writing anything.
@@ -230,6 +249,31 @@ function Invoke-ProposerSelfTests {
         Assert-ProposalTrue ($candidate.EndsWith('.json', [StringComparison]::OrdinalIgnoreCase)) 'proposal-path' 'the proposal path is a JSON file'
         Write-Host 'PASS proposal-path'
 
+        # --- brief-resolution ----------------------------------------------
+        $agentRoot = Join-Path $testDir 'agents'
+        $plannerOnly = Join-Path $agentRoot 'planner-only'
+        $bothPresent = Join-Path $agentRoot 'both'
+        $proposerOnly = Join-Path $agentRoot 'proposer-only'
+        $neitherPresent = Join-Path $agentRoot 'neither'
+        foreach ($dir in @($plannerOnly, $bothPresent, $proposerOnly, $neitherPresent)) {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        }
+        New-Item -ItemType File -Path (Join-Path $plannerOnly 'queue-planner.md') -Force | Out-Null
+        New-Item -ItemType File -Path (Join-Path $bothPresent 'queue-planner.md') -Force | Out-Null
+        New-Item -ItemType File -Path (Join-Path $bothPresent 'queue-proposer.md') -Force | Out-Null
+        New-Item -ItemType File -Path (Join-Path $proposerOnly 'queue-proposer.md') -Force | Out-Null
+        $resolved = Resolve-ProposerBriefPath $plannerOnly
+        Assert-ProposalEqual ([System.IO.Path]::GetFileName($resolved)) 'queue-planner.md' 'brief-resolution' 'the pre-rename planner brief resolves when it is the only candidate'
+        Assert-ProposalTrue ([System.IO.Path]::IsPathRooted($resolved)) 'brief-resolution' 'the resolved brief path is absolute'
+        $resolved = Resolve-ProposerBriefPath $bothPresent
+        Assert-ProposalEqual ([System.IO.Path]::GetFileName($resolved)) 'queue-proposer.md' 'brief-resolution' 'the post-rename proposer brief wins when both exist'
+        $resolved = Resolve-ProposerBriefPath $proposerOnly
+        Assert-ProposalEqual ([System.IO.Path]::GetFileName($resolved)) 'queue-proposer.md' 'brief-resolution' 'the post-rename proposer brief resolves alone'
+        $threw = $false
+        try { Resolve-ProposerBriefPath $neitherPresent | Out-Null } catch { $threw = $true }
+        Assert-ProposalTrue $threw 'brief-resolution' 'a missing brief throws'
+        Write-Host 'PASS brief-resolution'
+
         # --- shape-validation ----------------------------------------------
         $goodPath = Join-Path $testDir 'good.json'
         Write-ProposalJson $goodPath ([pscustomobject]@{
@@ -331,6 +375,9 @@ function Invoke-ProposerSelfTests {
 }
 
 function Invoke-ProposerMain {
+    $agentDirectory = Join-Path $script:RepoRoot '.claude\agents'
+    $briefFile = Resolve-ProposerBriefPath $agentDirectory
+    $briefRelative = ([System.IO.Path]::GetRelativePath($script:RepoRoot, $briefFile)) -replace '\\', '/'
     $proposalPath = if ($ProposalPath) {
         $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ProposalPath)
     } else {
@@ -355,7 +402,7 @@ function Invoke-ProposerMain {
         ''
     }
     $brief = @"
-Read .claude/agents/queue-proposer.md and follow it exactly.
+Read $briefRelative and follow it exactly.
 Read the live queue at $QueuePath read-only. It currently holds $liveCount task(s). Never write tasks.json and never take its lock.
 Read the roadmap, deferred log, and phase test specs the agent brief names.
 Write exactly this proposal file and no other: $proposalPath
