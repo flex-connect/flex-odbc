@@ -4,12 +4,17 @@ Propose flex-odbc task-queue operations with a fresh queue-proposer agent.
 
 .DESCRIPTION
 Proposal-only: this script reads the live queue, runs one `claude -p` process
-that reads the queue proposer agent brief and follows it, validates the
-proposal it wrote, and prints the proposal path. The brief resolves to
-`.claude/agents/queue-proposer.md` when it exists, else the pre-rename
-`.claude/agents/queue-planner.md`; the run fails fast before any side effect
-when neither exists. It never writes `tasks.json` and never takes the queue
-lock. Apply the proposal with `scripts/queue-control.ps1 -ApplyProposal`.
+that reads the queue proposer agent brief and follows it, then reads the
+proposal JSON the agent prints as its final answer (inside one ```json fenced
+block). It validates that JSON through the same shape and feeder-mode
+validation, writes the proposal file itself, and prints its path. The agent is
+told not to write any file, so the wrapper owns the write under `proposals/`.
+The brief resolves to `.claude/agents/queue-proposer.md` when it exists, else
+the pre-rename `.claude/agents/queue-planner.md`; the run fails fast before any
+side effect when neither exists. It never writes `tasks.json` and never takes
+the queue lock. The run fails with a clear error naming the log when no fenced
+JSON proposal appears on stdout. Apply the proposal with
+`scripts/queue-control.ps1 -ApplyProposal`.
 
 A missing queue file is an empty task list. The proposal directory is
 `proposals/` beside the queue (normally `target/queue/proposals/`).
@@ -151,6 +156,40 @@ function Assert-ProposalEqual {
 
 function Write-ProposalJson([string]$Path, $Value) {
     [System.IO.File]::WriteAllText($Path, ($Value | ConvertTo-Json -Depth 20), [System.Text.UTF8Encoding]::new($false))
+}
+
+# The raw content of the LAST fenced code block that parses as a JSON object, or
+# $null. A fence opens on a ``` line (optionally tagged `json` or another word)
+# and closes on the next ``` line. Scanning from the last fence backward lets
+# prose and example fences before the real proposal lose to it.
+function Get-ProposalJsonFromOutput([string]$Text) {
+    if (-not $Text) { return $null }
+    $blocks = [System.Collections.Generic.List[string]]::new()
+    $buffer = [System.Collections.Generic.List[string]]::new()
+    $inFence = $false
+    foreach ($line in ($Text -split "\r?\n")) {
+        if (-not $inFence -and $line -match '^\s*```') {
+            $inFence = $true
+            $buffer.Clear()
+            continue
+        }
+        if ($inFence -and $line -match '^\s*```\s*$') {
+            $inFence = $false
+            $blocks.Add(($buffer -join "`n"))
+            continue
+        }
+        if ($inFence) { $buffer.Add($line) }
+    }
+    for ($i = $blocks.Count - 1; $i -ge 0; $i--) {
+        $content = $blocks[$i]
+        if (-not $content) { continue }
+        $json = Get-JsonObjectFromText $content
+        if (-not $json) { continue }
+        try { $parsed = $json | ConvertFrom-Json } catch { continue }
+        if ($null -eq $parsed -or $parsed -is [array] -or $parsed -isnot [pscustomobject]) { continue }
+        return $content
+    }
+    return $null
 }
 
 # Validate the proposal shape and return its operations. `-AddsOnlyMode` refuses
@@ -368,6 +407,51 @@ function Invoke-ProposerSelfTests {
         Assert-ProposalEqual $missing.Count 0 'live-queue-read-only' 'a missing queue is an empty task list'
         Assert-ProposalTrue (-not (Test-Path -LiteralPath (Join-Path $testDir 'missing.json'))) 'live-queue-read-only' 'a missing queue is not created'
         Write-Host 'PASS live-queue-read-only'
+
+        # --- proposal-extraction -------------------------------------------
+        $proseJson = @'
+Prose before the proposal.
+```json
+{"version":1,"created_at":"2026-12-12T00:00:00Z","mode":"adds","operations":[{"op":"add","task":{"id":"x","title":"X","queue":1}}]}
+```
+Prose after it.
+'@
+        $extracted = Get-ProposalJsonFromOutput $proseJson
+        Assert-ProposalTrue ($null -ne $extracted) 'proposal-extraction' 'a fenced JSON block is extracted from surrounding prose'
+        Assert-ProposalEqual (@(($extracted | ConvertFrom-Json).operations).Count) 1 'proposal-extraction' 'the extracted block parses to the proposal'
+
+        $multiFence = @'
+```json
+{"version":1,"operations":[{"op":"remove","id":"first"}]}
+```
+```json
+{"version":1,"operations":[{"op":"add","task":{"id":"last"}},{"op":"add","task":{"id":"last2"}}]}
+```
+'@
+        $extracted = Get-ProposalJsonFromOutput $multiFence
+        Assert-ProposalEqual (@((($extracted | ConvertFrom-Json)).operations).Count) 2 'proposal-extraction' 'the last fenced block wins over an earlier one'
+
+        Assert-ProposalTrue ($null -eq (Get-ProposalJsonFromOutput 'no fence, just prose')) 'proposal-extraction' 'prose with no fence returns null'
+
+        $invalidFence = @'
+```json
+{not valid json}
+```
+'@
+        Assert-ProposalTrue ($null -eq (Get-ProposalJsonFromOutput $invalidFence)) 'proposal-extraction' 'a fence that is not valid JSON returns null'
+
+        $sampleThenProposal = @'
+```text
+example sample text, not a proposal
+```
+```json
+{"version":1,"operations":[]}
+```
+'@
+        $extracted = Get-ProposalJsonFromOutput $sampleThenProposal
+        Assert-ProposalTrue ($null -ne $extracted) 'proposal-extraction' 'a non-JSON sample fence before the proposal is skipped'
+        Assert-ProposalEqual (@((($extracted | ConvertFrom-Json)).operations).Count) 0 'proposal-extraction' 'the trailing proposal block is chosen'
+        Write-Host 'PASS proposal-extraction'
     } finally {
         if (Test-Path -LiteralPath $testDir) { Remove-Item -Recurse -Force $testDir }
     }
@@ -405,8 +489,8 @@ function Invoke-ProposerMain {
 Read $briefRelative and follow it exactly.
 Read the live queue at $QueuePath read-only. It currently holds $liveCount task(s). Never write tasks.json and never take its lock.
 Read the roadmap, deferred log, and phase test specs the agent brief names.
-Write exactly this proposal file and no other: $proposalPath
-Do not write under .claude/ or create any other file.
+Do NOT write any file: no proposal file, no tasks.json, nothing under .claude/. This overrides any instruction in the referenced agent brief that tells you to write a file.
+Print the proposal JSON as your FINAL answer inside one fenced code block: a line of three backticks followed by the word json, then the JSON object, then a closing line of three backticks. Do not write files.
 Proposal schema: {"version":1,"created_at":"<ISO-8601 Z>","mode":"full"|"adds","operations":[{"op":"add","task":{...}},{"op":"update","id":"<id>","fields":{...}},{"op":"remove","id":"<id>"}]}
 $modeLine
 $laneLine
@@ -424,10 +508,20 @@ Do not implement, commit, push, or run builds.
     Write-Tail $result.Stdout
     if ($result.TimedOut) { throw "queue-proposer timed out after $timeout minutes. Log: $script:LogPath" }
     if ($result.ExitCode -ne 0) { throw "queue-proposer failed (exit $($result.ExitCode)). Log: $script:LogPath" }
-    if (-not (Test-Path -LiteralPath $proposalPath)) {
-        throw "queue-proposer wrote no proposal at $proposalPath. Log: $script:LogPath"
+    $extracted = Get-ProposalJsonFromOutput $result.Stdout
+    if (-not $extracted) {
+        throw "queue-proposer produced no fenced proposal JSON on stdout. Log: $script:LogPath"
     }
-    $validated = Read-ProposalFile $proposalPath $AddsOnly $Lane $Count
+    # Validate before writing the final proposal so a refused proposal never
+    # lingers in proposals/.
+    $tempPath = [System.IO.Path]::GetTempFileName()
+    try {
+        Set-Content -LiteralPath $tempPath -Value $extracted -Encoding utf8NoBOM -NoNewline
+        $validated = Read-ProposalFile $tempPath $AddsOnly $Lane $Count
+    } finally {
+        if (Test-Path -LiteralPath $tempPath) { Remove-Item -LiteralPath $tempPath -Force }
+    }
+    Set-Content -LiteralPath $proposalPath -Value $extracted -Encoding utf8NoBOM -NoNewline
     $operations = @($validated.Operations)
     $adds = @($operations | Where-Object { $_.op -eq 'add' })
     $bad = @($adds | Where-Object { $_.task.branch -and (Get-TaskBranchError ([string]$_.task.branch)) })
