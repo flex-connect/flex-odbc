@@ -2112,10 +2112,11 @@ order stays insertion-only. One line per scenario:
   reference-consistent behavior (see Applicable rules).
 - `describe_col_date` — the `DATE` source's reported type code, size, and
   scale (`SQL_TYPE_DATE` 91, size 10, scale 0, nullable 1).
-- `describe_col_time` — the `TIME(0)` source's reported metadata. SQL Server
-  reports its driver-specific `SQL_SS_TIME2` (-154); the reference and ANSI
-  sidecars report `SQL_TYPE_TIME` (92). The capture is a documented deviation
-  (see Conflicts / pending).
+- `describe_col_time` — the `TIME(0)` source's reported metadata. The capture
+  records `SQL_TYPE_TIME` (92) with size 8, scale 0, and nullable 1: the
+  capture tool normalizes SQL Server's driver-specific `SQL_SS_TIME2` (-154)
+  describe code to the reference/ANSI code, so the scenario replays green in
+  the golden set.
 
 The queries are ANSI `CAST` expressions, which pass through the host normalizer
 unchanged (docs/sidecar-guide.md §5b):
@@ -2139,7 +2140,7 @@ are what the ANSI sidecar (92) must produce.
 | Scenario | Step | Call | Return | SQLSTATE | Result |
 |---|---|---|---|---|---|
 | `describe_col_date` | `describe_col` | `SQLDescribeCol(stmt, 1)` on `d` | `SQL_SUCCESS` | — | `SQL_TYPE_DATE` (91), size 10, scale 0, nullable 1 |
-| `describe_col_time` | `describe_col` | `SQLDescribeCol(stmt, 1)` on `t` | `SQL_SUCCESS` | — | capture: `SQL_SS_TIME2` (-154), size 8, scale 0, nullable 1 (deviation) |
+| `describe_col_time` | `describe_col` | `SQLDescribeCol(stmt, 1)` on `t` | `SQL_SUCCESS` | — | `SQL_TYPE_TIME` (92), size 8, scale 0, nullable 1 |
 | `get_data_date_targets` | `get_data` | `SQL_C_TYPE_DATE`, buffer 0 | `SQL_SUCCESS` | — | indicator 6, `hex e70701000f00` |
 | `get_data_date_targets` | `get_data_2` | `SQL_C_TYPE_TIMESTAMP`, buffer 0 | `SQL_SUCCESS` | — | indicator 16, `hex e70701000f0000000000000000000000` |
 | `get_data_date_targets` | `get_data_3` | `SQL_C_CHAR`, buffer 64 | `SQL_SUCCESS` | — | indicator 10, text `"2023-01-15"` |
@@ -2169,32 +2170,33 @@ violation" and is also unmatched. The `01S07` text is "Fractional truncation".
   `test-harness/tests/function_baseline_replay.rs`;
   `cargo test -p flex-odbc-test-harness -- --test-threads=1` replays every
   green scenario and re-validates every explicit `PENDING_REPLAY` entry.
-- Golden set (`replayable_scenarios_are_the_expected_set`): unchanged by this
-  fixture commit. The four coder-dependent scenarios stay out of the pin until
-  the mock serves their queries, so the fixture commit is green.
-- `PENDING_REPLAY` entries added: `describe_col_time` with its capture-deviation
-  reason, plus `describe_col_date`, `get_data_date_targets`,
-  `get_data_time_targets`, and `get_data_time_fraction_targets` with the
-  awaited-mock/Java-data reason. The awaited entries are temporary: the coder
-  removes each in the commit that serves its query and adds it to the golden
-  pin. The staleness test enforces that removal.
-- Mock/Java replay dependency: the mock and the Java H2 sample must serve the
-  three normalized queries above with the column metadata and cells in "Mock
-  sidecar data". The coder adds them; until then the four scenarios are
-  explicit `PENDING_REPLAY` entries, so the fixture commit's replay is green.
-  The tester does not implement mock behavior.
+- Golden set (`replayable_scenarios_are_the_expected_set`): all five scenarios
+  are pinned. `describe_col_date`, `get_data_date_targets`,
+  `get_data_time_targets`, and `get_data_time_fraction_targets` joined it once
+  the mock and the Java H2 sample served their queries;
+  `describe_col_time` joins it now that the capture records the reference's
+  `SQL_TYPE_TIME` (92), which the mock and the Java H2 sample also report
+  (size 8, scale 0, nullable 1).
+- `PENDING_REPLAY` entries added: none. `describe_col_time`'s former
+  capture-deviation entry is removed, and the staleness test requires the
+  scenario to replay green.
+- Mock/Java replay dependency: the mock and the Java H2 sample serve the three
+  normalized queries above with the column metadata and cells in "Mock sidecar
+  data". The Java H2 sample models the `time(0)` metadata probe in its
+  `QueryCatalog` so the column is `SQL_NULLABLE` (1), not H2's
+  arbitrary-fallback `SQL_NULLABLE_UNKNOWN` (2).
 - Assertions: `step_matches` over the fields named in each step's `match`
   list; setup steps are skipped.
 
 Per-scenario classification and outcome:
 
-| Scenario | Classification | Fixture commit | After the coder adds mock/Java data |
-|---|---|---|---|
-| `get_data_date_targets` | flex / portable | `PENDING_REPLAY` — awaited mock/Java data for the `date` query | **green**; move to the golden set, remove the entry |
-| `get_data_time_targets` | flex / portable | `PENDING_REPLAY` — awaited mock/Java data for the `time(0)` query | **green**; move to the golden set, remove the entry |
-| `describe_col_date` | flex / portable | `PENDING_REPLAY` — awaited mock/Java data for the `date` query | **green**; move to the golden set, remove the entry |
-| `describe_col_time` | flex / portable | `PENDING_REPLAY` — capture deviation (`SQL_SS_TIME2` -154 vs `SQL_TYPE_TIME` 92) | stays `PENDING_REPLAY`; the host follows the reference |
-| `get_data_time_fraction_targets` | flex / portable | `PENDING_REPLAY` — awaited mock/Java data: the coder implements the `01S07` `SQL_C_TYPE_TIME` warning and the fractional character form | **green**; move to the golden set, remove the entry |
+| Scenario | Classification | Outcome |
+|---|---|---|
+| `get_data_date_targets` | flex / portable | **green** in the golden set |
+| `get_data_time_targets` | flex / portable | **green** in the golden set |
+| `describe_col_date` | flex / portable | **green** in the golden set |
+| `describe_col_time` | flex / portable | **green** in the golden set — the capture records `SQL_TYPE_TIME` (92), size 8, scale 0, nullable 1; the mock and the Java H2 sample report the same |
+| `get_data_time_fraction_targets` | flex / portable | **green** in the golden set |
 
 ### Mock sidecar data
 
@@ -2210,10 +2212,10 @@ text unchanged; the mock keys on lowercase with collapsed whitespace):
 
 The `get_data_time_targets` and `get_data_date_targets` conversions do not
 describe the column, so the mock's metadata only supplies the conversion's
-scale (0 for the `time(0)` and `date` queries). `describe_col_time` is
-`PENDING_REPLAY`: the mock must report the reference's `SQL_TYPE_TIME` (92), not
-the captured `SQL_SS_TIME2` (-154), so that entry stays red until the
-architect decides otherwise.
+scale (0 for the `time(0)` and `date` queries). `describe_col_time` reports the
+reference's `SQL_TYPE_TIME` (92), size 8, scale 0, nullable 1: the mock reports
+92, and the capture tool normalizes SQL Server's `SQL_SS_TIME2` (-154) describe
+code to 92, so the scenario replays green in the golden set.
 
 ### Conflicts / pending
 
@@ -2228,14 +2230,15 @@ architect decides otherwise.
   `SQL_TYPE_DATE` (91) and, on an ANSI sidecar, `SQL_TYPE_TIME` (92). This is a
   capture-oracle correction, not a reference conflict; the host normalizer's
   escape rewrite is unaffected and remains covered by its own tests.
-- **SQL Server has no `SQL_TYPE_TIME` (92).** Its ANSI `time` type maps to the
-  driver-specific `SQL_SS_TIME2` (-154), so `describe_col_time` captures -154
-  with size 8 / scale 0. The reference's SQL to C: Time page is about
-  `SQL_TYPE_TIME` (92), and the ANSI mock/H2 report 92. The host follows the
-  reference; the capture is a documented deviation (`PENDING_REPLAY`). The
-  `get_data_time_targets` conversion values (time struct, `hh:mm:ss`, `22003`,
-  `07006`) are identical for the two source types, so that scenario replays
-  green against the 92 sidecar.
+- **SQL Server has no `SQL_TYPE_TIME` (92) describe code.** Its ANSI `time`
+  type maps to the driver-specific `SQL_SS_TIME2` (-154) at the ODBC layer. The
+  reference's SQL-to-C tables and the ANSI mock/H2 use `SQL_TYPE_TIME` (92).
+  The capture tool therefore records the describe's data type as 92 (size 8 /
+  scale 0 / nullable 1 unchanged), the same ANSI/ODBC-spelling conversion
+  applied to a type code, so `describe_col_time` states the reference behavior
+  and replays green. The `get_data_time_targets` conversion values (time
+  struct, `hh:mm:ss`, `22003`, `07006`) are identical for the two source types,
+  so that scenario replays green against the 92 sidecar as well.
 - **Fractional TIME: `01S07` and the character form (decided).** The Time page
   is internally inconsistent: its `SQL_C_TYPE_TIME` row says SQLSTATE n/a, but
   the general `01S07` definition covers time fractional truncation, the SQL to

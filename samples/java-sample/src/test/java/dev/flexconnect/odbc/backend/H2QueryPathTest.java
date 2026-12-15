@@ -446,8 +446,10 @@ class H2QueryPathTest {
 
             QueryResult time = statement.execute(
                 "select cast('10:30:00' as time(0)) as t", MAX_ROWS);
+            // The captured typed-TIME metadata probe keeps its fixture shape;
+            // the catalog reports SQL_NULLABLE instead of H2's unknown.
             assertEquals(new ResultSchema(List.of(
-                new ColumnSpec("t", 92, 8, 0, ColumnSpec.NULLABLE_UNKNOWN))), time.schema());
+                new ColumnSpec("t", 92, 8, 0, ColumnSpec.NULLABLE))), time.schema());
             assertEquals(DataRow.of(DataCell.time(new TimeValue(10, 30, 0, 0))),
                 time.page().rows().get(0));
 

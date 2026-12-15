@@ -189,7 +189,7 @@ driver behavior to resolve an item silently.
   escape spelling stays `HYC00` with the escape layer; see
   `docs/test-specs/phase-0/java-h2-arbitrary-sql.md`.
 
-### 2026-12-15 — SQL Server has no SQL_TYPE_TIME; an ANSI TIME projection captures as SQL_SS_TIME2 (-154) — open (capture deviation)
+### 2026-12-15 — SQL Server has no SQL_TYPE_TIME; an ANSI TIME projection captures as SQL_SS_TIME2 (-154) — resolved (2026-12-15, task `2-sql-time-type-capture`)
 - Found by: tester, while adding the SQL_TYPE_DATE/TIME result-cell scenarios
   (`2-sql-date-time-result-cells`).
 - Observed: `describe_col_time` (`select cast('10:30:00' as time(0)) as t`)
@@ -206,6 +206,12 @@ driver behavior to resolve an item silently.
   Driver 18 and merged into the existing baseline, whose `capturedWith.driver`
   still names the original `SQLSRV32.DLL` capture (`CaptureAndMerge` keeps the
   original header); a whole-file re-capture would refresh it.
+- Resolved (2026-12-15, task `2-sql-time-type-capture`): the capture tool's
+  `DescribeCol` helper now records a described SQL_SS_TIME2 (-154) as the
+  reference's `SQL_TYPE_TIME` (92), leaving the name, column size, decimal
+  digits, and nullable fields as captured. `describe_col_time` was re-captured
+  through the merge path (size 8, scale 0, nullable 1, `capturedWith`
+  unchanged) and moved out of `PENDING_REPLAY` into the golden set.
 
 ### 2026-12-15 — Java H2 signed TINYINT keeps the SQL_SMALLINT shape — open
 - Found by: architect, while `java-h2-metadata-shapes`
