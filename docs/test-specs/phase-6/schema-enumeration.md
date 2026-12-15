@@ -153,8 +153,9 @@ message EnumerateResponse {
   (`unimplemented_functions`). A collision found at implementation time returns
   to the architect for a spec revision rather than being renumbered silently.
 - `ENUMERATE_SCOPE_UNSPECIFIED` is never sent by the host. A reply may never
-  carry it; an unknown or unspecified scope in a reply is a protocol failure
-  (see the failure table).
+  carry it; an unknown or unspecified scope in a reply is well-formed but
+  unexpected, so it maps to `HY000` (W7, `unexpected_reply_maps_hy000`), not to
+  the undecodable-frame `08S01` class.
 - The handler runs on the normal environment-serialized data path; it is a
   unary call on the existing TLS gRPC channel (ADR 0007 decision 6). It adds no
   transport.
@@ -315,7 +316,8 @@ impl DialogModel {
   procedure; it is injected like `ConnectionTester`.
 - The production enumerator resolves the driver config from `request.driver`
   and maps the `EnumerateRequest` to the service's
-  `enumerate(driver_config, &values, scope, DEFAULT_LIMITS)`; it stores no
+  `enumerate(driver_config, &values, scope, EnumerateLimits::default())`; it
+  stores no
   capability cache between dialog invocations (ADR 0019 alternatives, caching
   rejected for v1).
 
@@ -494,7 +496,7 @@ test may be split further but the named test must exist and pass.
 | `connect_failure_maps_the_connect_sqlstate` | connect/auth → the connect path's SQLSTATE |
 | `reply_failure_maps_the_reply_sqlstate` | W5: `success = false` → the reply's state and message |
 | `malformed_reply_maps_08s01` | undecodable frame → `08S01` |
-| `unexpected_reply_maps_hy000` | W7: contradictory or wrong-variant reply → `HY000` |
+| `unexpected_reply_maps_hy000` | W7: contradictory reply, wrong response variant, or an unknown/unspecified scope → `HY000` |
 | `deadline_maps_hyt00` | W9: a held reply → `HYT00` under a short deadline |
 | `values_are_forwarded_unchanged` | no value is dropped or substituted, secrets included |
 | `outcome_and_status_contain_no_value_or_secret` | no `PWD`/token appears in the outcome, message, or status text |
@@ -533,7 +535,7 @@ test may be split further but the named test must exist and pass.
 | `enumerate_forwards_connection_id_and_max_items` | the request is connection-scoped and bounded |
 | `enumerate_scope_unsupported_reply_is_unsupported` | W4 end to end |
 | `enumerate_truncated_prefix` | W6 over the wire: prefix + `truncated` |
-| `enumerate_frees_the_connection_and_environment` | teardown: `free_connect` then `free_env` on every path; sidecar exits |
+| `enumerate_frees_the_connection_and_environment` | teardown: `free_connect` when a connection was allocated, then `free_env` on every path; sidecar exits |
 | `enumerate_hung_sidecar_times_out_hyt00` | W9; the call returns, the session is freed |
 | `enumerate_transport_error_shuts_down_the_sidecar` | W8; later connects rebuild |
 | `connect_path_sends_no_enumerate` | W10: a connect produces no `enumerate` frame |
