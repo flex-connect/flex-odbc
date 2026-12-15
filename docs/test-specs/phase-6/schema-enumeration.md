@@ -592,7 +592,7 @@ like every other request so the no-probe tests can assert a zero count.
 5. Sample capability adoption, the cross-implementation tier, and the
    `.claude/rules/` plus current-facing docs update.
 
-## Out of scope / no-change list (this slice)
+## Out of scope / no-change list (the spec-only slice)
 
 - No `proto/` change; no mock-sidecar, sample, export-table, handle-registry,
   or transport change.
