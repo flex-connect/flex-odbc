@@ -35,6 +35,7 @@ use crate::odbc::convert::types::{
 };
 use crate::odbc::diag::DiagSink;
 use crate::odbc::handles::lock;
+use crate::odbc::result_set::BookmarkMode;
 use crate::odbc::{
     SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE, SQL_DESC_ALLOC_AUTO,
     SQL_DESC_ALLOC_TYPE, SQL_DESC_ALLOC_USER, SQL_DESC_ARRAY_SIZE, SQL_DESC_ARRAY_STATUS_PTR,
@@ -757,6 +758,45 @@ impl HeaderFields {
     }
 }
 
+/// The virtual record 0 (the bookmark record) of an application row
+/// descriptor. It is kept apart from the 1-based records so `SQL_DESC_COUNT`
+/// never includes it (ADR 0010 decisions 12 and 14). A never-written field
+/// reads the generic application-record default: `SQL_C_DEFAULT`, octet length
+/// 0, and the three null pointers.
+#[derive(Debug, Clone, Copy, Default)]
+struct BookmarkRecordFields {
+    /// The written `SQL_DESC_TYPE`/`SQL_DESC_CONCISE_TYPE`; `SQLBindCol(0)`
+    /// stores its C target here.
+    concise_type: Option<SQLSMALLINT>,
+    /// `SQL_DESC_OCTET_LENGTH`; `SQLBindCol(0)` stores its `BufferLength` here.
+    octet_length: Option<SQLLEN>,
+    precision: Option<SQLLEN>,
+    scale: Option<SQLLEN>,
+    /// `SQL_DESC_DATA_PTR`: the application's bookmark buffer. Zero is unbound.
+    data_ptr: usize,
+    /// `SQL_DESC_INDICATOR_PTR`: the fetch's length/indicator cell.
+    indicator_ptr: usize,
+    /// `SQL_DESC_OCTET_LENGTH_PTR`; `SQLBindCol(0)` sets it to the same address
+    /// as the indicator, while a direct record-0 write sets it independently.
+    octet_length_ptr: usize,
+}
+
+impl BookmarkRecordFields {
+    /// The fetch binding this record describes, or `None` when the record is
+    /// unbound. The fetch's one length/indicator cell is the indicator pointer.
+    fn binding(&self) -> Option<ColumnBinding> {
+        if self.data_ptr == 0 {
+            return None;
+        }
+        Some(ColumnBinding {
+            target_type: self.concise_type.unwrap_or(SQL_C_DEFAULT),
+            target_value: self.data_ptr,
+            buffer_length: self.octet_length.unwrap_or(0),
+            indicator: self.indicator_ptr,
+        })
+    }
+}
+
 /// A descriptor object with its own diagnostics and parent token.
 pub struct Descriptor {
     kind: Option<DescriptorKind>,
@@ -766,10 +806,10 @@ pub struct Descriptor {
     records: Mutex<Vec<DescriptorRecord>>,
     /// The writable header fields.
     header: Mutex<HeaderFields>,
-    /// The application's column-0 bookmark binding, kept apart from the
-    /// 1-based records so `SQL_DESC_COUNT` is unaffected (ADR 0010 decision
-    /// 12). Only an ARD uses it.
-    bookmark: Mutex<Option<ColumnBinding>>,
+    /// The application's column-0 bookmark record, kept apart from the 1-based
+    /// records so `SQL_DESC_COUNT` is unaffected (ADR 0010 decision 14). Only
+    /// an ARD or an explicitly allocated application descriptor uses it.
+    bookmark: Mutex<BookmarkRecordFields>,
     pub diags: DiagSink,
 }
 
@@ -781,7 +821,7 @@ impl Descriptor {
             parent: statement,
             records: Mutex::new(Vec::new()),
             header: Mutex::new(HeaderFields::defaults(Some(kind))),
-            bookmark: Mutex::new(None),
+            bookmark: Mutex::new(BookmarkRecordFields::default()),
             diags: DiagSink::new(),
         }
     }
@@ -794,7 +834,7 @@ impl Descriptor {
             parent: connection,
             records: Mutex::new(Vec::new()),
             header: Mutex::new(HeaderFields::defaults(None)),
-            bookmark: Mutex::new(None),
+            bookmark: Mutex::new(BookmarkRecordFields::default()),
             diags: DiagSink::new(),
         }
     }
@@ -1194,22 +1234,203 @@ impl Descriptor {
         records[index].binding = Some(binding);
     }
 
-    /// Bind descriptor column 0 (the bookmark) to the application's buffer.
-    /// It is stored apart from the 1-based records, so `SQL_DESC_COUNT` is
-    /// unchanged (ADR 0010 decision 12).
+    /// Write the column-0 bookmark record from a `SQLBindCol(0)` binding. It is
+    /// stored apart from the 1-based records, so `SQL_DESC_COUNT` is unchanged
+    /// (ADR 0010 decision 14). The bind sets both pointer records from
+    /// `StrLen_or_IndPtr`, so the indicator and octet-length pointers hold the
+    /// same address.
     pub fn bind_bookmark(&self, binding: ColumnBinding) {
-        *lock(&self.bookmark) = Some(binding);
+        *lock(&self.bookmark) = BookmarkRecordFields {
+            concise_type: Some(binding.target_type),
+            octet_length: Some(binding.buffer_length),
+            precision: None,
+            scale: None,
+            data_ptr: binding.target_value,
+            indicator_ptr: binding.indicator,
+            octet_length_ptr: binding.indicator,
+        };
     }
 
-    /// Release the column-0 bookmark binding. Unbinding it when nothing is
+    /// Release the column-0 bookmark record. Unbinding it when nothing is
     /// bound is a no-op.
     pub fn unbind_bookmark(&self) {
-        *lock(&self.bookmark) = None;
+        *lock(&self.bookmark) = BookmarkRecordFields::default();
     }
 
-    /// The application's column-0 bookmark binding, if any.
-    pub fn bookmark_binding(&self) -> Option<ColumnBinding> {
-        *lock(&self.bookmark)
+    /// The bookmark binding an application fetch fills, or `None` when the
+    /// record is unbound. A record written while `SQL_UB_OFF` is stored but is
+    /// not an active fetch binding: the fetch writes no column-0 cell and does
+    /// not error while the effective mode is off (ADR 0010 decision 14).
+    pub fn bookmark_binding(&self, mode: BookmarkMode) -> Option<ColumnBinding> {
+        if mode == BookmarkMode::Off {
+            return None;
+        }
+        lock(&self.bookmark).binding()
+    }
+
+    /// The virtual record 0 (the bookmark record) as the descriptor readers see
+    /// it.
+    ///
+    /// The IRD record is shaped by the effective `SQL_ATTR_USE_BOOKMARKS` mode:
+    /// variable bookmarks are `SQL_BINARY` with an octet length of 8, fixed
+    /// bookmarks `SQL_INTEGER` with 4. The name is empty, the column is
+    /// unnamed and nullable, and the precision/scale/display size follow the
+    /// frozen table (0/0/16 and 10/0/11). An ARD or explicitly allocated
+    /// descriptor record reports its stored application fields, defaulting to
+    /// `SQL_C_DEFAULT`, octet length 0, and null pointers.
+    pub fn bookmark_record(&self, mode: BookmarkMode) -> DescriptorRecord {
+        if self.kind == Some(DescriptorKind::Ird) {
+            let variable = mode == BookmarkMode::Variable;
+            let column = Column {
+                type_code: i32::from(if variable { SQL_BINARY } else { SQL_INTEGER }),
+                // The character column size: binary 8 bytes is 8 characters,
+                // integer 10 digits is 10.
+                column_size: if variable { 8 } else { 10 },
+                nullable: true,
+                ..Column::default()
+            };
+            return DescriptorRecord::metadata(column);
+        }
+        let stored = *lock(&self.bookmark);
+        let mut record = DescriptorRecord::metadata(Column::default());
+        record.overrides.concise_type = stored.concise_type;
+        record.overrides.octet_length = stored.octet_length;
+        record.overrides.precision = stored.precision;
+        record.overrides.scale = stored.scale;
+        record
+    }
+
+    /// A numeric record-0 field, or `None` when this descriptor has no bookmark
+    /// record or the field is not one of its numeric fields.
+    pub fn bookmark_numeric(&self, mode: BookmarkMode, field: SQLUSMALLINT) -> Option<SQLLEN> {
+        if self.kind == Some(DescriptorKind::Ird) {
+            return self.bookmark_record(mode).numeric_attribute(field);
+        }
+        if !matches!(self.kind, Some(DescriptorKind::Ard) | None) {
+            return None;
+        }
+        let stored = *lock(&self.bookmark);
+        Some(match field {
+            SQL_DESC_TYPE => {
+                SQLLEN::from(verbose_type(stored.concise_type.unwrap_or(SQL_C_DEFAULT)))
+            }
+            SQL_DESC_CONCISE_TYPE => SQLLEN::from(stored.concise_type.unwrap_or(SQL_C_DEFAULT)),
+            SQL_DESC_OCTET_LENGTH | SQL_COLUMN_LENGTH | SQL_DESC_LENGTH => {
+                stored.octet_length.unwrap_or(0)
+            }
+            SQL_DESC_PRECISION | SQL_COLUMN_PRECISION => stored.precision.unwrap_or(0),
+            SQL_DESC_SCALE | SQL_COLUMN_SCALE => stored.scale.unwrap_or(0),
+            _ => return None,
+        })
+    }
+
+    /// A pointer record-0 field of an application descriptor. The three pointer
+    /// fields are exposed separately; the IRD has none.
+    pub fn bookmark_pointer(&self, field: SQLUSMALLINT) -> Option<usize> {
+        if !matches!(self.kind, Some(DescriptorKind::Ard) | None) {
+            return None;
+        }
+        let stored = *lock(&self.bookmark);
+        match field {
+            SQL_DESC_DATA_PTR => Some(stored.data_ptr),
+            SQL_DESC_INDICATOR_PTR => Some(stored.indicator_ptr),
+            SQL_DESC_OCTET_LENGTH_PTR => Some(stored.octet_length_ptr),
+            _ => None,
+        }
+    }
+
+    /// `SQLSetDescField` for record 0 of an application descriptor: write one
+    /// numeric or pointer field. A non-null `SQL_DESC_DATA_PTR` installs or
+    /// replaces the bookmark binding and a null one unbinds it;
+    /// `SQL_DESC_COUNT` is never touched. An APD, IPD, or IRD rejects record 0.
+    fn set_bookmark_field(
+        &self,
+        field: SQLUSMALLINT,
+        value: DescriptorFieldValue,
+    ) -> Result<(), DescriptorSetError> {
+        if !matches!(self.kind, Some(DescriptorKind::Ard) | None) {
+            return Err(DescriptorSetError::InvalidIndex);
+        }
+        match value {
+            DescriptorFieldValue::Integer(value) => {
+                let mut stored = lock(&self.bookmark);
+                match field {
+                    SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
+                        stored.concise_type = Some(narrow_type_code(value));
+                    }
+                    SQL_DESC_OCTET_LENGTH => stored.octet_length = Some(value),
+                    SQL_DESC_PRECISION => stored.precision = Some(value),
+                    SQL_DESC_SCALE => stored.scale = Some(value),
+                    _ => return Err(DescriptorSetError::InvalidIdentifier),
+                }
+            }
+            DescriptorFieldValue::Pointer(pointer) => {
+                if field == SQL_DESC_DATA_PTR {
+                    self.check_bookmark_data_ptr()?;
+                }
+                let mut stored = lock(&self.bookmark);
+                match field {
+                    SQL_DESC_DATA_PTR => stored.data_ptr = pointer,
+                    SQL_DESC_INDICATOR_PTR => stored.indicator_ptr = pointer,
+                    SQL_DESC_OCTET_LENGTH_PTR => stored.octet_length_ptr = pointer,
+                    _ => return Err(DescriptorSetError::InvalidIdentifier),
+                }
+            }
+            DescriptorFieldValue::Text(_) => return Err(DescriptorSetError::InvalidIdentifier),
+        }
+        Ok(())
+    }
+
+    /// `SQLSetDescRec` for record 0 of an application descriptor: write the
+    /// type, length, precision, scale, and three pointer fields at once. A null
+    /// `DataPtr` unbinds the record but still stores the other fields; the
+    /// record count never changes.
+    #[allow(clippy::too_many_arguments)]
+    fn set_bookmark_rec(
+        &self,
+        type_code: SQLSMALLINT,
+        sub_type: SQLSMALLINT,
+        length: SQLLEN,
+        precision: SQLSMALLINT,
+        scale: SQLSMALLINT,
+        data_ptr: Option<usize>,
+        octet_length_ptr: Option<usize>,
+        indicator_ptr: Option<usize>,
+    ) -> Result<(), DescriptorSetError> {
+        if !matches!(self.kind, Some(DescriptorKind::Ard) | None) {
+            return Err(DescriptorSetError::InvalidIndex);
+        }
+        let datetime_interval_code =
+            matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE).then_some(sub_type);
+        self.check_data_ptr_values(
+            Some(type_code),
+            Some(length),
+            datetime_interval_code,
+            Some(SQLLEN::from(precision)),
+            Some(SQLLEN::from(scale)),
+        )?;
+        let mut stored = lock(&self.bookmark);
+        stored.concise_type = Some(concise_type_for_subtype(type_code, sub_type));
+        stored.octet_length = Some(length);
+        stored.precision = Some(SQLLEN::from(precision));
+        stored.scale = Some(SQLLEN::from(scale));
+        stored.data_ptr = data_ptr.unwrap_or(0);
+        stored.octet_length_ptr = octet_length_ptr.unwrap_or(0);
+        stored.indicator_ptr = indicator_ptr.unwrap_or(0);
+        Ok(())
+    }
+
+    /// The record-0 `SQL_DESC_DATA_PTR` consistency check, using the record's
+    /// own declared type, length, precision, and scale.
+    fn check_bookmark_data_ptr(&self) -> Result<(), DescriptorSetError> {
+        let stored = *lock(&self.bookmark);
+        self.check_data_ptr_values(
+            Some(stored.concise_type.unwrap_or(SQL_C_DEFAULT)),
+            Some(stored.octet_length.unwrap_or(0)),
+            None,
+            Some(stored.precision.unwrap_or(0)),
+            Some(stored.scale.unwrap_or(0)),
+        )
     }
 
     /// Bind one parameter on the APD, replacing an earlier binding for the same
@@ -1276,7 +1497,7 @@ impl Descriptor {
     /// are cleared, so the ARD's `SQL_DESC_COUNT` returns to 0.
     pub fn clear_bindings(&self) {
         lock(&self.records).clear();
-        *lock(&self.bookmark) = None;
+        *lock(&self.bookmark) = BookmarkRecordFields::default();
     }
 
     /// The bound columns in ascending column order, with a binding attached.
@@ -1328,9 +1549,16 @@ impl Descriptor {
     /// the known C types and the verbose datetime/interval codes; an IPD
     /// requires a known SQL type. A negative length, a length that disagrees
     /// with a fixed-size type, or an inconsistent datetime code, precision, or
-    /// scale is `HY021`.
+    /// scale is `HY021`. Record 0 runs the bookmark record's check on an
+    /// application descriptor; an APD or IPD rejects it.
     pub fn check_data_ptr_record(&self, rec_number: i32) -> Result<(), DescriptorSetError> {
         self.check_data_ptr_index(rec_number)?;
+        if rec_number == 0 {
+            if !matches!(self.kind, Some(DescriptorKind::Ard) | None) {
+                return Err(DescriptorSetError::InvalidIndex);
+            }
+            return self.check_bookmark_data_ptr();
+        }
         let index = (rec_number as usize) - 1;
         let records = self.records();
         let fresh;
@@ -1351,12 +1579,13 @@ impl Descriptor {
     }
 
     /// The field and index errors that precede the type and length rules:
-    /// `HY016` for an IRD, then `07009` for a record below 1.
+    /// `HY016` for an IRD, then `07009` for a negative record. Record 0 (the
+    /// bookmark record) is resolved by the caller.
     fn check_data_ptr_index(&self, rec_number: i32) -> Result<(), DescriptorSetError> {
         if self.kind == Some(DescriptorKind::Ird) {
             return Err(DescriptorSetError::ImplementationRow);
         }
-        if rec_number <= 0 {
+        if rec_number < 0 {
             return Err(DescriptorSetError::InvalidIndex);
         }
         Ok(())
@@ -1523,10 +1752,11 @@ impl Descriptor {
     /// `SQLSetDescField`: write one header or record field.
     ///
     /// The `RecNumber` argument is ignored for header fields. Record fields use
-    /// a 1-based number; 0 is the bookmark record, which this driver rejects
-    /// because bookmarks are off. An implementation row descriptor accepts only
-    /// its two pointer headers. A record field write grows the record list so
-    /// `SQL_DESC_COUNT` follows the highest written record.
+    /// a 1-based number; record 0 is the bookmark record of an application
+    /// descriptor (ADR 0010 decision 14), while an APD or IPD rejects it. An
+    /// implementation row descriptor accepts only its two pointer headers. A
+    /// record field write grows the record list so `SQL_DESC_COUNT` follows the
+    /// highest written record; a bookmark-record write never changes it.
     pub fn set_field(
         &self,
         rec_number: i32,
@@ -1548,8 +1778,12 @@ impl Descriptor {
             return self.set_header_field(field, value);
         }
 
-        if rec_number <= 0 {
+        if rec_number < 0 {
             return Err(DescriptorSetError::InvalidIndex);
+        }
+        // Record 0 is the bookmark record of an application descriptor.
+        if rec_number == 0 {
+            return self.set_bookmark_field(field, value);
         }
         let index = (rec_number as usize) - 1;
         // Every `SQL_DESC_DATA_PTR` write runs the consistency check after the
@@ -1775,8 +2009,10 @@ impl Descriptor {
     /// IPD before anything is written. A null `DataPtr` releases the record on
     /// an ARD or an explicitly allocated descriptor, so the count shrinks; on
     /// an APD it records a null pointer instead (the reference unbinds only an
-    /// ARD column), and on an IPD the pointer is not stored. A negative record
-    /// and record 0 are `07009`; an IRD is `HY016`.
+    /// ARD column), and on an IPD the pointer is not stored. Record 0 is the
+    /// bookmark record of an application descriptor: a null `DataPtr` unbinds
+    /// it without changing the count (ADR 0010 decision 14). A negative record
+    /// is `07009`; APD and IPD record 0 are `07009`; an IRD is `HY016`.
     #[allow(clippy::too_many_arguments)]
     pub fn set_desc_rec(
         &self,
@@ -1795,6 +2031,18 @@ impl Descriptor {
         // the datetime/interval code only for a verbose datetime/interval
         // `Type`; every other type derives its code from the concise type.
         self.check_data_ptr_index(rec_number)?;
+        if rec_number == 0 {
+            return self.set_bookmark_rec(
+                type_code,
+                sub_type,
+                length,
+                precision,
+                scale,
+                data_ptr,
+                octet_length_ptr,
+                indicator_ptr,
+            );
+        }
         let datetime_interval_code =
             matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE).then_some(sub_type);
         self.check_data_ptr_values(
@@ -1886,7 +2134,7 @@ pub enum DescriptorFieldValue {
 /// Why a `SQLSetDescField` write was rejected, with the SQLSTATE it reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DescriptorSetError {
-    /// `07009`: a record index below 1 (record 0 is the bookmark), or a
+    /// `07009`: a negative record index, record 0 on an APD or IPD, or a
     /// negative `SQL_DESC_COUNT`.
     InvalidIndex,
     /// `HY091`: a read-only ODBC-defined field or a field undefined for the
@@ -2099,9 +2347,11 @@ mod tests {
         SQL_INTERVAL_YEAR, SQL_TYPE_TIMESTAMP, set_field_value_kind,
     };
     use crate::odbc::convert::types::{
-        SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_NUMERIC, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP,
-        SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATETIME, SQL_INTEGER, SQL_NUMERIC,
+        SQL_BINARY, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_NUMERIC, SQL_C_SLONG,
+        SQL_C_TYPE_TIMESTAMP, SQL_C_ULONG, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP,
+        SQL_DATETIME, SQL_INTEGER, SQL_NUMERIC,
     };
+    use crate::odbc::result_set::BookmarkMode;
     use crate::odbc::*;
 
     fn record_for(column: Column) -> super::DescriptorRecord {
@@ -3233,8 +3483,11 @@ mod tests {
             ird.check_data_ptr_record(1),
             Err(DescriptorSetError::ImplementationRow)
         );
+        // Record 0 is the application descriptor's unbound bookmark record,
+        // whose defaults are consistent; the IPD rejects it.
+        assert_eq!(explicit.check_data_ptr_record(0), Ok(()));
         assert_eq!(
-            explicit.check_data_ptr_record(0),
+            ipd.check_data_ptr_record(0),
             Err(DescriptorSetError::InvalidIndex)
         );
         assert_eq!(
@@ -4330,7 +4583,7 @@ mod tests {
     }
 
     #[test]
-    fn set_desc_rec_rejects_bookmark_negative_and_ird_records() {
+    fn set_desc_rec_rejects_negative_implicit_and_ird_records() {
         let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
         assert_eq!(
             ipd.set_desc_rec(0, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3)),
@@ -4342,17 +4595,268 @@ mod tests {
             descriptor.set_desc_rec(-1, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3)),
             Err(DescriptorSetError::InvalidIndex)
         );
-        // An explicitly allocated descriptor has no bookmark record model yet;
-        // record 0 stays 07009 (the deferred bookmark rule).
-        assert_eq!(
-            descriptor.set_desc_rec(0, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3)),
-            Err(DescriptorSetError::InvalidIndex)
-        );
 
         let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
         assert_eq!(
             ird.set_desc_rec(1, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3)),
             Err(DescriptorSetError::ImplementationRow)
+        );
+    }
+
+    #[test]
+    fn bookmark_record_shape_follows_the_use_bookmarks_mode() {
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        for (mode, type_code, octet_length, precision, display_size) in [
+            (BookmarkMode::Variable, SQL_BINARY, 8, 0, 16),
+            (BookmarkMode::Fixed, SQL_INTEGER, 4, 10, 11),
+        ] {
+            assert_eq!(
+                ird.bookmark_numeric(mode, SQL_DESC_TYPE),
+                Some(SQLLEN::from(type_code)),
+                "SQL_DESC_TYPE for {mode:?}"
+            );
+            assert_eq!(
+                ird.bookmark_numeric(mode, SQL_DESC_CONCISE_TYPE),
+                Some(SQLLEN::from(type_code))
+            );
+            assert_eq!(
+                ird.bookmark_numeric(mode, SQL_DESC_OCTET_LENGTH),
+                Some(octet_length)
+            );
+            assert_eq!(
+                ird.bookmark_numeric(mode, SQL_DESC_PRECISION),
+                Some(precision)
+            );
+            assert_eq!(ird.bookmark_numeric(mode, SQL_DESC_SCALE), Some(0));
+            assert_eq!(ird.bookmark_numeric(mode, SQL_DESC_NULLABLE), Some(1));
+            assert_eq!(ird.bookmark_numeric(mode, SQL_DESC_UNNAMED), Some(1));
+            assert_eq!(
+                ird.bookmark_numeric(mode, SQL_DESC_DISPLAY_SIZE),
+                Some(display_size)
+            );
+            let record = ird.bookmark_record(mode);
+            assert_eq!(
+                record.character_attribute(SQL_DESC_NAME).as_deref(),
+                Some("")
+            );
+            assert_eq!(
+                record.character_attribute(SQL_DESC_LABEL).as_deref(),
+                Some("")
+            );
+        }
+    }
+
+    #[test]
+    fn bookmark_record_does_not_change_the_descriptor_count() {
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let second = Column {
+            name: "name".to_owned(),
+            type_code: 12,
+            column_size: 20,
+            decimal_digits: 0,
+            nullable: true,
+            nullability: None,
+        };
+        ird.materialize(&[integer(), second]);
+        assert_eq!(ird.record_count(), 2);
+
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        assert_eq!(
+            ard.set_field(0, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(8)),
+            Ok(())
+        );
+        assert_eq!(ard.record_count(), 0);
+
+        // The IRD record 0 is read-only, so the test only reads it.
+        let record = ird.bookmark_record(BookmarkMode::Variable);
+        assert_eq!(record.numeric_attribute(SQL_DESC_OCTET_LENGTH), Some(8));
+        assert_eq!(ird.record_count(), 2);
+        assert_eq!(ird.record(1).expect("record 1").column.name, "customer_id");
+        assert_eq!(ird.record(2).expect("record 2").column.name, "name");
+    }
+
+    #[test]
+    fn ard_bookmark_record_reflects_the_bind_col_binding() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        ard.bind_bookmark(ColumnBinding {
+            target_type: SQL_C_BINARY,
+            target_value: 0x1000,
+            buffer_length: 8,
+            indicator: 0x2000,
+        });
+        assert_eq!(
+            ard.bookmark_numeric(BookmarkMode::Variable, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_C_BINARY))
+        );
+        assert_eq!(
+            ard.bookmark_numeric(BookmarkMode::Variable, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_C_BINARY))
+        );
+        assert_eq!(
+            ard.bookmark_numeric(BookmarkMode::Variable, SQL_DESC_OCTET_LENGTH),
+            Some(8)
+        );
+        assert_eq!(ard.bookmark_pointer(SQL_DESC_DATA_PTR), Some(0x1000));
+        assert_eq!(ard.bookmark_pointer(SQL_DESC_INDICATOR_PTR), Some(0x2000));
+        assert_eq!(
+            ard.bookmark_pointer(SQL_DESC_OCTET_LENGTH_PTR),
+            Some(0x2000)
+        );
+        assert_eq!(
+            ard.bookmark_binding(BookmarkMode::Variable),
+            Some(ColumnBinding {
+                target_type: SQL_C_BINARY,
+                target_value: 0x1000,
+                buffer_length: 8,
+                indicator: 0x2000,
+            })
+        );
+
+        // A null DATA_PTR write unbinds the record without changing the count.
+        assert_eq!(
+            ard.set_field(0, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0)),
+            Ok(())
+        );
+        assert_eq!(ard.bookmark_pointer(SQL_DESC_DATA_PTR), Some(0));
+        assert_eq!(ard.bookmark_binding(BookmarkMode::Variable), None);
+        assert_eq!(ard.record_count(), 0);
+
+        ard.bind_bookmark(ColumnBinding {
+            target_type: SQL_C_ULONG,
+            target_value: 0x3000,
+            buffer_length: 4,
+            indicator: 0x4000,
+        });
+        assert_eq!(
+            ard.bookmark_numeric(BookmarkMode::Fixed, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_C_ULONG))
+        );
+        assert_eq!(
+            ard.bookmark_numeric(BookmarkMode::Fixed, SQL_DESC_OCTET_LENGTH),
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn ard_bookmark_record_zero_data_ptr_written_while_off_is_stored_but_inactive() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        assert_eq!(
+            ard.bookmark_numeric(BookmarkMode::Off, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_C_DEFAULT))
+        );
+        assert_eq!(
+            ard.bookmark_numeric(BookmarkMode::Off, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_C_DEFAULT))
+        );
+        assert_eq!(
+            ard.bookmark_numeric(BookmarkMode::Off, SQL_DESC_OCTET_LENGTH),
+            Some(0)
+        );
+        for field in [
+            SQL_DESC_DATA_PTR,
+            SQL_DESC_INDICATOR_PTR,
+            SQL_DESC_OCTET_LENGTH_PTR,
+        ] {
+            assert_eq!(ard.bookmark_pointer(field), Some(0));
+        }
+        assert_eq!(ard.bookmark_binding(BookmarkMode::Off), None);
+
+        assert_eq!(
+            ard.set_field(0, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000)),
+            Ok(())
+        );
+        assert_eq!(
+            ard.set_field(
+                0,
+                SQL_DESC_INDICATOR_PTR,
+                DescriptorFieldValue::Pointer(0x2000)
+            ),
+            Ok(())
+        );
+        assert_eq!(ard.bookmark_pointer(SQL_DESC_DATA_PTR), Some(0x1000));
+        assert_eq!(ard.bookmark_pointer(SQL_DESC_INDICATOR_PTR), Some(0x2000));
+        assert_eq!(ard.record_count(), 0);
+
+        // The record is stored but not an active fetch binding while OFF; a
+        // later non-OFF mode makes the stored data pointer the binding.
+        assert_eq!(ard.bookmark_binding(BookmarkMode::Off), None);
+        assert_eq!(
+            ard.bookmark_binding(BookmarkMode::Variable),
+            Some(ColumnBinding {
+                target_type: SQL_C_DEFAULT,
+                target_value: 0x1000,
+                buffer_length: 0,
+                indicator: 0x2000,
+            })
+        );
+    }
+
+    #[test]
+    fn ird_bookmark_record_write_is_rejected() {
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        for value in [
+            (
+                SQL_DESC_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_BINARY)),
+            ),
+            (SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(8)),
+            (SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000)),
+            (
+                SQL_DESC_INDICATOR_PTR,
+                DescriptorFieldValue::Pointer(0x2000),
+            ),
+            (
+                SQL_DESC_OCTET_LENGTH_PTR,
+                DescriptorFieldValue::Pointer(0x3000),
+            ),
+        ] {
+            assert_eq!(
+                ird.set_field(0, value.0, value.1),
+                Err(DescriptorSetError::ImplementationRow)
+            );
+        }
+        assert_eq!(
+            ird.set_desc_rec(0, SQL_C_BINARY, 0, 8, 0, 0, Some(1), Some(2), Some(3)),
+            Err(DescriptorSetError::ImplementationRow)
+        );
+    }
+
+    #[test]
+    fn explicit_descriptor_accepts_a_bookmark_record_while_apd_and_ipd_reject_it() {
+        let explicit = Descriptor::explicit(1);
+        assert_eq!(
+            explicit.set_field(0, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(8)),
+            Ok(())
+        );
+        assert_eq!(
+            explicit.set_field(
+                0,
+                SQL_DESC_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_BINARY))
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            explicit.bookmark_numeric(BookmarkMode::Off, SQL_DESC_OCTET_LENGTH),
+            Some(8)
+        );
+        assert_eq!(
+            explicit.bookmark_numeric(BookmarkMode::Off, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_C_BINARY))
+        );
+
+        for descriptor in [
+            Descriptor::implicit(DescriptorKind::Apd, 1),
+            Descriptor::implicit(DescriptorKind::Ipd, 1),
+        ] {
+            assert_eq!(
+                descriptor.set_field(0, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(8)),
+                Err(DescriptorSetError::InvalidIndex)
+            );
+        }
+        assert_eq!(
+            explicit.set_field(-1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(8)),
+            Err(DescriptorSetError::InvalidIndex)
         );
     }
 }
