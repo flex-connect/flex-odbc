@@ -564,7 +564,7 @@ Argument rule used below:
   existing `first_state` / `failure_from_diagnostic` helpers.
 - Add one check (for example `check_cursor_sequencing`) and call it from
   `run_coverage` after the timestamp-binding case, printing
-  `PASS  query (cursor re-execute sequencing)`. The check allocates its own
+  `PASS  query (cursor sequencing)`. The check allocates its own
   statement from the lifecycle connection and frees it before returning; no
   statement is live at `PASS  SQLDisconnect`.
 - Do not add a new flag, wrapper, or `scripts/` change.
@@ -601,7 +601,7 @@ cross it. Do not assert the DM's diagnostic message text (DM-defined); only the
 
 ### Notes and classification
 
-- The harness prints a hyphen-free `PASS  query (cursor re-execute sequencing)`
+- The harness prints a hyphen-free `PASS  query (cursor sequencing)`
   line with a `NOTE` beside it: the DM returned `24000` before the driver,
   whereas the direct-ABI `SQLExecDirect` replaces the open cursor, so only the
   DM tier observes this screen; the host's prepared `SQLExecute` `24000` is
@@ -620,8 +620,8 @@ cross it. Do not assert the DM's diagnostic message text (DM-defined); only the
   `PENDING_REPLAY` entry; nothing in `test-data/expected/` changes.
 - Implementation lands under `test-harness/src/dm/` only. It adds no new flag
   and does not require a `scripts/` edit: the existing `-RequireRun`
-  required-PASS set is unchanged, so the new `PASS  query (cursor re-execute
-  sequencing)` line is emitted but not required.
+  required-PASS set is unchanged, so the new `PASS  query (cursor sequencing)`
+  line is emitted but not required.
 - Confirming run: the provisioned `dm-tier` CI job.
 
 ## Acceptance
