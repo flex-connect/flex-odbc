@@ -901,6 +901,14 @@ function Test-SensitivePath([string]$Path) {
     ($normalized -match '(^|/)\.claude(/|$)')
 }
 
+# A clause ending in a negation means the text before a sensitive-path
+# mention restricts it rather than asking for a deliverable. Contractions such
+# as "cannot", "can't", and "doesn't" carry the same negation.
+function Test-NegatedPrefix([string]$Prefix) {
+    if (-not $Prefix) { return $false }
+    $Prefix -match '(?i)(\bnot\b|\bno\b|\bnever\b|\bwithout\b|\brather than\b|\bcannot\b|\bcan''t\b|\bunable to\b|\bisn''t\b|\bdoesn''t\b|\bdon''t\b|\bwon''t\b)[^.;\n]*$'
+}
+
 function Get-SensitiveDeliverableReason($Task, [switch]$TouchesOnly) {
     foreach ($touch in @(Get-TaskTouches $Task)) {
         if (Test-SensitivePath $touch) {
@@ -915,9 +923,10 @@ function Get-SensitiveDeliverableReason($Task, [switch]$TouchesOnly) {
     $joined = ($text -join ' ')
     $match = [regex]::Match($joined, '(?i)\b(write|create|edit|update|add|modify|place|save|draft|make|put)\b[^.\n]{0,60}\.claude[/\\]')
     if ($match.Success) {
-        # "do not write under .claude/" is not a deliverable.
+        # "do not write under .claude/" or "the lane cannot edit .claude/..."
+        # is a restriction, not a deliverable.
         $prefix = $joined.Substring(0, $match.Index)
-        if ($prefix -notmatch '(?i)(\bnot\b|\bno\b|\bnever\b|\bwithout\b|\brather than\b)[^.;\n]*$') {
+        if (-not (Test-NegatedPrefix $prefix)) {
             return 'the task text asks for a .claude/ deliverable (the non-interactive lane cannot approve the sensitive-path prompt)'
         }
     }
@@ -926,14 +935,15 @@ function Get-SensitiveDeliverableReason($Task, [switch]$TouchesOnly) {
 
 # Substring marker matching is not enough: "not a spec/baseline/protocol
 # conflict" must not count as a substantive conflict. Treat a marker whose
-# preceding clause is negated as neutral.
+# preceding clause is negated, including by a contraction such as "cannot" or
+# "doesn't", as neutral.
 function Test-SubstantiveMarker([string]$Text, [string]$Marker) {
     if (-not $Text -or -not $Marker) { return $false }
     $index = $Text.IndexOf($Marker, [System.StringComparison]::OrdinalIgnoreCase)
     while ($index -ge 0) {
         $start = [Math]::Max(0, $index - 40)
         $prefix = $Text.Substring($start, $index - $start)
-        if ($prefix -notmatch '(?i)(\bnot\b|\bno\b|\bnever\b|\bwithout\b|\brather than\b)[^.;\n]*$') {
+        if (-not (Test-NegatedPrefix $prefix)) {
             return $true
         }
         $index = $Text.IndexOf($Marker, $index + $Marker.Length, [System.StringComparison]::OrdinalIgnoreCase)
@@ -6500,6 +6510,8 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ((Get-ArchitectRepairRefusal $noSignal ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) -like 'no machine-checkable failure signal*') 'architect-repair-budget' 'a healthy tree with no recorded failure is refused'
     Assert-TlTrue (-not (Test-SubstantiveMarker 'this is not a protocol conflict' 'protocol conflict')) 'architect-repair-budget' 'a negated marker does not match'
     Assert-TlTrue (Test-SubstantiveMarker 'this is a protocol conflict' 'protocol conflict') 'architect-repair-budget' 'an asserted marker matches'
+    Assert-TlTrue (-not (Test-SubstantiveMarker 'this cannot be a protocol conflict' 'protocol conflict')) 'architect-repair-budget' 'a cannot clause does not match a marker'
+    Assert-TlTrue (-not (Test-SubstantiveMarker "it doesn't touch the protocol conflict" 'protocol conflict')) 'architect-repair-budget' 'a doesn''t clause does not match a marker'
     $nullSubstantive = [pscustomobject]@{ stage = 'pr_open'; last_error = 'build failed'; progress = @() }
     $nullVerdict = [pscustomobject]@{ Action = 'repair'; Reason = 'spec conflict in the wire protocol'; Evidence = ''; Substantive = $null }
     Assert-TlTrue ((Get-ArchitectRepairRefusal $nullSubstantive $nullVerdict) -like 'substantive*') 'architect-repair-budget' 'a null substantive flag still applies marker matching'
@@ -6623,6 +6635,10 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); goal = 'write a rule at .claude/rules/x.md' })) -like 'the task text asks*') 'sensitive-deliverable' 'a .claude goal is refused'
     Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); goal = 'draft a rule in .claude/rules/x.md' })) -like 'the task text asks*') 'sensitive-deliverable' 'a draft verb is refused'
     Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); goal = 'do not write under .claude/' })) '' 'sensitive-deliverable' 'a negated .claude instruction is allowed'
+    Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); notes = 'The lane cannot edit `.claude/rules/wire-protocol.md`, which lists the Value variants and the family rule.' })) '' 'sensitive-deliverable' 'a cannot clause is not a deliverable request'
+    Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); notes = "The lane can't edit .claude/rules/wire-protocol.md." })) '' 'sensitive-deliverable' 'a can''t clause is not a deliverable request'
+    Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); notes = 'The lane is unable to edit .claude/rules/wire-protocol.md.' })) '' 'sensitive-deliverable' 'an unable to clause is not a deliverable request'
+    Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); notes = 'Edit .claude/rules/wire-protocol.md to add the variant.' })) -like 'the task text asks*') 'sensitive-deliverable' 'a genuine .claude request is still refused'
     Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @('sdk/.claude/rules/x.md') })) -like 'deliverable under .claude/*') 'sensitive-deliverable' 'a nested .claude path is refused'
     Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @('./.claude/rules/') })) -like 'deliverable under .claude/*') 'sensitive-deliverable' 'a dot-slash .claude path is refused'
     Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); goal = 'Address the .claude/ rules prompt' })) '' 'sensitive-deliverable' 'a verb substring is not a write instruction'
