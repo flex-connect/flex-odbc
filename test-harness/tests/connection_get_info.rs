@@ -64,10 +64,12 @@ fn connection_get_info() {
     assert_eq!((code, length), (SQL_SUCCESS, 7));
     assert_eq!(text_bytes(&bytes), b"catalog");
 
-    // SQL_ODBC_VER is the sole value answerable without an open connection.
-    // The host is a driver, not the Driver Manager, so it returns the
-    // reference default for a defined but inapplicable other-character
-    // InfoType: the empty string with no diagnostic.
+    // SQL_ODBC_VER is the only value answerable both before the first connect
+    // and after a later disconnect. The host is a driver, not the Driver
+    // Manager, so it returns the reference default for a defined but
+    // inapplicable other-character InfoType: the empty string with no
+    // diagnostic. (The host-owned capability values are also answerable before
+    // connect, but they are 08003 after a disconnect.)
     let (code, bytes, length) = get_info(dbc, SQL_ODBC_VER, 256, false);
     assert_eq!((code, length), (SQL_SUCCESS, 0));
     assert_eq!(text_bytes(&bytes), b"");

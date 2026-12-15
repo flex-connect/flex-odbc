@@ -292,9 +292,10 @@ canonical 3.x symbol's value.
 windows-sys-generated constants, and the values agree with the capture tool's
 `Odbc32.cs` and the captured scenarios, except the three W conversion ids
 (122, 125, 126) added by the 2026-12-15 audit: their values come from the
-ODBC 3.0 `sqlext.h` block in the Reference, no capture scenario covers them,
-and `Odbc32.cs` defines no `SQL_CONVERT_*` constant. Do not change a row
-without changing the header-backed source.
+ODBC 3.0 `sqlext.h` block in the Reference. This fixture now covers them with
+capture scenarios (`get_info_convert_wchar`, `get_info_convert_wlongvarchar`,
+`get_info_convert_wvarchar`), and `Odbc32.cs` defines the `SQL_CONVERT_*`
+constants. Do not change a row without changing the header-backed source.
 
 Output-format legend: `Y/N char` = character string whose only values are
 `"Y"`/`"N"`; `other char` = any other character string; `UINTEGER bitmask`;
@@ -1388,6 +1389,16 @@ the Scenarios, Expected-outcomes, and Replay-plan sections above.
   `docs/deferred.md` (the architect files it), and the spec records the
   tension rather than claiming strict Entry grouping. No capture or replay
   assertion depends on the value.
+- **`SQL_SQL_CONFORMANCE = SQL_SC_SQL92_ENTRY` while the Entry companion
+  InfoTypes stay at the inapplicable default.** This slice scopes only the
+  listed capability InfoTypes, so `SQL_TXN_CAPABLE` (46),
+  `SQL_TXN_ISOLATION_OPTION` (72), `SQL_SUBQUERIES` (95), and `SQL_UNION`
+  (96) keep their defined-inapplicable default (0), even though the reference
+  says an SQL-92 Entry driver "will always" set them. The ENTRY claim matches
+  the capture and helps a folding client; the companion gaps are left for a
+  later slice because they are outside this task's capability set. Recorded
+  here rather than silently claiming full Entry behavior; `docs/deferred.md`
+  would carry it if the architect elects to file it.
 - **Usage bits are conservative below the reference's Entry floor.**
   `SQL_CATALOG_USAGE` and `SQL_SCHEMA_USAGE` report 5
   (`SQL_CU_DML_STATEMENTS | SQL_CU_TABLE_DEFINITION`) where the reference's
@@ -1422,11 +1433,13 @@ the Scenarios, Expected-outcomes, and Replay-plan sections above.
   omitted them, while InfoType 180 legitimately returned `HY096`. The ODBC 3.0
   header block defines 122 (`SQL_CONVERT_WCHAR`), 125
   (`SQL_CONVERT_WLONGVARCHAR`), and 126 (`SQL_CONVERT_WVARCHAR`) as
-  `SQLUINTEGER` bitmasks with default 0; the Learn "Information Types" table
-  and its "Conversion Information" prose omit them. The host follows the
-  header/reference definition: `SQL_SUCCESS`, `SQLUINTEGER` 0, `StringLengthPtr`
-  4. No capture scenario exists for these ids, so there is no baseline or
-  `PENDING_REPLAY` change.
+  `SQLUINTEGER` bitmasks; the Learn "Information Types" table and its
+  "Conversion Information" prose omit them. The host follows the
+  header/reference definition: `SQL_SUCCESS`, `SQLUINTEGER` at the character
+  source's capability mask (`0xE3F3FF` = 14939135), `StringLengthPtr` 4. This
+  fixture adds a capture scenario for each (`get_info_convert_wchar`,
+  `get_info_convert_wlongvarchar`, `get_info_convert_wvarchar`); the values
+  stay host-designed capability defaults.
 - **Audited version cells.** The reference page's merged `SQL_CONVERT_*` row
   is labeled 1.0, but its own `SQL_CVT_*` labels make
   `SQL_CONVERT_INTERVAL_DAY_TIME` 123 and `SQL_CONVERT_INTERVAL_YEAR_MONTH`
