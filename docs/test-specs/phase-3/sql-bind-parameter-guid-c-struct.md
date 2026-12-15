@@ -269,11 +269,12 @@ C types).
 - **Host value shape.** The follow-up needs a distinct C source value for the
   GUID (a new `InputValue::Guid([u8; 16])` holding canonical bytes, or an
   equivalent variant). It must not reuse `InputValue::Binary`: that path
-  routes through `binary_cell`, whose character target is uppercase
-  hexadecimal text (`binary_text_target`) and whose `SQL_GUID` target is
+  routes through `binary_cell`, whose character target decodes the bytes as
+  active-code-page text (`binary_text_target`, not the canonical GUID text)
+  and which has no `TargetFamily::Guid` arm, so the `SQL_GUID` target is
   `07006`. For the `SQL_GUID`
   target the wire value is the canonical bytes as `value::Kind::Binary`; the
-  validator accepts `SQL_GUID` only with exactly 16 bytes
+  result-cell family check accepts `SQL_GUID` only with exactly 16 bytes
   (`sdk/src/odbc/convert/value.rs`). No proto or wire change is needed.
 
 ## Pair matrix and SQLSTATE precedence
@@ -396,14 +397,16 @@ at 927; `raw` at 977; `bind` at 1008). `materialize_one` panics on a NULL cell
 | `guid_default_param_is_07s01` | `parameter.rs` tests | indicator `SQL_DEFAULT_PARAM` | `Err`; `07S01` |
 | `guid_undefined_target_is_07006` | `parameter.rs` tests | `g`, `SQL_INTEGER`, CS 10 | `Err`; `07006` |
 
-Today every positive case above is red with `HYC00`: `check_pair` defers
+Today every conversion case above is red with `HYC00`: `check_pair` defers
 `SourceFamily::Guid`. The two existing tests
 `undefined_and_deferred_pairs_follow_the_family_check` (`parameter.rs` around
 3869) and `interval_and_guid_family_boundaries_follow_the_tables` (around
 3903) currently assert `HYC00` for `SQL_C_GUID -> SQL_CHAR`/`SQL_VARCHAR` and
 `SQL_C_GUID -> SQL_GUID`; the follow-up must update those assertions and the
-integration test `bind_parameter_guid_defined_targets_are_hyc00`
-(`statement_parameter_conversions.rs` at 2005) to the new behavior. The
+integration tests `bind_parameter_deferred_sources_are_hyc00`
+(`statement_parameter_conversions.rs` at 1944) and
+`bind_parameter_guid_defined_targets_are_hyc00` (at 2005) to the new
+behavior. The
 `07006` cases, the bind case, and the `07S01` case are green today.
 
 The follow-up also extends `FixedParam` with a buffer-length and indicator
@@ -492,9 +495,13 @@ both independently. No wire change is needed: the `SQL_GUID` target is
   uppercase form. The input reorder is the same operation (self-inverse) and
   the same rendered text. Uppercase is a host convention shared with the
   phase-2 output path; the reference does not fix case.
-- **(f) The family check precedes every value and length state.** An undefined
-  pair is `07006`; a defined pair the host defers is `HYC00` (today every
-  defined GUID pair); only then are NULL, length, and value states applied.
+- **(f) The family check precedes every post-indicator value and length
+  state.** The indicator is classified first: `SQL_DEFAULT_PARAM` is `07S01`
+  and the direct data-at-execution path is `HYC00` before the family check,
+  while `SQL_NULL_DATA` returns a NULL C value that the family check still
+  screens (an undefined pair is `07006`). Then an undefined pair is `07006`
+  and a defined pair the host defers is `HYC00` (today every defined GUID
+  pair); only then are the character length and value states applied.
   The `HYC00` row is the host's frozen deferral, not the SQLBindParameter
   `HYC00` row's ODBC-2.x/prior-to-3.50 clauses.
 - **(g) Data-at-execution follows the current host rule.** `read_input`
@@ -511,9 +518,10 @@ both independently. No wire change is needed: the `SQL_GUID` target is
   `HY009`; neither is a conversion state.
 - **(i) The host value must be distinct from binary.** The input needs a new
   `InputValue::Guid([u8; 16])` (canonical order) or equivalent. Reusing
-  `InputValue::Binary` would render uppercase hexadecimal text for a character
-  target and answer `07006` for the `SQL_GUID` target. The `SQL_GUID` target's
-  wire value is `value::Kind::Binary`, which the validator accepts only at
+  `InputValue::Binary` would decode the 16 struct bytes as active-code-page
+  text for a character target and answer `07006` for the `SQL_GUID` target,
+  whose `binary_cell` has no GUID arm. The `SQL_GUID` target's wire value is
+  `value::Kind::Binary`, which the result-cell family check accepts only at
   exactly 16 bytes.
 
 ## Conflicts / pending
