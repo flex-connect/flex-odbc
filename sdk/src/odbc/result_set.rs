@@ -1268,6 +1268,15 @@ impl ResultSet {
                             (indicator as *mut SQLLEN).write_unaligned(bytes.len() as SQLLEN)
                         };
                     }
+                    if let Some(warning) = conversion.warning {
+                        let message = if warning == SQL_STATE_FRACTIONAL_TRUNCATION {
+                            "Fractional truncation"
+                        } else {
+                            "Conversion warning"
+                        };
+                        diags.push(warning, 0, message);
+                        outcome = RowOutcome::SuccessWithInfo;
+                    }
                     if copied < bytes.len() {
                         diags.push(
                             SQL_STATE_STRING_TRUNCATION,
@@ -1700,7 +1709,7 @@ unsafe fn write_binary(
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::{Cell, Column, Page, Result as ResultMeta, Row, Value, value};
+    use flex_odbc_proto::{Cell, Column, Page, Result as ResultMeta, Row, TimeValue, Value, value};
 
     use super::{
         BoundRow, CursorStep, CursorType, FetchOrientation, OrientationOutcome, ReadState,
@@ -1708,7 +1717,8 @@ mod tests {
         resolve_orientation, rowset_return_code, rowset_statuses,
     };
     use crate::odbc::convert::types::{
-        SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
+        SQL_C_BINARY, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
+        SQL_TYPE_TIME,
     };
     use crate::odbc::descriptor::ColumnBinding;
     use crate::odbc::diag::DiagSink;
@@ -2016,6 +2026,46 @@ mod tests {
         assert_eq!(return_code, SQL_SUCCESS);
         assert_eq!(indicator, 4);
         assert_eq!(data, 1_i32.to_le_bytes());
+    }
+
+    #[test]
+    fn bound_binary_from_a_fractional_time_warns_01s07() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(i32::from(SQL_TYPE_TIME)),
+            one_cell(value::Kind::Time(TimeValue {
+                hour: 10,
+                minute: 30,
+                second: 15,
+                nanosecond: 123_456_700,
+            })),
+        );
+        let mut data = [0xFFu8; 6];
+        let mut indicator: SQLLEN = 0;
+        let bindings = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_BINARY,
+                target_value: data.as_mut_ptr() as usize,
+                buffer_length: 6,
+                indicator: &mut indicator as *mut SQLLEN as usize,
+            },
+        )];
+
+        // SAFETY: the buffers are sized for the binding above.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+
+        // The 6-byte SQL_C_TYPE_TIME image drops the fractional part, so the
+        // bound fetch reports the same 01S07 SQLGetData does.
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(indicator, 6);
+        assert_eq!(data, [0x0a, 0x00, 0x1e, 0x00, 0x0f, 0x00]);
+        assert!(
+            diags
+                .records()
+                .iter()
+                .any(|record| record.state_str() == "01S07")
+        );
     }
 
     #[test]
