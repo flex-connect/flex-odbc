@@ -516,7 +516,9 @@ These are not phases and have no implementation or capture today:
   engine, `ConfigDSN`/`ConfigDSNW` (headless and generic dialog), all four
   `SQLDriverConnect` completion modes, the dialog Test button, and the opt-in
   `scripts/test-dm.ps1` smoke. Database/schema enumeration is designed in
-  ADR 0019 and remains deferred; `ConfigDriver` is designed in ADR 0020
+  ADR 0019 with a frozen implementation spec in
+  `docs/test-specs/phase-6/schema-enumeration.md` and remains deferred;
+  `ConfigDriver` is designed in ADR 0020
   (recommended: no setup-DLL export) and remains an owner decision
   (`docs/deferred.md`). File DSNs and `SAVEFILE` are decided
   by ADR 0014: the Driver Manager and `odbccp32` own the `.dsn`, the host reads
@@ -607,7 +609,7 @@ The setup dialog and connect prompting are implemented per ADR 0005 and
 | Pull/unary fetch | Phase 2; ADR 0002 |
 | Driver Manager end-to-end conformance (Windows DM now, unixODBC in #4) | "Driver Manager end-to-end testing"; CI provisioning; Phases 4–5 |
 | Setup dialog and `SQLDriverConnect` prompting | ADR 0005; `docs/setup-dialog-plan.md` |
-| Database/schema enumeration (optional setup aid) | ADR 0019 (proposed); implementation deferred in `docs/deferred.md`; `docs/test-specs/phase-6/schema-enumeration.md` |
+| Database/schema enumeration (optional setup aid) | ADR 0019 (proposed; owner sign-off pending); frozen implementation spec in `docs/test-specs/phase-6/schema-enumeration.md`; implementation deferred in `docs/deferred.md` |
 | `ConfigDriver` install/uninstall (setup DLL) | ADR 0020 (proposed; recommended no setup-DLL export); owner sign-off pending; implementation deferred in `docs/deferred.md`; `docs/test-specs/phase-6/config-driver.md` |
 | File DSNs and `SAVEFILE` | ADR 0014 (Driver Manager / `odbccp32` owned; no host file surface). `SAVEFILE` secret omission landed in Phase 8 (`docs/test-specs/phase-8/auth-wire.md`); the host still writes no file |
 | Save-password and persisted secrets | Out of scope per ADR 0013; a future store needs a named consumer |
