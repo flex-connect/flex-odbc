@@ -2868,6 +2868,22 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLBindParameter (Phase 3)
 
+### 2026-12-15 — ODBC 2.x C identifiers bind but the SQL-to-C output path does not alias them — open
+- Found by: reviewer, on `3-sql-bind-parameter-input-conversion`
+- Observed: `SQL_C_DATE` (9), `SQL_C_TIME` (10), and `SQL_C_TIMESTAMP` (11)
+  are now in the shared `is_known_c_type`, so `SQLBindCol`, `SQLGetData`, and an
+  output or input/output `SQLBindParameter` accept them. The SQL-to-C path
+  (`sdk/src/odbc/convert/to_c.rs` and `temporal.rs`) still matches only
+  `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP` (91/92/93), so a 2.x C target binds and
+  then fails at fetch or output write-back with `07006` instead of converting.
+- Expected: the ODBC 2.x names share the same conversion rows and behavior as
+  their 3.x equivalents (spec "Table selection and ODBC 2.x aliasing"); a
+  `SQL_C_DATE` output target should convert exactly like `SQL_C_TYPE_DATE`.
+- Needed: alias 9/10/11 to 91/92/93 in the SQL-to-C output path, in the
+  output-conversion slice. That aliasing is a separate change (D18, one function
+  per PR); the input matrix here does not change and `is_known_c_type` stays
+  as-is.
+
 ### 2026-12-02 — Bound parameter values are not sent at execute — resolved
 - Found by: architect, while completing the Phase 3 host-local slice
 - Observed: `SQLBindParameter` stores the APD binding and `SQLExecute`/`SQLExecDirect`

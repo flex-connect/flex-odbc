@@ -208,7 +208,7 @@ pub(super) fn valid_timestamp(timestamp: &TimestampValue) -> bool {
         && timestamp.day <= days_in_month(timestamp.year, timestamp.month)
         && timestamp.hour <= 23
         && timestamp.minute <= 59
-        && timestamp.second <= 59
+        && timestamp.second <= 61
         && timestamp.nanosecond <= 999_999_999
 }
 
@@ -220,7 +220,8 @@ pub(super) fn valid_date(date: &DateValue) -> bool {
 }
 
 pub(super) fn valid_time(time: &TimeValue) -> bool {
-    time.hour <= 23 && time.minute <= 59 && time.second <= 59 && time.nanosecond <= 999_999_999
+    // The Gregorian calendar allows a leap second: seconds 0 through 61.9(n).
+    time.hour <= 23 && time.minute <= 59 && time.second <= 61 && time.nanosecond <= 999_999_999
 }
 
 fn days_in_month(year: i32, month: u32) -> u32 {
@@ -470,7 +471,7 @@ mod tests {
             TimeValue {
                 hour: 0,
                 minute: 0,
-                second: 60,
+                second: 62,
                 nanosecond: 0,
             },
             TimeValue {

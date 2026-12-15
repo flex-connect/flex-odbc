@@ -208,13 +208,22 @@ fn pair_is_defined(source: SourceFamily, target: TargetFamily) -> bool {
                 | TargetFamily::Timestamp
                 | TargetFamily::Interval
         ),
-        SourceFamily::ExactNumeric | SourceFamily::Bit => matches!(
+        SourceFamily::ExactNumeric => matches!(
             target,
             TargetFamily::Character
                 | TargetFamily::ExactNumeric
                 | TargetFamily::Approximate
                 | TargetFamily::Bit
                 | TargetFamily::Interval
+        ),
+        // The C to SQL: Bit table lists only cut (the integral targets), not the
+        // SQL interval types.
+        SourceFamily::Bit => matches!(
+            target,
+            TargetFamily::Character
+                | TargetFamily::ExactNumeric
+                | TargetFamily::Approximate
+                | TargetFamily::Bit
         ),
         SourceFamily::Approximate => matches!(
             target,
@@ -280,7 +289,7 @@ fn pair_is_deferred(source: SourceFamily, target: TargetFamily) -> bool {
         SourceFamily::Character => {
             matches!(target, TargetFamily::Binary | TargetFamily::Interval)
         }
-        SourceFamily::ExactNumeric | SourceFamily::Bit => target == TargetFamily::Interval,
+        SourceFamily::ExactNumeric => target == TargetFamily::Interval,
         _ => false,
     }
 }
@@ -1206,10 +1215,11 @@ fn character_date_text(text: &str, binding: &ParameterBinding) -> Result<DateVal
     Ok(date)
 }
 
-/// Convert character text to a time target. A time literal and a timestamp
-/// literal with zero fractional seconds are accepted; a nonzero fraction is
-/// `22008`, an invalid literal or calendar field is `22018`, and text longer
-/// than the bound column is the host's driver-defined `22001`.
+/// Convert character text to a time target. A time literal is accepted
+/// whatever its fractional seconds (the fraction is part of the literal); a
+/// timestamp literal with a nonzero fraction is `22008`, an invalid literal or
+/// calendar field is `22018`, and text longer than the bound column is the
+/// host's driver-defined `22001`.
 fn character_time_text(text: &str, binding: &ParameterBinding) -> Result<TimeValue, ConvertError> {
     let trimmed = text.trim();
     let invalid = || {
@@ -1218,7 +1228,7 @@ fn character_time_text(text: &str, binding: &ParameterBinding) -> Result<TimeVal
         ))
     };
 
-    let time = if let Some((date_part, time_part)) = trimmed.split_once(' ') {
+    let (time, length_text) = if let Some((date_part, time_part)) = trimmed.split_once(' ') {
         if time_part.contains(' ') {
             return Err(invalid());
         }
@@ -1242,12 +1252,15 @@ fn character_time_text(text: &str, binding: &ParameterBinding) -> Result<TimeVal
                 "a timestamp literal with fractional seconds cannot bind to a time parameter",
             ));
         }
-        TimeValue {
-            hour,
-            minute,
-            second,
-            nanosecond: 0,
-        }
+        (
+            TimeValue {
+                hour,
+                minute,
+                second,
+                nanosecond: 0,
+            },
+            trimmed,
+        )
     } else if trimmed.contains(':') {
         let (hour, minute, second, fraction) = parse_time(trimmed).ok_or_else(invalid)?;
         if !valid_time(&TimeValue {
@@ -1258,17 +1271,22 @@ fn character_time_text(text: &str, binding: &ParameterBinding) -> Result<TimeVal
         }) {
             return Err(invalid());
         }
-        TimeValue {
-            hour,
-            minute,
-            second,
-            nanosecond: fraction_nanoseconds(fraction, binding)?,
-        }
+        (
+            TimeValue {
+                hour,
+                minute,
+                second,
+                nanosecond: literal_nanoseconds(fraction),
+            },
+            // A time literal's fraction is part of the literal, so the
+            // driver-defined over-length rule measures the `hh:mm:ss` base.
+            &trimmed[..8],
+        )
     } else {
         return Err(invalid());
     };
 
-    check_character_length(trimmed, binding)?;
+    check_character_length(length_text, binding)?;
     Ok(time)
 }
 
@@ -1980,7 +1998,9 @@ fn parse_numeric_text(text: &str) -> Result<(bool, Vec<u8>, i128), ConvertError>
 /// Convert character data to a timestamp. An ODBC-timestamp-literal, an
 /// ODBC-date-literal (time zero), and an ODBC-time-literal (current date) are
 /// accepted; fractional seconds beyond the binding's `DecimalDigits` are
-/// `22008`, and a malformed literal or invalid calendar field is `22018`.
+/// `22008` for a timestamp literal, while a time literal's fraction is part of
+/// the literal and is not truncated. A malformed literal or invalid calendar
+/// field is `22018`.
 fn timestamp_text(text: &str, binding: &ParameterBinding) -> Result<TimestampValue, ConvertError> {
     let trimmed = text.trim();
     let invalid = || {
@@ -1989,7 +2009,7 @@ fn timestamp_text(text: &str, binding: &ParameterBinding) -> Result<TimestampVal
         ))
     };
 
-    let (year, month, day, hour, minute, second, nanosecond) =
+    let (year, month, day, hour, minute, second, nanosecond, length_text) =
         if let Some((date_part, time_part)) = trimmed.split_once(' ') {
             if time_part.contains(' ') {
                 return Err(invalid());
@@ -2004,10 +2024,11 @@ fn timestamp_text(text: &str, binding: &ParameterBinding) -> Result<TimestampVal
                 minute,
                 second,
                 fraction_nanoseconds(fraction, binding)?,
+                trimmed,
             )
         } else if trimmed.contains('-') {
             let (year, month, day) = parse_date(trimmed).ok_or_else(invalid)?;
-            (year, month, day, 0, 0, 0, 0)
+            (year, month, day, 0, 0, 0, 0, trimmed)
         } else if trimmed.contains(':') {
             let (hour, minute, second, fraction) = parse_time(trimmed).ok_or_else(invalid)?;
             let (year, month, day) = current_date();
@@ -2018,7 +2039,10 @@ fn timestamp_text(text: &str, binding: &ParameterBinding) -> Result<TimestampVal
                 hour,
                 minute,
                 second,
-                fraction_nanoseconds(fraction, binding)?,
+                literal_nanoseconds(fraction),
+                // A time literal's fraction is part of the literal, so the
+                // driver-defined over-length rule measures the `hh:mm:ss` base.
+                &trimmed[..8],
             )
         } else {
             return Err(invalid());
@@ -2036,7 +2060,7 @@ fn timestamp_text(text: &str, binding: &ParameterBinding) -> Result<TimestampVal
     if !valid_timestamp(&timestamp) {
         return Err(invalid());
     }
-    check_character_length(trimmed, binding)?;
+    check_character_length(length_text, binding)?;
     Ok(timestamp)
 }
 
@@ -2117,6 +2141,20 @@ fn fraction_nanoseconds(
         nanosecond = nanosecond * 10 + digit;
     }
     Ok(nanosecond)
+}
+
+/// Parse a time-literal's fractional seconds. The fraction is part of the
+/// literal, and neither C to SQL table defines a time-literal truncation state,
+/// so at most nine digits are kept and any beyond are ignored.
+fn literal_nanoseconds(fraction: Option<&str>) -> u32 {
+    let mut nanosecond = 0u32;
+    for position in 0..9 {
+        let digit = fraction
+            .and_then(|digits| digits.as_bytes().get(position))
+            .map_or(0, |byte| u32::from(byte - b'0'));
+        nanosecond = nanosecond * 10 + digit;
+    }
+    nanosecond
 }
 
 fn fractional_truncation(message: impl Into<String>) -> ConvertError {
@@ -3684,11 +3722,48 @@ mod tests {
             })
         );
 
-        // A fraction beyond the bound precision is 22008.
+        // A time literal's fraction is part of the literal: it is accepted at
+        // any bound precision, unlike a timestamp literal's fraction.
         let mut buffer = b"10:30:00.5\0".to_vec();
         let mut indicator: SQLLEN = 10;
         let apd = character_binding(&mut buffer, &mut indicator, SQL_TYPE_TIME, 10, 0);
-        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22008");
+        assert_eq!(
+            materialize_one(apd).expect("time literal with a fraction"),
+            value::Kind::Time(TimeValue {
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 500_000_000,
+            })
+        );
+
+        let mut buffer = b"10:30:00.123456\0".to_vec();
+        let mut indicator: SQLLEN = 15;
+        let apd = character_binding(&mut buffer, &mut indicator, SQL_TYPE_TIME, 15, 3);
+        assert_eq!(
+            materialize_one(apd).expect("six time-literal fraction digits"),
+            value::Kind::Time(TimeValue {
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 123_456_000,
+            })
+        );
+
+        // A time literal converted to a timestamp keeps the fraction and uses
+        // the current date.
+        let mut buffer = b"10:30:00.123456\0".to_vec();
+        let mut indicator: SQLLEN = 15;
+        let apd = character_binding(&mut buffer, &mut indicator, SQL_TYPE_TIMESTAMP, 23, 3);
+        match materialize_one(apd).expect("time literal -> timestamp") {
+            value::Kind::Timestamp(timestamp) => {
+                assert_eq!(timestamp.hour, 10);
+                assert_eq!(timestamp.minute, 30);
+                assert_eq!(timestamp.second, 0);
+                assert_eq!(timestamp.nanosecond, 123_456_000);
+            }
+            other => panic!("expected a timestamp, got {other:?}"),
+        }
 
         // An invalid calendar field is 22018.
         let mut buffer = b"2024-02-30\0".to_vec();
@@ -3793,5 +3868,106 @@ mod tests {
             super::super::types::SQL_INTERVAL_DAY,
         );
         assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+    }
+
+    #[test]
+    fn bit_to_interval_is_undefined() {
+        let mut bit: u8 = 1;
+        let mut indicator: SQLLEN = 0;
+        let mut apd = binding(SQL_C_BIT, super::super::types::SQL_INTERVAL_DAY);
+        apd.value = (&mut bit as *mut u8) as usize;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // The C to SQL: Bit table has no interval row.
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
+    }
+
+    #[test]
+    fn leap_second_bounds_follow_the_gregorian_calendar() {
+        let mut indicator: SQLLEN = 0;
+        for second in [60u16, 61u16] {
+            let mut time = TimeStruct {
+                hour: 10,
+                minute: 30,
+                second,
+            };
+            let apd = struct_binding(&mut time, &mut indicator, SQL_C_TYPE_TIME, SQL_TYPE_TIME);
+            assert_eq!(
+                materialize_one(apd).expect("leap-second time"),
+                value::Kind::Time(TimeValue {
+                    hour: 10,
+                    minute: 30,
+                    second: u32::from(second),
+                    nanosecond: 0,
+                })
+            );
+
+            let mut timestamp = TimestampStruct {
+                year: 2024,
+                month: 2,
+                day: 29,
+                hour: 10,
+                minute: 30,
+                second,
+                fraction: 0,
+            };
+            let apd = struct_binding(
+                &mut timestamp,
+                &mut indicator,
+                SQL_C_TYPE_TIMESTAMP,
+                SQL_TYPE_TIMESTAMP,
+            );
+            assert_eq!(
+                materialize_one(apd).expect("leap-second timestamp"),
+                value::Kind::Timestamp(TimestampValue {
+                    year: 2024,
+                    month: 2,
+                    day: 29,
+                    hour: 10,
+                    minute: 30,
+                    second: u32::from(second),
+                    nanosecond: 0,
+                })
+            );
+        }
+
+        // 62 is out of range: an invalid structure is 22007.
+        let mut time = TimeStruct {
+            hour: 10,
+            minute: 30,
+            second: 62,
+        };
+        let apd = struct_binding(&mut time, &mut indicator, SQL_C_TYPE_TIME, SQL_TYPE_TIME);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22007");
+
+        let mut timestamp = TimestampStruct {
+            year: 2024,
+            month: 2,
+            day: 29,
+            hour: 10,
+            minute: 30,
+            second: 62,
+            fraction: 0,
+        };
+        let apd = struct_binding(
+            &mut timestamp,
+            &mut indicator,
+            SQL_C_TYPE_TIMESTAMP,
+            SQL_TYPE_TIMESTAMP,
+        );
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22007");
+
+        // A character time literal with a leap second is accepted.
+        let mut buffer = b"10:30:60\0".to_vec();
+        let mut indicator: SQLLEN = 8;
+        let apd = character_binding(&mut buffer, &mut indicator, SQL_TYPE_TIME, 8, 0);
+        assert_eq!(
+            materialize_one(apd).expect("character leap-second time"),
+            value::Kind::Time(TimeValue {
+                hour: 10,
+                minute: 30,
+                second: 60,
+                nanosecond: 0,
+            })
+        );
     }
 }
