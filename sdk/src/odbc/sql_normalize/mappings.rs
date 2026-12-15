@@ -225,13 +225,15 @@ fn normalize_core(units: &[u16]) -> Vec<u16> {
 /// The argument is trimmed and normalized recursively, so nested mappings and
 /// bracket rewrites compose with the outer rewrite in this one pass. A
 /// qualified name, an analytic form (a following `OVER`), an empty argument,
-/// and an unterminated call are left unchanged.
+/// and an unterminated call are left unchanged. The qualification and `OVER`
+/// checks skip whitespace and comments; only the whitespace before `(` is
+/// optional.
 fn rewrite_count_big(units: &[u16], tokens: &[Token], start: usize) -> Option<(usize, Vec<u16>)> {
     let (_, word_end) = word_at(units, start);
     if !word_eq(&units[start..word_end], "count_big") {
         return None;
     }
-    if is_qualified_name(units, start) {
+    if is_qualified_name(units, tokens, start) {
         return None;
     }
     let open = skip_space(units, word_end);
@@ -243,7 +245,7 @@ fn rewrite_count_big(units: &[u16], tokens: &[Token], start: usize) -> Option<(u
     if inner_start >= inner_end {
         return None;
     }
-    let next = skip_space(units, after);
+    let next = skip_space_and_comments(units, tokens, after);
     let (next_start, next_end) = word_at(units, next);
     if next_start == next && word_eq(&units[next_start..next_end], "over") {
         return None;
@@ -257,13 +259,26 @@ fn rewrite_count_big(units: &[u16], tokens: &[Token], start: usize) -> Option<(u
 }
 
 /// Whether the word at `start` carries a `.` qualifier before it, allowing
-/// whitespace around the dot.
-fn is_qualified_name(units: &[u16], start: usize) -> bool {
+/// whitespace and comments around the dot.
+fn is_qualified_name(units: &[u16], tokens: &[Token], start: usize) -> bool {
     let mut index = start;
-    while index > 0 && is_space(units[index - 1]) {
-        index -= 1;
+    loop {
+        while index > 0 && is_space(units[index - 1]) {
+            index -= 1;
+        }
+        if index == 0 {
+            return false;
+        }
+        let position = tokens.partition_point(|token| token.end < index);
+        if let Some(token) = tokens.get(position)
+            && token.start < index
+            && matches!(token.kind, TokenKind::LineComment | TokenKind::BlockComment)
+        {
+            index = token.start;
+            continue;
+        }
+        return units[index - 1] == DOT;
     }
-    index > 0 && units[index - 1] == DOT
 }
 
 /// The index just past the `}` matching the `{` at `open`, when `open` starts a
@@ -556,6 +571,23 @@ fn skip_space(units: &[u16], start: usize) -> usize {
     index
 }
 
+/// The index of the first unit at or after `start` that is neither whitespace
+/// nor part of a `--`/`/* */` comment.
+fn skip_space_and_comments(units: &[u16], tokens: &[Token], start: usize) -> usize {
+    let mut index = start;
+    loop {
+        index = skip_space(units, index);
+        match token_at(tokens, index) {
+            Some(token)
+                if matches!(token.kind, TokenKind::LineComment | TokenKind::BlockComment) =>
+            {
+                index = token.end;
+            }
+            _ => return index,
+        }
+    }
+}
+
 /// Trim leading and trailing whitespace within `start..end`.
 fn trim(units: &[u16], start: usize, end: usize) -> (usize, usize) {
     let mut start = start;
@@ -761,6 +793,26 @@ mod tests {
             assert_eq!(ansi_roundtrip(input), expected, "{input}");
             assert_eq!(ansi_roundtrip(expected), expected, "{input} idempotent");
         }
+    }
+
+    #[test]
+    fn count_big_comment_placement_matches_golden_rules() {
+        // A comment is insignificant between `)` and `OVER` and around a
+        // qualifying dot, but not between the name and `(`; a comment after the
+        // argument that is not `OVER` does not block the rewrite.
+        let pass_through = [
+            "SELECT COUNT_BIG(x) /* c */ OVER (PARTITION BY a) FROM t",
+            "SELECT COUNT_BIG(x) -- c\nOVER (PARTITION BY a) FROM t",
+            "SELECT dbo. /* c */ COUNT_BIG(*) FROM t",
+            "SELECT COUNT_BIG /* c */ (*) FROM t",
+        ];
+        for input in pass_through {
+            assert_eq!(ansi_roundtrip(input), input, "{input}");
+        }
+        assert_eq!(
+            ansi_roundtrip("SELECT COUNT_BIG(x) /* c */ + 1 FROM t"),
+            "SELECT CAST(COUNT(x) AS BIGINT) /* c */ + 1 FROM t"
+        );
     }
 
     #[test]
