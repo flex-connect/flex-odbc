@@ -192,7 +192,9 @@ fn static_cursor_requested(env: &handles::Environment, stmt: &handles::Statement
 }
 
 /// Install the execute reply's result set, recording the cursor type that was
-/// snapshotted for this cursor. A malformed static page is `HY000`.
+/// snapshotted for this cursor. A malformed static page or a column nullability
+/// outside `SQL_NO_NULLS`/`SQL_NULLABLE`/`SQL_NULLABLE_UNKNOWN` is `HY000`; in
+/// the latter case no result set or IRD record is installed.
 fn install_result(
     stmt: &handles::Statement,
     result: flex_odbc_proto::Result,
@@ -200,7 +202,14 @@ fn install_result(
     row_limit: usize,
     cursor_type: CursorType,
 ) -> SQLRETURN {
-    stmt.ird.materialize(&result.columns);
+    if !stmt.ird.materialize(&result.columns) {
+        stmt.diags.set(
+            "HY000",
+            0,
+            "The sidecar returned an invalid column nullability",
+        );
+        return SQL_ERROR;
+    }
     match ResultSet::with_cursor(result, page, row_limit, cursor_type) {
         Ok(result_set) => {
             stmt.attributes.substitute_for_open_cursor_with_capability(
@@ -643,8 +652,15 @@ fn prepare(
             // an unknown statement returns no result and therefore no
             // columns. Server-side validation stays deferred to execute.
             // The columns are retained so a later cursor close restores
-            // the prepared IRD.
-            stmt.ird.materialize(&result.columns);
+            // the prepared IRD. A malformed nullability installs nothing.
+            if !stmt.ird.materialize(&result.columns) {
+                stmt.diags.set(
+                    "HY000",
+                    0,
+                    "The sidecar returned an invalid column nullability",
+                );
+                return SQL_ERROR;
+            }
             stmt.mark_prepared(query, result.columns);
             return_code
         }
@@ -3945,6 +3961,9 @@ unsafe fn describe_col(
         stmt.diags.set("07009", 0, "Invalid descriptor index");
         return SQL_ERROR;
     };
+    // The IRD's SQL_DESC_NULLABLE is the single source for the tri-state; the
+    // readers do not derive it from the legacy bool.
+    let nullability = record.nullability();
     let column = record.column;
 
     // The reference does not define null output pointers; guard each one so a
@@ -3970,13 +3989,7 @@ unsafe fn describe_col(
     }
     if !nullable_ptr.is_null() {
         // SAFETY: checked non-null above.
-        unsafe {
-            *nullable_ptr = if column.nullable {
-                SQL_NULLABLE
-            } else {
-                SQL_NO_NULLS
-            };
-        }
+        unsafe { *nullable_ptr = nullability };
     }
 
     if return_code == SQL_SUCCESS_WITH_INFO {
@@ -4362,7 +4375,8 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
             // the buffered page and never requests a sidecar snapshot.
             result_set.host_local = true;
             result_set.bookmark_mode = stmt.attributes.bookmark_mode();
-            stmt.ird.materialize(&columns);
+            // The catalog is built host-side with known nullability.
+            debug_assert!(stmt.ird.materialize(&columns));
             stmt.attributes.substitute_for_open_cursor_with_capability(
                 cursor_type == CursorType::Static && stmt.supports_set_pos(),
             );
@@ -8760,6 +8774,132 @@ mod tests {
             )
         };
         assert_eq!(return_code, SQL_SUCCESS);
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn ird_nullability_reports_the_wire_tri_state_through_every_reader() {
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let column = Column {
+            name: "unknown_nullability".to_owned(),
+            type_code: 4,
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: false,
+            nullability: Some(i32::from(SQL_NULLABLE_UNKNOWN)),
+        };
+        assert!(statement.ird.materialize(std::slice::from_ref(&column)));
+        statement.mark_executed(0);
+
+        let mut name = [0u8; 64];
+        let mut name_length: SQLSMALLINT = 0;
+        let mut data_type: SQLSMALLINT = 0;
+        let mut column_size: SQLULEN = 0;
+        let mut decimal_digits: SQLSMALLINT = 0;
+        let mut nullable: SQLSMALLINT = -1;
+        // SAFETY: every output buffer is live for its documented width.
+        let return_code = unsafe {
+            SQLDescribeCol(
+                handles::to_handle(stmt),
+                1,
+                name.as_mut_ptr().cast(),
+                name.len() as SQLSMALLINT,
+                &mut name_length,
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(nullable, SQL_NULLABLE_UNKNOWN);
+
+        let mut attribute: SQLLEN = -1;
+        // SAFETY: the numeric output pointer is live and the unused character
+        // arguments are null.
+        let return_code = unsafe {
+            SQLColAttribute(
+                handles::to_handle(stmt),
+                1,
+                SQL_DESC_NULLABLE,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut attribute,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(attribute, SQLLEN::from(SQL_NULLABLE_UNKNOWN));
+
+        let ird = handles::to_handle(statement.descriptor_handles()[2]);
+        let mut field: SQLUSMALLINT = SQLUSMALLINT::MAX;
+        // SAFETY: SQL_DESC_NULLABLE is a SQLUSMALLINT field and `field` is live.
+        let return_code = unsafe {
+            SQLGetDescField(
+                ird,
+                1,
+                SQL_DESC_NULLABLE as SQLSMALLINT,
+                std::ptr::addr_of_mut!(field).cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(field, SQLUSMALLINT::try_from(SQL_NULLABLE_UNKNOWN).unwrap());
+
+        let mut desc_nullable: SQLSMALLINT = -1;
+        // SAFETY: every output pointer is null except the nullable one, which
+        // is live.
+        let return_code = unsafe {
+            SQLGetDescRec(
+                ird,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut desc_nullable,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(desc_nullable, SQL_NULLABLE_UNKNOWN);
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn invalid_column_nullability_is_a_malformed_reply() {
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let result = flex_odbc_proto::Result {
+            columns: vec![Column {
+                name: "bad".to_owned(),
+                type_code: 4,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+                nullability: Some(7),
+            }],
+        };
+
+        let return_code = install_result(
+            &statement,
+            result,
+            Page::default(),
+            0,
+            CursorType::ForwardOnly,
+        );
+
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(first_sql_state(stmt), "HY000");
+        assert!(handles::lock(&statement.result).is_none(), "no result set");
+        assert_eq!(statement.ird.record_count(), 0, "no IRD record");
 
         free_connected_statement(env, dbc, stmt);
     }

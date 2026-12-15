@@ -258,6 +258,11 @@ fn column(name: &str, type_code: SQLSMALLINT, column_size: u64, nullable: bool) 
         column_size,
         decimal_digits: 0,
         nullable,
+        nullability: Some(i32::from(if nullable {
+            crate::odbc::SQL_NULLABLE
+        } else {
+            crate::odbc::SQL_NO_NULLS
+        })),
     }
 }
 

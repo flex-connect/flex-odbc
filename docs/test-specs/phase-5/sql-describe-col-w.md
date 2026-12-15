@@ -297,9 +297,9 @@ Validation and call order, checked in this order:
       materialization already rejects malformed sizes). This is a character
       count, unchanged by the width.
     - `DecimalDigitsPtr` = `narrow(column.decimal_digits)`.
-    - `NullablePtr` = `SQL_NO_NULLS` (0) when the IRD record is not nullable,
-      else `SQL_NULLABLE` (1). The IRD stores a boolean, so
-      `SQL_NULLABLE_UNKNOWN` (2) is never emitted.
+    - `NullablePtr` = the IRD record's `SQL_DESC_NULLABLE` tri-state
+      (`SQL_NO_NULLS` 0, `SQL_NULLABLE` 1, or `SQL_NULLABLE_UNKNOWN` 2) verbatim.
+      Every captured column is 0/1.
 11. **Return.** On `SQL_SUCCESS_WITH_INFO` from step 9, post `01004` ("String
     data, right truncated") and return it; otherwise return the name write's
     `SQL_SUCCESS`, or an earlier `SQL_ERROR`/`SQL_INVALID_HANDLE`.
@@ -609,9 +609,9 @@ stop and route the change through the architect.
    length reported). **Residual:** if the architect prefers the literal
    reference reading (`SQL_SUCCESS_WITH_INFO`/`01004`), that is an ANSI and wide
    behavior change and needs its own fixture before this spec changes.
-5. **`SQL_NULLABLE_UNKNOWN` is never emitted.** The IRD stores a boolean; the
-   ANSI host maps it to `SQL_NO_NULLS`/`SQL_NULLABLE` and the wide form does the
-   same. No scenario asserts 2.
+5. **`SQL_NULLABLE_UNKNOWN` reports verbatim.** The IRD carries the wire
+   tri-state, so both widths report `SQL_NO_NULLS`/`SQL_NULLABLE`/
+   `SQL_NULLABLE_UNKNOWN` unchanged. No captured scenario asserts 2.
 6. **Non-ASCII column names cannot be staged through the mock.** `known_result`
    returns the golden columns' fixed ASCII names, so pair-safe truncation and
    exact non-ASCII code points remain `strings.rs::wide_*` unit coverage; the

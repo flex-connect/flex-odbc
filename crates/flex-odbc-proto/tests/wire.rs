@@ -173,6 +173,7 @@ fn result_round_trips() {
             column_size: 10,
             decimal_digits: 0,
             nullable: false,
+            nullability: None,
         }],
     };
     let encoded = result.encode_to_vec();
@@ -496,6 +497,7 @@ fn pinned_result() -> Result {
             column_size: 2,
             decimal_digits: 0,
             nullable: true,
+            nullability: None,
         }],
     }
 }
@@ -538,6 +540,7 @@ fn operation_response_carries_result_and_page() {
             column_size: 2,
             decimal_digits: 0,
             nullable: true,
+            nullability: None,
         }],
     };
     let page = Page {

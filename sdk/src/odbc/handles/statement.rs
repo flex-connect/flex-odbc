@@ -881,7 +881,9 @@ impl Statement {
         self.attributes.restore_requested();
         if self.is_prepared() {
             let columns = lock(&self.prepared_columns);
-            self.ird.materialize(&columns);
+            // The prepare reply's columns were validated when they were
+            // installed, so they restore unchanged.
+            debug_assert!(self.ird.materialize(&columns));
         } else {
             self.ird.clear_records();
         }
@@ -947,7 +949,14 @@ impl Statement {
         let columns = result.columns.clone();
         match ResultSet::with_cursor(result, page, self.attributes.max_rows(), cursor_type) {
             Ok(result_set) => {
-                self.ird.materialize(&columns);
+                if !self.ird.materialize(&columns) {
+                    self.diags.set(
+                        "HY000",
+                        0,
+                        "The sidecar returned an invalid column nullability",
+                    );
+                    return SQL_ERROR;
+                }
                 self.attributes.substitute_for_open_cursor_with_capability(
                     cursor_type == CursorType::Static && self.supports_set_pos(),
                 );

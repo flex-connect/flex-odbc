@@ -542,9 +542,12 @@ nullable convention need not equal SQL Server's `SQL_INTEGER`/`SQL_BIT` records.
   `num_result_cols_after_prepare`, `describe_col_after_prepare`, and
   `col_attribute_after_prepare` resolve the prepared-state items in
   `docs/deferred.md`. The executed-state captures are unchanged.
-- **`SQL_NULLABLE_UNKNOWN` remains unrepresentable.** The wire
-  `Column.nullable` is a `bool`; `describe_col_after_prepare` (like the executed
-  captures) sees 0/1 only. The existing deferral stands.
+- **`SQL_NULLABLE_UNKNOWN` carriage.** The wire `Column` now carries the ODBC
+  tri-state in `nullability = 6` (absent: derive 0/1 from `nullable`), and the
+  prepared IRD stores it. Every captured prepared column is 0/1, so
+  `describe_col_after_prepare` and `col_attribute_after_prepare` keep their
+  captured values; the 2026-12-02 deferral is closed by the
+  `SQL_NULLABLE_UNKNOWN carriage` fixture in `docs/test-specs/phase-1/sql-describe-col.md`.
 - **Null-handle duplication.** `prepare_null_handle` and the pre-existing
   `invalid_handle_prepare` assert the same DM behavior; the new scenario exists
   to record the handle as `"null"` and is flex/dm either way. No capture was

@@ -39,6 +39,8 @@ public final class QueryCatalog {
         GUID_VALUE,
         NUMERIC_TEXT,
         INVALID_NUMERIC_TEXT,
+        /** The captured typed DATE metadata probe. */
+        DATE_VALUE,
         DATE_TEXT,
         TIME_TEXT,
         TIMESTAMP_TEXT,
@@ -215,6 +217,13 @@ public final class QueryCatalog {
                 return new Spec(Kind.NUMERIC_TEXT, textResult("num_text", 20));
             case "select cast('12x' as varchar(20)) as num_text":
                 return new Spec(Kind.INVALID_NUMERIC_TEXT, textResult("num_text", 20));
+            case "select cast('2023-01-15' as date) as d":
+                // The captured metadata probe: H2 reports the cast's nullability
+                // as unknown, but the fixture records SQL_NULLABLE, so the
+                // catalog keeps the captured shape like every other recognized
+                // fixture query.
+                return new Spec(Kind.DATE_VALUE,
+                    result(new ColumnSpec("d", 91, 10, 0, true)));
             case "select cast('2023-01-15' as varchar(20)) as date_text":
                 return new Spec(Kind.DATE_TEXT, textResult("date_text", 20));
             case "select cast('10:30:00' as varchar(20)) as time_text":

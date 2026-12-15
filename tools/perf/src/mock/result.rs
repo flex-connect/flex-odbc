@@ -117,6 +117,7 @@ fn column(name: &str, type_code: i16, column_size: u64, decimal_digits: i32) -> 
         column_size,
         decimal_digits,
         nullable: false,
+        nullability: None,
     }
 }
 
@@ -257,6 +258,7 @@ pub fn catalog() -> (ResultMeta, Page) {
         column_size,
         decimal_digits: 0,
         nullable: true,
+        nullability: None,
     };
     let result = ResultMeta {
         columns: vec![

@@ -28,6 +28,7 @@ public final class ResultProjection {
             .setColumnSize(spec.columnSize())
             .setDecimalDigits(spec.decimalDigits())
             .setNullable(spec.nullable())
+            .setNullability(spec.nullability())
             .build();
     }
 

@@ -47,8 +47,8 @@ use crate::odbc::{
     SQL_DESC_OCTET_LENGTH_PTR, SQL_DESC_PARAMETER_TYPE, SQL_DESC_PRECISION,
     SQL_DESC_ROWS_PROCESSED_PTR, SQL_DESC_SCALE, SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE,
     SQL_DESC_TABLE_NAME, SQL_DESC_TYPE, SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED,
-    SQL_DESC_UPDATABLE, SQL_NTS, SQL_NULLABLE, SQL_PARAM_INPUT, SQLINTEGER, SQLLEN, SQLSMALLINT,
-    SQLUSMALLINT,
+    SQL_DESC_UPDATABLE, SQL_NO_NULLS, SQL_NTS, SQL_NULLABLE, SQL_NULLABLE_UNKNOWN, SQL_PARAM_INPUT,
+    SQLINTEGER, SQLLEN, SQLSMALLINT, SQLUSMALLINT,
 };
 
 /// `SQL_MAX_IDENTIFIER_LEN`: the maximum identifier length this driver
@@ -231,6 +231,21 @@ pub struct DescriptorRecord {
     pub overrides: RecordOverrides,
 }
 
+/// The ODBC nullability a wire `Column` carries, or `None` when field 6 is
+/// present with a value outside `SQL_NO_NULLS`/`SQL_NULLABLE`/
+/// `SQL_NULLABLE_UNKNOWN` (a malformed reply). An absent field 6 derives
+/// `SQL_NULLABLE` from the legacy bool and `SQL_NO_NULLS` otherwise, so every
+/// column a sidecar sent before field 6 existed keeps its exact meaning.
+pub fn column_nullability(column: &Column) -> Option<SQLSMALLINT> {
+    match column.nullability {
+        Some(value) => SQLSMALLINT::try_from(value)
+            .ok()
+            .filter(|value| matches!(*value, SQL_NO_NULLS | SQL_NULLABLE | SQL_NULLABLE_UNKNOWN)),
+        None if column.nullable => Some(SQL_NULLABLE),
+        None => Some(SQL_NO_NULLS),
+    }
+}
+
 impl DescriptorRecord {
     /// A record with no application binding (the IRD's shape).
     pub fn metadata(column: Column) -> Self {
@@ -240,6 +255,13 @@ impl DescriptorRecord {
             parameter: None,
             overrides: RecordOverrides::default(),
         }
+    }
+
+    /// `SQL_DESC_NULLABLE` for this record: the wire column's validated
+    /// tri-state, materialized when the result was installed. Records the
+    /// application created without wire metadata report `SQL_NO_NULLS`.
+    pub fn nullability(&self) -> SQLSMALLINT {
+        column_nullability(&self.column).unwrap_or(SQL_NO_NULLS)
     }
 }
 
@@ -366,13 +388,7 @@ impl DescriptorRecord {
             // Date, time, and timestamp report the SQL_DATETIME family and the
             // interval types report SQL_INTERVAL.
             SQL_DESC_TYPE => SQLLEN::from(verbose_type(type_code)),
-            SQL_DESC_NULLABLE => {
-                if self.column.nullable {
-                    SQLLEN::from(SQL_NULLABLE)
-                } else {
-                    0
-                }
-            }
+            SQL_DESC_NULLABLE => SQLLEN::from(self.nullability()),
             SQL_DESC_PRECISION => self.precision(type_code, family),
             SQL_COLUMN_PRECISION => self.column_precision(type_code, family),
             SQL_DESC_SCALE | SQL_COLUMN_SCALE => self.scale(type_code),
@@ -1145,10 +1161,21 @@ impl Descriptor {
 
     /// Replace the records with one per result column. The IRD uses this when
     /// a result set is installed; a new result replaces the previous columns.
-    pub fn materialize(&self, columns: &[Column]) {
+    ///
+    /// Returns false, leaving the existing records untouched, when a column's
+    /// nullability is malformed (present outside the three ODBC values). The
+    /// caller reports such a reply as `HY000` and installs no result.
+    pub fn materialize(&self, columns: &[Column]) -> bool {
+        if columns
+            .iter()
+            .any(|column| column_nullability(column).is_none())
+        {
+            return false;
+        }
         let mut records = lock(&self.records);
         records.clear();
         records.extend(columns.iter().cloned().map(DescriptorRecord::metadata));
+        true
     }
 
     /// Bind one column to an application buffer, replacing an earlier binding
@@ -2088,6 +2115,7 @@ mod tests {
             column_size: 10,
             decimal_digits: 0,
             nullable: false,
+            nullability: None,
         }
     }
 
@@ -2231,6 +2259,7 @@ mod tests {
             column_size: 2,
             decimal_digits: 0,
             nullable: false,
+            nullability: None,
         });
 
         assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(2));
@@ -2266,6 +2295,7 @@ mod tests {
             column_size: 64,
             decimal_digits: 0,
             nullable: false,
+            nullability: None,
         });
 
         assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(64));
@@ -2299,6 +2329,7 @@ mod tests {
             column_size: 10,
             decimal_digits: 2,
             nullable: false,
+            nullability: None,
         });
 
         assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(10));
@@ -2325,6 +2356,7 @@ mod tests {
             column_size: 23,
             decimal_digits: 3,
             nullable: false,
+            nullability: None,
         });
 
         assert_eq!(record.numeric_attribute(SQL_DESC_CONCISE_TYPE), Some(93));
@@ -2363,6 +2395,7 @@ mod tests {
             column_size: 1,
             decimal_digits: 0,
             nullable: false,
+            nullability: None,
         });
 
         assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(1));
@@ -2392,6 +2425,7 @@ mod tests {
             column_size: 53,
             decimal_digits: 0,
             nullable: false,
+            nullability: None,
         });
 
         assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(53));
@@ -2416,6 +2450,7 @@ mod tests {
             column_size: 10,
             decimal_digits: 0,
             nullable: true,
+            nullability: None,
         });
         assert_eq!(record.numeric_attribute(SQL_DESC_NULLABLE), Some(1));
         assert_eq!(record.numeric_attribute(SQL_DESC_UNNAMED), Some(0));
@@ -2429,6 +2464,59 @@ mod tests {
             ..integer()
         });
         assert_eq!(unnamed.numeric_attribute(SQL_DESC_UNNAMED), Some(1));
+    }
+
+    #[test]
+    fn nullability_carries_the_wire_tri_state_with_the_legacy_fallback() {
+        let record = |nullability: Option<i32>, nullable: bool| {
+            record_for(Column {
+                name: "c".to_owned(),
+                type_code: 4,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable,
+                nullability,
+            })
+        };
+
+        assert_eq!(
+            record(Some(2), false).numeric_attribute(SQL_DESC_NULLABLE),
+            Some(SQL_NULLABLE_UNKNOWN.into())
+        );
+        assert_eq!(
+            record(Some(1), true).numeric_attribute(SQL_DESC_NULLABLE),
+            Some(SQL_NULLABLE.into())
+        );
+        assert_eq!(
+            record(Some(0), false).numeric_attribute(SQL_DESC_NULLABLE),
+            Some(0)
+        );
+        // An absent field 6 derives the legacy 0/1 from the bool.
+        assert_eq!(
+            record(None, true).numeric_attribute(SQL_DESC_NULLABLE),
+            Some(SQL_NULLABLE.into())
+        );
+        assert_eq!(
+            record(None, false).numeric_attribute(SQL_DESC_NULLABLE),
+            Some(0)
+        );
+
+        let out_of_set = record(Some(3), false);
+        assert_eq!(super::column_nullability(&out_of_set.column), None);
+    }
+
+    #[test]
+    fn materialize_rejects_a_malformed_nullability_without_touching_records() {
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        assert!(ird.materialize(std::slice::from_ref(&integer())));
+
+        assert!(!ird.materialize(&[Column {
+            nullability: Some(7),
+            ..integer()
+        }]));
+
+        assert_eq!(ird.record_count(), 1);
+        assert_eq!(ird.record(1).expect("record").column.name, "customer_id");
     }
 
     #[test]
@@ -3559,6 +3647,7 @@ mod tests {
                 column_size: 23,
                 decimal_digits: 3,
                 nullable: false,
+                nullability: None,
             },
         ]);
 
@@ -3595,6 +3684,7 @@ mod tests {
                 column_size: 23,
                 decimal_digits: 3,
                 nullable: false,
+                nullability: None,
             },
         ]);
         let integer_record = ird.record(1).expect("integer record");

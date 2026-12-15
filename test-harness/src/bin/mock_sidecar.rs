@@ -224,7 +224,9 @@ const SQL_DECIMAL: i32 = 3;
 const SQL_FLOAT: i32 = 6;
 const SQL_VARCHAR: i32 = 12;
 const SQL_BIT: i32 = -7;
+const SQL_NO_NULLS: i32 = 0;
 const SQL_NULLABLE: i32 = 1;
+const SQL_NULLABLE_UNKNOWN: i32 = 2;
 const SQL_DOUBLE: i32 = 8;
 const SQL_BINARY: i32 = -2;
 /// SQL_GUID. The wire has no GUID variant, so a GUID cell carries the canonical
@@ -320,6 +322,17 @@ const SAMPLE_COLUMN_PRIVILEGES: [&str; 4] = ["INSERT", "REFERENCES", "SELECT", "
 
 /// The default page size when a request leaves `max_rows` at zero.
 const DEFAULT_PAGE_ROWS: u32 = 100;
+
+/// A modeled query whose column nullability the backend cannot determine. It
+/// is the `SQL_NULLABLE_UNKNOWN` (2) carriage the host must pass through.
+const UNKNOWN_NULLABILITY_QUERY: &str = "select unknown_nullability from unknowns";
+
+/// The wire nullability of a mock column whose nullability is known. Field 6
+/// and the legacy `nullable` bool stay consistent: `true` is
+/// `SQL_NULLABLE` (1) and `false` is `SQL_NO_NULLS` (0).
+fn known_nullability(nullable: bool) -> Option<i32> {
+    Some(if nullable { SQL_NULLABLE } else { SQL_NO_NULLS })
+}
 
 /// One column of the mock's sample catalog, with the metadata its SQL type
 /// implies. The mock has no catalog or schema, so `TABLE_CAT`/`TABLE_SCHEM`
@@ -1654,6 +1667,7 @@ fn direct_query_result(case: &DirectQueryCase) -> ResultMeta {
                 column_size: column.column_size,
                 decimal_digits: column.decimal_digits,
                 nullable: column.nullable,
+                nullability: known_nullability(column.nullable),
             })
             .collect(),
     }
@@ -2251,6 +2265,7 @@ fn tables_result() -> ResultMeta {
         column_size,
         decimal_digits: 0,
         nullable: true,
+        nullability: known_nullability(true),
     };
     ResultMeta {
         columns: vec![
@@ -2442,6 +2457,7 @@ fn columns_result() -> ResultMeta {
         column_size,
         decimal_digits: 0,
         nullable,
+        nullability: known_nullability(nullable),
     };
     ResultMeta {
         columns: vec![
@@ -2634,6 +2650,7 @@ fn primary_keys_result() -> ResultMeta {
         column_size,
         decimal_digits: 0,
         nullable,
+        nullability: known_nullability(nullable),
     };
     ResultMeta {
         columns: vec![
@@ -2693,6 +2710,7 @@ fn statistics_result() -> ResultMeta {
         column_size,
         decimal_digits: 0,
         nullable,
+        nullability: known_nullability(nullable),
     };
     ResultMeta {
         columns: vec![
@@ -2802,6 +2820,7 @@ fn special_columns_result() -> ResultMeta {
         column_size,
         decimal_digits: 0,
         nullable,
+        nullability: known_nullability(nullable),
     };
     ResultMeta {
         columns: vec![
@@ -2874,6 +2893,7 @@ fn procedures_result() -> ResultMeta {
         column_size,
         decimal_digits: 0,
         nullable,
+        nullability: known_nullability(nullable),
     };
     ResultMeta {
         columns: vec![
@@ -2938,6 +2958,7 @@ fn table_privileges_result() -> ResultMeta {
         column_size,
         decimal_digits: 0,
         nullable,
+        nullability: known_nullability(nullable),
     };
     ResultMeta {
         columns: vec![
@@ -2979,6 +3000,7 @@ fn column_privileges_result() -> ResultMeta {
         column_size,
         decimal_digits: 0,
         nullable,
+        nullability: known_nullability(nullable),
     };
     ResultMeta {
         columns: vec![
@@ -3093,6 +3115,7 @@ fn procedure_columns_result() -> ResultMeta {
         column_size,
         decimal_digits: 0,
         nullable,
+        nullability: known_nullability(nullable),
     };
     ResultMeta {
         columns: vec![
@@ -3185,6 +3208,7 @@ fn foreign_keys_result() -> ResultMeta {
         column_size,
         decimal_digits: 0,
         nullable,
+        nullability: known_nullability(nullable),
     };
     ResultMeta {
         columns: vec![
@@ -3298,6 +3322,7 @@ fn demo_result(query: &str) -> ResultMeta {
                     column_size: column.column_size,
                     decimal_digits: column.decimal_digits,
                     nullable: column.nullable,
+                    nullability: known_nullability(column.nullable),
                 })
                 .collect(),
         };
@@ -3305,6 +3330,19 @@ fn demo_result(query: &str) -> ResultMeta {
 
     if modeled_batch_select(query) {
         return batch_select_result(query);
+    }
+
+    if normalize_sql(query) == UNKNOWN_NULLABILITY_QUERY {
+        return ResultMeta {
+            columns: vec![Column {
+                name: "unknown_nullability".to_owned(),
+                type_code: SQL_INTEGER,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: false,
+                nullability: Some(SQL_NULLABLE_UNKNOWN),
+            }],
+        };
     }
 
     let (name, type_code, column_size, nullable) =
@@ -3331,6 +3369,7 @@ fn demo_result(query: &str) -> ResultMeta {
             column_size,
             decimal_digits: 0,
             nullable,
+            nullability: known_nullability(nullable),
         }],
     }
 }
@@ -3344,6 +3383,7 @@ fn batch_select_result(query: &str) -> ResultMeta {
         column_size: 10,
         decimal_digits: 0,
         nullable: false,
+        nullability: known_nullability(false),
     };
     let columns = match normalize_sql(query).as_str() {
         "select customer_id, name from customers where customer_id <= 2 order by customer_id" => {
@@ -3355,6 +3395,7 @@ fn batch_select_result(query: &str) -> ResultMeta {
                     column_size: 64,
                     decimal_digits: 0,
                     nullable: false,
+                    nullability: known_nullability(false),
                 },
             ]
         }
@@ -3372,6 +3413,7 @@ fn batch_select_result(query: &str) -> ResultMeta {
                     column_size: 10,
                     decimal_digits: 2,
                     nullable: false,
+                    nullability: known_nullability(false),
                 },
             ]
         }
@@ -3487,6 +3529,9 @@ fn demo_page(query: &str) -> Page {
             has_more: false,
             ..Default::default()
         };
+    }
+    if normalize_sql(query) == UNKNOWN_NULLABILITY_QUERY {
+        return page_from_typed(&["1"], SQL_INTEGER, 0);
     }
     if query.contains("select 'ab😀cd' as pair_text") {
         return page_from_typed(&["ab😀cd"], SQL_WVARCHAR, 0);
@@ -4163,6 +4208,7 @@ fn known_result(query: &str) -> Option<ResultMeta> {
                     column_size: column.column_size,
                     decimal_digits: column.decimal_digits,
                     nullable: column.nullable,
+                    nullability: known_nullability(column.nullable),
                 })
                 .collect(),
         });
@@ -4208,6 +4254,7 @@ fn modeled_query(query: &str) -> bool {
         || normalized
             .contains("select name from customers where cast(customer_id as varchar(10)) = cast(")
         || normalized == "select n from many_rows"
+        || normalized == UNKNOWN_NULLABILITY_QUERY
 }
 
 /// Answer an `exec_direct` request after parameter substitution. Kept beside
