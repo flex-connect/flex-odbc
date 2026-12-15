@@ -11009,6 +11009,43 @@ fn set_desc_rec_through_the_dll() {
         let indicator_ptr = &mut indicator as *mut isize;
         let octet_length_ptr = &mut octet_length as *mut isize;
 
+        // The IPD's fixed-size check uses the record's effective concise type:
+        // a verbose SQL_DATETIME with SQL_CODE_TIMESTAMP and the 16-byte
+        // timestamp length passes.
+        let mut ipd: SqlHandle = std::ptr::null_mut();
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_IMP_PARAM_DESC,
+                (&mut ipd as *mut SqlHandle).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_desc_rec(
+                ipd,
+                1,
+                SQL_DATETIME,
+                3,
+                16,
+                0,
+                0,
+                data_ptr,
+                octet_length_ptr,
+                indicator_ptr,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(numeric(ipd, 1, SQL_DESC_TYPE), (SQL_SUCCESS, 9));
+        assert_eq!(numeric(ipd, 1, SQL_DESC_CONCISE_TYPE), (SQL_SUCCESS, 93));
+        assert_eq!(
+            numeric(ipd, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, 3)
+        );
+        assert_eq!(numeric(ipd, 1, SQL_DESC_OCTET_LENGTH), (SQL_SUCCESS, 16));
+
         // One call writes the type, byte length, and three pointers.
         assert_eq!(
             set_desc_rec(
@@ -11133,6 +11170,50 @@ fn set_desc_rec_through_the_dll() {
             (SQL_SUCCESS, 1)
         );
         assert_eq!(numeric(desc, 1, SQL_DESC_OCTET_LENGTH), (SQL_SUCCESS, 4));
+
+        // A non-datetime rewrite clears SQL_DESC_DATETIME_INTERVAL_CODE, and
+        // SQLGetDescRec reports SubTypePtr 0.
+        assert_eq!(
+            set_desc_rec(
+                desc,
+                1,
+                SQL_C_CHAR,
+                0,
+                32,
+                0,
+                0,
+                data_ptr,
+                octet_length_ptr,
+                indicator_ptr,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            numeric(desc, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, 0)
+        );
+        assert_eq!(numeric(desc, 1, SQL_DESC_TYPE), (SQL_SUCCESS, 1));
+        assert_eq!(numeric(desc, 1, SQL_DESC_CONCISE_TYPE), (SQL_SUCCESS, 1));
+        let mut rec_type: i16 = 0;
+        let mut rec_sub: i16 = 0;
+        assert_eq!(
+            get_desc_rec(
+                desc,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut rec_type,
+                &mut rec_sub,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(rec_type, SQL_C_CHAR);
+        assert_eq!(rec_sub, 0);
 
         // A null DataPtr releases the record and shrinks the count.
         assert_eq!(

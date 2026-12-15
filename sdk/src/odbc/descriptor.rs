@@ -1370,27 +1370,25 @@ impl Descriptor {
         if !valid {
             return Err(DescriptorSetError::InconsistentData);
         }
+        // A stored verbose type reads its code from the declared value (0 when
+        // no source established one); a concise datetime/interval type derives
+        // its code the way `SQLGetDescRec` reports it. The fixed-size lookup
+        // uses this effective concise type so a verbose `SQL_DATETIME` or
+        // `SQL_INTERVAL` is not read as the same-numbered concise type.
+        let concise_type = concise_type_for_subtype(type_code, datetime_interval_code.unwrap_or(0));
         if let Some(length) = length {
             if length < 0 {
                 return Err(DescriptorSetError::InconsistentData);
             }
             let fixed = if ipd {
-                fixed_sql_type_size(type_code)
+                fixed_sql_type_size(concise_type)
             } else {
-                descriptor_c_type_size(type_code).map(|size| size as SQLLEN)
+                descriptor_c_type_size(concise_type).map(|size| size as SQLLEN)
             };
             if fixed.is_some_and(|size| size != length) {
                 return Err(DescriptorSetError::InconsistentData);
             }
         }
-        // A stored verbose type reads its code from the declared value (0 when
-        // no source established one); a concise datetime/interval type derives
-        // its code the way `SQLGetDescRec` reports it.
-        let concise_type = if matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE) {
-            concise_type_for_subtype(type_code, datetime_interval_code.unwrap_or(0))
-        } else {
-            type_code
-        };
         let datetime_interval_code =
             datetime_interval_code.unwrap_or_else(|| derived_datetime_interval_code(concise_type));
         let valid_code = match verbose_type(concise_type) {
@@ -1744,7 +1742,7 @@ impl Descriptor {
     /// indicator pointers; a record past the count grows `SQL_DESC_COUNT` to
     /// it. For a `SQL_DATETIME` or `SQL_INTERVAL` `Type`, `SubType` becomes
     /// `SQL_DESC_DATETIME_INTERVAL_CODE` and the concise type is derived from
-    /// the pair; any other type ignores `SubType`. The incoming `Type` and
+    /// the pair; any other type clears the code to 0. The incoming `Type` and
     /// `Length` are the declared values for the `SQL_DESC_DATA_PTR` consistency
     /// check, which runs on an ARD, APD, explicitly allocated descriptor, or
     /// IPD before anything is written. A null `DataPtr` releases the record on
@@ -1789,9 +1787,16 @@ impl Descriptor {
         grow_records(&mut records, index);
         let record = &mut records[index];
         record.overrides.concise_type = Some(concise_type);
-        if matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE) {
-            record.overrides.datetime_interval_code = Some(SQLLEN::from(sub_type));
-        }
+        // A verbose `Type` stores `SubType`; every other type clears the code to
+        // 0, as the SQLSetDescField `SQL_DESC_TYPE` rule requires. A later
+        // direct field write still overrides this.
+        record.overrides.datetime_interval_code = Some(
+            if matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE) {
+                SQLLEN::from(sub_type)
+            } else {
+                0
+            },
+        );
         record.overrides.octet_length = Some(length);
         record.overrides.precision = Some(SQLLEN::from(precision));
         record.overrides.scale = Some(SQLLEN::from(scale));
@@ -4079,6 +4084,146 @@ mod tests {
         assert_eq!(
             record.descriptor_numeric(Some(DescriptorKind::Ipd), SQL_DESC_OCTET_LENGTH),
             Some(4)
+        );
+    }
+
+    #[test]
+    fn set_desc_rec_ipd_verbose_datetime_fixed_length_uses_the_concise_type() {
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        // SQL_DATETIME + SQL_CODE_TIMESTAMP derives SQL_TYPE_TIMESTAMP (16
+        // bytes), not the same-numbered concise SQL_DATE (6 bytes).
+        assert_eq!(
+            ipd.set_desc_rec(
+                1,
+                SQL_DATETIME,
+                SQL_CODE_TIMESTAMP,
+                16,
+                0,
+                0,
+                Some(1),
+                Some(2),
+                Some(3)
+            ),
+            Ok(())
+        );
+        // SQL_DATETIME + SQL_CODE_DATE derives SQL_TYPE_DATE (6 bytes).
+        assert_eq!(
+            ipd.set_desc_rec(
+                1,
+                SQL_DATETIME,
+                SQL_CODE_DATE,
+                6,
+                0,
+                0,
+                Some(1),
+                Some(2),
+                Some(3)
+            ),
+            Ok(())
+        );
+        // The timestamp concise type requires the 16-byte length.
+        assert_eq!(
+            ipd.set_desc_rec(
+                1,
+                SQL_DATETIME,
+                SQL_CODE_TIMESTAMP,
+                6,
+                0,
+                0,
+                Some(1),
+                Some(2),
+                Some(3)
+            ),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        // Interval concise types have no fixed size in the host table, so any
+        // non-negative length passes.
+        assert_eq!(
+            ipd.set_desc_rec(
+                1,
+                SQL_INTERVAL_TYPE_CODE,
+                1,
+                4,
+                0,
+                0,
+                Some(1),
+                Some(2),
+                Some(3)
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn set_desc_rec_clears_datetime_interval_code_on_a_non_datetime_rewrite() {
+        let descriptor = Descriptor::explicit(3);
+        descriptor
+            .set_desc_rec(
+                1,
+                SQL_DATETIME,
+                SQL_CODE_TIMESTAMP,
+                16,
+                0,
+                0,
+                Some(1),
+                Some(2),
+                Some(3),
+            )
+            .expect("datetime record");
+        descriptor
+            .set_desc_rec(1, SQL_C_CHAR, 0, 32, 0, 0, Some(1), Some(2), Some(3))
+            .expect("character rewrite");
+        let record = descriptor.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(0)
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_C_CHAR))
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_C_CHAR))
+        );
+        assert_eq!(
+            descriptor.desc_rec_numeric(&record, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(0)
+        );
+
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        ipd.set_desc_rec(
+            1,
+            SQL_INTERVAL_TYPE_CODE,
+            1,
+            4,
+            0,
+            0,
+            Some(1),
+            Some(2),
+            Some(3),
+        )
+        .expect("ipd interval record");
+        ipd.set_desc_rec(1, SQL_INTEGER, 0, 4, 0, 0, Some(1), Some(2), Some(3))
+            .expect("ipd integer rewrite");
+        let record = ipd.record(1).expect("ipd record 1");
+        assert_eq!(
+            ipd.desc_rec_numeric(&record, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(0)
+        );
+
+        // A direct field write after the rewrite still wins.
+        descriptor
+            .set_field(
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_CODE_TIME)),
+            )
+            .expect("datetime interval code");
+        let record = descriptor.record(1).expect("record 1");
+        assert_eq!(
+            descriptor.desc_rec_numeric(&record, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(SQLLEN::from(SQL_CODE_TIME))
         );
     }
 
