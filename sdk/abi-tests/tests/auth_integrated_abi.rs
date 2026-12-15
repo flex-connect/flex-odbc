@@ -331,3 +331,90 @@ fn cancel_handle_during_integrated_connect_reports_hy008() {
         },
     );
 }
+
+#[test]
+fn cancel_handle_without_supports_cancel_reports_hyc00() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let report = dir.path().join("report.txt");
+    let report_text = report.display().to_string();
+    with_mock_env(
+        "auth-both",
+        &[
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+            ("MOCK_SIDECAR_AUTH_INTEGRATED_OUTCOME", "hold"),
+            ("MOCK_SIDECAR_WITHHOLD_CANCEL", "1"),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            // Shorter than the mock's bounded hold, so the held connect
+            // reaches its login deadline after the cancel is refused.
+            set_login_timeout(library, handles.dbc, 1);
+
+            // SAFETY: the symbols have the ODBC ABI asserted in `common`.
+            let connect: DriverConnectFn = *unsafe {
+                library
+                    .get::<DriverConnectFn>(b"SQLDriverConnect\0")
+                    .expect("SQLDriverConnect")
+            };
+            let cancel: CancelHandleFn = *unsafe {
+                library
+                    .get::<CancelHandleFn>(b"SQLCancelHandle\0")
+                    .expect("SQLCancelHandle")
+            };
+
+            let dbc_token = handles.dbc as usize;
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                let dbc = dbc_token as SqlHandle;
+                let mut input = b"DSN=mock;Trusted_Connection=yes\0".to_vec();
+                let mut output = [0u8; 128];
+                // SAFETY: the input is NUL-terminated, the output is writable,
+                // and the handle stays live for the test duration.
+                let return_code = unsafe {
+                    connect(
+                        dbc,
+                        std::ptr::null_mut(),
+                        input.as_mut_ptr(),
+                        SQL_NTS_LEN,
+                        output.as_mut_ptr(),
+                        output.len() as i16,
+                        std::ptr::null_mut(),
+                        SQL_DRIVER_NOPROMPT,
+                    )
+                };
+                let _ = sender.send(return_code);
+            });
+
+            wait_for_report(
+                &report,
+                "request connect",
+                std::time::Duration::from_secs(10),
+            );
+            // The sidecar withheld `supports_cancel`, so a matching cancel is
+            // refused locally without a frame. `HYC00` is the capability-gate
+            // classification; on the another-thread connect path the reference
+            // returns no diagnostic record, and the host only appends the
+            // connect's own result (ADR 0009 decision 11).
+            // SAFETY: the DBC is live and a connect is in flight.
+            assert_eq!(
+                unsafe { cancel(SQL_HANDLE_DBC, handles.dbc) },
+                SQL_ERROR,
+                "a cancel without advertised support is refused"
+            );
+
+            let return_code = receiver
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the held connect returns on its deadline");
+            assert_eq!(return_code, SQL_ERROR);
+            thread.join().expect("the connect thread finishes");
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "HYT00");
+
+            let recorded = std::fs::read_to_string(&report).unwrap_or_default();
+            assert!(
+                !recorded.lines().any(|line| line == "request cancel"),
+                "no cancel frame may be sent: {recorded}"
+            );
+            free_pair(library, &handles);
+        },
+    );
+}

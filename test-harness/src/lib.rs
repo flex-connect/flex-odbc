@@ -153,6 +153,7 @@ impl SidecarConfig {
             "MOCK_SIDECAR_AUTH_WITHHOLD_INTEGRATED_BIT",
             "MOCK_SIDECAR_AUTH_INTEGRATED_OUTCOME",
             "MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL",
+            "MOCK_SIDECAR_WITHHOLD_CANCEL",
             "MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS",
         ] {
             env.remove(name);

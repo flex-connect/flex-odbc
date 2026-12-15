@@ -351,6 +351,7 @@ fn config(pki: &TestPki, token: Option<&str>, idle_timeout: Duration) -> ServerC
         idle_timeout,
         principal: "sidecar".to_owned(),
         policy: None,
+        advertise_cancel: true,
     }
 }
 
@@ -420,6 +421,47 @@ fn session_is_created_per_channel_and_serves_handshake() {
     });
 
     assert_eq!(metrics.creates.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn advertise_cancel_controls_the_hello_reply_bit() {
+    let pki = TestPki::generate();
+
+    let metrics = Arc::new(Metrics::default());
+    let mut withheld = config(&pki, Some(TOKEN), Duration::ZERO);
+    withheld.advertise_cancel = false;
+    let bound = bind(withheld, Factory::new(&metrics, Mode::Echo)).expect("bind");
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            let reply = call(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello reply");
+            assert!(
+                !hello_response(&reply).supports_cancel,
+                "advertise_cancel = false withholds the capability"
+            );
+        });
+    });
+
+    let metrics = Arc::new(Metrics::default());
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::new(&metrics, Mode::Echo),
+    )
+    .expect("bind");
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            let reply = call(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello reply");
+            assert!(
+                hello_response(&reply).supports_cancel,
+                "advertise_cancel = true advertises the capability"
+            );
+        });
+    });
 }
 
 #[test]
@@ -1057,6 +1099,7 @@ fn no_credential_configuration_is_rejected() {
         idle_timeout: Duration::ZERO,
         principal: "sidecar".to_owned(),
         policy: None,
+        advertise_cancel: true,
     };
     assert!(matches!(anonymous.validate(), Err(ServerError::Config(_))));
     assert!(
@@ -1080,6 +1123,7 @@ fn no_credential_configuration_is_rejected() {
         idle_timeout: Duration::ZERO,
         principal: "sidecar".to_owned(),
         policy: None,
+        advertise_cancel: true,
     };
     let error = config
         .validate()
@@ -1179,6 +1223,7 @@ fn auth_token_debug_and_errors_redact_the_secret() {
         idle_timeout: DEFAULT_IDLE_TIMEOUT,
         principal: "sidecar".to_owned(),
         policy: None,
+        advertise_cancel: true,
     };
     assert!(!format!("{config:?}").contains("s3cret-token"));
     let error = config.validate().expect_err("broken PEM");
@@ -1276,6 +1321,7 @@ fn policy_config(
         idle_timeout: Duration::ZERO,
         principal: principal.to_owned(),
         policy: Some(policy),
+        advertise_cancel: true,
     }
 }
 

@@ -716,7 +716,7 @@ driver behavior to resolve an item silently.
   store, real certificate loading in a sample, and the setup-schema `secret`
   mark) remain deferred per ADR 0011 §10.
 
-### 2026-12-11 — Integrated HYC00 (no `supports_cancel`) ABI case is infrastructure-bound — open
+### 2026-12-11 — Integrated HYC00 (no `supports_cancel`) ABI case is infrastructure-bound — resolved (2026-12-15, task `8-sql-cancel-without-support`)
 - Found by: task-coder, task `8-oauth-integrated-auth`; confirmed by the
   architect after the reviewer flagged the missing test.
 - Observed: the frozen spec names
@@ -733,6 +733,15 @@ driver behavior to resolve an item silently.
   `supports_cancel` (a shared protocol change outside this task), or a test
   server that bypasses the shared service layer. No integrated-specific
   behavior is missing.
+- Resolved (2026-12-15, task `8-sql-cancel-without-support`): the shared SDK's
+  public `ServerConfig.advertise_cancel` (default `true`) now drives
+  `HelloResponse.supports_cancel` after every hello handler, and the mock maps
+  `MOCK_SIDECAR_WITHHOLD_CANCEL` to `false`. The ABI case
+  `cancel_handle_without_supports_cancel_reports_hyc00` passes: the in-flight
+  integrated connect cancel returns `SQL_ERROR` with no DBC diagnostic (`HYC00`
+  is the unit-tested capability classification), sends no cancel frame, and the
+  connect keeps its `HYT00` deadline. No proto field or `PROTOCOL_VERSION`
+  change.
 
 ### 2026-12-11 — CSV samples route `IntegratedAuth` but do not run SSPI — open (by design)
 - Found by: architect, task `8-oauth-integrated-auth`

@@ -80,6 +80,7 @@ pub fn serve(options: &ServeOptions) -> Result<(), String> {
         idle_timeout: Duration::ZERO,
         principal: "perf-sidecar".to_owned(),
         policy: None,
+        advertise_cancel: true,
     };
     // The spawned child inherits the process environment; `mock::run` does not
     // set the variable, so the default stays `ok`.
