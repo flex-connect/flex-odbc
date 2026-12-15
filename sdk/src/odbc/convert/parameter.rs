@@ -152,8 +152,8 @@ pub unsafe fn parameter_values(
 ///
 /// # Safety
 ///
-/// Every binding's indicator must be readable; `SQLBindParameter` rejected a
-/// null indicator for every binding this applies to.
+/// Every non-null binding indicator must be readable; a null indicator is
+/// treated as an ordinary (non-data-at-execution) binding.
 pub unsafe fn data_at_execution_numbers(bindings: &[(usize, ParameterBinding)]) -> Vec<usize> {
     bindings
         .iter()
@@ -373,10 +373,22 @@ unsafe fn fixed<T: Copy>(bytes: &[u8]) -> Result<T, ConvertError> {
 }
 
 /// Read one binding's indicator and C value. `Ok(None)` is a NULL parameter.
+/// A null indicator pointer reads a character target as NUL-terminated
+/// (`SQL_NTS`) and a fixed C target as an ordinary length (the fixed read uses
+/// the C type's size and ignores the indicator), the rule
+/// [`bound_column_value`] applies for a bound column.
 unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, ConvertError> {
-    // SAFETY: the caller guarantees the indicator is readable; SQLBindParameter
-    // rejected a null indicator pointer.
-    let indicator = unsafe { *(binding.indicator as *const SQLLEN) };
+    let local_indicator: SQLLEN;
+    let indicator = if binding.indicator == 0 {
+        local_indicator = match binding.value_type {
+            SQL_C_CHAR | SQL_C_WCHAR => SQLLEN::from(SQL_NTS),
+            _ => 0,
+        };
+        local_indicator
+    } else {
+        // SAFETY: the caller guarantees a non-null indicator is readable.
+        unsafe { *(binding.indicator as *const SQLLEN) }
+    };
     if indicator == SQL_NULL_DATA {
         return Ok(None);
     }
@@ -1290,10 +1302,15 @@ pub unsafe fn write_output_parameters(
             Some(cell) => cell.null && cell.value.is_none(),
         };
         if null {
-            if !indicator.is_null() {
-                // SAFETY: the binding contract makes the indicator writable.
-                unsafe { *indicator = SQL_NULL_DATA };
+            // The both-null discard was handled above, so a null indicator
+            // here means a non-null value with nowhere to report SQL_NULL_DATA.
+            if indicator.is_null() {
+                return Err(ConvertError::indicator_required(format!(
+                    "output parameter {number} is NULL but has no indicator buffer"
+                )));
             }
+            // SAFETY: the binding contract makes the indicator writable.
+            unsafe { *indicator = SQL_NULL_DATA };
             continue;
         }
 
@@ -1399,9 +1416,13 @@ pub unsafe fn write_output_parameters(
     // A bound output parameter with no returned record has no value: the
     // sidecar omits the record when the output is unavailable, so report NULL
     // rather than leaving a stale indicator. A both-null discard binding has
-    // no indicator to write.
+    // no indicator to write; a non-null value with a null indicator has
+    // nowhere to report the NULL.
     for (number, binding) in bindings {
-        if !is_output_capable(binding) || binding.indicator == 0 {
+        if !is_output_capable(binding) {
+            continue;
+        }
+        if binding.value == 0 && binding.indicator == 0 {
             continue;
         }
         if outputs
@@ -1409,6 +1430,11 @@ pub unsafe fn write_output_parameters(
             .any(|output| usize::try_from(output.number) == Ok(*number))
         {
             continue;
+        }
+        if binding.indicator == 0 {
+            return Err(ConvertError::indicator_required(format!(
+                "output parameter {number} has no returned value and no indicator buffer"
+            )));
         }
         // SAFETY: the binding contract makes the indicator writable.
         unsafe { *(binding.indicator as *mut SQLLEN) = SQL_NULL_DATA };
@@ -1607,6 +1633,50 @@ mod tests {
         let cell = parameters[0].value.as_ref().expect("a cell");
         assert!(cell.null);
         assert!(cell.value.is_none());
+    }
+
+    #[test]
+    fn a_null_indicator_reads_character_text_to_its_terminator() {
+        let mut ansi = b"text\0".to_vec();
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.value = ansi.as_mut_ptr() as usize;
+        apd.buffer_length = ansi.len() as SQLLEN;
+        apd.indicator = 0;
+        // SAFETY: the value buffer is NUL-terminated, so a null indicator reads
+        // it as SQL_NTS without dereferencing an indicator.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("materialize");
+        assert_eq!(
+            kind_of(&parameters[0]),
+            &value::Kind::Text("text".to_owned())
+        );
+
+        let mut wide: Vec<u8> = "wide"
+            .encode_utf16()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect();
+        wide.extend_from_slice(&[0, 0]);
+        let mut apd = binding(SQL_C_WCHAR, SQL_VARCHAR);
+        apd.value = wide.as_mut_ptr() as usize;
+        apd.buffer_length = wide.len() as SQLLEN;
+        apd.indicator = 0;
+        // SAFETY: the value buffer is NUL-terminated in two-byte units.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("materialize");
+        assert_eq!(
+            kind_of(&parameters[0]),
+            &value::Kind::Text("wide".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_null_indicator_reads_a_fixed_c_value_at_its_type_size() {
+        let mut value: i64 = 42;
+        let mut apd = binding(SQL_C_SBIGINT, SQL_BIGINT);
+        apd.value = (&mut value as *mut i64) as usize;
+        apd.indicator = 0;
+        // SAFETY: the fixed buffer holds the C type's size; a null indicator is
+        // read as an ordinary length, which the fixed read ignores.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("materialize");
+        assert_eq!(kind_of(&parameters[0]), &value::Kind::Integer(42));
     }
 
     #[test]
@@ -2070,6 +2140,76 @@ mod tests {
         let warning = unsafe { write_output_parameters(&[(1, apd)], &[]) }.expect("discard");
 
         assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn an_output_binding_with_a_null_indicator_writes_the_value_without_an_indicator() {
+        let mut buffer = b"keep\0".to_vec();
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        apd.value = buffer.as_mut_ptr() as usize;
+        apd.buffer_length = buffer.len() as SQLLEN;
+        apd.indicator = 0;
+        let outputs = [OutputParameter {
+            number: 1,
+            value: Some(Cell {
+                null: false,
+                value: Some(Value {
+                    kind: Some(value::Kind::Text("out".to_owned())),
+                }),
+            }),
+        }];
+
+        // SAFETY: the value buffer outlives the call; the null indicator is
+        // never written.
+        let warning =
+            unsafe { write_output_parameters(&[(1, apd)], &outputs) }.expect("write back");
+
+        assert_eq!(warning, None);
+        assert_eq!(&buffer[..4], b"out\0");
+    }
+
+    #[test]
+    fn a_null_output_cell_with_a_null_indicator_is_22002() {
+        let mut buffer = [0xAAu8; 16];
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        apd.value = buffer.as_mut_ptr() as usize;
+        apd.buffer_length = buffer.len() as SQLLEN;
+        apd.indicator = 0;
+        let outputs = [OutputParameter {
+            number: 1,
+            value: Some(Cell {
+                null: true,
+                value: None,
+            }),
+        }];
+
+        // SAFETY: the value buffer outlives the call; the null indicator is
+        // never written.
+        let error = unsafe { write_output_parameters(&[(1, apd)], &outputs) }
+            .expect_err("a NULL output needs an indicator");
+
+        assert_eq!(error.sql_state, "22002");
+        assert_eq!(buffer, [0xAAu8; 16], "22002 writes nothing");
+    }
+
+    #[test]
+    fn an_absent_output_record_with_a_null_indicator_is_22002() {
+        let mut buffer = [0xAAu8; 16];
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.parameter_kind = SQL_PARAM_INPUT_OUTPUT;
+        apd.value = buffer.as_mut_ptr() as usize;
+        apd.buffer_length = buffer.len() as SQLLEN;
+        apd.indicator = 0;
+
+        // SAFETY: the value buffer outlives the call; the null indicator is
+        // never written.
+        let error = unsafe { write_output_parameters(&[(1, apd)], &[]) }
+            .expect_err("an absent output needs an indicator");
+
+        assert_eq!(error.sql_state, "22002");
+        assert_eq!(buffer, [0xAAu8; 16], "22002 writes nothing");
     }
 
     #[test]

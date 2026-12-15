@@ -237,7 +237,8 @@ fn bind_parameter_argument_rules_match_the_reference() {
         expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "streamed parameter");
     }
 
-    // A null StrLen_or_IndPtr is HY009 for an input parameter.
+    // A null StrLen_or_IndPtr with a non-null value is accepted for input: the
+    // reference assumes a non-NULL value and NUL-terminated character data.
     let return_code = bind_parameter(
         stmt,
         1,
@@ -250,8 +251,7 @@ fn bind_parameter_argument_rules_match_the_reference() {
         10,
         std::ptr::null_mut(),
     );
-    assert_eq!(return_code, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY009", "null indicator");
+    assert_eq!(return_code, SQL_SUCCESS, "null indicator");
 
     // A null value pointer with a null indicator is the reference's HY009.
     let return_code = bind_parameter(
@@ -418,8 +418,9 @@ fn bind_parameter_accepts_output_and_input_output_kinds_host_locally() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
 
-    // The retained narrow deviation: a null value pointer with an ordinary
-    // indicator, and a null indicator with a value, are still HY009.
+    // A null value pointer with an ordinary indicator stays HY009. A null
+    // indicator with a non-null value binds for output too: the output
+    // parameter ignores the indicator at input.
     let mut ordinary: SQLLEN = 4;
     assert_eq!(
         bind_parameter(
@@ -455,9 +456,10 @@ fn bind_parameter_accepts_output_and_input_output_kinds_host_locally() {
             4,
             std::ptr::null_mut(),
         ),
-        SQL_ERROR
+        SQL_SUCCESS,
+        "output null indicator: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
     );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY009", "output null indicator");
 
     // INPUT_OUTPUT is not SQL_PARAM_OUTPUT, so both null pointers stays HY009.
     assert_eq!(

@@ -2980,7 +2980,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   free and disconnect. `statement_bind_parameter` covers the three direct
   execute scenarios.
 
-### 2026-12-02 — SQLBindParameter requires StrLen_or_IndPtr for input parameters — open
+### 2026-12-02 — SQLBindParameter requires StrLen_or_IndPtr for input parameters — resolved (2026-12-15, task `3-sql-bind-parameter-null-indicator`)
 - Found by: tester, while writing the Phase 3 spec
 - Observed: a null indicator with a non-null value is `HY009`, because a NULL
   value could not otherwise be expressed.
@@ -2997,6 +2997,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   until then. The host's `HY009` for a null value with an ordinary indicator is
   host-defined: the reference defines `HY009` only for both null pointers and is
   otherwise silent.
+- Resolved (2026-12-15, task `3-sql-bind-parameter-null-indicator`): a null
+  `StrLen_or_IndPtr` with a non-null value binds for input, input/output, and
+  output; the execute path reads character data to its NUL terminator and a
+  fixed C type at its C size. `SQL_PARAM_OUTPUT` with both pointers null still
+  discards the value, and a null value with an ordinary indicator stays the
+  host-defined `HY009`. `bind_parameter_null_indicator` moves to the golden set;
+  `bind_parameter_null_value_ordinary_indicator` stays `PENDING_REPLAY`.
 
 ### 2026-12-02 — Output parameters and data-at-execution are not implemented — output values and data-at-execution resolved; streamed kinds open
 - Found by: tester, while writing the Phase 3 spec

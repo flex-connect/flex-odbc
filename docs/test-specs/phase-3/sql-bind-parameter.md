@@ -1097,6 +1097,14 @@ host processes `output_parameters` in ascending `number` order:
   `BufferLength`. A returned number with no binding is ignored.
 - A NULL cell, or an absent record for a bound output parameter, sets
   `SQL_NULL_DATA` and leaves the data buffer untouched.
+- A NULL cell, or an absent record for a bound output parameter, when that
+  binding's `StrLen_or_IndPtr` is a null pointer while `ParameterValuePtr` is
+  non-null, is `SQL_ERROR`/`22002` (the reference's "Indicator variable required
+  but not supplied" row): there is no indicator buffer to receive
+  `SQL_NULL_DATA`, so the host writes nothing. This applies to
+  `SQL_PARAM_OUTPUT` and `SQL_PARAM_INPUT_OUTPUT`. The both-null
+  `SQL_PARAM_OUTPUT` discard remains `SQL_SUCCESS`, and a non-NULL returned
+  value with a null indicator still writes the value and succeeds.
 - Character targets write at most `BufferLength` bytes including the terminator
   and report the untruncated converted byte length (excluding the terminator) in
   the indicator; truncation is `SQL_SUCCESS_WITH_INFO`/`01004`.
@@ -1255,6 +1263,10 @@ literal selects the row):
 | `the_mock_rejects_a_marker_count_mismatch` | mock sidecar | One binding for two markers, and no bindings after `SQL_RESET_PARAMS`, are the mock's `07002`. |
 | `exec_direct_writes_back_a_character_output_parameter` | mock sidecar | A character `SQL_PARAM_OUTPUT` binding receives `output-1` and the indicator is its untruncated byte length (8). |
 | `output_parameter_null_writes_sql_null_data_and_leaves_the_buffer_untouched` | mock sidecar | The `OUTPUT_NULL` convention returns a NULL cell: the indicator is `SQL_NULL_DATA` and the data buffer keeps its sentinel. |
+| `output_parameter_null_with_a_null_indicator_is_22002` | mock sidecar | An `SQL_PARAM_OUTPUT` binding with a non-null value buffer and a null `StrLen_or_IndPtr` receives a NULL cell (`OUTPUT_NULL`): `SQL_ERROR`/`22002`, buffer untouched. |
+| `input_output_parameter_null_with_a_null_indicator_is_22002` | mock sidecar | The same for `SQL_PARAM_INPUT_OUTPUT` after input substitution: `SQL_ERROR`/`22002`, buffer untouched. |
+| `output_parameter_absent_record_with_a_null_indicator_is_22002` | mock sidecar | An `SQL_PARAM_OUTPUT` binding whose record the sidecar omits (an unmodeled SQL type) with a null `StrLen_or_IndPtr`: `SQL_ERROR`/`22002`, buffer untouched. |
+| `output_parameter_value_with_a_null_indicator_writes_the_value` | mock sidecar | A non-NULL returned value with a null `StrLen_or_IndPtr` still writes `output-1` and succeeds (green now and after; the guard against an over-broad `22002`). |
 | `output_character_truncation_is_01004_with_the_untruncated_indicator` | mock sidecar | A four-byte character buffer truncates `output-1` to three characters plus NUL, warns `01004`, and reports 8 in the indicator. |
 | `output_parameter_conversion_failure_reports_the_conversion_sqlstate` | mock sidecar | A known-but-deferred C target (`SQL_C_NUMERIC`) binds and the write-back is `HYC00`. |
 | `input_output_parameter_writes_back_after_input_substitution` | mock sidecar | An `SQL_PARAM_INPUT_OUTPUT` integer supplied 3 selects `Carol` and then receives the output 41 in the same buffer. |
@@ -1416,7 +1428,7 @@ only on `return`.
 | `bind_parameter_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_OUTPUT` |
 | `bind_parameter_input_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_INPUT_OUTPUT` |
 | `bind_parameter_streamed_output_kinds` | flex / portable | `PENDING_REPLAY`: DM `HY105`, host `HYC00`; the streamed kinds remain unimplemented |
-| `bind_parameter_null_indicator` | flex / portable | golden; replays green once the host accepts a null indicator with a non-null value (coder removes the `PENDING_REPLAY` entry) |
+| `bind_parameter_null_indicator` | flex / portable | green in the golden set |
 | `bind_parameter_null_value_ordinary_indicator` | flex / portable | `PENDING_REPLAY`: capture binds, host `HY009` |
 | `bind_parameter_negative_decimal_digits_ignored` | flex / portable | golden; replays green once validation is scoped to the mapped types (coder removes the `PENDING_REPLAY` entry) |
 | `bind_parameter_column_size_ignored_for_integer` | flex / portable | golden; replays green once validation is scoped to the mapped types (coder removes the `PENDING_REPLAY` entry) |
@@ -1459,6 +1471,20 @@ only on `return`.
   `HYC00` at bind, the mock does not advertise or return output parameters, and
   no write-back exists. They must pass once the proto fields, capability
   negotiation, host write-back, and the mock convention land.
+- **Output NULL with a null indicator is `22002` (red-first revision,
+  2026-12-15).** The three direct SDK tests
+  `output_parameter_null_with_a_null_indicator_is_22002`,
+  `input_output_parameter_null_with_a_null_indicator_is_22002`, and
+  `output_parameter_absent_record_with_a_null_indicator_is_22002` are the
+  red-first contract for the corrected write-back rule: on the current tree each
+  fails because the host returns `SQL_SUCCESS` when there is no indicator to
+  write; they must pass once the `22002` rule lands.
+  `output_parameter_value_with_a_null_indicator_writes_the_value` is green on
+  the current tree and must stay green (the rule is only for NULL data). The
+  existing both-null discard and non-NULL output tests stay green. No capture, `ScenarioDefinition`,
+  `REQUIRED_SCENARIOS` entry, golden-list entry, or `PENDING_REPLAY` entry is
+  added: the rule is reference-derived and output parameters have no SQL Server
+  capture.
 - **Cross-implementation parameter fixture.** `parameter-baselines.json` is
   hand-authored, not a capture, so it adds no `ScenarioDefinition`, no
   `REQUIRED_SCENARIOS` entry, and no golden-list or `PENDING_REPLAY` change.
@@ -1575,14 +1601,12 @@ only on `return`.
   a fixed-size C type at its C size, the rule `SQLBindCol` already applies for a
   null indicator. The capture agrees: `SQLSRV32` binds a null `StrLen_or_IndPtr`
   with a non-null value successfully (`bind_parameter_null_indicator`). The host
-  still answers `HY009` today, so the scenario stays `PENDING_REPLAY` until the
-  implementation slice lands; that slice makes it golden, removes the harness
-  entry, and retires the `docs/deferred.md` entry. The remaining host-defined
-  deviation is a null value pointer with an ordinary indicator
+  accepts it, so the scenario is golden, the harness `PENDING_REPLAY` entry is
+  removed, and the `docs/deferred.md` entry is retired. The remaining
+  host-defined deviation is a null value pointer with an ordinary indicator
   (`bind_parameter_null_value_ordinary_indicator`), which stays
-  `PENDING_REPLAY`. That slice also updates the `.claude/rules/odbc-behavior.md`
-  `SQLBindParameter` bullet (it still says a null `StrLen_or_IndPtr` is
-  `HY009`) through a `docs/agent-changes/` proposal.
+  `PENDING_REPLAY`. A `docs/agent-changes/` proposal carries the updated
+  `.claude/rules/odbc-behavior.md` `SQLBindParameter` bullet.
 - **Output parameters are implemented; data-at-execution and the streamed kinds
   remain `HYC00`.** This slice makes `SQL_PARAM_OUTPUT` and
   `SQL_PARAM_INPUT_OUTPUT` bind and write the returned value back through the
@@ -1601,9 +1625,13 @@ only on `return`.
   existing SQLGetData matrix: a deferred C target is `HYC00`, no defined
   conversion is `07006`, whole-digit loss is `22003`, fractional truncation is
   `01S07`, and right truncation is `01004`. `22002` (NULL output with a null
-  indicator) is not reachable on this path because a null indicator is accepted
-  at bind and leaves no indicator buffer to write, and an all-null OUTPUT
-  binding discards instead of writing.
+  indicator) **is** reachable: a null `StrLen_or_IndPtr` with a non-null value
+  is accepted at bind, so a NULL returned cell or an absent record leaves no
+  indicator buffer to receive `SQL_NULL_DATA` and the write-back is
+  `SQL_ERROR`/`22002` (see "Write-back rules"), while the both-null
+  `SQL_PARAM_OUTPUT` discard still succeeds without writing. This fixture was
+  revised on 2026-12-15 because the earlier prose claimed `22002` was
+  unreachable, contradicting the digest's `22002` row.
 - **Output support is capability-negotiated, not a protocol bump.** The new
   `input_output_type`, `output_parameters`, and `supports_output_parameters`
   fields are additive; protocol version stays 1, an old sidecar ignores them,
