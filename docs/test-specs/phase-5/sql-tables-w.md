@@ -661,6 +661,17 @@ and route it through the architect.
 
 ## Conflicts / pending
 
+- **Empty-schema schema enumeration is backend-side; no wide fixture change.**
+  The phase-4 decision (`SchemaName=""` with `TableName=""` under a concrete
+  catalog returns one schema row; `SchemaName=""` with a null `TableName` stays
+  0 rows; `("%", "", "")` keeps `SQL_ALL_CATALOGS` precedence) lives in the
+  sidecar. `SQLTablesW` forwards the identical decoded filters and installs the
+  same result set, so no filter bytes or expected returns differ. No wide
+  scenario passes the empty-schema **and** empty-table pair —
+  `tables_w_empty_string_vs_null` passes each empty filter with the others null,
+  where the boundary keeps 0 rows — so its rows and returns are unchanged. No
+  new `ScenarioDefinition`, ABI step, or golden-list entry is needed.
+
 - **No SQL Server capture exists** for `SQLTablesW`; the ANSI `sql_tables_*`
   captures and the direct-FFI ABI test are the only oracle. The capture-based
   replay set is unchanged.

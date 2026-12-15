@@ -15,7 +15,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * SQLColumns} treats the catalog as a literal and the rest as patterns, and
  * {@code SQLPrimaryKeys}/{@code SQLForeignKeys} treat every name as a literal.
  * A null filter is unconstrained and a zero-length filter matches only the
- * empty name.
+ * empty name. The one exception is {@code SQLTables}' Power BI schema
+ * enumeration: an empty schema together with an empty table under a concrete
+ * catalog returns one schema row (flex-powerbi-connector required-changes
+ * §4.1), while an empty schema with a null table keeps the literal rule.
  */
 class CatalogIdentityTest {
     private static final String CATALOG = "flex_odbc_test";
@@ -117,8 +120,64 @@ class CatalogIdentityTest {
             new TableFilters("flex%", "", "", "")).isEmpty());
     }
 
-    // SQLColumns
+    /**
+     * The catalog-scoped schema enumeration Power BI uses: an empty-string
+     * schema together with an empty-string table under a concrete catalog
+     * returns one row per distinct schema, {@code (catalog, schema, NULL, NULL,
+     * NULL)}. This is a documented divergence from the reference's literal
+     * zero-length-pattern rule (which returns no rows); the empty schema with a
+     * null table keeps the literal rule.
+     */
+    @Test
+    void emptySchemaWithEmptyTableEnumeratesTheSchema() {
+        List<DataRow> rows = TableCatalog.rows(
+            new TableFilters(CATALOG, "", "", null));
 
+        assertEquals(1, rows.size());
+        assertEquals(CATALOG, text(rows.get(0).cells().get(0)));
+        assertEquals(SCHEMA, text(rows.get(0).cells().get(1)));
+        assertEquals(DataCell.NULL, rows.get(0).cells().get(2));
+        assertEquals(DataCell.NULL, rows.get(0).cells().get(3));
+        assertEquals(DataCell.NULL, rows.get(0).cells().get(4));
+    }
+
+    /**
+     * The empty-schema boundary: with a null table name, the empty schema keeps
+     * the reference's literal meaning (tables without a schema) and returns no
+     * rows for the sample catalog.
+     */
+    @Test
+    void emptySchemaWithNullTableMatchesNoTable() {
+        assertTrue(TableCatalog.rows(
+            new TableFilters(CATALOG, "", null, null)).isEmpty());
+    }
+
+    /** An ordinary schema search pattern returns the two sample tables. */
+    @Test
+    void schemaWildcardReturnsBothTables() {
+        assertEquals(2, TableCatalog.rows(
+            new TableFilters(CATALOG, "%", null, null)).size());
+    }
+
+    /**
+     * SQL_ALL_CATALOGS keeps precedence over the schema enumeration: the
+     * {@code "%"} catalog with empty schema and table still returns the one
+     * catalog row, not a schema row.
+     */
+    @Test
+    void allCatalogsTakesPrecedenceOverSchemaEnumeration() {
+        List<DataRow> rows = TableCatalog.rows(
+            new TableFilters("%", "", "", null));
+
+        assertEquals(1, rows.size());
+        assertEquals(CATALOG, text(rows.get(0).cells().get(0)));
+        assertEquals(DataCell.NULL, rows.get(0).cells().get(1));
+        assertEquals(DataCell.NULL, rows.get(0).cells().get(2));
+        assertEquals(DataCell.NULL, rows.get(0).cells().get(3));
+        assertEquals(DataCell.NULL, rows.get(0).cells().get(4));
+    }
+
+    // SQLColumns
     @Test
     void columnRowsReportTheCatalogAndSchema() {
         List<DataRow> rows = ColumnCatalog.rows(ColumnFilters.NONE);

@@ -27,6 +27,130 @@
 
 ANSI `SQLTables` only. `SQLTablesW` is Phase 5 and out of scope.
 
+## Reference digest
+
+Verbatim from the `SQLTables` function page and the Pattern Value Arguments page
+above (fetched once, 2026-12-15). Do not paraphrase.
+
+### Returns
+
+SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_STILL\_EXECUTING, SQL\_ERROR, or
+SQL\_INVALID\_HANDLE.
+
+### SQLSTATE
+
+When **SQLTables** returns SQL\_ERROR or SQL\_SUCCESS\_WITH\_INFO, an associated
+SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a *HandleType*
+of SQL\_HANDLE\_STMT and a *Handle* of *StatementHandle*. The following table
+lists the SQLSTATE values typically returned by **SQLTables** and explains each
+one in the context of this function; the notation "(DM)" precedes the
+descriptions of SQLSTATEs returned by the Driver Manager. The return code
+associated with each SQLSTATE value is SQL\_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 24000 | Invalid cursor state | A cursor was open on the *StatementHandle*, and **SQLFetch** or **SQLFetchScroll** had been called. This error is returned by the Driver Manager if **SQLFetch** or **SQLFetchScroll** has not returned SQL\_NO\_DATA and is returned by the driver if **SQLFetch** or **SQLFetchScroll** has returned SQL\_NO\_DATA. A cursor was open on the *StatementHandle*, but **SQLFetch** or **SQLFetchScroll** had not been called. |
+| 40001 | Serialization failure | The transaction was rolled back because of a resource deadlock with another transaction. |
+| 40003 | Statement completion unknown | The associated connection failed during the execution of this function, and the state of the transaction cannot be determined. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory that is required to support execution or completion of the function. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle*. Then the function was called again on the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle* from a different thread in a multithread application. |
+| HY009 | Invalid use of null pointer | The SQL\_ATTR\_METADATA\_ID statement attribute was set to SQL\_TRUE, the *CatalogName* argument was a null pointer, and the SQL\_CATALOG\_NAME *InfoType* returns that catalog names are supported. (DM) The SQL\_ATTR\_METADATA\_ID statement attribute was set to SQL\_TRUE, and the *SchemaName* or *TableName* argument was a null pointer. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when SQLTables was called. (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for the *StatementHandle* and returned SQL\_PARAM\_DATA\_AVAILABLE. This function was called before data was retrieved for all streamed parameters. (DM) An asynchronously executing function (not this one) was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL\_NEED\_DATA. This function was called before data was sent for all data-at-execution parameters or columns. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | (DM) The value of one of the length arguments was less than 0 but not equal to SQL\_NTS. The value of one of the name length arguments exceeded the maximum length value for the corresponding name. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
+| HYC00 | Optional feature not implemented | A catalog was specified, and the driver or data source does not support catalogs. A schema was specified, and the driver or data source does not support schemas. A string search pattern was specified for the catalog name, table schema, or table name, and the data source does not support search patterns for one or more of those arguments. The combination of the current settings of the SQL\_ATTR\_CONCURRENCY and SQL\_ATTR\_CURSOR\_TYPE statement attributes was not supported by the driver or data source. The SQL\_ATTR\_USE\_BOOKMARKS statement attribute was set to SQL\_UB\_VARIABLE, and the SQL\_ATTR\_CURSOR\_TYPE statement attribute was set to a cursor type for which the driver does not support bookmarks. |
+| HYT00 | Timeout expired | The query timeout period expired before the data source returned the requested result set. The timeout period is set through **SQLSetStmtAttr**, SQL\_ATTR\_QUERY\_TIMEOUT. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL\_ATTR\_CONNECTION\_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | If the previous function call on the handle returns SQL\_STILL\_EXECUTING and if notification mode is enabled, **SQLCompleteAsync** must be called on the handle to do post-processing and complete the operation. |
+
+### Argument rules
+
+*CatalogName* [Input] Catalog name. The *CatalogName* argument accepts search
+patterns if the SQL\_ODBC\_VERSION environment attribute is SQL\_OV\_ODBC3; it
+does not accept search patterns if SQL\_OV\_ODBC2 is set. If a driver supports
+catalogs for some tables but not for others, such as when a driver retrieves
+data from different DBMSs, an empty string ("") indicates those tables that do
+not have catalogs.
+
+If the SQL\_ATTR\_METADATA\_ID statement attribute is set to SQL\_TRUE,
+*CatalogName* is treated as an identifier and its case is not significant. If it
+is SQL\_FALSE, *CatalogName* is a pattern value argument; it is treated
+literally, and its case is significant. For more information, see [Arguments in
+Catalog Functions](../develop-app/arguments-in-catalog-functions).
+
+*NameLength1* [Input] Length in characters of \**CatalogName*.
+
+*SchemaName* [Input] String search pattern for schema names. If a driver
+supports schemas for some tables but not for others, such as when a driver
+retrieves data from different DBMSs, an empty string ("") indicates those tables
+that do not have schemas.
+
+If the SQL\_ATTR\_METADATA\_ID statement attribute is set to SQL\_TRUE,
+*SchemaName* is treated as an identifier and its case is not significant. If it
+is SQL\_FALSE, *SchemaName* is a pattern value argument; it is treated
+literally, and its case is significant.
+
+*NameLength2* [Input] Length in characters of \**SchemaName*.
+
+*TableName* [Input] String search pattern for table names.
+
+If the SQL\_ATTR\_METADATA\_ID statement attribute is set to SQL\_TRUE,
+*TableName* is treated as an identifier and its case is not significant. If it
+is SQL\_FALSE, *TableName* is a pattern value argument; it is treated literally,
+and its case is significant.
+
+*NameLength3* [Input] Length in characters of \**TableName*.
+
+*TableType* [Input] List of table types to match.
+
+Notice that the SQL\_ATTR\_METADATA\_ID statement attribute has no effect upon
+the *TableType* argument. *TableType* is a value list argument, regardless of
+the setting of SQL\_ATTR\_METADATA\_ID.
+
+*NameLength4* [Input] Length in characters of \**TableType*.
+
+### Zero-length pattern
+
+Verbatim from [Pattern Value
+Arguments](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/pattern-value-arguments?view=sql-server-ver17):
+
+> Passing a null pointer to a search pattern argument does not constrain the
+> search for that argument; that is, a null pointer and the search pattern %
+> (any characters) are equivalent. However, a zero-length search pattern - that
+> is, a valid pointer to a string of length zero - matches only the empty string
+> ("").
+
+### Enumeration special semantics
+
+Verbatim from the `SQLTables` Comments section:
+
+> To support enumeration of catalogs, schemas, and table types, the following
+> special semantics are defined for the *CatalogName*, *SchemaName*,
+> *TableName*, and *TableType* arguments of **SQLTables**:
+>
+> - If *CatalogName* is SQL\_ALL\_CATALOGS and *SchemaName* and *TableName* are
+>   empty strings, the result set contains a list of valid catalogs for the data
+>   source. (All columns except the TABLE\_CAT column contain NULLs.)
+> - If *SchemaName* is SQL\_ALL\_SCHEMAS and *CatalogName* and *TableName* are
+>   empty strings, the result set contains a list of valid schemas for the data
+>   source. (All columns except the TABLE\_SCHEM column contain NULLs.)
+> - If *TableType* is SQL\_ALL\_TABLE\_TYPES and *CatalogName*, *SchemaName*, and
+>   *TableName* are empty strings, the result set contains a list of valid table
+>   types for the data source. (All columns except the TABLE\_TYPE column
+>   contain NULLs.)
+
+The page defines no schema-level enumeration form keyed on an **empty-string**
+`SchemaName`; only `SQL_ALL_SCHEMAS` enumerates schemas, and it requires the
+catalog and table arguments to be empty strings. The empty-string argument rule
+above ("those tables that do not have schemas") together with the zero-length
+pattern rule is why SQL Server returns 0 rows for the shapes this slice adds.
+
 ## Scope of this slice
 
 `SQLTables` is **sidecar-backed**, unlike `SQLGetTypeInfo`: the backend owns the
@@ -36,8 +160,9 @@ return codes, `SQLSTATE`s, filter/wildcard behavior, sequence rules, and the
 result-set columns. The captured row values (the SQL Server schema, its system
 catalog views, `TABLE_CAT = flex_odbc_test`, and so on) are **backend-specific
 and reference-only**; no scenario matches `result`. The mock sidecar and the
-CSV-backed samples expose `customers` and `orders` as `TABLE`, and their own
-host-only/mock and sample tests pin the rows they return.
+Java H2 sample expose `customers` and `orders` as `TABLE`, and their own
+host-only/mock and sample tests pin the rows they return; the Rust and C# CSV
+samples declare `SQLTables` unimplemented (`HYC00`).
 
 ### Result-set columns (reference)
 
@@ -63,7 +188,8 @@ is not a conflict.
 - `CatalogName`, `SchemaName`, and `TableName` are pattern value arguments.
   - A **null pointer** does not constrain the search; it is equivalent to `%`.
   - A **valid pointer to a zero-length string** matches only the empty string,
-    so it normally returns no rows.
+    so it normally returns no rows. The one deliberate exception is the
+    sample backends' schema-level enumeration, described below.
   - `_` matches one character and `%` matches zero or more. Wildcards in a
     catalog name are accepted under `SQL_OV_ODBC3` (the environment in every
     scenario). The escape character comes from `SQL_SEARCH_PATTERN_ESCAPE` and
@@ -77,8 +203,53 @@ is not a conflict.
   arguments pattern/value-list, not identifiers. The reference's `HY009` for a
   null `CatalogName`/`SchemaName`/`TableName` under `SQL_TRUE` is therefore not
   reachable in this slice.
-- The `SQL_ALL_CATALOGS`/`SQL_ALL_SCHEMAS`/`SQL_ALL_TABLE_TYPES` enumeration
-  forms are not in scope; no scenario uses them.
+- The `SQL_ALL_CATALOGS` catalog form is in scope: `sql_tables_all_catalogs`
+  calls `("%", "", "", "")` and captures the catalog list. The sample backends'
+  schema-level enumeration (below) is a documented divergence, not the
+  reference form. `SQL_ALL_SCHEMAS` and `SQL_ALL_TABLE_TYPES` are not captured.
+
+### Schema enumeration (Power BI)
+
+Power BI's connector enumerates each catalog level by passing empty strings for
+the deeper levels, exactly as `SQLTables("%", "", "")` enumerates catalogs. The
+schema level is `SQLTables(<catalog>, "", "")`.
+
+The reference rule is the literal one: an empty `SchemaName` "indicates those
+tables that do not have schemas", and "a zero-length search pattern ... matches
+only the empty string ("")." SQL Server therefore returns **0 rows** for
+`(flex_odbc_test, "", "", null)` and for `(flex_odbc_test, "", null, null)`.
+The capture `sql_tables_empty_schema_empty_table` pins the 0-row result
+reference-only.
+
+**Driver decision (documented divergence).** The flex-odbc sample backends
+treat `SchemaName = ""` **together with** `TableName = ""` under a concrete
+catalog as the catalog-scoped schema-list enumeration, mirroring
+`SQL_ALL_CATALOGS` one level down. The call returns one row per distinct schema
+of the matched catalog:
+
+- `TABLE_CAT` is the matched catalog (`flex_odbc_test`);
+- `TABLE_SCHEM` is the schema (`dbo`);
+- `TABLE_NAME`, `TABLE_TYPE`, and `REMARKS` are NULL.
+
+So `(flex_odbc_test, "", "", null)` returns exactly
+`(flex_odbc_test, dbo, NULL, NULL, NULL)`. This diverges from the reference's
+literal zero-length-pattern rule because the Power BI connector requires the
+catalog → schema → table hierarchy to resolve (flex-powerbi-connector
+required-changes §4.1); it is a named requirement, not a silent change.
+
+**Boundary.** `SchemaName = ""` with a **null** `TableName` keeps the reference
+literal: it denotes tables without a schema, so
+`(flex_odbc_test, "", null, null)` returns **0 rows** for the sample catalog.
+
+**Precedence.** `("%", "", "")` keeps the `SQL_ALL_CATALOGS` meaning recorded in
+the existing scenario: it returns catalog rows, never schema rows.
+
+**Ownership.** The backend owns the semantics; the host forwards the four
+filters verbatim (`.claude/rules/odbc-behavior.md`, SQLTables bullet), so there
+is no proto, host, or wire change. The mock
+(`test-harness/src/bin/mock_sidecar.rs`) and the Java H2 `TableCatalog`
+implement the schema enumeration; the Rust and C# CSV samples declare
+`SQLTables` unimplemented and return `HYC00`, unchanged.
 
 ### Implementation approach (the coder's contract)
 
@@ -104,7 +275,10 @@ is not a conflict.
   is `SQL_INVALID_HANDLE`.
 - **Sample rows.** The mock sidecar and the CSV samples return `customers` and
   `orders` with `TABLE_TYPE = TABLE` (and whatever catalog/schema values their
-  model defines). Values are pinned by their own tests, not by this fixture.
+  model defines). The mock and the Java H2 `TableCatalog` also answer the
+  empty-schema/empty-table shape with the schema row described above; the Rust
+  and C# CSV samples keep returning `HYC00` for every `SQLTables` call. Values
+  are pinned by their own tests, not by this fixture.
 
 ### Capture helper
 
@@ -152,6 +326,20 @@ All scenarios live in `tools/sqlserver-baseline/Scenarios/TablesScenarios.cs`
 - `sql_tables_then_fetch` — call (cursor left untouched), then `SQLFetch` and
   `SQLGetData` for column 1.
 - `sql_tables_null_handle` — `SQLTables(NULL, ...)`: DM-screened.
+- `sql_tables_empty_schema_null_table` — `(flex_odbc_test, "", null, null)`:
+  the null-table boundary; the empty schema keeps the reference literal, so
+  SQL Server returns 0 rows.
+- `sql_tables_empty_schema_empty_table` — `(flex_odbc_test, "", "", null)`: the
+  Power BI schema-enumeration shape. SQL Server returns 0 rows (reference-only);
+  flex-odbc's samples return the one `dbo` schema row.
+- `sql_tables_schema_wildcard` — `(flex_odbc_test, "%", null, null)`: an
+  ordinary schema search pattern returning the two `dbo` tables.
+- `sql_tables_all_catalogs` — `("%", "", "", "")`: the `SQL_ALL_CATALOGS`
+  catalog list, which keeps precedence over the schema enumeration.
+
+Each catalog call opens a cursor, so the four new scenarios end with a
+`SQLCloseCursor` (`role: "setup"`, skipped by the matcher) before the statement
+is reused.
 
 There is deliberately **no before-connect scenario**: a statement handle cannot
 exist on an allocated-but-unconnected connection (`SQLAllocHandle(STMT)` is
@@ -189,6 +377,14 @@ Captured from the SQL Server ODBC driver through the Windows Driver Manager.
 | | `SQLFetch` | `SQL_SUCCESS` | — | return | |
 | | `SQLGetData` col 1 | `SQL_SUCCESS` | — | return | |
 | `sql_tables_null_handle` | `SQLTables(NULL, ...)` | `SQL_INVALID_HANDLE` | — | return | flex / dm |
+| `sql_tables_empty_schema_null_table` | `SQLTables` | `SQL_SUCCESS` | — | return | flex / portable |
+| | `SQLCloseCursor` (setup) | `SQL_SUCCESS` | — | (setup, skipped) | |
+| `sql_tables_empty_schema_empty_table` | `SQLTables` | `SQL_SUCCESS` | — | return | flex / portable |
+| | `SQLCloseCursor` (setup) | `SQL_SUCCESS` | — | (setup, skipped) | |
+| `sql_tables_schema_wildcard` | `SQLTables` | `SQL_SUCCESS` | — | return | flex / portable |
+| | `SQLCloseCursor` (setup) | `SQL_SUCCESS` | — | (setup, skipped) | |
+| `sql_tables_all_catalogs` | `SQLTables` | `SQL_SUCCESS` | — | return | flex / portable |
+| | `SQLCloseCursor` (setup) | `SQL_SUCCESS` | — | (setup, skipped) | |
 
 Captured values recorded for reference only (never matched):
 
@@ -204,6 +400,10 @@ Captured values recorded for reference only (never matched):
 | `sql_tables_after_prepare` | `[Microsoft][ODBC Driver Manager] Function sequence error` (origin recorded as driver; not matched) |
 | `sql_tables_then_metadata` | `SQLNumResultCols` 5; columns `TABLE_CAT`/`TABLE_SCHEM`/`TABLE_NAME` `SQL_WVARCHAR(128)`, `TABLE_TYPE` `SQL_VARCHAR(32)`, `REMARKS` `SQL_VARCHAR(254)`; all nullable |
 | `sql_tables_then_fetch` | first row column 1 is `flex_odbc_test` (indicator 14) |
+| `sql_tables_empty_schema_null_table` | 5 columns; 0 rows |
+| `sql_tables_empty_schema_empty_table` | 5 columns; 0 rows |
+| `sql_tables_schema_wildcard` | 5 columns; 610 rows (kept rows: `customers`, `orders`) |
+| `sql_tables_all_catalogs` | 5 columns; 5 rows (one per SQL Server catalog); kept rows: none |
 
 ## Reference-derived rules
 
@@ -327,45 +527,102 @@ golden-list change.
   fixture matches only `return`/`sql_state`, and the recorded `result` is
   reference-only. Later metadata/fetch steps read the cursor through the
   existing methods.
-- **Registry.** `"SQLTables"` is added to `KNOWN_CALLS` in
-  `test-harness/src/function_baseline_replay.rs` and is deliberately **not** in
-  `SUPPORTED_CALLS` in the fixture commit. When the entrypoint lands, add it to
-  `SUPPORTED_CALLS` with an `execute_step` arm.
-- **`PENDING_REPLAY`.** No explicit entries are added. The ten flex/portable
-  scenarios are auto-pending on the missing replay mapping (the
-  `classify_scenario` reason); `sql_tables_null_handle` is flex/dm and never
-  replays. The harness tests stay green.
-- **Golden list.** When the mapping lands and the ten scenarios go green, add
-  them to `replayable_scenarios_are_the_expected_set` in
-  `test-harness/src/function_baseline_replay.rs` in the same commit; that test
-  deliberately fails until the new replayable set is acknowledged.
+- **Registry.** `"SQLTables"` is in `KNOWN_CALLS` and `SUPPORTED_CALLS` in
+  `test-harness/src/function_baseline_replay.rs` with its `execute_step` arm.
+  The four new scenarios use that same mapping, so no registry change is
+  needed.
+- **`PENDING_REPLAY`.** No explicit entries are added or removed. All fourteen
+  flex/portable scenarios replay green through the existing mapping;
+  `sql_tables_null_handle` is flex/dm and never replays.
+- **Golden list.** The four new names are added to
+  `replayable_scenarios_are_the_expected_set` in
+  `test-harness/src/function_baseline_replay.rs` in the fixture commit; the
+  existing ten are already listed. The golden replay test and the
+  fixture-validation unit tests pass.
 - **Assertions.** `step_matches`; `match` is `["return"]` for every successful
   call and `["return", "sql_state"]` for the `24000` and `HY010` errors. No
   `result` field is matched. The `SQLCloseCursor` steps between catalog calls
-  in `sql_tables_table_type` and `sql_tables_null_vs_empty` are
-  `role: "setup"` (state reproduction), so the matcher skips them.
+  (`sql_tables_table_type`, `sql_tables_null_vs_empty`) and after each of the
+  four new single-call scenarios are `role: "setup"` (state reproduction), so
+  the matcher skips them.
 - **Value policy.** The fixtures never pin a row value or column size. The mock
-  and CSV samples return `customers`/`orders` as `TABLE`; their test layers pin
-  their own rows and column metadata.
+  and CSV samples return `customers`/`orders` as `TABLE`, and the mock and Java
+  samples return `(flex_odbc_test, dbo, NULL, NULL, NULL)` for the
+  schema-enumeration shape; their test layers pin their own rows and column
+  metadata.
 
 Per-scenario replay outcome:
 
-| Scenario | Now | After `SQLTables` lands |
-|---|---|---|
-| `sql_tables_all` | pending (no mapping) | green (`SQL_SUCCESS`) |
-| `sql_tables_exact` | pending | green |
-| `sql_tables_wildcard` | pending | green |
-| `sql_tables_no_match` | pending | green (successful empty result) |
-| `sql_tables_table_type` | pending | green (three calls + setup closes) |
-| `sql_tables_null_vs_empty` | pending | green |
-| `sql_tables_open_cursor` | pending | green (`SQL_ERROR`/`24000`) |
-| `sql_tables_after_prepare` | pending | green (`SQLExecute` `HY010`) |
-| `sql_tables_then_metadata` | pending | green (metadata reads the catalog IRD) |
-| `sql_tables_then_fetch` | pending | green (fetch/get-data read the catalog page) |
-| `sql_tables_null_handle` | never replays (dm) | never replays; host-only test pins `SQL_INVALID_HANDLE` |
+| Scenario | Outcome |
+|---|---|
+| `sql_tables_all` | green (`SQL_SUCCESS`) |
+| `sql_tables_exact` | green |
+| `sql_tables_wildcard` | green |
+| `sql_tables_no_match` | green (successful empty result) |
+| `sql_tables_table_type` | green (three calls + setup closes) |
+| `sql_tables_null_vs_empty` | green |
+| `sql_tables_open_cursor` | green (`SQL_ERROR`/`24000`) |
+| `sql_tables_after_prepare` | green (`SQLExecute` `HY010`) |
+| `sql_tables_then_metadata` | green (metadata reads the catalog IRD) |
+| `sql_tables_then_fetch` | green (fetch/get-data read the catalog page) |
+| `sql_tables_null_handle` | never replays (dm); host-only test pins `SQL_INVALID_HANDLE` |
+| `sql_tables_empty_schema_null_table` | green (return only; the 0-row result is reference-only) |
+| `sql_tables_empty_schema_empty_table` | green (return only; the mock's schema row is not matched) |
+| `sql_tables_schema_wildcard` | green (return only; rows not matched) |
+| `sql_tables_all_catalogs` | green (SQL_ALL_CATALOGS already implemented) |
+
+## Test pin (red)
+
+Test-first: the Java sample test below is red until the coder implements
+`TableCatalog.rows`. The Rust harness cases are the coder's; the fixture commit
+itself stays Rust-green (data plus golden list only).
+
+### Java sample (red)
+
+`samples/java-sample/src/test/java/dev/flexconnect/odbc/model/CatalogIdentityTest.java`
+is extended; its existing cases stay green.
+
+- `emptySchemaWithEmptyTableEnumeratesTheSchema` — `(flex_odbc_test, "", "",
+  null)` returns exactly one row `(flex_odbc_test, dbo, NULL, NULL, NULL)`.
+- `emptySchemaWithNullTableMatchesNoTable` — `(flex_odbc_test, "", null, null)`
+  returns 0 rows.
+- `schemaWildcardReturnsBothTables` — `(flex_odbc_test, "%", null, null)`
+  returns the two tables.
+- `allCatalogsTakesPrecedenceOverSchemaEnumeration` — `("%", "", "", null)`
+  still returns the catalog row.
+
+Red capture (2026-12-15): `mvn -q -f samples\java-sample\pom.xml test
+-Dtest=CatalogIdentityTest` runs 26 tests with 1 failure —
+`emptySchemaWithEmptyTableEnumeratesTheSchema` expected 1 but was 0; the other
+25 pass. It clears when the coder adds the schema enumeration to
+`TableCatalog.rows`.
+
+### Harness conformance (coder-owned Rust)
+
+`test-harness/tests/statement_tables.rs`:
+
+- `tables_empty_schema_enumerates_schemas` — `(flex_odbc_test, "", "", null)`
+  returns one `(flex_odbc_test, dbo, NULL, NULL, NULL)` row.
+- `tables_empty_schema_null_table_is_empty` — `(flex_odbc_test, "", null,
+  null)` is `SQL_SUCCESS` with 0 rows.
+- `tables_all_catalogs_unchanged` — `("%", "", "", "")` still returns the
+  catalog row `(flex_odbc_test, NULL, NULL, NULL, NULL)`, and `("%", null,
+  null, null)` still returns the two table rows.
 
 ## Conflicts / pending
 
+- **Empty `SchemaName` with an empty `TableName` is a driver decision.** The
+  reference says an empty `SchemaName` denotes "those tables that do not have
+  schemas" and "a zero-length search pattern ... matches only the empty string
+  (\"\")", and it defines no schema-level enumeration keyed on an empty schema;
+  only `SQL_ALL_SCHEMAS` enumerates. SQL Server therefore returns 0 rows for
+  `(flex_odbc_test, "", "", null)` (captured reference-only by
+  `sql_tables_empty_schema_empty_table`). The flex-odbc samples deliberately
+  diverge for that one shape — schema `""` together with table `""` under a
+  concrete catalog enumerates one row per schema, as the Power BI connector
+  requires (flex-powerbi-connector required-changes §4.1). The empty schema with
+  a **null** table keeps the reference literal (0 rows), and `("%", "", "")`
+  keeps `SQL_ALL_CATALOGS` precedence. See "Schema enumeration (Power BI)".
 - **Empty `TableType` is undefined by the reference.** The SQLTables reference
   defines a non-empty `TableType` as a value list and a null pointer as
   `SQL_ALL_TABLE_TYPES`, but says nothing about a valid zero-length string.
@@ -384,8 +641,9 @@ Per-scenario replay outcome:
   driver-defined metadata; it is not a capture/reference conflict.
 - **Captured rows are not portable.** SQL Server returns its own catalog
   (`flex_odbc_test`), schema (`dbo`), system catalog views, and 610 unfiltered
-  rows. The helper keeps only the sample catalog's `customers`/`orders` rows
-  and records the total row count; none of it is matched.
+  rows; the new scenarios add a 0-row empty-schema result and five catalog rows.
+  The helper keeps only the sample catalog's `customers`/`orders` rows and
+  records the total row count; none of it is matched.
 - **No before-connect or after-disconnect scenarios.** A statement cannot be
   allocated before connect, and disconnect invalidates statements uniformly
   (D1); see "Scenarios". Not a reference gap.
