@@ -33,7 +33,9 @@ use std::collections::BTreeMap;
 #[cfg(windows)]
 use crate::config::{DriverConfig, select_driver_identifier};
 #[cfg(windows)]
-use crate::setup_engine::dialog::{ConnectionTester, TestOutcome, TestRequest, Win32Dialog};
+use crate::setup_engine::dialog::{
+    ConnectionTester, EnumerateRequest, Enumerator, TestOutcome, TestRequest, Win32Dialog,
+};
 #[cfg(windows)]
 use crate::setup_engine::dsn;
 #[cfg(windows)]
@@ -41,6 +43,8 @@ use crate::setup_engine::engine::{
     EngineError, Mode, Outcome, RunOptions, SetupEngine, install_scripted_dialog,
     take_scripted_dialog,
 };
+#[cfg(windows)]
+use crate::setup_engine::enumerate::{EnumerateLimits, EnumerateOutcome};
 #[cfg(windows)]
 use crate::setup_engine::registry::{OdbcIni, Scope};
 
@@ -732,6 +736,7 @@ fn run_prompt(
         let mut dialog = Win32Dialog::new(
             window_handle as isize,
             Box::new(HostConnectionTester::new()),
+            Box::new(HostEnumerator::new()),
         );
         engine.run(ini, &options, Some(&mut dialog))
     }
@@ -838,6 +843,46 @@ impl ConnectionTester for HostConnectionTester {
                 free_test_environment(env_id);
                 outcome
             }
+        }
+    }
+}
+
+/// The production [`Enumerator`]: resolve the driver configuration, then run
+/// one setup-engine enumeration probe.
+///
+/// The probe owns its transient environment and connection; this adapter holds
+/// no capability cache and adds no export, handle, or transport.
+#[cfg(windows)]
+pub struct HostEnumerator;
+
+#[cfg(windows)]
+impl HostEnumerator {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Default for HostEnumerator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(windows)]
+impl Enumerator for HostEnumerator {
+    fn enumerate(&mut self, request: &EnumerateRequest) -> EnumerateOutcome {
+        match DriverConfig::load_for_driver(Some(&request.driver)) {
+            Ok(loaded) => crate::setup_engine::enumerate::enumerate(
+                &loaded.config,
+                &request.values,
+                request.scope,
+                EnumerateLimits::default(),
+            ),
+            Err(error) => EnumerateOutcome::Failed {
+                sql_state: Some(error.sql_state().to_owned()),
+                message: error.to_string(),
+            },
         }
     }
 }
