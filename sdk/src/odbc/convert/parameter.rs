@@ -390,6 +390,14 @@ pub unsafe fn bound_column_value(
     sql_type: SQLSMALLINT,
     column_size: SQLLEN,
 ) -> Result<Cell, ConvertError> {
+    // A bound column has no APD source precision or scale, so a
+    // `SQL_C_NUMERIC` value is not converted on the `SQLSetPos` UPDATE input
+    // path; the pair stays deferred (`HYC00`).
+    if binding.target_type == SQL_C_NUMERIC {
+        return Err(ConvertError::unsupported(
+            "SQL_C_NUMERIC bound-column input is not implemented",
+        ));
+    }
     let local_indicator: SQLLEN;
     let indicator = if binding.indicator == 0 {
         local_indicator = match binding.target_type {
