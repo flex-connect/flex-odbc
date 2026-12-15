@@ -1149,38 +1149,44 @@ fn bind_parameter_character_date_and_time_text_with_invalid_values_is_22018() {
 }
 
 #[test]
-fn bind_parameter_character_time_text_with_fraction_beyond_the_precision_is_22008() {
-    let config = SidecarConfig::new(std::path::Path::new(env!(
+fn bind_parameter_character_time_literal_with_fraction_is_accepted() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
     let stmt = statement();
 
-    // Six fractional digits cannot fit a seconds precision of three.
+    // The C to SQL: Character time row accepts a valid ODBC-time-literal
+    // whatever its fractional seconds; the fraction is part of the literal, so
+    // `hh:mm:ss.123456` is n/a for a TIME target at precision 3.
     let mut six = Param::char("10:30:00.123456");
     assert_eq!(
         six.bind(stmt, SQL_TYPE_TIME, 15, 3),
         SQL_SUCCESS,
         "bind six digits"
     );
-    assert_bound_rejected(
-        &config,
-        stmt,
-        "22008",
-        "time fraction truncated to three digits",
-    );
+    assert_bound_success(stmt, "time literal six fractional digits -> SQL_TYPE_TIME");
 
-    // A precision of zero cannot hold any fractional seconds.
+    // A precision of zero is still n/a: the time-literal row defines no
+    // fraction-truncation state.
     let mut one = Param::char("10:30:00.1");
     assert_eq!(
         one.bind(stmt, SQL_TYPE_TIME, 8, 0),
         SQL_SUCCESS,
         "bind one digit"
     );
-    assert_bound_rejected(
-        &config,
+    assert_bound_success(stmt, "time literal one fractional digit -> SQL_TYPE_TIME");
+
+    // The C to SQL: Character timestamp row lists a valid time literal as n/a;
+    // its fractional seconds are not truncated for a TIMESTAMP target.
+    let mut timestamp = Param::char("10:30:00.123456");
+    assert_eq!(
+        timestamp.bind(stmt, SQL_TYPE_TIMESTAMP, 23, 3),
+        SQL_SUCCESS,
+        "bind time literal -> timestamp"
+    );
+    assert_bound_success(
         stmt,
-        "22008",
-        "time fraction truncated to zero digits",
+        "time literal six fractional digits -> SQL_TYPE_TIMESTAMP",
     );
 }
 

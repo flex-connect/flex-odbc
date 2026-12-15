@@ -869,7 +869,16 @@ applied.
   digested):
   - invalid date/time/timestamp text, including an invalid calendar field ->
     `22018` (the character table has no separate calendar state);
-  - fractional seconds beyond the bound precision -> `22008`;
+  - a valid *ODBC-time-literal* (`hh:mm:ss[.f...]`) is n/a for a
+    `SQL_TYPE_TIME` or `SQL_TYPE_TIMESTAMP` target whatever its fractional
+    seconds: the fraction is part of the literal, and neither table defines a
+    time-literal truncation state (the time row lists a valid time literal as
+    n/a; the timestamp row lists a valid time literal as n/a, with the date set
+    to the current date). Only a timestamp-literal is the truncation row;
+  - an *ODBC-timestamp-literal* whose fractional seconds are truncated when
+    converted to `SQL_TYPE_TIME` (fractional seconds portion nonzero) or to
+    `SQL_TYPE_TIMESTAMP` (fractional seconds beyond the bound precision) ->
+    `22008`;
   - data longer than `ColumnSize` -> `22001`. The C to SQL: Character
     date/time/timestamp rows define only validity states (n/a / `22008` /
     `22018`), so the reference is silent on over-length character data to a
@@ -956,7 +965,7 @@ The rows are covered by these grouped tests:
 
 - `bind_parameter_character_text_converts_to_date_and_time_targets`,
   `bind_parameter_character_date_and_time_text_with_invalid_values_is_22018`,
-  `bind_parameter_character_time_text_with_fraction_beyond_the_precision_is_22008`,
+  `bind_parameter_character_time_literal_with_fraction_is_accepted`,
   `bind_parameter_character_timestamp_text_to_date_with_nonzero_time_is_22008`,
   and `bind_parameter_character_date_text_longer_than_the_column_is_22001`
   (character sources);
@@ -1756,6 +1765,14 @@ only on `return`.
   `sdk/src/odbc/convert/parameter.rs` (same byte value); the direct SDK test
   covers the character and fixed-target binary rows, which send a `text`,
   `integer`, `bit`, `date`, `time`, or `timestamp` value.
+- **ODBC 2.x C identifiers are input-only for now (documented deferral).**
+  `SQL_C_DATE`/`SQL_C_TIME`/`SQL_C_TIMESTAMP` (9/10/11) bind through the shared
+  `is_known_c_type` with this slice, so the input conversion accepts them. The
+  SQL-to-C output path (`sdk/src/odbc/convert/to_c.rs` and `temporal.rs`, used by
+  `SQLBindCol`/`SQLGetData`/output write-back) still matches only 91/92/93.
+  Aliasing the concise identifiers there is deferred to the SQL-to-C output
+  slice (one function per PR, D18); this is a documented deferral, not a fixture
+  change, and no output scenario in this slice uses the 2.x identifiers.
 - **Cross-implementation parameter gap.** The dated `docs/deferred.md` entry
   "No cross-implementation scenario binds a parameter — open" is addressed by
   this fixture and the `--parameters` tier; the architect closes it with the
