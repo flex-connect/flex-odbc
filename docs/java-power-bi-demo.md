@@ -50,14 +50,18 @@ Get-Item samples\java-sample\target\java-sidecar.jar
 
 ## Mint TLS material and the token
 
-Mint a minimal local PKI and a bearer token. The sidecar presents `server.pem`;
-the driver trusts the demo CA root through the Windows system store. Run this
-from the repository root:
+Mint a minimal local PKI and a bearer token. The sidecar presents
+`$demo\server.pem`; the driver trusts the demo CA root through the Windows
+system store. Mint outside the clone: the CA private key and the bearer token
+must never enter the public repository, and `.gitignore` has no rule for them.
+`$demo` is a per-user temp directory that the teardown deletes. Run this from
+the repository root:
 
 ```powershell
+$demo = Join-Path $env:TEMP 'flex-odbc-powerbi-demo'
 $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe'
-New-Item -ItemType Directory -Force .\certs | Out-Null
-Push-Location .\certs
+New-Item -ItemType Directory -Force $demo | Out-Null
+Push-Location $demo
 
 & $openssl req -x509 -newkey rsa:2048 -nodes -days 3650 `
   -keyout ca-key.pem -out ca.pem -subj '/CN=flex-odbc local CA'
@@ -75,26 +79,27 @@ Pop-Location
 - `-nodes` makes both private keys unencrypted PEM. The driver and the sidecar
   read only unencrypted PEM keys (PKCS#8, PKCS#1, or SEC1) and never accept a
   passphrase.
-- `server.ext` gives `server.pem` the subject alternative names
+- `server.ext` gives `$demo\server.pem` the subject alternative names
   `DNS:localhost` and `IP:127.0.0.1`, so the endpoint `https://127.0.0.1:8443`
-  with `TransportTlsServerName=localhost` verifies. `server.pem` is the
-  leaf-first chain; `ca.pem` is the demo CA root. Keep `ca-key.pem` offline and
-  do not distribute it.
-- `sidecar.token` holds the 32-byte base64 token as its first ASCII-trimmed
-  line. The sidecar's `--token-file` and the driver key's `TransportTokenFile`
-  must name this same file; do not create two token files.
+  with `TransportTlsServerName=localhost` verifies. `$demo\server.pem` is the
+  leaf-first chain; `$demo\ca.pem` is the demo CA root. Keep `$demo\ca-key.pem`
+  offline and do not distribute it.
+- `$demo\sidecar.token` holds the 32-byte base64 token as its first
+  ASCII-trimmed line. The sidecar's `--token-file` and the driver key's
+  `TransportTokenFile` must name this same file; do not create two token files.
 - Restrict the token file to the account that runs the driver and the sidecar:
 
   ```powershell
-  icacls .\certs\sidecar.token /inheritance:r /grant:r "$($env:USERNAME):R"
+  icacls $demo\sidecar.token /inheritance:r /grant:r "$($env:USERNAME):R"
   ```
 
 Import the demo CA root so the driver's system-store trust accepts the sidecar
-certificate. Run this from an **elevated** shell; `certutil` accepts the PEM
-file directly:
+certificate. Run this from an **elevated** shell and redefine `$demo` there
+(variables do not cross shells); `certutil` accepts the PEM file directly:
 
 ```powershell
-certutil -addstore -f Root .\certs\ca.pem
+$demo = Join-Path $env:TEMP 'flex-odbc-powerbi-demo'
+certutil -addstore -f Root $demo\ca.pem
 ```
 
 TLS 1.2 or later is required (TLS 1.3 is preferred). There is no skip-verify,
@@ -107,16 +112,15 @@ other system-store entry.
 
 Run this from an **elevated** PowerShell in the repository root. `-TokenFile`
 must already exist because the script resolves it, so complete step 3 first.
-Both paths are absolute: `-TokenFile` is `<absolute path to sidecar.token>` and
-`-SampleData` is `<absolute path to test-data>`.
+`-TokenFile` is the token minted under `$env:TEMP`; `-SampleData` is the
+absolute `test-data` directory:
 
 ```powershell
-$tokenFile = (Resolve-Path .\certs\sidecar.token).Path
 $sampleData = (Resolve-Path .\test-data).Path
 .\scripts\build-sdk.ps1 -Register `
   -TransportEndpoint https://127.0.0.1:8443 `
   -TlsServerName localhost `
-  -TokenFile $tokenFile `
+  -TokenFile "$env:TEMP\flex-odbc-powerbi-demo\sidecar.token" `
   -SampleData $sampleData `
   -DsnName flex-odbc-java
 ```
@@ -137,7 +141,7 @@ The host is the gRPC client and does not start the sidecar, so `SidecarCommand`,
 | `ProtocolType` | `protobuf` (case-insensitive, required) |
 | `TransportEndpoint` | `https://127.0.0.1:8443` |
 | `TransportTlsServerName` | `localhost` (verification/SNI name only; it never changes the connect target) |
-| `TransportTokenFile` | Absolute path to `sidecar.token`; the first ASCII-trimmed line is the bearer token |
+| `TransportTokenFile` | Absolute path to the token file (for example `$env:TEMP\flex-odbc-powerbi-demo\sidecar.token`); the first ASCII-trimmed line is the bearer token |
 | `TransportTlsCert` / `TransportTlsKey` | Not used by the token deployment |
 | `TransportTlsCa` | Removed and ignored; server trust is the Windows system store only |
 | `SidecarCommand`, `TransportType`, `IpcTimeoutMs` | Stale/unknown and ignored |
@@ -156,14 +160,16 @@ certificate pair.
 ## Start the H2-backed sidecar
 
 Start the sidecar in its own shell and leave it running. Set the environment in
-the same shell that starts the process:
+the same shell that starts the process, and redefine `$demo` because PowerShell
+variables do not persist across shells:
 
 ```powershell
+$demo = Join-Path $env:TEMP 'flex-odbc-powerbi-demo'
 $env:FLEX_ODBC_SAMPLE_BACKEND = 'h2'   # optional; unset/blank/h2 all select H2
 $env:FLEX_ODBC_SAMPLE_DATA = (Resolve-Path .\test-data).Path
 java -jar samples\java-sample\target\java-sidecar.jar `
-  --tls-cert .\certs\server.pem --tls-key .\certs\server-key.pem `
-  --token-file .\certs\sidecar.token --bind 127.0.0.1:8443
+  --tls-cert $demo\server.pem --tls-key $demo\server-key.pem `
+  --token-file $demo\sidecar.token --bind 127.0.0.1:8443
 ```
 
 - `FLEX_ODBC_SAMPLE_BACKEND` unset, blank, or `h2` selects H2, the sample's only
@@ -250,12 +256,12 @@ connection defect; keep to simple table visuals.
 | `08001` | Client certificate rejected, or client identity malformed | The token deployment uses only `TransportTokenFile`; do not mix a client cert pair into the key. A locally mismatched cert/key pair is `IM001` at ENV; a certificate the sidecar does not trust fails establish as `08001` |
 | `08001` | The sidecar rejects the token on the first authenticated call | The sidecar's `--token-file` first ASCII-trimmed line and the driver's `TransportTokenFile` must be the same file/value; fix the file, then reconnect |
 | `08001` | Unreachable endpoint | The sidecar is not running, or its `--bind` port differs from `TransportEndpoint`; start it and check the listening banner |
-| `08S01` on a later call | The sidecar stopped or restarted, or the channel closed mid-operation | Restart the sidecar and reconnect (a new environment); the host never reopens a closed channel |
+| `08S01` on a later call | The sidecar stopped or restarted, or the channel closed mid-operation | Restart the sidecar and reconnect (a new environment); the host does not reopen a channel the server closed or lost. An idle-closed channel reopens transparently on the next call |
 | `08S01` | Token rotated or revoked under a live environment | Update the token file, restart the sidecar, and allocate a new environment (reconnect) |
 | `08S01` after an idle period | The host closed the idle channel and the sidecar is gone when it reopens | The idle close itself is transparent; restart the sidecar and reconnect. Lower/raise `TransportIdleTimeoutMs` only if the idle close is the issue |
 | `IM002` at connect | Missing driver key, or a key with no connection values | Re-run registration; ensure the DSN's `Driver=` resolves the `flex-odbc` key |
 | `IM001` at connect | Present-but-unusable key: missing `ProtocolType`/`TransportEndpoint`, unreadable or empty token, malformed PEM, invalid endpoint syntax, loopback with neither token nor client cert, or a non-string registry value | Fix the named value; the environment is host-only, so the error appears on the connect entrypoints |
-| `IM001` while `TransportTlsCa` is set | `TransportTlsCa` is removed and ignored; trust comes only from the system store | Remove `TransportTlsCa` and import the CA root |
+| Unknown or removed key values (`TransportTlsCa`, `SidecarCommand`, `TransportType`, `IpcTimeoutMs`) | The host reads only the known values (`sdk/src/config.rs:456-475`); an unknown name is ignored and is not configuration | Write `ProtocolType`, `TransportEndpoint`, and `TransportTokenFile`. If those unknown names are the key's only content, it has no connection values and connect is `IM002`; removing the ignored value alone does not change an `IM001`. Trust comes only from the system store, so import the CA root |
 | The DSN connects to another driver, or the key is not found | The DSN's `Driver=` (or the `DRIVER` keyword) names a different key | Set `Driver=flex-odbc` (or the actual `-DriverName`) and use one key name throughout |
 | Navigator shows no tables, or connect fails just after the sidecar starts | `FLEX_ODBC_SAMPLE_DATA` is unset in the sidecar's shell, wrong, or a CSV is missing/malformed; the sidecar rejects the channel and logs it on stderr while staying up | Set the variable to the absolute `test-data` directory in the sidecar shell (or open a new shell after `-Register`), restart the sidecar, reconnect, and read its stderr |
 | Port 8443 is already in use | Another sidecar or process owns the port; bind fails with a stderr message and exit 2 | Stop the other process, or pass another `--bind` and set `TransportEndpoint` to match (re-register) |
@@ -272,9 +278,9 @@ connection defect; keep to simple table visuals.
    `HKCU:\SOFTWARE\ODBC\ODBC.INI\flex-odbc-java` and its `ODBC Data Sources`
    entry).
 3. If this demo minted it, remove the demo CA root from the machine store, for
-   example
-   `certutil -delstore Root "<the demo CA thumbprint>"`. Do not remove the
-   `flex-odbc` driver key or any root, driver key, or DSN you did not create for
-   this demo.
-4. Delete the demo token `.\certs\sidecar.token` (and, if you are done with the
-   demo, the rest of `.\certs`).
+   example `certutil -delstore Root "<the demo CA thumbprint>"`. Do not remove
+   the `flex-odbc` driver key or any root, driver key, or DSN you did not create
+   for this demo.
+4. Delete the temp `$demo` directory, which holds the bearer token and the CA
+   and server private keys:
+   `Remove-Item -Recurse -Force (Join-Path $env:TEMP 'flex-odbc-powerbi-demo')`.
