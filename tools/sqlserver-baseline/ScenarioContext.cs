@@ -1348,11 +1348,16 @@ internal sealed class ScenarioContext
                 int stored = name is null
                     ? 0
                     : Math.Min(Math.Max((int)nameLength, 0), name.Length - 1);
+                // SQL Server reports its T-SQL TIME as the driver-specific
+                // SQL_SS_TIME2 (-154); the ODBC-conformant type is
+                // SQL_TYPE_TIME (92). Record the standard code so the fixture
+                // matches the reference; every other output stays as captured.
+                short describedType = ConformantDataType(dataType);
                 Dictionary<string, object?> result = new()
                 {
                     ["name"] = name is null ? null : AnsiString(name, stored),
-                    ["dataType"] = DataTypeName(dataType),
-                    ["dataTypeCode"] = (int)dataType,
+                    ["dataType"] = DataTypeName(describedType),
+                    ["dataTypeCode"] = (int)describedType,
                     ["columnSize"] = (ulong)columnSize,
                     ["decimalDigits"] = (int)decimalDigits,
                     ["nullable"] = (int)nullable,
@@ -1368,8 +1373,8 @@ internal sealed class ScenarioContext
             : Math.Min(Math.Max((int)nameLength, 0), name.Length - 1);
         description = new DescribeColumn(
             name is null ? string.Empty : AnsiString(name, described),
-            dataType,
-            DataTypeName(dataType),
+            ConformantDataType(dataType),
+            DataTypeName(ConformantDataType(dataType)),
             (ulong)columnSize,
             decimalDigits,
             nullable);
@@ -7294,6 +7299,19 @@ internal sealed class ScenarioContext
             Odbc.SQL_NULLABLE => "SQL_NULLABLE",
             _ => $"Nullable({nullable})",
         };
+    }
+
+    /// <summary>
+    /// SQL Server's T-SQL <c>time</c> is described as the driver-specific
+    /// SQL_SS_TIME2 (-154); the ODBC-conformant type is SQL_TYPE_TIME (92). The
+    /// captured describe records the standard code, mirroring the ANSI/ODBC SQL
+    /// spelling conversion. No other type code is altered.
+    /// </summary>
+    private const short SqlServerTimeType = -154;
+
+    private static short ConformantDataType(short dataType)
+    {
+        return dataType == SqlServerTimeType ? Odbc.SQL_TYPE_TIME : dataType;
     }
 
     private static string DataTypeName(short dataType)

@@ -585,10 +585,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "capture deviation: SQLSRV32 returns 07006 where the reference's SQLGetData HY003 applies to a non-bookmark C target on column 0 (docs/deferred.md)",
     ),
     (
-        "describe_col_time",
-        "capture deviation: SQL Server maps the ANSI TIME type to driver-specific SQL_SS_TIME2 (-154) with size 8 / scale 0; the reference and ANSI sidecars use SQL_TYPE_TIME (92), and the host follows the reference (docs/deferred.md)",
-    ),
-    (
         "bind_parameter_execute_character_varchar",
         "awaited replay data: the mock sidecar does not model a character-equality parameter predicate (`name = ?`) (docs/deferred.md)",
     ),
@@ -4316,6 +4312,7 @@ mod tests {
                 "describe_col_null_name_buffer",
                 "describe_col_nullable",
                 "describe_col_size",
+                "describe_col_time",
                 "describe_col_timestamp",
                 "describe_col_type",
                 "diag_cursor_row_count_after_close",

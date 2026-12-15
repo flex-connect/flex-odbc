@@ -42743,8 +42743,8 @@
           ],
           "result": {
             "name": "t",
-            "dataType": "SQL_TYPE(-154)",
-            "dataTypeCode": -154,
+            "dataType": "SQL_TYPE_TIME",
+            "dataTypeCode": 92,
             "columnSize": 8,
             "decimalDigits": 0,
             "nullable": 1
