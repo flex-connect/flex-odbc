@@ -399,16 +399,7 @@ pub(in crate::odbc) fn connect_forwarded(
         ) {
             Ok(response::Body::AuthConfig(reply)) => {
                 if !reply.success {
-                    let state = if reply.sql_state.is_empty() {
-                        "HY000"
-                    } else {
-                        reply.sql_state.as_str()
-                    };
-                    let message = if reply.error_message.is_empty() {
-                        "The sidecar rejected the auth configuration"
-                    } else {
-                        reply.error_message.as_str()
-                    };
+                    let (state, message) = auth::auth_config_failure(&reply);
                     dbc.diags.set(state, 0, message);
                     return SQL_ERROR;
                 }
@@ -466,11 +457,17 @@ pub(in crate::odbc) fn connect_forwarded(
     let mut refresh_context = None;
     let auth = match selection {
         auth::Selection::Family(family) => {
-            // Integrated material also needs the separate hello bit; a bit
-            // without `supports_auth_material` is ignored (ADR 0011 §4).
+            // Integrated and certificate material each also need their own
+            // hello bit; a bit without `supports_auth_material` is ignored
+            // (ADR 0011 §4).
             let integrated_unavailable =
                 family == auth::Family::Integrated && !capabilities.sends_integrated_auth();
-            if !capabilities.sends_connect_auth() || integrated_unavailable {
+            let certificate_unavailable =
+                family == auth::Family::Certificate && !capabilities.sends_certificate_auth();
+            if !capabilities.sends_connect_auth()
+                || integrated_unavailable
+                || certificate_unavailable
+            {
                 if family.requires_auth_material() {
                     dbc.diags.set(
                         "IM001",
@@ -944,6 +941,7 @@ mod tests {
         material: bool,
         config: bool,
         integrated: bool,
+        certificate: bool,
     }
 
     impl Caps {
@@ -952,6 +950,7 @@ mod tests {
                 material: true,
                 config: true,
                 integrated: true,
+                certificate: true,
             }
         }
     }
@@ -963,6 +962,7 @@ mod tests {
         auths: Vec<Option<AuthMaterial>>,
         connection_strings: Vec<String>,
         hello_integrated: Vec<bool>,
+        hello_certificate: Vec<bool>,
     }
 
     struct Recording {
@@ -983,6 +983,9 @@ mod tests {
                 match request.body {
                     Some(request::Body::Hello(hello)) => {
                         state.hello_integrated.push(hello.supports_integrated_auth);
+                        state
+                            .hello_certificate
+                            .push(hello.supports_certificate_auth);
                         response::Body::Hello(HelloResponse {
                             version: PROTOCOL_VERSION,
                             implementation: "connect-test".to_owned(),
@@ -993,6 +996,7 @@ mod tests {
                             supports_auth_refresh: false,
                             supports_output_parameters: false,
                             supports_integrated_auth: caps.integrated,
+                            supports_certificate_auth: caps.certificate,
                             supports_bookmarks: false,
                             supports_set_pos: false,
                             unimplemented_functions: Vec::new(),
@@ -1179,6 +1183,7 @@ mod tests {
                 material: false,
                 config: false,
                 integrated: true,
+                certificate: false,
             },
             AuthConfigResponse::default(),
         );
@@ -1199,6 +1204,7 @@ mod tests {
                 material: false,
                 config: true,
                 integrated: true,
+                certificate: false,
             },
             AuthConfigResponse::default(),
         );
@@ -1219,6 +1225,7 @@ mod tests {
                 material: true,
                 config: true,
                 integrated: false,
+                certificate: false,
             },
             integrated_config(),
         );
@@ -1261,6 +1268,127 @@ mod tests {
             !fixture.diagnostic().contains("forward-sentinel"),
             "no value reaches a diagnostic"
         );
+    }
+
+    // --- Certificate capability gate and merge (ADR 0011 §§4-7) ---
+
+    #[test]
+    fn certificate_without_the_bit_reports_im001() {
+        let fixture = Fixture::new(
+            Caps {
+                material: true,
+                config: true,
+                integrated: false,
+                certificate: false,
+            },
+            AuthConfigResponse::default(),
+        );
+        let (return_code, _) = connect(
+            &fixture.dbc,
+            "CertificateThumbprint=0123456789abcdef0123456789abcdef01234567",
+            false,
+        );
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("IM001"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.connect_count(), 0, "no connect may be sent");
+    }
+
+    #[test]
+    fn certificate_valid_selector_sends_material() {
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let text = "CertificateThumbprint=0123456789abcdef0123456789abcdef01234567";
+        let (return_code, _) = connect(&fixture.dbc, text, false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        let state = fixture.state.lock().expect("state");
+        assert_eq!(state.connection_strings[0], text);
+        assert!(
+            matches!(
+                state.auths[0].as_ref().and_then(|auth| auth.kind.as_ref()),
+                Some(auth_material::Kind::Certificate(_))
+            ),
+            "{:?}",
+            state.auths[0]
+        );
+    }
+
+    #[test]
+    fn required_certificate_with_a_selector_sends_it() {
+        let fixture = Fixture::new(
+            Caps::both(),
+            AuthConfigResponse {
+                success: true,
+                methods: vec![AuthMethod::Certificate as i32],
+                required: AuthMethod::Certificate as i32,
+                ..Default::default()
+            },
+        );
+        let (return_code, _) = connect(
+            &fixture.dbc,
+            "CertificateFile=C:\\flex-test\\client.pfx",
+            false,
+        );
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.connect_count(), 1);
+    }
+
+    #[test]
+    fn required_certificate_without_a_selector_is_im001_naming_the_two_keys() {
+        let fixture = Fixture::new(
+            Caps::both(),
+            AuthConfigResponse {
+                success: true,
+                methods: vec![AuthMethod::Certificate as i32],
+                required: AuthMethod::Certificate as i32,
+                ..Default::default()
+            },
+        );
+        let (return_code, _) = connect(&fixture.dbc, "Server=db", false);
+        assert_eq!(return_code, SQL_ERROR);
+        let diagnostic = fixture.diagnostic();
+        assert!(diagnostic.starts_with("IM001"), "{diagnostic}");
+        assert!(diagnostic.contains("CertificateThumbprint"), "{diagnostic}");
+        assert!(diagnostic.contains("CertificateFile"), "{diagnostic}");
+        assert_eq!(fixture.connect_count(), 0, "no connect may be sent");
+    }
+
+    #[test]
+    fn explicit_family_wins_over_required_certificate() {
+        let fixture = Fixture::new(
+            Caps::both(),
+            AuthConfigResponse {
+                success: true,
+                methods: vec![AuthMethod::Certificate as i32],
+                required: AuthMethod::Certificate as i32,
+                ..Default::default()
+            },
+        );
+        let (return_code, _) = connect(&fixture.dbc, "UID=u;PWD=p", false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        let state = fixture.state.lock().expect("state");
+        assert!(
+            matches!(
+                state.auths[0].as_ref().and_then(|auth| auth.kind.as_ref()),
+                Some(auth_material::Kind::Basic(_))
+            ),
+            "the host must not switch families: {:?}",
+            state.auths[0]
+        );
+    }
+
+    #[test]
+    fn empty_methods_list_keeps_host_certificate_inference() {
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let (return_code, _) = connect(
+            &fixture.dbc,
+            "CertificateThumbprint=0123456789abcdef0123456789abcdef01234567",
+            false,
+        );
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.connect_count(), 1);
     }
 
     // --- The two OAuth2 acquisition arms share one acquisition helper (F17) ---

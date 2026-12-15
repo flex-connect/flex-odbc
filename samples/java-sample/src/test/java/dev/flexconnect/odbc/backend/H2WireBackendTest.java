@@ -2,7 +2,10 @@ package dev.flexconnect.odbc.backend;
 
 import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.Cell;
+import dev.flexconnect.odbc.proto.CertificateAuth;
+import dev.flexconnect.odbc.proto.CertificateStore;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
+import dev.flexconnect.odbc.proto.FileCertificate;
 import dev.flexconnect.odbc.proto.IntegratedAuth;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OAuth2Auth;
@@ -15,6 +18,7 @@ import dev.flexconnect.odbc.proto.Row;
 import dev.flexconnect.odbc.proto.SetPosOperation;
 import dev.flexconnect.odbc.proto.SetPosRequest;
 import dev.flexconnect.odbc.proto.SetPosValue;
+import dev.flexconnect.odbc.proto.StoreCertificate;
 import dev.flexconnect.odbc.proto.Value;
 import dev.flexconnect.odbc.support.TestData;
 import org.junit.jupiter.api.Test;
@@ -63,6 +67,36 @@ class H2WireBackendTest {
 
             assertTrue(reply.getSuccess(), reply.getErrorMessage());
         }
+    }
+
+    @Test
+    void acceptsTheCertificateMarker() {
+        H2Backend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        OperationResponse store = backend.connect(
+            connectionId,
+            "DSN=mock;CertificateThumbprint=0123456789abcdef0123456789abcdef01234567",
+            AuthMaterial.newBuilder()
+                .setCertificate(CertificateAuth.newBuilder()
+                    .setStore(StoreCertificate.newBuilder()
+                        .setStore(CertificateStore.CERTIFICATE_STORE_CURRENT_USER)
+                        .setThumbprint(
+                            "0123456789abcdef0123456789abcdef01234567")))
+                .build());
+        assertTrue(store.getSuccess(), store.getErrorMessage());
+        assertEquals("store", backend.certificateSource(connectionId));
+
+        OperationResponse file = backend.connect(
+            connectionId,
+            "DSN=mock;CertificateFile=C:\\flex-test\\client.pfx",
+            AuthMaterial.newBuilder()
+                .setCertificate(CertificateAuth.newBuilder()
+                    .setFile(FileCertificate.newBuilder()
+                        .setCertificateFile("C:\\flex-test\\client.pfx")))
+                .build());
+        assertTrue(file.getSuccess(), file.getErrorMessage());
+        assertEquals("file", backend.certificateSource(connectionId));
     }
 
     private static List<Row> collectColumns(

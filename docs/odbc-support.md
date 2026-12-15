@@ -54,7 +54,7 @@ redacted in `OutConnectionString`.
 | Family | Keys | Status | Notes |
 |---|---|---|---|
 | Integrated | `Trusted_Connection`, `Integrated Security` | Supported | Highest precedence. Truthy `yes`/`true`/`sspi`/`1` (case-insensitive, trimmed); the two keys must agree. The host sends `IntegratedAuth { allow_ui }` and the sidecar owns the SSPI exchange and the identity; the host never sees a token. `allow_ui` is `false` for `SQLConnect`/`SQLDriverConnect` `SQL_DRIVER_NOPROMPT` and `true` for the prompting modes; a cancelled prompt is `SQL_NO_DATA`, an insufficient ambient identity or rejected identity is `28000` (ADR 0011). |
-| Certificate | `CertificateStore`, `CertificateThumbprint`, `CertificateFile`, `CertificateKeyFile`, `CertificatePassword` | Not supported (deferred) | ADR 0011's certificate family is designed but not implemented: any recognized key fails closed with `IM001`, and integrated plus a certificate key is `IM001`, so a string never falls through to anonymous. |
+| Certificate | `CertificateStore`, `CertificateThumbprint`, `CertificateFile`, `CertificateKeyFile`, `CertificatePassword` | Supported | Second precedence. Exactly one of `CertificateThumbprint` (SHA-1, 40 hex digits ignoring spaces, `CurrentUser`/`LocalMachine` store) or `CertificateFile` (absolute sidecar-local PKCS#12 or PEM chain, optional absolute `CertificateKeyFile` and secret `CertificatePassword`). The host validates grammar only and sends the reference; the sidecar loads the store entry or file and performs the TLS client handshake, so the private key never crosses the wire. Integrated plus a certificate key is `IM001`; an incomplete or contradictory selector is `IM001` and never falls through. The sidecar's load failure is `IM001`, a handshake rejection `08001`, and a rejected principal `28000`. |
 | OAuth2 | any `OAuth2*` key | Supported | ADR 0009: interactive, device, and client-credentials flows, discovery, PKCE, refresh, and the protected token cache. |
 | API key | `ApiKey`, `ApiKeyName` | Supported | The sidecar owns header/query placement. |
 | Bearer | `AccessToken` | Supported | |
@@ -64,7 +64,8 @@ redacted in `OutConnectionString`.
 
 The integrated and certificate families are capability-gated: the host sends
 `ConnectRequest.auth` only when the sidecar advertises `supports_auth_material`,
-and `IntegratedAuth` also requires `supports_integrated_auth`. A missing bit is
+and `IntegratedAuth` also requires `supports_integrated_auth` while
+`CertificateAuth` also requires `supports_certificate_auth`. A missing bit is
 `IM001` (ADR 0011 decision 4).
 
 ## Execute, fetch, and data retrieval

@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use flex_odbc_proto::{
-    AttributeResponse, AuthMaterial, DescribeParamResponse, GetInfoResponse, OAuth2Auth,
-    OperationResponse, Parameter, RefreshAuthResponse, auth_material, set_attribute_request,
+    AttributeResponse, AuthMaterial, CertificateStore, DescribeParamResponse, GetInfoResponse,
+    OAuth2Auth, OperationResponse, Parameter, RefreshAuthResponse, auth_material, certificate_auth,
+    set_attribute_request,
 };
 
 use crate::data::CsvDataSource;
@@ -43,6 +44,9 @@ pub struct CsvBackend {
     /// The `allow_ui` value each connection acknowledged from an integrated
     /// marker. The starter records it and runs no SSPI exchange.
     integrated_allow_ui: HashMap<u64, bool>,
+    /// The certificate source kind each connection acknowledged (`store` or
+    /// `file`). The starter records it and loads no real certificate.
+    certificate_source: HashMap<u64, &'static str>,
     /// The cancellation check for the operation currently in flight. The
     /// router installs one per call; the default is never cancelled.
     cancel: CancelFlag,
@@ -68,6 +72,7 @@ impl CsvBackend {
             prepared_markers: HashMap::new(),
             tokens: HashMap::new(),
             integrated_allow_ui: HashMap::new(),
+            certificate_source: HashMap::new(),
             cancel: CancelFlag::default(),
         }
     }
@@ -75,6 +80,11 @@ impl CsvBackend {
     /// The `allow_ui` value recorded for a connection's integrated marker.
     pub fn integrated_allow_ui(&self, connection_id: u64) -> Option<bool> {
         self.integrated_allow_ui.get(&connection_id).copied()
+    }
+
+    /// The certificate source kind recorded for a connection's marker.
+    pub fn certificate_source(&self, connection_id: u64) -> Option<&'static str> {
+        self.certificate_source.get(&connection_id).copied()
     }
 
     fn is_connected(&self, connection_id: u64) -> bool {
@@ -186,6 +196,27 @@ fn validate_material(material: &AuthMaterial) -> Result<(), String> {
         // The marker is acknowledged, not authenticated: the CSV sample runs
         // no SSPI exchange.
         auth_material::Kind::Integrated(_) => Ok(()),
+        // The marker is routed only: the CSV sample opens no store or file.
+        auth_material::Kind::Certificate(certificate) => match &certificate.source {
+            Some(certificate_auth::Source::Store(store)) => {
+                if !matches!(
+                    CertificateStore::try_from(store.store),
+                    Ok(CertificateStore::Unspecified
+                        | CertificateStore::CurrentUser
+                        | CertificateStore::LocalMachine)
+                ) {
+                    return Err("StoreCertificate.store is not a known value".to_owned());
+                }
+                Ok(())
+            }
+            Some(certificate_auth::Source::File(file)) => {
+                if file.certificate_file.is_empty() {
+                    return Err("FileCertificate.certificate_file is empty".to_owned());
+                }
+                Ok(())
+            }
+            None => Err("CertificateAuth carries no source".to_owned()),
+        },
     }
 }
 
@@ -244,12 +275,13 @@ impl Backend for CsvBackend {
                 Some(
                     auth_material::Kind::Anonymous(_)
                     | auth_material::Kind::Basic(_)
-                    | auth_material::Kind::Integrated(_),
+                    | auth_material::Kind::Integrated(_)
+                    | auth_material::Kind::Certificate(_),
                 ) => {}
                 _ => {
                     return ResponseFactory::failure(
                         "28000",
-                        "the sample accepts only anonymous, Basic, or integrated authentication",
+                        "the sample accepts only anonymous, Basic, integrated, or certificate authentication",
                     );
                 }
             }
@@ -257,6 +289,15 @@ impl Backend for CsvBackend {
                 // Recorded only: the CSV sample never prompts or runs SSPI.
                 self.integrated_allow_ui
                     .insert(connection_id, integrated.allow_ui);
+            }
+            if let Some(auth_material::Kind::Certificate(certificate)) = material.kind.as_ref() {
+                // Recorded only: the CSV sample loads no real certificate.
+                let source = match certificate.source {
+                    Some(certificate_auth::Source::Store(_)) => "store",
+                    Some(certificate_auth::Source::File(_)) => "file",
+                    None => return ResponseFactory::failure("HY000", "no certificate source"),
+                };
+                self.certificate_source.insert(connection_id, source);
             }
             self.connections.insert(connection_id, true);
             return ResponseFactory::success(connection_id);
@@ -284,6 +325,7 @@ impl Backend for CsvBackend {
                     .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
                 self.tokens.remove(&connection_id);
                 self.integrated_allow_ui.remove(&connection_id);
+                self.certificate_source.remove(&connection_id);
                 ResponseFactory::success(connection_id)
             }
             _ => ResponseFactory::failure("08003", "connection not open"),
@@ -297,6 +339,7 @@ impl Backend for CsvBackend {
             .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
         self.tokens.remove(&connection_id);
         self.integrated_allow_ui.remove(&connection_id);
+        self.certificate_source.remove(&connection_id);
         ResponseFactory::success(connection_id)
     }
 

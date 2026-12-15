@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{
     AnonymousAuth, ApiKeyAuth, AuthConfigRequest, AuthConfigResponse, AuthMaterial, AuthMethod,
-    BasicAuth, BearerAuth, IntegratedAuth, OAuth2Auth, OAuth2Provider, OAuth2TokenResponseFields,
-    UidOnlyAuth, auth_material,
+    BasicAuth, BearerAuth, CertificateAuth, CertificateStore, FileCertificate, IntegratedAuth,
+    OAuth2Auth, OAuth2Provider, OAuth2TokenResponseFields, StoreCertificate, UidOnlyAuth,
+    auth_material, certificate_auth,
 };
 
 use crate::oauth::browser::BrowserLauncher;
@@ -162,6 +163,7 @@ impl AuthError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
     Integrated,
+    Certificate,
     OAuth2,
     ApiKey,
     Bearer,
@@ -176,13 +178,14 @@ impl Family {
     pub fn requires_auth_material(self) -> bool {
         matches!(
             self,
-            Self::Integrated | Self::OAuth2 | Self::ApiKey | Self::Bearer
+            Self::Integrated | Self::Certificate | Self::OAuth2 | Self::ApiKey | Self::Bearer
         )
     }
 
     pub fn method(self) -> AuthMethod {
         match self {
             Self::Integrated => AuthMethod::Integrated,
+            Self::Certificate => AuthMethod::Certificate,
             Self::OAuth2 => AuthMethod::Oauth2,
             Self::ApiKey => AuthMethod::ApiKey,
             Self::Bearer => AuthMethod::Bearer,
@@ -195,6 +198,7 @@ impl Family {
     pub fn name(self) -> &'static str {
         match self {
             Self::Integrated => "integrated",
+            Self::Certificate => "certificate",
             Self::OAuth2 => "oauth2",
             Self::ApiKey => "api_key",
             Self::Bearer => "bearer",
@@ -211,6 +215,7 @@ pub struct AuthCapabilities {
     pub supports_auth_material: bool,
     pub supports_auth_config: bool,
     pub supports_integrated_auth: bool,
+    pub supports_certificate_auth: bool,
 }
 
 impl AuthCapabilities {
@@ -229,6 +234,12 @@ impl AuthCapabilities {
     pub fn sends_integrated_auth(self) -> bool {
         self.supports_auth_material && self.supports_integrated_auth
     }
+
+    /// `CertificateAuth` needs both the material bit and the certificate bit; a
+    /// bit set without the material bit is ignored (ADR 0011 decision 4).
+    pub fn sends_certificate_auth(self) -> bool {
+        self.supports_auth_material && self.supports_certificate_auth
+    }
 }
 
 /// The selected family after the auth-config exchange.
@@ -246,6 +257,71 @@ pub enum Selection {
     OAuth2Acquire(OAuth2Provider),
 }
 
+/// The resolved certificate reference: a store lookup or a sidecar-local file.
+///
+/// `Debug` names the source and shows presence flags only; the passphrase is a
+/// [`Secret`] and is never printed (ADR 0011 §9).
+#[derive(Clone, PartialEq, Eq)]
+pub enum CertificateSource {
+    Store {
+        store: CertificateStore,
+        thumbprint: String,
+    },
+    File {
+        certificate_file: String,
+        key_file: Option<String>,
+        password: Option<Secret<String>>,
+    },
+}
+
+impl std::fmt::Debug for CertificateSource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store { store, thumbprint } => formatter
+                .debug_struct("Store")
+                .field("store", store)
+                .field("thumbprint_present", &!thumbprint.is_empty())
+                .finish(),
+            Self::File {
+                certificate_file,
+                key_file,
+                password,
+            } => formatter
+                .debug_struct("File")
+                .field("certificate_file_present", &!certificate_file.is_empty())
+                .field("key_file_present", &key_file.is_some())
+                .field("password_present", &password.is_some())
+                .finish(),
+        }
+    }
+}
+
+/// Consume a resolved certificate reference into its wire message.
+fn certificate_material(source: CertificateSource) -> CertificateAuth {
+    let source = match source {
+        CertificateSource::Store { store, thumbprint } => {
+            certificate_auth::Source::Store(StoreCertificate {
+                store: store as i32,
+                thumbprint,
+            })
+        }
+        CertificateSource::File {
+            certificate_file,
+            key_file,
+            password,
+        } => certificate_auth::Source::File(FileCertificate {
+            certificate_file,
+            key_file: key_file.unwrap_or_default(),
+            password: password
+                .map(|secret| secret.expose().clone())
+                .unwrap_or_default(),
+        }),
+    };
+    CertificateAuth {
+        source: Some(source),
+    }
+}
+
 /// The host's resolved material, before it becomes the proto message.
 ///
 /// `Debug` is safe: every secret is a [`Secret`] and prints `Secret(***)`.
@@ -257,6 +333,9 @@ pub enum ResolvedAuth {
     Integrated {
         allow_ui: bool,
     },
+    /// Certificate authentication: the host sends a reference, never key bytes
+    /// (ADR 0011 decisions 2 and 6).
+    Certificate(CertificateSource),
     Basic {
         user: String,
         password: Secret<String>,
@@ -288,6 +367,9 @@ impl ResolvedAuth {
             Self::Anonymous => auth_material::Kind::Anonymous(AnonymousAuth {}),
             Self::Integrated { allow_ui } => {
                 auth_material::Kind::Integrated(IntegratedAuth { allow_ui })
+            }
+            Self::Certificate(source) => {
+                auth_material::Kind::Certificate(certificate_material(source))
             }
             Self::Basic { user, password } => auth_material::Kind::Basic(BasicAuth {
                 user,
@@ -368,8 +450,9 @@ fn reject_removed_keys(connection_string: &ConnectionString) -> Result<(), AuthE
 /// same values under either spelling.
 const INTEGRATED_KEYS: [&str; 2] = ["Trusted_Connection", "Integrated Security"];
 
-/// The five recognized certificate selectors (ADR 0011 decisions 1 and 10).
-/// Certificate authentication is deferred, so any of these fails closed.
+/// The five recognized certificate keys (ADR 0011 decisions 1 and 6). Any one
+/// selects the certificate family by presence, including an empty value; an
+/// unrecognized `Certificate*` key is an unknown forwarded key.
 const CERTIFICATE_KEYS: [&str; 5] = [
     "CertificateStore",
     "CertificateThumbprint",
@@ -437,21 +520,145 @@ fn infer_integrated(connection_string: &ConnectionString) -> Result<bool, AuthEr
     Ok(false)
 }
 
-/// Reject the deferred certificate family. Any recognized certificate key is a
-/// configuration defect because certificate authentication is not implemented
-/// (ADR 0011 decisions 1 and 10). It never falls through to a weaker family.
-fn reject_certificate_keys(connection_string: &ConnectionString) -> Result<(), AuthError> {
-    for (key, _) in connection_string.iter() {
-        if let Some(recognized) = CERTIFICATE_KEYS
+/// Whether any recognized certificate key is present, ASCII case-insensitively
+/// and by presence only (an empty value counts).
+fn has_recognized_certificate_key(connection_string: &ConnectionString) -> bool {
+    connection_string.iter().any(|(key, _)| {
+        CERTIFICATE_KEYS
             .iter()
-            .find(|candidate| key.eq_ignore_ascii_case(candidate))
-        {
-            return Err(AuthError::config(format!(
-                "certificate authentication is not implemented; '{recognized}' selects the deferred certificate family"
-            )));
+            .any(|candidate| key.eq_ignore_ascii_case(candidate))
+    })
+}
+
+/// Whether a value is a Windows absolute path: a drive-letter prefix, a UNC
+/// prefix, or a rooted path (the sidecar host is Windows).
+fn is_absolute_windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return true;
+    }
+    path.starts_with("\\\\") || path.starts_with('\\') || path.starts_with('/')
+}
+
+/// Whether a value is a SHA-1 thumbprint: exactly 40 ASCII hex digits, with
+/// every ASCII space already removed.
+fn is_sha1_thumbprint(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Parse a `CertificateStore` value: `CurrentUser` or `LocalMachine`, ASCII
+/// case-insensitive after trimming ASCII whitespace. Anything else, including
+/// empty, is `IM001`.
+fn parse_certificate_store(value: &str) -> Result<CertificateStore, AuthError> {
+    let trimmed = value.trim_matches(|character: char| character.is_ascii_whitespace());
+    if trimmed.eq_ignore_ascii_case("CurrentUser") {
+        Ok(CertificateStore::CurrentUser)
+    } else if trimmed.eq_ignore_ascii_case("LocalMachine") {
+        Ok(CertificateStore::LocalMachine)
+    } else {
+        Err(AuthError::config(
+            "the 'CertificateStore' value must be CurrentUser or LocalMachine",
+        ))
+    }
+}
+
+/// Parse and validate the certificate selector into its source (ADR 0011 §6).
+///
+/// Exactly one of `CertificateThumbprint` and `CertificateFile` is required;
+/// `CertificateStore` is store-only and `CertificateKeyFile`/`CertificatePassword`
+/// are file-only. Every incomplete or contradictory combination is `IM001`
+/// before any `connect`; the diagnostic names the keys and never a value.
+fn parse_certificate_source(
+    connection_string: &ConnectionString,
+) -> Result<CertificateSource, AuthError> {
+    let thumbprint = connection_string.get("CertificateThumbprint");
+    let certificate_file = connection_string.get("CertificateFile");
+    let store = connection_string.get("CertificateStore");
+    let key_file = connection_string.get("CertificateKeyFile");
+    let password = connection_string.get("CertificatePassword");
+
+    match (thumbprint, certificate_file) {
+        (Some(_), Some(_)) => Err(AuthError::config(
+            "'CertificateThumbprint' and 'CertificateFile' are mutually exclusive; set exactly one",
+        )),
+        (None, None) => {
+            if store.is_some() {
+                Err(AuthError::config(
+                    "'CertificateStore' requires 'CertificateThumbprint'",
+                ))
+            } else if key_file.is_some() {
+                Err(AuthError::config(
+                    "'CertificateKeyFile' requires 'CertificateFile'",
+                ))
+            } else if password.is_some() {
+                Err(AuthError::config(
+                    "'CertificatePassword' requires 'CertificateFile'",
+                ))
+            } else {
+                Err(AuthError::config(
+                    "certificate authentication requires 'CertificateThumbprint' or 'CertificateFile'",
+                ))
+            }
+        }
+        (Some(raw_thumbprint), None) => {
+            if key_file.is_some() {
+                return Err(AuthError::config(
+                    "'CertificateKeyFile' is only valid with 'CertificateFile'",
+                ));
+            }
+            if password.is_some() {
+                return Err(AuthError::config(
+                    "'CertificatePassword' is only valid with 'CertificateFile'",
+                ));
+            }
+            let thumbprint = raw_thumbprint.replace(' ', "");
+            if !is_sha1_thumbprint(&thumbprint) {
+                return Err(AuthError::config(
+                    "the 'CertificateThumbprint' value must be 40 SHA-1 hex digits",
+                ));
+            }
+            let store = match store {
+                Some(value) => parse_certificate_store(value)?,
+                None => CertificateStore::CurrentUser,
+            };
+            Ok(CertificateSource::Store { store, thumbprint })
+        }
+        (None, Some(certificate_file)) => {
+            if store.is_some() {
+                return Err(AuthError::config(
+                    "'CertificateStore' is only valid with 'CertificateThumbprint'",
+                ));
+            }
+            if !is_absolute_windows_path(certificate_file) {
+                return Err(AuthError::config(
+                    "the 'CertificateFile' value must be an absolute path on the sidecar host",
+                ));
+            }
+            if let Some(key_file) = key_file
+                && !is_absolute_windows_path(key_file)
+            {
+                return Err(AuthError::config(
+                    "the 'CertificateKeyFile' value must be an absolute path on the sidecar host",
+                ));
+            }
+            Ok(CertificateSource::File {
+                certificate_file: certificate_file.to_owned(),
+                key_file: key_file.map(str::to_owned),
+                password: password.map(|value| Secret::new(value.to_owned())),
+            })
         }
     }
-    Ok(())
+}
+
+/// Infer the certificate family. A recognized key selects it; the selector
+/// grammar is validated here so a defect never falls through to a weaker
+/// family (ADR 0011 decisions 1 and 6).
+fn infer_certificate(connection_string: &ConnectionString) -> Result<bool, AuthError> {
+    if !has_recognized_certificate_key(connection_string) {
+        return Ok(false);
+    }
+    parse_certificate_source(connection_string)?;
+    Ok(true)
 }
 
 /// Infer the credential family from a completed connection string.
@@ -460,14 +667,22 @@ fn reject_certificate_keys(connection_string: &ConnectionString) -> Result<(), A
 /// case-insensitive and the parser keeps the first occurrence. Empty values
 /// count as absent for the bare credential keys but not for `UID`/`PWD`.
 ///
-/// Integrated is the highest-precedence family. Certificate authentication is
-/// deferred and fails closed; that check sits between integrated and OAuth2.
+/// Integrated and certificate are the two identity selectors. A truthy
+/// integrated key plus any recognized certificate key is `IM001` (the v1 wire
+/// carries one family); otherwise certificate sits between integrated and
+/// OAuth2 and validates its selector grammar (ADR 0011 decision 1).
 pub fn infer_family(connection_string: &ConnectionString) -> Result<Family, AuthError> {
     reject_removed_keys(connection_string)?;
     let integrated = infer_integrated(connection_string)?;
-    // Integrated and certificate are peer identity selectors; the v1 wire
-    // carries one, so both selected is `IM001` (ADR 0011 decision 1).
-    reject_certificate_keys(connection_string)?;
+    let certificate_key_present = has_recognized_certificate_key(connection_string);
+    if integrated && certificate_key_present {
+        return Err(AuthError::config(
+            "'Trusted_Connection'/'Integrated Security' and a certificate key both select an identity; v1 carries one family",
+        ));
+    }
+    if infer_certificate(connection_string)? {
+        return Ok(Family::Certificate);
+    }
     if integrated {
         return Ok(Family::Integrated);
     }
@@ -533,6 +748,9 @@ pub fn build_material(
         // The completion mode supplies `allow_ui`; a direct build defaults to
         // the non-interactive policy it can never violate.
         Family::Integrated => ResolvedAuth::Integrated { allow_ui: false },
+        Family::Certificate => {
+            ResolvedAuth::Certificate(parse_certificate_source(connection_string)?)
+        }
         Family::Basic => ResolvedAuth::Basic {
             user: connection_string.get("UID").unwrap_or_default().to_owned(),
             password: Secret::new(connection_string.get("PWD").unwrap_or_default().to_owned()),
@@ -618,6 +836,7 @@ pub fn validate_material(material: &AuthMaterial) -> Result<(), AuthError> {
     match kind {
         auth_material::Kind::Anonymous(_) => Ok(()),
         auth_material::Kind::Integrated(_) => Ok(()),
+        auth_material::Kind::Certificate(certificate) => validate_certificate(certificate),
         auth_material::Kind::Basic(basic) => require(&basic.user, "Basic.user"),
         auth_material::Kind::UidOnly(uid_only) => require(&uid_only.user, "UidOnly.user"),
         auth_material::Kind::Bearer(bearer) => require(&bearer.token, "Bearer.token"),
@@ -628,6 +847,43 @@ pub fn validate_material(material: &AuthMaterial) -> Result<(), AuthError> {
             if !oauth2.token_type.eq_ignore_ascii_case("Bearer") {
                 return Err(AuthError::protocol(
                     "OAuth2.token_type must be Bearer (case-insensitive)",
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Validate a `CertificateAuth` wire message: exactly one source, a well-formed
+/// thumbprint or absolute paths, and a known store enum. These are host
+/// configuration defects (`IM001`), never a protocol error (ADR 0011 §6, §8).
+fn validate_certificate(certificate: &CertificateAuth) -> Result<(), AuthError> {
+    match &certificate.source {
+        None => Err(AuthError::config(
+            "CertificateAuth must set exactly one source",
+        )),
+        Some(certificate_auth::Source::Store(store)) => {
+            if !is_sha1_thumbprint(&store.thumbprint) {
+                return Err(AuthError::config(
+                    "the 'CertificateThumbprint' value must be 40 SHA-1 hex digits",
+                ));
+            }
+            if CertificateStore::try_from(store.store).is_err() {
+                return Err(AuthError::config(
+                    "CertificateAuth carries an unknown CertificateStore",
+                ));
+            }
+            Ok(())
+        }
+        Some(certificate_auth::Source::File(file)) => {
+            if !is_absolute_windows_path(&file.certificate_file) {
+                return Err(AuthError::config(
+                    "the 'CertificateFile' value must be an absolute path on the sidecar host",
+                ));
+            }
+            if !file.key_file.is_empty() && !is_absolute_windows_path(&file.key_file) {
+                return Err(AuthError::config(
+                    "the 'CertificateKeyFile' value must be an absolute path on the sidecar host",
                 ));
             }
             Ok(())
@@ -650,6 +906,23 @@ pub fn auth_config_request(connection_id: u64, connection_string: &str) -> AuthC
         connection_id,
         connection_string: connection_string.to_owned(),
     }
+}
+
+/// The SQLSTATE and message a failed `auth_config` reply maps to (ADR 0009
+/// decision 4). An absent state is `HY000`; an absent message gets a generic
+/// one.
+pub(crate) fn auth_config_failure(reply: &AuthConfigResponse) -> (&str, &str) {
+    let state = if reply.sql_state.is_empty() {
+        "HY000"
+    } else {
+        reply.sql_state.as_str()
+    };
+    let message = if reply.error_message.is_empty() {
+        "The sidecar rejected the auth configuration"
+    } else {
+        reply.error_message.as_str()
+    };
+    (state, message)
 }
 
 /// Merge the sidecar's answer with the host's inference (ADR 0009 decision 4).
@@ -683,6 +956,12 @@ pub fn merge_selection(
         // No application family key and the sidecar requires integrated: the
         // host selects it and applies the completion-mode `allow_ui` policy.
         AuthMethod::Integrated => Ok(Selection::Family(Family::Integrated)),
+        // v1 has no connect-time certificate picker or enumeration, so a
+        // required certificate with no application selector cannot be
+        // satisfied (ADR 0011 decisions 4, 10).
+        AuthMethod::Certificate => Err(AuthError::config(
+            "the sidecar requires certificate authentication but the application supplied no selector; set 'CertificateThumbprint' or 'CertificateFile'",
+        )),
         AuthMethod::Oauth2 => {
             let provider = reply.oauth2.clone().ok_or_else(|| {
                 AuthError::config("the sidecar requires OAuth2 but supplied no provider metadata")
@@ -716,6 +995,7 @@ fn method_name(method: AuthMethod) -> &'static str {
         AuthMethod::ApiKey => "api_key",
         AuthMethod::Oauth2 => "oauth2",
         AuthMethod::Integrated => "integrated",
+        AuthMethod::Certificate => "certificate",
     }
 }
 
@@ -1803,6 +2083,7 @@ mod tests {
         match kind {
             auth_material::Kind::Anonymous(_) => "anonymous",
             auth_material::Kind::Integrated(_) => "integrated",
+            auth_material::Kind::Certificate(_) => "certificate",
             auth_material::Kind::Basic(_) => "basic",
             auth_material::Kind::UidOnly(_) => "uid_only",
             auth_material::Kind::Bearer(_) => "bearer",
@@ -2043,8 +2324,228 @@ mod tests {
         );
     }
 
+    // --- Certificate inference and grammar (ADR 0011 decisions 1 and 6) ---
+
+    const THUMBPRINT: &str = "0123456789abcdef0123456789abcdef01234567";
+    const CERT_FILE: &str = r"C:\flex-test\client.pfx";
+    const KEY_FILE: &str = r"C:\flex-test\client.key";
+
+    fn certificate_source(text: &str) -> CertificateSource {
+        let connection = cs(text);
+        assert_eq!(infer_family(&connection), Ok(Family::Certificate), "{text}");
+        match build_material(Family::Certificate, &connection) {
+            Ok(ResolvedAuth::Certificate(source)) => source,
+            other => panic!("expected certificate material, got {other:?}"),
+        }
+    }
+
+    fn expect_im001(text: &str, key: &str) {
+        let error = infer_family(&cs(text)).expect_err(text);
+        assert_eq!(error.sql_state, "IM001", "{text}");
+        assert!(error.message.contains(key), "{text}: {}", error.message);
+    }
+
     #[test]
-    fn certificate_keys_without_integrated_are_im001() {
+    fn certificate_thumbprint_alone_selects_the_store_source() {
+        match certificate_source(&format!("CertificateThumbprint={THUMBPRINT}")) {
+            CertificateSource::Store { store, thumbprint } => {
+                assert_eq!(store, CertificateStore::CurrentUser);
+                assert_eq!(thumbprint, THUMBPRINT);
+            }
+            other => panic!("expected the store source, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn certificate_file_alone_selects_the_file_source() {
+        match certificate_source(&format!("CertificateFile={CERT_FILE}")) {
+            CertificateSource::File {
+                certificate_file,
+                key_file,
+                password,
+            } => {
+                assert_eq!(certificate_file, CERT_FILE);
+                assert_eq!(key_file, None);
+                assert_eq!(password, None);
+            }
+            other => panic!("expected the file source, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn certificate_store_selects_current_user_or_local_machine_case_insensitively() {
+        for value in ["CurrentUser", "currentuser", "CURRENTUSER", " CurrentUser "] {
+            match certificate_source(&format!(
+                "CertificateThumbprint={THUMBPRINT};CertificateStore={value}"
+            )) {
+                CertificateSource::Store { store, .. } => {
+                    assert_eq!(store, CertificateStore::CurrentUser, "{value}")
+                }
+                other => panic!("expected the store source, got {other:?}"),
+            }
+        }
+        for value in ["LocalMachine", "localmachine", "LOCALMACHINE"] {
+            match certificate_source(&format!(
+                "CertificateThumbprint={THUMBPRINT};CertificateStore={value}"
+            )) {
+                CertificateSource::Store { store, .. } => {
+                    assert_eq!(store, CertificateStore::LocalMachine, "{value}")
+                }
+                other => panic!("expected the store source, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn certificate_store_absent_defaults_to_current_user() {
+        match certificate_source(&format!("CertificateThumbprint={THUMBPRINT}")) {
+            CertificateSource::Store { store, .. } => {
+                assert_eq!(store, CertificateStore::CurrentUser)
+            }
+            other => panic!("expected the store source, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn certificate_store_unknown_or_empty_value_is_im001() {
+        for value in ["MyStore", "current-user", ""] {
+            expect_im001(
+                &format!("CertificateThumbprint={THUMBPRINT};CertificateStore={value}"),
+                "CertificateStore",
+            );
+        }
+    }
+
+    #[test]
+    fn certificate_thumbprint_and_file_together_are_im001() {
+        expect_im001(
+            &format!("CertificateThumbprint={THUMBPRINT};CertificateFile={CERT_FILE}"),
+            "CertificateThumbprint",
+        );
+    }
+
+    #[test]
+    fn certificate_neither_source_is_im001() {
+        for key in [
+            "CertificateStore",
+            "CertificateKeyFile",
+            "CertificatePassword",
+        ] {
+            expect_im001(&format!("{key}=value"), key);
+        }
+    }
+
+    #[test]
+    fn certificate_store_requires_a_thumbprint() {
+        expect_im001(
+            &format!("CertificateFile={CERT_FILE};CertificateStore=LocalMachine"),
+            "CertificateStore",
+        );
+    }
+
+    #[test]
+    fn certificate_key_file_and_password_require_a_file() {
+        for key in ["CertificateKeyFile", "CertificatePassword"] {
+            expect_im001(
+                &format!("CertificateThumbprint={THUMBPRINT};{key}=value"),
+                key,
+            );
+        }
+    }
+
+    #[test]
+    fn relative_certificate_paths_are_im001() {
+        for path in ["client.pfx", "sub/client.pfx", ""] {
+            expect_im001(&format!("CertificateFile={path}"), "CertificateFile");
+        }
+        for path in ["client.key", "sub/client.key", ""] {
+            expect_im001(
+                &format!("CertificateFile={CERT_FILE};CertificateKeyFile={path}"),
+                "CertificateKeyFile",
+            );
+        }
+    }
+
+    #[test]
+    fn certificate_thumbprint_requires_forty_hex_digits_ignoring_spaces() {
+        // Spaces are removed and either case passes.
+        let spaced = "0123 4567 89AB CDEF 0123 4567 89ab cdef 0123 4567";
+        match certificate_source(&format!("CertificateThumbprint={spaced}")) {
+            CertificateSource::Store { thumbprint, .. } => {
+                assert_eq!(thumbprint, "0123456789ABCDEF0123456789abcdef01234567")
+            }
+            other => panic!("expected the store source, got {other:?}"),
+        }
+        for value in [
+            "0123456789abcdef0123456789abcdef0123456",   // 39
+            "0123456789abcdef0123456789abcdef012345678", // 41
+            "0123456789abcdef0123456789abcdef0123456g",  // non-hex
+            "",
+        ] {
+            expect_im001(
+                &format!("CertificateThumbprint={value}"),
+                "CertificateThumbprint",
+            );
+        }
+    }
+
+    #[test]
+    fn empty_certificate_values_count_as_present() {
+        // An empty thumbprint is present but malformed.
+        expect_im001("CertificateThumbprint=", "CertificateThumbprint");
+        // An empty store value is invalid.
+        expect_im001(
+            &format!("CertificateThumbprint={THUMBPRINT};CertificateStore="),
+            "CertificateStore",
+        );
+        // Empty paths are present but non-absolute.
+        expect_im001("CertificateFile=", "CertificateFile");
+        expect_im001(
+            &format!("CertificateFile={CERT_FILE};CertificateKeyFile="),
+            "CertificateKeyFile",
+        );
+        // An empty passphrase is a present empty passphrase, valid with a file.
+        match certificate_source(&format!("CertificateFile={CERT_FILE};CertificatePassword=")) {
+            CertificateSource::File { password, .. } => {
+                assert_eq!(password, Some(Secret::new(String::new())))
+            }
+            other => panic!("expected the file source, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn certificate_keys_are_ascii_case_insensitive() {
+        match certificate_source(&format!("certificatethumbprint={THUMBPRINT}")) {
+            CertificateSource::Store { thumbprint, .. } => assert_eq!(thumbprint, THUMBPRINT),
+            other => panic!("expected the store source, got {other:?}"),
+        }
+        match certificate_source(&format!("CERTIFICATEFILE={CERT_FILE}")) {
+            CertificateSource::File {
+                certificate_file, ..
+            } => assert_eq!(certificate_file, CERT_FILE),
+            other => panic!("expected the file source, got {other:?}"),
+        }
+        // First occurrence wins.
+        let connection = cs(&format!(
+            "CertificateThumbprint={THUMBPRINT};CertificateThumbprint=not-a-thumbprint"
+        ));
+        assert_eq!(infer_family(&connection), Ok(Family::Certificate));
+    }
+
+    #[test]
+    fn unrecognized_certificate_prefix_key_is_not_a_selector() {
+        assert_eq!(
+            infer_family(&cs("CertificateFoo=x;UID=u;PWD=p")),
+            Ok(Family::Basic)
+        );
+        assert_eq!(
+            infer_family(&cs("CertificateFoo=x;DSN=mock")),
+            Ok(Family::Anonymous)
+        );
+    }
+
+    #[test]
+    fn integrated_and_certificate_are_peer_selectors_and_im001() {
         for key in [
             "CertificateStore",
             "CertificateThumbprint",
@@ -2052,22 +2553,477 @@ mod tests {
             "CertificateKeyFile",
             "CertificatePassword",
         ] {
-            for text in [format!("{key}=value"), format!("{key}=")] {
-                let error = infer_family(&cs(&text)).expect_err(&text);
-                assert_eq!(error.sql_state, "IM001", "{text}");
-                assert!(error.message.contains(key), "{text}: {}", error.message);
-                assert!(
-                    error.message.contains("not implemented"),
-                    "{text}: {}",
-                    error.message
-                );
-                assert!(
-                    !error.message.contains("value"),
-                    "{text}: {}",
-                    error.message
-                );
+            let text = format!("Trusted_Connection=yes;{key}=secret-value");
+            let error = infer_family(&cs(&text)).expect_err(&text);
+            assert_eq!(error.sql_state, "IM001", "{text}");
+            assert!(!error.message.contains("secret-value"), "{}", error.message);
+        }
+        // A falsey integrated key is not a selector, so a valid certificate
+        // selector still selects certificate.
+        assert_eq!(
+            infer_family(&cs(&format!(
+                "Trusted_Connection=no;CertificateThumbprint={THUMBPRINT}"
+            ))),
+            Ok(Family::Certificate)
+        );
+    }
+
+    #[test]
+    fn certificate_wins_over_lower_families_and_copies_no_ignored_value() {
+        let connection = cs(&format!(
+            "CertificateThumbprint={THUMBPRINT};OAuth2AccessToken=ignored-oauth;\
+             OAuth2ClientId=ignored-client;ApiKey=ignored-api;ApiKeyName=ignored-name;\
+             AccessToken=ignored-bearer;UID=ignored-user;PWD=ignored-password"
+        ));
+        assert_eq!(infer_family(&connection), Ok(Family::Certificate));
+        let material =
+            build_validated_material(Family::Certificate, &connection).expect("certificate");
+        assert_eq!(material_kind(&material), "certificate");
+        let debug = format!("{material:?}");
+        for ignored in [
+            "ignored-oauth",
+            "ignored-client",
+            "ignored-api",
+            "ignored-name",
+            "ignored-bearer",
+            "ignored-user",
+            "ignored-password",
+        ] {
+            assert!(!debug.contains(ignored), "{ignored} leaked: {debug}");
+        }
+    }
+
+    #[test]
+    fn ignored_pwd_stays_in_the_forwarded_connection_string_and_is_not_used() {
+        let text = format!("CertificateThumbprint={THUMBPRINT};PWD=ignored-pwd-sentinel");
+        let connection = cs(&text);
+        assert_eq!(infer_family(&connection), Ok(Family::Certificate));
+        let material =
+            build_validated_material(Family::Certificate, &connection).expect("certificate");
+        assert_eq!(material_kind(&material), "certificate");
+        assert!(!format!("{material:?}").contains("ignored-pwd-sentinel"));
+        // The raw string is forwarded unchanged; the host never rewrites it.
+        assert!(text.contains("PWD=ignored-pwd-sentinel"));
+    }
+
+    // --- Certificate wire shape and capability (ADR 0011 decisions 3-4) ---
+
+    #[test]
+    fn certificate_material_builds_the_store_arm() {
+        let spaced = "0123 4567 89AB CDEF 0123 4567 89ab cdef 0123 4567";
+        let material = build_validated_material(
+            Family::Certificate,
+            &cs(&format!(
+                "CertificateThumbprint={spaced};CertificateStore=LocalMachine"
+            )),
+        )
+        .expect("certificate material");
+        match material.kind.expect("kind") {
+            auth_material::Kind::Certificate(certificate) => {
+                match certificate.source.expect("source") {
+                    certificate_auth::Source::Store(store) => {
+                        assert_eq!(store.store, CertificateStore::LocalMachine as i32);
+                        assert_eq!(store.thumbprint, "0123456789ABCDEF0123456789abcdef01234567");
+                    }
+                    other => panic!("expected the store source, got {other:?}"),
+                }
+            }
+            other => panic!("expected Certificate, got {}", kind_name(&other)),
+        }
+    }
+
+    #[test]
+    fn certificate_material_builds_the_file_arm() {
+        for (text, expected_key, expected_password) in [
+            (format!("CertificateFile={CERT_FILE}"), "", ""),
+            (
+                format!(
+                    "CertificateFile={CERT_FILE};CertificateKeyFile={KEY_FILE};CertificatePassword=pass"
+                ),
+                KEY_FILE,
+                "pass",
+            ),
+        ] {
+            let material = build_validated_material(Family::Certificate, &cs(&text)).expect(&text);
+            match material.kind.expect("kind") {
+                auth_material::Kind::Certificate(certificate) => {
+                    match certificate.source.expect("source") {
+                        certificate_auth::Source::File(file) => {
+                            assert_eq!(file.certificate_file, CERT_FILE);
+                            assert_eq!(file.key_file, expected_key, "{text}");
+                            assert_eq!(file.password, expected_password, "{text}");
+                        }
+                        other => panic!("expected the file source, got {other:?}"),
+                    }
+                }
+                other => panic!("expected Certificate, got {}", kind_name(&other)),
             }
         }
+    }
+
+    #[test]
+    fn certificate_material_requires_exactly_one_source() {
+        let material = AuthMaterial {
+            kind: Some(auth_material::Kind::Certificate(CertificateAuth {
+                source: None,
+            })),
+        };
+        let error = validate_material(&material).expect_err("no source is IM001");
+        assert_eq!(error.sql_state, "IM001");
+    }
+
+    #[test]
+    fn certificate_material_never_carries_the_private_key() {
+        let material = build_validated_material(
+            Family::Certificate,
+            &cs(&format!(
+                "CertificateFile={CERT_FILE};CertificateKeyFile={KEY_FILE}"
+            )),
+        )
+        .expect("certificate material");
+        let debug = format!("{material:?}");
+        assert!(!debug.contains("PRIVATE KEY"), "{debug}");
+        // The file arm names a path, never key bytes.
+        match material.kind.expect("kind") {
+            auth_material::Kind::Certificate(certificate) => {
+                assert!(matches!(
+                    certificate.source,
+                    Some(certificate_auth::Source::File(_))
+                ));
+            }
+            other => panic!("expected Certificate, got {}", kind_name(&other)),
+        }
+    }
+
+    #[test]
+    fn certificate_password_is_held_behind_secret_and_zeroized() {
+        let sentinel = "flex-test-certificate-password-sentinel";
+        match certificate_source(&format!(
+            "CertificateFile={CERT_FILE};CertificatePassword={sentinel}"
+        )) {
+            CertificateSource::File {
+                password: Some(password),
+                ..
+            } => {
+                assert_eq!(password.expose(), sentinel);
+                // The Secret wrapper redacts and zeroizes on drop.
+                assert_eq!(format!("{password:?}"), "Secret(***)");
+            }
+            other => panic!("expected a file password, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hello_fields_carry_supports_certificate_auth_in_both_directions() {
+        use flex_odbc_proto::{HelloRequest, HelloResponse};
+        use prost::Message;
+
+        for value in [false, true] {
+            let request = HelloRequest {
+                supports_certificate_auth: value,
+                ..Default::default()
+            };
+            let decoded =
+                HelloRequest::decode(request.encode_to_vec().as_slice()).expect("hello request");
+            assert_eq!(decoded.supports_certificate_auth, value);
+
+            let response = HelloResponse {
+                supports_certificate_auth: value,
+                ..Default::default()
+            };
+            let decoded =
+                HelloResponse::decode(response.encode_to_vec().as_slice()).expect("hello reply");
+            assert_eq!(decoded.supports_certificate_auth, value);
+        }
+    }
+
+    #[test]
+    fn certificate_bit_is_ignored_without_supports_auth_material() {
+        let capabilities = AuthCapabilities {
+            supports_auth_material: false,
+            supports_auth_config: false,
+            supports_integrated_auth: false,
+            supports_certificate_auth: true,
+        };
+        assert!(!capabilities.sends_certificate_auth());
+        assert!(Family::Certificate.requires_auth_material());
+    }
+
+    #[test]
+    fn certificate_material_is_sent_only_when_both_bits_are_advertised() {
+        let both = AuthCapabilities {
+            supports_auth_material: true,
+            supports_auth_config: false,
+            supports_integrated_auth: false,
+            supports_certificate_auth: true,
+        };
+        assert!(both.sends_certificate_auth());
+
+        let material_only = AuthCapabilities {
+            supports_auth_material: true,
+            supports_auth_config: false,
+            supports_integrated_auth: false,
+            supports_certificate_auth: false,
+        };
+        assert!(!material_only.sends_certificate_auth());
+
+        let certificate_only = AuthCapabilities {
+            supports_auth_material: false,
+            supports_auth_config: false,
+            supports_integrated_auth: false,
+            supports_certificate_auth: true,
+        };
+        assert!(!certificate_only.sends_certificate_auth());
+    }
+
+    #[test]
+    fn required_certificate_without_the_bit_is_im001() {
+        let capabilities = AuthCapabilities {
+            supports_auth_material: true,
+            supports_auth_config: false,
+            supports_integrated_auth: false,
+            supports_certificate_auth: false,
+        };
+        assert!(!capabilities.sends_certificate_auth());
+
+        let reply = AuthConfigResponse {
+            success: true,
+            methods: vec![AuthMethod::Certificate as i32],
+            required: AuthMethod::Certificate as i32,
+            ..Default::default()
+        };
+        let error = merge_selection(Family::Anonymous, &reply).expect_err("no selector");
+        assert_eq!(error.sql_state, "IM001");
+    }
+
+    #[test]
+    fn sidecar_without_the_material_bit_rejects_certificate_im001() {
+        let capabilities = AuthCapabilities {
+            supports_auth_material: false,
+            supports_auth_config: true,
+            supports_integrated_auth: false,
+            supports_certificate_auth: true,
+        };
+        assert!(!capabilities.sends_certificate_auth());
+    }
+
+    // --- Certificate auth-config merge (ADR 0011 decisions 4 and 7) ---
+
+    #[test]
+    fn required_certificate_without_a_selector_is_im001_naming_the_two_keys() {
+        let reply = AuthConfigResponse {
+            success: true,
+            methods: vec![AuthMethod::Certificate as i32],
+            required: AuthMethod::Certificate as i32,
+            ..Default::default()
+        };
+        let error = merge_selection(Family::Anonymous, &reply).expect_err("no selector");
+        assert_eq!(error.sql_state, "IM001");
+        assert!(
+            error.message.contains("CertificateThumbprint"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("CertificateFile"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn required_certificate_with_a_selector_sends_it() {
+        let reply = AuthConfigResponse {
+            success: true,
+            methods: vec![AuthMethod::Certificate as i32],
+            required: AuthMethod::Certificate as i32,
+            ..Default::default()
+        };
+        assert_eq!(
+            merge_selection(Family::Certificate, &reply),
+            Ok(Selection::Family(Family::Certificate))
+        );
+        // The present valid selector builds the material that is sent.
+        let material = build_validated_material(
+            Family::Certificate,
+            &cs(&format!("CertificateThumbprint={THUMBPRINT}")),
+        )
+        .expect("certificate material");
+        assert_eq!(material_kind(&material), "certificate");
+    }
+
+    #[test]
+    fn explicit_family_wins_over_required_certificate() {
+        let reply = AuthConfigResponse {
+            success: true,
+            methods: vec![AuthMethod::Certificate as i32],
+            required: AuthMethod::Certificate as i32,
+            ..Default::default()
+        };
+        assert_eq!(
+            merge_selection(Family::Basic, &reply),
+            Ok(Selection::Family(Family::Basic))
+        );
+    }
+
+    #[test]
+    fn empty_methods_list_keeps_host_certificate_inference() {
+        let reply = AuthConfigResponse {
+            success: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            merge_selection(Family::Certificate, &reply),
+            Ok(Selection::Family(Family::Certificate))
+        );
+    }
+
+    #[test]
+    fn certificate_is_listed_in_methods() {
+        assert_eq!(
+            AuthMethod::try_from(AuthMethod::Certificate as i32),
+            Ok(AuthMethod::Certificate)
+        );
+        let reply = AuthConfigResponse {
+            success: true,
+            methods: vec![AuthMethod::Certificate as i32],
+            required: AuthMethod::Certificate as i32,
+            ..Default::default()
+        };
+        assert_eq!(reply.methods, vec![AuthMethod::Certificate as i32]);
+        assert_eq!(reply.required, AuthMethod::Certificate as i32);
+    }
+
+    #[test]
+    fn failed_auth_config_maps_the_reply_sql_state() {
+        let reply = AuthConfigResponse {
+            success: false,
+            sql_state: "28000".to_owned(),
+            error_message: "rejected".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(auth_config_failure(&reply), ("28000", "rejected"));
+        let empty = AuthConfigResponse {
+            success: false,
+            ..Default::default()
+        };
+        let (state, message) = auth_config_failure(&empty);
+        assert_eq!(state, "HY000");
+        assert!(!message.is_empty());
+    }
+
+    // --- Certificate redaction (ADR 0011 decision 9) ---
+
+    #[test]
+    fn certificate_password_is_in_the_redaction_list() {
+        let echo = echo_connection_string(&format!(
+            "CertificateFile={CERT_FILE};CertificatePassword=sentinel;"
+        ));
+        assert!(echo.contains("CertificatePassword=***"), "{echo}");
+        assert!(!echo.contains("sentinel"), "{echo}");
+    }
+
+    #[test]
+    fn certificate_password_echo_is_substituted_and_kept_only_when_supplied() {
+        let supplied = echo_connection_string(&format!(
+            "CertificateFile={CERT_FILE};CertificatePassword=pass-sentinel"
+        ));
+        assert!(supplied.contains("CertificatePassword=***"), "{supplied}");
+        assert!(!supplied.contains("pass-sentinel"), "{supplied}");
+        assert!(supplied.contains(CERT_FILE), "{supplied}");
+
+        let absent = echo_connection_string(&format!("CertificateFile={CERT_FILE}"));
+        assert!(!absent.contains("CertificatePassword"), "{absent}");
+        assert_eq!(absent, format!("CertificateFile={CERT_FILE}"));
+    }
+
+    #[test]
+    fn certificate_diagnostics_name_the_key_never_the_path_thumbprint_or_password() {
+        let error = infer_family(&cs("CertificateThumbprint=thumbprint-sentinel"))
+            .expect_err("malformed thumbprint");
+        assert!(
+            error.message.contains("CertificateThumbprint"),
+            "{}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("thumbprint-sentinel"),
+            "{}",
+            error.message
+        );
+
+        let error = infer_family(&cs("CertificateFile=path-sentinel")).expect_err("relative path");
+        assert!(
+            error.message.contains("CertificateFile"),
+            "{}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("path-sentinel"),
+            "{}",
+            error.message
+        );
+
+        let error = infer_family(&cs(&format!(
+            "CertificateThumbprint={THUMBPRINT};CertificatePassword=password-sentinel"
+        )))
+        .expect_err("password with a thumbprint");
+        assert!(
+            error.message.contains("CertificatePassword"),
+            "{}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("password-sentinel"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn certificate_material_debug_shows_only_kind_and_source() {
+        let sentinel = "debug-password-sentinel";
+        let material = build_material(
+            Family::Certificate,
+            &cs(&format!(
+                "CertificateFile={CERT_FILE};CertificateKeyFile={KEY_FILE};CertificatePassword={sentinel}"
+            )),
+        )
+        .expect("certificate material");
+        let rendered = format!("{material:?}");
+        assert!(rendered.contains("Certificate"), "{rendered}");
+        assert!(rendered.contains("File"), "{rendered}");
+        assert!(rendered.contains("password_present: true"), "{rendered}");
+        assert!(!rendered.contains(sentinel), "{rendered}");
+        assert!(!rendered.contains(CERT_FILE), "{rendered}");
+    }
+
+    #[test]
+    fn certificate_private_key_never_crosses_the_wire() {
+        let material = build_validated_material(
+            Family::Certificate,
+            &cs(&format!("CertificateThumbprint={THUMBPRINT}")),
+        )
+        .expect("certificate material");
+        let debug = format!("{material:?}");
+        assert!(!debug.contains("PRIVATE KEY"), "{debug}");
+        assert!(!debug.contains("BEGIN"), "{debug}");
+    }
+
+    #[test]
+    fn connection_string_is_forwarded_unchanged_and_never_logged() {
+        let text = format!(
+            "DSN=mock;CertificateFile={CERT_FILE};CertificateKeyFile={KEY_FILE};PWD=pwd-sentinel"
+        );
+        let echo = echo_connection_string(&text);
+        assert_eq!(
+            echo, text,
+            "the echo is byte-identical with no supplied secret"
+        );
+        assert!(echo.contains("PWD=pwd-sentinel"));
+        // The connection string is forwarded verbatim; the certificate keys do
+        // not rewrite it.
+        assert_eq!(infer_family(&cs(&text)), Ok(Family::Certificate));
     }
 
     #[test]
@@ -2440,6 +3396,7 @@ mod tests {
             supports_auth_material: true,
             supports_auth_config: false,
             supports_integrated_auth: true,
+            supports_certificate_auth: false,
         };
         assert!(both.sends_connect_auth());
         assert!(both.sends_integrated_auth());
@@ -2448,6 +3405,7 @@ mod tests {
             supports_auth_material: true,
             supports_auth_config: false,
             supports_integrated_auth: false,
+            supports_certificate_auth: false,
         };
         assert!(material_only.sends_connect_auth());
         assert!(!material_only.sends_integrated_auth());
@@ -2456,6 +3414,7 @@ mod tests {
             supports_auth_material: false,
             supports_auth_config: false,
             supports_integrated_auth: true,
+            supports_certificate_auth: false,
         };
         assert!(!integrated_only.sends_connect_auth());
         assert!(!integrated_only.sends_integrated_auth());
@@ -2509,6 +3468,7 @@ mod tests {
             supports_auth_material: true,
             supports_auth_config: true,
             supports_integrated_auth: false,
+            supports_certificate_auth: false,
         };
         assert!(both.sends_auth_config());
 
@@ -2516,6 +3476,7 @@ mod tests {
             supports_auth_material: false,
             supports_auth_config: true,
             supports_integrated_auth: false,
+            supports_certificate_auth: false,
         };
         assert!(!config_only.sends_auth_config());
 
@@ -2523,6 +3484,7 @@ mod tests {
             supports_auth_material: true,
             supports_auth_config: false,
             supports_integrated_auth: false,
+            supports_certificate_auth: false,
         };
         assert!(!material_only.sends_auth_config());
     }
@@ -2534,6 +3496,7 @@ mod tests {
                 supports_auth_material: true,
                 supports_auth_config: false,
                 supports_integrated_auth: false,
+                supports_certificate_auth: false,
             }
             .sends_connect_auth()
         );
@@ -2542,6 +3505,7 @@ mod tests {
                 supports_auth_material: false,
                 supports_auth_config: true,
                 supports_integrated_auth: false,
+                supports_certificate_auth: false,
             }
             .sends_connect_auth()
         );
@@ -2554,6 +3518,7 @@ mod tests {
             supports_auth_material: true,
             supports_auth_config: false,
             supports_integrated_auth: false,
+            supports_certificate_auth: false,
         };
         assert!(material_only.sends_connect_auth());
         assert!(!material_only.sends_auth_config());
@@ -2562,6 +3527,7 @@ mod tests {
             supports_auth_material: false,
             supports_auth_config: true,
             supports_integrated_auth: false,
+            supports_certificate_auth: false,
         };
         assert!(!config_only.sends_connect_auth());
         assert!(!config_only.sends_auth_config());

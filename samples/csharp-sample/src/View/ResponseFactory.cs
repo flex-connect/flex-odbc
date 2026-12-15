@@ -170,6 +170,9 @@ public static class ResponseFactory
             // The CSV backend acknowledges the integrated marker; it does not
             // run real SSPI (ADR 0011 decision 2).
             SupportsIntegratedAuth = true,
+            // The CSV backend acknowledges the certificate marker; it loads no
+            // real store, file, or TLS client certificate.
+            SupportsCertificateAuth = true,
         };
         hello.UnimplementedFunctions.AddRange(UnimplementedFunctions);
         return new Response
@@ -212,7 +215,8 @@ public static class ResponseFactory
     }
 
     /// <summary>
-    /// The sample's auth configuration: anonymous, Basic, and integrated.
+    /// The sample's auth configuration: anonymous, Basic, integrated, and
+    /// certificate.
     /// </summary>
     public static AuthConfigResponse AuthConfig()
     {
@@ -225,6 +229,7 @@ public static class ResponseFactory
                 AuthMethod.Anonymous,
                 AuthMethod.Basic,
                 AuthMethod.Integrated,
+                AuthMethod.Certificate,
             },
         };
     }

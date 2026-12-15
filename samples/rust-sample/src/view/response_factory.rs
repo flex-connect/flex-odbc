@@ -204,6 +204,9 @@ impl ResponseFactory {
             // The CSV backend acknowledges the integrated marker; it does not
             // run real SSPI (ADR 0011 decision 2).
             supports_integrated_auth: true,
+            // The CSV backend acknowledges the certificate marker; it loads no
+            // real store, file, or TLS client certificate.
+            supports_certificate_auth: true,
             // The CSV backend can update, delete, and refresh a snapshot row.
             supports_set_pos: true,
             unimplemented_functions: UNIMPLEMENTED_FUNCTIONS
@@ -213,7 +216,8 @@ impl ResponseFactory {
         }
     }
 
-    /// The sample's auth configuration: anonymous, Basic, and integrated.
+    /// The sample's auth configuration: anonymous, Basic, integrated, and
+    /// certificate.
     pub fn auth_config() -> AuthConfigResponse {
         AuthConfigResponse {
             success: true,
@@ -223,6 +227,7 @@ impl ResponseFactory {
                 AuthMethod::Anonymous as i32,
                 AuthMethod::Basic as i32,
                 AuthMethod::Integrated as i32,
+                AuthMethod::Certificate as i32,
             ],
             required: AuthMethod::Unspecified as i32,
             oauth2: None,

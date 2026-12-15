@@ -177,6 +177,7 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_auth_refresh` | The sidecar understands the `refresh_auth` request |
 | `supports_output_parameters` | The sidecar returns `OutputParameter` records |
 | `supports_integrated_auth` | The sidecar can run the integrated (SSPI) exchange |
+| `supports_certificate_auth` | The sidecar can load a client certificate from a store thumbprint or file and use it for the data-source TLS handshake; meaningful only with `supports_auth_material` |
 | `supports_bookmarks` | The sidecar sets `Row.bookmark` and resolves `FetchRequest.bookmark`; meaningful only with `supports_static_cursor` |
 
 Advertise a capability only when the behavior is implemented. A false bit is
@@ -208,16 +209,35 @@ handshake:
 4. The host sends `ConnectRequest.auth` only when `supports_auth_material` is
    true. When `auth` is present it is authoritative: the sidecar uses it and
    does not parse credential keys from `connection_string`. When it is absent,
-   the sidecar parses the string.
+   the sidecar parses the string. `IntegratedAuth` also requires
+   `supports_integrated_auth` and `CertificateAuth` also requires
+   `supports_certificate_auth`; a missing bit is `IM001`.
 
 `AuthMaterial` carries exactly one family: anonymous, basic, UID-only, bearer,
-API key, or OAuth2. The host validates the material before sending it. A
-material with no kind, an empty required field, or a non-`Bearer` OAuth2 token
-type is `HY000`. A host configuration defect, such as a missing credential
-value, `PWD` without `UID`, or a removed credential key, is `IM001`. A sidecar
-that rejects otherwise well-formed credentials answers `28000`. A malformed
-`auth_config` reply is `HY000`; an authentication transport failure is `08001`
-while establishing and `08S01` after a session exists.
+API key, OAuth2, integrated, or certificate. The host validates the material
+before sending it. A material with no kind, an empty required field, or a
+non-`Bearer` OAuth2 token type is `HY000`. A host configuration defect, such as
+a missing credential value, `PWD` without `UID`, or a removed credential key,
+is `IM001`. A sidecar that rejects otherwise well-formed credentials answers
+`28000`. A malformed `auth_config` reply is `HY000`; an authentication
+transport failure is `08001` while establishing and `08S01` after a session
+exists.
+
+**Certificate material.** `CertificateAuth` carries exactly one source:
+`StoreCertificate { store, thumbprint }` or `FileCertificate {
+certificate_file, key_file, password }`. The thumbprint is a SHA-1 value of 40
+hex digits with ASCII spaces removed; `store` is `CURRENT_USER` (or
+`UNSPECIFIED`, treated the same) or `LOCAL_MACHINE`, and the sidecar resolves
+it in the `My` store. `certificate_file` and `key_file` are absolute paths on
+the sidecar host; `password` is the only secret on the wire and is never
+logged. The private key never crosses the wire. The host validates grammar only
+and never opens the store or file. The sidecar loads the material and performs
+the data-source TLS client handshake: an unloadable or ambiguous store entry,
+an unreadable or malformed file, a wrong or missing passphrase, a
+certificate/key mismatch, or an insecure DACL is `IM001`; a handshake rejection
+is `08001`; a rejected principal after the handshake is `28000`. A malformed
+`CertificateAuth` (both or neither source, an unexpected arm, or a relative
+path) is `HY000`.
 
 The host carries **bare values**; the sidecar owns how they are applied. The
 wire material is `ApiKeyAuth { name, value }`, `BearerAuth { token }`, and
@@ -937,7 +957,8 @@ points for a Rust server.
 - Echo `protocol_version = 1` and the exact `request_id`; send one reply per
   call and a matching `oneof` body.
 - Advertise only implemented capabilities. A false capability is safe; a false
-  `supports_auth_material` makes bearer, API-key, and OAuth2 families `IM001`.
+  `supports_auth_material` makes bearer, API-key, OAuth2, integrated, and
+  certificate families `IM001`.
 - Accept the normalized ANSI subset in §5b and key any exact-text lookup on the
   normalized text; never fall back to the raw application text. There is no
   capability bit to advertise or gate on.

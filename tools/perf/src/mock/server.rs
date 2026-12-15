@@ -333,6 +333,7 @@ impl SessionHandler for PerfSession {
                         supports_auth_refresh: false,
                         supports_output_parameters: false,
                         supports_integrated_auth: false,
+                        supports_certificate_auth: false,
                         supports_bookmarks: false,
                         supports_set_pos: false,
                         unimplemented_functions: Vec::new(),

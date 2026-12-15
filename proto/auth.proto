@@ -22,6 +22,7 @@ message AuthMaterial {
         ApiKeyAuth api_key = 5;
         OAuth2Auth oauth2 = 6;
         IntegratedAuth integrated = 7;
+        CertificateAuth certificate = 8;
     }
 }
 
@@ -33,6 +34,43 @@ message IntegratedAuth {
     // True when the completion mode permits the sidecar to show the OS
     // credential prompt. False for SQLConnect and SQL_DRIVER_NOPROMPT.
     bool allow_ui = 1;
+}
+
+// Certificate data-source authentication (ADR 0011 decisions 3 and 6).
+//
+// The host owns selection and validates the grammar; the sidecar resolves the
+// reference on its own host, presents the certificate as its TLS client
+// identity, and drops the key material after the handshake. The private key
+// never crosses the wire: the host sends a store thumbprint or a sidecar-local
+// path plus an optional passphrase.
+message CertificateAuth {
+    oneof source {
+        StoreCertificate store = 1;
+        FileCertificate file = 2;
+    }
+}
+
+message StoreCertificate {
+    // UNSPECIFIED means CURRENT_USER.
+    CertificateStore store = 1;
+    // 40 hex digits, SHA-1, ASCII spaces removed, letter case preserved.
+    string thumbprint = 2;
+}
+
+message FileCertificate {
+    // Absolute sidecar-local path to a PKCS#12 container or PEM chain.
+    string certificate_file = 1;
+    // Optional absolute sidecar-local PEM private-key path.
+    string key_file = 2;
+    // Optional passphrase for an encrypted container or key; secret; never
+    // logged.
+    string password = 3;
+}
+
+enum CertificateStore {
+    CERTIFICATE_STORE_UNSPECIFIED = 0;
+    CERTIFICATE_STORE_CURRENT_USER = 1;
+    CERTIFICATE_STORE_LOCAL_MACHINE = 2;
 }
 
 message AnonymousAuth {}
@@ -96,6 +134,7 @@ enum AuthMethod {
     AUTH_METHOD_API_KEY = 5;
     AUTH_METHOD_OAUTH2 = 6;
     AUTH_METHOD_INTEGRATED = 7;
+    AUTH_METHOD_CERTIFICATE = 8;
 }
 
 message OAuth2Provider {

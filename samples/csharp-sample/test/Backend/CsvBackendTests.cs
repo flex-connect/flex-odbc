@@ -61,6 +61,46 @@ public class CsvBackendTests
     }
 
     [Fact]
+    public void AcceptsTheCertificateMarker()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        ulong connectionId = backend.AllocConnect().ConnectionId;
+
+        OperationResponse store = backend.Connect(
+            connectionId,
+            "DSN=mock;CertificateThumbprint=0123456789abcdef0123456789abcdef01234567",
+            new AuthMaterial
+            {
+                Certificate = new CertificateAuth
+                {
+                    Store = new StoreCertificate
+                    {
+                        Store = CertificateStore.CurrentUser,
+                        Thumbprint = "0123456789abcdef0123456789abcdef01234567",
+                    },
+                },
+            });
+        Assert.True(store.Success, store.ErrorMessage);
+        Assert.Equal("store", backend.CertificateSourceForTest(connectionId));
+
+        OperationResponse file = backend.Connect(
+            connectionId,
+            @"DSN=mock;CertificateFile=C:\flex-test\client.pfx",
+            new AuthMaterial
+            {
+                Certificate = new CertificateAuth
+                {
+                    File = new FileCertificate
+                    {
+                        CertificateFile = @"C:\flex-test\client.pfx",
+                    },
+                },
+            });
+        Assert.True(file.Success, file.ErrorMessage);
+        Assert.Equal("file", backend.CertificateSourceForTest(connectionId));
+    }
+
+    [Fact]
     public void RejectsFailingConnectionString()
     {
         CsvBackend backend = FixtureData.Backend();

@@ -35,6 +35,8 @@ import dev.flexconnect.odbc.model.TablePrivilegeFilters;
 import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
 import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AuthMaterial;
+import dev.flexconnect.odbc.proto.CertificateAuth;
+import dev.flexconnect.odbc.proto.CertificateStore;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OAuth2Auth;
@@ -147,6 +149,12 @@ abstract class WireBackend implements SessionBackend {
 
     /** The allow_ui value acknowledged from each connection's integrated marker. */
     private final Map<Long, Boolean> integratedAllowUi = new HashMap<>();
+
+    /**
+     * The source kind ("store" or "file") acknowledged from each connection's
+     * certificate marker. No real store, file, or TLS certificate is loaded.
+     */
+    private final Map<Long, String> certificateSource = new HashMap<>();
     // Forwarded statement attribute values stored by the sample policy, keyed
     // by statement and raw SQL_ATTR_* identifier.
     private final Map<Key, Map<Integer, Long>> statementAttributes = new HashMap<>();
@@ -259,14 +267,23 @@ abstract class WireBackend implements SessionBackend {
             }
             if (auth.getKindCase() != AuthMaterial.KindCase.ANONYMOUS
                     && auth.getKindCase() != AuthMaterial.KindCase.BASIC
-                    && auth.getKindCase() != AuthMaterial.KindCase.INTEGRATED) {
+                    && auth.getKindCase() != AuthMaterial.KindCase.INTEGRATED
+                    && auth.getKindCase() != AuthMaterial.KindCase.CERTIFICATE) {
                 return ResponseFactory.failure(
                     "28000",
-                    "the sample accepts only anonymous, Basic, or integrated authentication");
+                    "the sample accepts only anonymous, Basic, integrated, "
+                        + "or certificate authentication");
             }
             if (auth.getKindCase() == AuthMaterial.KindCase.INTEGRATED) {
                 // Recorded only: the backend never prompts or runs SSPI.
                 integratedAllowUi.put(connectionId, auth.getIntegrated().getAllowUi());
+            }
+            if (auth.getKindCase() == AuthMaterial.KindCase.CERTIFICATE) {
+                // Recorded only: the backend loads no real certificate.
+                certificateSource.put(
+                    connectionId,
+                    auth.getCertificate().getSourceCase() == CertificateAuth.SourceCase.STORE
+                        ? "store" : "file");
             }
             connections.put(connectionId, Boolean.TRUE);
             return ResponseFactory.success(connectionId);
@@ -305,6 +322,24 @@ abstract class WireBackend implements SessionBackend {
             case INTEGRATED:
                 // The marker is acknowledged, not authenticated: no SSPI.
                 return null;
+            case CERTIFICATE:
+                // The marker is routed only: no real store or file is opened.
+                if (material.getCertificate().getSourceCase()
+                        == CertificateAuth.SourceCase.STORE) {
+                    CertificateStore store = material.getCertificate().getStore().getStore();
+                    if (store != CertificateStore.CERTIFICATE_STORE_UNSPECIFIED
+                            && store != CertificateStore.CERTIFICATE_STORE_CURRENT_USER
+                            && store != CertificateStore.CERTIFICATE_STORE_LOCAL_MACHINE) {
+                        return "StoreCertificate.store is not a known value";
+                    }
+                    return null;
+                }
+                if (material.getCertificate().getSourceCase()
+                        == CertificateAuth.SourceCase.FILE) {
+                    return material.getCertificate().getFile().getCertificateFile().isEmpty()
+                        ? "FileCertificate.certificate_file is empty" : null;
+                }
+                return "CertificateAuth carries no source";
             case OAUTH2:
                 if (material.getOauth2().getAccessToken().isEmpty()) {
                     return "OAuth2.access_token is empty";
@@ -334,6 +369,7 @@ abstract class WireBackend implements SessionBackend {
             nocount.remove(connectionId);
             dropToken(connectionId);
             integratedAllowUi.remove(connectionId);
+            certificateSource.remove(connectionId);
             return ResponseFactory.success(connectionId);
         }
         return ResponseFactory.failure("08003", "connection not open");
@@ -352,7 +388,13 @@ abstract class WireBackend implements SessionBackend {
         connectionAttributes.remove(connectionId);
         dropToken(connectionId);
         integratedAllowUi.remove(connectionId);
+        certificateSource.remove(connectionId);
         return ResponseFactory.success(connectionId);
+    }
+
+    /** The recorded certificate source kind; used by tests. */
+    String certificateSource(long connectionId) {
+        return certificateSource.get(connectionId);
     }
 
     @Override
