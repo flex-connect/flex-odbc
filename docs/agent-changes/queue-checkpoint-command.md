@@ -21,7 +21,9 @@ command names `scripts/queue-control.ps1`; planning names
 
 ## Verification against `origin/main`
 
-Checked against the merged scripts on 2026-12-12:
+Checked against the merged scripts on 2026-12-12. The "before" blocks and line
+anchors were re-checked against the agent files at `origin/main` on
+2026-12-14; §2 was already applied in the tree and §2b's target text had moved.
 
 - `scripts/queue-control.ps1` owns `-Checkpoint`, `-AddTask`, `-ApplyProposal`,
   `-Unblock`, `-Block`, `-Done`, `-Remove`, and `-SetLane`.
@@ -35,7 +37,7 @@ Checked against the merged scripts on 2026-12-12:
   `scripts/queue-control.ps1 -Checkpoint`; only the harness-guarded `.claude/`
   files lag.
 
-## 1. `.claude/agents/task-coder.md:33-36` — before (verbatim)
+## 1. `.claude/agents/task-coder.md:38-41` — before (verbatim)
 
 ```markdown
 - Publish coder sub-stage progress through the runner's locked checkpoint as
@@ -44,7 +46,7 @@ Checked against the merged scripts on 2026-12-12:
   '<one-line text>' -QueuePath '<absolute queue path>'`. Slugs in order:
 ```
 
-## 1. `.claude/agents/task-coder.md:33-36` — after
+## 1. `.claude/agents/task-coder.md:38-41` — after
 
 ```markdown
 - Publish coder sub-stage progress through queue-control's locked checkpoint as
@@ -56,56 +58,32 @@ Checked against the merged scripts on 2026-12-12:
 The rest of the bullet, including "Publish progress only through
 `-Checkpoint`", is unchanged.
 
-## 2. `.claude/agents/task-architect.md:17-28` — before (verbatim)
+## 2. `.claude/agents/task-architect.md:19-31` — already applied
 
-````markdown
-Checkpoint the queue through the runner's locked command after every stage
-transition and subagent spawn, before you wait:
+The tree already reads "Checkpoint the queue through the locked control
+command" and names `.\scripts\queue-control.ps1 -Checkpoint ...`; it also
+lists the full slug set (`tester-start`, `coder-start`, `reviewer-start`,
+`reviewer-done`, `review-fix-start`, and `review-fix-done`). No edit is
+needed. The `reviewed` stage text (`:70-79`) needs no command change either;
+it records the gate result through the same `-Notes` checkpoint.
 
-```powershell
-.\scripts\queue-runner.ps1 -Checkpoint <task-id> -QueuePath '<absolute queue path>' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
-```
-
-It takes the shared queue lock, appends the progress event, refreshes
-`claimed_at`, and updates only this task; it is also how you record the gate
-result (`-Notes`). The architect slugs are `tester-start`, `coder-start`,
-`reviewer-start`, and `review-fix-start`, and each stage transition sets
-`-Stage`. Never hand-edit `tasks.json`, and never print progress to stdout.
-````
-
-## 2. `.claude/agents/task-architect.md:17-28` — after
-
-````markdown
-Checkpoint the queue through queue-control's locked command after every stage
-transition and subagent spawn, before you wait:
-
-```powershell
-.\scripts\queue-control.ps1 -Checkpoint <task-id> -QueuePath '<absolute queue path>' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
-```
-
-It takes the shared queue lock, appends the progress event, refreshes
-`claimed_at`, and updates only this task; it is also how you record the gate
-result (`-Notes`). The architect slugs are `tester-start`, `coder-start`,
-`reviewer-start`, and `review-fix-start`, and each stage transition sets
-`-Stage`. Never hand-edit `tasks.json`, and never print progress to stdout.
-````
-
-The `reviewed` stage text (`:58-67`) needs no command change; it records the
-gate result through the same `-Notes` checkpoint.
-
-## 2b. `.claude/agents/task-architect.md:70-71` — before (verbatim)
+## 2b. `.claude/agents/task-architect.md:82-85` — before (verbatim)
 
 ```markdown
-- `blocked` — stop. The scheduler moves to the next task; a blocked task is
-  retried only with `/queue unblock <id>` (or `-Unblock`), not automatically.
+- `blocked` — if you need a human decision, checkpoint `architect-blocked` with
+  `-Detail 'needs human input: <one-line question>'` and stop. The runner turns
+  that into an operator block; only `-Unblock` clears it. Do not use `-Block`
+  on your own claimed task.
 ```
 
-## 2b. `.claude/agents/task-architect.md:70-71` — after
+## 2b. `.claude/agents/task-architect.md:82-85` — after
 
 ```markdown
-- `blocked` — stop. The scheduler moves to the next task; a blocked task is
-  retried only with `/queue unblock <id>` (or
-  `.\scripts\queue-control.ps1 -Unblock <id>`), not automatically.
+- `blocked` — if you need a human decision, checkpoint `architect-blocked` with
+  `-Detail 'needs human input: <one-line question>'` and stop. The runner turns
+  that into an operator block; only
+  `.\scripts\queue-control.ps1 -Unblock <id>` clears it. Do not use
+  `.\scripts\queue-control.ps1 -Block` on your own claimed task.
 ```
 
 ## 3. `.claude/commands/queue.md:14-22` — before (verbatim)
