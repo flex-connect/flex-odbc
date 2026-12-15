@@ -51,7 +51,9 @@ reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdat
 - `SQL_C_TYPE_TIMESTAMP` is a 16-byte `TIMESTAMP_STRUCT`
   (`year, month, day, hour, minute, second, fraction` where fraction is
   nanoseconds); `SQL_C_TYPE_DATE` is a 6-byte `DATE_STRUCT`. `SQL_C_TYPE_DATE`
-  from a timestamp with a nonzero time is `01S07`.
+  from a timestamp with a nonzero time is `01S07`. The ODBC 2.x identifiers
+  `SQL_C_DATE` (9), `SQL_C_TIME` (10), and `SQL_C_TIMESTAMP` (11) name the same
+  structs and convert identically; see "ODBC 2.x datetime C identifiers" below.
 - `SQL_C_DEFAULT` asks the driver to pick the default C type from the source
   SQL type; the default is not captured and is out of scope.
 - Once all data for a column has been returned, the next `SQLGetData` is
@@ -324,9 +326,13 @@ Fixed-target C sizes used by the capture and the converter:
 `SQL_C_CHAR` 1, `SQL_C_WCHAR` 2 (Windows `SQLWCHAR`), `SQL_C_BIT` 1,
 `SQL_C_STINYINT`/`SQL_C_UTINYINT` 1, `SQL_C_SSHORT`/`SQL_C_USHORT` 2,
 `SQL_C_SLONG`/`SQL_C_ULONG` 4, `SQL_C_SBIGINT`/`SQL_C_UBIGINT` 8,
-`SQL_C_FLOAT` 4, `SQL_C_DOUBLE` 8, `SQL_C_TYPE_DATE` 6,
-`SQL_C_TYPE_TIME` 6, `SQL_C_TYPE_TIMESTAMP` 16. Type identifiers were verified
-against the Windows SDK `um/sql.h`, `um/sqlext.h`, and `um/sqlucode.h`.
+`SQL_C_FLOAT` 4, `SQL_C_DOUBLE` 8, `SQL_C_TYPE_DATE`/`SQL_C_DATE` 6,
+`SQL_C_TYPE_TIME`/`SQL_C_TIME` 6, `SQL_C_TYPE_TIMESTAMP`/`SQL_C_TIMESTAMP` 16.
+Type identifiers were verified against the Windows SDK `um/sql.h`,
+`um/sqlext.h`, and `um/sqlucode.h`. The ODBC 2.x identifiers 9/10/11 are
+supported output targets with the identical layouts and conversion rows (see
+"ODBC 2.x datetime C identifiers" below); the capture table above lists only
+the 3.x identifiers because that is what the fixture's scenarios use.
 
 ## SQL_C_WCHAR part-read pair safety (Phase 5)
 
@@ -658,6 +664,12 @@ fractional digits.
   SQLGetData-specific `22007` is kept (malformed or out-of-range text is
   `22007`; a valid literal of the wrong temporal kind is `22018`). Recorded in
   `docs/deferred.md`; no behavior change unless the reference is clarified.
+- **ODBC 2.x datetime C targets — resolved by contract.** The dated
+  `docs/deferred.md` 2026-12-15 entry "ODBC 2.x C identifiers bind but the
+  SQL-to-C output path does not alias them" is resolved by the "ODBC 2.x
+  datetime C identifiers" section below: the output path aliases 9/10/11 to
+  91/92/93 with identical layouts and conversion rows, and `is_known_c_type`
+  is unchanged. The architect closes the entry.
 
 ## Remaining SQL-to-C targets (2026-12-11 fixture)
 
@@ -2487,4 +2499,402 @@ warning; the indicator is the image length in bytes.
   `22003` so the entrypoint never part-reads them. This mirrors the reference's
   row split (character `01004`; numeric/bit/temporal/interval `22003` with
   Undefined output) and the existing GUID-source pattern.
+
+## ODBC 2.x datetime C identifiers (SQL_C_DATE/TIME/TIMESTAMP) (Phase 2, host-local)
+
+Scope: the ODBC 2.x C identifiers `SQL_C_DATE` (9), `SQL_C_TIME` (10), and
+`SQL_C_TIMESTAMP` (11) as output targets accepted by `SQLGetData`,
+`SQLBindCol`, and the `SQLFetch` bound-fetch write-back. They are distinct
+identifiers, not numeric aliases: a direct-FFI caller passes 9/10/11 and there
+is no Driver Manager to rewrite them. This fixture freezes that the SQL-to-C
+output path converts them exactly like `SQL_C_TYPE_DATE`/`SQL_C_TYPE_TIME`/
+`SQL_C_TYPE_TIMESTAMP` (91/92/93): the same 6/6/16-byte fixed layouts, the same
+conversion rows (including date-to-timestamp, time-to-timestamp,
+timestamp-to-date/time, and text-to-date/time/timestamp), the same
+`01S07`/`07006`/`22007`/`22018`/`HY003` behavior, and the same indicator
+values.
+
+Current defect: `is_known_c_type` already lists 9/10/11 (added by the phase-3
+input-conversion slice), so `SQLBindCol` validation (`sdk/src/odbc/ffi/
+statement.rs`), `SQLGetData` validation (`sdk/src/odbc/result_set.rs`), and
+`SQLBindParameter` input accept them. The output path in
+`sdk/src/odbc/convert/to_c.rs` (`convert`/`convert_fixed`) and
+`sdk/src/odbc/convert/temporal.rs` (`date_to_fixed`, `time_to_fixed`,
+`timestamp_to_fixed`, `text_to_fixed`) matches only 91/92/93, so a 9/10/11
+output target reaches the undefined-pair arm and fails with `07006` at fetch or
+output write-back. The implementation aliases 9->91, 10->92, 11->93 in the
+output converter (or matches all six identifiers in every conversion arm); it
+does not widen `is_known_c_type`, which stays the same shared set.
+
+No `SQLBindParameter` input-conversion change in this slice: the input matrix
+already aliases 9/10/11 through `is_known_c_type`, and the APD/descriptor field
+set for these identifiers is owned by the lane-ordered
+`3-sql-bind-parameter-2x-c-ids` slice. An identifier outside the supported set
+stays `HY003` at the existing validation points (the converter's
+`invalid_target` and the `SQLBindCol`/`SQLGetData` checks). This is a host-local
+converter contract with unit tests only: no `ScenarioDefinition`,
+`REQUIRED_SCENARIOS` name, baseline, CSV, golden-set, `PENDING_REPLAY`, or
+wire/mock/sample/export change.
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-date?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-time?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-timestamp?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver17
+
+### Reference digest
+
+Verbatim from the pages above. Do not paraphrase. The full SQLGetData Returns
+and SQLSTATE tables are digested in the top `## Reference digest` and apply
+unchanged; the applicable rows and the ODBC 2.x note are repeated here.
+
+#### SQLGetData
+
+**Returns**
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_STILL_EXECUTING,
+SQL_ERROR, or SQL_INVALID_HANDLE.
+
+**SQLSTATE rows used by this contract**
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01S07 | Fractional truncation | The data returned for one or more columns was truncated. For numeric data types, the fractional part of the number was truncated. For time, timestamp, and interval data types containing a time component, the fractional portion of the time was truncated. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07006 | Restricted data type attribute violation | The data value of a column in the result set cannot be converted to the C data type specified by the argument *TargetType*. |
+| 22007 | Invalid datetime format | The character column in the result set was bound to a C date, time, or timestamp structure, and the value in the column was an invalid date, time, or timestamp, respectively. For more information, see Appendix D: Data Types. |
+| 22018 | Invalid character value for cast specification | A character column in the result set was returned to a character C buffer, and the column contained a character for which there was no representation in the character set of the buffer. The C type was an exact or approximate numeric, a datetime, or an interval data type; the SQL type of the column was a character data type; and the value in the column was not a valid literal of the bound C type. |
+| HY003 | Program type out of range | (DM) The argument *TargetType* was not a valid data type, SQL_C_DEFAULT, SQL_ARD_TYPE (in case of retrieving column data), or SQL_APD_TYPE (in case of retrieving parameter data). (DM) The argument *Col_or_Param_Num* was 0, and the argument *TargetType* was not SQL_C_BOOKMARK for a fixed-length bookmark or SQL_C_VARBOOKMARK for a variable-length bookmark. |
+
+**Argument rules (fixed targets and the 2.x identifiers)**
+
+When the driver returns fixed-length data, such as an integer or a date
+structure, the driver ignores *BufferLength* and assumes the buffer is large
+enough to hold the data. It is therefore important for the application to
+allocate a large enough buffer for fixed-length data or the driver will write
+past the end of the buffer.
+
+> In ODBC 2.*x*, applications set *TargetType* to SQL_C_DATE, SQL_C_TIME, or
+> SQL_C_TIMESTAMP to indicate that \**TargetValuePtr* is a date, time, or
+> timestamp structure. In ODBC 3.*x*, applications set *TargetType* to
+> SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, or SQL_C_TYPE_TIMESTAMP. The Driver Manager
+> makes appropriate mappings if necessary, based on the application and driver
+> version.
+
+**Length/indicator (fixed targets).** For all other data types, this is the
+length of the data after conversion; that is, it is the size of the type to
+which the data was converted.
+
+#### SQLBindCol
+
+**Returns**
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+**SQLSTATE rows used by this contract**
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 07006 | Restricted data type attribute violation | (DM) The *ColumnNumber* argument was 0, and the *TargetType* argument was not SQL_C_BOOKMARK or SQL_C_VARBOOKMARK. |
+| HY003 | Invalid application buffer type | The argument *TargetType* was neither a valid data type nor SQL_C_DEFAULT. |
+| HY090 | Invalid string or buffer length | (DM) The value specified for the argument *BufferLength* was less than 0. (DM) The driver was an ODBC 2.*x* driver, the *ColumnNumber* argument was set to 0, and the value specified for the argument *BufferLength* was not equal to 4. |
+
+**Argument rule (*TargetType*)**
+
+*TargetType* [Input] The identifier of the C data type of the
+\**TargetValuePtr* buffer. When it is retrieving data from the data source with
+**SQLFetch**, **SQLFetchScroll**, **SQLBulkOperations**, or **SQLSetPos**, the
+driver converts the data to this type; when it sends data to the data source
+with **SQLBulkOperations** or **SQLSetPos**, the driver converts the data from
+this type. For a list of valid C data types and type identifiers, see the [C
+Data Types](../appendixes/c-data-types) section in Appendix D: Data Types.
+
+#### SQL to C: Date (verbatim)
+
+The identifier for the date ODBC SQL data type is: SQL\_TYPE\_DATE
+
+| C type identifier | Test | \**TargetValuePtr* | \**StrLen\_or\_IndPtr* | SQLSTATE |
+| --- | --- | --- | --- | --- |
+| SQL\_C\_CHAR | *BufferLength* > Character byte length 11 <= *BufferLength* <= Character byte length*BufferLength* < 11 | Data Truncated data Undefined | 10 Length of data in bytes Undefined | n/a 01004 22003 |
+| SQL\_C\_WCHAR | *BufferLength* > Character length 11 <= *BufferLength* <= Character length*BufferLength* < 11 | Data Truncated data Undefined | 10 Length of data in characters Undefined | n/a 01004 22003 |
+| SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Undefined | Length of data in bytes Undefined | n/a 22003 |
+| SQL\_C\_TYPE\_DATE | None^1^ | Data | 6^3^ | n/a |
+| SQL\_C\_TYPE\_TIMESTAMP | None^1^ | Data^2^ | 16^3^ | n/a |
+
+^1^ The value of *BufferLength* is ignored for this conversion. The driver
+assumes that the size of \**TargetValuePtr* is the size of the C data type.
+
+^2^ The driver sets the time fields of the timestamp structure to zero.
+
+^3^ This is the size of the corresponding C data type.
+
+Note: For character conversions, *BufferLength* must include space for the null
+terminator. A date string is 10 characters long (yyyy-mm-dd), so *BufferLength*
+must be at least 11 bytes to avoid truncation.
+
+When the driver converts date SQL data to character C data, the resulting
+string is in the "*yyyy*-*mm*-*dd*" format. This format isn't affected by the
+Windows country/region setting.
+
+#### SQL to C: Time (verbatim)
+
+The identifier for the time ODBC SQL data type is: SQL\_TYPE\_TIME
+
+| C type identifier | Test | \**TargetValuePtr* | \**StrLen\_or\_IndPtr* | SQLSTATE |
+| --- | --- | --- | --- | --- |
+| SQL\_C\_CHAR | *BufferLength* > Character byte length*9* <= *BufferLength* <= Character byte length*BufferLength* < 9 | Data Truncated data[a] Undefined | Length of data in bytes Length of data in bytes Undefined | n/a 01004 22003 |
+| SQL\_C\_WCHAR | *BufferLength* > Character length*9* <= *BufferLength* <= Character length*BufferLength* < 9 | Data Truncated data[a] Undefined | Length of data in characters Length of data in characters Undefined | n/a 01004 22003 |
+| SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Undefined | Length of data in bytes Undefined | n/a 22003 |
+| SQL\_C\_TYPE\_TIME | None[b] | Data | 6[d] | n/a |
+| SQL\_C\_TYPE\_TIMESTAMP | None[b] | Data[c] | 16[d] | n/a |
+
+[a] The fractional seconds of the time are truncated.
+
+[b] The value of *BufferLength* is ignored for this conversion. The driver
+assumes that the size of \**TargetValuePtr* is the size of the C data type.
+
+[c] The date fields of the timestamp structure are set to the current date,
+and the fractional seconds field of the timestamp structure is set to zero.
+
+[d] This is the size of the corresponding C data type.
+
+When time SQL data is converted to character C data, the resulting string is in
+the "*hh*:*mm*:*ss*" format. This format is not affected by the Windows
+country/region setting.
+
+#### SQL to C: Timestamp (verbatim)
+
+The identifier for the timestamp ODBC SQL data type is the following:
+SQL\_TYPE\_TIMESTAMP
+
+| C type identifier | Test | \**TargetValuePtr* | \**StrLen\_or\_IndPtr* | SQLSTATE |
+| --- | --- | --- | --- | --- |
+| SQL\_C\_CHAR | *BufferLength* > Character byte length 20 <= *BufferLength* <= Character byte length*BufferLength* < 20 | Data Truncated data[b] Undefined | Length of data in bytes Length of data in bytes Undefined | n/a 01004 22003 |
+| SQL\_C\_WCHAR | *BufferLength* > Character length 20 <= *BufferLength* <= Character length*BufferLength* < 20 | Data Truncated data[b] Undefined | Length of data in characters Length of data in characters Undefined | n/a 01004 22003 |
+| SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Undefined | Length of data in bytes Undefined | n/a 22003 |
+| SQL\_C\_TYPE\_DATE | Time portion of timestamp is zero[a] Time portion of timestamp is nonzero[a] | Data Truncated data[c] | 6[f] 6[f] | n/a 01S07 |
+| SQL\_C\_TYPE\_TIME | Fractional seconds portion of timestamp is zero[a] Fractional seconds portion of timestamp is nonzero[a] | Data[d] Truncated data[d], [e] | 6[f] 6[f] | n/a 01S07 |
+| SQL\_C\_TYPE\_TIMESTAMP | Fractional seconds portion of timestamp is not truncated[a] Fractional seconds portion of timestamp is truncated[a] | Data[e] Truncated data[e] | 16[f] 16[f] | n/a 01S07 |
+
+[a] The value of *BufferLength* is ignored for this conversion. The driver
+assumes that the size of \**TargetValuePtr* is the size of the C data type.
+
+[b] The fractional seconds of the timestamp are truncated.
+
+[c] The time portion of the timestamp is truncated.
+
+[d] The date portion of the timestamp is ignored.
+
+[e] The fractional seconds portion of the timestamp is truncated.
+
+[f] This is the size of the corresponding C data type.
+
+When timestamp SQL data is converted to character C data, the resulting string
+is in the "*yyyy*-*mm*-*dd* *hh*:*mm*:*ss*[.*f...*]" format, where up to nine
+digits can be used for fractional seconds. This format is not affected by the
+Windows country/region setting. (Except for the decimal point and fractional
+seconds, the entire format must be used, regardless of the precision of the
+timestamp SQL data type.)
+
+#### C Data Types (verbatim)
+
+**C type identifier** SQL\_C\_TYPE\_DATE[c]
+
+**ODBC C typedef** SQL\_DATE\_STRUCT
+
+```
+struct tagDATE_STRUCT {
+   SQLSMALLINT year;
+   SQLUSMALLINT month;
+   SQLUSMALLINT day;
+} DATE_STRUCT;[a]
+```
+
+**C type identifier** SQL\_C\_TYPE\_TIME[c]
+
+**ODBC C typedef** SQL\_TIME\_STRUCT
+
+```
+struct tagTIME_STRUCT {
+   SQLUSMALLINT hour;
+   SQLUSMALLINT minute;
+   SQLUSMALLINT second;
+} TIME_STRUCT;[a]
+```
+
+**C type identifier** SQL\_C\_TYPE\_TIMESTAMP[c]
+
+**ODBC C typedef** SQL\_TIMESTAMP\_STRUCT
+
+```
+struct tagTIMESTAMP_STRUCT {
+   SQLSMALLINT year;
+   SQLUSMALLINT month;
+   SQLUSMALLINT day;
+   SQLUSMALLINT hour;
+   SQLUSMALLINT minute;
+   SQLUSMALLINT second;
+   SQLUINTEGER fraction;[b]
+} TIMESTAMP_STRUCT;[a]
+```
+
+[a] The values of the year, month, day, hour, minute, and second fields in the
+datetime C data types must conform to the constraints of the Gregorian
+calendar.
+
+[b] The value of the fraction field is the number of billionths of a second and
+ranges from 0 through 999,999,999 (1 less than 1 billion).
+
+[c] In ODBC 2.*x*, the C date, time, and timestamp data types are SQL\_C\_DATE,
+SQL\_C\_TIME, and SQL\_C\_TIMESTAMP.
+
+### Unit-test contract (host-local, no replay scenario)
+
+This contract extends the existing `mod tests` of
+`sdk/src/odbc/convert/to_c.rs` and `sdk/src/odbc/convert/temporal.rs`. It is
+the whole fixture: there is no `ScenarioDefinition`, no capture, and no
+`PENDING_REPLAY` entry. 9/10/11 are the same C types as 91/92/93, so every
+expected value is the one the 91/92/93 row already produces.
+
+1. **Aliasing.** For every represented source family and every conversion row,
+   `convert(value, column, 9|10|11, buffer)` equals
+   `convert(value, column, 91|92|93, buffer)`: byte-identical `TargetData`, the
+   same `warning`, and the same error SQLSTATE.
+2. **Date source (`SQL_TYPE_DATE`).** To 9: the 6-byte `DATE_STRUCT`. To 11:
+   the 16-byte `TIMESTAMP_STRUCT` with the time fields (hour, minute, second,
+   fraction) zero, no warning (SQL to C: Date footnote 2).
+3. **Time source (`SQL_TYPE_TIME`).** To 10: the 6-byte `TIME_STRUCT`; a
+   nonzero fraction is truncated with `01S07` (SQL to C: Time footnote a). To
+   11: the 16-byte `TIMESTAMP_STRUCT` with the current date and a zero
+   fraction, no warning (footnote c).
+4. **Timestamp source (`SQL_TYPE_TIMESTAMP`).** To 11: the full 16-byte
+   `TIMESTAMP_STRUCT` with the nanosecond fraction. To 9: the 6-byte
+   `DATE_STRUCT`, with `01S07` when the time portion is nonzero. To 10: the
+   6-byte `TIME_STRUCT` with the date ignored, with `01S07` when the fraction
+   is nonzero. This is the SQL to C: Timestamp table row for all three.
+5. **Text source.** A character date, time, or timestamp literal to 9/10/11
+   parses exactly like 91/92/93 (a time literal to 11 uses the current date).
+   Malformed or out-of-range text is `22007`; a valid literal of the wrong
+   temporal kind (time text to a date target, date text to a time target) is
+   `22018`, the same as 91/92/93.
+6. **Undefined pair.** A source/target pair the appendix does not define is
+   `07006` for 9/10/11 exactly as for 91/92/93: a date to `SQL_C_TIME`/10, a
+   time to `SQL_C_DATE`/9, and an exact-numeric, approximate-numeric, or bit
+   source to any of 9/10/11.
+7. **Unknown identifier.** An id outside `is_known_c_type` is still `HY003`
+   through `convert()` and at the `SQLBindCol`/`SQLGetData` validation points;
+   `is_known_c_type(9|10|11)` stays true and the set is not widened.
+8. **Fixed layout and indicator.** 9/10/11 ignore `BufferLength` (0 included)
+   and write exactly 6/6/16 bytes; the indicator is 6/6/16. `c_type_size`
+   already reports those sizes for 9/10/11, so the entrypoint's fixed-target
+   write needs no change. `SQLBindCol` binds 9/10/11 through the unchanged
+   `is_known_c_type`, and `SQLFetch`'s write-back calls the same `convert()`,
+   so the bound-fetch path inherits every row above.
+
+### Required unit tests
+
+One line per test, in the existing `mod tests` of
+`sdk/src/odbc/convert/to_c.rs` (the temporal helpers are exercised through
+`convert`):
+
+- `twodigit_date_target_aliases_type_date` — a `SQL_TYPE_DATE` value to
+  `SQL_C_DATE` equals `SQL_C_TYPE_DATE` (`e70701000f00`, 6 bytes); a
+  `SQL_TYPE_TIME` value to `SQL_C_DATE` is `07006` like target 91.
+- `twodigit_time_target_aliases_type_time` — a `SQL_TYPE_TIME` value to
+  `SQL_C_TIME` equals `SQL_C_TYPE_TIME` (`0a001e000000`); the fraction
+  123456700 gives `01S07` and the same 6 bytes as target 92; a `SQL_TYPE_DATE`
+  value to `SQL_C_TIME` is `07006` like target 92.
+- `twodigit_timestamp_target_aliases_type_timestamp` — a `SQL_TYPE_TIMESTAMP`
+  value to `SQL_C_TIMESTAMP` equals target 93 (16 bytes); a `SQL_TYPE_DATE`
+  value to 11 is the zero-time 16-byte struct; a `SQL_TYPE_TIME` value to 11
+  uses the current date and a zero fraction, equal to target 93.
+- `twodigit_targets_from_timestamp_truncate_like_type_targets` — timestamp
+  2023-01-15 10:30:00 to `SQL_C_DATE` warns `01S07` with the same 6 bytes as
+  91; timestamp 2023-01-15 10:30:00.123456789 to `SQL_C_TIME` warns `01S07`
+  with the same 6 bytes as 92; timestamp 2023-01-15 10:30:00 to
+  `SQL_C_TIMESTAMP` equals 93 with no warning.
+- `twodigit_targets_from_text_parse_like_type_targets` — VARCHAR
+  "2023-01-15" to 9, "10:30:00" to 10, and "2023-01-15 10:30:00" to 11 each
+  equal the 91/92/93 result; a malformed literal is `22007`; "10:30:00" to 9
+  and "2023-01-15" to 10 are `22018`.
+- `twodigit_targets_reject_undefined_pairs_with_07006` — date to 10, time to
+  9, and an integer, approximate-numeric, or bit source to each of 9/10/11 are
+  `07006`, exactly as the 91/92/93 counterpart is.
+- `twodigit_fixed_targets_ignore_buffer_length` — 9/10/11 with
+  `BufferLength` 0 still return 6/6/16 bytes; the indicator is 6/6/16.
+- `twodigit_identifiers_stay_known_and_outside_id_is_hy003` —
+  `is_known_c_type(9|10|11)` stays true; an id outside the set (the obsolete
+  SQL_C_LONG 4, SQL_C_SHORT 5, or the undefined 94) is `HY003` through
+  `convert`.
+
+### Expected unit-test outcomes
+
+Not replay scenarios: these are Rust `#[test]` cases. Hex is the raw fixed
+image in native little-endian order, byte-identical to the 91/92/93 result.
+
+| Unit test | Input | Target | Expected |
+|---|---|---|---|
+| `twodigit_date_target_aliases_type_date` | DATE 2023-01-15 | `SQL_C_DATE` (9) | `e70701000f00` (6 bytes), no warning |
+| same | TIME 10:30:00 | `SQL_C_DATE` (9) | SQL_ERROR/`07006`, same as 91 |
+| `twodigit_time_target_aliases_type_time` | TIME 10:30:00 | `SQL_C_TIME` (10) | `0a001e000000` (6 bytes), no warning |
+| same | TIME 10:30:00.1234567 | `SQL_C_TIME` (10) | `0a001e000000`, `01S07`, same as 92 |
+| same | DATE 2023-01-15 | `SQL_C_TIME` (10) | SQL_ERROR/`07006`, same as 92 |
+| `twodigit_timestamp_target_aliases_type_timestamp` | TIMESTAMP 2023-01-15 10:30:00 | `SQL_C_TIMESTAMP` (11) | `e70701000f000a001e00000000000000` (16 bytes) |
+| same | DATE 2023-01-15 | `SQL_C_TIMESTAMP` (11) | `e70701000f000a001e00000000000000` (16 bytes), zero time |
+| same | TIME 10:30:00 | `SQL_C_TIMESTAMP` (11) | 16 bytes with the current date and zero fraction, same as 93 |
+| `twodigit_targets_from_timestamp_truncate_like_type_targets` | TIMESTAMP 2023-01-15 10:30:00 | `SQL_C_DATE` (9) | `01S07`, `e70701000f00` |
+| same | TIMESTAMP 2023-01-15 10:30:00.123456789 | `SQL_C_TIME` (10) | `01S07`, `0a001e000000` |
+| same | TIMESTAMP 2023-01-15 10:30:00 | `SQL_C_TIMESTAMP` (11) | 16 bytes, no warning, same as 93 |
+| `twodigit_targets_from_text_parse_like_type_targets` | VARCHAR "2023-01-15" | `SQL_C_DATE` (9) | `e70701000f00`, same as 91 |
+| same | VARCHAR "10:30:00" | `SQL_C_TIME` (10) | `0a001e000000`, same as 92 |
+| same | VARCHAR "2023-01-15 10:30:00" | `SQL_C_TIMESTAMP` (11) | 16 bytes, same as 93 |
+| same | VARCHAR "not a date" | 9/10/11 | SQL_ERROR/`22007` |
+| same | VARCHAR "10:30:00" / "2023-01-15" | 9 / 10 | SQL_ERROR/`22018` |
+| `twodigit_targets_reject_undefined_pairs_with_07006` | DATE | `SQL_C_TIME` (10) | SQL_ERROR/`07006` |
+| same | TIME | `SQL_C_DATE` (9) | SQL_ERROR/`07006` |
+| same | INTEGER/DOUBLE/BIT | 9/10/11 | SQL_ERROR/`07006` |
+| `twodigit_fixed_targets_ignore_buffer_length` | DATE, `BufferLength` 0 | `SQL_C_DATE` (9) | 6 bytes; indicator 6 |
+| same | TIME, `BufferLength` 0 | `SQL_C_TIME` (10) | 6 bytes; indicator 6 |
+| same | TIMESTAMP, `BufferLength` 0 | `SQL_C_TIMESTAMP` (11) | 16 bytes; indicator 16 |
+| `twodigit_identifiers_stay_known_and_outside_id_is_hy003` | ids 9/10/11 | `is_known_c_type` | true (unchanged) |
+| same | id 4/5/94 | `convert` | SQL_ERROR/`HY003` |
+
+### Replay plan
+
+- `DriverApi` methods needed: none new; this is a converter unit test.
+- Replay test location and scenario filter: none. The SQL Server baseline
+  replay (`cargo test -p flex-odbc-test-harness -- --test-threads=1` and
+  `--replay`), the golden set pin, `REQUIRED_SCENARIOS`, the baseline JSON, the
+  CSVs, and every scenario's `replay`/`portability` classification are
+  unaffected.
+- `PENDING_REPLAY` entries this spec adds or removes: none.
+- Classification: host-local unit-test-only; no `replay`/`portability` value is
+  added because no `ScenarioDefinition` exists for this contract.
+- Validation: `cargo test -q -p flex-odbc --lib -- odbc::convert::to_c` and the
+  existing `odbc::convert::temporal` tests (PowerShell).
+- Close-out: this resolves the dated `docs/deferred.md` 2026-12-15 entry "ODBC
+  2.x C identifiers bind but the SQL-to-C output path does not alias them";
+  the architect marks it resolved. The tester does not edit `docs/deferred.md`.
+
+### Conflicts / pending
+
+- **Resolves the dated deferral.** The `docs/deferred.md` 2026-12-15 entry
+  "ODBC 2.x C identifiers bind but the SQL-to-C output path does not alias
+  them" is resolved by this slice: the output path aliases 9/10/11 to 91/92/93
+  and `is_known_c_type` is unchanged. The architect closes the entry.
+- **Identifier values come from the Windows SDK, not the page.** The C Data
+  Types footnote [c] names the ODBC 2.x C types but does not print 9/10/11 or
+  91/92/93; those values are the Windows SDK `sql.h`/`sqlext.h`/`sqlucode.h`
+  values already used by the "Fixed-target C sizes" table. The reference makes
+  them the same typedefs, so sharing the conversion rows is its intent.
+- **No capture or scenario.** The task is host-local; no SQL Server capture is
+  taken and no scenario, baseline row, golden-set change, or `PENDING_REPLAY`
+  entry is added. The replay runner has no distinct 2.x target parameter, so
+  the contract is proven by the unit tests above.
+- **`SQLBindParameter` input is out of scope.** The input matrix already
+  accepts 9/10/11; the APD/descriptor field set is owned by the lane-ordered
+  `3-sql-bind-parameter-2x-c-ids` slice. This section changes no input
+  conversion.
 
