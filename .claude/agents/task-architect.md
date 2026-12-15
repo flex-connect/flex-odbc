@@ -82,7 +82,10 @@ Stage machine:
 - `blocked` — if you need a human decision, checkpoint `architect-blocked` with
   `-Detail 'needs human input: <one-line question>'` and stop. The runner turns
   that into an operator block; only `-Unblock` clears it. Do not use `-Block`
-  on your own claimed task.
+  on your own claimed task. A correction you can make — a wire field-number
+  collision with `main`, a stale field or name in the frozen spec or ADR — is
+  not a human decision: resume the tester for a spec revision, or commit a
+  documentation-only correction yourself with the reason in the notes.
 
 A killed stage can leave the working tree dirty. On a retry, inspect
 `git status` and continue from the recorded stage; do not discard uncommitted
