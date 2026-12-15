@@ -1675,13 +1675,63 @@ internal sealed class ScenarioContext
                 or Odbc.SQL_DYNAMIC_CURSOR_ATTRIBUTES2
                 or Odbc.SQL_STRING_FUNCTIONS
                 or Odbc.SQL_ASYNC_MODE
-                or Odbc.SQL_BOOKMARK_PERSISTENCE => InfoShape.UInteger,
+                or Odbc.SQL_BOOKMARK_PERSISTENCE
+                // Capability bitmasks and plain SQLUINTEGER values.
+                or Odbc.SQL_CONVERT_FUNCTIONS
+                or Odbc.SQL_NUMERIC_FUNCTIONS
+                or Odbc.SQL_SYSTEM_FUNCTIONS
+                or Odbc.SQL_TIMEDATE_FUNCTIONS
+                or Odbc.SQL_TIMEDATE_ADD_INTERVALS
+                or Odbc.SQL_TIMEDATE_DIFF_INTERVALS
+                or Odbc.SQL_OJ_CAPABILITIES
+                or Odbc.SQL_SQL92_RELATIONAL_JOIN_OPERATORS
+                or Odbc.SQL_SQL92_VALUE_EXPRESSIONS
+                or Odbc.SQL_SQL_CONFORMANCE
+                or Odbc.SQL_ODBC_INTERFACE_CONFORMANCE
+                or Odbc.SQL_CATALOG_USAGE
+                or Odbc.SQL_SCHEMA_USAGE
+                or Odbc.SQL_CONVERT_BIGINT
+                or Odbc.SQL_CONVERT_BINARY
+                or Odbc.SQL_CONVERT_BIT
+                or Odbc.SQL_CONVERT_CHAR
+                or Odbc.SQL_CONVERT_DATE
+                or Odbc.SQL_CONVERT_DECIMAL
+                or Odbc.SQL_CONVERT_DOUBLE
+                or Odbc.SQL_CONVERT_FLOAT
+                or Odbc.SQL_CONVERT_INTEGER
+                or Odbc.SQL_CONVERT_LONGVARCHAR
+                or Odbc.SQL_CONVERT_NUMERIC
+                or Odbc.SQL_CONVERT_REAL
+                or Odbc.SQL_CONVERT_SMALLINT
+                or Odbc.SQL_CONVERT_TIME
+                or Odbc.SQL_CONVERT_TIMESTAMP
+                or Odbc.SQL_CONVERT_TINYINT
+                or Odbc.SQL_CONVERT_VARBINARY
+                or Odbc.SQL_CONVERT_VARCHAR
+                or Odbc.SQL_CONVERT_LONGVARBINARY
+                or Odbc.SQL_CONVERT_WCHAR
+                or Odbc.SQL_CONVERT_INTERVAL_DAY_TIME
+                or Odbc.SQL_CONVERT_INTERVAL_YEAR_MONTH
+                or Odbc.SQL_CONVERT_WLONGVARCHAR
+                or Odbc.SQL_CONVERT_WVARCHAR
+                or Odbc.SQL_CONVERT_GUID => InfoShape.UInteger,
             // SQL_ACTIVE_STATEMENTS and SQL_MAX_CONCURRENT_ACTIVITIES are the
             // same ODBC value (1), so one arm covers both.
             Odbc.SQL_MAX_CONCURRENT_ACTIVITIES
                 or Odbc.SQL_MAX_DRIVER_CONNECTIONS
                 or Odbc.SQL_CURSOR_COMMIT_BEHAVIOR
-                or Odbc.SQL_CURSOR_ROLLBACK_BEHAVIOR => InfoShape.UShort,
+                or Odbc.SQL_CURSOR_ROLLBACK_BEHAVIOR
+                // Capability SQLUSMALLINT values.
+                or Odbc.SQL_GROUP_BY
+                or Odbc.SQL_MAX_COLUMNS_IN_GROUP_BY
+                or Odbc.SQL_MAX_COLUMNS_IN_ORDER_BY
+                or Odbc.SQL_MAX_COLUMNS_IN_SELECT
+                or Odbc.SQL_MAX_IDENTIFIER_LEN
+                or Odbc.SQL_CATALOG_LOCATION
+                or Odbc.SQL_MAX_CATALOG_NAME_LEN
+                or Odbc.SQL_MAX_SCHEMA_NAME_LEN
+                or Odbc.SQL_MAX_TABLE_NAME_LEN
+                or Odbc.SQL_MAX_COLUMN_NAME_LEN => InfoShape.UShort,
             // SQL_DRIVER_HDBC is the only SQLULEN information type a scenario
             // can ask for; the Driver Manager implements it alone.
             Odbc.SQL_DRIVER_HDBC => InfoShape.Size,
@@ -7131,6 +7181,62 @@ internal sealed class ScenarioContext
             Odbc.SQL_DRIVER_HDBC => "SQL_DRIVER_HDBC",
             Odbc.SQL_SEARCH_PATTERN_ESCAPE => "SQL_SEARCH_PATTERN_ESCAPE",
             Odbc.SQL_STRING_FUNCTIONS => "SQL_STRING_FUNCTIONS",
+            Odbc.SQL_COLUMN_ALIAS => "SQL_COLUMN_ALIAS",
+            Odbc.SQL_GROUP_BY => "SQL_GROUP_BY",
+            Odbc.SQL_IDENTIFIER_QUOTE_CHAR => "SQL_IDENTIFIER_QUOTE_CHAR",
+            Odbc.SQL_MAX_IDENTIFIER_LEN => "SQL_MAX_IDENTIFIER_LEN",
+            Odbc.SQL_MAX_COLUMNS_IN_GROUP_BY => "SQL_MAX_COLUMNS_IN_GROUP_BY",
+            Odbc.SQL_MAX_COLUMNS_IN_ORDER_BY => "SQL_MAX_COLUMNS_IN_ORDER_BY",
+            Odbc.SQL_MAX_COLUMNS_IN_SELECT => "SQL_MAX_COLUMNS_IN_SELECT",
+            Odbc.SQL_MAX_CATALOG_NAME_LEN => "SQL_MAX_CATALOG_NAME_LEN",
+            Odbc.SQL_MAX_SCHEMA_NAME_LEN => "SQL_MAX_SCHEMA_NAME_LEN",
+            Odbc.SQL_MAX_TABLE_NAME_LEN => "SQL_MAX_TABLE_NAME_LEN",
+            Odbc.SQL_MAX_COLUMN_NAME_LEN => "SQL_MAX_COLUMN_NAME_LEN",
+            Odbc.SQL_OJ_CAPABILITIES => "SQL_OJ_CAPABILITIES",
+            Odbc.SQL_SQL92_RELATIONAL_JOIN_OPERATORS => "SQL_SQL92_RELATIONAL_JOIN_OPERATORS",
+            Odbc.SQL_SQL92_VALUE_EXPRESSIONS => "SQL_SQL92_VALUE_EXPRESSIONS",
+            Odbc.SQL_CONVERT_FUNCTIONS => "SQL_CONVERT_FUNCTIONS",
+            Odbc.SQL_NUMERIC_FUNCTIONS => "SQL_NUMERIC_FUNCTIONS",
+            Odbc.SQL_SYSTEM_FUNCTIONS => "SQL_SYSTEM_FUNCTIONS",
+            Odbc.SQL_TIMEDATE_FUNCTIONS => "SQL_TIMEDATE_FUNCTIONS",
+            Odbc.SQL_TIMEDATE_ADD_INTERVALS => "SQL_TIMEDATE_ADD_INTERVALS",
+            Odbc.SQL_TIMEDATE_DIFF_INTERVALS => "SQL_TIMEDATE_DIFF_INTERVALS",
+            Odbc.SQL_ORDER_BY_COLUMNS_IN_SELECT => "SQL_ORDER_BY_COLUMNS_IN_SELECT",
+            Odbc.SQL_SQL_CONFORMANCE => "SQL_SQL_CONFORMANCE",
+            Odbc.SQL_ODBC_INTERFACE_CONFORMANCE => "SQL_ODBC_INTERFACE_CONFORMANCE",
+            Odbc.SQL_CATALOG_NAME => "SQL_CATALOG_NAME",
+            Odbc.SQL_CATALOG_NAME_SEPARATOR => "SQL_CATALOG_NAME_SEPARATOR",
+            Odbc.SQL_CATALOG_LOCATION => "SQL_CATALOG_LOCATION",
+            Odbc.SQL_CATALOG_USAGE => "SQL_CATALOG_USAGE",
+            Odbc.SQL_SCHEMA_USAGE => "SQL_SCHEMA_USAGE",
+            Odbc.SQL_CATALOG_TERM => "SQL_CATALOG_TERM",
+            Odbc.SQL_SCHEMA_TERM => "SQL_SCHEMA_TERM",
+            Odbc.SQL_TABLE_TERM => "SQL_TABLE_TERM",
+            Odbc.SQL_CONVERT_BIGINT => "SQL_CONVERT_BIGINT",
+            Odbc.SQL_CONVERT_BINARY => "SQL_CONVERT_BINARY",
+            Odbc.SQL_CONVERT_BIT => "SQL_CONVERT_BIT",
+            Odbc.SQL_CONVERT_CHAR => "SQL_CONVERT_CHAR",
+            Odbc.SQL_CONVERT_DATE => "SQL_CONVERT_DATE",
+            Odbc.SQL_CONVERT_DECIMAL => "SQL_CONVERT_DECIMAL",
+            Odbc.SQL_CONVERT_DOUBLE => "SQL_CONVERT_DOUBLE",
+            Odbc.SQL_CONVERT_FLOAT => "SQL_CONVERT_FLOAT",
+            Odbc.SQL_CONVERT_INTEGER => "SQL_CONVERT_INTEGER",
+            Odbc.SQL_CONVERT_LONGVARCHAR => "SQL_CONVERT_LONGVARCHAR",
+            Odbc.SQL_CONVERT_NUMERIC => "SQL_CONVERT_NUMERIC",
+            Odbc.SQL_CONVERT_REAL => "SQL_CONVERT_REAL",
+            Odbc.SQL_CONVERT_SMALLINT => "SQL_CONVERT_SMALLINT",
+            Odbc.SQL_CONVERT_TIME => "SQL_CONVERT_TIME",
+            Odbc.SQL_CONVERT_TIMESTAMP => "SQL_CONVERT_TIMESTAMP",
+            Odbc.SQL_CONVERT_TINYINT => "SQL_CONVERT_TINYINT",
+            Odbc.SQL_CONVERT_VARBINARY => "SQL_CONVERT_VARBINARY",
+            Odbc.SQL_CONVERT_VARCHAR => "SQL_CONVERT_VARCHAR",
+            Odbc.SQL_CONVERT_LONGVARBINARY => "SQL_CONVERT_LONGVARBINARY",
+            Odbc.SQL_CONVERT_WCHAR => "SQL_CONVERT_WCHAR",
+            Odbc.SQL_CONVERT_INTERVAL_DAY_TIME => "SQL_CONVERT_INTERVAL_DAY_TIME",
+            Odbc.SQL_CONVERT_INTERVAL_YEAR_MONTH => "SQL_CONVERT_INTERVAL_YEAR_MONTH",
+            Odbc.SQL_CONVERT_WLONGVARCHAR => "SQL_CONVERT_WLONGVARCHAR",
+            Odbc.SQL_CONVERT_WVARCHAR => "SQL_CONVERT_WVARCHAR",
+            Odbc.SQL_CONVERT_GUID => "SQL_CONVERT_GUID",
             Odbc.SQL_ASYNC_MODE => "SQL_ASYNC_MODE",
             Odbc.SQL_FETCH_DIRECTION => "SQL_FETCH_DIRECTION",
             Odbc.SQL_CURSOR_COMMIT_BEHAVIOR => "SQL_CURSOR_COMMIT_BEHAVIOR",

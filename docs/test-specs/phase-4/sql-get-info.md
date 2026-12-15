@@ -189,6 +189,92 @@ See "Reference-derived rules".
 > are in the range of information types reserved for driver-specific use but
 > are not supported by the driver.
 
+### Capability information types (verbatim)
+
+The capability slice reuses the page's Returns, SQLSTATE, and default-value
+text quoted above. The rows below are verbatim from the same page's
+"Information Types" table (Information Type | ODBC Version | Description).
+
+> SQL\_GROUP\_BY | 2.0 | An SQLUSMALLINT value that specifies the relationship between the columns in the **GROUP BY** clause and the nonaggregated columns in the select list:SQL\_GB\_COLLATE = A **COLLATE** clause can be specified at the end of each grouping column. (ODBC 3.0)SQL\_GB\_NOT\_SUPPORTED = **GROUP BY** clauses are not supported. (ODBC 2.0)SQL\_GB\_GROUP\_BY\_EQUALS\_SELECT = The **GROUP BY** clause must contain all nonaggregated columns in the select list. It cannot contain any other columns. For example, **SELECT DEPT, MAX(SALARY) FROM EMPLOYEE GROUP BY DEPT**. (ODBC 2.0)SQL\_GB\_GROUP\_BY\_CONTAINS\_SELECT = The **GROUP BY** clause must contain all nonaggregated columns in the select list. It can contain columns that are not in the select list. For example, **SELECT DEPT, MAX(SALARY) FROM EMPLOYEE GROUP BY DEPT, AGE**. (ODBC 2.0)SQL\_GB\_NO\_RELATION = The columns in the **GROUP BY** clause and the select list are not related. The meaning of nongrouped, nonaggregated columns in the select list is data source-dependent. For example, **SELECT DEPT, SALARY FROM EMPLOYEE GROUP BY DEPT, AGE**. (ODBC 2.0)A SQL-92 Entry level-conformant driver will always return the SQL\_GB\_GROUP\_BY\_EQUALS\_SELECT option as supported. A SQL-92 Full level-conformant driver will always return the SQL\_GB\_COLLATE option as supported. If none of the options are supported, the **GROUP BY** clause is not supported by the data source.
+
+> SQL\_MAX\_COLUMNS\_IN\_GROUP\_BY | 2.0 | An SQLUSMALLINT value that specifies the maximum number of columns allowed in a **GROUP BY** clause. If there is no specified limit or the limit is unknown, this value is set to zero.An FIPS Entry level-conformant driver will return at least 6. An FIPS Intermediate level-conformant driver will return at least 15.
+
+> SQL\_MAX\_COLUMNS\_IN\_ORDER\_BY | 2.0 | An SQLUSMALLINT value that specifies the maximum number of columns allowed in an **ORDER BY** clause. If there is no specified limit or the limit is unknown, this value is set to zero.An FIPS Entry level-conformant driver will return at least 6. An FIPS Intermediate level-conformant driver will return at least 15.
+
+> SQL\_MAX\_COLUMNS\_IN\_SELECT | 2.0 | An SQLUSMALLINT value that specifies the maximum number of columns allowed in a select list. If there is no specified limit or the limit is unknown, this value is set to zero.An FIPS Entry level-conformant driver will return at least 100. An FIPS Intermediate level-conformant driver will return at least 250.
+
+> SQL\_OJ\_CAPABILITIES | 2.01 | An SQLUINTEGER bitmask enumerating the types of outer joins supported by the driver and data source. The following bitmasks are used to determine which types are supported:SQL\_OJ\_LEFT = Left outer joins are supported.SQL\_OJ\_RIGHT = Right outer joins are supported.SQL\_OJ\_FULL = Full outer joins are supported.SQL\_OJ\_NESTED = Nested outer joins are supported.SQL\_OJ\_NOT\_ORDERED = The column names in the ON clause of the outer join do not have to be in the same order as their respective table names in the **OUTER JOIN** clause.SQL\_OJ\_INNER = The inner table (the right table in a left outer join or the left table in a right outer join) can also be used in an inner join. This does not apply to full outer joins, which do not have an inner table.SQL\_OJ\_ALL\_COMPARISON\_OPS = The comparison operator in the ON clause can be any of the ODBC comparison operators. If this bit is not set, only the equals (=) comparison operator can be used in outer joins.If none of these options is returned as supported, no outer join clause is supported.For information about the support of relational join operators in a SELECT statement, as defined by SQL-92, see SQL\_SQL92\_RELATIONAL\_JOIN\_OPERATORS.
+
+> SQL\_COLUMN\_ALIAS | 2.0 | A character string: "Y" if the data source supports column aliases; otherwise, "N".A column alias is an alternative name that can be specified for a column in the select list by using an AS clause. A SQL-92 Entry level-conformant driver will always return "Y".
+
+> SQL\_MAX\_IDENTIFIER\_LEN | 3.0 | An SQLUSMALLINT that indicates the maximum size in characters that the data source supports for user-defined names.An FIPS Entry level-conformant driver will return at least 18. An FIPS Intermediate level-conformant driver will return at least 128.
+
+> SQL\_IDENTIFIER\_QUOTE\_CHAR | 1.0 | The character string that is used as the starting and ending delimiter of a quoted (delimited) identifier in SQL statements. (Identifiers passed as arguments to ODBC functions do not have to be quoted.) If the data source does not support quoted identifiers, a blank is returned.This character string can also be used for quoting catalog function arguments when the connection attribute SQL\_ATTR\_METADATA\_ID is set to SQL\_TRUE.Because the identifier quote character in SQL-92 is the double quotation mark ("), a driver that conforms strictly to SQL-92 will always return the double quotation mark character.
+
+> SQL\_CONVERT\_FUNCTIONS | 1.0 | An SQLUINTEGER bitmask enumerating the scalar conversion functions supported by the driver and associated data source.The following bitmask is used to determine which conversion functions are supported:SQL\_FN\_CVT\_CASTSQL\_FN\_CVT\_CONVERT
+
+> SQL\_CONVERT\_BIGINTSQL\_CONVERT\_BINARYSQL\_CONVERT\_BITSQL\_CONVERT\_CHARSQL\_CONVERT\_GUIDSQL\_CONVERT\_DATESQL\_CONVERT\_DECIMALSQL\_CONVERT\_DOUBLESQL\_CONVERT\_FLOATSQL\_CONVERT\_INTEGERSQL\_CONVERT\_INTERVAL\_YEAR\_MONTHSQL\_CONVERT\_INTERVAL\_DAY\_TIMESQL\_CONVERT\_LONGVARBINARYSQL\_CONVERT\_LONGVARCHARSQL\_CONVERT\_NUMERICSQL\_CONVERT\_REALSQL\_CONVERT\_SMALLINTSQL\_CONVERT\_TIMESQL\_CONVERT\_TIMESTAMPSQL\_CONVERT\_TINYINTSQL\_CONVERT\_VARBINARYSQL\_CONVERT\_VARCHAR | 1.0 | An SQLUINTEGER bitmask. The bitmask indicates the conversions supported by the data source with the **CONVERT** scalar function for data of the type named in the *InfoType*. If the bitmask equals zero, the data source does not support any conversions from data of the named type, including conversion to the same data type.For example, to determine if a data source supports the conversion of SQL\_INTEGER data to the SQL\_BIGINT data type, an application calls **SQLGetInfo** with the *InfoType* of SQL\_CONVERT\_INTEGER. The application performs an **AND** operation with the returned bitmask and SQL\_CVT\_BIGINT. If the resulting value is nonzero, the conversion is supported.The following bitmasks are used to determine which conversions are supported:SQL\_CVT\_BIGINT (ODBC 1.0)SQL\_CVT\_BINARY (ODBC 1.0)SQL\_CVT\_BIT (ODBC 1.0)SQL\_CVT\_GUID (ODBC 3.5)SQL\_CVT\_CHAR (ODBC 1.0)SQL\_CVT\_DATE (ODBC 1.0)SQL\_CVT\_DECIMAL (ODBC 1.0)SQL\_CVT\_DOUBLE (ODBC 1.0)SQL\_CVT\_FLOAT (ODBC 1.0)SQL\_CVT\_INTEGER (ODBC 1.0)SQL\_CVT\_INTERVAL\_YEAR\_MONTH (ODBC 3.0)SQL\_CVT\_INTERVAL\_DAY\_TIME (ODBC 3.0)SQL\_CVT\_LONGVARBINARY (ODBC 1.0)SQL\_CVT\_LONGVARCHAR (ODBC 1.0)SQL\_CVT\_NUMERIC (ODBC 1.0)SQL\_CVT\_REAL (ODBC 1.0)SQL\_CVT\_SMALLINT (ODBC 1.0)SQL\_CVT\_TIME (ODBC 1.0)SQL\_CVT\_TIMESTAMP (ODBC 1.0)SQL\_CVT\_TINYINT (ODBC 1.0)SQL\_CVT\_VARBINARY (ODBC 1.0)SQL\_CVT\_VARCHAR (ODBC 1.0)
+
+The page's "Conversion Information" prose (verbatim):
+
+> The following values of the *InfoType* argument return a list of the SQL data types to which the data source can convert the specified SQL data type with the **CONVERT** scalar function:
+
+> SQL\_CONVERT\_BIGINT SQL\_CONVERT\_BINARY SQL\_CONVERT\_BIT SQL\_CONVERT\_CHAR SQL\_CONVERT\_DATE SQL\_CONVERT\_DECIMAL SQL\_CONVERT\_DOUBLE SQL\_CONVERT\_FLOAT SQL\_CONVERT\_INTEGER SQL\_CONVERT\_INTERVAL\_DAY\_TIME SQL\_CONVERT\_INTERVAL\_YEAR\_MONTH
+
+> SQL\_CONVERT\_LONGVARBINARY SQL\_CONVERT\_LONGVARCHAR SQL\_CONVERT\_NUMERIC SQL\_CONVERT\_REAL SQL\_CONVERT\_SMALLINT SQL\_CONVERT\_TIME SQL\_CONVERT\_TIMESTAMP SQL\_CONVERT\_TINYINT SQL\_CONVERT\_VARBINARY SQL\_CONVERT\_VARCHAR
+
+> SQL\_NUMERIC\_FUNCTIONS | 1.0 | Note: The information type was introduced in ODBC 1.0; each bitmask is labeled with the version in which it was introduced.An SQLUINTEGER bitmask enumerating the scalar numeric functions supported by the driver and associated data source.The following bitmasks are used to determine which numeric functions are supported:SQL\_FN\_NUM\_ABS (ODBC 1.0)SQL\_FN\_NUM\_ACOS (ODBC 1.0)SQL\_FN\_NUM\_ASIN (ODBC 1.0)SQL\_FN\_NUM\_ATAN (ODBC 1.0)SQL\_FN\_NUM\_ATAN2 (ODBC 1.0)SQL\_FN\_NUM\_CEILING (ODBC 1.0)SQL\_FN\_NUM\_COS (ODBC 1.0)SQL\_FN\_NUM\_COT (ODBC 1.0)SQL\_FN\_NUM\_DEGREES (ODBC 2.0)SQL\_FN\_NUM\_EXP (ODBC 1.0)SQL\_FN\_NUM\_FLOOR (ODBC 1.0)SQL\_FN\_NUM\_LOG (ODBC 1.0)SQL\_FN\_NUM\_LOG10 (ODBC 2.0)SQL\_FN\_NUM\_MOD (ODBC 1.0)SQL\_FN\_NUM\_PI (ODBC 1.0)SQL\_FN\_NUM\_POWER (ODBC 2.0)SQL\_FN\_NUM\_RADIANS (ODBC 2.0)SQL\_FN\_NUM\_RAND (ODBC 1.0)SQL\_FN\_NUM\_ROUND (ODBC 2.0)SQL\_FN\_NUM\_SIGN (ODBC 1.0)SQL\_FN\_NUM\_SIN (ODBC 1.0)SQL\_FN\_NUM\_SQRT (ODBC 1.0)SQL\_FN\_NUM\_TAN (ODBC 1.0)SQL\_FN\_NUM\_TRUNCATE (ODBC 2.0)
+
+> SQL\_STRING\_FUNCTIONS | 1.0 | Note: The information type was introduced in ODBC 1.0; each bitmask is labeled with the version in which it was introduced.An SQLUINTEGER bitmask enumerating the scalar string functions supported by the driver and associated data source.The following bitmasks are used to determine which string functions are supported:SQL\_FN\_STR\_ASCII (ODBC 1.0)SQL\_FN\_STR\_BIT\_LENGTH (ODBC 3.0)SQL\_FN\_STR\_CHAR (ODBC 1.0)SQL\_FN\_STR\_CHAR\_LENGTH (ODBC 3.0)SQL\_FN\_STR\_CHARACTER\_LENGTH (ODBC 3.0)SQL\_FN\_STR\_CONCAT (ODBC 1.0)SQL\_FN\_STR\_DIFFERENCE (ODBC 2.0)SQL\_FN\_STR\_INSERT (ODBC 1.0)SQL\_FN\_STR\_LCASE (ODBC 1.0)SQL\_FN\_STR\_LEFT (ODBC 1.0)SQL\_FN\_STR\_LENGTH (ODBC 1.0)SQL\_FN\_STR\_LOCATE (ODBC 1.0)SQL\_FN\_STR\_LTRIM (ODBC 1.0)SQL\_FN\_STR\_OCTET\_LENGTH (ODBC 3.0)SQL\_FN\_STR\_POSITION (ODBC 3.0)SQL\_FN\_STR\_REPEAT (ODBC 1.0)SQL\_FN\_STR\_REPLACE (ODBC 1.0)SQL\_FN\_STR\_RIGHT (ODBC 1.0)SQL\_FN\_STR\_RTRIM (ODBC 1.0)SQL\_FN\_STR\_SOUNDEX (ODBC 2.0)SQL\_FN\_STR\_SPACE (ODBC 2.0)SQL\_FN\_STR\_SUBSTRING (ODBC 1.0)SQL\_FN\_STR\_UCASE (ODBC 1.0)If an application can call the **LOCATE** scalar function with the *string\_exp1*, *string\_exp2*, and *start* arguments, the driver returns the SQL\_FN\_STR\_LOCATE bitmask. If an application can call the LOCATE scalar function with only the *string\_exp1* and *string\_exp2* arguments, the driver returns the SQL\_FN\_STR\_LOCATE\_2 bitmask. Drivers that fully support the **LOCATE** scalar function return both bitmasks.(For more information, see [String Functions](../appendixes/string-functions) in Appendix E, "Scalar Functions.")
+
+> SQL\_SYSTEM\_FUNCTIONS | 1.0 | An SQLUINTEGER bitmask enumerating the scalar system functions supported by the driver and associated data source.The following bitmasks are used to determine which system functions are supported:SQL\_FN\_SYS\_DBNAMESQL\_FN\_SYS\_IFNULLSQL\_FN\_SYS\_USERNAME
+
+> SQL\_TIMEDATE\_FUNCTIONS | 1.0 | Note: The information type was introduced in ODBC 1.0; each bitmask is labeled with the version in which it was introduced.An SQLUINTEGER bitmask enumerating the scalar date and time functions supported by the driver and associated data source.The following bitmasks are used to determine which date and time functions are supported:SQL\_FN\_TD\_CURRENT\_DATE (ODBC 3.0)SQL\_FN\_TD\_CURRENT\_TIME (ODBC 3.0)SQL\_FN\_TD\_CURRENT\_TIMESTAMP (ODBC 3.0)SQL\_FN\_TD\_CURDATE (ODBC 1.0)SQL\_FN\_TD\_CURTIME (ODBC 1.0)SQL\_FN\_TD\_DAYNAME (ODBC 2.0)SQL\_FN\_TD\_DAYOFMONTH (ODBC 1.0)SQL\_FN\_TD\_DAYOFWEEK (ODBC 1.0)SQL\_FN\_TD\_DAYOFYEAR (ODBC 1.0)SQL\_FN\_TD\_EXTRACT (ODBC 3.0)SQL\_FN\_TD\_HOUR (ODBC 1.0)SQL\_FN\_TD\_MINUTE (ODBC 1.0)SQL\_FN\_TD\_MONTH (ODBC 1.0)SQL\_FN\_TD\_MONTHNAME (ODBC 2.0)SQL\_FN\_TD\_NOW (ODBC 1.0)SQL\_FN\_TD\_QUARTER (ODBC 1.0)SQL\_FN\_TD\_SECOND (ODBC 1.0)SQL\_FN\_TD\_TIMESTAMPADD (ODBC 2.0)SQL\_FN\_TD\_TIMESTAMPDIFF (ODBC 2.0)SQL\_FN\_TD\_WEEK (ODBC 1.0)SQL\_FN\_TD\_YEAR (ODBC 1.0)
+
+> SQL\_TIMEDATE\_ADD\_INTERVALS | 2.0 | An SQLUINTEGER bitmask enumerating the timestamp intervals supported by the driver and associated data source for the TIMESTAMPADD scalar function.The following bitmasks are used to determine which intervals are supported:SQL\_FN\_TSI\_FRAC\_SECONDSQL\_FN\_TSI\_SECONDSQL\_FN\_TSI\_MINUTESQL\_FN\_TSI\_HOURSQL\_FN\_TSI\_DAYSQL\_FN\_TSI\_WEEKSQL\_FN\_TSI\_MONTHSQL\_FN\_TSI\_QUARTERSQL\_FN\_TSI\_YEARAn FIPS Transitional level-conformant driver will always return a bitmask in which all of these bits are set.
+
+> SQL\_TIMEDATE\_DIFF\_INTERVALS | 2.0 | An SQLUINTEGER bitmask enumerating the timestamp intervals supported by the driver and associated data source for the TIMESTAMPDIFF scalar function.The following bitmasks are used to determine which intervals are supported:SQL\_FN\_TSI\_FRAC\_SECONDSQL\_FN\_TSI\_SECONDSQL\_FN\_TSI\_MINUTESQL\_FN\_TSI\_HOURSQL\_FN\_TSI\_DAYSQL\_FN\_TSI\_WEEKSQL\_FN\_TSI\_MONTHSQL\_FN\_TSI\_QUARTERSQL\_FN\_TSI\_YEARAn FIPS Transitional level-conformant driver will always return a bitmask in which all of these bits are set.
+
+> SQL\_ORDER\_BY\_COLUMNS\_IN\_SELECT | 2.0 | A character string: "Y" if the columns in the **ORDER BY** clause must be in the select list; otherwise, "N".
+
+> SQL\_SQL\_CONFORMANCE | 3.0 | An SQLUINTEGER value that indicates the level of SQL-92 supported by the driver:SQL\_SC\_SQL92\_ENTRY = Entry level SQL-92 compliant.SQL\_SC\_FIPS127\_2\_TRANSITIONAL = FIPS 127-2 transitional level compliant.SQL\_SC\_SQL92\_FULL = Full level SQL-92 compliant.SQL\_SC\_ SQL92\_INTERMEDIATE = Intermediate level SQL-92 compliant.
+
+> SQL\_ODBC\_INTERFACE\_CONFORMANCE | 3.0 | An SQLUINTEGER value that indicates the level of the ODBC 3\*.x\* interface that the driver complies with.SQL\_OIC\_CORE: The minimum level that all ODBC drivers are expected to comply with. This level includes basic interface elements such as connection functions, functions for preparing and executing a SQL statement, basic result set metadata functions, basic catalog functions, and so on.SQL\_OIC\_LEVEL1: A level including the core standards compliance level functionality, plus scrollable cursors, bookmarks, positioned updates and deletes, and so on.SQL\_OIC\_LEVEL2: A level including level 1 standards compliance level functionality, plus advanced features such as sensitive cursors; update, delete, and refresh by bookmarks; stored procedure support; catalog functions for primary and foreign keys; multi-catalog support; and so on.For more information, see [Interface Conformance Levels](../develop-app/interface-conformance-levels).
+
+> SQL\_CATALOG\_NAME | 3.0 | A character string: "Y" if the server supports catalog names, or "N" if it does not.A SQL-92 Full level-conformant driver will always return "Y".
+
+> SQL\_CATALOG\_NAME\_SEPARATOR | 1.0 | A character string: the character or characters that the data source defines as the separator between a catalog name and the qualified name element that follows or precedes it.An empty string is returned if catalogs are not supported by the data source. To determine whether catalogs are supported, an application calls **SQLGetInfo** with the SQL\_CATALOG\_NAME information type. A SQL-92 Full level-conformant driver will always return ".".This *InfoType* has been renamed for ODBC 3.0 from the ODBC 2.0 *InfoType* SQL\_QUALIFIER\_NAME\_SEPARATOR.
+
+> SQL\_CATALOG\_LOCATION | 2.0 | An SQLUSMALLINT value that indicates the position of the catalog in a qualified table name:SQL\_CL\_STARTSQL\_CL\_ENDFor example, an Xbase driver returns SQL\_CL\_START because the directory (catalog) name is at the start of the table name, as in \EMPDATA\EMP.DBF. An ORACLE Server driver returns SQL\_CL\_END because the catalog is at the end of the table name, as in ADMIN.EMP@EMPDATA.A SQL-92 Full level-conformant driver will always return SQL\_CL\_START. A value of 0 is returned if catalogs are not supported by the data source. To determine whether catalogs are supported, an application calls **SQLGetInfo** with the SQL\_CATALOG\_NAME information type.This *InfoType* has been renamed for ODBC 3.0 from the ODBC 2.0 *InfoType* SQL\_QUALIFIER\_LOCATION.
+
+> SQL\_CATALOG\_USAGE | 2.0 | An SQLUINTEGER bitmask enumerating the statements in which catalogs can be used.The following bitmasks are used to determine where catalogs can be used:SQL\_CU\_DML\_STATEMENTS = Catalogs are supported in all Data Manipulation Language statements: **SELECT**, **INSERT**, **UPDATE**, **DELETE**, and if supported, **SELECT FOR UPDATE** and positioned update and delete statements.SQL\_CU\_PROCEDURE\_INVOCATION = Catalogs are supported in the ODBC procedure invocation statement.SQL\_CU\_TABLE\_DEFINITION = Catalogs are supported in all table definition statements: **CREATE TABLE**, **CREATE VIEW**, **ALTER TABLE**, **DROP TABLE**, and **DROP VIEW**.SQL\_CU\_INDEX\_DEFINITION = Catalogs are supported in all index definition statements: **CREATE INDEX** and **DROP INDEX**.SQL\_CU\_PRIVILEGE\_DEFINITION = Catalogs are supported in all privilege definition statements: **GRANT** and **REVOKE**.A value of 0 is returned if catalogs are not supported by the data source. To determine whether catalogs are supported, an application calls **SQLGetInfo** with the SQL\_CATALOG\_NAME information type. A SQL-92 Full level-conformant driver will always return a bitmask with all of these bits set.This *InfoType* has been renamed for ODBC 3.0 from the ODBC 2.0 *InfoType* SQL\_QUALIFIER\_USAGE.
+
+> SQL\_SCHEMA\_USAGE | 2.0 | An SQLUINTEGER bitmask enumerating the statements in which schemas can be used.The following bitmasks are used to determine where schemas can be used:SQL\_SU\_DML\_STATEMENTS = Schemas are supported in all Data Manipulation Language statements: **SELECT**, **INSERT**, **UPDATE**, **DELETE**, and if supported, **SELECT FOR UPDATE** and positioned update and delete statements.SQL\_SU\_PROCEDURE\_INVOCATION = Schemas are supported in the ODBC procedure invocation statement.SQL\_SU\_TABLE\_DEFINITION = Schemas are supported in all table definition statements: **CREATE TABLE**, **CREATE VIEW**, **ALTER TABLE**, **DROP TABLE**, and **DROP VIEW**.SQL\_SU\_INDEX\_DEFINITION = Schemas are supported in all index definition statements: **CREATE INDEX** and **DROP INDEX**.SQL\_SU\_PRIVILEGE\_DEFINITION = Schemas are supported in all privilege definition statements: **GRANT** and **REVOKE**.A SQL-92 Entry level-conformant driver will always return the SQL\_SU\_DML\_STATEMENTS, SQL\_SU\_TABLE\_DEFINITION, and SQL\_SU\_PRIVILEGE\_DEFINITION options, as supported.This *InfoType* has been renamed for ODBC 3.0 from the ODBC 2.0 *InfoType* SQL\_OWNER\_USAGE.
+
+> SQL\_MAX\_CATALOG\_NAME\_LEN | 1.0 | An SQLUSMALLINT value that specifies the maximum length of a catalog name in the data source. If there is no maximum length or the length is unknown, this value is set to zero.An FIPS Full level-conformant driver will return at least 128.This *InfoType* has been renamed for ODBC 3.0 from the ODBC 2.0 *InfoType* SQL\_MAX\_QUALIFIER\_NAME\_LEN.
+
+> SQL\_MAX\_SCHEMA\_NAME\_LEN | 1.0 | An SQLUSMALLINT value that specifies the maximum length of a schema name in the data source. If there is no maximum length or the length is unknown, this value is set to zero.An FIPS Entry level-conformant driver will return at least 18. An FIPS Intermediate level-conformant driver will return at least 128.This *InfoType* has been renamed for ODBC 3.0 from the ODBC 2.0 *InfoType* SQL\_MAX\_OWNER\_NAME\_LEN.
+
+> SQL\_MAX\_TABLE\_NAME\_LEN | 1.0 | An SQLUSMALLINT value that specifies the maximum length of a table name in the data source. If there is no maximum length or the length is unknown, this value is set to zero.An FIPS Entry level-conformant driver will return at least 18. An FIPS Intermediate level-conformant driver will return at least 128.
+
+> SQL\_MAX\_COLUMN\_NAME\_LEN | 1.0 | An SQLUSMALLINT value that specifies the maximum length of a column name in the data source. If there is no maximum length or the length is unknown, this value is set to zero.An FIPS Entry level-conformant driver will return at least 18. An FIPS Intermediate level-conformant driver will return at least 128.
+
+> SQL\_CATALOG\_TERM | 1.0 | A character string with the data source vendor's name for a catalog; for example, "database" or "directory". This string can be in upper, lower, or mixed case.An empty string is returned if catalogs are not supported by the data source. To determine whether catalogs are supported, an application calls **SQLGetInfo** with the SQL\_CATALOG\_NAME information type. A SQL-92 Full level-conformant driver will always return "catalog".This *InfoType* has been renamed for ODBC 3.0 from the ODBC 2.0 *InfoType* SQL\_QUALIFIER\_TERM.
+
+> SQL\_SCHEMA\_TERM | 1.0 | A character string with the data source vendor's name for a schema; for example, "owner", "Authorization ID", or "Schema".The character string can be returned in upper, lower, or mixed case.A SQL-92 Entry level-conformant driver will always return "schema".This *InfoType* has been renamed for ODBC 3.0 from the ODBC 2.0 *InfoType* SQL\_OWNER\_TERM.
+
+> SQL\_TABLE\_TERM | 1.0 | A character string with the data source vendor's name for a table; for example, "table" or "file".This character string can be in upper, lower, or mixed case.A SQL-92 Entry level-conformant driver will always return "table".
+
+> SQL\_SQL92\_RELATIONAL\_JOIN\_OPERATORS | 3.0 | An SQLUINTEGER bitmask enumerating the relational join operators supported in a **SELECT** statement, as defined in SQL-92.The SQL-92 or FIPS conformance level at which this feature must be supported is shown in parentheses next to each bitmask.The following bitmasks are used to determine which options are supported by the data source:SQL\_SRJO\_CORRESPONDING\_CLAUSE (Intermediate level)SQL\_SRJO\_CROSS\_JOIN (Full level)SQL\_SRJO\_EXCEPT\_JOIN (Intermediate level)SQL\_SRJO\_FULL\_OUTER\_JOIN (Intermediate level)SQL\_SRJO\_INNER\_JOIN (FIPS Transitional level)SQL\_SRJO\_INTERSECT\_JOIN (Intermediate level)SQL\_SRJO\_LEFT\_OUTER\_JOIN (FIPS Transitional level)SQL\_SRJO\_NATURAL\_JOIN (FIPS Transitional level)SQL\_SRJO\_RIGHT\_OUTER\_JOIN (FIPS Transitional level)SQL\_SRJO\_UNION\_JOIN (Full level)SQL\_SRJO\_INNER\_JOIN indicates support for the **INNER JOIN** syntax, not for the inner join capability. Support for the **INNER JOIN** syntax is FIPS TRANSITIONAL, whereas support for the inner join capability is **ENTRY**.
+
+> SQL\_SQL92\_VALUE\_EXPRESSIONS | 3.0 | An SQLUINTEGER bitmask enumerating the value expressions supported, as defined in SQL-92.The SQL-92 or FIPS conformance level at which this feature must be supported is shown in parentheses next to each bitmask.The following bitmasks are used to determine which options are supported by the data source:SQL\_SVE\_CASE (Intermediate level)SQL\_SVE\_CAST (FIPS Transitional level)SQL\_SVE\_COALESCE (Intermediate level)SQL\_SVE\_NULLIF (Intermediate level)
+
+**ODBC-version note.** The page's `SQL_CATALOG_LOCATION` row names `SQL_CL_START`
+and `SQL_CL_END` as its values; neither is an InfoType. The capability set
+therefore captures `SQL_CATALOG_LOCATION` (InfoType 114) and the host reports
+`SQL_CL_START` as its value.
+
+
 ## Defined InfoTypes (ODBC 3.5)
 
 One row per InfoType introduced in ODBC 1.0 through 3.5, including the
@@ -457,6 +543,164 @@ own value, but this driver supports none in that range.
 `SQL_DBMS_NAME` and `SQL_DBMS_VER` cross the process boundary through the
 `get_info` request; everything else is host-local.
 
+The capability slice below adds 57 host-owned values, and those InfoTypes stop
+returning the inapplicable default. The three-way classification above still
+applies to every other InfoType, and `SQL_GROUP_BY` (88) moves from the default
+to the capability value. `SQL_DRIVER_ODBC_VER`, the cursor values, and the
+forwarded `SQL_DBMS_*` values are unchanged.
+
+## Capability defaults (this slice)
+
+Power BI DirectQuery could not fold Group/Sort/AddColumns because `SQLGetInfo`
+answered the reference default (0 / `"N"` / empty) for capability InfoTypes. The
+host now reports an ANSI-sidecar capability default for the set below and keeps
+the three-way classification unchanged for every other InfoType (defined
+default, `HY096`, `HYC00`). The values are host-designed: the SQL Server
+capture is a checklist and the scenarios match only the return code.
+
+**Host values.** Numeric values are `SQLUINTEGER` bitmasks unless the format
+says `SQLUSMALLINT` or `SQLUINTEGER`. The `SQL_CVT_*` bit values are
+`0x1` CHAR, `0x2` NUMERIC, `0x4` DECIMAL, `0x8` INTEGER, `0x10` SMALLINT,
+`0x20` FLOAT, `0x40` REAL, `0x80` DOUBLE, `0x100` VARCHAR, `0x200` LONGVARCHAR,
+`0x400` BINARY, `0x800` VARBINARY, `0x1000` BIT, `0x2000` TINYINT,
+`0x4000` BIGINT, `0x8000` DATE, `0x10000` TIME, `0x20000` TIMESTAMP,
+`0x40000` LONGVARBINARY, `0x80000` INTERVAL_YEAR_MONTH, `0x100000`
+INTERVAL_DAY_TIME, `0x200000` WCHAR, `0x400000` WLONGVARCHAR, `0x800000`
+WVARCHAR, `0x1000000` GUID.
+
+| InfoType (#) | Format | Capture (SQL Server 2022) | Host value |
+|---|---|---|---|
+| `SQL_GROUP_BY` (88) | `SQLUSMALLINT` | 2 | **3** (`SQL_GB_NO_RELATION`) |
+| `SQL_MAX_COLUMNS_IN_GROUP_BY` (97) | `SQLUSMALLINT` | 0 (no limit) | **64** |
+| `SQL_MAX_COLUMNS_IN_ORDER_BY` (99) | `SQLUSMALLINT` | 0 (no limit) | **64** |
+| `SQL_MAX_COLUMNS_IN_SELECT` (100) | `SQLUSMALLINT` | 4096 | **255** |
+| `SQL_OJ_CAPABILITIES` (115) | bitmask | 127 | **63** (`LEFT|RIGHT|FULL|NESTED|NOT_ORDERED|INNER`) |
+| `SQL_COLUMN_ALIAS` (87) | Y/N char | `"Y"` | **`"Y"`** |
+| `SQL_MAX_IDENTIFIER_LEN` (10005) | `SQLUSMALLINT` | 128 | **128** |
+| `SQL_IDENTIFIER_QUOTE_CHAR` (29) | other char | `"` | **`"`** (double quote) |
+| `SQL_SQL92_RELATIONAL_JOIN_OPERATORS` (161) | bitmask | 858 | **346** (`CROSS|FULL_OUTER|INNER|LEFT_OUTER|RIGHT_OUTER`) |
+| `SQL_SQL92_VALUE_EXPRESSIONS` (165) | bitmask | 15 | **15** (`CASE|CAST|COALESCE|NULLIF`) |
+| `SQL_CONVERT_FUNCTIONS` (48) | bitmask | 3 | **2** (`SQL_FN_CVT_CAST`) |
+| `SQL_CONVERT_BIGINT` (53) | bitmask | 10517887 | **14709759** (`0xE073FF`) |
+| `SQL_CONVERT_BINARY` (54) | bitmask | 10775839 | **265216** (`0x40C00`) |
+| `SQL_CONVERT_BIT` (55) | bitmask | 10517887 | **14709759** (`0xE073FF`) |
+| `SQL_CONVERT_CHAR` (56) | bitmask | 31883135 | **14939135** (`0xE3F3FF`) |
+| `SQL_CONVERT_DATE` (57) | bitmask | 0 | **14844673** (`0xE28301`) |
+| `SQL_CONVERT_DECIMAL` (58) | bitmask | 10517887 | **14709759** (`0xE073FF`) |
+| `SQL_CONVERT_DOUBLE` (59) | bitmask | 0 | **14709759** (`0xE073FF`) |
+| `SQL_CONVERT_FLOAT` (60) | bitmask | 10514815 | **14709759** (`0xE073FF`) |
+| `SQL_CONVERT_INTEGER` (61) | bitmask | 10517887 | **14709759** (`0xE073FF`) |
+| `SQL_CONVERT_LONGVARCHAR` (62) | bitmask | 14680833 | **14939135** (`0xE3F3FF`) |
+| `SQL_CONVERT_NUMERIC` (63) | bitmask | 10517887 | **14709759** (`0xE073FF`) |
+| `SQL_CONVERT_REAL` (64) | bitmask | 10514815 | **14709759** (`0xE073FF`) |
+| `SQL_CONVERT_SMALLINT` (65) | bitmask | 10517887 | **14709759** (`0xE073FF`) |
+| `SQL_CONVERT_TIME` (66) | bitmask | 0 | **14877441** (`0xE30301`) |
+| `SQL_CONVERT_TIMESTAMP` (67) | bitmask | 10620161 | **14910209** (`0xE38301`) |
+| `SQL_CONVERT_TINYINT` (68) | bitmask | 10517887 | **14709759** (`0xE073FF`) |
+| `SQL_CONVERT_VARBINARY` (69) | bitmask | 10775839 | **265216** (`0x40C00`) |
+| `SQL_CONVERT_VARCHAR` (70) | bitmask | 31883135 | **14939135** (`0xE3F3FF`) |
+| `SQL_CONVERT_LONGVARBINARY` (71) | bitmask | 265216 | **265216** (`0x40C00`) |
+| `SQL_CONVERT_WCHAR` (122) | bitmask | 31883135 | **14939135** (`0xE3F3FF`) |
+| `SQL_CONVERT_INTERVAL_DAY_TIME` (123) | bitmask | 0 | **1048576** (`0x100000`) |
+| `SQL_CONVERT_INTERVAL_YEAR_MONTH` (124) | bitmask | 0 | **524288** (`0x80000`) |
+| `SQL_CONVERT_WLONGVARCHAR` (125) | bitmask | 14680833 | **14939135** (`0xE3F3FF`) |
+| `SQL_CONVERT_WVARCHAR` (126) | bitmask | 31883135 | **14939135** (`0xE3F3FF`) |
+| `SQL_CONVERT_GUID` (173) | bitmask | 27263233 | **31458049** (`0x1E00301`) |
+| `SQL_STRING_FUNCTIONS` (50) | bitmask | 5242879 | **6225** (`CONCAT|LENGTH|LCASE|SUBSTRING|UCASE`) |
+| `SQL_NUMERIC_FUNCTIONS` (49) | bitmask | 16777215 | **4200993** (`ABS|CEILING|FLOOR|MOD|SIGN|ROUND`) |
+| `SQL_TIMEDATE_FUNCTIONS` (52) | bitmask | 2097151 | **1998116** (`CURRENT_DATE|CURRENT_TIME|CURRENT_TIMESTAMP|EXTRACT|YEAR|MONTH|DAYOFMONTH|HOUR|MINUTE|SECOND|TIMESTAMPADD|TIMESTAMPDIFF`) |
+| `SQL_SYSTEM_FUNCTIONS` (51) | bitmask | 7 | **4** (`SQL_FN_SYS_IFNULL`) |
+| `SQL_TIMEDATE_ADD_INTERVALS` (109) | bitmask | 511 | **350** (`YEAR|MONTH|DAY|HOUR|MINUTE|SECOND`) |
+| `SQL_TIMEDATE_DIFF_INTERVALS` (110) | bitmask | 511 | **350** (same six fields) |
+| `SQL_ORDER_BY_COLUMNS_IN_SELECT` (90) | Y/N char | `"N"` | **`"N"`** |
+| `SQL_SQL_CONFORMANCE` (118) | plain `SQLUINTEGER` | 1 | **1** (`SQL_SC_SQL92_ENTRY`) |
+| `SQL_ODBC_INTERFACE_CONFORMANCE` (152) | plain `SQLUINTEGER` | 3 | **1** (`SQL_OIC_CORE`) |
+| `SQL_CATALOG_NAME` (10003) | Y/N char | `"Y"` | **`"Y"`** |
+| `SQL_CATALOG_NAME_SEPARATOR` (41) | other char | `"."` | **`"."`** |
+| `SQL_CATALOG_LOCATION` (114) | `SQLUSMALLINT` | 1 | **1** (`SQL_CL_START`) |
+| `SQL_CATALOG_USAGE` (92) | bitmask | 7 | **5** (`DML|TABLE_DEFINITION`) |
+| `SQL_SCHEMA_USAGE` (91) | bitmask | 31 | **5** (`DML|TABLE_DEFINITION`) |
+| `SQL_MAX_CATALOG_NAME_LEN` (34) | `SQLUSMALLINT` | 128 | **128** |
+| `SQL_MAX_SCHEMA_NAME_LEN` (32) | `SQLUSMALLINT` | 128 | **128** |
+| `SQL_MAX_TABLE_NAME_LEN` (35) | `SQLUSMALLINT` | 128 | **128** |
+| `SQL_MAX_COLUMN_NAME_LEN` (30) | `SQLUSMALLINT` | 128 | **128** |
+| `SQL_CATALOG_TERM` (42) | other char | `"database"` | **`"catalog"`** |
+| `SQL_SCHEMA_TERM` (39) | other char | `"owner"` | **`"schema"`** |
+| `SQL_TABLE_TERM` (45) | other char | `"table"` | **`"table"`** |
+
+**Conversion masks.** The per-type `SQL_CONVERT_*` value is the union of the
+target types the host can run through its SQL/C conversion matrix plus the
+sidecar's ANSI `CAST`:
+
+- `0xE073FF` (14709759) = all character targets (`CHAR`, `VARCHAR`,
+  `LONGVARCHAR`, `WCHAR`, `WLONGVARCHAR`, `WVARCHAR` = `0xE00301`) plus exact
+  numerics (`NUMERIC`, `DECIMAL`, `INTEGER`, `SMALLINT`, `TINYINT`, `BIGINT` =
+  `0x601E`), approximate numerics (`FLOAT`, `REAL`, `DOUBLE` = `0xE0`), and
+  `BIT` (`0x1000`). Used for every exact-numeric, approximate-numeric, and
+  `BIT` source.
+- `0xE3F3FF` (14939135) = the character mask plus the temporal targets
+  (`DATE`, `TIME`, `TIMESTAMP` = `0x38000`). Used for every character source.
+- `0x40C00` (265216) = `BINARY|VARBINARY|LONGVARBINARY` only. A binary source
+  has no character cast in the host matrix (`SQL_C_BINARY` accepts a binary
+  source only, and no other C target defines the pair).
+- `0xE28301` DATE -> character plus `DATE|TIMESTAMP`; `0xE30301` TIME ->
+  character plus `TIME|TIMESTAMP`; `0xE38301` TIMESTAMP -> character plus
+  `DATE|TIME|TIMESTAMP`. These match `sdk/src/odbc/convert/temporal.rs`: a
+  date-to-time cast is `07006`, a time-to-timestamp uses the current date, and
+  a timestamp-to-date/time truncates with `01S07`.
+- `0x1E00301` GUID -> character plus `SQL_CVT_GUID` (the host renders and
+  parses GUID text in `sdk/src/odbc/convert/guid.rs`).
+- `0x100000` / `0x80000` for an interval source -> its own interval bit only.
+
+**Exclusions and rationale.**
+
+- `SQL_GROUP_BY` is `SQL_GB_NO_RELATION` (3): a folding client gets GROUP BY
+  support without the select-list relationship constraint. This is the
+  architect's choice for DirectQuery folding; the reference says an SQL-92
+  Entry driver "will always return" `SQL_GB_GROUP_BY_EQUALS_SELECT`, so record
+  the two as a documented tension (Conflicts below) rather than silently
+  claiming strict Entry behavior on grouping.
+- The non-zero column limits exceed the reference's FIPS Entry floor (6 for
+  GROUP BY/ORDER BY, 100 for SELECT) but stay below the SQL Server capture
+  where the capture is larger (4096). A zero is avoided because Power BI treats
+  it as no folding capacity.
+- `SQL_OJ_CAPABILITIES` excludes `SQL_OJ_ALL_COMPARISON_OPS` (0x40): the
+  sidecar's outer-join ON clause is only proven with equality, which is what
+  DirectQuery emits. `SQL_SQL92_RELATIONAL_JOIN_OPERATORS` excludes
+  `CORRESPONDING_CLAUSE`, `NATURAL_JOIN`, `EXCEPT_JOIN`, `INTERSECT_JOIN`, and
+  `UNION_JOIN`.
+- `SQL_CONVERT_FUNCTIONS` is `SQL_FN_CVT_CAST` only: the host normalizer maps
+  the ODBC `{fn CONVERT(...)}` escape to standard `CAST(...)`, and the ANSI
+  sidecar's scalar `CONVERT` is not part of the contract.
+- Function/interval families advertise only the SQL-92 standard core the
+  sidecar contract exercises: the trim/ASCII/CHAR/SOUNDEX/SPACE/LOCATE
+  families, the non-core numeric functions, and `DBNAME`/`USERNAME` are
+  unproven and excluded. `SQL_FN_STR_LENGTH` maps to the standard character
+  length; `SQL_FN_SYS_IFNULL` maps to `COALESCE`.
+- Usage bits advertise DML and table-definition qualification only. The
+  reference's Entry floor also names `SQL_SU_PRIVILEGE_DEFINITION`; the ANSI
+  sidecar contract does not exercise `GRANT`/`REVOKE`, so the host stays
+  conservative and a client must not rely on that bit.
+- `SQL_SQL_CONFORMANCE` is `SQL_SC_SQL92_ENTRY`, the captured equivalent and
+  the highest level the sidecar demonstrably meets without a Full-only feature.
+  `SQL_ODBC_INTERFACE_CONFORMANCE` is `SQL_OIC_CORE`; the capture's LEVEL2
+  (3) advertises scrollable cursors, positioned updates, and stored procedures
+  that an ANSI sidecar does not guarantee.
+
+**Connection rule.** The capability values join the host-owned set, so they
+follow the existing host-owned rule: answerable on an allocated-but-never-
+connected DBC (the DM carve-out) and `08003` after a later disconnect. Cursor
+values stay gated on the sidecar's `supports_static_cursor` bit. No other
+connection rule changes.
+
+**Audit of InfoTypes 110-173.** `defined_format()` in
+`sdk/src/odbc/info.rs` covers every id in 110-173 with the reference's format:
+110-121 and 127-172 are in the existing bitmask/plain/Y-N/character arms;
+122, 123, 124, 125, 126, and 173 are in the bitmask arm; 135 (driver handle)
+is `Size`; 170 is plain `Integer`; 171 is `Text`. No omission was found, so
+this slice adds no `defined_format()` change beyond the capability values
+themselves.
+
 ## Scenarios
 
 All scenarios live in `tools/sqlserver-baseline/Scenarios/InfoScenarios.cs`
@@ -481,17 +725,75 @@ and are appended to `Catalog.All` after `Bind`.
 - `get_info_default_row_updates_yn` - `SQL_ROW_UPDATES` (11), Y/N character category; inapplicable default is `"N"`.
 - `get_info_default_search_pattern_escape` - `SQL_SEARCH_PATTERN_ESCAPE` (14), other-character category; inapplicable default is the empty string.
 - `get_info_default_max_driver_connections` - `SQL_MAX_DRIVER_CONNECTIONS` (0), `SQLUSMALLINT` category; inapplicable default is 0 at 2 bytes.
-- `get_info_default_string_functions` - `SQL_STRING_FUNCTIONS` (50), `SQLUINTEGER` bitmask category; inapplicable default is 0L at 4 bytes.
+- `get_info_default_string_functions` - `SQL_STRING_FUNCTIONS` (50), `SQLUINTEGER` bitmask; retained as the former default-category capture. The same InfoType is captured again as the capability scenario `get_info_string_functions`; only the return is asserted in both.
 - `get_info_default_async_mode` - `SQL_ASYNC_MODE` (10021, ODBC 3.0), plain `SQLUINTEGER` (not in the fallback table); architect default 0 at 4 bytes.
 - `get_info_default_driver_hdbc` - `SQL_DRIVER_HDBC` (3, ODBC 1.0), `SQLULEN` (not in the fallback table); architect default 0 at 8 bytes. The Driver Manager implements this type alone, so the capture never reaches the driver and the scenario never replays; the host direct-FFI default is pinned by the host-only test.
 - `get_info_reserved_undefined_info_type` - 999, a literal value in the ODBC-reserved low block 0-999 (`SQL_INFO_LAST` is 114 and `SQL_INFO_DRIVER_START` is 1000), undefined by ODBC 3.5; the reference requires `SQL_ERROR`/`HY096`.
 - `get_info_driver_specific_info_type` - `SQL_INFO_DRIVER_START` (1000), the first driver-specific value, unsupported; `SQL_ERROR`/`HYC00`.
+- `get_info_group_by` - `SQL_GROUP_BY` (88, `SQLUSMALLINT`); host reports `SQL_GB_NO_RELATION`.
+- `get_info_max_columns_in_group_by` - `SQL_MAX_COLUMNS_IN_GROUP_BY` (97, `SQLUSMALLINT`); host 64.
+- `get_info_max_columns_in_order_by` - `SQL_MAX_COLUMNS_IN_ORDER_BY` (99, `SQLUSMALLINT`); host 64.
+- `get_info_max_columns_in_select` - `SQL_MAX_COLUMNS_IN_SELECT` (100, `SQLUSMALLINT`); host 255.
+- `get_info_oj_capabilities` - `SQL_OJ_CAPABILITIES` (115, bitmask); host 63.
+- `get_info_column_alias` - `SQL_COLUMN_ALIAS` (87, Y/N char); host `"Y"`.
+- `get_info_max_identifier_len` - `SQL_MAX_IDENTIFIER_LEN` (10005, `SQLUSMALLINT`); host 128.
+- `get_info_identifier_quote_char` - `SQL_IDENTIFIER_QUOTE_CHAR` (29, other char); host `"`.
+- `get_info_sql92_relational_join_operators` - `SQL_SQL92_RELATIONAL_JOIN_OPERATORS` (161, bitmask); host 346.
+- `get_info_sql92_value_expressions` - `SQL_SQL92_VALUE_EXPRESSIONS` (165, bitmask); host 15.
+- `get_info_convert_functions` - `SQL_CONVERT_FUNCTIONS` (48, bitmask); host `SQL_FN_CVT_CAST`.
+- `get_info_convert_bigint` - `SQL_CONVERT_BIGINT` (53, bitmask); numeric-family mask.
+- `get_info_convert_binary` - `SQL_CONVERT_BINARY` (54, bitmask); binary-source mask.
+- `get_info_convert_bit` - `SQL_CONVERT_BIT` (55, bitmask); numeric-family mask.
+- `get_info_convert_char` - `SQL_CONVERT_CHAR` (56, bitmask); character-source mask.
+- `get_info_convert_date` - `SQL_CONVERT_DATE` (57, bitmask); date-source mask.
+- `get_info_convert_decimal` - `SQL_CONVERT_DECIMAL` (58, bitmask); numeric-family mask.
+- `get_info_convert_double` - `SQL_CONVERT_DOUBLE` (59, bitmask); numeric-family mask.
+- `get_info_convert_float` - `SQL_CONVERT_FLOAT` (60, bitmask); numeric-family mask.
+- `get_info_convert_integer` - `SQL_CONVERT_INTEGER` (61, bitmask); numeric-family mask.
+- `get_info_convert_longvarchar` - `SQL_CONVERT_LONGVARCHAR` (62, bitmask); character-source mask.
+- `get_info_convert_numeric` - `SQL_CONVERT_NUMERIC` (63, bitmask); numeric-family mask.
+- `get_info_convert_real` - `SQL_CONVERT_REAL` (64, bitmask); numeric-family mask.
+- `get_info_convert_smallint` - `SQL_CONVERT_SMALLINT` (65, bitmask); numeric-family mask.
+- `get_info_convert_time` - `SQL_CONVERT_TIME` (66, bitmask); time-source mask.
+- `get_info_convert_timestamp` - `SQL_CONVERT_TIMESTAMP` (67, bitmask); timestamp-source mask.
+- `get_info_convert_tinyint` - `SQL_CONVERT_TINYINT` (68, bitmask); numeric-family mask.
+- `get_info_convert_varbinary` - `SQL_CONVERT_VARBINARY` (69, bitmask); binary-source mask.
+- `get_info_convert_varchar` - `SQL_CONVERT_VARCHAR` (70, bitmask); character-source mask.
+- `get_info_convert_longvarbinary` - `SQL_CONVERT_LONGVARBINARY` (71, bitmask); binary-source mask.
+- `get_info_convert_wchar` - `SQL_CONVERT_WCHAR` (122, bitmask); character-source mask.
+- `get_info_convert_interval_day_time` - `SQL_CONVERT_INTERVAL_DAY_TIME` (123, bitmask); own interval bit.
+- `get_info_convert_interval_year_month` - `SQL_CONVERT_INTERVAL_YEAR_MONTH` (124, bitmask); own interval bit.
+- `get_info_convert_wlongvarchar` - `SQL_CONVERT_WLONGVARCHAR` (125, bitmask); character-source mask.
+- `get_info_convert_wvarchar` - `SQL_CONVERT_WVARCHAR` (126, bitmask); character-source mask.
+- `get_info_convert_guid` - `SQL_CONVERT_GUID` (173, bitmask); GUID-source mask.
+- `get_info_string_functions` - `SQL_STRING_FUNCTIONS` (50, bitmask); host 6225.
+- `get_info_numeric_functions` - `SQL_NUMERIC_FUNCTIONS` (49, bitmask); host 4200993.
+- `get_info_timedate_functions` - `SQL_TIMEDATE_FUNCTIONS` (52, bitmask); host 1998116.
+- `get_info_system_functions` - `SQL_SYSTEM_FUNCTIONS` (51, bitmask); host 4.
+- `get_info_timedate_add_intervals` - `SQL_TIMEDATE_ADD_INTERVALS` (109, bitmask); host 350.
+- `get_info_timedate_diff_intervals` - `SQL_TIMEDATE_DIFF_INTERVALS` (110, bitmask); host 350.
+- `get_info_order_by_columns_in_select` - `SQL_ORDER_BY_COLUMNS_IN_SELECT` (90, Y/N char); host `"N"`.
+- `get_info_sql_conformance` - `SQL_SQL_CONFORMANCE` (118, plain `SQLUINTEGER`); host `SQL_SC_SQL92_ENTRY`.
+- `get_info_odbc_interface_conformance` - `SQL_ODBC_INTERFACE_CONFORMANCE` (152, plain `SQLUINTEGER`); host `SQL_OIC_CORE`.
+- `get_info_catalog_name` - `SQL_CATALOG_NAME` (10003, Y/N char); host `"Y"`.
+- `get_info_catalog_name_separator` - `SQL_CATALOG_NAME_SEPARATOR` (41, other char); host `"."`.
+- `get_info_catalog_location` - `SQL_CATALOG_LOCATION` (114, `SQLUSMALLINT`); host `SQL_CL_START` (`SQL_CL_START` is this InfoType's value, not its own InfoType).
+- `get_info_catalog_usage` - `SQL_CATALOG_USAGE` (92, bitmask); host 5.
+- `get_info_schema_usage` - `SQL_SCHEMA_USAGE` (91, bitmask); host 5.
+- `get_info_max_catalog_name_len` - `SQL_MAX_CATALOG_NAME_LEN` (34, `SQLUSMALLINT`); host 128.
+- `get_info_max_schema_name_len` - `SQL_MAX_SCHEMA_NAME_LEN` (32, `SQLUSMALLINT`); host 128.
+- `get_info_max_table_name_len` - `SQL_MAX_TABLE_NAME_LEN` (35, `SQLUSMALLINT`); host 128.
+- `get_info_max_column_name_len` - `SQL_MAX_COLUMN_NAME_LEN` (30, `SQLUSMALLINT`); host 128.
+- `get_info_catalog_term` - `SQL_CATALOG_TERM` (42, other char); host `"catalog"`.
+- `get_info_schema_term` - `SQL_SCHEMA_TERM` (39, other char); host `"schema"`.
+- `get_info_table_term` - `SQL_TABLE_TERM` (45, other char); host `"table"`.
 
 ## Expected outcomes
 
-Captured from the SQL Server ODBC driver (`SQLSRV32.DLL` 10.00.26100 in this
-environment). The `Match` column is the fixture's matcher policy; `result` is
-never matched.
+The existing records come from the baseline's `SQLSRV32.DLL` capture; the
+capability records were captured through `ODBC Driver 18 for SQL Server`
+against a SQL Server 2022 container. The `Match` column is the fixture's
+matcher policy; `result` is never matched.
 
 | Scenario | InfoType | Buffer | Return | SQLSTATE | Match | Classification |
 |---|---|---|---|---|---|---|
@@ -519,6 +821,63 @@ never matched.
 | `get_info_default_driver_hdbc` | 3 | 8 | `SQL_SUCCESS` | - | return | flex / dm |
 | `get_info_reserved_undefined_info_type` | 999 | 256 | `SQL_ERROR` | `HY096` (host; capture `HYC00`) | return, sql_state | flex / portable |
 | `get_info_driver_specific_info_type` | 1000 | 256 | `SQL_ERROR` | `HYC00` | return, sql_state | flex / portable |
+| `get_info_group_by` | 88 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_max_columns_in_group_by` | 97 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_max_columns_in_order_by` | 99 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_max_columns_in_select` | 100 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_oj_capabilities` | 115 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_column_alias` | 87 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_max_identifier_len` | 10005 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_identifier_quote_char` | 29 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_sql92_relational_join_operators` | 161 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_sql92_value_expressions` | 165 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_functions` | 48 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_bigint` | 53 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_binary` | 54 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_bit` | 55 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_char` | 56 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_date` | 57 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_decimal` | 58 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_double` | 59 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_float` | 60 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_integer` | 61 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_longvarchar` | 62 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_numeric` | 63 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_real` | 64 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_smallint` | 65 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_time` | 66 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_timestamp` | 67 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_tinyint` | 68 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_varbinary` | 69 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_varchar` | 70 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_longvarbinary` | 71 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_wchar` | 122 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_interval_day_time` | 123 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_interval_year_month` | 124 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_wlongvarchar` | 125 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_wvarchar` | 126 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_convert_guid` | 173 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_string_functions` | 50 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_numeric_functions` | 49 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_timedate_functions` | 52 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_system_functions` | 51 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_timedate_add_intervals` | 109 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_timedate_diff_intervals` | 110 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_order_by_columns_in_select` | 90 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_sql_conformance` | 118 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_odbc_interface_conformance` | 152 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_catalog_name` | 10003 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_catalog_name_separator` | 41 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_catalog_location` | 114 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_catalog_usage` | 92 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_schema_usage` | 91 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_max_catalog_name_len` | 34 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_max_schema_name_len` | 32 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_max_table_name_len` | 35 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_max_column_name_len` | 30 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_catalog_term` | 42 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_schema_term` | 39 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_table_term` | 45 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
 
 Values recorded for reference only (never matched):
 
@@ -543,6 +902,63 @@ Values recorded for reference only (never matched):
 | `get_info_default_driver_hdbc` | value 2689641324720, `stringLength` 8 |
 | `get_info_reserved_undefined_info_type` | `HYC00`, native 0, "Optional feature not implemented" (SQLSRV32 capture; the host expectation is `HY096`) |
 | `get_info_driver_specific_info_type` | `HYC00`, native 0, "Optional feature not implemented" |
+| `get_info_group_by` | value 2 (`SQL_GB_GROUP_BY_CONTAINS_SELECT`), `stringLength` 2 |
+| `get_info_max_columns_in_group_by` | value 0, `stringLength` 2 |
+| `get_info_max_columns_in_order_by` | value 0, `stringLength` 2 |
+| `get_info_max_columns_in_select` | value 4096, `stringLength` 2 |
+| `get_info_oj_capabilities` | value 127, `stringLength` 4 |
+| `get_info_column_alias` | text `"Y"`, `stringLength` 1 |
+| `get_info_max_identifier_len` | value 128, `stringLength` 2 |
+| `get_info_identifier_quote_char` | text `"`, `stringLength` 1 |
+| `get_info_sql92_relational_join_operators` | value 858, `stringLength` 4 |
+| `get_info_sql92_value_expressions` | value 15, `stringLength` 4 |
+| `get_info_convert_functions` | value 3, `stringLength` 4 |
+| `get_info_convert_bigint` | value 10517887, `stringLength` 4 |
+| `get_info_convert_binary` | value 10775839, `stringLength` 4 |
+| `get_info_convert_bit` | value 10517887, `stringLength` 4 |
+| `get_info_convert_char` | value 31883135, `stringLength` 4 |
+| `get_info_convert_date` | value 0, `stringLength` 4 |
+| `get_info_convert_decimal` | value 10517887, `stringLength` 4 |
+| `get_info_convert_double` | value 0, `stringLength` 4 |
+| `get_info_convert_float` | value 10514815, `stringLength` 4 |
+| `get_info_convert_integer` | value 10517887, `stringLength` 4 |
+| `get_info_convert_longvarchar` | value 14680833, `stringLength` 4 |
+| `get_info_convert_numeric` | value 10517887, `stringLength` 4 |
+| `get_info_convert_real` | value 10514815, `stringLength` 4 |
+| `get_info_convert_smallint` | value 10517887, `stringLength` 4 |
+| `get_info_convert_time` | value 0, `stringLength` 4 |
+| `get_info_convert_timestamp` | value 10620161, `stringLength` 4 |
+| `get_info_convert_tinyint` | value 10517887, `stringLength` 4 |
+| `get_info_convert_varbinary` | value 10775839, `stringLength` 4 |
+| `get_info_convert_varchar` | value 31883135, `stringLength` 4 |
+| `get_info_convert_longvarbinary` | value 265216, `stringLength` 4 |
+| `get_info_convert_wchar` | value 31883135, `stringLength` 4 |
+| `get_info_convert_interval_day_time` | value 0, `stringLength` 4 |
+| `get_info_convert_interval_year_month` | value 0, `stringLength` 4 |
+| `get_info_convert_wlongvarchar` | value 14680833, `stringLength` 4 |
+| `get_info_convert_wvarchar` | value 31883135, `stringLength` 4 |
+| `get_info_convert_guid` | value 27263233, `stringLength` 4 |
+| `get_info_string_functions` | value 5242879, `stringLength` 4 |
+| `get_info_numeric_functions` | value 16777215, `stringLength` 4 |
+| `get_info_timedate_functions` | value 2097151, `stringLength` 4 |
+| `get_info_system_functions` | value 7, `stringLength` 4 |
+| `get_info_timedate_add_intervals` | value 511, `stringLength` 4 |
+| `get_info_timedate_diff_intervals` | value 511, `stringLength` 4 |
+| `get_info_order_by_columns_in_select` | text `"N"`, `stringLength` 1 |
+| `get_info_sql_conformance` | value 1 (`SQL_SC_SQL92_ENTRY`), `stringLength` 4 |
+| `get_info_odbc_interface_conformance` | value 3 (`SQL_OIC_LEVEL2`), `stringLength` 4 |
+| `get_info_catalog_name` | text `"Y"`, `stringLength` 1 |
+| `get_info_catalog_name_separator` | text `"."`, `stringLength` 1 |
+| `get_info_catalog_location` | value 1 (`SQL_CL_START`), `stringLength` 2 |
+| `get_info_catalog_usage` | value 7, `stringLength` 4 |
+| `get_info_schema_usage` | value 31, `stringLength` 4 |
+| `get_info_max_catalog_name_len` | value 128, `stringLength` 2 |
+| `get_info_max_schema_name_len` | value 128, `stringLength` 2 |
+| `get_info_max_table_name_len` | value 128, `stringLength` 2 |
+| `get_info_max_column_name_len` | value 128, `stringLength` 2 |
+| `get_info_catalog_term` | text `"database"`, `stringLength` 8 |
+| `get_info_schema_term` | text `"owner"`, `stringLength` 5 |
+| `get_info_table_term` | text `"table"`, `stringLength` 5 |
 
 ## Reference-derived rules
 
@@ -621,16 +1037,14 @@ Values recorded for reference only (never matched):
   replays every `replay == "flex" && portability == "portable"` scenario.
   `SQLGetInfo` is already in `SUPPORTED_CALLS`; the default scenarios use the
   same `execute_step` arm.
-- **PENDING_REPLAY entries added by this fixture.** Five explicit entries,
-  each red today because the host still returns `SQL_ERROR`/`HYC00` where the
-  capture is `SQL_SUCCESS`:
-  `get_info_default_row_updates_yn`,
+- **Default-slice PENDING_REPLAY entries have landed.** An earlier revision
+  added five explicit entries because the host still returned
+  `SQL_ERROR`/`HYC00` for the inapplicable-default scenarios
+  (`get_info_default_row_updates_yn`,
   `get_info_default_search_pattern_escape`,
   `get_info_default_max_driver_connections`,
-  `get_info_default_string_functions`, and
-  `get_info_default_async_mode`. Each reason names the reference default the
-  host must return. Remove each entry when the defaults slice lands and the
-  scenario replays green.
+  `get_info_default_string_functions`, and `get_info_default_async_mode`).
+  Those defaults landed; the entries are gone and the scenarios are golden.
 - **`get_info_reserved_undefined_info_type` stays `PENDING_REPLAY` forever.**
   Its reason is the reference-over-capture deviation: the host returns
   `HY096` where the SQLSRV32 capture recorded `HYC00`. It is not a
@@ -640,13 +1054,31 @@ Values recorded for reference only (never matched):
   is `["return"]` only, so the host's new `"03.50"` answer does not disturb the
   captured `"03.52"` (SQL Server's value); the client-simulator also does not
   compare `SQLGetInfo` text. No `PENDING_REPLAY` entry is added.
-- **This fixture adds no scenario and no `PENDING_REPLAY` entry.** The
-  InfoType catalog audit is host-local: there is no capture for InfoTypes 122,
-  125, or 126, the golden flex/portable set and the pinned
-  `replayable_scenarios_are_the_expected_set` list are unchanged, and the
-  catalog is pinned by the unit and ABI tests below.
+- **The earlier catalog audit added no scenario and no `PENDING_REPLAY`
+  entry.** That slice (122/125/126, landed in #682) was host-local: there is no
+  capture for those three ids, and the catalog is pinned by the unit and ABI
+  tests. This capability slice does add 57 scenarios, listed below.
 - **No PENDING_REPLAY entries removed.** `get_info_invalid_info_type` and
   `get_info_driver_specific_info_type` are already golden.
+- **This fixture adds 57 capability scenarios, all golden and portable.** They
+  are listed in the Scenarios and Expected-outcomes tables above
+  (`get_info_group_by` through `get_info_table_term`, including
+  `get_info_string_functions`). Each matches `["return"]` only. Every one is
+  replay-green now and after the slice: the host already answers `SQL_SUCCESS`
+  for these defined InfoTypes (the reference default today, the capability
+  value after), and the SQL Server values are recorded but never matched. The
+  set is therefore added to `replayable_scenarios_are_the_expected_set`; no
+  `PENDING_REPLAY` entry is added or removed. `get_info_default_string_functions`
+  stays golden and records the same InfoType 50 call as
+  `get_info_string_functions`.
+- **Replay decoding.** `info_type_code` in
+  `test-harness/src/function_baseline_replay.rs` gains each capability
+  InfoType's symbolic name so the captured `infoTypeName` validates against
+  `infoType`. `get_info_result` keeps decoding only the previously listed
+  numeric ids; for the new numeric ids it falls back to the character shape,
+  which is harmless because `result` is never in `match`.
+- **Mock/sidecar.** The capability values are host-local and never cross the
+  wire; the forwarded `SQL_DBMS_NAME`/`SQL_DBMS_VER` path is unchanged.
 - **Mock/sidecar.** `SQL_DBMS_NAME`/`SQL_DBMS_VER` are forwarded; the mock
   sidecar answers the `get_info` request. Defaults, `HY096`, and `HYC00` are
   host-local and never cross the wire.
@@ -683,14 +1115,79 @@ Per-scenario replay outcome:
 | `get_info_after_disconnect` | never replays (dm) | never replays; host-only test pins `08003` |
 | `get_info_negative_buffer_length` | never replays (dm) | never replays; host-only test pins `HY090` |
 | `get_info_invalid_handle` | never replays (dm) | never replays; host-only test pins `SQL_INVALID_HANDLE` |
-| `get_info_default_row_updates_yn` | `PENDING_REPLAY` (host `HYC00`) | green (`SQL_SUCCESS`, `"N"`); remove the entry |
-| `get_info_default_search_pattern_escape` | `PENDING_REPLAY` (host `HYC00`) | green (`SQL_SUCCESS`, `""`); remove the entry |
-| `get_info_default_max_driver_connections` | `PENDING_REPLAY` (host `HYC00`) | green (`SQL_SUCCESS`, 0); remove the entry |
-| `get_info_default_string_functions` | `PENDING_REPLAY` (host `HYC00`) | green (`SQL_SUCCESS`, 0L); remove the entry |
-| `get_info_default_async_mode` | `PENDING_REPLAY` (host `HYC00`) | green (`SQL_SUCCESS`, 0); remove the entry |
+| `get_info_default_row_updates_yn` | green | green; the reference `"N"` is unchanged |
+| `get_info_default_search_pattern_escape` | green | green; the reference `""` is unchanged |
+| `get_info_default_max_driver_connections` | green | green; the reference 0 is unchanged |
+| `get_info_default_string_functions` | green | green; InfoType 50 now reports the capability value, which is not matched |
+| `get_info_default_async_mode` | green | green; the reference 0 is unchanged |
 | `get_info_default_driver_hdbc` | never replays (dm) | never replays; host-only test pins the `SQLULEN` default |
 | `get_info_reserved_undefined_info_type` (999) | green (`HYC00` matched the capture before the range rule) | permanent `PENDING_REPLAY`: the host follows the reference `HY096`; the SQLSRV32 `HYC00` capture is the documented deviation |
 | `get_info_driver_specific_info_type` (1000) | green | green (`HYC00`) |
+
+Capability scenarios (all `replay: "flex"`, `portability: "portable"`, `match`
+`["return"]`): green now and green after the slice, because the captured SQL
+Server value is recorded but never matched and the host already answers
+`SQL_SUCCESS` for a defined InfoType.
+
+| Scenario | Now | After this slice lands |
+|---|---|---|
+| `get_info_group_by` | green | green; host 3 |
+| `get_info_max_columns_in_group_by` | green | green; host 64 |
+| `get_info_max_columns_in_order_by` | green | green; host 64 |
+| `get_info_max_columns_in_select` | green | green; host 255 |
+| `get_info_oj_capabilities` | green | green; host 63 |
+| `get_info_column_alias` | green | green; host `"Y"` |
+| `get_info_max_identifier_len` | green | green; host 128 |
+| `get_info_identifier_quote_char` | green | green; host `"` |
+| `get_info_sql92_relational_join_operators` | green | green; host 346 |
+| `get_info_sql92_value_expressions` | green | green; host 15 |
+| `get_info_convert_functions` | green | green; host 2 |
+| `get_info_convert_bigint` | green | green; host 14709759 |
+| `get_info_convert_binary` | green | green; host 265216 |
+| `get_info_convert_bit` | green | green; host 14709759 |
+| `get_info_convert_char` | green | green; host 14939135 |
+| `get_info_convert_date` | green | green; host 14844673 |
+| `get_info_convert_decimal` | green | green; host 14709759 |
+| `get_info_convert_double` | green | green; host 14709759 |
+| `get_info_convert_float` | green | green; host 14709759 |
+| `get_info_convert_integer` | green | green; host 14709759 |
+| `get_info_convert_longvarchar` | green | green; host 14939135 |
+| `get_info_convert_numeric` | green | green; host 14709759 |
+| `get_info_convert_real` | green | green; host 14709759 |
+| `get_info_convert_smallint` | green | green; host 14709759 |
+| `get_info_convert_time` | green | green; host 14877441 |
+| `get_info_convert_timestamp` | green | green; host 14910209 |
+| `get_info_convert_tinyint` | green | green; host 14709759 |
+| `get_info_convert_varbinary` | green | green; host 265216 |
+| `get_info_convert_varchar` | green | green; host 14939135 |
+| `get_info_convert_longvarbinary` | green | green; host 265216 |
+| `get_info_convert_wchar` | green | green; host 14939135 |
+| `get_info_convert_interval_day_time` | green | green; host 1048576 |
+| `get_info_convert_interval_year_month` | green | green; host 524288 |
+| `get_info_convert_wlongvarchar` | green | green; host 14939135 |
+| `get_info_convert_wvarchar` | green | green; host 14939135 |
+| `get_info_convert_guid` | green | green; host 31458049 |
+| `get_info_string_functions` | green | green; host 6225 |
+| `get_info_numeric_functions` | green | green; host 4200993 |
+| `get_info_timedate_functions` | green | green; host 1998116 |
+| `get_info_system_functions` | green | green; host 4 |
+| `get_info_timedate_add_intervals` | green | green; host 350 |
+| `get_info_timedate_diff_intervals` | green | green; host 350 |
+| `get_info_order_by_columns_in_select` | green | green; host `"N"` |
+| `get_info_sql_conformance` | green | green; host 1 |
+| `get_info_odbc_interface_conformance` | green | green; host 1 |
+| `get_info_catalog_name` | green | green; host `"Y"` |
+| `get_info_catalog_name_separator` | green | green; host `"."` |
+| `get_info_catalog_location` | green | green; host 1 |
+| `get_info_catalog_usage` | green | green; host 5 |
+| `get_info_schema_usage` | green | green; host 5 |
+| `get_info_max_catalog_name_len` | green | green; host 128 |
+| `get_info_max_schema_name_len` | green | green; host 128 |
+| `get_info_max_table_name_len` | green | green; host 128 |
+| `get_info_max_column_name_len` | green | green; host 128 |
+| `get_info_catalog_term` | green | green; host `"catalog"` |
+| `get_info_schema_term` | green | green; host `"schema"` |
+| `get_info_table_term` | green | green; host `"table"` |
 
 ## Host-only conformance test
 
@@ -729,10 +1226,36 @@ capture cannot portably assert:
 - Defaults per category: `SQL_ROW_UPDATES` -> `"N"` with `StringLengthPtr` 1;
   `SQL_SEARCH_PATTERN_ESCAPE` -> empty string with length 0;
   `SQL_MAX_DRIVER_CONNECTIONS` -> `SQLUSMALLINT` 0 with length 2;
-  `SQL_STRING_FUNCTIONS` -> `SQLUINTEGER` 0 with length 4;
   `SQL_ASYNC_MODE` -> plain `SQLUINTEGER` 0 with length 4;
   `SQL_DRIVER_HDBC` -> `SQLULEN` 0 with length 8 (direct FFI; the DM intercepts
   this type in the DM path).
+- **Capability values replace the default for the 57 InfoTypes in the
+  Capability defaults table above.** Add one assertion per row in
+  `test-harness/tests/connection_get_info.rs` at the row's named C width:
+  `SQLUSMALLINT` rows (`GROUP_BY` 3, the three max-column values 64/64/255,
+  `MAX_IDENTIFIER_LEN` 128, `CATALOG_LOCATION` 1, and the four name lengths
+  128) read 2 bytes and report `StringLengthPtr` 2; `SQLUINTEGER` bitmask and
+  plain rows (the conversion masks, `OJ_CAPABILITIES` 63,
+  `SQL92_RELATIONAL_JOIN_OPERATORS` 346, `SQL92_VALUE_EXPRESSIONS` 15,
+  `CONVERT_FUNCTIONS` 2, the four function masks 6225/4200993/1998116/4, the
+  two interval masks 350, `SQL_SQL_CONFORMANCE` 1,
+  `SQL_ODBC_INTERFACE_CONFORMANCE` 1, `CATALOG_USAGE` 5, `SCHEMA_USAGE` 5)
+  read 4 bytes and report 4; character rows (`COLUMN_ALIAS` `"Y"`,
+  `IDENTIFIER_QUOTE_CHAR` `"`, `ORDER_BY_COLUMNS_IN_SELECT` `"N"`,
+  `CATALOG_NAME` `"Y"`, `CATALOG_NAME_SEPARATOR` `"."`, `CATALOG_TERM`
+  `"catalog"`, `SCHEMA_TERM` `"schema"`, `TABLE_TERM` `"table"`) use a
+  256-byte buffer and report the untruncated ANSI byte count.
+- **Existing default assertion to update.** The current
+  `test-harness/tests/connection_get_info.rs` block asserts
+  `SQL_STRING_FUNCTIONS` is `SQLUINTEGER` 0 at 4 bytes; it must become 6225.
+  `SQL_NUMERIC_FUNCTIONS`, `SQL_TIMEDATE_FUNCTIONS`, and
+  `SQL_SYSTEM_FUNCTIONS` are new assertions in the same block at 4 bytes.
+- **Capability availability.** The capability values are host-owned, so they
+  answer with `SQL_SUCCESS` on an allocated-but-never-connected DBC and after
+  a later disconnect they are `SQL_ERROR`/`08003`, like the other host-owned
+  values. `sdk/src/odbc/info.rs` unit tests pin the host value map; the
+  `sdk/abi-tests` wide path pins one representative numeric and one
+  character capability value.
 - Every other ODBC 3.5-defined-but-inapplicable InfoType follows the same
   default rule at its named width. A value in the reserved blocks (0-999 or
   10000-19999) that ODBC 3.5 does not define (for example 999) ->
@@ -754,32 +1277,22 @@ capture cannot portably assert:
   `SQL_ERROR`/`HY090` (numeric output and a null `InfoValuePtr` ignore it);
   null connection handle -> `SQL_INVALID_HANDLE`.
 
-### InfoType catalog audit tests (this fixture)
+### InfoType catalog audit (InfoTypes 110-173)
 
-This fixture is host-local: no capture, baseline, proto, mock, sample, or
-`ScenarioDefinition` changes, so the replay set and counts are unchanged. The
-coder must add or update exactly these tests:
+Every id in 110-173 is covered by `defined_format()` at the reference format
+(the 122/125/126 bitmask arm landed in #682); 135 (driver handle) is `Size`,
+170 is plain `Integer`, and 171 is `Text`. The audit found no omission, so this
+slice changes only the host value map, not the format table, and adds no
+`defined_format()` test beyond the existing
+`catalog_matches_the_odbc_35_table` and
+`wide_conversion_information_types_are_uint_bitmasks` unit tests. The new
+replay scenarios for 122, 123, 124, 125, 126, and 173 (`get_info_convert_wchar`,
+`..._interval_day_time`, `..._interval_year_month`, `..._wlongvarchar`,
+`..._wvarchar`, `..._guid`) confirm each id is defined: the host answers
+`SQL_SUCCESS`, which the golden `["return"]` match asserts.
 
-- `sdk/src/odbc/info.rs::wide_conversion_information_types_are_uint_bitmasks` -
-  new unit test. `defined_format(122)`, `defined_format(125)`, and
-  `defined_format(126)` are each `Some(InfoFormat::Integer)`;
-  `defined_format(info_type).unwrap().default_value()` is
-  `InfoValue::Integer(0)` and `numeric_width()` is `Some(4)`. These three ids
-  currently fall through to `range_error` and answer `HY096`.
-- `sdk/src/odbc/info.rs::catalog_matches_the_odbc_35_table` - update only: the
-  filtered `defined` count is **181** (178 + 122/125/126). Keep the three
-  `assert_eq!(defined_format(10023/10024/10025), None)` assertions: the ODBC
-  3.8 types stay outside the 3.5 catalog.
-- `sdk/abi-tests/tests/connect.rs::get_info_through_the_dll` - extend the
-  existing test right after the InfoType 81 block, reusing its `numeric`
-  buffer and `length`. For each of InfoType 122, 125, and 126:
-  `get_info(dbc, info_type, numeric.as_mut_ptr().cast(), 0, &mut length)` ->
-  `SQL_SUCCESS`, `length == 4`, and `&numeric[..4] == &0u32.to_le_bytes()`.
-  Then pin the boundary with InfoType 180 -> `SQL_ERROR` and
-  `diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc) == *b"HY096"` (an
-  ODBC-reserved, ODBC 3.5-undefined id; it contrasts with 122/125/126, which
-  are now `SQL_SUCCESS`). The existing `numeric` buffer is 8 bytes, so the
-  4-byte read needs no new buffer.
+This fixture adds 57 `ScenarioDefinition` entries and 57 baseline records; see
+the Scenarios, Expected-outcomes, and Replay-plan sections above.
 
 ## Conflicts / pending
 
@@ -855,7 +1368,53 @@ coder must add or update exactly these tests:
   DBMS name, `SQL_GETDATA_EXTENSIONS` value 4, `SQL_ROW_UPDATES` `"N"`,
   `SQL_SEARCH_PATTERN_ESCAPE` `\`, `SQL_MAX_DRIVER_CONNECTIONS` 0,
   `SQL_STRING_FUNCTIONS` 5242879, `SQL_ASYNC_MODE` 2, and `SQL_DRIVER_HDBC`
-  2689641324720 are recorded but never asserted.
+  2689641324720 are recorded but never asserted. The same holds for every
+  capability capture: `SQL_GROUP_BY` 2, `SQL_MAX_COLUMNS_IN_SELECT` 4096,
+  `SQL_OJ_CAPABILITIES` 127, `SQL_CONVERT_DATE`/`_TIME`/`_DOUBLE` 0,
+  `SQL_CONVERT_CHAR` 31883135, `SQL_STRING_FUNCTIONS` 5242879,
+  `SQL_SQL_CONFORMANCE` 1, `SQL_ODBC_INTERFACE_CONFORMANCE` 3,
+  `SQL_CATALOG_USAGE` 7, `SQL_SCHEMA_USAGE` 31, `SQL_CATALOG_TERM`
+  `"database"`, `SQL_SCHEMA_TERM` `"owner"`, and the rest of the Capability
+  defaults table's capture column. The scenarios match `["return"]` only, so
+  each host value above is free to differ.
+- **`SQL_GROUP_BY` 3 vs the reference's SQL-92 Entry floor.** The reference
+  says an SQL-92 Entry-level driver "will always return"
+  `SQL_GB_GROUP_BY_EQUALS_SELECT` (1), while the host reports
+  `SQL_GB_NO_RELATION` (3) so a DirectQuery client can fold grouping without
+  the select-list constraint. The host also reports
+  `SQL_SQL_CONFORMANCE = SQL_SC_SQL92_ENTRY`. This is a deliberate,
+  architect-approved deviation for folding; if it is retained it belongs in
+  `docs/deferred.md` (the architect files it), and the spec records the
+  tension rather than claiming strict Entry grouping. No capture or replay
+  assertion depends on the value.
+- **Usage bits are conservative below the reference's Entry floor.**
+  `SQL_CATALOG_USAGE` and `SQL_SCHEMA_USAGE` report 5
+  (`SQL_CU_DML_STATEMENTS | SQL_CU_TABLE_DEFINITION`) where the reference's
+  SQL-92 Entry floor also names `SQL_SU_PRIVILEGE_DEFINITION` (16). The ANSI
+  sidecar contract does not exercise `GRANT`/`REVOKE`, so advertising the bit
+  would be unproven. This under-reports a capability rather than claiming one
+  the sidecar rejects; record it as a known conservative choice.
+- **Capability bit values are derived from the ODBC headers, not fetched.**
+  An external fetch of the MinGW `sqlext.h` was denied in this environment, so
+  the `SQL_CVT_*`/`SQL_OJ_*`/`SQL_SRJO_*`/`SQL_SVE_*`/`SQL_FN_*`/`SQL_SC_*`/
+  `SQL_OIC_*`/`SQL_CL_*` constants are the stable public header values
+  (cross-checked against the reference's prose). The coder should confirm them
+  against the local Windows SDK headers while implementing; a mismatch is a
+  constant correction, not a behavior change.
+- **`SQL_CL_START` is a value, not an InfoType.** The reference defines
+  `SQL_CL_START`/`SQL_CL_END` as the `SQLUSMALLINT` answers of
+  `SQL_CATALOG_LOCATION`, not as information types; the capture scenario is
+  `get_info_catalog_location` (host 1 = `SQL_CL_START`) and there is no
+  `get_info_cl_start` scenario.
+- **Duplicate InfoType 50 capture.** `get_info_default_string_functions` and
+  `get_info_string_functions` both capture InfoType 50; the first predates this
+  slice and is retained because the baseline merge cannot drop a record. The
+  golden list contains both names. `get_info_default_string_functions` now
+  records the capability value, not the old default, in the capture column.
+- **`SQL_CATALOG_TERM`/`SQL_SCHEMA_TERM` differ from the capture.**
+  SQL Server calls the catalog a "database" and the schema an "owner"; the host
+  uses the ODBC-standard terms `"catalog"` and `"schema"`. The reference leaves
+  the term driver-defined, so this is not a deviation.
 - **The W conversion InfoTypes are a reference-page gap, not a deviation.**
   A 2026-12-15 Power BI ODBC DM trace showed `SQLGetInfoW` returning `HY096`
   for InfoTypes 122, 125, and 126 (12 times each) because `defined_format`
@@ -875,5 +1434,7 @@ coder must add or update exactly these tests:
   `SQL_POS_OPERATIONS` 79 as an `SQLINTEGER` bitmask; the default is still a
   4-byte zero, so the host keeps `InfoFormat::Integer` and only the table
   label changes.
-- **Audit result.** Added 122, 125, 126; removed none; no other of the 178
-  rows is misclassified. Catalog size 181, matching the test count.
+- **Audit result.** The 110-173 re-check found no omission; 122, 125, and 126
+  are already defined from #682 and none of the 181 catalog rows is
+  misclassified. Catalog size 181, matching the test count. InfoType 180 stays
+  outside the catalog and answers `HY096`.
