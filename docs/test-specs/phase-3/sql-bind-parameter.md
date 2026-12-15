@@ -2035,14 +2035,16 @@ only on `return`.
   `sdk/src/odbc/convert/parameter.rs` (same byte value); the direct SDK test
   covers the character and fixed-target binary rows, which send a `text`,
   `integer`, `bit`, `date`, `time`, or `timestamp` value.
-- **ODBC 2.x C identifiers are input-only for now (documented deferral).**
+- **ODBC 2.x C identifiers are input-only in this slice (output aliasing
+  landed separately).**
   `SQL_C_DATE`/`SQL_C_TIME`/`SQL_C_TIMESTAMP` (9/10/11) bind through the shared
   `is_known_c_type` with this slice, so the input conversion accepts them. The
   SQL-to-C output path (`sdk/src/odbc/convert/to_c.rs` and `temporal.rs`, used by
-  `SQLBindCol`/`SQLGetData`/output write-back) still matches only 91/92/93.
-  Aliasing the concise identifiers there is deferred to the SQL-to-C output
-  slice (one function per PR, D18); this is a documented deferral, not a fixture
-  change, and no output scenario in this slice uses the 2.x identifiers.
+  `SQLBindCol`/`SQLGetData`/output write-back) matches only 91/92/93 in this
+  slice; the SQL-to-C output slice aliases 9/10/11 to 91/92/93 with the same
+  conversion rows (see
+  `docs/test-specs/phase-2/sql-get-data-c-data-types.md`). No output scenario in
+  this slice uses the 2.x identifiers.
 - **Cross-implementation parameter gap.** The dated `docs/deferred.md` entry
   "No cross-implementation scenario binds a parameter — open" is addressed by
   this fixture and the `--parameters` tier; the architect closes it with the
