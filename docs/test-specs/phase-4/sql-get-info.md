@@ -763,8 +763,9 @@ capture cannot portably assert:
   `SQLUINTEGER`; the reference says `SQLUSMALLINT`. The capture reads 2 bytes.
 - **DM `StringLengthPtr` wide-byte artifact.** Truncation, zero-buffer, and
   null-`InfoValuePtr` reads report 24 (UTF-16 bytes) where the reference wants
-  12 (ANSI bytes). `result` is not matched; the host implements ANSI counts.
-  Recorded in `docs/deferred.md`.
+  12 (ANSI bytes). `result` is not matched; the host implements ANSI counts
+  (`test-harness/tests/connection_get_info.rs`). The `docs/deferred.md` entry
+  is closed: the artifact is capture-only and never the host expectation.
 - **`SQL_ODBC_VER` is Driver Manager-only; the host answers the default.** The
   reference implements `SQL_ODBC_VER` only in the Driver Manager, and the
   Windows DM intercepts it, so it never reaches the driver through the DM.
