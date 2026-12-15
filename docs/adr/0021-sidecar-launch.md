@@ -43,6 +43,24 @@ desktop deployment does not need a second shell or a service manager. The
 feature must not regress the operator-started remote contract and must not
 reuse the retired names.
 
+### Two deployment modes, one transport contract
+
+The driver ships in two shapes that share the same wire and authentication
+contract:
+
+| Mode | Sidecar | Who starts it | Driver-key values |
+|---|---|---|---|
+| Fat/local driver | same machine as the application | the host, on demand, at the first environment allocation | `Transport*` plus `SidecarLaunch*` |
+| Remote/shared | a separate machine | the sidecar itself (service manager or operator) | `Transport*` only |
+
+`TransportEndpoint`, `TransportTls*`, `TransportTokenFile`, and
+`TransportIdleTimeoutMs` are the transport contract in both modes. They are
+not renamed to `Sidecar*`: they describe how the host reaches the sidecar, not
+the sidecar process. The new `SidecarLaunch*` values are process lifecycle and
+exist only in the fat/local mode. `SidecarCommand` stays a retired pipe-era
+name; the new values are `SidecarLaunch`, `SidecarLaunchArgs`, and
+`SidecarLaunchTimeoutMs`.
+
 Four facts constrain the design:
 
 1. **The driver key is the only configuration source.** Discovery is the
@@ -68,29 +86,32 @@ Four facts constrain the design:
 
 ### 1. Opt-in, new configuration values — the retired names stay retired
 
-Launch mode is enabled only by new driver-key values:
+Launch mode is enabled only by new `Sidecar*` values. The `Transport*` values
+remain the transport contract in both modes and are neither renamed nor
+replaced:
 
 | Value | Meaning |
 |---|---|
-| `TransportLaunch` | Absolute path to the sidecar executable. Present and non-empty enables launch mode. |
-| `TransportLaunchArgs` | Optional argument text appended after the executable. Passed to the child verbatim; no shell, no expansion, no split by the host. |
-| `TransportLaunchTimeoutMs` | Optional readiness deadline in milliseconds. Absent or empty is `10000`; `0` disables the deadline; a negative or non-numeric value is unusable. |
+| `SidecarLaunch` | Absolute path to the sidecar executable. Present and non-empty enables launch mode. |
+| `SidecarLaunchArgs` | Optional argument text appended after the executable. Passed to the child verbatim; no shell, no expansion, no split by the host. |
+| `SidecarLaunchTimeoutMs` | Optional readiness deadline in milliseconds. Absent or empty is `10000`; `0` disables the deadline; a negative or non-numeric value is unusable. |
 
 The existing values keep their meaning: `TransportEndpoint` is still the
 address the launched process must bind, `ProtocolType` is still required, and
 the TLS/token material is unchanged. A key with no launch values behaves
-exactly as today (operator-started). A key with any launch value must satisfy
+exactly as today (operator-started or remote). A key with any launch value must satisfy
 all of the following or it is present-but-unusable (`IM001` on the connect
 entrypoints, host-only environment):
 
-- `TransportLaunch` is absolute, exists, and is a file;
+- `SidecarLaunch` is absolute, exists, and is a file;
 - `TransportEndpoint` is loopback (`localhost`, `127.0.0.1`, or `::1`);
-- `TransportLaunchTimeoutMs` parses if present;
-- `TransportLaunchArgs`, if present, is a single string.
+- `SidecarLaunchTimeoutMs` parses if present;
+- `SidecarLaunchArgs`, if present, is a single string.
 
 `SidecarCommand`, `TransportType`, and `IpcTimeoutMs` are not aliases and are
-not read. The new names are deliberately unlike the pipe-era `SidecarCommand`
-(full command line) so a stale value cannot silently start a process.
+not read. The new `SidecarLaunch*` names share the `Sidecar` prefix but are
+distinct from the retired pipe-era `SidecarCommand` (a full command line): a
+stale `SidecarCommand` stays unknown and cannot silently start a process.
 
 ### 2. A launched process is shared; a session is per environment
 
@@ -121,7 +142,7 @@ At the first `SQLAllocHandle(SQL_HANDLE_ENV)` that needs the launched server:
 
 1. Validate the launch values (decision 1) before spawning.
 2. Create the child with the executable quoted as the first command-line
-   token, `TransportLaunchArgs` appended verbatim, the host environment
+   token, `SidecarLaunchArgs` appended verbatim, the host environment
    inherited, and the child's current directory set to the executable's
    directory. The host creates no stdin/stdout/stderr pipes; the child inherits
    the host's standard handles, so sidecar stderr stays visible and a full pipe
@@ -132,7 +153,7 @@ At the first `SQLAllocHandle(SQL_HANDLE_ENV)` that needs the launched server:
    provider's behavior.
 4. Dial the endpoint and retry only connection-level failures (connection
    refused, reset, or a TLS handshake that fails because the listener is not
-   ready yet) until `TransportLaunchTimeoutMs`; stop retrying if the child
+   ready yet) until `SidecarLaunchTimeoutMs`; stop retrying if the child
    exits, and fail a TLS trust or authentication rejection immediately. The
    `hello`/`alloc_env` handshake then runs under its existing 30-second host
    constant (ADR 0007 decision 7).
@@ -184,7 +205,7 @@ error on a statement.
   the executable's directory.
 - No secret is placed on the command line: `TransportTokenFile` and the TLS
   material remain files read by the child, with the restricted ACL of ADR 0008
-  decision 10. `TransportLaunchArgs` is configuration, not a credential
+  decision 10. `SidecarLaunchArgs` is configuration, not a credential
   channel.
 - The process tree is bounded: the Job Object's
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` kills the sidecar and its descendants

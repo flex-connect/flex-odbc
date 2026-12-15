@@ -36,7 +36,7 @@ driver behavior to resolve an item silently.
   deployment, including the Java Power BI demo, therefore needs an
   operator-started sidecar shell.
 - Expected: ADR 0021 defines an opt-in loopback launch mode with
-  `TransportLaunch`, `TransportLaunchArgs`, and `TransportLaunchTimeoutMs`; a
+  `SidecarLaunch`, `SidecarLaunchArgs`, and `SidecarLaunchTimeoutMs`; a
   shared host-started process with per-environment sessions; bounded
   readiness; a kill-on-close Job Object; and unchanged TLS/token
   authentication.
