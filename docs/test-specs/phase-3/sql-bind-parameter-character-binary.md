@@ -186,11 +186,12 @@ The identifiers overlap by value; a conversion row is selected by the
 | -4 | — | `SQL_LONGVARBINARY` |
 
 `source_family` maps 1 and -8 to `SourceFamily::Character` and `target_family`
-maps -2, -3, and -4 to `TargetFamily::Binary`. The case
-`bind_parameter_character_binary_is_a_known_pair` binds
-`(ValueType, ParameterType) = (1, -2)` and proves both readings hold at once.
-This mirrors the frozen value-overlap precedent in the parent spec and the GUID
-sibling.
+maps -2, -3, and -4 to `TargetFamily::Binary`. A bind of
+`(ValueType, ParameterType) = (1, -2)` is `SQL_SUCCESS` at the known-type gates
+(both identifiers pass `is_known_c_type`/`is_known_sql_type`), so the pair
+proves both argument positions resolve independently; the contract below adds
+that bind test. This mirrors the frozen value-overlap precedent in the parent
+spec and the GUID sibling.
 
 ## Input value and descriptor semantics
 
@@ -315,7 +316,8 @@ rejected conversion sends none; a successful execute would send one, but the
 mock answers `HYC00` for a binary parameter value, so the success rows are
 host-local). Every case is a direct Rust unit test in `mod tests` of
 `sdk/src/odbc/convert/parameter.rs`; the `ValueType` is 1 unless the row says
-`SQL_C_WCHAR`.
+`SQL_C_WCHAR`. The first row is a bind-gate case in the
+`sdk/src/odbc/ffi/statement.rs` tests, not a conversion case in `parameter.rs`.
 
 | Case | ValueType | ParameterType | CS/DD | Value / indicator | Expected conversion | Frame |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -388,6 +390,7 @@ already builds that buffer, but it is not in `parameter.rs`.
 
 | Proposed test | Location | Input | Expected | State today |
 | --- | --- | --- | --- | --- |
+| `character_binary_is_a_known_pair` | `ffi/statement.rs` tests (bind gate) | bind `(SQL_C_CHAR, SQL_BINARY)`; then `(ValueType 3, SQL_BINARY)` | bind `SQL_SUCCESS`; `ValueType` 3 `HY003` | green (bind gate only) |
 | `character_hex_pairs_convert_to_binary` | `parameter.rs` tests | `"01FF"`, `SQL_BINARY`, CS 4 | `Ok`; `Binary([0x01, 0xFF])` | red `HYC00` |
 | `character_hex_varbinary_and_longvarbinary_share_the_row` | `parameter.rs` tests | `"01FF"`, `SQL_VARBINARY`/`SQL_LONGVARBINARY`, CS 2 | `Ok`; the same two bytes | red `HYC00` |
 | `character_hex_pairs_accept_lowercase` | `parameter.rs` tests | `"01ff"`, CS 2 | `Ok`; `Binary([0x01, 0xFF])` | red `HYC00` |
@@ -445,8 +448,9 @@ new test.
 - **Classification:** no `ScenarioDefinition` exists for this contract, so
   there is no `replay`/`portability` value to classify; every case is a
   host-local SDK case.
-- **Per-case outcome:** green today: the bind case, the `07006` case, the
-  `07S01` case, and the character-to-interval `HYC00` case. Red today with
+- **Per-case outcome:** green today: the `character_binary_is_a_known_pair`
+  bind case, the `07006` case, the `07S01` case, and the
+  character-to-interval `HYC00` case. Red today with
   `HYC00` and green in the follow-up: every character-to-binary conversion
   case, including the wide, NULL, truncation, and validity rows.
 - **Assertions:** a successful conversion asserts `Ok` and the exact
