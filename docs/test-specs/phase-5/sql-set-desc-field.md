@@ -70,6 +70,20 @@ When **SQLSetDescField** returns SQL\_ERROR or SQL\_SUCCESS\_WITH\_INFO, an asso
 | HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL\_ATTR\_CONNECTION\_TIMEOUT. |
 | IM001 | Driver does not support this function | (DM) The driver associated with the *DescriptorHandle* does not support the function. |
 
+### Host cap SQLSTATE (`SQL_DESC_ARRAY_SIZE`)
+
+The **SQLSetDescField** table above does not list HY024; it lists HY092 for "the
+value in *\*ValuePtr* was not valid for the *FieldIdentifier* argument". HY024 is
+defined in the ODBC SQLSTATE catalog and in the sibling **SQLSetStmtAttr** page,
+verbatim:
+
+> | HY024 | Invalid attribute value | Given the specified *Attribute* value, an invalid value was specified in *ValuePtr*. (The Driver Manager returns this SQLSTATE only for connection and statement attributes that accept a discrete set of values, such as SQL_ATTR_ACCESS_MODE or SQL_ATTR_ASYNC_ENABLE. For all other connection and statement attributes, the driver must verify the value specified in *ValuePtr*.) The *Attribute* argument was SQL_ATTR_APP_ROW_DESC or SQL_ATTR_APP_PARAM_DESC, and *ValuePtr* was an explicitly allocated descriptor handle that is not on the same connection as the *StatementHandle* argument. |
+
+The host reuses HY024 for the `SQL_DESC_ARRAY_SIZE` host cap below so the ARD
+header reports one SQLSTATE whether the value arrives through `SQLSetStmtAttr`
+(`SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ROWSET_SIZE`) or `SQLSetDescField`; the
+array-binding spec records the same rule.
+
 ### Comments
 
 An application can call **SQLSetDescField** to set any descriptor field one at a time. One call to **SQLSetDescField** sets a single field in a single descriptor. This function can be called to set any field in any descriptor type, provided the field can be set. (See the table later in this section.)
@@ -616,6 +630,32 @@ is deferred because its identifier collides with the
   same set path, so the field extension applies there too. Its character rules
   are unchanged; no new wide scenario is added.
 
+## Host rule: `SQL_DESC_ARRAY_SIZE` host cap (`HY024`)
+
+`SQL_DESC_ARRAY_SIZE` is a R/W header field on an application descriptor (the
+reference header table marks it ARD: R/W, APD: R/W). The host caps it at
+`MAX_ROW_ARRAY_SIZE = 65535`, the same constant the
+`SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ROWSET_SIZE` statement-attribute path uses (see
+`docs/test-specs/phase-5/sql-array-binding.md`), which bounds the per-fetch
+`SQLUSMALLINT` row-status array to 128 KiB.
+
+- A value in `1..=65535` succeeds and stores in the header; `SQLGetDescField`
+  reads it back.
+- A value above `65535` (for example `65536`) is `SQL_ERROR`/`HY024` and leaves
+  the previously stored value unchanged. The reference fixes no numeric maximum
+  and the SQLSetDescField SQLSTATE table does not repeat HY024; the host uses the
+  HY024 "Invalid attribute value" definition (see the digest) so both write paths
+  to the ARD header share one SQLSTATE.
+- The value is an integer field: it travels in `ValuePtr` itself and
+  `BufferLength` is ignored, as for the other integer header/record fields.
+- No capture applies: this is host-only and reference-derived. It adds no
+  `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, and no
+  `test-data/expected/*` or baseline change. The executable oracle is the unit
+  test `descriptor.rs::array_size_rejects_values_above_the_host_cap` (the coder
+  adds it); through the statement-attribute path the ABI test
+  `set_stmt_attr_row_array_size_through_the_dll` in the array-binding spec covers
+  the same constant.
+
 ## Scenarios
 - `set_desc_field_explicit_header_round_trip` - header COUNT, ARRAY_SIZE, BIND_TYPE, ARRAY_STATUS_PTR, and BIND_OFFSET_PTR written on an explicit descriptor read back, and the pointer headers reset to null.
 - `set_desc_field_explicit_record_round_trip` - record 1 CONCISE_TYPE and OCTET_LENGTH plus the DATA/INDICATOR/OCTET_LENGTH pointers written on an explicit descriptor read back; CONCISE_TYPE also sets TYPE.
@@ -650,6 +690,7 @@ is deferred because its identifier collides with the
 - `set_desc_field_ipd_parameter_type_invalid` - an invalid IPD `SQL_DESC_PARAMETER_TYPE` is HY105 with a Driver Manager diagnostic (reference-marked (DM); never replayed).
 - `set_desc_field_ird_numeric_field_read_only` - a new writable record field (PRECISION) is read-only on the IRD: HY016.
 - `set_desc_field_application_descriptor_implementation_fields_rejected` - `SQL_DESC_UNNAMED` on the ARD and `SQL_DESC_PARAMETER_TYPE` on the APD are HY091 (the table's "Unused").
+- `set_desc_field_array_size_above_cap` - **host-only, no capture:** a `SQL_DESC_ARRAY_SIZE` header write above the host cap `65535` on an application descriptor is `SQL_ERROR`/`HY024` and leaves the previous value unchanged; `1..=65535` store. Planned unit `descriptor.rs::array_size_rejects_values_above_the_host_cap`; no `ScenarioDefinition` and no `REQUIRED_SCENARIOS` change.
 - `SQL_DESC_DATETIME_INTERVAL_PRECISION` is not captured; it is deferred (conflict 18).
 
 ## Expected outcomes
@@ -661,6 +702,7 @@ is deferred because its identifier collides with the
 | `set_desc_field_explicit_header_round_trip`: GET COUNT, ARRAY_SIZE, BIND_TYPE | SQL_SUCCESS | - | return, result; 3, 4, 0 |
 | `set_desc_field_explicit_header_round_trip`: GET ARRAY_STATUS_PTR, BIND_OFFSET_PTR | SQL_SUCCESS | - | return, result; set true (x2) |
 | `set_desc_field_explicit_header_round_trip`: SET ARRAY_STATUS_PTR null, BIND_OFFSET_PTR null; GET both | SQL_SUCCESS | - | return; SET return; GET set false (x2) |
+| `set_desc_field_array_size_above_cap` (host-only, no capture): SET ARRAY_SIZE 65535, then 65536, on an application descriptor | SQL_SUCCESS / SQL_ERROR | - / HY024 | 65535 stores and reads back; 65536 leaves 65535 unchanged; planned unit `descriptor.rs::array_size_rejects_values_above_the_host_cap` |
 | `set_desc_field_explicit_record_round_trip`: SET CONCISE_TYPE 1, OCTET_LENGTH 32, DATA_PTR, INDICATOR_PTR, OCTET_LENGTH_PTR | SQL_SUCCESS | - | return (x5) |
 | `set_desc_field_explicit_record_round_trip`: GET CONCISE_TYPE, TYPE, OCTET_LENGTH | SQL_SUCCESS | - | return, result; 1, 1, 32 |
 | `set_desc_field_explicit_record_round_trip`: GET DATA_PTR, INDICATOR_PTR, OCTET_LENGTH_PTR | SQL_SUCCESS | - | return, result; set true (x3) |
@@ -809,6 +851,7 @@ SQLSRV32 accepts the write.
   - `set_desc_field_ipd_data_ptr_not_stored` - the forced IPD check is not implemented yet, so the host rejects the `DATA_PTR` write with `HY091` (conflict 10). When the check lands, the write is `SQL_SUCCESS` and the `GET` stays `HY091`; the entry then goes green and the coder moves it from `PENDING_REPLAY` to the golden array in the implementation commit.
 - `set_desc_field_data_ptr_inconsistent_length` replays green *before* implementation because the host has no check yet. The implementation commit must move it from the golden array to `PENDING_REPLAY` with the conflict-9 reason (the capture is `SQL_SUCCESS`; the host returns `HY021`). `set_desc_field_ird_data_ptr_no_check` matches the capture now and stays in the golden array.
 - This `22001` rule adds no `ScenarioDefinition` and no `REQUIRED_SCENARIOS` entry, and no baseline is re-captured. The pre-existing 19 scenarios keep their classification. The over-long `SQL_DESC_NAME` case is uncapturable (SQLSRV32 `HY092`, conflict 1); its executable oracle is the host-only ABI test `set_desc_field_identifier_length_through_the_dll` listed above. Those rows have replay `none` and do not change the golden or `PENDING_REPLAY` sets.
+- The `SQL_DESC_ARRAY_SIZE` host cap (`set_desc_field_array_size_above_cap`) is **host-only, reference-derived, no capture**: it adds no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `replay`/`portability` value, and no `PENDING_REPLAY` entry, and no baseline is re-captured. The executable oracle is the planned unit test `descriptor.rs`; the `65535` constant and the `HY024` rejection are shared with the array-binding spec's `SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ROWSET_SIZE` path.
 - The DATA_PTR type/negative-length rows add no scenario: SQLSRV32 rejects the invalid type at the type write, so a record with an invalid declared type is unreachable after that failure. The executable oracle is the host-only ABI test `set_desc_field_data_ptr_check_through_the_dll` and a unit test on the shared helper (conflict 12). The shared check applies to pointer writes through `SQLSetDescFieldW`; no new wide scenario is added.
 - Phase-5 writable record fields: the 10 scenarios are appended to `REQUIRED_SCENARIOS`; no new `DriverApi` method is needed (`set_desc_field_numeric` already passes the integer in `ValuePtr`).
   - The replay field map gains `SQL_DESC_DATETIME_INTERVAL_CODE`. `SQL_DESC_DATETIME_INTERVAL_PRECISION` is deferred (conflict 18), so its identifier 26 stays mapped to the `SQL_DESC_ROWS_PROCESSED_PTR` header only and no `fieldName` override is kept.
