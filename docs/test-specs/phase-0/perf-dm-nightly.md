@@ -28,7 +28,7 @@ In scope:
   `DSN=<dsn>;` connection text;
 - the in-process Driver Manager transport in the tool: `libloading` against
   `odbc32.dll`, resolving the same ODBC entrypoint subset the workload drives;
-  the `Transport` trait, the 16 mock phases, and the 11 sidecar phases are
+  the `Transport` trait, the 18 mock phases, and the 11 sidecar phases are
   unchanged;
 - the test-trust seam: mint the fixture certificate and install it into the
   DLL named by `FLEX_ODBC_DLL` through
@@ -64,7 +64,7 @@ dependency; any ODBC entrypoint or SQLSTATE behavior; Linux/unixODBC.
   machine tag, percentiles, comparison, and exit-code conventions. Where this
   spec is silent, `perf-local.md` governs.
 - `docs/test-specs/phase-0/perf-mock.md`: the mock target, the `Transport`
-  trait, the `DriverConfigFixture` and `DllTrustRootsGuard` seams, the 16
+  trait, the `DriverConfigFixture` and `DllTrustRootsGuard` seams, the 18
   phases, and the report additions this task extends.
 - `docs/test-specs/phase-0/java-sidecar-perf-target.md`: the sidecar target,
   the reference-digest reuse pattern, and the per-scenario replay-plan shape.
@@ -368,7 +368,7 @@ Suggested (not mandated) module layout: `src/dm/mod.rs` (the run, mirroring
 the `odbc32.dll` entrypoint resolution), and `src/dm/registry.rs` (`dm_version`
 and `driver_registered`). The existing `src/mock/client.rs` `Transport` trait is
 reused unchanged; the workload's one `driver_connect` setup helper takes the
-connection text so the 16/11 phase sequences stay transport-agnostic.
+connection text so the 18/11 phase sequences stay transport-agnostic.
 
 ## CLI contract
 
@@ -436,7 +436,7 @@ resolves the same entrypoint subset the `Transport` trait drives:
 forwards to the DM export with the same C ABI; a missing export is a runtime
 error (exit 1, no report).
 
-The trait, the 16 mock phases, the 11 sidecar phases, their reset sequences,
+The trait, the 18 mock phases, the 11 sidecar phases, their reset sequences,
 and the `--environments` parallel phase are unchanged. The only per-transport
 difference is the connection text: `DSN=<dsn>;` for `--dm`, `DSN=mock;` for
 `--library`/`--dll`, both with `SQL_DRIVER_NOPROMPT`. The sidecar target still
@@ -558,7 +558,7 @@ members serialized only when present:
   `"library"`/`"dll"`.
 
 Full example (`--target mock --dm --dsn "flex-odbc-perf Test" --iterations 3
---warmup 1`; values illustrative, the full 16-phase list is `perf-mock.md`'s):
+--warmup 1`; values illustrative, the full 18-phase list is `perf-mock.md`'s):
 
 ```json
 {
@@ -591,7 +591,7 @@ Full example (`--target mock --dm --dsn "flex-odbc-perf Test" --iterations 3
 }
 ```
 
-`phases` is ordered exactly as the target's phase table (16 mock / 11
+`phases` is ordered exactly as the target's phase table (18 mock / 11
 sidecar), `samples == iterations` for every non-scan phase, and every recorded
 sample is kept. Write the report with a trailing newline.
 
@@ -817,8 +817,8 @@ driver registration or DSN.
 | `perf_script_validation` | script | each misuse exits 2, writes nothing to stdout, and names the parameter on stderr: `-Provision` without `-Dm`; `-VerifyCleanup` without `-Dm`; `-Dm -Target local`; `-Dm` with an empty `-Dsn`; explicitly supplied `-Dsn x` without `-Dm`; `-Dll p` without `-Dm`; `-DriverName x` without `-Dm`; `-Enforce` without `-Compare`; `-RequireMatch` without `-Compare`; `-Iterations 0`; `-Warmup -1`; `-ScanRows 5` without `-Target mock`; `-Target mock -ScanRows 0`; `-Target bogus`; `-Target java/h2 -Sidecar ''`; a valid `-Target mock` (no `-Dm`) with `-Out <temp>` and `-ScanRows 200` exits 0, writes the report with `transport "library"`, and both scan page phases report two page samples (200 rows at a 100-row page) |
 | `perf_script_require_match` | script | a mock run compared with `-RequireMatch` against the checked-in Java/H2 baseline (a different machine tag) exits 4, the report's `comparison.matched` is false with no compared phases, and stderr names the file with no matching entry; a mock run compared with `-RequireMatch` against a baseline recorded on this machine exits 0 with `matched` true |
 | `comparison_normalizes_by_the_calibrator` | unit | with a calibrator, a machine 1.6x slower with the same ratios reports every phase at a 0% delta and no regression; a phase 40% slower relative to the calibrator reports a 40% delta and exits 3 under `--enforce`; the calibrator is recorded as `calibrator` with `scale`, is not a compared phase, and a sub-floor phase stays ungated; a run or baseline missing the calibrator is a runtime error naming the side |
-| `dm_baselines_are_valid` | unit | both checked-in baselines parse; each carries tolerance 30.0, the target's phase count (16 mock / 11 sidecar), the target's `env.parallel` calibrator phase, at least one phase at or above the gate floor, `target`/`transport "dm"`/`driver_registered true`/a non-empty `dm_version` |
-| `dm_mock_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\mock-dm.json` (elevated) exits 0; the file parses with `mode "mock"`, `target "mock"`, `transport "dm"`, the 16 phase names in order, `samples == iterations` for non-scan phases; the machine tag has a non-empty `dm_version` and `driver_registered == true`; `-VerifyCleanup` confirms the driver key, `ODBC Drivers` value, DSN key, and `ODBC Data Sources` value are gone; the stderr summary is captured |
+| `dm_baselines_are_valid` | unit | both checked-in baselines parse; each carries tolerance 30.0, the captured phase count (16 mock — the checked-in baseline predates the two `mock.convert.*` phases — / 11 sidecar), the target's `env.parallel` calibrator phase, at least one phase at or above the gate floor, `target`/`transport "dm"`/`driver_registered true`/a non-empty `dm_version` |
+| `dm_mock_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\mock-dm.json` (elevated) exits 0; the file parses with `mode "mock"`, `target "mock"`, `transport "dm"`, the 18 phase names in order, `samples == iterations` for non-scan phases; the machine tag has a non-empty `dm_version` and `driver_registered == true`; `-VerifyCleanup` confirms the driver key, `ODBC Drivers` value, DSN key, and `ODBC Data Sources` value are gone; the stderr summary is captured |
 | `dm_java_h2_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup -Out target\perf\java-h2-dm.json` (elevated, jar built) exits 0; the file parses with `mode "sidecar"`, `target "sidecar"`, `transport "dm"`, the `--Sidecar` string, the 11 phase names in order, `samples == iterations`; the machine tag has the DM fields with `driver_registered == true`; cleanup verified |
 
 The two operator rows are never part of `cargo test -p flex-odbc-perf`: they

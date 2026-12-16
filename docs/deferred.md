@@ -5904,6 +5904,23 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   it, so driver-wide slowdowns raise the ratios. It changes the phase tables,
   the baselines, and the phase-count assertions in the perf specs.
 
+### 2026-12-16 — The checked-in mock Driver Manager baseline predates the two `mock.convert.*` phases — open
+- Found by: reviewer, while reviewing `perf-p15-datatype-conversion` (P15)
+- Observed: P15 grows the mock target from 16 to 18 phases, but the checked-in
+  `tools/perf/baselines/mock-dm.json` still records 16 and
+  `report.rs`'s `dm_baselines_are_valid` asserts 16, so the nightly DM
+  comparison silently skips `mock.convert.query` and `mock.convert.page`; the
+  absolute numbers still print, but no DM run is gated on them.
+- Expected: the checked-in DM baseline and its phase-count assertion cover the
+  target's phase list, so the nightly `-Compare -Enforce` gates the two new
+  phases.
+- Fix: regenerate `tools/perf/baselines/mock-dm.json` with an elevated
+  `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out
+  target\perf\mock-dm.json`, commit it, and update the
+  `dm_baselines_are_valid` expected count (16 → 18) with the corresponding
+  `docs/test-specs/phase-0/perf-dm-nightly.md` rows. Operator-run because DM
+  registration needs elevation; the P15 one-PR scope excludes the baseline.
+
 ### 2026-12-06 — Sample-job conformance quoting is not workspace-space-safe — resolved (2026-12-11, task `7-sample-conformance-quoting`)
 - Found by: reviewer, while restructuring the sample conformance CI jobs
 - Observed: `.github/workflows/ci.yml` pre-quoted each `--sidecar` command and

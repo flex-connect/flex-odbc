@@ -576,7 +576,8 @@ scope, and the governing ADR/contract constraint.
 - **One-PR scope:** `tools/perf/src/mock/{convert,result,server,workload,mod}.rs`,
   `tools/perf/tests/mock_acceptance.rs`,
   `docs/test-specs/phase-0/perf-mock.md`,
-  `docs/test-specs/phase-0/perf-datatype-conversion.md`, and this ledger.
+  `docs/test-specs/phase-0/perf-datatype-conversion.md`,
+  `docs/test-specs/phase-0/perf-dm-nightly.md`, and this ledger.
   `PAGE_SIZE`, the SDK, the wire protocol, and every existing phase's
   measurement are unchanged.
 - **Constraint:** ADR 0016 (the report-only benchmark); the host conversion
