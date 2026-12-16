@@ -801,6 +801,18 @@ SidecarLaunchArgs = --tls-cert "{cert}" --tls-key "{key}" --token-file "{token}"
   other unusable launch value is `IM001` at the connect entrypoints, never
   `IM002`.
 
+A sidecar may also accept a bare `--launch-material-stdin` instead of the
+three material file flags. With it, the server reads its certificate chain
+PEM (leaf first), unencrypted private-key PEM (PKCS#8, PKCS#1, or SEC1), and
+bearer token from its inherited stdin before it binds. The payload is exactly
+three blocks, each a 4-byte little-endian length followed by that many bytes,
+capped at 1 MiB. The token is ASCII-trimmed and must then be non-empty
+printable ASCII, and the key must match the leaf certificate. The flag cannot
+be combined with `--tls-cert`, `--tls-key`, `--token-file`, or `--client-ca`;
+a malformed or mismatched payload is a stderr startup error that opens no
+listener and contains no secret. The host still passes the file flags in
+`SidecarLaunchArgs`; the host-owned stdin channel is `7-launch-owned-material`.
+
 ```text
 TransportIdleTimeoutMs  = 300000
 SidecarLaunchTimeoutMs  = 10000
@@ -903,6 +915,11 @@ flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries]
   `grpc listening on <addr>` stderr line, and then points the driver key at
   that endpoint. There is no `--grpc` flag in the harness or the samples; a
   command that expects one is rejected as an unknown flag.
+- A sample may also accept a bare `--launch-material-stdin`, which reads the
+  three-block payload from the child's stdin instead of the material files.
+  The harness appends the file flags, so the two cannot be combined; use the
+  stdin flag only with a supervisor that writes the payload itself. The host
+  does not use it yet (`7-launch-owned-material`).
 - If no `--sidecar` is given, the harness reads newline-separated commands from
   `FLEX_ODBC_CONFORMANCE_SIDECARS`; with neither, it runs an in-process TLS
   CSV server.
@@ -1106,7 +1123,10 @@ points for a Rust server.
   plaintext mode; require a client CA or a token. Read every certificate in the
   `--tls-cert` PEM (leaf first) and present its intermediates so the client
   needs only the root in its trust store; the Rust SDK, C#, and Java samples
-  all do this.
+  all do this. A server may instead accept a bare `--launch-material-stdin`
+  and read the same certificate chain, private key, and token from its
+  inherited stdin before binding; the payload framing, the 1 MiB cap, the
+  token legality, and the leaf key match are in section 10.
 - Decide each governed request after authentication through the server SDK's
   authorization hook (section 5a). Deny with `42000` in the ordinary reply
   shape, keep lifecycle, teardown, and cancel exempt, and audit the decision

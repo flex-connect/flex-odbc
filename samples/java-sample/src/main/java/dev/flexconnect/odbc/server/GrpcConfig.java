@@ -110,6 +110,32 @@ public final class GrpcConfig {
             return new AuthToken(value.getBytes(StandardCharsets.UTF_8));
         }
 
+        /**
+         * Read a launch-material token block: ASCII-trim both ends, then
+         * require a non-empty remainder of printable ASCII.
+         */
+        public static AuthToken fromBlock(byte[] bytes) {
+            int start = 0;
+            while (start < bytes.length && isAsciiWhitespace(bytes[start])) {
+                start++;
+            }
+            int last = bytes.length - 1;
+            while (last >= start && isAsciiWhitespace(bytes[last])) {
+                last--;
+            }
+            if (last < start) {
+                throw new GrpcConfigException(
+                    "the launch material token was empty after trimming");
+            }
+            for (int index = start; index <= last; index++) {
+                if (bytes[index] < 0x20 || bytes[index] > 0x7E) {
+                    throw new GrpcConfigException(
+                        "the launch material token contains a non-printable byte");
+                }
+            }
+            return new AuthToken(Arrays.copyOfRange(bytes, start, last + 1));
+        }
+
         /** Whether an {@code authorization} value presents this token. */
         public boolean authorizes(String presented) {
             if (presented == null || !presented.startsWith(PREFIX)) {
