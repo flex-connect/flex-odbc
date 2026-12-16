@@ -18,22 +18,75 @@ evidence and a measurement (or an explicit `unmeasured / operator-run` marker).
 
 ## Run header
 
-- Status: no rounds recorded yet. The workflow landed on 2026-12-15; the first
-  run writes the run header and the `P` findings below.
-- Base commit: —
-- Inputs: the stage-1 map and stage-2 review, both git-ignored snapshots.
-- Measurement: the canonical report-only commands in
-  `.claude/skills/performance-audit/SKILL.md`; 30 iterations, 5 warm-up, the
-  current machine tag and profile. The tag hashes no commit, jar, or DLL, so
-  the run header records the commit and profile.
+- Date: 2026-12-15
+- Base commit: `58d3b436cb562dd08c412dd7b16d5a87573a0185`
+- Inputs: `docs/performance/performance-map.md` (stage 1) and
+  `docs/performance/performance-review.md` (stage 2), both git-ignored
+  snapshots. The committed ledger recorded no prior `P` findings.
+- Counts: **0 carried open, 0 closed this run, 14 new, 0 disputed.**
+- Profile: `debug` (`cargo_profile` in every report).
+- Machine tag (identical in all six reports; a `--local` report omits `target`
+  and `transport`):
+
+```json
+{
+  "os": "windows",
+  "os_build": "26300",
+  "arch": "x86_64",
+  "cpu": "AMD64 Family 25 Model 117 Stepping 2, AuthenticAMD",
+  "logical_cores": 16,
+  "ram_bytes": 51307216896,
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargo_profile": "debug",
+  "target": "mock",
+  "transport": "library"
+}
+```
+
+- Measurement: three consecutive runs per mode on the same tag and profile,
+  after one descriptive run. `--scan-rows` was not passed, so every run used
+  the default 1,000,000 and no compared pair differs in it.
+
+```powershell
+cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/audit-local-1.json
+cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/audit-local-2.json
+cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/audit-local-3.json
+cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/audit-mock-1.json
+cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/audit-mock-2.json
+cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/audit-mock-3.json
+```
+
 - Guard: `.\scripts\check-audit-deliverable.ps1 -Deliverable
   docs/performance/agreed-findings.md -Prefix P -BaselineRef HEAD`.
+- The tag hashes no commit, jar, or DLL (P3), so the run header records the
+  commit and the profile explicitly.
 
 ## Accepted
 
 | ID | Sev | Category | One line | Owning area |
 |---|---|---|---|---|
-| — | — | — | No findings recorded yet. | — |
+| P1 | high | measurement integrity | The 50 % p95 tolerance sits inside the run-to-run noise. | benchmark comparison (`tools/perf`) |
+| P2 | high | measurement integrity | The comparison key omits every setting that changes the workload. | benchmark report and comparison (`tools/perf`) |
+| P3 | high | measurement integrity | The machine tag carries no commit, jar, or DLL identity. | benchmark machine tag (`tools/perf`) |
+| P4 | medium | benchmark coverage / tooling | The ADR-required per-push benchmark has no CI job. | CI (`.github/workflows/ci.yml`) |
+| P5 | medium | serialization and decode | Chunked `SQLGetData` re-decodes and re-encodes the whole value on every call. | `sdk/src/odbc/convert`, `sdk/src/odbc/result_set.rs` |
+| P6 | medium | round trips and batching | A 100-row page leaves a third of every scan row in the round trip. | `sdk/src/odbc/mod.rs`, the mock's duplicate constant |
+| P7 | medium | measurement integrity / tooling | The scan phases are not iteration samples and mix two statistics. | `tools/perf/src/mock/scan.rs` |
+| P8 | medium | benchmark coverage | No phase measures a block cursor or a positioned rowset. | `tools/perf` (a new mock phase) |
+| P9 | medium | benchmark coverage | LOB, wide-table, parameter-array, catalog-scale, and per-function paths have no phase. | `tools/perf` |
+| P10 | medium | build and profile | Every canonical run is the debug profile; no release evidence exists. | the benchmark wrapper and the baseline |
+| P11 | low | benchmark tooling | The operator wrapper cannot run the ADR-required DLL mode. | `scripts/perf.ps1` |
+| P12 | low | measurement integrity | The non-scan phases measure cold-cache work after an IPC reset. | `tools/perf` phase design |
+| P13 | low | fetch and conversion allocations | A single-row bound fetch clones the row twice and re-collects the bindings. | `sdk/src/odbc/ffi/statement.rs`, `sdk/src/odbc/descriptor.rs` |
+| P14 | low | benchmark tooling / documentation | ADR 0016 names a mode the CLI cannot express. | `docs/adr/0016-performance-benchmarking.md` |
+
+**Queue disposition.** P5 and P6 are accepted bounded code findings with a
+before number, machine tag, commit, expected effect, acceptance metric, and
+exact after command; they are queued. P1–P4, P7–P12, and P14 are
+measurement-integrity, benchmark-tooling, CI, baseline, or ADR changes, which
+the audit does not queue. P13 is a code finding, but its acceptance needs a
+release baseline (P10) and its expected effect is inside the debug noise; it is
+`operator-run` until P10 lands.
 
 ## Finding sections
 
@@ -41,6 +94,434 @@ Each accepted finding records: measurement (command, report path, machine tag,
 commit, runs, median p50/p95/spread), code evidence (`file:line`), the problem,
 the smallest proposed fix, the expected effect and acceptance metric, one-PR
 scope, and the governing ADR/contract constraint.
+
+### P1 — The 50 % p95 tolerance sits inside the run-to-run noise (high)
+
+- **Category:** measurement integrity. **Owning area:** benchmark comparison
+  (`tools/perf`).
+- **Measurement:** the six commands in the run header; reports
+  `target/perf/audit-local-{1,2,3}.json` and `audit-mock-{1,2,3}.json`; tag
+  above; commit `58d3b436`; profile `debug`.
+  - `local.metadata.typeinfo` p95 65,200 / 535,900 / 175,500 ns → median
+    175,500, spread 8.22×.
+  - `local.descriptor.copy` 49,400 / 8,100 / 26,100 → median 26,100, spread
+    6.10×.
+  - `mock.connect` 7,606,900 / 4,089,400 / 4,193,100 → median 4,193,100,
+    spread 1.86×.
+  - 12 of 25 local phases have a three-run spread above 1.5×; 9 of 16 mock
+    phases do. 8 of 25 local phases and 8 of 16 mock phases differ by more than
+    50 % between run 1 and run 2 alone.
+- **Code evidence:** p95 is the 29th of 30 samples by nearest rank
+  (`tools/perf/src/report.rs:105-110`); a regression is
+  `delta_percent > tolerance_percent` (`report.rs:265`) with the default 50 %
+  (`report.rs:183`); the enforced exit is 3 (`report.rs:278-284`). ADR 0016 §4
+  states the 50 % p95 is provisional and is tightened from the observed
+  run-to-run spread (`docs/adr/0016-performance-benchmarking.md:107-111`).
+- **Problem:** the provisional tolerance is smaller than the observed noise on
+  half the phase list. A no-op change compared against a baseline captured on a
+  different run fails the gate on 8 of 25 local phases and 8 of 16 mock phases.
+- **Smallest fix:** gate on the median of three consecutive runs, or raise the
+  recorded tolerance to at least the observed three-run spread per phase (≥ 2×
+  on the noisy phases) and keep `--enforce` report-only until then. Add one
+  discarded process run before the recorded run so the first-run effect does not
+  land in sample 1.
+- **Expected effect and acceptance:** the recorded run-1 reports compared
+  against the run-2 and run-3 reports must report zero regressions on the same
+  tag. After command:
+  `cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --compare target/perf/audit-local-1.json --enforce --out target/perf/audit-local-gate.json`
+  must exit 0 and print `0 regressed`.
+- **One-PR scope:** `tools/perf/src/report.rs` (comparison and tolerance),
+  `tools/perf/src/lib.rs` (a discarded warm-up process run), and the
+  `tolerance_percent` value in `tools/perf/baselines/java-h2.json`.
+- **Constraint:** ADR 0016 §4 (`:96-117`). This audit does not edit the
+  baseline or the tolerance; the change is a separate coder PR.
+
+### P2 — The comparison key omits every setting that changes the workload (high)
+
+- **Category:** measurement integrity. **Owning area:** benchmark report and
+  comparison (`tools/perf`).
+- **Measurement:** the six reports in the run header; tag above; commit
+  `58d3b436`; profile `debug`. Every report records `iterations: 30`,
+  `warmup: 5`, and no `scan_rows`, `environments`, or server mode, so two mock
+  reports are identical in their workload description even if one used
+  `--scan-rows 1000` and the other 1,000,000.
+- **Code evidence:** `Report` has no scan-rows, environments, or mode field
+  (`tools/perf/src/report.rs:12-30`); the mock report is built without them
+  (`tools/perf/src/mock/mod.rs:142-155`); `parse_baseline` keeps only
+  `tolerance_percent`, `machine_tag`, and `phases`, and discards `mode`,
+  `iterations`, and `warmup` (`report.rs:154-175`, `:198`); `compare()` decides
+  `matched` from the machine tag alone (`report.rs:220-245`) and compares only
+  phase names present in both (`report.rs:247-253`); `MOCK_SIDECAR_MODE` is read
+  once and never recorded (`tools/perf/src/mock/server.rs:87-93`); the scan
+  phases scale with `--scan-rows` (`tools/perf/src/mock/scan.rs:44-115`,
+  `:153-156`).
+- **Problem:** two runs that measure different work — a 1,000-row scan versus a
+  1,000,000-row scan, four environments versus sixteen, 30 iterations versus 5,
+  `MOCK_SIDECAR_MODE=bench` versus `ok` — have the same tag and compare. A
+  phase that disappears between the two runs is silently not compared, so a
+  regression in a renamed phase cannot fail the gate.
+- **Smallest fix:** put `iterations`, `warmup`, `scan_rows`, `environments`,
+  and `mock_mode` in the report and in the tag, and require every current tag
+  key to be present and equal in the baseline (today only the listed optional
+  keys are checked, `report.rs:227-238`).
+- **Expected effect and acceptance:** a report from `--scan-rows 1000` compared
+  against one from `--scan-rows 1000000` must produce `"matched": false`. After
+  command (with a 1,000-row baseline on disk):
+  `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --scan-rows 1000 --compare target/perf/audit-mock-1.json --out target/perf/audit-mock-tagcheck.json`
+  must print `machine tag mismatch; comparison skipped`
+  (`tools/perf/src/lib.rs:177-179`).
+- **One-PR scope:** `tools/perf/src/report.rs`, `tools/perf/src/machine.rs`,
+  `tools/perf/src/lib.rs`, `tools/perf/src/mock/mod.rs`.
+- **Constraint:** ADR 0016 §4 (`:113-117`) requires a baseline to compare only
+  against a tag with the same fields.
+
+### P3 — The machine tag carries no commit, jar, or DLL identity (high)
+
+- **Category:** measurement integrity. **Owning area:** benchmark machine tag.
+- **Measurement:** the tag above is the whole identity; commit `58d3b436`;
+  profile `debug`. The checked-in baseline's tag
+  (`tools/perf/baselines/java-h2.json:12-24`) is byte-for-byte this machine's
+  tag, so `compare()` reports `matched: true` for a baseline generated two days
+  earlier on an unknown commit.
+- **Code evidence:** `MachineTag` has no commit, digest, or artifact path
+  (`tools/perf/src/machine.rs:13-32`); the mock report sets only `target` and
+  `transport` and never records the `--dll` path
+  (`tools/perf/src/mock/mod.rs:105-113`, `:142-155`); the sidecar command string
+  is recorded but not the jar's hash (`report.rs:19-21`); `compare()` matches on
+  the tag keys only (`report.rs:220-245`).
+- **Problem:** a baseline is only as good as the artifact it came from. With no
+  commit in the tag, a regression introduced between the baseline and the run is
+  attributed to the machine (or hidden by a re-baseline), and two different DLLs
+  at the same path are the same "tag".
+- **Smallest fix:** add `commit` (and `dll_sha256` or `jar_sha256` when one is
+  used) to `MachineTag`, populated from `git rev-parse HEAD` or an env override,
+  and compare them like every other tag key.
+- **Expected effect and acceptance:** a baseline from commit A compared against
+  a run on commit B must not gate. After command:
+  `cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --compare target/perf/audit-local-1.json --out target/perf/audit-commitcheck.json`
+  on a later commit must print `machine tag mismatch; comparison skipped`.
+- **One-PR scope:** `tools/perf/src/machine.rs` and the two report builders.
+- **Constraint:** ADR 0016 §4 (`:113-117`); the audit skill's own rule that the
+  tag hashes no commit, jar, or DLL.
+
+### P4 — The ADR-required per-push benchmark has no CI job (medium)
+
+- **Category:** benchmark coverage and tooling. **Owning area:** CI.
+- **Measurement:** no command applies. The only per-push CI touch of the
+  benchmark is building and testing the crate; the only perf job is nightly and
+  Driver-Manager-only.
+- **Code evidence:** the `build` job excludes the crate from clippy and builds
+  and tests it (`.github/workflows/ci.yml:149`, `:152-156`); the only perf job
+  is `perf_dm_nightly` (`ci.yml:555-622`), scheduled at `47 3 * * *`
+  (`ci.yml:22`), non-required, and it passes neither `-Compare` nor `-Enforce`
+  (`ci.yml:601-611`). ADR 0016 §5 requires `--local` and `--target mock --dll`
+  per push (`docs/adr/0016-performance-benchmarking.md:128`).
+- **Problem:** the required per-push cadence does not exist. Every number in
+  this run is operator-run, and a regression can land without any job noticing.
+- **Smallest fix:** add a per-push job that runs the two required modes, builds
+  the test-trust-roots DLL for `--target mock --dll`, and uploads the reports;
+  keep it non-required until P1 is settled.
+- **Expected effect and acceptance:** the job exists and publishes both reports
+  as artifacts on a pull request. Acceptance is the job's green run, not a
+  number.
+- **One-PR scope:** `.github/workflows/ci.yml` only.
+- **Constraint:** ADR 0016 §5 (`:126-139`).
+
+### P5 — Chunked `SQLGetData` re-decodes and re-encodes the whole value on every call (medium)
+
+- **Category:** serialization and decode; fetch and conversion allocations.
+  **Owning area:** `sdk/src/odbc/convert` and `sdk/src/odbc/result_set.rs`.
+- **Measurement:** `cargo run --locked -q -p flex-odbc-perf -- --local ...` →
+  `target/perf/audit-local-{1,2,3}.json`; tag above; commit `58d3b436`; profile
+  `debug`; phase `local.getdata.char_parts` (43 chunk calls over the 300-byte
+  row-3 value, asserted at `tools/perf/src/local.rs:281-284`). p95 1,170,700 /
+  1,894,800 / 1,281,100 ns → **median 1,281,100, spread 1.62×**; p50 641,200 /
+  622,300 / 650,100 → median 641,200 ns, i.e. **14.9 µs per chunk call** for a
+  300-byte value.
+- **Code evidence:** each call clones the cell text
+  (`sdk/src/odbc/convert/value.rs:90`), clones it again into the rendered string
+  (`sdk/src/odbc/convert/text.rs:135` via `sdk/src/odbc/convert/to_c.rs:433-439`),
+  and encodes the **whole** value (`sdk/src/odbc/result_set.rs:879-895`) with
+  two `WideCharToMultiByte` calls and two heap allocations
+  (`sdk/src/platform.rs:1317-1362`) before `write_character` copies only the
+  chunk (`result_set.rs:1542-1638`). The chunk boundary scan then calls
+  `IsDBCSLeadByteEx` once per byte it scans
+  (`sdk/src/odbc/convert/text.rs:86-110`, `sdk/src/platform.rs:1376-1382`).
+- **Problem:** the cost of one chunk call is O(value length), so a value read in
+  k chunks costs O(k × n). For a 1 MB LOB at 4 KB chunks that is 256 full
+  encodes, 256 × 1 MB of copying, and about a million lead-byte calls, for one
+  value.
+- **Smallest fix:** cache the encoded bytes in the cursor's `ReadState` keyed by
+  `(column, target_type)` and slice them per call; compute the lead-byte
+  boundary only over the chunk's span, or once per value.
+- **Expected effect:** per-call cost falls from 14.9 µs to the fixed call cost
+  plus a small copy (the local fixed call cost is 0.6–2.7 µs), so about 3–5× on
+  the measured phase and linear rather than quadratic on a LOB.
+- **Acceptance:** three runs of
+  `cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/audit-local-after.json`
+  on the same tag and profile give a median p95 for `local.getdata.char_parts`
+  at most 50 % of 1,281,100 ns (≤ 640,550 ns) with a spread at most 1.3×.
+- **One-PR scope:** `sdk/src/odbc/result_set.rs` (`ReadState` and `get_data`)
+  plus `sdk/src/odbc/convert/text.rs` if the boundary scan moves.
+- **Constraint:** none beyond the ODBC part-read contract
+  (`.claude/rules/odbc-behavior.md`, `SQLGetData`): the indicator, the `01004`
+  warning, and the consumed state must not change.
+
+### P6 — A 100-row page leaves a third of every scan row in the round trip (medium)
+
+- **Category:** round trips and batching. **Owning area:** `sdk/src/odbc/mod.rs`
+  (`PAGE_SIZE`) and the mock's duplicate constant.
+- **Measurement:** `target/perf/audit-mock-{1,2,3}.json`; tag above; commit
+  `58d3b436`; profile `debug`; scan rows 1,000,000.
+  - `mock.scan.bindcol.page` p95 4,987,100 / 5,594,800 / 5,143,200 → median
+    5,143,200, spread 1.12×; p50 median 3,812,300 ns per 100 rows = 38.1 µs/row.
+  - `mock.fetch.page` p95 2,240,500 / 1,797,000 / 1,549,200 → median 1,797,000;
+    p50 median 1,281,600 ns for one 100-row, 1-column page.
+  - `mock.scan.bindcol.call` p95 22,900 / 19,900 / 19,900 → median 19,900; p50
+    median 9,000 ns for the same row fetched from the buffered page.
+- **Code evidence:** `PAGE_SIZE = 100` (`sdk/src/odbc/mod.rs:324-329`); the next
+  page is requested only when the buffer is exhausted
+  (`sdk/src/odbc/ffi/statement.rs:2955-2963`, `:2980-2994`); the benchmark
+  duplicates the constant (`tools/perf/src/mock/result.rs:17`) and derives its
+  page accounting from it (`tools/perf/src/mock/scan.rs:34-42`).
+- **Problem:** at 100 rows the round trip is at least 33.6 % of the per-row cost
+  (1,281,600 of 3,812,300 ns per page) and probably more, because the measured
+  1-column fetch is a lower bound for an 8-column one. Raising the page
+  amortizes a fixed cost that dominates the scan.
+- **Expected effect:** with the measured 1-column round trip as the floor, a
+  500-row page takes the per-row cost from 38.1 µs to about 27.9 µs (27 % lower)
+  and a 1,000-row page to about 26.6 µs (30 %); if the 8-column round trip is
+  proportionally larger the gain is up to about 55 %. The first-page latency
+  grows with the page, so `mock.execute` must be watched.
+- **Acceptance:** three runs of
+  `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/audit-mock-after.json`
+  on the same tag and profile give a median p95 for `mock.scan.bindcol.page` at
+  most 80 % of 5,143,200 ns (≤ 4,114,560 ns) with a spread at most 1.2×, and a
+  `mock.execute` p95 at most 120 % of 1,240,500 ns (≤ 1,488,600 ns).
+- **One-PR scope:** `sdk/src/odbc/mod.rs`, `tools/perf/src/mock/result.rs`, and
+  the tests that assert the 100-row page boundary
+  (`test-harness/tests/statement_*.rs` catalog tests, `test-harness/src/bin/mock_sidecar.rs`,
+  `test-harness/tests/query_fixture_schema.rs`).
+- **Constraint:** ADR 0002 (bounded IPC); the message stays under
+  `MAX_MESSAGE_SIZE` (`sdk/src/ipc/grpc.rs:45`). A wide-table page (P9) must
+  confirm the byte bound before a byte budget is added.
+
+### P7 — The scan phases are not iteration samples and mix two statistics (medium)
+
+- **Category:** measurement integrity / benchmark tooling. **Owning area:**
+  `tools/perf/src/mock/scan.rs`.
+- **Measurement:** the three mock reports: `mock.scan.getdata.call` has
+  8,000,000 samples and `mock.scan.bindcol.call` 1,000,000, while the report
+  header says `iterations: 30`; the two page phases have 10,000 samples. p50
+  `mock.scan.getdata.call` 1,500 ns against `mock.scan.getdata.page` 4,617,900 ns
+  for 100 rows: the page sample is 46.2 µs/row against 8 × 1.5 µs = 12 µs/row
+  for the same eight calls, a 3.8× gap that is a difference of statistic
+  (median of one call versus median of a 100-call sum, close to 100 × the mean)
+  plus the one round trip the page contains.
+- **Code evidence:** the scan module documents that it ignores `--iterations`
+  and `--warmup` (`tools/perf/src/mock/scan.rs:1-2`); `timed_getdata` pushes one
+  sample per call (`tools/perf/src/mock/workload.rs:262-306`); the page phases
+  time a 100-row loop (`scan.rs:59-77`, `:97-115`); `expected_counts` fixes the
+  sample counts (`scan.rs:153-156`).
+- **Problem:** the report's `iterations` field does not describe the scan
+  phases, and the four scan phases cannot be read as four views of one workload.
+- **Smallest fix:** state the statistic in the phase name (for example
+  `mock.scan.bindcol.call` and `mock.scan.bindcol.page100`), or emit one sample
+  per page for all four phases and record the sample count per phase.
+- **Expected effect and acceptance:** no speed change; the two phases' numbers
+  become consistent (per-row cost from the page phase equals the per-row cost
+  from the call phase within 20 %). The acceptance is the arithmetic, not a
+  threshold.
+- **One-PR scope:** `tools/perf/src/mock/scan.rs` and the report docs.
+- **Constraint:** ADR 0016 §4 (`:98-101`): the fixed iteration count is the
+  sample.
+
+### P8 — No phase measures a block cursor or a positioned rowset (medium)
+
+- **Category:** benchmark coverage. **Owning area:** `tools/perf` (a new mock
+  phase).
+- **Measurement:** no command exists; the phase list is
+  `tools/perf/src/mock/mod.rs:26-43`, and a search of `tools/perf` finds no
+  `SQL_ATTR_ROW_ARRAY_SIZE`, `SQLFetchScroll`, `SQLExtendedFetch`, or
+  `SQLSetPos` call.
+- **Code evidence:** the host implements the block path
+  (`sdk/src/odbc/ffi/statement.rs:3138` `SQLFetchScroll`, `:3164`
+  `SQLExtendedFetch`, `:2833-3120` `fetch_forward_only` with a rowset size,
+  `sdk/src/odbc/result_set.rs:1084` `write_bound_row` with a row index) and
+  `SQLSetPos` (`statement.rs:2816`). The mock advertises no static cursor and no
+  set-pos support (`tools/perf/src/mock/server.rs:324-343`), so a forward-only
+  block rowset is measurable today and the static/scroll and set-pos paths need
+  a capability-advertising sidecar.
+- **Problem:** the block path writes `rowset_size` rows per call and clones each
+  one (`result_set.rs:445-461`, `statement.rs:2944-2948`); its per-row cost is
+  the number a Power BI Import or DirectQuery workload actually pays, and
+  nothing measures it.
+- **Smallest fix:** add one mock phase that sets `SQL_ATTR_ROW_ARRAY_SIZE` to
+  10, binds the eight columns, and times `SQLFetch` over the 100-row page; add a
+  second that times `SQLFetchScroll(SQL_FETCH_NEXT)`.
+- **Expected effect:** unknown until measured; the acceptance metric is the new
+  phase's three-run median p95 on this tag, plus the ratio to
+  `mock.scan.bindcol.call` (a block fetch should be cheaper per row).
+- **One-PR scope:** `tools/perf/src/mock/workload.rs`, `mock/mod.rs`, and
+  `mock/client.rs` (a `set_stmt_attr` transport method).
+- **Constraint:** ADR 0010 decision 5 — the host does not advertise
+  `SQL_GD_BLOCK`, so a block-rowset `SQLGetData` is `HY109`/`HYC00`
+  (`sdk/src/odbc/result_set.rs:1052-1059`); the phase must read through bound
+  columns.
+
+### P9 — LOB, wide-table, parameter-array, catalog-scale, and per-function paths have no phase (medium)
+
+- **Category:** benchmark coverage. **Owning area:** `tools/perf`.
+- **Measurement:** no command exists. The widest fixture is 10 columns
+  (`tools/perf/src/page.rs:116-127`) and the widest mock row 8
+  (`tools/perf/src/mock/result.rs:139-148`); the longest character value is 300
+  bytes (`page.rs:129`); no phase binds a parameter or calls a catalog function
+  other than `SQLTables` (`tools/perf/src/mock/workload.rs:482-511`).
+- **Code evidence:** the unmeasured entrypoints exist: `SQLSetPos`
+  (`sdk/src/odbc/ffi/statement.rs:2816`), `SQLMoreResults` (`:1585`),
+  `SQLBindParameter` (`:1634`), `SQLDescribeParam` (`:1927`), `SQLCloseCursor`
+  (`:7177`), `SQLFreeStmt` (`tools/perf/src/mock/client.rs:274-277`, used only
+  as untimed cleanup), and the wide catalog forms (`SQLTablesW` `:4721`,
+  `SQLColumnsW` `:4930`, `SQLProceduresW` `:6106`). The sidecar workload has no
+  scan and no multi-page fetch (`tools/perf/src/sidecar/mod.rs:27-39`; ADR 0016
+  §2, `:64-73`).
+- **Problem:** the phases that would decide whether a fix matters (a real LOB
+  read, a 200-column row, a 1,000-row catalog, a parameterized execute) do not
+  exist, so P5's LOB cost and P6's page-size choice cannot be checked at scale.
+- **Smallest fix:** add one phase per family to the mock target: a 64 KB
+  character LOB read in 4 KB chunks, a 200-column row fetch, a catalog reply of
+  1,000 rows, and an `SQLExecute` with one bound parameter.
+- **Expected effect:** no speed change; each new phase gets a baseline on this
+  tag and becomes the acceptance metric for the matching fix.
+- **One-PR scope:** `tools/perf/src/mock/*` (workload, result, server, client).
+- **Constraint:** none; the wire protocol already carries these shapes.
+
+### P10 — Every canonical run is the debug profile; no release evidence exists (medium)
+
+- **Category:** build and profile. **Owning area:** the benchmark wrapper and
+  the baseline.
+- **Measurement:** all six reports record `cargo_profile: "debug"`; the only
+  checked-in baseline records `"debug"` too (`tools/perf/baselines/java-h2.json:11`).
+  The absolute numbers above (a 0.87–1.3 ms round trip, 9–15 µs per row) are
+  unoptimized.
+- **Code evidence:** `perf.ps1` runs `cargo run -q` with no `--release` or
+  `--profile` (`scripts/perf.ps1:172`); the profile is reported from
+  `cfg!(debug_assertions)` (`tools/perf/src/machine.rs:35-41`); the release
+  profile is `panic = "unwind"`, `lto = "thin"`, `codegen-units = 1`
+  (`Cargo.toml:56-61`) and never applies to a measured run.
+- **Problem:** host-side conversion and allocation shrink much more under
+  optimization than a TLS round trip does, so a debug run overstates the
+  conversion share of every row. P5, P6, and P13 are ranked on debug numbers; in
+  release the IPC floor of P6 grows in relative importance and P13 may vanish.
+- **Smallest fix:** add a `-Profile` parameter to `perf.ps1` that passes
+  `--release`, and record one release baseline per target with its own tag.
+- **Expected effect:** the release report's tag differs in `cargo_profile`, so no
+  cross-profile comparison is possible (which is correct); the acceptance metric
+  is a release three-run set on this tag whose `mock.execute` p95 is at most 50 %
+  of the debug median.
+- **One-PR scope:** `scripts/perf.ps1` and
+  `docs/adr/0016-performance-benchmarking.md` if the ADR must name the profile.
+- **Constraint:** ADR 0016 §4; the FFI guard needs `panic = "unwind"`
+  (`Cargo.toml:57-59`, `sdk/src/odbc/ffi/common.rs:17-24`).
+
+### P11 — The operator wrapper cannot run the ADR-required DLL mode (low)
+
+- **Category:** benchmark tooling. **Owning area:** `scripts/perf.ps1`.
+- **Measurement:** no command applies. `perf.ps1` has no path to
+  `--target mock --dll`, cannot set `--scan-rows` or `--environments`, and omits
+  `--locked`.
+- **Code evidence:** `-Dll` is valid only with `-Dm` (`scripts/perf.ps1:127-131`);
+  the mock target without `-Dm` always passes `--library`
+  (`scripts/perf.ps1:176-179`); the cargo line is `run -q -p flex-odbc-perf`
+  with no `--locked` (`scripts/perf.ps1:172`); there is no scan-rows or
+  environments parameter (`scripts/perf.ps1:27-42`).
+- **Problem:** the per-push mode ADR 0016 §5 names has no wrapper, so an
+  operator must type the raw command (as this run did), and the wrapper's
+  numbers come from a different lock resolution than the canonical command's.
+- **Smallest fix:** accept `-Dll` with `-Target mock` (and keep `-Dm` as the DM
+  switch), add `-ScanRows` and `-Environments`, and add `--locked`.
+- **Expected effect and acceptance:** `.\scripts\perf.ps1 -Target mock -Dll <path>`
+  produces the same phase list as the raw command. Acceptance is an identical
+  phase-name list and a `transport: "dll"` report.
+- **One-PR scope:** `scripts/perf.ps1`.
+- **Constraint:** ADR 0016 §5.
+
+### P12 — The non-scan phases measure cold-cache work after an IPC reset (low)
+
+- **Category:** measurement integrity. **Owning area:** `tools/perf` phase
+  design.
+- **Measurement:** `mock.getdata.small` p50 46,000 ns for a fetch plus eight
+  `SQLGetData` calls, against `mock.scan.getdata.call` 1,500 ns per call
+  (8 × 1,500 = 12,000 ns for the same eight columns); `mock.bindcol.small`
+  43,100 ns for one bound fetch against `mock.scan.bindcol.call` 9,000 ns. The
+  reset before each timed iteration is a full `free_cursor` plus `execute` round
+  trip (`tools/perf/src/mock/workload.rs:436-447`, `:466-474`).
+- **Code evidence:** `measure` runs `reset` outside the clock
+  (`tools/perf/src/mock/workload.rs:130-146`); the reset for these phases is an
+  IPC round trip; the scan phases have no per-sample reset
+  (`tools/perf/src/mock/scan.rs:44-57`).
+- **Problem:** the same eight-column read costs 3.8–4.8× more in the non-scan
+  phases. The gap is not code: it is the cache state after a round trip. A
+  reader comparing the two phases concludes the scan path is faster, and a fix
+  tuned on the non-scan phase is tuned for a cache-cold case.
+- **Smallest fix:** document the reset effect per phase, or add a steady-state
+  variant of the small phases (drain a 100-row page and time the middle rows).
+- **Expected effect and acceptance:** no speed change; the acceptance is that
+  the steady-state variant of `mock.getdata.small` is within 20 % of 8 ×
+  `mock.scan.getdata.call`.
+- **One-PR scope:** `tools/perf/src/mock/workload.rs`.
+- **Constraint:** ADR 0016 §4 (outliers kept, the iteration count is the
+  sample).
+
+### P13 — A single-row bound fetch clones the row twice and re-collects the bindings (low)
+
+- **Category:** fetch and conversion allocations. **Owning area:**
+  `sdk/src/odbc/ffi/statement.rs` and `sdk/src/odbc/descriptor.rs`.
+- **Measurement:** `mock.scan.bindcol.call` p50 median 9,000 ns per row;
+  `local.bindcol.fetch` p50 median 15,000 ns for 10 bound columns; tag above;
+  commit `58d3b436`; profile `debug`.
+- **Code evidence:** `Cursor::advance` clones the page row
+  (`sdk/src/odbc/result_set.rs:454`); `fetch_forward_only` clones it again into
+  `first_row` (`sdk/src/odbc/ffi/statement.rs:2944-2948`) and stores that in
+  `install_rowset_current` (`:3091`); `bound_columns()` allocates a fresh `Vec`
+  per fetch (`sdk/src/odbc/descriptor.rs:1543-1549`); each cell is cloned again
+  by `value_from_cell` (`sdk/src/odbc/convert/value.rs:90`) and each character
+  column is encoded per row (`result_set.rs:1289-1324`).
+- **Problem:** about 30 heap allocations per 8-column row (two row clones, one
+  binding `Vec`, eight value clones, eight conversion buffers, plus two
+  `encode_ansi` pairs). At 9,000 ns per row that is a meaningful share in debug
+  and a small one in release.
+- **Smallest fix:** drop the second clone by moving the first row into
+  `install_rowset_current` after the bound write, and reuse a binding slice
+  cached on the statement for the duration of a fetch.
+- **Expected effect:** 5–15 % of the per-row fetch, below the 1.15–1.55× p95
+  noise in debug. Decide it with a release A/B.
+- **Acceptance:** three release runs give a median p95 for
+  `mock.scan.bindcol.call` at most 90 % of the release baseline with a spread at
+  most 1.1×. The release baseline does not exist yet (P10), so this finding is
+  `operator-run` until it does.
+- **One-PR scope:** `sdk/src/odbc/ffi/statement.rs`,
+  `sdk/src/odbc/result_set.rs`, `sdk/src/odbc/descriptor.rs`.
+- **Constraint:** ADR 0010 decision 9 (only the rowset's first row is retained
+  for `SQLGetData`).
+
+### P14 — ADR 0016 names a mode the CLI cannot express (low)
+
+- **Category:** benchmark tooling / documentation. **Owning area:**
+  `docs/adr/0016-performance-benchmarking.md`.
+- **Measurement:** no command applies. The sentence "The gate uses
+  `--dll --local`" (`docs/adr/0016-performance-benchmarking.md:139`) names a
+  combination the parser rejects.
+- **Code evidence:** `--local` rejects `--dll` (`tools/perf/src/cli.rs:232-234`),
+  and `--target mock --dll` requires a path (`cli.rs:299-313`).
+- **Problem:** the ADR's per-push gate sentence is unimplementable as written,
+  which is one reason P4's job was never added.
+- **Smallest fix:** name `--target mock --dll <path>` and `--local` separately
+  in that sentence.
+- **Expected effect and acceptance:** a docs-only change; the acceptance is a
+  gate run that skips the Rust tier (docs-only diff).
+- **One-PR scope:** the ADR sentence.
+- **Constraint:** the ADR itself.
 
 ## Disputed — human decision required
 
@@ -52,13 +533,110 @@ None.
 
 ## Rejected (non-actionable or harmful)
 
-None recorded yet. The first run lists the external guides' infeasible
-recommendations with the code or ADR that rejects each.
+- **R-1. Prefetch the next page while the application consumes the current
+  one.** Rejected by ADR 0002 §1 (`docs/adr/0002-ipc-concurrency-cancellation.md:64-69`)
+  and `sdk/src/session.rs:255`: one data request in flight per environment, no
+  server push, no background row push. P6 gets the same benefit by making each
+  request larger, which the ADR allows.
+- **R-2. Allow more than one in-flight request per environment, or share one
+  channel across environments.** Rejected by ADR 0002 §1 and by the
+  one-sidecar-per-environment decision in ADR 0001
+  (`docs/adr/0001-sidecar-per-environment.md:12-33`). The measured
+  cross-environment gain is the supported way to scale.
+- **R-3. Add a second transport, or skip TLS on loopback.** Rejected by ADR 0007
+  decision 6 (gRPC is the only transport) and `CLAUDE.md` ("Do not add a second
+  transport"). The TLS share is unmeasured.
+- **R-4. Swap the allocator or build with `target-cpu=native`.** Rejected by ADR
+  0016 §6 (the benchmark adds no native dependency,
+  `docs/adr/0016-performance-benchmarking.md:153-160`) and by the deliverable
+  being a redistributable DLL: a native-tuned build would fault on an older
+  x86-64 machine.
+- **R-5. Remove `panic = "unwind"` for speed.** Rejected by `Cargo.toml:57-59`
+  and `sdk/src/odbc/ffi/common.rs:17-24`: a panic must become
+  `SQL_ERROR`/`HY000`, never an abort across the ODBC boundary.
+- **R-6. Change the page encoding to columnar or zero-copy `bytes` cells.**
+  Rejected as a finding: a protocol change is an ADR, not an implementation
+  task, and `Cell` field 3 is reserved and must not be reused
+  (`.claude/rules/wire-protocol.md`).
+- **R-7. Advertise `SQL_GD_BLOCK` so `SQLGetData` works on a block rowset.**
+  Rejected as a behavior change outside the performance lens: ADR 0010 decision
+  5 and `sdk/src/odbc/result_set.rs:1052-1059` define the current
+  `HY109`/`HYC00` answers.
+- **R-8. Raise the 50 % tolerance or re-baseline from this audit.** Rejected as
+  an audit action: the audit may not edit a baseline or a tolerance. P1 carries
+  the measured spread as the evidence for a separate coder PR.
 
 ## Accepted by design (not findings)
 
-None recorded yet.
+- **A-1. One data request in flight per environment.** ADR 0002 §1
+  (`docs/adr/0002-ipc-concurrency-cancellation.md:64-69`); the slot is
+  `sdk/src/session.rs:255` and is taken at `:286`. Cross-environment concurrency
+  is the supported axis, and the measurement confirms it works:
+  `mock.env.parallel` 16,554,000 ns for four environment cycles against
+  ≈ 54,278,000 ns serial.
+- **A-2. No prefetch and no server-initiated streaming.** The next page is
+  requested only when the buffered one reports `has_more`
+  (`sdk/src/odbc/ffi/statement.rs:2955-2963`, `:2980-2994`). P6 raises the page
+  size, which stays inside this rule; it does not prefetch.
+- **A-3. `SQLGetData` holds the result-set lock for the whole read**
+  (`sdk/src/odbc/ffi/statement.rs:3743`). The read is host-local and does no
+  I/O, so the invariant "never hold an object lock across I/O" holds
+  (`CLAUDE.md`, architecture and invariants).
+- **A-4. The registry lock is released before any object work**
+  (`sdk/src/odbc/handles/registry.rs:59-65`). The per-call cost of a lookup is an
+  `Arc` clone; the cheapest measured call (`local.descriptor.set`, 600 ns)
+  bounds the whole guard-and-lookup path.
+- **A-5. `panic = "unwind"`, thin LTO, and one codegen unit in release**
+  (`Cargo.toml:56-61`). The unwind table is required by the FFI guard
+  (`sdk/src/odbc/ffi/common.rs:17-24`); removing it is rejected above.
+- **A-6. The mock advertises no optional capability**
+  (`tools/perf/src/mock/server.rs:324-343`). The mock measures the forward-only
+  path on purpose; P8 and P9 record what that leaves unmeasured rather than
+  treating it as a defect.
 
 ## Suggested order
 
-None recorded yet.
+Ranked by measured impact and by what unblocks a trustworthy claim:
+
+1. **P1** — the tolerance sits inside the noise; every later number depends on
+   fixing the comparison.
+2. **P2** — the comparison key can compare different workloads.
+3. **P3** — the tag cannot identify the artifact or commit.
+4. **P10** — release evidence changes the ranking of P5, P6, and P13.
+5. **P5** — the largest measured code win (1,281,100 ns p95, O(n²) on a LOB).
+6. **P6** — 27–30 % of the scan per-row cost is the fixed round trip.
+7. **P8, P9** — coverage that lets the block-cursor and LOB claims be measured.
+8. **P4** — the per-push CI job, after P1–P3 make its gate trustworthy.
+9. **P7, P11, P12, P14** — tooling and documentation that make the numbers
+   readable and the wrapper complete.
+10. **P13** — low, inside the debug noise; decide with a release A/B after P10.
+
+## Unmeasured / operator-run
+
+No number is claimed for these; they are recorded so a later run can pick them
+up.
+
+- **U-1. Java/H2 sidecar target.**
+  `.\scripts\perf.ps1 -Target java/h2 -Out target\perf\audit-java-h2.json`
+  (needs `samples/java-sample/target/java-sidecar.jar` and `test-data/`).
+- **U-2. `--target mock --dll` (the ADR-required per-push mode).**
+  `cargo run --locked -q -p flex-odbc-perf -- --target mock --dll target/test-dll/debug/flex_odbc.dll --iterations 30 --warmup 5 --out target/perf/audit-mock-dll.json`
+  (needs a `test-trust-roots` DLL; no `perf.ps1` path, P11).
+- **U-3. Driver Manager runs.**
+  `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\audit-mock-dm.json`
+  (elevated 64-bit shell).
+- **U-4. Release-profile evidence (P10).**
+  `cargo run --locked --release -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/audit-local-release.json`
+  and the mock equivalent; the tag records `cargo_profile: "release"`.
+- **U-5. Mock server mode control.**
+  `$env:MOCK_SIDECAR_MODE = 'bench'` (or `bench-floor`) followed by the
+  canonical mock command, to separate the SDK's cost from the server's page
+  construction.
+- **U-6. TLS/HTTP2 and channel attribution.** Needs a sidecar run plus a network
+  trace; without it, no TLS, HTTP/2 window, or channel number is attributed to
+  the SDK.
+- **U-7. A paired page-size A/B for P6.** Requires the code change, so it is the
+  coder's acceptance run.
+- **U-8. `SQLSetPos` and the static/scroll cursor paths.** Not measurable in the
+  mock, which advertises neither capability; needs a sidecar that advertises
+  them.
