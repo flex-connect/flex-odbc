@@ -170,8 +170,8 @@ variable length and part-reads.
 | SQL source family | Reference chart row and footnote | Proof (unit test, SDK/ABI, replay, or spec) | Replay / portability |
 | --- | --- | --- | --- |
 | character | SQL to C: Character, every target row; the "All C interval types" row (n/a, `01S07`, `22015`, `22018`); footnotes [a]-[g] | `to_c.rs`: `character_source_converts_to_character_and_parses_typed_targets`, `character_numeric_and_temporal_text_dispatch_by_target`, `interval_targets_parse_character_literals`; `temporal.rs`: `character_text_mismatched_temporal_kind_is_22018`, `invalid_character_datetime_text_is_22007`; `numeric.rs`: `character_numeric_text_parses_to_each_target`; spec target-type matrix; SDK `statement_get_data`; ABI `get_data_c_targets_through_the_dll`; replay `get_data_char_to_numeric`, `get_data_char_to_numeric_invalid`, `get_data_char_to_temporal`, `get_data_char_to_temporal_invalid`, `get_data_interval_targets`, `get_data_interval_overflow`, `get_data_interval_invalid` | replay (captured); SQL is ANSI interval/date literals, portable |
-| exact numeric | SQL to C: Numeric, rows `SQL_C_CHAR`/`WCHAR`, integer family/`NUMERIC`, `FLOAT`/`DOUBLE`, `BIT`, `BINARY`, single-field interval; footnotes [a]-[c] | `to_c.rs`: `integer_character_forms`, `numeric_whole_part_loss_is_22003`, `numeric_character_truncation_is_left_to_the_entrypoint`, `binary_from_integer_is_natural_width`, `binary_from_decimal_is_exact_text`, `new_targets_with_no_defined_source_are_07006`; `numeric.rs`: `integer_to_fixed`, `decimal_to_fixed`, `to_numeric_struct` tests; `interval.rs`: `numeric_to_interval_single_field_targets_are_hyc00`, `numeric_to_multifield_all_targets_are_07006`; SDK `statement_get_data`; replay `get_data_integer_targets`, `get_data_decimal_targets`, `get_data_numeric_target` | replay for integer/decimal/char readers; host-local unit-test-only for the policy-declined interval cells |
-| approximate numeric | SQL to C: Numeric, approximate source rows; footnote [c] excludes approximate from interval C | `to_c.rs`: `binary_from_approximate_is_ieee`, `numeric_whole_part_loss_is_22003`; `numeric.rs`: `double_to_fixed`, `double_to_numeric_struct`; `interval.rs`: `numeric_to_interval_approximate_is_07006`; replay `get_data_double_targets` | replay; portable |
+| exact numeric | SQL to C: Numeric, rows `SQL_C_CHAR`/`WCHAR`, integer family/`NUMERIC`, `FLOAT`/`DOUBLE`, `BIT`, `BINARY`, single-field interval; footnotes [a]-[c] | `to_c.rs`: `integer_character_forms`, `numeric_whole_part_loss_is_22003`, `numeric_character_truncation_is_left_to_the_entrypoint`, `binary_from_integer_is_natural_width`, `binary_from_decimal_is_exact_text`, `new_targets_with_no_defined_source_are_07006`; `numeric.rs`: `integers_convert_to_every_integer_width`, `decimals_truncate_fraction_and_report_it`, `decimal_to_numeric_struct_matches_the_capture`, `numeric_struct_carries_the_sign`; `interval.rs`: `numeric_to_interval_single_field_targets_are_hyc00`, `numeric_to_multifield_all_targets_are_07006`; SDK `statement_get_data`; replay `get_data_integer_targets`, `get_data_decimal_targets`, `get_data_numeric_target` | replay for integer/decimal/char readers; host-local unit-test-only for the policy-declined interval cells |
+| approximate numeric | SQL to C: Numeric, approximate source rows; footnote [c] excludes approximate from interval C | `to_c.rs`: `binary_from_approximate_is_ieee`, `numeric_whole_part_loss_is_22003`; `numeric.rs`: `doubles_truncate_toward_zero_with_fractional_warning`, `doubles_out_of_integer_range_are_out_of_range`, `doubles_to_float_check_the_float_range`; `interval.rs`: `numeric_to_interval_approximate_is_07006`; replay `get_data_double_targets` | replay; portable |
 | bit | SQL to C: Bit | `to_c.rs`: `bit_character_needs_two_units`, `binary_from_bit_is_one_byte`; `numeric.rs`: `bit_to_fixed`; replay `get_data_bit_targets` | replay; portable |
 | binary | SQL to C: Binary | `to_c.rs`: `binary_column_renders_hex_to_character`, `binary_from_binary_and_guid_are_unchanged`; no replay scenario (the former `get_data_binary_target`/`get_data_binary_to_character` were dropped with the vendor-construct scenarios in phase-0 `sql-normalization.md`) | host-local unit-test-only; the reference defines the pair and the byte layout is driver-defined |
 | date | SQL to C: Date | `to_c.rs`: `date_source_converts_to_date_timestamp_and_character`, `date_character_buffer_below_eleven_units_is_22003`, `date_to_time_numeric_or_binary_follows_the_matrix`; `temporal.rs`: `date_to_date_struct_has_no_warning`, `date_to_timestamp_zeroes_the_time` | replay `get_data_date_targets`; portable |
@@ -179,7 +179,7 @@ variable length and part-reads.
 | timestamp | SQL to C: Timestamp | `to_c.rs`: `timestamp_character_uses_the_column_scale`, `timestamp_character_buffer_below_the_whole_form_is_22003`, `timestamp_to_numeric_is_07006`; `temporal.rs`: `timestamp_struct_matches_the_capture`, `date_struct_matches_the_capture_with_time_truncation`, `time_struct_discards_the_date_and_any_fraction`; replay `get_data_timestamp_targets` | replay; portable |
 | GUID | SQL to C: GUID, all three C targets; footnote [a] (fixed targets ignore `BufferLength`) | `to_c.rs`: `guid_column_converts_to_guid_and_binary`, `guid_character_buffer_below_the_whole_form_is_22003`, `guid_binary_buffer_below_the_raw_form_is_22003`; spec "SQL to C: GUID (verbatim)"; no replay scenario (the former `get_data_guid_target` was dropped with the vendor-construct scenarios in phase-0 `sql-normalization.md`); NULL is replayed by `get_data_null_new_targets` | host-local unit-test-only; the reference defines the pairs |
 | interval SQL single/multi-field | SQL to C: Year-Month Intervals and Day-Time Intervals, "All ... C interval types" row, n/a / `01S07` / `22015`; footnote [a] (any same-class interval SQL type converts) | `interval.rs` parser tests; spec interval sections; no replay scenario | wire-unreachable for non-NULL; NULL is replayed by `get_data_null_new_targets`; host-local |
-| NULL cell | Converting Data from SQL to C: the NULL rule quoted above | `result_set.rs`: `a_null_cell_without_an_indicator_is_22002`, `get_data_null_new_targets`, `get_data_null_targets`; SDK `statement_get_data`; ABI `get_data_c_targets_through_the_dll` | replay; portable |
+| NULL cell | Converting Data from SQL to C: the NULL rule quoted above | `result_set.rs`: `a_null_cell_without_an_indicator_is_22002`; SDK `statement_get_data`; ABI `get_data_c_targets_through_the_dll`; replay `get_data_null_new_targets`, `get_data_null_targets` | replay; portable |
 
 The `SQL_C_DEFAULT` column resolves from `default_c_type`:
 
@@ -298,7 +298,7 @@ Each of the 13 SQL interval identifiers behaves per its class and field count.
 | character | `ok/22001` | `ok/22001; 22018; 22003` | `ok/22018; 22003` | `ok/22018; 22001; 22003` | `ok/22001; 22018` | `ok/22001; 22018; 22008` | `ok/22001; 22018; 22008` | `ok/22001; 22018; 22008` | `HYC00` | `HYC00` | `HYC00` | `HYC00` | `07006` |
 | exact numeric | `ok/22001` | `ok/22003` | `ok/22003` | `ok/22001; 22003` | `07006` | `07006` | `07006` | `07006` | `HYC00` | `07006` | `HYC00` | `07006` | `07006` |
 | approximate numeric | `ok/22001` | `ok/22003` | `ok/22003` | `ok/22001; 22003` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` |
-| bit | `ok/22001` | `ok` | `ok` | `ok` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` |
+| bit | `ok` | `ok` | `ok` | `ok` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` | `07006` |
 | binary | `ok/22001` | `ok/22003` | `ok/22003` | `ok/22003` | `ok/22001` | `ok/22003` | `ok/22003` | `ok/22003` | `07006` | `07006` | `07006` | `07006` | `07006` |
 | date | `ok/22001; 22008` | `07006` | `07006` | `07006` | `07006` | `ok/22007` | `07006` | `ok/22007` | `07006` | `07006` | `07006` | `07006` | `07006` |
 | time | `ok/22001; 22008` | `07006` | `07006` | `07006` | `07006` | `07006` | `ok/22007` | `ok/22007` | `07006` | `07006` | `07006` | `07006` | `07006` |
@@ -342,8 +342,8 @@ fixed by the class-local `check_pair`.
 | date | C to SQL: Date | `parameter.rs`: `temporal_structures_convert_across_the_temporal_and_character_targets`, `character_text_converts_to_date_and_time_targets`; replay `bind_parameter_execute_date` | replay; portable |
 | time | C to SQL: Time | same tests; replay `bind_parameter_execute_time` | replay; portable |
 | timestamp | C to SQL: Timestamp | same tests; replay `bind_parameter_execute_timestamp`, `bind_parameter_execute_date_to_timestamp` | replay; portable |
-| `SQL_C_NUMERIC` | C to SQL: Numeric, `SQL_C_NUMERIC` rows; single-field interval footnote [a] | `parameter.rs`: `numeric_struct_decodes_the_little_endian_magnitude`, `numeric_struct_ignores_its_precision_and_scale_bytes`, `numeric_struct_uses_the_apd_scale`, `numeric_struct_rejects_a_magnitude_beyond_i64`, `numeric_struct_decodes_assembled_data_at_execution_bytes`, `undefined_and_deferred_pairs_follow_the_family_check`; spec `sql-bind-parameter-numeric-c-struct.md`; landed PR #701 | host-local unit-test-only (the capture tool never executes parameterized statements); the single-field interval `HYC00` is the frozen policy (D3) |
-| `SQL_C_GUID` | C to SQL: GUID, the six character targets and `SQL_GUID` | `parameter.rs`: `guid_struct_reorders_to_canonical`, `guid_struct_renders_canonical_uppercase_text`, `guid_character_target_36_succeeds`, `guid_character_target_35_is_22001`, `guid_character_target_zero_is_22001`, `guid_wide_character_target_counts_characters`, `guid_undefined_target_is_07006`, `guid_null_data_is_a_null_parameter`, `guid_default_param_is_07s01`; spec `sql-bind-parameter-guid-c-struct.md`; landed PR #703 | host-local unit-test-only (the mock rejects binary parameter literals; the capture tool never executes parameters) |
+| `SQL_C_NUMERIC` | C to SQL: Numeric, `SQL_C_NUMERIC` rows; single-field interval footnote [a] | `parameter.rs`: `numeric_struct_decodes_the_little_endian_magnitude`, `numeric_struct_ignores_its_precision_and_scale_bytes`, `numeric_struct_uses_the_apd_scale`, `numeric_struct_rejects_a_magnitude_beyond_i64`, `numeric_struct_decodes_assembled_data_at_execution_bytes`, `undefined_and_deferred_pairs_follow_the_family_check`; spec `sql-bind-parameter-numeric-c-struct.md`; landed PR #701 | host-local unit-test-only (the capture executes parameterized statements, but no execute scenario binds a `SQL_C_NUMERIC` source); the single-field interval `HYC00` is the frozen policy (D3) |
+| `SQL_C_GUID` | C to SQL: GUID, the six character targets and `SQL_GUID` | `parameter.rs`: `guid_struct_reorders_to_canonical`, `guid_struct_renders_canonical_uppercase_text`, `guid_character_target_36_succeeds`, `guid_character_target_35_is_22001`, `guid_character_target_zero_is_22001`, `guid_wide_character_target_counts_characters`, `guid_undefined_target_is_07006`, `guid_null_data_is_a_null_parameter`, `guid_default_param_is_07s01`; spec `sql-bind-parameter-guid-c-struct.md`; landed PR #703 | host-local unit-test-only (the mock rejects binary parameter literals; no execute scenario binds a `SQL_C_GUID` source) |
 | interval C YM single (101-102) | C to SQL: Year-Month Intervals; exact numeric target only for a single-field C source | `parameter.rs`: `interval_character_lengths_follow_the_type`, `interval_single_field_to_exact_numeric`, `interval_single_field_whole_digit_truncation_is_22003`, `interval_same_class_target_succeeds`, `interval_cross_class_target_is_07006`, `interval_and_guid_family_boundaries_follow_the_tables`; spec `sql-bind-parameter-interval.md`; landed PR #712 | host-local unit-test-only; the same-class interval target is rendered text (no wire interval variant) |
 | interval C YM multi (107) | C to SQL: Year-Month Intervals; no exact numeric target for a multi-field C source | `parameter.rs`: `interval_multi_field_to_exact_numeric_is_07006`, `interval_field_truncation_is_22015`, `interval_same_class_target_succeeds`, `interval_cross_class_target_is_07006`; spec `sql-bind-parameter-interval.md`; landed PR #712 | host-local unit-test-only; the same-class interval target is rendered text |
 | interval C DT single (103-106) | C to SQL: Day-Time Intervals; exact numeric target only for a single-field C source | `parameter.rs`: `interval_character_lengths_follow_the_type`, `interval_single_field_to_exact_numeric`, `interval_single_field_fraction_to_integer_succeeds`, `interval_same_class_target_succeeds`, `interval_cross_class_target_is_07006`; spec `sql-bind-parameter-interval.md`; landed PR #712 | host-local unit-test-only; the same-class interval target is rendered text |
@@ -465,9 +465,10 @@ These are settled product decisions; the code above is audited against them.
    the support summary. This document owns only the type-pair outcomes.
 5. **No capture is the oracle for a reference-defined pair.** SQL Server has
    no interval column and cannot exercise interval SQL sources, GUID C
-   structs, or the exact-numeric-to-interval policy; the capture tool also
-   never executes parameterized statements. Those rows, and every Matrix 2
-   C-source row, are host-local unit-test contracts; the reference decides.
+   structs, or the exact-numeric-to-interval policy; the capture also has no
+   execute scenario that binds a `SQL_C_NUMERIC`, `SQL_C_GUID`, or interval C
+   source. Those rows, and every Matrix 2 C-source row without a capture, are
+   host-local unit-test contracts; the reference decides.
 
 ## Audit against the charts
 
@@ -536,10 +537,12 @@ reference-conformant and are the replay basis for Matrix 2.
 and reports `HYC00` for another source family. The code, the phase-2
 `SQL_C_BINARY from non-binary sources` contract, and this matrix implement the
 canonical images. `docs/deferred.md` D56 (2026-12-14 doc-audit round 4) is
-resolved; its fix removed the "deferred" wording but left this clause, so the
-residual sentence is a new finding. The `7-rules-doc-sweep` task still holds
-the pending `.claude/rules` edits. This audit may not edit `.claude/`, so it
-reports a proposed `docs/deferred.md` entry rather than editing the rules.
+resolved; its fix removed the "deferred" wording but left this clause. The
+`7-rules-doc-sweep` task is merged (PR #502) and its proposal
+`docs/agent-changes/rules-doc-sweep.md` already replaces both clauses; only the
+apply to `.claude/rules/odbc-behavior.md` remains. This audit may not edit
+`.claude/`, so it reports a proposed `docs/deferred.md` entry rather than
+editing the rules.
 
 ## Replay plan
 
@@ -554,10 +557,13 @@ This audit adds no scenario, baseline, capture, `REQUIRED_SCENARIOS` entry, or
   `get_data_char_to_temporal`, `get_data_char_to_temporal_invalid`,
   `get_data_null_new_targets`, the `get_data_*_targets` family,
   `get_data_bookmark_*`, and `bind_col_default_wvarchar_deviation`). Green
-  except the captured deviations the harness lists in `PENDING_REPLAY`:
+  except the entries the harness lists in `PENDING_REPLAY`:
   `get_data_default_wvarchar_deviation`, `get_data_null_new_targets` (the
-  NULL + `SQL_C_GUID` case), and `bind_col_default_wvarchar_deviation`; each
-  stays `PENDING_REPLAY` with its recorded reason. The former
+  NULL + `SQL_C_GUID` case), `bind_col_default_wvarchar_deviation`,
+  `get_data_bookmark_wrong_target` (a SQLSRV32 capture deviation), and
+  `get_data_read_state_column_switch` / `get_data_read_state_character_targets`
+  (SQLSRV32 capture deviations of the read-state reset); each stays
+  `PENDING_REPLAY` with its recorded reason. The former
   `get_data_binary_target`/`get_data_binary_to_character` and
   `get_data_guid_target`/`get_data_default_guid_deviation` scenarios were
   dropped with the vendor-construct scenarios (phase-0
@@ -577,11 +583,17 @@ This audit adds no scenario, baseline, capture, `REQUIRED_SCENARIOS` entry, or
   `bind_parameter_execute_output_value`,
   `bind_parameter_execute_input_output_value`, `bind_parameter_execute_time`,
   `bind_parameter_execute_timestamp`, and `bind_parameter_deferred_c_types`.
+  Seven are `PENDING_REPLAY` with their recorded reasons: the mock sidecar
+  does not model the character, timestamp, or date-cast predicate
+  (`_character_varchar`, `_timestamp`, `_date_to_timestamp`) or the `{call}`
+  procedure output (`_input_output_value`, `_output_value`), and SQLSRV32
+  rejects the `SQL_TYPE_DATE`/`SQL_TYPE_TIME` targets (`_date`, `_time`). The
+  rest replay green.
 - **Matrix 2 host-local rows.** `SQL_C_DEFAULT`, `SQL_C_NUMERIC`,
   `SQL_C_GUID`, the interval C sources, character -> binary, and
-  character -> interval are unit-test-only: the capture tool never executes
-  parameterized statements, and the mock rejects binary parameter literals.
-  The landed rows are proven by the `numeric_struct_*`, `guid_*`,
+  character -> interval are unit-test-only: the capture executes parameterized
+  statements but has no execute scenario that binds these C sources, and the
+  mock rejects binary parameter literals. The landed rows are proven by the `numeric_struct_*`, `guid_*`,
   `interval_*`, and `character_hex_*` unit tests; the still-deferred pairs are
   green unit tests asserting `HYC00`/`07006`.
 - **Portability.** Captured SQL is ANSI/ODBC standard: `?` markers, standard
