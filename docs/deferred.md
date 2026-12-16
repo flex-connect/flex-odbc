@@ -1839,6 +1839,25 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Task queue (tooling)
 
+### 2026-12-16 — `test-flex-odbc` stalls in `spawn_child_probe` under the parallel gate — open
+- Found by: task-coder, while implementing `fix-test-gate-timeout-and-reaping`
+- Observed: the 4-way parallel `test.ps1` gate stalled in
+  `platform::tests::spawn_child_probe` for `test-flex-odbc`
+  (`cargo test -p flex-odbc`) until the new 900 s per-job bound killed it. The
+  same suite passes isolated (29 s) and in `gate.ps1 -Sequential`. Pre-existing
+  and unrelated to the timeout/reaping diff.
+- Expected: the suite completes under the parallel gate.
+- Needed: a future task should serialise or bound the probe child.
+
+### 2026-12-16 — `test-flex-odbc-server` cancel-metric assertion flakes under the parallel gate — open
+- Found by: task-coder, while implementing `fix-test-gate-timeout-and-reaping`
+- Observed: under the 4-way parallel `test.ps1` gate, `test-flex-odbc-server`
+  failed `cancel_trips_the_handler_token...` on its cancel-metric assertion; it
+  passes isolated and sequentially. Pre-existing and unrelated to the
+  timeout/reaping diff.
+- Expected: the cancel-metric assertion holds under the parallel gate.
+- Needed: a future task should loosen or bound the cancel-metric ordering.
+
 ### 2026-12-10 — First-run CI failure history has no open reproducible defect — resolved (2026-12-10, task `7-ci-first-run-failures`)
 - Found by: architect, while acting on the 2026-12-10 dev-flow analysis
 - Observed: the `7-dev-flow-timing` analysis recorded 20 `checks-failed`
@@ -5903,6 +5922,23 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   (fixed CPU work in the benchmark process, no driver call) and normalize by
   it, so driver-wide slowdowns raise the ratios. It changes the phase tables,
   the baselines, and the phase-count assertions in the perf specs.
+
+### 2026-12-16 — The checked-in mock Driver Manager baseline predates the two `mock.convert.*` phases — open
+- Found by: reviewer, while reviewing `perf-p15-datatype-conversion` (P15)
+- Observed: P15 grows the mock target from 16 to 18 phases, but the checked-in
+  `tools/perf/baselines/mock-dm.json` still records 16 and
+  `report.rs`'s `dm_baselines_are_valid` asserts 16, so the nightly DM
+  comparison silently skips `mock.convert.query` and `mock.convert.page`; the
+  absolute numbers still print, but no DM run is gated on them.
+- Expected: the checked-in DM baseline and its phase-count assertion cover the
+  target's phase list, so the nightly `-Compare -Enforce` gates the two new
+  phases.
+- Fix: regenerate `tools/perf/baselines/mock-dm.json` with an elevated
+  `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out
+  target\perf\mock-dm.json`, commit it, and update the
+  `dm_baselines_are_valid` expected count (16 → 18) with the corresponding
+  `docs/test-specs/phase-0/perf-dm-nightly.md` rows. Operator-run because DM
+  registration needs elevation; the P15 one-PR scope excludes the baseline.
 
 ### 2026-12-06 — Sample-job conformance quoting is not workspace-space-safe — resolved (2026-12-11, task `7-sample-conformance-quoting`)
 - Found by: reviewer, while restructuring the sample conformance CI jobs

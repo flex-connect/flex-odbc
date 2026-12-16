@@ -952,7 +952,7 @@ no sidecar command because the driver discovers its own.
 `scripts/test-dm.ps1` provisions the registration and invokes it. The `abi-test`
 job runs it at the end on every push to `main` and every pull request against a
 GitHub-hosted `windows-latest` runner: `.\scripts\build-sdk.ps1` stages the
-DLLs and config, then
+DLLs, the callback helper, and the config, then
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` requires an
 elevated runner, registers the driver under HKLM and the test DSN as a user
 DSN under HKCU, requires the run to pass, and verifies the cleanup. The E2E job
@@ -1003,6 +1003,7 @@ mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, in
 .\scripts\gate.ps1                                             # fmt + clippy + test.ps1 -Parallel; docs-only skips the Rust gate, but the audit-ledger guard still runs
 .\scripts\gate.ps1 -Security                                   # the gate plus cargo deny check (needs cargo-deny)
 .\scripts\test.ps1 -Parallel                                   # same gate, throttled parallel test and harness processes
+.\scripts\test.ps1 -SelfTestJobTimeout                         # per-job timeout self-test (no build, no network)
 .\scripts\audit.ps1 -Kind document                             # cumulative doc-vs-code audit; commits the result, adds accepted code findings to the queue
 .\scripts\audit.ps1 -Kind document -NoQueue                    # same, but print the -AddTask commands instead
 .\scripts\audit.ps1 -Kind architecture                         # cumulative architecture audit; commits the result
@@ -1032,6 +1033,8 @@ dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture b
 ```
 
 `-Parallel` runs the package tests, each harness test target, and the harness matrix as separate processes, at most `-Throttle` (default 4) at a time. It covers the same tiers as the sequential gate; the default stays the handoff gate.
+
+Every parallel job has a wall-clock bound: package jobs 900 s and harness tiers 1200 s. `-JobTimeoutSeconds <n>` overrides both (`0` disables the bound). A job past its bound is killed as a process tree, appends one `[timeout] <job>: killed after <n>s (process tree)` line to its log, and the job prints `TIMEOUT (<n>s)` and fails with exit `124`, so a wedged test fails the gate fast instead of blocking it. The in-job bound is the primary timeout; the parallel loop also stops a helper that wedges past its bound plus a 30 s grace and records the same `124`.
 
 `gate.ps1 -Security` adds `cargo deny check` (advisories, licenses, sources, and
 bans) and fails with install instructions when `cargo-deny` is absent. It runs

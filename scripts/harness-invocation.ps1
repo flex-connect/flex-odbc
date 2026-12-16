@@ -53,18 +53,49 @@ function ConvertTo-CommandLineArgument {
     return $builder.ToString()
 }
 
+# Read a redirected pipe to completion within a bound. A descendant that
+# inherited the pipe's write end keeps it open after the child exits, so an
+# unbounded `.Result` would hang the caller. On expiry, close the reader to
+# fault the pending read and keep whatever text was already read (possibly
+# empty). `$Task` is the ReadToEndAsync task and `$Reader` its stream reader.
+function Get-BoundedReadResult {
+    param(
+        $Task,
+        [System.IO.TextReader]$Reader,
+        [int]$BudgetSeconds
+    )
+    if ($null -eq $Task) { return '' }
+    if ([System.Threading.Tasks.Task]::WaitAny(@($Task), $BudgetSeconds * 1000) -lt 0) {
+        try { $Reader.Dispose() } catch { }
+        if ([System.Threading.Tasks.Task]::WaitAny(@($Task), 1000) -lt 0) { return '' }
+    }
+    try { return [string]($Task.GetAwaiter().GetResult()) } catch { return '' }
+}
+
 # Run one command in its own process from a CRT-escaped command line and write
 # the child's merged stdout and stderr to a log file. The parallel tier runner
 # uses this in place of `& $FilePath @arguments *> $LogFile`, whose native
 # marshalling can split a pre-quoted `--sidecar` value on a Legacy host.
 # Returns the child's exit code.
+#
+# `-TimeoutSeconds` bounds the child: 0 keeps the caller's old unbounded wait,
+# and any positive value kills the whole process tree on expiry, appends one
+# `[timeout] <JobName>: killed after <n>s (process tree)` line to the log, and
+# returns 124 so a wedged job fails the gate instead of blocking it. `-JobName`
+# defaults to the log file's base name.
 function Invoke-Process {
     param(
         [Parameter(Mandatory)][string]$FilePath,
         [string[]]$Arguments = @(),
         [string]$WorkingDirectory,
-        [Parameter(Mandatory)][string]$LogFile
+        [Parameter(Mandatory)][string]$LogFile,
+        [int]$TimeoutSeconds = 0,
+        [string]$JobName
     )
+
+    if (-not $JobName) {
+        $JobName = [System.IO.Path]::GetFileNameWithoutExtension($LogFile)
+    }
 
     $commandLine = (@($Arguments) | ForEach-Object { ConvertTo-CommandLineArgument $_ }) -join ' '
 
@@ -88,15 +119,36 @@ function Invoke-Process {
     # then write stdout followed by stderr to the one log file.
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
-    $process.WaitForExit()
-    $log = $stdoutTask.Result
-    $errors = $stderrTask.Result
+    $timedOut = $false
+    if ($TimeoutSeconds -gt 0) {
+        # WaitForExit(ms) returning false means the bound expired. Kill the
+        # tree, then wait for the process to exit; the bounded drain below
+        # collects the async reads.
+        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+            $timedOut = $true
+            try { $process.Kill($true) } catch { }
+            $process.WaitForExit()
+        }
+    } else {
+        $process.WaitForExit()
+    }
+    # A descendant that inherited a redirected pipe can hold its write end open
+    # after the child exits, so the drain is bounded: 60 s normally, 10 s after
+    # a kill. On expiry the reader closes, the read faults, and the partial
+    # text is kept, so the gate cannot hang on the pipe.
+    $readBudget = if ($timedOut) { 10 } else { 60 }
+    $log = Get-BoundedReadResult $stdoutTask $process.StandardOutput $readBudget
+    $errors = Get-BoundedReadResult $stderrTask $process.StandardError $readBudget
     if ($errors) {
         if ($log -and -not $log.EndsWith("`n")) { $log += "`r`n" }
         $log += $errors
     }
+    if ($timedOut) {
+        if ($log -and -not $log.EndsWith("`n")) { $log += "`r`n" }
+        $log += ("[timeout] {0}: killed after {1}s (process tree)" -f $JobName, $TimeoutSeconds)
+    }
     [System.IO.File]::WriteAllText($LogFile, $log)
-    $exitCode = $process.ExitCode
+    $exitCode = if ($timedOut) { 124 } else { $process.ExitCode }
     $process.Dispose()
     return $exitCode
 }

@@ -204,7 +204,9 @@ sensitive-deliverable, credential-hygiene, and normal-mode-denylist helpers.
 (the triage budget guard, verdict parsing, repair and fix routing, the
 follow-up brief and verdict, and the triage log path) the same way,
 and `-SelfTestGracefulStop` covers the pure drain decision and the lane-scoped
-sentinel path.
+sentinel path. `-SelfTestProcessReap` covers the architect job object (a
+grandchild that outlives its parent and dies when the handle closes) and the
+lane preflight sweep against throwaway `%TEMP%` directories.
 
 A run stops in two ways. A `lane<N>.stop` file beside the queue —
 `Join-Path (Split-Path -Parent $QueuePath) 'lane1.stop'` — is checked every
@@ -262,6 +264,7 @@ it to the task architect.
 .\scripts\queue-runner.ps1 -SelfTestTooling
 .\scripts\queue-runner.ps1 -SelfTestTriage
 .\scripts\queue-runner.ps1 -SelfTestGracefulStop
+.\scripts\queue-runner.ps1 -SelfTestProcessReap
 #>
 [CmdletBinding()]
 param(
@@ -275,6 +278,7 @@ param(
     [switch]$SelfTestTooling,
     [switch]$SelfTestTriage,
     [switch]$SelfTestGracefulStop,
+    [switch]$SelfTestProcessReap,
     [switch]$NoTriageOnBlock,
     [switch]$StopAfterCurrent,
     [switch]$GracefullyStop,
@@ -288,6 +292,9 @@ param(
 #requires -Version 7
 
 $ErrorActionPreference = 'Stop'
+# The bounded pipe drain is shared with the harness launcher: both read a
+# redirected pipe whose write end a descendant can keep open after exit.
+. (Join-Path $PSScriptRoot 'harness-invocation.ps1')
 $script:LogPath = ''
 $script:PrCommitCache = @{}
 $script:CiExcerptCache = @{}
@@ -312,6 +319,9 @@ $script:CiExcerptMaxChars = 6000
 # repair budgets.
 $script:ToolingRepairLimit = 1
 $script:ReloadCheckPending = $false
+# Set when the architect job-object P/Invoke type has been added; the type is
+# loaded lazily so dot-sourcing this file does not compile it.
+$script:FlexJobObjectTypeLoaded = $false
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $script:PrimaryRoot = Split-Path -Parent $PSScriptRoot
 $script:RunnerScriptPath = $PSCommandPath
@@ -1432,6 +1442,146 @@ function Enter-QueueLock([int]$TimeoutSeconds = 30) {
     throw "Another queue runner holds $lockPath."
 }
 
+# A Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE reaps every
+# descendant of an architect, including a tool shell whose `claude` parent has
+# already exited. The type loads lazily so dot-sourcing this file stays free of
+# side effects.
+function New-FlexJobObject {
+    # An in-place runner reload re-runs this file and resets the flag while the
+    # Add-Type type survives in the session, so a second Add-Type would throw.
+    # The loaded type is authoritative; the flag only skips the type lookup.
+    if (-not $script:FlexJobObjectTypeLoaded -and -not ('FlexOdbcJobObject' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class FlexOdbcJobObject
+{
+    [StructLayout(LayoutKind.Sequential)]
+    public struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr CreateJobObject(IntPtr securityAttributes, string name);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr handle);
+
+    public static bool SetKillOnClose(IntPtr job)
+    {
+        const int JobObjectExtendedLimitInformation = 9;
+        const uint JobObjectLimitKillOnJobClose = 0x2000;
+        var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+        info.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
+        int length = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+        IntPtr buffer = Marshal.AllocHGlobal(length);
+        try
+        {
+            Marshal.StructureToPtr(info, buffer, false);
+            return SetInformationJobObject(job, JobObjectExtendedLimitInformation, buffer, (uint)length);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+}
+'@
+        $script:FlexJobObjectTypeLoaded = $true
+    }
+
+    $handle = [FlexOdbcJobObject]::CreateJobObject([IntPtr]::Zero, $null)
+    if ($handle -eq [IntPtr]::Zero) {
+        throw ("CreateJobObject failed (win32 {0})" -f [System.Runtime.InteropServices.Marshal]::GetLastWin32Error())
+    }
+    if (-not [FlexOdbcJobObject]::SetKillOnClose($handle)) {
+        $code = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        [void][FlexOdbcJobObject]::CloseHandle($handle)
+        throw ("SetInformationJobObject failed (win32 {0})" -f $code)
+    }
+    return $handle
+}
+
+function Add-ProcessToFlexJobObject([IntPtr]$Job, [System.Diagnostics.Process]$Process) {
+    # False means the assignment was refused (an outer job that forbids
+    # nesting); the caller logs it and relies on the lane preflight sweep.
+    try {
+        return [FlexOdbcJobObject]::AssignProcessToJobObject($Job, $Process.Handle)
+    } catch {
+        return $false
+    }
+}
+
+function Invoke-LanePreflightSweep([string]$LaneRoot) {
+    # Fallback for a descendant that outlived its architect (the job object is
+    # primary): stop stale flex_odbc-*/flex-odbc-* images under this lane's
+    # target\ only, logging each PID and path. A process outside the lane is
+    # never touched, and no match is a no-op. Returns the stopped processes so
+    # the self-test can assert the scope.
+    $target = [System.IO.Path]::GetFullPath((Join-Path $LaneRoot 'target'))
+    $separator = [System.IO.Path]::DirectorySeparatorChar
+    if (-not $target.EndsWith([string]$separator)) { $target += $separator }
+
+    $stopped = @()
+    $candidates = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.ProcessName -like 'flex_odbc-*' -or $_.ProcessName -like 'flex-odbc-*'
+    })
+    foreach ($candidate in $candidates) {
+        $path = $null
+        try { $path = $candidate.Path } catch { continue }
+        if (-not $path) { continue }
+        if (-not $path.StartsWith($target, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        try {
+            Stop-Process -Id $candidate.Id -Force -ErrorAction Stop
+            $stopped += [pscustomobject]@{ Id = $candidate.Id; Path = $path }
+        } catch {
+            Write-RunnerLog ("preflight sweep: could not stop pid {0} ({1}): {2}" -f $candidate.Id, $path, $_.Exception.Message)
+        }
+    }
+    foreach ($entry in $stopped) {
+        Write-RunnerLog ("preflight sweep: stopped stale {0} (pid {1})" -f $entry.Path, $entry.Id)
+    }
+    return $stopped
+}
+
 function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0, [string]$PermissionMode = 'acceptEdits', [string[]]$DisallowedTools = @(), [string]$Agent = '') {
     if (-not $script:ClaudePath) { $script:ClaudePath = Get-ClaudePath }
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -1454,77 +1604,115 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
     $psi.CreateNoWindow = $true
 
     $proc = [System.Diagnostics.Process]::Start($psi)
-    $stdout = $proc.StandardOutput.ReadToEndAsync()
-    $stderr = $proc.StandardError.ReadToEndAsync()
-    $started = [DateTime]::UtcNow
-    $timedOut = $false
-    $reason = ''
-    $progressSeen = 0
-    $earlySubmitted = $false
-    if ($TaskId) {
-        try {
-            $initial = Find-Task (Read-Queue) $TaskId
-            if ($initial -and $initial.PSObject.Properties['progress'] -and $initial.progress) {
-                $progressSeen = @($initial.progress).Count
-            }
-        } catch { }
+    # Put the architect in a kill-on-close job object so every descendant dies
+    # with it, even after a tool shell's parent has already exited. A failed
+    # assignment (an outer job that forbids nesting) is a warning, not a
+    # failure; the lane preflight sweep is the fallback.
+    $jobHandle = [IntPtr]::Zero
+    try {
+        $jobHandle = New-FlexJobObject
+    } catch {
+        Write-Stamped ("warning: could not create the architect job object: {0}" -f $_.Exception.Message)
+    }
+    if ($jobHandle -ne [IntPtr]::Zero) {
+        if (-not (Add-ProcessToFlexJobObject $jobHandle $proc)) {
+            Write-Stamped ("warning: could not assign claude pid {0} to the architect job object (win32 {1}); the lane preflight sweep is the fallback" -f $proc.Id, [System.Runtime.InteropServices.Marshal]::GetLastWin32Error())
+            [void][FlexOdbcJobObject]::CloseHandle($jobHandle)
+            $jobHandle = [IntPtr]::Zero
+        }
     }
 
-    while (-not $proc.HasExited) {
-        Start-Sleep -Seconds 10
-        $now = [DateTime]::UtcNow
-        if (($now - $started).TotalMinutes -ge $TimeoutMinutes) {
-            $timedOut = $true
-            $reason = "task timeout after $TimeoutMinutes minutes"
-            break
-        }
+    try {
+        $stdout = $proc.StandardOutput.ReadToEndAsync()
+        $stderr = $proc.StandardError.ReadToEndAsync()
+        $started = [DateTime]::UtcNow
+        $timedOut = $false
+        $reason = ''
+        $progressSeen = 0
+        $earlySubmitted = $false
         if ($TaskId) {
-            $current = $null
-            try { $current = Find-Task (Read-Queue) $TaskId } catch { }
-            if ($current) {
-                $progress = @()
-                if ($current.PSObject.Properties['progress'] -and $current.progress) {
-                    $progress = @($current.progress)
+            try {
+                $initial = Find-Task (Read-Queue) $TaskId
+                if ($initial -and $initial.PSObject.Properties['progress'] -and $initial.progress) {
+                    $progressSeen = @($initial.progress).Count
                 }
-                if ($progress.Count -lt $progressSeen) { $progressSeen = $progress.Count }
-                for ($i = $progressSeen; $i -lt $progress.Count; $i++) {
-                    $entry = $progress[$i]
-                    $logDetail = [string]$entry.detail
-                    if ([string]$entry.event -eq 'pr-submitted' -and $current -and $current.pr) {
-                        $logDetail += " ($($current.pr))"
+            } catch { }
+        }
+
+        while (-not $proc.HasExited) {
+            Start-Sleep -Seconds 10
+            $now = [DateTime]::UtcNow
+            if (($now - $started).TotalMinutes -ge $TimeoutMinutes) {
+                $timedOut = $true
+                $reason = "task timeout after $TimeoutMinutes minutes"
+                break
+            }
+            if ($TaskId) {
+                $current = $null
+                try { $current = Find-Task (Read-Queue) $TaskId } catch { }
+                if ($current) {
+                    $progress = @()
+                    if ($current.PSObject.Properties['progress'] -and $current.progress) {
+                        $progress = @($current.progress)
                     }
-                    $fields = Get-EventLogFields ([string]$entry.event) $current $logDetail
-                    Write-RunnerLog $logDetail $fields.Actor $fields.Stage
-                }
-                $progressSeen = $progress.Count
-
-                if (-not $earlySubmitted -and (Test-EarlyPrSubmit $current $earlySubmitted)) {
-                    if (Invoke-EarlyPrSubmit $TaskId) { $earlySubmitted = $true }
-                }
-
-                if ($StageTimeoutMinutes -gt 0 -and $current.claimed_at) {
-                    try {
-                        $lastCheckpoint = ConvertTo-UtcDateTime $current.claimed_at
-                        if (($now - $lastCheckpoint).TotalMinutes -ge $StageTimeoutMinutes) {
-                            $timedOut = $true
-                            $reason = "stage timeout after $StageTimeoutMinutes minutes without a queue checkpoint"
-                            break
+                    if ($progress.Count -lt $progressSeen) { $progressSeen = $progress.Count }
+                    for ($i = $progressSeen; $i -lt $progress.Count; $i++) {
+                        $entry = $progress[$i]
+                        $logDetail = [string]$entry.detail
+                        if ([string]$entry.event -eq 'pr-submitted' -and $current -and $current.pr) {
+                            $logDetail += " ($($current.pr))"
                         }
-                    } catch { }
+                        $fields = Get-EventLogFields ([string]$entry.event) $current $logDetail
+                        Write-RunnerLog $logDetail $fields.Actor $fields.Stage
+                    }
+                    $progressSeen = $progress.Count
+
+                    if (-not $earlySubmitted -and (Test-EarlyPrSubmit $current $earlySubmitted)) {
+                        if (Invoke-EarlyPrSubmit $TaskId) { $earlySubmitted = $true }
+                    }
+
+                    if ($StageTimeoutMinutes -gt 0 -and $current.claimed_at) {
+                        try {
+                            $lastCheckpoint = ConvertTo-UtcDateTime $current.claimed_at
+                            if (($now - $lastCheckpoint).TotalMinutes -ge $StageTimeoutMinutes) {
+                                $timedOut = $true
+                                $reason = "stage timeout after $StageTimeoutMinutes minutes without a queue checkpoint"
+                                break
+                            }
+                        } catch { }
+                    }
                 }
             }
         }
-    }
 
-    if ($timedOut) { try { $proc.Kill($true) } catch { } }
-    $proc.WaitForExit()
+        if ($timedOut) { try { $proc.Kill($true) } catch { } }
+        $proc.WaitForExit()
 
-    [pscustomobject]@{
-        TimedOut = $timedOut
-        Reason   = $reason
-        ExitCode = $proc.ExitCode
-        Stdout   = $stdout.GetAwaiter().GetResult()
-        Stderr   = $stderr.GetAwaiter().GetResult()
+        # Close the job handle before reading the pipes: closing it kills any
+        # descendant that inherited the redirected pipe's write end, so the
+        # read cannot block on a handle the finally would never reach. Zero the
+        # handle so the finally does not close it twice.
+        if ($jobHandle -ne [IntPtr]::Zero) {
+            [void][FlexOdbcJobObject]::CloseHandle($jobHandle)
+            $jobHandle = [IntPtr]::Zero
+        }
+        # Belt and braces: the drain is bounded, so a pipe a descendant still
+        # holds cannot hang the lane; the partial text is kept.
+        $stdoutText = Get-BoundedReadResult $stdout $proc.StandardOutput 10
+        $stderrText = Get-BoundedReadResult $stderr $proc.StandardError 10
+
+        return [pscustomobject]@{
+            TimedOut = $timedOut
+            Reason   = $reason
+            ExitCode = $proc.ExitCode
+            Stdout   = $stdoutText
+            Stderr   = $stderrText
+        }
+    } finally {
+        # Closing the last job handle kills any descendant still in the job.
+        if ($jobHandle -ne [IntPtr]::Zero) {
+            [void][FlexOdbcJobObject]::CloseHandle($jobHandle)
+        }
     }
 }
 
@@ -7209,6 +7397,103 @@ function Invoke-GracefulStopSelfTests {
     Write-Host 'PASS lane-stop-path'
 }
 
+function Invoke-ProcessReapSelfTests {
+    function Assert-PrTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    function Test-PrAlive([int]$ProcessId) {
+        try { $null = Get-Process -Id $ProcessId -ErrorAction Stop; return $true } catch { return $false }
+    }
+
+    $pwshPath = (Get-Process -Id $PID).Path
+    $root = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-reap-' + [guid]::NewGuid().ToString('N'))
+    $lane = Join-Path $root 'lane1'
+    $outside = Join-Path $root 'outside'
+    New-Item -ItemType Directory -Force -Path (Join-Path $lane 'target'), $outside | Out-Null
+    $job = [IntPtr]::Zero
+    $parent = $null
+    $inside = $null
+    $outsideProc = $null
+    try {
+        # --- job-object-grandchild ------------------------------------------
+        # The parent joins the job before it spawns the grandchild, so the
+        # grandchild inherits job membership; the parent then exits. Closing
+        # the last job handle must kill the surviving grandchild.
+        $goFile = Join-Path $root 'go'
+        $gcPidFile = Join-Path $root 'grandchild.pid'
+        $escapedPwsh = $pwshPath -replace "'", "''"
+        $parentScript = @"
+while (-not (Test-Path -LiteralPath '$goFile')) { Start-Sleep -Milliseconds 50 }
+`$psi = [System.Diagnostics.ProcessStartInfo]::new()
+`$psi.FileName = '$escapedPwsh'
+`$psi.ArgumentList.Add('-NoProfile')
+`$psi.ArgumentList.Add('-Command')
+`$psi.ArgumentList.Add('Start-Sleep -Seconds 60')
+`$psi.UseShellExecute = `$false
+`$gc = [System.Diagnostics.Process]::Start(`$psi)
+Set-Content -LiteralPath '$gcPidFile' -Value `$gc.Id
+"@
+        $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($parentScript))
+        $job = New-FlexJobObject
+        $parent = Start-Process -FilePath $pwshPath `
+            -ArgumentList @('-NoProfile', '-EncodedCommand', $encoded) -PassThru -WindowStyle Hidden
+        Assert-PrTrue (Add-ProcessToFlexJobObject $job $parent) 'job-object-grandchild' 'the parent joins the job object'
+        Set-Content -LiteralPath $goFile -Value 'go'
+        Assert-PrTrue ($parent.WaitForExit(10000)) 'job-object-grandchild' 'the parent exits after spawning the grandchild'
+
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        while (-not (Test-Path -LiteralPath $gcPidFile) -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-PrTrue (Test-Path -LiteralPath $gcPidFile) 'job-object-grandchild' 'the grandchild writes its PID'
+        $grandchild = [int]((Get-Content -LiteralPath $gcPidFile -Raw).Trim())
+        Assert-PrTrue (Test-PrAlive $grandchild) 'job-object-grandchild' 'the grandchild survives its parent'
+
+        [void][FlexOdbcJobObject]::CloseHandle($job)
+        $job = [IntPtr]::Zero
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        while ((Test-PrAlive $grandchild) -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-PrTrue (-not (Test-PrAlive $grandchild)) 'job-object-grandchild' 'closing the job handle kills the grandchild'
+        Write-Host 'PASS job-object-grandchild'
+
+        # --- sweep-lane-scoped ----------------------------------------------
+        # An identically named image under this lane's target is stopped; the
+        # one outside the lane is left alone.
+        $ping = Join-Path $env:SystemRoot 'System32\ping.exe'
+        $laneExe = Join-Path $lane 'target\flex_odbc-selftest.exe'
+        $outsideExe = Join-Path $outside 'flex_odbc-selftest.exe'
+        Copy-Item -LiteralPath $ping -Destination $laneExe -Force
+        Copy-Item -LiteralPath $ping -Destination $outsideExe -Force
+        $inside = Start-Process -FilePath $laneExe -ArgumentList @('-n', '60', '127.0.0.1') -PassThru -WindowStyle Hidden
+        $outsideProc = Start-Process -FilePath $outsideExe -ArgumentList @('-n', '60', '127.0.0.1') -PassThru -WindowStyle Hidden
+        Start-Sleep -Milliseconds 300
+        $stopped = @(Invoke-LanePreflightSweep -LaneRoot $lane)
+        Assert-PrTrue (@($stopped | Where-Object { $_.Id -eq $inside.Id }).Count -eq 1) 'sweep-lane-scoped' 'the sweep stops the process under the lane target'
+        Assert-PrTrue (-not (Test-PrAlive $inside.Id)) 'sweep-lane-scoped' 'the lane process is gone'
+        Assert-PrTrue (Test-PrAlive $outsideProc.Id) 'sweep-lane-scoped' 'an identically named process outside the lane survives'
+        Write-Host 'PASS sweep-lane-scoped'
+
+        # --- sweep-no-match -------------------------------------------------
+        $stopped = @(Invoke-LanePreflightSweep -LaneRoot $lane)
+        Assert-PrTrue ($stopped.Count -eq 0) 'sweep-no-match' 'a sweep with nothing to stop is a no-op'
+        Write-Host 'PASS sweep-no-match'
+    } finally {
+        if ($job -ne [IntPtr]::Zero) {
+            try { [void][FlexOdbcJobObject]::CloseHandle($job) } catch { }
+        }
+        foreach ($process in @($parent, $inside, $outsideProc)) {
+            if ($process) {
+                try { if (-not $process.HasExited) { $process.Kill($true) } } catch { }
+            }
+        }
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-TriageSelfTests {
     function Assert-TrTrue {
         param([bool]$Condition, [string]$Case, [string]$Detail)
@@ -7730,6 +8015,17 @@ if ($SelfTestGracefulStop) {
     }
 }
 
+if ($SelfTestProcessReap) {
+    try {
+        Invoke-ProcessReapSelfTests
+        Write-Host 'all process-reap self-tests passed'
+        exit 0
+    } catch {
+        Write-Host $_.Exception.Message
+        exit 1
+    }
+}
+
 if ($SelfTestTriage) {
     try {
         Invoke-TriageSelfTests
@@ -7981,6 +8277,11 @@ try {
         $script:CurrentTaskId = [string]$task.id
 
         Start-TaskLog $task.id ([int]$task.attempts)
+
+        # Fallback for a descendant that outlived its architect (the job
+        # object is primary): stop stale test/mock images under this lane's
+        # target before the next architect can collide with them.
+        [void](Invoke-LanePreflightSweep -LaneRoot $script:RepoRoot)
 
         $deliveryStage = ([string]$task.stage) -in @('reviewed', 'pr_open')
         $mode = if ($deliveryStage) { 'delivery' } else { 'full' }

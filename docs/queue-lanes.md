@@ -246,6 +246,17 @@ hand-edit:
   already-running lane's 10-second idle poll, applies the reset; a task left
   `blocked` is retried with `-Unblock <id>`.
 
+A killed architect can also leave a descendant alive: a hung `cargo test` keeps
+its lib-test binary running after the architect dies, and that binary holds an
+artifact under the lane's `target\`. Two mechanisms cover it. The architect runs
+in a Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so closing
+its handle on timeout or normal exit kills the whole descendant tree. Before
+spawning the next architect the lane also runs a preflight sweep that stops
+stale `flex_odbc-*`/`flex-odbc-*` processes whose image path is under its own
+`target\`, logging each PID and path; it never touches another lane's processes
+and no match is a no-op. A running lane runner must be restarted to pick up
+either change.
+
 ## Commands
 
 Each script has one job: `scripts/queue-runner.ps1` runs lanes and reports,

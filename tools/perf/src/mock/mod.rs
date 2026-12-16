@@ -6,6 +6,7 @@
 //! session, and `bench-floor` answers query execution with an empty success.
 
 pub mod client;
+pub mod convert;
 pub mod result;
 pub mod scan;
 pub mod server;
@@ -23,7 +24,7 @@ use crate::machine;
 use crate::report::{self, PhaseReport, PhaseSamples};
 
 /// Every mock phase name, in report order.
-pub const PHASES: [&str; 16] = [
+pub const PHASES: [&str; 18] = [
     "mock.env.handshake",
     "mock.connect",
     "mock.prepare",
@@ -36,6 +37,8 @@ pub const PHASES: [&str; 16] = [
     "mock.wide.exec_direct",
     "mock.wide.info",
     "mock.env.parallel",
+    "mock.convert.query",
+    "mock.convert.page",
     "mock.scan.getdata.call",
     "mock.scan.getdata.page",
     "mock.scan.bindcol.call",
@@ -128,6 +131,12 @@ pub fn run(options: &Options) -> Result<u8, String> {
             options.warmup,
             options.environments,
         );
+        samples.extend(convert::run(
+            transport.as_ref(),
+            &connection_text,
+            options.iterations,
+            options.warmup,
+        ));
         samples.extend(scan::run(
             transport.as_ref(),
             &connection_text,
