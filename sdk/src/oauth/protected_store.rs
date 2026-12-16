@@ -32,6 +32,11 @@ pub(crate) const MAX_ENTRIES: usize = 64;
 /// The fixed age cap: 30 days in seconds (ADR 0009 decision 6).
 pub(crate) const MAX_AGE_SECONDS: u64 = 30 * 86_400;
 
+/// The per-entry byte cap for a protected entry file. A real DPAPI entry is a
+/// few hundred bytes; an entry file larger than this is corrupt or hostile and
+/// is deleted unread instead of being brought fully resident (M5).
+pub(crate) const MAX_ENTRY_BYTES: u64 = 64 * 1024;
+
 /// The second-tier store. `load` returns `None` on every failure and on a
 /// stale or invalid entry; `save` and `delete` never report anything.
 pub(crate) trait ProtectedTokenStore: Send + Sync {

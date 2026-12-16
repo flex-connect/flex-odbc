@@ -52,11 +52,27 @@ pub(crate) mod token_store {
     const ENTROPY: &[u8] = b"flex-odbc oauth2 token cache v1";
 
     /// The production protected store.
-    pub(crate) struct DpapiTokenStore;
+    pub(crate) struct DpapiTokenStore {
+        /// A test-only probe: set immediately before the entry file is read, so
+        /// a test can prove an oversized entry is rejected without being read.
+        #[cfg(test)]
+        read_probe: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    }
 
     impl DpapiTokenStore {
         pub(crate) fn new() -> Self {
-            Self
+            Self {
+                #[cfg(test)]
+                read_probe: None,
+            }
+        }
+
+        #[cfg(test)]
+        pub(crate) fn set_read_probe(
+            &mut self,
+            probe: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        ) {
+            self.read_probe = Some(probe);
         }
     }
 
@@ -64,6 +80,10 @@ pub(crate) mod token_store {
         fn load(&self, key: &CacheKey, now: u64) -> Option<CacheEntry> {
             let root = cache_root()?;
             let path = entry_path(&root, key);
+            #[cfg(test)]
+            if let Some(probe) = self.read_probe.as_ref() {
+                probe.store(true, Ordering::SeqCst);
+            }
             let protected = std::fs::read(&path).ok()?;
             let plaintext = match unprotect(&protected) {
                 Some(plaintext) => plaintext,
@@ -725,6 +745,62 @@ pub(crate) mod token_store {
             std::fs::write(&path, &bytes[..bytes.len() / 2]).expect("truncated file");
             assert!(store.load(&key, 950).is_none());
             assert!(!path.exists(), "a truncated file is deleted");
+        }
+
+        #[test]
+        fn oversized_entry_is_rejected_without_being_read() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+
+            let root = Root::new();
+            let key = key(Flow::AuthorizationCode);
+            let path = root.path().join(format!("{}.bin", hex(key.digest())));
+            std::fs::write(
+                &path,
+                vec![0u8; crate::oauth::protected_store::MAX_ENTRY_BYTES as usize + 1],
+            )
+            .expect("oversized entry");
+
+            let mut store = DpapiTokenStore::new();
+            let probe = Arc::new(AtomicBool::new(false));
+            store.set_read_probe(Arc::clone(&probe));
+
+            assert!(
+                store.load(&key, now()).is_none(),
+                "an oversized entry is a miss"
+            );
+            assert!(!path.exists(), "an oversized entry is deleted");
+            assert!(
+                !probe.load(Ordering::SeqCst),
+                "an oversized entry must be rejected before std::fs::read brings it resident"
+            );
+        }
+
+        #[test]
+        fn entry_at_the_byte_cap_is_not_rejected_by_the_size_gate() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+
+            let root = Root::new();
+            let key = key(Flow::AuthorizationCode);
+            let path = root.path().join(format!("{}.bin", hex(key.digest())));
+            std::fs::write(
+                &path,
+                vec![0xA5u8; crate::oauth::protected_store::MAX_ENTRY_BYTES as usize],
+            )
+            .expect("cap-sized entry");
+
+            let mut store = DpapiTokenStore::new();
+            let probe = Arc::new(AtomicBool::new(false));
+            store.set_read_probe(Arc::clone(&probe));
+
+            assert!(
+                store.load(&key, now()).is_none(),
+                "a corrupt entry is a miss"
+            );
+            assert!(!path.exists(), "a corrupt entry is deleted");
+            assert!(
+                probe.load(Ordering::SeqCst),
+                "an entry exactly at the cap must reach the read/decrypt path"
+            );
         }
     }
 }
