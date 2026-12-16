@@ -194,6 +194,15 @@ Launch mode writes `TransportTlsServerName = -TlsServerName` (default
 `localhost`), which is the name the minted certificate presents; it writes no
 `TransportEndpoint` and no client certificate pair.
 
+The elevated `-RegisterOnly` half does not provision: it receives the resolved
+executable, the caller's expanded `-SidecarLaunchArgs`, the normalized
+timeouts, and the caller's token path (`-LaunchTokenFile`), and writes them
+unchanged. This matches local mode's "parent provisions, elevated half writes"
+pattern and keeps one token source even when UAC elevates to a different
+administrator account; in that cross-user case the elevated half fails its
+token-file existence check, as local mode already does, instead of writing a
+key the caller's host cannot use.
+
 ### Placeholder substitution
 
 `-SidecarLaunchArgs` is written after a literal substitution of four tokens:
@@ -275,12 +284,11 @@ and before any build output) and again on the elevated `-RegisterOnly` half:
 
 `-Register` (non-only) runs this block before the build; `-RegisterOnly` runs
 it before the elevated registry write. The elevated re-launch passes the
-resolved `-SidecarLaunch`, the expanded `-SidecarLaunchArgs`, and the
-normalized decimal timeouts; it re-validates and re-expands against the same
-reused material (re-expanding an already-expanded string is a no-op; the
-elevated process runs as the same user, so `LOCALAPPDATA` is the same directory
-and the paths are identical). The already-elevated `-Register` path writes the
-same expanded value, so both paths produce one result.
+resolved `-SidecarLaunch`, the expanded `-SidecarLaunchArgs`, the normalized
+decimal timeouts, and the caller's token path (`-LaunchTokenFile`); it
+re-validates them and writes the supplied values without minting or importing
+the trust root. The already-elevated `-Register` path writes the same expanded
+value, so both paths produce one result.
 
 ## Helper seams
 
@@ -303,8 +311,10 @@ can call them.
 `New-DriverValueMap` selects launch mode by `-not
 [string]::IsNullOrWhiteSpace($SidecarLaunch)`; in launch mode it omits
 `TransportEndpoint` and writes the four `Sidecar*` values, in non-launch mode
-it does the reverse. `Resolve-Registration` gains `[switch]$LaunchMode` and the
-four launch values and returns the launch fields alongside the existing
+it does the reverse. `Resolve-Registration` gains `[switch]$LaunchMode`, the
+four launch values, and `[string]$LaunchTokenFile` (internal: the elevated
+half's caller-provisioned token, which suppresses provisioning) and returns the
+launch fields alongside the existing
 `TransportEndpoint`/`TlsServerName`/`TokenFile`/`SampleData`; `Register-Driver`
 gains `-SidecarLaunch`, `-SidecarLaunchArgs`, `-SidecarLaunchTimeoutMs`,
 `-SidecarIdleTimeoutMs`, uses the two helpers, and prints the launch summary
@@ -340,7 +350,8 @@ failed assertion.
 | `launch-timeout-parse` | fail: command not found | pass |
 | `launch-arg-substitution` | fail: command not found | pass |
 | `launch-value-map` | fail: command not found | pass |
-| `material-mint`, `material-reuse`, `material-expiry`, `token-reuse`, `endpoint-parse`, `drivername-validation`, `selftest-residue`, `no-collateral` | pass (unchanged) | pass |
+| `material-mint`, `material-reuse`, `material-expiry`, `token-reuse`, `endpoint-parse`, `drivername-validation`, `no-collateral` | pass (unchanged) | pass |
+| `selftest-residue` | reports only when a residue directory survives (absent from a clean run) | same |
 
 `.\scripts\build-sdk.ps1 -SelfTest` exits 1 while any case fails and prints
 one `self-test <name>: pass|fail - <detail>` line per case.
@@ -377,11 +388,13 @@ one `self-test <name>: pass|fail - <detail>` line per case.
 - **Launch mode rejects `-TokenFile`.** The script mints or reuses the token
   under `%LOCALAPPDATA%`, exactly as local mode does; a supplied token file
   would leave two token sources. `launch-mode-conflicts` pins the rejection.
-- **The elevated half re-expands the string.** `-RegisterOnly` receives the
-  expanded arguments and the normalized timeouts, so the already-elevated and
-  elevated paths write the same value; re-expanding an already-expanded string
-  is a no-op, and the elevated process runs as the same user, so the reused
-  material paths are identical. The existing
+- **The elevated half does not provision.** `-RegisterOnly` receives the
+  resolved executable, the expanded arguments, the normalized timeouts, and the
+  caller's token path (`-LaunchTokenFile`), so the already-elevated and elevated
+  paths write the same value and one token source exists. A UAC elevation to a
+  different administrator account cannot read the caller's profile, so the
+  elevated half fails its token-file existence check exactly as local mode
+  does. The existing
   `Start-Process -ArgumentList` quoting is unchanged and is not self-tested;
   `SidecarLaunchArgs` therefore must not end in an odd number of backslashes
   (a PowerShell/CRT quoting limitation of the current hop, not of launch mode).

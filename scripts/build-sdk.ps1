@@ -22,6 +22,10 @@ param(
     [switch]$Register,
     # Internal: the elevated registration half of -Register; skips the build.
     [switch]$RegisterOnly,
+    # Internal: the elevated launch-mode half of -Register. The caller already
+    # provisioned the TLS material, so this names its token file and suppresses
+    # provisioning in the elevated process.
+    [string]$LaunchTokenFile = '',
     [string]$DriverName = 'flex-odbc',
     [string]$DriverDll = '',
     [string]$SetupDll = '',
@@ -204,21 +208,21 @@ function Resolve-RegistrationMode {
         [switch]$PortSupplied
     )
     if (-not [string]::IsNullOrWhiteSpace($SidecarLaunch)) {
-        if (-not [string]::IsNullOrWhiteSpace($TransportEndpoint)) {
+        if (-not [string]::IsNullOrEmpty($TransportEndpoint)) {
             throw "-SidecarLaunch and -TransportEndpoint are mutually exclusive; launch mode derives the endpoint from a host-chosen loopback port."
         }
         if ($PortSupplied) {
             throw "-Port is not used in launch mode; the host chooses a free loopback port."
         }
-        if (-not [string]::IsNullOrWhiteSpace($TokenFile)) {
+        if (-not [string]::IsNullOrEmpty($TokenFile)) {
             throw "-TokenFile is not accepted in launch mode; the token is minted under %LOCALAPPDATA%\flex-odbc\local\$DriverName."
         }
         return [pscustomobject]@{ Mode = 'launch' }
     }
-    if (-not [string]::IsNullOrWhiteSpace($TransportEndpoint)) {
+    if (-not [string]::IsNullOrEmpty($TransportEndpoint)) {
         return [pscustomobject]@{ Mode = 'explicit' }
     }
-    if (-not [string]::IsNullOrWhiteSpace($TokenFile)) {
+    if (-not [string]::IsNullOrEmpty($TokenFile)) {
         throw "-TokenFile is not accepted in local mode; the token is minted under %LOCALAPPDATA%\flex-odbc\local\$DriverName. Pass -TransportEndpoint with -TokenFile for an explicit deployment."
     }
     return [pscustomobject]@{ Mode = 'local' }
@@ -541,8 +545,9 @@ function Initialize-LaunchDeployment {
 }
 
 # Resolve the endpoint, server name, token file, and sample-data path that the
-# registration writes. Launch and local modes provision material; explicit
-# mode passes the supplied values through unchanged.
+# registration writes. Launch and local modes provision material; the elevated
+# launch half instead receives the caller's token and expanded arguments.
+# Explicit mode passes the supplied values through unchanged.
 function Resolve-Registration {
     param(
         [switch]$LocalMode,
@@ -558,11 +563,23 @@ function Resolve-Registration {
         [string]$SidecarLaunch,
         [string]$SidecarLaunchArgs,
         [uint64]$SidecarLaunchTimeoutMs,
-        [uint64]$SidecarIdleTimeoutMs
+        [uint64]$SidecarIdleTimeoutMs,
+        [string]$LaunchTokenFile = ''
     )
     if ($LaunchMode) {
-        $deployment = Initialize-LaunchDeployment -DriverName $DriverName `
-            -SidecarLaunchArgs $SidecarLaunchArgs -NoTrustStore:$NoTrustStore
+        if ($LaunchTokenFile) {
+            # The elevated half of -Register: the caller minted or reused the
+            # material under its own account, so write its token and args as-is.
+            Write-Host "Launch TLS material was provisioned by the caller: $LaunchTokenFile" -ForegroundColor Cyan
+            $tokenPath = $LaunchTokenFile
+            $launchArgs = $SidecarLaunchArgs
+        }
+        else {
+            $deployment = Initialize-LaunchDeployment -DriverName $DriverName `
+                -SidecarLaunchArgs $SidecarLaunchArgs -NoTrustStore:$NoTrustStore
+            $tokenPath = $deployment.TokenPath
+            $launchArgs = $deployment.Args
+        }
         if ($SampleData) {
             if (-not (Test-Path -LiteralPath $SampleData)) {
                 throw "-SampleData was not found: $SampleData"
@@ -576,16 +593,16 @@ function Resolve-Registration {
         Write-Host ""
         Write-Host "Launch mode: the host starts the sidecar at the first environment allocation." -ForegroundColor Cyan
         Write-Host "  Sidecar: $SidecarLaunch"
-        Write-Host "  Launch args: $($deployment.Args)"
+        Write-Host "  Launch args: $launchArgs"
         Write-Host "  Readiness timeout: $SidecarLaunchTimeoutMs ms; idle stop: $SidecarIdleTimeoutMs ms"
 
         return [pscustomobject]@{
             TransportEndpoint      = ''
             TlsServerName          = $TlsServerName
-            TokenFile              = $deployment.TokenPath
+            TokenFile              = $tokenPath
             SampleData             = $sample
             SidecarLaunch          = $SidecarLaunch
-            SidecarLaunchArgs      = $deployment.Args
+            SidecarLaunchArgs      = $launchArgs
             SidecarLaunchTimeoutMs = $SidecarLaunchTimeoutMs
             SidecarIdleTimeoutMs   = $SidecarIdleTimeoutMs
         }
@@ -1272,13 +1289,15 @@ function Register-Driver {
             '-TlsServerName', $TlsServerName
         )
         if ($launchMode) {
-            # The elevated half receives the original template and the
-            # normalized timeouts; it re-provisions and re-expands.
+            # The elevated half receives the resolved executable, the expanded
+            # argument string, the normalized timeouts, and the caller's token
+            # path; it writes the caller-provisioned material without minting.
             $arguments += @(
-                '-SidecarLaunch', $SidecarLaunch,
+                '-SidecarLaunch', $launchExecutable,
                 '-SidecarLaunchArgs', $SidecarLaunchArgs,
                 '-SidecarLaunchTimeoutMs', [string]$SidecarLaunchTimeoutMs,
-                '-SidecarIdleTimeoutMs', [string]$SidecarIdleTimeoutMs
+                '-SidecarIdleTimeoutMs', [string]$SidecarIdleTimeoutMs,
+                '-LaunchTokenFile', $TokenFile
             )
         }
         else {
@@ -1441,6 +1460,7 @@ $registrationArguments = @{
     TokenFile         = $TokenFile
     RepoRoot          = $RepoRoot
     SampleData        = $SampleData
+    LaunchTokenFile   = $LaunchTokenFile
 }
 if ($launchMode) {
     $registrationArguments.SidecarLaunch = $SidecarLaunch
@@ -1567,8 +1587,8 @@ if ($Register) {
     }
     if ($launchMode) {
         # Resolve-Registration already expanded the template against the material
-        # this run provisioned; the elevated half re-expands it (a no-op for an
-        # already-expanded string) and writes the same value.
+        # this run provisioned; the elevated half receives the expanded string
+        # and this token path, so it writes the same value without minting.
         $registerArguments.SidecarLaunch = $registration.SidecarLaunch
         $registerArguments.SidecarLaunchArgs = $registration.SidecarLaunchArgs
         $registerArguments.SidecarLaunchTimeoutMs = $launchConfiguration.LaunchTimeoutMs
