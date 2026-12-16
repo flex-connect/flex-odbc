@@ -9,8 +9,9 @@
 //! Character C data (`SQL_C_CHAR`/`SQL_C_WCHAR`) converts to the exact-numeric
 //! and timestamp SQL targets, and this module also implements the date/time
 //! targets from character and temporal C sources, approximate-to-exact numeric,
-//! binary values, and the `SQL_C_NUMERIC` `SQL_NUMERIC_STRUCT` source for every
-//! pair its C-to-SQL table defines. `SQL_C_GUID`, the interval types,
+//! binary values, the `SQL_C_NUMERIC` `SQL_NUMERIC_STRUCT` source for every
+//! pair its C-to-SQL table defines, and the `SQL_C_GUID` `SQLGUID` source for
+//! the six character targets and `SQL_GUID`. The interval types,
 //! character-to-binary, and the single-field interval targets stay deferred. The
 //! C source family selects the governing C-to-SQL table: an undefined pair is
 //! `07006` and a defined-but-deferred pair is `HYC00`, both before any value or
@@ -25,6 +26,7 @@ use flex_odbc_proto::{
 };
 
 use super::ConvertError;
+use super::guid;
 use super::types::{
     SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DATE, SQL_C_DOUBLE,
     SQL_C_FLOAT, SQL_C_GUID, SQL_C_LONG, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SHORT, SQL_C_SLONG,
@@ -143,6 +145,9 @@ enum InputValue {
     Timestamp(TimestampValue),
     Binary(Vec<u8>),
     Numeric(NumericInput),
+    /// A `SQL_C_GUID` value in canonical wire byte order (the `SQLGUID`
+    /// struct's leading fields reordered big-endian).
+    Guid([u8; 16]),
 }
 
 /// The C source family that selects the governing C-to-SQL conversion table.
@@ -332,7 +337,7 @@ fn pair_is_deferred(source: SourceFamily, target: TargetFamily) -> bool {
         // single-field interval target, whose cross-family pair the caller
         // narrows to `TargetFamily::Interval`.
         SourceFamily::Numeric => target == TargetFamily::Interval,
-        SourceFamily::Guid | SourceFamily::Interval | SourceFamily::Default => true,
+        SourceFamily::Interval | SourceFamily::Default => true,
         SourceFamily::Character => {
             matches!(target, TargetFamily::Binary | TargetFamily::Interval)
         }
@@ -688,6 +693,12 @@ unsafe fn input_from_bytes(
             InputValue::Time(time_value(time))
         }
         SQL_C_BINARY => InputValue::Binary(bytes.to_vec()),
+        SQL_C_GUID => {
+            // SAFETY: the state machine stores a fixed C value at its type's
+            // size; a `SQLGUID` is 16 bytes.
+            let raw = unsafe { fixed::<[u8; 16]>(bytes)? };
+            InputValue::Guid(canonical_sqlguid(raw)?)
+        }
         SQL_C_NUMERIC => {
             if bytes.len() < NUMERIC_STRUCT_LEN {
                 return Err(ConvertError::invalid_length(
@@ -708,6 +719,13 @@ unsafe fn input_from_bytes(
         }
     };
     Ok(input)
+}
+
+/// Reorder a 16-byte `SQLGUID` into the canonical wire byte order. The same
+/// field reorder is its own inverse, so it reuses [`guid::sqlguid_bytes`].
+fn canonical_sqlguid(raw: [u8; 16]) -> Result<[u8; 16], ConvertError> {
+    guid::sqlguid_bytes(&raw)
+        .ok_or_else(|| ConvertError::invalid_length("a SQLGUID value must be exactly 16 bytes"))
 }
 
 /// Read one fixed-width C value from an assembled chunk buffer.
@@ -847,6 +865,18 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
             // SAFETY: forwarded from the caller.
             let bytes = unsafe { binary_bytes(pointer, indicator, binding.buffer_length)? };
             InputValue::Binary(bytes)
+        }
+        SQL_C_GUID => {
+            // The length/indicator and `BufferLength` are ignored: the buffer
+            // is assumed to be the C type's size, so the full 16-byte `SQLGUID`
+            // struct is read whatever the indicator says.
+            let mut raw = [0u8; 16];
+            // SAFETY: the binding contract keeps a `SQLGUID` readable for its
+            // 16 bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(pointer, raw.as_mut_ptr(), raw.len());
+            }
+            InputValue::Guid(canonical_sqlguid(raw)?)
         }
         SQL_C_NUMERIC => {
             // The length/indicator and `BufferLength` are ignored: the buffer
@@ -1049,6 +1079,10 @@ fn convert(
         // Binary C data is a byte string; each fixed target reads its SQL data
         // length from it.
         InputValue::Binary(bytes) => Ok(Converted::plain(binary_cell(bytes, binding)?)),
+        // A `SQL_C_GUID` value is the structured 16-byte `SQLGUID`: it renders
+        // the canonical text for a character target or the canonical bytes for
+        // `SQL_GUID`.
+        InputValue::Guid(canonical) => Ok(Converted::plain(guid_cell(canonical, binding)?)),
         InputValue::Numeric(raw) => {
             // The numeric conversion path renders its own text after the
             // family and value checks.
@@ -1092,6 +1126,44 @@ fn convert(
             }))
         }
     }
+}
+
+/// Convert a `SQL_C_GUID` value to the binding's SQL type family. The C to
+/// SQL: GUID table defines the six character targets and `SQL_GUID`.
+fn guid_cell(canonical: [u8; 16], binding: &ParameterBinding) -> Result<Cell, ConvertError> {
+    let kind = match target_family(binding.parameter_type) {
+        TargetFamily::Character => guid_text_target(&canonical, binding)?,
+        TargetFamily::Guid => value::Kind::Binary(canonical.to_vec()),
+        _ => {
+            return Err(ConvertError::restricted(format!(
+                "GUID data cannot bind to SQL type {}",
+                binding.parameter_type
+            )));
+        }
+    };
+    Ok(Cell {
+        null: false,
+        value: Some(Value { kind: Some(kind) }),
+    })
+}
+
+/// The C to SQL: GUID character rows test the target column length: the
+/// 36-character canonical text fits a column of 36 or more and is `22001`
+/// below that. There is no NUL terminator in the SQL value, so the hard
+/// threshold is 36 rather than the `limit > 0` sentinel the text targets use.
+fn guid_text_target(
+    canonical: &[u8; 16],
+    binding: &ParameterBinding,
+) -> Result<value::Kind, ConvertError> {
+    let text = guid::render_text(canonical)
+        .ok_or_else(|| ConvertError::invalid_length("a SQLGUID value must be exactly 16 bytes"))?;
+    let limit = binding.column_size;
+    if limit < 36 {
+        return Err(ConvertError::right_truncation(format!(
+            "GUID text is 36 characters but the column holds {limit}"
+        )));
+    }
+    Ok(value::Kind::Text(text))
 }
 
 /// Convert a binary C value to the binding's SQL type family. The C to SQL:
@@ -1902,6 +1974,11 @@ fn text_form(input: &InputValue) -> Result<String, ConvertError> {
                 "binary data cannot bind to a character parameter",
             ));
         }
+        InputValue::Guid(_) => {
+            return Err(ConvertError::restricted(
+                "a GUID value is rendered by the GUID target path",
+            ));
+        }
     })
 }
 
@@ -1944,7 +2021,8 @@ fn integer_target(input: InputValue, sql_type: SQLSMALLINT) -> Result<i64, Conve
         | InputValue::Time(_)
         | InputValue::Timestamp(_)
         | InputValue::Numeric(_)
-        | InputValue::Binary(_) => Err(ConvertError::restricted(
+        | InputValue::Binary(_)
+        | InputValue::Guid(_) => Err(ConvertError::restricted(
             "only a numeric or character C value can bind to an integer parameter",
         )),
     }
@@ -2037,7 +2115,8 @@ fn double_target(input: InputValue, sql_type: SQLSMALLINT) -> Result<f64, Conver
         | InputValue::Time(_)
         | InputValue::Timestamp(_)
         | InputValue::Numeric(_)
-        | InputValue::Binary(_) => {
+        | InputValue::Binary(_)
+        | InputValue::Guid(_) => {
             return Err(ConvertError::restricted(
                 "only a numeric or character C value can bind to an approximate parameter",
             ));
@@ -2067,7 +2146,8 @@ fn bit_target(input: InputValue) -> Result<bool, ConvertError> {
         | InputValue::Time(_)
         | InputValue::Timestamp(_)
         | InputValue::Numeric(_)
-        | InputValue::Binary(_) => Err(ConvertError::restricted(
+        | InputValue::Binary(_)
+        | InputValue::Guid(_) => Err(ConvertError::restricted(
             "only a numeric or character C value can bind to a bit parameter",
         )),
     }
@@ -2116,7 +2196,8 @@ fn decimal_target(
         | InputValue::Time(_)
         | InputValue::Timestamp(_)
         | InputValue::Numeric(_)
-        | InputValue::Binary(_) => {
+        | InputValue::Binary(_)
+        | InputValue::Guid(_) => {
             return Err(ConvertError::restricted(
                 "only a numeric or character C value can bind to a decimal parameter",
             ));
@@ -2866,6 +2947,20 @@ unsafe fn write_character_output(
 mod tests {
     use super::*;
 
+    /// The `SQLGUID` bytes from the spec's worked example: `Data1`/`Data2`/
+    /// `Data3` little-endian and `Data4` unchanged.
+    const GUID_STRUCT: [u8; 16] = [
+        0xff, 0x19, 0x96, 0x6f, 0x86, 0x8b, 0x11, 0xd0, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9, 0x64,
+        0xff,
+    ];
+    /// The canonical wire bytes of [`GUID_STRUCT`].
+    const GUID_CANONICAL: [u8; 16] = [
+        0x6f, 0x96, 0x19, 0xff, 0x8b, 0x86, 0xd0, 0x11, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9, 0x64,
+        0xff,
+    ];
+    /// The 36-character uppercase canonical text of [`GUID_CANONICAL`].
+    const GUID_TEXT: &str = "6F9619FF-8B86-D011-B42D-00C04FC964FF";
+
     fn binding(value_type: SQLSMALLINT, parameter_type: SQLSMALLINT) -> ParameterBinding {
         ParameterBinding {
             value_type,
@@ -3109,14 +3204,17 @@ mod tests {
 
     #[test]
     fn unsupported_c_types_and_data_at_execution_are_unimplemented() {
-        let mut value: u8 = 0;
-        let mut indicator: SQLLEN = 0;
-        let mut guid = binding(SQL_C_GUID, SQL_VARCHAR);
-        guid.value = (&mut value as *mut u8) as usize;
-        guid.indicator = (&mut indicator as *mut SQLLEN) as usize;
-        // SAFETY: the buffers above outlive the call.
-        let error = unsafe { parameter_values(&[(1, guid)]) }.expect_err("deferred source");
-        assert_eq!(error.sql_state, "HYC00");
+        // A single-field interval C source is a defined pair this slice still
+        // defers.
+        let mut interval = [0u8; 28];
+        let mut indicator: SQLLEN = interval.len() as SQLLEN;
+        let apd = byte_binding(
+            &mut interval,
+            &mut indicator,
+            super::super::types::SQL_C_INTERVAL_YEAR,
+            SQL_INTEGER,
+        );
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
 
         let mut data_at_exec: SQLLEN = SQL_DATA_AT_EXEC;
         let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
@@ -3850,6 +3948,17 @@ mod tests {
         apd
     }
 
+    fn guid_apd(
+        bytes: &mut [u8],
+        indicator: &mut SQLLEN,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLLEN,
+    ) -> ParameterBinding {
+        let mut apd = byte_binding(bytes, indicator, SQL_C_GUID, parameter_type);
+        apd.column_size = column_size;
+        apd
+    }
+
     fn struct_bytes<T>(value: &T) -> Vec<u8> {
         // SAFETY: the C structures here are plain-old-data; the slice covers
         // the value and no padding is read back.
@@ -4411,12 +4520,18 @@ mod tests {
         );
         assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
 
-        let mut guid = [0u8; 16];
+        let mut guid = GUID_STRUCT.to_vec();
         let mut indicator: SQLLEN = guid.len() as SQLLEN;
         let apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_INTEGER);
         assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
-        let apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_CHAR);
-        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+        let mut guid = GUID_STRUCT.to_vec();
+        let mut indicator: SQLLEN = guid.len() as SQLLEN;
+        let mut apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_CHAR);
+        apd.column_size = 36;
+        assert_eq!(
+            materialize_one(apd).expect("SQL_C_GUID -> SQL_CHAR"),
+            value::Kind::Text(GUID_TEXT.to_owned())
+        );
 
         // Character to binary is defined but deferred.
         let mut text = b"ab".to_vec();
@@ -4442,14 +4557,25 @@ mod tests {
         };
 
         // The function-specific C to SQL: GUID table defines the six character
-        // targets and SQL_GUID; this slice defers every defined GUID pair.
-        let mut guid = [0u8; 16];
+        // targets and SQL_GUID; each defined pair converts.
+        let mut guid = GUID_STRUCT.to_vec();
         let mut indicator: SQLLEN = guid.len() as SQLLEN;
-        let apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_VARCHAR);
-        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+        let mut apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_VARCHAR);
+        apd.column_size = 36;
+        assert_eq!(
+            materialize_one(apd).expect("SQL_C_GUID -> SQL_VARCHAR"),
+            value::Kind::Text(GUID_TEXT.to_owned())
+        );
+        let mut guid = GUID_STRUCT.to_vec();
+        let mut indicator: SQLLEN = guid.len() as SQLLEN;
         let apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_GUID);
-        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+        assert_eq!(
+            materialize_one(apd).expect("SQL_C_GUID -> SQL_GUID"),
+            value::Kind::Binary(GUID_CANONICAL.to_vec())
+        );
         // A target outside the GUID table is undefined.
+        let mut guid = GUID_STRUCT.to_vec();
+        let mut indicator: SQLLEN = guid.len() as SQLLEN;
         let apd = byte_binding(&mut guid, &mut indicator, SQL_C_GUID, SQL_INTEGER);
         assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
 
@@ -4502,6 +4628,118 @@ mod tests {
         let mut apd = binding(SQL_C_DOUBLE, SQL_INTERVAL_DAY);
         apd.value = (&mut approximate as *mut f64) as usize;
         apd.indicator = (&mut approximate_indicator as *mut SQLLEN) as usize;
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
+    }
+
+    #[test]
+    fn guid_struct_reorders_to_canonical() {
+        let mut bytes = GUID_STRUCT.to_vec();
+        let mut indicator: SQLLEN = bytes.len() as SQLLEN;
+        let apd = guid_apd(&mut bytes, &mut indicator, SQL_GUID, 16);
+        assert_eq!(
+            materialize_one(apd).expect("SQL_C_GUID -> SQL_GUID"),
+            value::Kind::Binary(GUID_CANONICAL.to_vec())
+        );
+    }
+
+    #[test]
+    fn guid_struct_renders_canonical_uppercase_text() {
+        let mut bytes = GUID_STRUCT.to_vec();
+        let mut indicator: SQLLEN = bytes.len() as SQLLEN;
+        let apd = guid_apd(&mut bytes, &mut indicator, SQL_VARCHAR, 36);
+        assert_eq!(
+            materialize_one(apd).expect("SQL_C_GUID -> SQL_VARCHAR"),
+            value::Kind::Text(GUID_TEXT.to_owned())
+        );
+    }
+
+    #[test]
+    fn guid_character_target_36_succeeds() {
+        let mut bytes = GUID_STRUCT.to_vec();
+        let mut indicator: SQLLEN = bytes.len() as SQLLEN;
+        let apd = guid_apd(&mut bytes, &mut indicator, SQL_CHAR, 36);
+        assert_eq!(
+            materialize_one(apd).expect("36-character column"),
+            value::Kind::Text(GUID_TEXT.to_owned())
+        );
+    }
+
+    #[test]
+    fn guid_character_target_35_is_22001() {
+        let mut bytes = GUID_STRUCT.to_vec();
+        let mut indicator: SQLLEN = bytes.len() as SQLLEN;
+        let apd = guid_apd(&mut bytes, &mut indicator, SQL_CHAR, 35);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22001");
+    }
+
+    #[test]
+    fn guid_character_target_zero_is_22001() {
+        let mut bytes = GUID_STRUCT.to_vec();
+        let mut indicator: SQLLEN = bytes.len() as SQLLEN;
+        let apd = guid_apd(&mut bytes, &mut indicator, SQL_CHAR, 0);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22001");
+    }
+
+    #[test]
+    fn guid_wide_character_target_counts_characters() {
+        let mut bytes = GUID_STRUCT.to_vec();
+        let mut indicator: SQLLEN = bytes.len() as SQLLEN;
+        let apd = guid_apd(&mut bytes, &mut indicator, SQL_WVARCHAR, 36);
+        assert_eq!(
+            materialize_one(apd).expect("36-character wide column"),
+            value::Kind::Text(GUID_TEXT.to_owned())
+        );
+
+        let mut bytes = GUID_STRUCT.to_vec();
+        let mut indicator: SQLLEN = bytes.len() as SQLLEN;
+        let apd = guid_apd(&mut bytes, &mut indicator, SQL_WVARCHAR, 35);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22001");
+    }
+
+    #[test]
+    fn guid_input_ignores_indicator_and_buffer_length() {
+        for indicator in [0, 99, SQLLEN::from(SQL_NTS)] {
+            for buffer_length in [0, 1] {
+                let mut bytes = GUID_STRUCT.to_vec();
+                let mut indicator = indicator;
+                let mut apd = guid_apd(&mut bytes, &mut indicator, SQL_VARCHAR, 36);
+                apd.buffer_length = buffer_length;
+                assert_eq!(
+                    materialize_one(apd).expect("the 16 bytes are read"),
+                    value::Kind::Text(GUID_TEXT.to_owned()),
+                    "indicator {indicator}, buffer length {buffer_length}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn guid_null_data_is_a_null_parameter() {
+        let mut indicator: SQLLEN = SQL_NULL_DATA;
+        let mut apd = binding(SQL_C_GUID, SQL_VARCHAR);
+        apd.column_size = 36;
+        apd.value = 0;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: a NULL parameter reads no value buffer.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("null parameter");
+        let cell = parameters[0].value.as_ref().expect("a cell");
+        assert!(cell.null);
+        assert!(cell.value.is_none());
+    }
+
+    #[test]
+    fn guid_default_param_is_07s01() {
+        let mut bytes = GUID_STRUCT.to_vec();
+        let mut indicator: SQLLEN = SQL_DEFAULT_PARAM;
+        let apd = guid_apd(&mut bytes, &mut indicator, SQL_VARCHAR, 36);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07S01");
+    }
+
+    #[test]
+    fn guid_undefined_target_is_07006() {
+        let mut bytes = GUID_STRUCT.to_vec();
+        let mut indicator: SQLLEN = bytes.len() as SQLLEN;
+        let apd = guid_apd(&mut bytes, &mut indicator, SQL_INTEGER, 10);
         assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
     }
 
