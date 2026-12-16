@@ -720,6 +720,20 @@ mod tests {
         assert_eq!(zero.phases[0].delta_percent, 0.0);
         assert!(!zero.phases[0].regressed);
 
+        // A negative tolerance flags a faster run, so a floor-anchored
+        // baseline regresses whatever the measured speed.
+        let faster_phases = vec![phase("local.getdata.char", 50_000.0)];
+        let faster = compare(
+            &current,
+            &faster_phases,
+            &baseline(-1000.0, 100_000.0),
+            None,
+        )
+        .expect("compared");
+        assert!(faster.phases[0].gated);
+        assert!(faster.phases[0].regressed);
+        assert_eq!(enforced_exit(&faster, true, false), 3);
+
         // An absolute comparison still requires the same CPU model.
         let mut other_cpu = baseline(50.0, 100_000.0);
         other_cpu
