@@ -304,7 +304,7 @@ columns it defines and the host adds none.
 
 - **Wire request.** Add `GetProcedureColumnsRequest` with `connection_id`,
   `statement_id`, proto3-optional `catalog`/`schema`/`proc`/`column`, plus
-  `max_rows = PAGE_SIZE` (100). Field presence is the null-pointer distinction
+  `max_rows = PAGE_SIZE` (500). Field presence is the null-pointer distinction
   for each of the four names; a zero-length string stays present and distinct.
   The next free envelope request entry is `get_procedure_columns = 32` (31 is
   `get_procedures`, 30 is `cancel`).

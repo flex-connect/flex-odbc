@@ -212,7 +212,7 @@ columns beyond column 8.
 
 - **Wire request.** Add `GetProceduresRequest` with `connection_id`,
   `statement_id`, proto3-optional `catalog`/`schema`/`proc`, plus
-  `max_rows = PAGE_SIZE` (100). Field presence is the null-pointer distinction
+  `max_rows = PAGE_SIZE` (500). Field presence is the null-pointer distinction
   for each of the three names; a zero-length string stays present and distinct.
   The envelope request entry is `get_procedures = 31` (29 is
   `get_statistics`, 30 is `cancel`).

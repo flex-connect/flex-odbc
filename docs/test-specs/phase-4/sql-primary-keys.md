@@ -185,7 +185,7 @@ columns; the character columns are `SQL_WVARCHAR` where the reference says
 - **Wire request.** Add a `get_primary_keys` request carrying `connection_id`,
   `statement_id`, `catalog` and `schema` as **optional strings**, `table` as a
   **required string** (the reference forbids a null `TableName`), and
-  `max_rows = PAGE_SIZE` (100). Proto3 field presence distinguishes a null
+  `max_rows = PAGE_SIZE` (500). Proto3 field presence distinguishes a null
   `catalog`/`schema` from a zero-length string. The envelope request entry is
   `get_primary_keys = 27` (the request body uses 10–26 and 30; 27 is free).
   The backend answers with the existing `OperationResponse` `Result`/`Page`

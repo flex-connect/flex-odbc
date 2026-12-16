@@ -91,8 +91,8 @@ recorded in `docs/deferred.md`.
   ```
   First row `1,1001,1001`, last row `3,1007,1007`. Column metadata from the
   capture: all `typeCode` 4, `columnSize` 10, `decimalDigits` 0, `nullable`
-  false. The first execute page is 100 rows (`has_more`); the remainder is 47
-  rows in one fetch.
+  false. All 147 rows fit one `PAGE_SIZE = 500` page (`has_more` false); no
+  fetch follows.
 - `unicode_wchar` (`# readAs: wchar`, `# execAs: wchar`):
   ```sql
   select N'café' as accented_text, N'😀' as emoji_text

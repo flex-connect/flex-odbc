@@ -260,7 +260,7 @@ additional columns beyond column 14.
 
 - **Wire request.** Add `GetForeignKeysRequest` with `connection_id`,
   `statement_id`, proto3-optional `pk_catalog`/`pk_schema`/`pk_table` and
-  `fk_catalog`/`fk_schema`/`fk_table`, plus `max_rows = PAGE_SIZE` (100). Field
+  `fk_catalog`/`fk_schema`/`fk_table`, plus `max_rows = PAGE_SIZE` (500). Field
   presence is the null-pointer distinction for each of the six names; a
   zero-length string stays present and distinct. The envelope request entry is
   `get_foreign_keys = 28` (27 is `get_primary_keys`, 30 is `cancel`).
