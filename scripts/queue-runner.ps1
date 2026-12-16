@@ -7514,6 +7514,8 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual ([string]$frEvents[0].fingerprint) 'fp-java' 'followup-repair-route' 'the event records the fingerprint'
     Assert-TlEqual ([string]$frEvents[0].tip) 'tip-729' 'followup-repair-route' 'the event records the tip'
     Assert-TlEqual ([string]$frEvents[0].kind) 'deterministic' 'followup-repair-route' 'the event records the kind'
+    Assert-TlEqual ([string]$frEvents[0].diagnosis) 'flaky Java test | Java sample FAILURE' 'followup-repair-route' 'the event records the reason and evidence diagnosis'
+    Assert-TlEqual $frEvents[0].substantive $false 'followup-repair-route' 'the event records the substantive flag'
     Assert-TlEqual ([string]$frTask.failure_signature) 'fp-java' 'followup-repair-route' 'failure_signature mirrors the fingerprint'
 
     $sameTask = New-FrTask 'fr2' @{
