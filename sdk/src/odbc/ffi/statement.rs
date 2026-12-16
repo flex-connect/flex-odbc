@@ -9177,4 +9177,60 @@ mod tests {
 
         free_connected_statement(env, dbc, stmt);
     }
+
+    #[test]
+    fn data_at_execution_chunks_stop_at_the_total_request_limit() {
+        let binding = |value: usize| ParameterBinding {
+            value_type: 1,
+            parameter_type: 12,
+            parameter_kind: 1,
+            value,
+            buffer_length: 0,
+            indicator: 1,
+            column_size: 0,
+            decimal_digits: 0,
+            source_precision: 38,
+            source_scale: 0,
+        };
+        let parameters: Vec<usize> = (1..=65).collect();
+        let bindings = parameters.iter().copied().map(|n| (n, binding(n))).collect();
+        let mut state = handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Prepared,
+            bindings,
+            parameters,
+        );
+
+        // Each of the first 64 parameters fills exactly the 1 MiB per-parameter
+        // cap, so 64 MiB is assembled with nothing yet rejected.
+        let buffer = vec![b'x'; 1 << 20];
+        for _ in 0..64 {
+            assert!(matches!(
+                state.advance(),
+                handles::ParamDataStep::NeedData(_)
+            ));
+            put_data_chunk(
+                &mut state,
+                buffer.as_ptr() as SQLPOINTER,
+                (1 << 20) as SQLLEN,
+            )
+            .expect("a 1 MiB chunk is within the per-parameter cap");
+        }
+
+        // The 65th 1 MiB chunk would push the request past the 64 MiB total.
+        assert!(matches!(
+            state.advance(),
+            handles::ParamDataStep::NeedData(_)
+        ));
+        let error = put_data_chunk(
+            &mut state,
+            buffer.as_ptr() as SQLPOINTER,
+            (1 << 20) as SQLLEN,
+        )
+        .expect_err("the 65th MiB exceeds the 64 MiB request limit");
+        assert_eq!(error.sql_state, "HY090");
+        assert_eq!(
+            error.message,
+            "the bound parameters exceed the 64 MiB request limit"
+        );
+    }
 }
