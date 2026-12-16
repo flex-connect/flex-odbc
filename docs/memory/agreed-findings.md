@@ -309,7 +309,7 @@ run does not re-chase them.
   channel has no server session (`sdk/src/odbc/handles/env.rs:524-527`,
   `channel.rs:232-243`).
 - **One page per cursor.** `ResultSet` retains one `Page` of at most
-  `PAGE_SIZE = 100` rows (`sdk/src/odbc/mod.rs:329`), replaced on the next page
+  `PAGE_SIZE = 500` rows (`sdk/src/odbc/mod.rs:329`), replaced on the next page
   (`sdk/src/odbc/result_set.rs:550-556`) and dropped on result replacement,
   cursor close, and statement free (`sdk/src/odbc/ffi/statement.rs:198-232`,
   `:1509`, `:160`; `sdk/src/odbc/handles/statement.rs:904,918`). The page's

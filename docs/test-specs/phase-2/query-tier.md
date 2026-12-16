@@ -399,7 +399,7 @@ Cursor state and page size:
   re-runs the prepared query through the same path, so it installs state the
   same way. A new execution on a statement that already has state disposes the
   previous reader and drops its retained row before installing the new one.
-- The page size is `maxRows` (the host sends `PAGE_SIZE` = 100). `maxRows == 0`
+- The page size is `maxRows` (the host sends `PAGE_SIZE` = 500). `maxRows == 0`
   drains the whole reader into one page and reports `has_more = false`.
 - The first page reads at most `maxRows` rows. If one more `Read()` succeeds,
   that row is retained as the pending lookahead row and `has_more = true`; if

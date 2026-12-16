@@ -255,7 +255,7 @@ implement the schema enumeration; the Rust and C# CSV samples declare
 
 - **Wire request.** Add a `get_tables` request carrying `connection_id`,
   `statement_id`, and `catalog`, `schema`, `table`, `table_type` as **optional
-  strings**, plus `max_rows = PAGE_SIZE` (100). Proto3 field presence is the
+  strings**, plus `max_rows = PAGE_SIZE` (500). Proto3 field presence is the
   NULL-vs-empty distinction: an unset field is the null pointer, a set field is
   the text (including a zero-length string). The backend filters its own table
   catalog and answers with the existing `OperationResponse` `Result`/`Page`

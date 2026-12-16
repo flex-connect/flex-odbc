@@ -219,7 +219,7 @@ additional columns beyond column 8.
 
 - **Wire request.** Add `GetColumnPrivilegesRequest` with `connection_id`,
   `statement_id`, proto3-optional `catalog`/`schema`/`table`/`column`, plus
-  `max_rows = PAGE_SIZE` (100). Field presence is the null-pointer distinction
+  `max_rows = PAGE_SIZE` (500). Field presence is the null-pointer distinction
   for each name; a zero-length string stays present and distinct. The envelope
   request entry is `get_column_privileges = 34` (30 is `cancel`, 31 is
   `get_procedures`, 32 is `get_procedure_columns`, 33 is

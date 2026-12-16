@@ -536,20 +536,20 @@ first and last rows exactly.
 
 ### Pages
 
-The host requests `PAGE_SIZE = 100` rows (`sdk/src/odbc/mod.rs`). A result of
-`R` rows is served in `P = ceil(R / 100)` pages:
+The host requests `PAGE_SIZE = 500` rows (`sdk/src/odbc/mod.rs`). A result of
+`R` rows is served in `P = ceil(R / 500)` pages:
 
-- page `k` (1-based) carries rows `(k-1)*100 + 1 ..= min(k*100, R)`;
-- `Page { first_row: (k-1)*100 + 1, row_count: rows_on_page, has_more: k < P }`;
+- page `k` (1-based) carries rows `(k-1)*500 + 1 ..= min(k*500, R)`;
+- `Page { first_row: (k-1)*500 + 1, row_count: rows_on_page, has_more: k < P }`;
 - the first page (`k = 1`) is returned by `execute`/`exec_direct`;
 - pages `2..=P` are returned to a `fetch` request, one page per request;
 - the last page has `has_more: false`; once it is buffered the host sends no
   further `fetch` (a `SQLFetch` past the last row is host-local
   `SQL_NO_DATA`).
 
-For `--scan-rows 250`: pages are `first_row` 1/101/201 with `row_count`
-100/100/50 and `has_more` true/true/false. For the default 1,000,000 rows:
-`P = 10,000` pages, all 100 rows except none short.
+For `--scan-rows 250`: one page of 250 rows (`first_row` 1, `row_count` 250,
+`has_more` false). For the default 1,000,000 rows: `P = 2,000` pages, all 500
+rows except none short.
 
 ## Report schema
 
@@ -638,7 +638,7 @@ discard. Write the report with a trailing newline.
 
 ## Phases and timed call sequences
 
-`PAGE_SIZE = 100`. Setup (registry key, `GrpcCommandServer`, trust roots,
+`PAGE_SIZE = 500`. Setup (registry key, `GrpcCommandServer`, trust roots,
 one long-lived connected environment/connection used by the small phases) is
 outside every clock and outside every reset. Each non-scan phase runs `warmup`
 unrecorded samples then `iterations` recorded ones; a sample is one execution
@@ -659,7 +659,7 @@ allocates its own fresh statement where the table says so. Connection string is
 | `mock.connect` | `SQLAllocHandle(SQL_HANDLE_DBC, shared_env, &dbc)`, `SQLDriverConnect(dbc, "DSN=mock;", SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT)`, `SQLDisconnect(dbc)`, `SQLFreeHandle(SQL_HANDLE_DBC, dbc)` | none |
 | `mock.prepare` | one `SQLPrepare(stmt, "select n from perf_small", SQL_NTS)` | none (no cursor is open; a later prepare replaces the text) |
 | `mock.execute` | one `SQLExecute(stmt)` on the statement prepared with `select n from perf_small` | `SQLFreeStmt(stmt, SQL_CLOSE)` (§ sends `free_cursor`) |
-| `mock.fetch.page` | one `SQLFetch(stmt)` that consumes the 101st row and so sends the `fetch` request for page 2 of `select n from perf_pages` | `SQLFreeStmt(stmt, SQL_CLOSE)`, `SQLExecute(stmt)`, then 100 `SQLFetch` calls to drain page 1 |
+| `mock.fetch.page` | one `SQLFetch(stmt)` that consumes the 501st row and so sends the `fetch` request for page 2 of `select n from perf_pages` | `SQLFreeStmt(stmt, SQL_CLOSE)`, `SQLExecute(stmt)`, then 500 `SQLFetch` calls to drain page 1 |
 | `mock.getdata.small` | one `SQLFetch(stmt)` then one `SQLGetData` per column of `select n from perf_row` with the C targets below | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
 | `mock.bindcol.small` | one `SQLFetch(stmt)` writing the eight ARD bindings on `select n from perf_row` | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
 | `mock.catalog.tables` | `SQLTables(stmt, NULL, SQL_NTS, NULL, SQL_NTS, NULL, SQL_NTS, NULL, SQL_NTS)`, then one `SQLFetch(stmt)` | `SQLFreeStmt(stmt, SQL_CLOSE)` |
@@ -705,16 +705,18 @@ ignore `--iterations`):
 - `mock.scan.getdata.call`: `SQLFetch` each row and run the eight `SQLGetData`
   calls above; every individual `SQLGetData` call is one sample. Samples =
   `scan_rows * 8` (8,000,000 at the default).
-- `mock.scan.getdata.page`: sample is the read of one page (its 100 rows via
-  `SQLFetch` + `SQLGetData`), including the `fetch` round trip when the page is
-  reached; page 1's data arrived with `execute`. Samples = `P`.
+- `mock.scan.getdata.page`: sample is the read of one fixed 100-row
+  measurement window (`SCAN_PAGE_ROWS`) via `SQLFetch` + `SQLGetData`,
+  including the `fetch` round trip when the window is reached; page 1's data
+  arrived with `execute`. Samples = `P`.
 - `mock.scan.bindcol.call`: bind the eight columns once, then `SQLFetch` every
   row; every individual `SQLFetch` call is one sample. Samples = `scan_rows`.
-- `mock.scan.bindcol.page`: sample is the read of one page via bound
-  `SQLFetch`; includes the page's `fetch` round trip when reached. Samples =
-  `P`.
+- `mock.scan.bindcol.page`: sample is the read of one fixed 100-row
+  measurement window via bound `SQLFetch`; includes the window's `fetch` round
+  trip when reached. Samples = `P`.
 
-`P = ceil(scan_rows / 100)`. A scan phase's report entry has
+`P = ceil(scan_rows / SCAN_PAGE_ROWS)` with `SCAN_PAGE_ROWS = 100`, independent
+of the host page size. A scan phase's report entry has
 `samples = P` or `samples = scan_rows * 8` / `scan_rows` as above, and the
 normalized metrics. `--warmup` does not apply to a scan phase; the scan's own
 pre-pass is the one execution. The scan is one pass per variant, so the four
@@ -761,7 +763,7 @@ spawn `env!("CARGO_BIN_EXE_flex-odbc-perf")` or use `GrpcCommandServer`.
 | Test | Kind | Assertion |
 | --- | --- | --- |
 | `cli_mock_matrix` | integration | `--target mock` with neither/both transports → exit 2 naming the missing/duplicate flag; `--local --target mock` → exit 2; `--local --library` → exit 2; `--local --scan-rows 5` and `--local --environments 2` → exit 2 naming the flag; `--target other` → exit 2 naming `--target`; `--dm` → exit 2; `--scan-rows 0`, `--environments 0`, `--iterations 0`, `--warmup -1` → exit 2; duplicate `--target`, `--library`, `--scan-rows` → exit 2; `--enforce` without `--compare` → exit 2; unknown flag → exit 2; `--help` exits 0 and does not mention `--serve`; every usage error writes nothing to stdout |
-| `server_page_boundaries` | unit | with `scan_rows = 250`, execute page 1 is `first_row 1`, `row_count 100`, `has_more true`; fetch page 2 is `first_row 101`, `row_count 100`, `has_more true`; fetch page 3 is `first_row 201`, `row_count 50`, `has_more false`; row 1 is exactly the deterministic values above and row 250 too |
+| `server_page_boundaries` | unit | with `scan_rows = 1250`, execute page 1 is `first_row 1`, `row_count 500`, `has_more true`; fetch page 2 is `first_row 501`, `row_count 500`, `has_more true`; fetch page 3 is `first_row 1001`, `row_count 250`, `has_more false`; row 1 is exactly the deterministic values above and row 1250 too |
 | `server_echoes_request_id` | unit | every reply's `request_id` equals its request's, for `hello`, `alloc_env`, `alloc_connect`, `connect`, `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`, `free_cursor`, `get_info`, `get_tables`, and `free_env`; the reply's `protocol_version` is 1 |
 | `mock_report_round_trip` | unit | a report with `mode "mock"`, `target "mock"`, `transport "library"` (and with `"dll"`) serializes and deserializes; the JSON has exactly the required top-level keys plus optional `comparison`; `machine_tag` carries `target`/`transport`; a `--local` report's `machine_tag` has neither key; comparison matches only a baseline with the same `target`/`transport` and mismatches a local baseline |
 | `scan_phase_sample_counts` | integration | `--target mock --library --iterations 2 --warmup 0 --scan-rows 250 --environments 2 --out <temp>` exits 0; `mock.scan.getdata.call` samples `2000`, `mock.scan.bindcol.call` `250`, both `.page` phases `3`; the four scan phase names are present and ordered as in the phase table |
@@ -875,11 +877,11 @@ Per-scenario outcome:
 - **Scan granularity.** The brief says "per-page and per-call p95" and
   "samples ... equals the number of pages or calls". This spec settles `call`
   as one `SQLGetData` call (getdata variant) or one `SQLFetch` call (bindcol
-  variant), and `page` as the read of one 100-row page including its `fetch`
-  round trip. At the default `--scan-rows 1000000` that is 8,000,000
-  `getdata.call` samples (64 MiB of `u64`) and 10,000 `page` samples; the run
-  is a benchmark, and retaining every sample matches the "no outlier discard"
-  rule. Tests use `--scan-rows 250`.
+  variant), and `page` as the read of one fixed 100-row measurement window
+  including its `fetch` round trip. At the default `--scan-rows 1000000` that
+  is 8,000,000 `getdata.call` samples (64 MiB of `u64`) and 10,000 `page`
+  samples; the run is a benchmark, and retaining every sample matches the
+  "no outlier discard" rule. Tests use `--scan-rows 250`.
 - **No separate wide reference pages.** `SQLExecDirectW` and `SQLGetInfoW`
   have no standalone Microsoft pages (the `sqlexecdirectw-function` URL is 404);
   the reference documents the wide forms on the ANSI pages, whose Returns and

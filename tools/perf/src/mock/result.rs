@@ -14,7 +14,11 @@ use flex_odbc_proto::{
 };
 
 /// The page size the host requests (`sdk/src/odbc/mod.rs`).
-pub const PAGE_SIZE: usize = 100;
+pub const PAGE_SIZE: usize = 500;
+
+/// The fixed row window each scan page phase times, independent of the host's
+/// page size, so `mock.scan.*.page` stays comparable across page-size changes.
+pub const SCAN_PAGE_ROWS: usize = 100;
 
 /// The row count the `--serve` process serves for `perf_scan`; the client scans
 /// the `--scan-rows` prefix of it.
@@ -156,7 +160,7 @@ pub fn row_count(query: &str, scan_rows: usize) -> Option<u64> {
     let query = query.trim().to_lowercase();
     match query.as_str() {
         QUERY_SMALL => Some(10),
-        QUERY_PAGES => Some(250),
+        QUERY_PAGES => Some(750),
         QUERY_ROW => Some(1),
         QUERY_CUSTOMERS_SMALL | QUERY_CUSTOMERS_ROW => Some(6),
         QUERY_SCAN => Some(scan_rows as u64),
@@ -387,20 +391,20 @@ mod tests {
 
     #[test]
     fn pages_bound() {
-        let first = page(QUERY_SCAN, 1, PAGE_SIZE, 250).expect("page 1");
+        let first = page(QUERY_SCAN, 1, PAGE_SIZE, 1250).expect("page 1");
         assert_eq!(
             (first.first_row, first.row_count, first.has_more),
-            (1, 100, true)
+            (1, 500, true)
         );
-        let second = page(QUERY_SCAN, 2, PAGE_SIZE, 250).expect("page 2");
+        let second = page(QUERY_SCAN, 2, PAGE_SIZE, 1250).expect("page 2");
         assert_eq!(
             (second.first_row, second.row_count, second.has_more),
-            (101, 100, true)
+            (501, 500, true)
         );
-        let third = page(QUERY_SCAN, 3, PAGE_SIZE, 250).expect("page 3");
+        let third = page(QUERY_SCAN, 3, PAGE_SIZE, 1250).expect("page 3");
         assert_eq!(
             (third.first_row, third.row_count, third.has_more),
-            (201, 50, false)
+            (1001, 250, false)
         );
     }
 

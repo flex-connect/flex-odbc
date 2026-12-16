@@ -11,10 +11,10 @@ use std::collections::BTreeSet;
 
 use flex_odbc_test_harness::*;
 
-/// Two host pages (`PAGE_SIZE` is 100) plus one row, above the largest
+/// Two host pages (`PAGE_SIZE` is 500) plus one row, above the largest
 /// expected result. A sidecar that returns `SQL_SUCCESS` forever instead of
 /// `SQL_NO_DATA` fails the test instead of looping unbounded.
-const MAX_FETCH_ROWS: usize = 2 * 100 + 1;
+const MAX_FETCH_ROWS: usize = 2 * 500 + 1;
 
 /// `SQL_ALL_TYPES`.
 const SQL_ALL_TYPES: SQLSMALLINT = 0;

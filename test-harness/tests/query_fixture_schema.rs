@@ -236,7 +236,7 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
     );
 
     // many_rows: a deterministic 3-way cross join of 3 customers, 7 orders,
-    // 7 orders (147 rows), past PAGE_SIZE = 100.
+    // 7 orders (147 rows), within one PAGE_SIZE = 500 page.
     let many = by_name("many_rows");
     assert_eq!(many.expected.len(), 147);
     assert_eq!(

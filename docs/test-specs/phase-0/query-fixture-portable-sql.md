@@ -7,8 +7,9 @@ H2 database, then re-captures from SQL Server and mirrors a new case-level
 
 The eight case names and the host behaviors stay fixed: NULL/min/max/zero/empty
 in one row, the `SQL_C_CHAR` 256-byte `01004` part read, `SQL_C_WCHAR` accented
-and surrogate-pair emoji text, and host pagination past `PAGE_SIZE = 100`. There
-is **no** `sdk/`, `proto/`, or `samples/` change. The mock
+and surrogate-pair emoji text, and host pagination at `PAGE_SIZE = 500` (the
+147-row `many_rows` case fits one page). There is **no** `sdk/`, `proto/`, or
+`samples/` change. The mock
 (`test-harness/src/bin/mock_sidecar.rs`) is the coder's mirror and stays red
 here.
 
@@ -90,8 +91,8 @@ recorded in `docs/deferred.md`.
   ```
   First row `1,1001,1001`, last row `3,1007,1007`. Column metadata from the
   capture: all `typeCode` 4, `columnSize` 10, `decimalDigits` 0, `nullable`
-  false. The first execute page is 100 rows (`has_more`); the remainder is 47
-  rows in one fetch.
+  false. All 147 rows fit one `PAGE_SIZE = 500` page (`has_more` false); no
+  fetch follows.
 - `unicode_wchar` (`# readAs: wchar`, `# execAs: wchar`):
   ```sql
   select N'café' as accented_text, N'😀' as emoji_text
@@ -143,7 +144,7 @@ by the recapture.
 | `scalar_edge_values` | `SQLFetch` then `SQLGetData` | `SQL_SUCCESS` | n/a | NULL → `SQL_NULL_DATA`, empty text `""` |
 | `wide_text` | `SQLGetData(SQL_C_CHAR)` | `SQL_SUCCESS_WITH_INFO` then `SQL_SUCCESS` | 01004 on the non-final part | assembled `long_text` is 300 bytes; `café` matches |
 | `unicode_wchar` | `SQLGetData(SQL_C_WCHAR)` | `SQL_SUCCESS` | n/a | `café` and `U+D83D U+DE00` match |
-| `many_rows` | `SQLFetch` / page fetch | `SQL_SUCCESS` then `SQL_NO_DATA` | n/a | 147 ordered rows across two pages |
+| `many_rows` | `SQLFetch` / page fetch | `SQL_SUCCESS` then `SQL_NO_DATA` | n/a | 147 ordered rows in one page |
 | all | `compare_query_rows` | `Ok` | n/a | NULL-aware, numeric/boolean normalized |
 
 ## Replay plan
@@ -164,8 +165,8 @@ by the recapture.
   - `many_rows`, `unicode_wchar`, `wide_text`, `scalar_edge_values`: the
     `query_fixture_schema` contract is green now; the mock-backed
     `mock_bench`/`golden_queries_against_the_mock` replay is **RED** until the
-    coder mirrors the new SQL, 147 rows / 47-row remainder, `execAs`, and the
-    `{ts}`/`TIMESTAMP` normalized spelling in `GOLDEN_CASES`.
+    coder mirrors the new SQL, the 147 rows in one `PAGE_SIZE = 500` page,
+    `execAs`, and the `{ts}`/`TIMESTAMP` normalized spelling in `GOLDEN_CASES`.
 - `REQUIRED_SCENARIOS` is unchanged (no function scenario is added).
 - Assertions: `query_fixture_schema.rs` checks the document shape, metadata,
   `execAs`, the 147-row `many_rows` first/last rows, and the >256-byte and

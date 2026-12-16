@@ -409,7 +409,7 @@ fn statement_static_cursor() {
         SQL_SUCCESS
     );
     assert_eq!(
-        set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 100),
+        set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 500),
         SQL_SUCCESS
     );
     assert_eq!(exec_direct_query(stmt, MANY_QUERY), SQL_SUCCESS);
@@ -423,32 +423,32 @@ fn statement_static_cursor() {
     assert!(
         reported
             .lines()
-            .any(|line| line.starts_with("static_snapshot") && line.ends_with("row_count=250")),
-        "the 250-row snapshot was not reported: {reported}"
+            .any(|line| line.starts_with("static_snapshot") && line.ends_with("row_count=1250")),
+        "the 1250-row snapshot was not reported: {reported}"
     );
     assert!(
         reported
             .lines()
-            .any(|line| line.starts_with("fetch") && line.ends_with("start_row=101")),
-        "the second page did not start at row 101: {reported}"
+            .any(|line| line.starts_with("fetch") && line.ends_with("start_row=501")),
+        "the second page did not start at row 501: {reported}"
     );
     assert!(
         reported
             .lines()
-            .any(|line| line.starts_with("fetch") && line.ends_with("start_row=201")),
-        "the third page did not start at row 201: {reported}"
+            .any(|line| line.starts_with("fetch") && line.ends_with("start_row=1001")),
+        "the third page did not start at row 1001: {reported}"
     );
 
     // --- a later execute replaces the retained snapshot --------------------
     clear_report(&config);
     assert_eq!(exec_direct_query(stmt, STATIC_QUERY), SQL_SUCCESS);
-    // The row array size is still 100, so the six-row page arrives in one
+    // The row array size is still 500, so the six-row page arrives in one
     // fetch and the next fetch is past the end.
     assert_eq!(fetch(stmt), SQL_SUCCESS);
     assert_eq!(fetch(stmt), SQL_NO_DATA);
     assert_eq!(exec_direct_query(stmt, MANY_QUERY), SQL_SUCCESS);
     // If the six-row snapshot survived the re-execute, this fetch would come
-    // back empty; the new 250-row snapshot answers row 101 instead.
+    // back empty; the new 1250-row snapshot answers row 501 instead.
     assert_eq!(fetch(stmt), SQL_SUCCESS);
     assert_eq!(fetch(stmt), SQL_SUCCESS);
     assert_eq!(fetch(stmt), SQL_SUCCESS);
@@ -468,7 +468,7 @@ fn statement_static_cursor() {
 
     // --- a static catalog result pages by absolute row ---------------------
     clear_report(&config);
-    // The mock's `columns-batches` mode pads SQLColumns to 102 rows.
+    // The mock's `columns-batches` mode pads SQLColumns to 502 rows.
     config.set_mode("columns-batches");
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -480,7 +480,7 @@ fn statement_static_cursor() {
         SQL_SUCCESS
     );
     assert_eq!(
-        set_attribute(catalog_stmt, SQL_ATTR_ROW_ARRAY_SIZE, 100),
+        set_attribute(catalog_stmt, SQL_ATTR_ROW_ARRAY_SIZE, 500),
         SQL_SUCCESS
     );
     assert_eq!(
@@ -493,8 +493,8 @@ fn statement_static_cursor() {
         ),
         SQL_SUCCESS
     );
-    // The mock's SQLColumns list has 102 rows: a 100-row page then a
-    // two-row page requested at absolute row 101.
+    // The mock's SQLColumns list has 502 rows: a 500-row page then a
+    // two-row page requested at absolute row 501.
     assert_eq!(fetch(catalog_stmt), SQL_SUCCESS);
     assert_eq!(fetch(catalog_stmt), SQL_SUCCESS);
     assert_eq!(fetch(catalog_stmt), SQL_NO_DATA);
@@ -502,8 +502,8 @@ fn statement_static_cursor() {
         config
             .reported()
             .lines()
-            .any(|line| line.starts_with("fetch") && line.ends_with("start_row=101")),
-        "the static catalog page did not start at row 101"
+            .any(|line| line.starts_with("fetch") && line.ends_with("start_row=501")),
+        "the static catalog page did not start at row 501"
     );
     expect_success(
         free_handle(SQL_HANDLE_STMT, catalog_stmt),
@@ -515,7 +515,7 @@ fn statement_static_cursor() {
     let (stmt_return, forward_catalog_stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
     assert_eq!(stmt_return, SQL_SUCCESS);
     assert_eq!(
-        set_attribute(forward_catalog_stmt, SQL_ATTR_ROW_ARRAY_SIZE, 100),
+        set_attribute(forward_catalog_stmt, SQL_ATTR_ROW_ARRAY_SIZE, 500),
         SQL_SUCCESS
     );
     assert_eq!(

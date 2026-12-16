@@ -137,9 +137,9 @@ non-query/DML path are unchanged in every mode.
 - `exec_direct`/`execute` under `bench-floor` return `success: true`,
   `status: Success`, empty SQLSTATE/message, `result: None`, `page: None`; the
   `fetch` reply under `bench-floor` is the same null success (no page).
-- Multi-page parity: the `many_rows` golden case (147 rows) must give page 1
-  (100 rows, `has_more: true`, remainder 47) then page 2 (47 rows,
-  `has_more: false`) in `bench`, identical to `ok`.
+- Single-page parity: the `many_rows` golden case (147 rows) fits one
+  `PAGE_SIZE = 500` page, so `bench` gives one page of 147 rows
+  (`has_more: false`, no `fetch`), identical to `ok`.
 - **State the bench must preserve** (unchanged from `ok`): the concurrency slot
   (`session.activate`/`is_busy`/`deactivate`), clearing of
   `catalog_cursors`/`pending_fetch`/`static_snapshots`/`batch_results` before a
@@ -227,8 +227,8 @@ before the next mode: the environment is process-global and the suite runs
 | Test | Assertion |
 | --- | --- |
 | `mock_bench_golden_rows_match` | `bench`: `query_baselines::query_cases().expect(...)` (8 cases); `run_query_cases(&LibraryDriver::default(), &cases)` has `cases.len()` outcomes and every `QueryOutcome.result` is `Ok` — the rows equal the captured golden rows. **Dispatch proof:** `config.reported()` has a line starting with `bench_build ` (only the bench cache emits it), so the assertion fails with "bench dispatch was not taken" if the bench branch is missing. |
-| `mock_bench_is_not_empty` | `bench`: direct `DriverApi` on `many_rows`; fetched row count is exactly 147 across two pages (page 1 `has_more`, page 2 final); this is the non-vacuity proof. Also asserts a `bench_build ` report line (dispatch proof). |
-| `mock_bench_prepared_execute_matches` | `bench`: `prepare` + `execute` `many_rows` yields the same 147 rows and two-page shape as `ok` (covers the prepared-execute path, which `run_query_cases` does not). The bench block also asserts a `bench_build ` report line (dispatch proof). |
+| `mock_bench_is_not_empty` | `bench`: direct `DriverApi` on `many_rows`; fetched row count is exactly 147 from one 500-row page (`has_more: false`, no `fetch`); this is the non-vacuity proof. Also asserts a `bench_build ` report line (dispatch proof). |
+| `mock_bench_prepared_execute_matches` | `bench`: `prepare` + `execute` `many_rows` yields the same 147 rows and single-page shape as `ok` (covers the prepared-execute path, which `run_query_cases` does not). The bench block also asserts a `bench_build ` report line (dispatch proof). |
 | `mock_bench_floor_is_empty` | `bench-floor`: `exec_direct` `many_rows` is `SQL_SUCCESS`; `SQLNumResultCols` reports 0; `SQLFetch` is `SQL_ERROR`/`24000` (successful non-query, no result set). |
 | `mock_bench_default_ok_unchanged` | no mode: the same 8 query cases all succeed (`run_query_cases` all `Ok`), proving default `ok` is unchanged; asserts `config.reported()` has **no** `bench_build ` line (default never builds the cache). |
 

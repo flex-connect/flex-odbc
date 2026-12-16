@@ -90,7 +90,7 @@ the same character family, so this is not a conflict.
 
 - **Wire request.** Add a `get_columns` request carrying `connection_id`,
   `statement_id`, and `catalog`, `schema`, `table`, `column` as **optional
-  strings**, plus `max_rows = PAGE_SIZE` (100). Proto3 field presence is the
+  strings**, plus `max_rows = PAGE_SIZE` (500). Proto3 field presence is the
   NULL-vs-empty distinction: an unset field is the null pointer, a set field is
   the text (including a zero-length string). The envelope request entry is
   `get_columns = 25` (after `get_tables = 24`). The backend filters its own

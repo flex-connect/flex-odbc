@@ -11,10 +11,10 @@
 use flex_odbc_test_harness::*;
 use flex_odbc_test_support::EnvGuard;
 
-/// Two host pages (`PAGE_SIZE` is 100) plus one row, above the largest
-/// expected result (102 rows). A sidecar that returns `SQL_SUCCESS` forever
+/// Two host pages (`PAGE_SIZE` is 500) plus one row, above the largest
+/// expected result (502 rows). A sidecar that returns `SQL_SUCCESS` forever
 /// instead of `SQL_NO_DATA` fails the test instead of looping unbounded.
-const MAX_FETCH_ROWS: usize = 2 * 100 + 1;
+const MAX_FETCH_ROWS: usize = 2 * 500 + 1;
 
 const COLUMN_NAMES: [&str; 18] = [
     "TABLE_CAT",
@@ -540,9 +540,9 @@ fn statement_columns_fetches_more_than_one_page() {
 
     // The first page holds PAGE_SIZE rows; the tail arrives through the host's
     // catalog fetch continuation.
-    assert_eq!(rows.len(), 102);
+    assert_eq!(rows.len(), 502);
     assert_eq!(rows[0][3].as_deref(), Some("customer_id"));
-    assert_eq!(rows[101][3].as_deref(), Some("column_101"));
+    assert_eq!(rows[501][3].as_deref(), Some("column_501"));
     assert!(
         config.reported().contains("request fetch"),
         "the catalog continuation must send a fetch request: {}",

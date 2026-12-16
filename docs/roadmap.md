@@ -204,7 +204,7 @@ same commit that completes a phase.
 - The result shape is split: `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. The host drives bulk reads: it asks for at most
-  `PAGE_SIZE` (100) rows in `ExecDirectRequest.max_rows` and
+  `PAGE_SIZE` (500) rows in `ExecDirectRequest.max_rows` and
   `FetchRequest.max_rows`, and `exec_direct` stores the `Result` and first
   `Page` on the statement for Phase 1 metadata and Phase 2 fetch.
 - `SQLFreeHandle(SQL_HANDLE_STMT)` and `SQLFreeStmt(SQL_DROP)` send a

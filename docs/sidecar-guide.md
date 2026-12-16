@@ -553,7 +553,7 @@ privilege requests mix literal and pattern fields as their comments describe.
 `Cell` whose variant must belong to that SQL type family. The host snapshots
 the APD at execution and omits unbound numbers. A sidecar that counts markers
 may reject a count mismatch with `07002`. `max_rows` is the page size; the host
-sends `PAGE_SIZE` (100), and `0` asks the sidecar for its default. When the
+sends `PAGE_SIZE` (500), and `0` asks the sidecar for its default. When the
 sidecar advertised `supports_static_cursor`, execute requests may also carry
 `static_cursor` and a nonzero `row_limit` (from `SQL_ATTR_MAX_ROWS`).
 

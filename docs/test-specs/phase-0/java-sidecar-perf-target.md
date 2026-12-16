@@ -477,7 +477,7 @@ same six rows in `CUSTOMER_IDS` order.
 `credit_limit` is a proto `DecimalValue` at scale 2 (`5000.00` → unscaled
 500000, `0.00` → unscaled 0); `created_at` is a `TimestampValue` with
 nanosecond 0; `rating` is a `DoubleValue`. There are no NULLs. Six rows fit one
-`PAGE_SIZE = 100` page, so `Page { first_row: 1, row_count: 6, has_more: false
+`PAGE_SIZE = 500` page, so `Page { first_row: 1, row_count: 6, has_more: false
 }`; there is no `sidecar.fetch.page` phase.
 
 ## Phases
