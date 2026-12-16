@@ -304,8 +304,9 @@ internal sealed class GrpcBoundServer : IDisposable
     }
 
     /// <summary>
-    /// Close a quiet channel after the timeout, but never while a call is
-    /// in flight. A zero timeout disables the idle close.
+    /// Close a quiet channel after the timeout, but never while a call is in
+    /// flight or a connection under the session is connected. A zero timeout
+    /// disables the idle close.
     /// </summary>
     private static async Task WatchIdle(
         SessionSlot slot,
@@ -321,7 +322,7 @@ internal sealed class GrpcBoundServer : IDisposable
             connection.Features.Get<IConnectionLifetimeFeature>();
         while (!stop.IsCancellationRequested)
         {
-            if (slot.InFlightCount > 0)
+            if (slot.InFlightCount > 0 || slot.ConnectedCount > 0)
             {
                 await Task.Delay(10, stop).ConfigureAwait(false);
                 continue;

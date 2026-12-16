@@ -179,6 +179,10 @@ impl SessionHandler for CsvSession {
         self.route(request, CancelFlag::new(std::sync::Arc::new(token)))
     }
 
+    fn connected_count(&self) -> usize {
+        self.backend.connected_count()
+    }
+
     fn close(&mut self) {
         self.backend.free_env();
     }

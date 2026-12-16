@@ -98,8 +98,9 @@ server loop.
   behind the handler. A handler exception is contained: log one fixed stderr
   line, answer `Internal("sidecar handler panicked")`, and leave the session
   usable. (C# `Exception`; Java `RuntimeException`/`Error` where practical.)
-- An accepted channel with no in-flight call and no activity for the idle
-  timeout is closed and cleaned up. An in-flight call is never idle-closed.
+- An accepted channel with no in-flight call, no connected connection, and no
+  activity for the idle timeout is closed and cleaned up. An in-flight call is
+  never idle-closed, and a connected session counts as activity.
 
 ### 3. Authentication before dispatch
 

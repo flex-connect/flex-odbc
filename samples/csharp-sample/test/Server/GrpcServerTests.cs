@@ -454,6 +454,44 @@ public sealed class GrpcServerTests
         Assert.Equal(1, factory.Metrics.Closes);
     }
 
+    [Fact]
+    public async Task ConnectedChannelIsNotIdleClosed()
+    {
+        using TestPki pki = TestPki.Generate();
+        var factory = new RouterSessionFactory();
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(
+                pki,
+                GrpcTestSupport.Token,
+                idle: TimeSpan.FromMilliseconds(200)),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+        var client = connection.Client;
+
+        await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
+        await GrpcTestSupport.Call(
+            client, GrpcTestSupport.AllocConnect(2), GrpcTestSupport.Token);
+        await GrpcTestSupport.Call(
+            client,
+            GrpcTestSupport.Connect(3, 1, "csv"),
+            GrpcTestSupport.Token);
+        await GrpcTestSupport.WaitFor(
+            () => bound.LiveConnections == 1,
+            "the channel is live");
+
+        await Task.Delay(800);
+        Assert.Equal(1, bound.LiveConnections);
+        Assert.Equal(0, factory.Closes);
+
+        await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Disconnect(4, 1), GrpcTestSupport.Token);
+        await GrpcTestSupport.WaitFor(
+            () => bound.LiveConnections == 0,
+            "the disconnected channel is closed");
+        Assert.Equal(1, factory.Closes);
+    }
+
     // --- server-side authorization policy ---------------------------------
 
     private const string Denied =
@@ -1058,6 +1096,8 @@ internal sealed class RouterSessionFactory : ISessionFactory
             this.inner = inner;
             this.factory = factory;
         }
+
+        public int ConnectedCount => inner.ConnectedCount;
 
         public SessionReply Call(Request request, ICancelToken token)
         {

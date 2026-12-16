@@ -245,6 +245,17 @@ abstract class WireBackend implements SessionBackend {
     }
 
     @Override
+    public int connectedCount() {
+        int connected = 0;
+        for (Boolean open : connections.values()) {
+            if (Boolean.TRUE.equals(open)) {
+                connected++;
+            }
+        }
+        return connected;
+    }
+
+    @Override
     public OperationResponse allocConnect() {
         long connectionId = nextConnectionId;
         nextConnectionId++;

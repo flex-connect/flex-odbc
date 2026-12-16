@@ -91,6 +91,14 @@ impl CsvBackend {
         self.connections.get(&connection_id) == Some(&true)
     }
 
+    /// The number of connections currently open.
+    pub fn connected_count(&self) -> usize {
+        self.connections
+            .values()
+            .filter(|connected| **connected)
+            .count()
+    }
+
     /// Release every per-connection cursor except those of an open connection.
     fn retain_connection_cursors(&mut self, connection_id: u64) {
         self.cursors

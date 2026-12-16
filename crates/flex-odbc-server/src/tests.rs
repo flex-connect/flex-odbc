@@ -8,9 +8,9 @@ use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
 use flex_odbc_proto::tonic::Code;
 use flex_odbc_proto::{
     AttributeResponse, CancelRequest, ConnectRequest, DescribeParamRequest, DescribeParamResponse,
-    GetInfoRequest, GetInfoResponse, HelloRequest, HelloResponse, OperationResponse,
-    OperationStatus, PrepareRequest, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
-    SetAttributeRequest, request, response,
+    DisconnectRequest, FreeConnectRequest, GetInfoRequest, GetInfoResponse, HelloRequest,
+    HelloResponse, OperationResponse, OperationStatus, PrepareRequest, RefreshAuthRequest,
+    RefreshAuthResponse, Request, Response, SetAttributeRequest, request, response,
 };
 use prost::Message;
 
@@ -115,6 +115,7 @@ impl SessionFactory for Factory {
             gate: Arc::clone(&self.gate),
             panicked: false,
             pending_token: None,
+            connected: 0,
         })
     }
 }
@@ -126,6 +127,8 @@ struct TestSession {
     gate: Arc<Gate>,
     panicked: bool,
     pending_token: Option<CancelToken>,
+    /// Connections between a successful connect and its disconnect/free.
+    connected: usize,
 }
 
 impl SessionHandler for TestSession {
@@ -156,6 +159,16 @@ impl SessionHandler for TestSession {
                 ),
                 close: false,
             };
+        }
+
+        if matches!(request.body, Some(request::Body::Connect(_))) {
+            self.connected += 1;
+        }
+        if matches!(
+            request.body,
+            Some(request::Body::Disconnect(_) | request::Body::FreeConnect(_))
+        ) {
+            self.connected = self.connected.saturating_sub(1);
         }
 
         if matches!(request.body, Some(request::Body::FreeEnv(_)))
@@ -198,6 +211,10 @@ impl SessionHandler for TestSession {
     fn call_with_cancel(&mut self, request: Request, token: CancelToken) -> SessionReply {
         self.pending_token = Some(token);
         self.call(request)
+    }
+
+    fn connected_count(&self) -> usize {
+        self.connected
     }
 
     fn close(&mut self) {
@@ -311,6 +328,24 @@ fn alloc_env(request_id: u64) -> Request {
 
 fn free_env(request_id: u64) -> Request {
     request(request_id, request::Body::FreeEnv(Default::default()))
+}
+
+fn alloc_connect(request_id: u64) -> Request {
+    request(request_id, request::Body::AllocConnect(Default::default()))
+}
+
+fn disconnect(request_id: u64, connection_id: u64) -> Request {
+    request(
+        request_id,
+        request::Body::Disconnect(DisconnectRequest { connection_id }),
+    )
+}
+
+fn free_connect(request_id: u64, connection_id: u64) -> Request {
+    request(
+        request_id,
+        request::Body::FreeConnect(FreeConnectRequest { connection_id }),
+    )
 }
 
 fn cancel(request_id: u64, target: u64) -> Request {
@@ -967,6 +1002,123 @@ fn idle_channel_is_closed_and_cleaned_up() {
                 task.await
                     .expect("the in-flight task")
                     .expect("the in-flight call");
+                wait_live(&bound, 0).await;
+            });
+        });
+        assert_eq!(metrics.closes.load(Ordering::SeqCst), 1);
+    }
+
+    // An allocated but never-connected connection does not hold the channel.
+    {
+        let pki = TestPki::generate();
+        let metrics = Arc::new(Metrics::default());
+        let bound = bind(
+            config(&pki, Some(TOKEN), idle),
+            Factory::new(&metrics, Mode::Echo),
+        )
+        .expect("bind");
+
+        with_server(&bound, |addr| {
+            client_runtime().block_on(async {
+                let mut client = connect(addr, &pki, false).await;
+                call(&mut client, hello(1), Some(TOKEN))
+                    .await
+                    .expect("hello");
+                call(&mut client, alloc_connect(2), Some(TOKEN))
+                    .await
+                    .expect("alloc_connect");
+                wait_live(&bound, 1).await;
+                wait_live(&bound, 0).await;
+            });
+        });
+        assert_eq!(metrics.closes.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn connected_session_is_not_idle_closed() {
+    let idle = Duration::from_millis(100);
+
+    // A connected session holds the channel open; disconnect lets it close.
+    {
+        let pki = TestPki::generate();
+        let metrics = Arc::new(Metrics::default());
+        let bound = bind(
+            config(&pki, Some(TOKEN), idle),
+            Factory::new(&metrics, Mode::Echo),
+        )
+        .expect("bind");
+
+        with_server(&bound, |addr| {
+            client_runtime().block_on(async {
+                let mut client = connect(addr, &pki, false).await;
+                call(&mut client, hello(1), Some(TOKEN))
+                    .await
+                    .expect("hello");
+                call(&mut client, alloc_connect(2), Some(TOKEN))
+                    .await
+                    .expect("alloc_connect");
+                call(&mut client, connect_request(3, 1, "csv"), Some(TOKEN))
+                    .await
+                    .expect("connect");
+                wait_live(&bound, 1).await;
+
+                tokio::time::sleep(idle * 4).await;
+                assert_eq!(
+                    bound.live_connections(),
+                    1,
+                    "a connected session must not be idle-closed"
+                );
+                assert_eq!(
+                    metrics.closes.load(Ordering::SeqCst),
+                    0,
+                    "cleanup must not run while a connection is connected"
+                );
+
+                call(&mut client, disconnect(4, 1), Some(TOKEN))
+                    .await
+                    .expect("disconnect");
+                wait_live(&bound, 0).await;
+            });
+        });
+        assert_eq!(metrics.closes.load(Ordering::SeqCst), 1);
+    }
+
+    // free_connect releases the last connected connection too.
+    {
+        let pki = TestPki::generate();
+        let metrics = Arc::new(Metrics::default());
+        let bound = bind(
+            config(&pki, Some(TOKEN), idle),
+            Factory::new(&metrics, Mode::Echo),
+        )
+        .expect("bind");
+
+        with_server(&bound, |addr| {
+            client_runtime().block_on(async {
+                let mut client = connect(addr, &pki, false).await;
+                call(&mut client, hello(1), Some(TOKEN))
+                    .await
+                    .expect("hello");
+                call(&mut client, alloc_connect(2), Some(TOKEN))
+                    .await
+                    .expect("alloc_connect");
+                call(&mut client, connect_request(3, 1, "csv"), Some(TOKEN))
+                    .await
+                    .expect("connect");
+                wait_live(&bound, 1).await;
+
+                tokio::time::sleep(idle * 4).await;
+                assert_eq!(
+                    bound.live_connections(),
+                    1,
+                    "a connected session must not be idle-closed"
+                );
+                assert_eq!(metrics.closes.load(Ordering::SeqCst), 0);
+
+                call(&mut client, free_connect(4, 1), Some(TOKEN))
+                    .await
+                    .expect("free_connect");
                 wait_live(&bound, 0).await;
             });
         });

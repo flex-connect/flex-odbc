@@ -346,8 +346,10 @@ the same flags; see their READMEs for the language-specific build commands.
 - Logs go to stderr only; the wire is gRPC, not a stdio stream.
 
 The server SDK's idle policy closes a channel after `DEFAULT_IDLE_TIMEOUT`
-(300 seconds) with no activity, and never while a call is in flight.
-`--idle-timeout-ms 0` disables the idle close.
+(300 seconds) with no activity. A connected connection counts as activity: the
+close requires no call in flight and no connection under the channel's session
+connected, so a channel with an open connection stays live until the last
+connection disconnects. `--idle-timeout-ms 0` disables the idle close.
 
 ## Timeouts, cancellation, and session fate
 

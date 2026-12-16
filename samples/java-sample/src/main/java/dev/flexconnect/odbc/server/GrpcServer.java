@@ -17,6 +17,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 /** The TLS listener, per-channel session, and shutdown. */
@@ -55,6 +57,7 @@ public final class GrpcServer {
         private final Server server;
         private final SessionRegistry registry;
         private final ExecutorService handlerExecutor;
+        private final ScheduledExecutorService idleWatcher;
         private final SslContext sslContext;
         private final GrpcServerConfig config;
 
@@ -62,11 +65,13 @@ public final class GrpcServer {
                 Server server,
                 SessionRegistry registry,
                 ExecutorService handlerExecutor,
+                ScheduledExecutorService idleWatcher,
                 SslContext sslContext,
                 GrpcServerConfig config) {
             this.server = server;
             this.registry = registry;
             this.handlerExecutor = handlerExecutor;
+            this.idleWatcher = idleWatcher;
             this.sslContext = sslContext;
             this.config = config;
         }
@@ -106,6 +111,7 @@ public final class GrpcServer {
                 Thread.currentThread().interrupt();
             }
             handlerExecutor.shutdownNow();
+            idleWatcher.shutdownNow();
             ReferenceCountUtil.release(sslContext);
             if (config.token() != null) {
                 config.token().clear();
@@ -132,6 +138,12 @@ public final class GrpcServer {
             thread.setDaemon(true);
             return thread;
         });
+        ScheduledExecutorService idleWatcher =
+            Executors.newSingleThreadScheduledExecutor(task -> {
+                Thread thread = new Thread(task, "flex-grpc-idle-watcher");
+                thread.setDaemon(true);
+                return thread;
+            });
         try {
             GrpcService service = new GrpcService(
                 handlerExecutor,
@@ -145,14 +157,14 @@ public final class GrpcServer {
                 .addService(ServerInterceptors.intercept(
                     service,
                     new GrpcService.SidecarInterceptor(config.token(), registry)))
-                .addTransportFilter(new SessionTransportFilter(registry, factory));
-            if (config.idleTimeoutMs() > 0) {
-                builder.maxConnectionIdle(config.idleTimeoutMs(), TimeUnit.MILLISECONDS);
-            }
+                .addTransportFilter(new SessionTransportFilter(
+                    registry, factory, config.idleTimeoutMs(), idleWatcher));
             Server server = builder.build().start();
-            return new BoundServer(server, registry, handlerExecutor, sslContext, config);
+            return new BoundServer(
+                server, registry, handlerExecutor, idleWatcher, sslContext, config);
         } catch (IOException ex) {
             handlerExecutor.shutdownNow();
+            idleWatcher.shutdownNow();
             ReferenceCountUtil.release(sslContext);
             throw new GrpcConfig.GrpcConfigException(
                 "could not bind " + config.bind() + ": " + ex.getMessage());
@@ -171,12 +183,25 @@ public final class GrpcServer {
 
     /** Creates one session per accepted channel and cleans it up on close. */
     private static final class SessionTransportFilter extends ServerTransportFilter {
+        /** How often an idle watcher re-checks a session that is not idle. */
+        private static final long IDLE_RECHECK_MILLIS = 10;
+
         private final SessionRegistry registry;
         private final SessionFactory factory;
+        private final long idleTimeoutMs;
+        private final ScheduledExecutorService idleWatcher;
+        private final ConcurrentHashMap<String, ScheduledFuture<?>> idleTasks =
+            new ConcurrentHashMap<>();
 
-        private SessionTransportFilter(SessionRegistry registry, SessionFactory factory) {
+        private SessionTransportFilter(
+                SessionRegistry registry,
+                SessionFactory factory,
+                long idleTimeoutMs,
+                ScheduledExecutorService idleWatcher) {
             this.registry = registry;
             this.factory = factory;
+            this.idleTimeoutMs = idleTimeoutMs;
+            this.idleWatcher = idleWatcher;
         }
 
         @Override
@@ -190,7 +215,11 @@ public final class GrpcServer {
                 throw ex;
             }
             String id = UUID.randomUUID().toString();
-            registry.put(id, new SessionSlot(handler));
+            SessionSlot slot = new SessionSlot(handler);
+            registry.put(id, slot);
+            if (idleTimeoutMs > 0) {
+                scheduleIdleClose(id, slot);
+            }
             return transportAttrs.toBuilder().set(SESSION_ID, id).build();
         }
 
@@ -203,9 +232,43 @@ public final class GrpcServer {
             if (id == null) {
                 return;
             }
+            stopIdleWatch(id);
             SessionSlot slot = registry.remove(id);
             if (slot != null) {
                 slot.closeOnce();
+            }
+        }
+
+        /**
+         * Close an application session once it has no call in flight, no
+         * connected connection, and no activity for the idle timeout. grpc-java
+         * exposes no public per-transport close, so the watcher removes the
+         * session from the registry and closes it; the interceptor answers a
+         * later call on the dead session with {@code UNAVAILABLE}.
+         */
+        private void scheduleIdleClose(String id, SessionSlot slot) {
+            ScheduledFuture<?>[] future = new ScheduledFuture<?>[1];
+            future[0] = idleWatcher.scheduleWithFixedDelay(() -> {
+                if (slot.inFlightCount() > 0 || slot.connectedCount() > 0) {
+                    return;
+                }
+                if (slot.timeSinceActivityMillis() < idleTimeoutMs) {
+                    return;
+                }
+                registry.remove(id);
+                slot.closeOnce();
+                idleTasks.remove(id);
+                if (future[0] != null) {
+                    future[0].cancel(false);
+                }
+            }, IDLE_RECHECK_MILLIS, IDLE_RECHECK_MILLIS, TimeUnit.MILLISECONDS);
+            idleTasks.put(id, future[0]);
+        }
+
+        private void stopIdleWatch(String id) {
+            ScheduledFuture<?> task = idleTasks.remove(id);
+            if (task != null) {
+                task.cancel(false);
             }
         }
     }
