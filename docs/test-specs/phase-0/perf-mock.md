@@ -586,7 +586,7 @@ Comparison is `perf-local.md`'s plus a transport fence:
   `tolerance_percent` default 50.0) is unchanged.
 
 Full example (`--scan-rows 250`, `--iterations 3`, `--warmup 1`,
-`--transport library`; values illustrative, all 16 phases shown):
+`--transport library`; values illustrative, all 18 phases shown):
 
 ```json
 {
@@ -623,6 +623,8 @@ Full example (`--scan-rows 250`, `--iterations 3`, `--warmup 1`,
     { "name": "mock.wide.exec_direct", "samples": 3, "p50_ns": 470000.0, "p95_ns": 490000.0, "p99_ns": 500000.0, "throughput_per_sec": 2127660.0 },
     { "name": "mock.wide.info", "samples": 3, "p50_ns": 430000.0, "p95_ns": 450000.0, "p99_ns": 460000.0, "throughput_per_sec": 2325581.4 },
     { "name": "mock.env.parallel", "samples": 3, "p50_ns": 3900000.0, "p95_ns": 4200000.0, "p99_ns": 4250000.0, "throughput_per_sec": 256410.3 },
+    { "name": "mock.convert.query", "samples": 3, "p50_ns": 8200000.0, "p95_ns": 8500000.0, "p99_ns": 8600000.0, "throughput_per_sec": 121951.2 },
+    { "name": "mock.convert.page", "samples": 3, "p50_ns": 2100000.0, "p95_ns": 2200000.0, "p99_ns": 2250000.0, "throughput_per_sec": 476190.5 },
     { "name": "mock.scan.getdata.call", "samples": 2000, "p50_ns": 2100.0, "p95_ns": 3400.0, "p99_ns": 4200.0, "throughput_per_sec": 476190.5 },
     { "name": "mock.scan.getdata.page", "samples": 3, "p50_ns": 470000.0, "p95_ns": 495000.0, "p99_ns": 500000.0, "throughput_per_sec": 2127660.0 },
     { "name": "mock.scan.bindcol.call", "samples": 250, "p50_ns": 900.0, "p95_ns": 1600.0, "p99_ns": 2200.0, "throughput_per_sec": 1111111.1 },
@@ -644,7 +646,9 @@ outside every clock and outside every reset. Each non-scan phase runs `warmup`
 unrecorded samples then `iterations` recorded ones; a sample is one execution
 of the timed call sequence, timed with `std::time::Instant` and stored in
 nanoseconds. Scan phases run once (no warm-up) and their samples are per call
-or per page.
+or per page. The two `mock.convert.*` phases are specified in
+`perf-datatype-conversion.md`: they honor `--iterations`/`--warmup` and
+allocate their own environment and connection like the scan phases.
 
 One environment (`SQLAllocHandle(SQL_HANDLE_ENV)`, then
 `SQLSetEnvAttr(SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3)`), one DBC, and one
@@ -667,6 +671,8 @@ allocates its own fresh statement where the table says so. Connection string is
 | `mock.wide.exec_direct` | `SQLExecDirectW(stmt, L"select n from perf_small", SQL_NTS)` | `SQLFreeStmt(stmt, SQL_CLOSE)` |
 | `mock.wide.info` | `SQLGetInfoW(dbc, SQL_DBMS_NAME, buf[256], 256, &len)` on the shared connection | none |
 | `mock.env.parallel` | spawn `--environments` threads, each doing env alloc → `SQL_OV_ODBC3` → DBC alloc → driver connect → disconnect → DBC free → ENV free; join all; the sample is the wall-clock spawn-to-join duration | none |
+| `mock.convert.query` | one `SQLExecDirect` of the `perf_convert` query, then fetch every row and read every column with its non-default `SQLGetData` target (`perf-datatype-conversion.md`) | `SQLFreeStmt(stmt, SQL_CLOSE)` |
+| `mock.convert.page` | one page of `SQLFetch` calls over the 500 bound rows of the `perf_convert` query (one page, no round trip) | `SQLFreeStmt(stmt, SQL_CLOSE)`, then `SQLExecute(stmt)` |
 | `mock.scan.getdata.call` | each `SQLGetData` call of the scan variant is one sample | scan runs once; see below |
 | `mock.scan.getdata.page` | reading one page of the scan variant is one sample | scan runs once |
 | `mock.scan.bindcol.call` | each `SQLFetch` call of the bound scan variant is one sample | scan runs once |
@@ -769,7 +775,7 @@ spawn `env!("CARGO_BIN_EXE_flex-odbc-perf")` or use `GrpcCommandServer`.
 | `scan_phase_sample_counts` | integration | `--target mock --library --iterations 2 --warmup 0 --scan-rows 250 --environments 2 --out <temp>` exits 0; `mock.scan.getdata.call` samples `2000`, `mock.scan.bindcol.call` `250`, both `.page` phases `3`; the four scan phase names are present and ordered as in the phase table |
 | `parallel_environments` | integration | the same run's `mock.env.parallel` has `samples == 2` and finite non-negative metrics; with `--environments 1` it also succeeds |
 | `wide_phases_succeed` | integration | the same run's `mock.wide.exec_direct` and `mock.wide.info` are present with finite non-negative metrics (the run asserts their `SQL_SUCCESS`) |
-| `mock_report_covers_phases` | integration | a `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` report parses; `schema == 1`, `mode == "mock"`, `target == "mock"`, `transport == "library"`, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"`; `phases` names equal the 16 names in the phase table in order; every non-scan phase has `samples == 3`; every metric is a finite non-negative JSON number |
+| `mock_report_covers_phases` | integration | a `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` report parses; `schema == 1`, `mode == "mock"`, `target == "mock"`, `transport == "library"`, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"`; `phases` names equal the 18 names in the phase table in order; every non-scan phase has `samples == 3`; every metric is a finite non-negative JSON number |
 | `dll_without_trust_seam_is_rejected` | integration | `--target mock --dll <System32>\kernel32.dll --iterations 1` exits 1, writes no report, and its stderr contains `test trust seam absent` (the `--dll` transport must refuse a DLL without the ADR 0008 decision 11 seam instead of silently trusting the system store) |
 | `dll_transport_parity` | integration, `#[ignore]` | with `FLEX_ODBC_DLL` naming the `test-trust-roots` DLL, the same small workload (`--scan-rows 250 --iterations 1`) via `--library` and via `--dll` returns identical rows for the deterministic queries; requires the explicit DLL build below |
 
@@ -813,7 +819,7 @@ Acceptance matrix:
 
 | Command | Expected |
 | --- | --- |
-| `--target mock --library ... --out target/perf/mock.json` | exit 0; stdout empty; the file parses with `mode "mock"`, `target "mock"`, `transport "library"`, all 16 phases in order, `mock.scan.*` sample counts per `--scan-rows`; stderr carries the summary; one `--serve` child process is started by the run and reaped at exit |
+| `--target mock --library ... --out target/perf/mock.json` | exit 0; stdout empty; the file parses with `mode "mock"`, `target "mock"`, `transport "library"`, all 18 phases in order, `mock.scan.*` sample counts per `--scan-rows`; stderr carries the summary; one `--serve` child process is started by the run and reaped at exit |
 | `--target mock --dll %FLEX_ODBC_DLL% ...` | exit 0; same schema with `transport "dll"` |
 | `--target mock --dll <release DLL>` | exit 1; stderr names the path and `test trust seam absent`; no report |
 | `--target mock` with neither/both transports | exit 2; stderr names the flag; no report |

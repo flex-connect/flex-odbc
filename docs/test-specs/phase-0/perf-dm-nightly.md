@@ -870,7 +870,7 @@ Acceptance matrix:
 | `--local --dm --dsn x`, `--target mock --dm` (no DSN), `... --dsn x --library`, `--target mock --library --dsn x` | exit 2; stderr names the flag; stdout and report empty |
 | `--target mock --dm --dsn x` with `FLEX_ODBC_DLL` unset | exit 1; no report; stderr names `FLEX_ODBC_DLL`; no child |
 | `.\scripts\perf.ps1 -Target mock` | exit 0; `target/perf/mock.json` parses with `transport "library"`, no DM tag fields |
-| `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup` (elevated) | exit 0; `target/perf/mock-dm.json` with `transport "dm"`, `dm_version`, `driver_registered true`, 16 phases; registration removed |
+| `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup` (elevated) | exit 0; `target/perf/mock-dm.json` with `transport "dm"`, `dm_version`, `driver_registered true`, 18 phases; registration removed |
 | `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup` (elevated, jar built) | exit 0; `target/perf/java-h2-dm.json` with `transport "dm"`, 11 phases; registration removed |
 | `.\scripts\perf.ps1 -Dm -Target local`, `-Provision` without `-Dm`, `-Dsn` without `-Dm` | exit 2; stderr names the parameter; stdout empty |
 | `cargo run -q -p flex-odbc-perf -- --target mock --dm --dsn "<dsn>" --compare <mock-dm baseline>` with a mismatch | exit 0; `comparison.matched` false; no gate |
