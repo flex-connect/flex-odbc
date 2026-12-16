@@ -1911,11 +1911,12 @@ fn binary_bytes_target(
 }
 
 /// Convert character data to a binary target: each pair of hexadecimal digits
-/// is one byte. `D` is the decoded character count and `N = floor(D / 2)` is
-/// the produced byte count. The C to SQL: Character table tests `N` against
-/// `ColumnSize` before validity, so an over-length value is `22001` even when it
-/// also contains a non-hex unit. The trailing unit of an odd-length value is
-/// dropped and is not validated.
+/// is one byte. `D` is the C-unit count (UTF-16 code units for `SQL_C_WCHAR`;
+/// the ASCII-byte count on the supported active code page for `SQL_C_CHAR`) and
+/// `N = floor(D / 2)` is the produced byte count. The C to SQL: Character table
+/// tests `N` against `ColumnSize` before validity, so an over-length value is
+/// `22001` even when it also contains a non-hex unit. The trailing unit of an
+/// odd-length value is dropped and is not validated.
 fn character_binary_target(
     input: &InputValue,
     binding: &ParameterBinding,
@@ -1925,7 +1926,7 @@ fn character_binary_target(
             "only character C data can bind to a binary parameter",
         ));
     };
-    let units: Vec<char> = text.chars().collect();
+    let units: Vec<u16> = text.encode_utf16().collect();
     let produced = units.len() / 2;
     let limit = usize::try_from(binding.column_size).unwrap_or(0);
     if produced > limit {
@@ -1943,17 +1944,17 @@ fn character_binary_target(
     Ok(value::Kind::Binary(bytes))
 }
 
-/// The value of one ASCII hexadecimal digit, or `None` for any other unit.
-fn hex_digit(unit: char) -> Option<u8> {
+/// The value of one ASCII hexadecimal code unit, or `None` for any other unit.
+fn hex_digit(unit: u16) -> Option<u8> {
     match unit {
-        '0'..='9' => Some(unit as u8 - b'0'),
-        'a'..='f' => Some(unit as u8 - b'a' + 10),
-        'A'..='F' => Some(unit as u8 - b'A' + 10),
+        0x30..=0x39 => Some((unit - 0x30) as u8),
+        0x61..=0x66 => Some((unit - 0x61 + 10) as u8),
+        0x41..=0x46 => Some((unit - 0x41 + 10) as u8),
         _ => None,
     }
 }
 
-fn non_hexadecimal_pair(pair: &[char]) -> ConvertError {
+fn non_hexadecimal_pair(pair: &[u16]) -> ConvertError {
     ConvertError::invalid_character(format!(
         "character parameter pair {:?}{:?} is not hexadecimal",
         pair[0], pair[1]
@@ -4732,6 +4733,21 @@ mod tests {
         let mut indicator = buffer.len() as SQLLEN;
         let apd = wide_character_binding(&mut buffer, &mut indicator, SQL_BINARY, 2);
         assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22018");
+    }
+
+    #[test]
+    fn wide_character_hex_pairs_use_the_utf16_unit_count() {
+        // "01" + U+1F600 is four UTF-16 code units but three decoded chars, so
+        // the unit count governs both the byte count and the pairing.
+        let mut buffer = wide_bytes("01\u{1F600}");
+        let mut indicator = buffer.len() as SQLLEN;
+        let apd = wide_character_binding(&mut buffer, &mut indicator, SQL_BINARY, 2);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22018");
+
+        let mut buffer = wide_bytes("01\u{1F600}");
+        let mut indicator = buffer.len() as SQLLEN;
+        let apd = wide_character_binding(&mut buffer, &mut indicator, SQL_BINARY, 1);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22001");
     }
 
     #[test]
