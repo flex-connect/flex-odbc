@@ -182,8 +182,8 @@ jobs:
       - name: Build test DLL
         run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
 
-      - name: Build harness, mock sidecar, and callback helper
-        run: cargo build -p flex-odbc-test-harness -p flex-odbc-oauth-callback
+      - name: Build harness and mock sidecar
+        run: cargo build -p flex-odbc-test-harness
 
       - name: Build SDK artifacts
         shell: pwsh
@@ -201,9 +201,11 @@ jobs:
               (Join-Path $release "flex_odbc.dll"),
               (Join-Path $release "flex_odbc_setup.dll"),
               (Join-Path $release "config\setup-schema.json"),
+              # The callback helper is an SDK artifact staged beside the DLL by
+              # build-sdk.ps1, not a test fixture; upload the release copy.
+              (Join-Path $release "flex-odbc-oauth-callback.exe"),
               (Join-Path $debug "flex-odbc-test-harness.exe"),
               (Join-Path $debug "flex-odbc-mock-sidecar.exe"),
-              (Join-Path $debug "flex-odbc-oauth-callback.exe"),
               (Join-Path $debug "rust-sidecar.exe"))) {
               if (-not (Test-Path $file)) { throw "missing build artifact: $file" }
               Copy-Item $file $artifacts
