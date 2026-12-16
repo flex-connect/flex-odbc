@@ -20,6 +20,19 @@ on:
   schedule:
     - cron: "17 4 * * 1"
     - cron: "47 3 * * *"
+  # On demand: run the Driver Manager perf job without waiting for the nightly
+  # cron, to capture or refresh its baseline. The rest of the pipeline runs too;
+  # an occasional manual sweep can afford that.
+  workflow_dispatch:
+    inputs:
+      perf:
+        description: Run the Driver Manager perf job
+        type: boolean
+        default: false
+      perf_compare:
+        description: Compare against the checked-in baselines and enforce
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -561,7 +574,7 @@ jobs:
   perf_dm_nightly:
     name: Driver Manager perf (nightly)
     needs: changes
-    if: github.event.schedule == '47 3 * * *'
+    if: github.event.schedule == '47 3 * * *' || (github.event_name == 'workflow_dispatch' && inputs.perf)
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
