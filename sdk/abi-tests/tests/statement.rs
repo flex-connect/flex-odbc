@@ -7934,8 +7934,9 @@ fn native_sql_w_through_the_dll() {
     }
 }
 
-/// `SQL_ATTR_ROW_ARRAY_SIZE` reads and writes `SQLULEN`; every value at or
-/// above 1 is honored, and 0, null, or a negative native value is `HY024`.
+/// `SQL_ATTR_ROW_ARRAY_SIZE` reads and writes `SQLULEN`; a value in
+/// `1..=65535` is honored, and 0, null, a negative native value, or a value
+/// above the host cap is `HY024`.
 #[test]
 fn set_stmt_attr_row_array_size_through_the_dll() {
     with_mock(|library| {
@@ -8026,6 +8027,24 @@ fn set_stmt_attr_row_array_size_through_the_dll() {
                 );
                 assert_eq!(get(stmt), (SQL_SUCCESS, 1000));
             }
+
+            // The host caps the rowset size at 65535 so the per-fetch row
+            // status array stays bounded; 65536 is HY024 and leaves the value
+            // alone.
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 65535usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(get(stmt), (SQL_SUCCESS, 65535));
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 65536usize as *mut c_void, 0),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                *b"HY024"
+            );
+            assert_eq!(get(stmt), (SQL_SUCCESS, 65535));
 
             // No prepared or open-cursor gate.
             let mut query = b"select name from customers order by customer_id\0".to_vec();

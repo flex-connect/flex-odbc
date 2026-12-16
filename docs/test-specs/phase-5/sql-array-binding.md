@@ -349,6 +349,21 @@ Mapping rows:
 | SQL_ATTR_ROW_STATUS_PTR | SQL_DESC_ARRAY_STATUS_PTR | IRD |
 | SQL_ATTR_ROWS_FETCHED_PTR | SQL_DESC_ROWS_PROCESSED_PTR | IRD |
 
+#### Host cap on the rowset size (`HY024`) — applicable reference rules
+
+The reference leaves the maximum to the driver and requires the driver to verify
+the value. Verbatim from the **SQLSetStmtAttr** page:
+
+> | HY024 | Invalid attribute value | Given the specified *Attribute* value, an invalid value was specified in *ValuePtr*. (The Driver Manager returns this SQLSTATE only for connection and statement attributes that accept a discrete set of values, such as SQL_ATTR_ACCESS_MODE or SQL_ATTR_ASYNC_ENABLE. For all other connection and statement attributes, the driver must verify the value specified in *ValuePtr*.) The *Attribute* argument was SQL_ATTR_APP_ROW_DESC or SQL_ATTR_APP_PARAM_DESC, and *ValuePtr* was an explicitly allocated descriptor handle that is not on the same connection as the *StatementHandle* argument. |
+
+The `SQL_ATTR_ROW_ARRAY_SIZE` attribute row (quoted above) adds: "If the
+specified rowset size exceeds the maximum rowset size supported by the data
+source, the driver substitutes that value and returns SQLSTATE 01S02 (Option
+value changed)." That substitution is for a data-source maximum; the host cap
+below is a driver memory bound and returns `HY024`, the SQLSTATE the reference
+defines for an invalid value. The reference fixes no numeric maximum, so the cap
+value is a documented host choice (no capture applies).
+
 ### SQLGetStmtAttr
 
 #### Returns
@@ -550,9 +565,16 @@ PAGE_SIZE }`). There is no wire change.
 
 ### SQL_ATTR_ROW_ARRAY_SIZE (27) — ARD `SQL_DESC_ARRAY_SIZE`
 
-- A fresh statement reads 1. Setting any value `>= 1` succeeds, returns
-  `SQL_SUCCESS` (no `01S02`), and stores the value in the ARD header
-  `SQL_DESC_ARRAY_SIZE`. The value is read back at `SQLULEN` (8-byte) width.
+- A fresh statement reads 1. The host caps the rowset size at
+  `MAX_ROW_ARRAY_SIZE = 65535` (`sdk/src/odbc/attributes.rs`), which bounds the
+  per-fetch `SQLUSMALLINT` row-status array to 128 KiB. Setting a value in
+  `1..=65535` succeeds, returns `SQL_SUCCESS` (no `01S02`), and stores the value
+  in the ARD header `SQL_DESC_ARRAY_SIZE`. The value is read back at `SQLULEN`
+  (8-byte) width.
+- A value above `65535` (for example `65536`) is `SQL_ERROR`/`HY024` and leaves
+  the previous value unchanged. The `SQL_ROWSET_SIZE` alias shares the same cap
+  and the same `HY024` rejection. This is a host memory bound, not a data-source
+  maximum, so the reference's `01S02` substitution does not apply.
 - 0, a null `ValuePtr` (which is 0 through the ABI), and a negative native value
   (including `(SQLPOINTER)-1`) are `SQL_ERROR`/`HY024` and leave the previous
   value unchanged. A value with the host integer's high bit set is read as a
@@ -703,7 +725,8 @@ Each line names the planned test in parentheses.
 
 - `row_array_size_default` — a fresh statement reads 1 at `SQLULEN` width (`set_stmt_attr_row_array_size_through_the_dll`).
 - `row_array_size_set` — set 4 succeeds and reads back 4 (`set_stmt_attr_row_array_size_through_the_dll`).
-- `row_array_size_large` — set 1000 succeeds and reads back 1000 (`set_stmt_attr_row_array_size_through_the_dll`).
+- `row_array_size_large` — set 1000 succeeds and reads back 1000 (within the cap; `set_stmt_attr_row_array_size_through_the_dll`).
+- `row_array_size_above_cap` — set `65536` is `SQL_ERROR`/`HY024` and leaves the previous value unchanged; the boundary `65535` succeeds and stores (`set_stmt_attr_row_array_size_through_the_dll`; `attributes.rs::row_array_size_rejects_values_above_the_host_cap`).
 - `row_array_size_zero` — set 0 or a null `ValuePtr` is `SQL_ERROR`/`HY024` and leaves the previous value (`set_stmt_attr_row_array_size_through_the_dll`; `attributes.rs::row_array_size_rejects_zero_and_negatives`).
 - `row_array_size_negative` — `(SQLPOINTER)-1` is `SQL_ERROR`/`HY024`, previous unchanged (`set_stmt_attr_row_array_size_through_the_dll`).
 - `row_array_size_prepared_and_open_cursor` — set while prepared and while a cursor is open succeeds (`set_stmt_attr_row_array_size_through_the_dll`).
@@ -774,7 +797,9 @@ exists. "Stored/observed" is the asserted value.
 |---|---|---|---|---|
 | SetStmtAttr(ROW_ARRAY_SIZE) | 1 | SQL_SUCCESS | — | ARD header 1; get 1 |
 | SetStmtAttr(ROW_ARRAY_SIZE) | 4 | SQL_SUCCESS | — | ARD header 4; get 4 |
-| SetStmtAttr(ROW_ARRAY_SIZE) | 1000 | SQL_SUCCESS | — | get 1000 at SQLULEN width |
+| SetStmtAttr(ROW_ARRAY_SIZE) | 1000 | SQL_SUCCESS | — | get 1000 at SQLULEN width (within the cap) |
+| SetStmtAttr(ROW_ARRAY_SIZE) | 65535 | SQL_SUCCESS | — | get 65535 (cap boundary) |
+| SetStmtAttr(ROW_ARRAY_SIZE) | 65536 | SQL_ERROR | HY024 | previous value unchanged |
 | SetStmtAttr(ROW_ARRAY_SIZE) | 0 / null / -1 | SQL_ERROR | HY024 | previous value unchanged |
 | GetStmtAttr(ROW_ARRAY_SIZE) | default | SQL_SUCCESS | — | 1 |
 | GetStmtAttr(ROW_ARRAY_SIZE) | null output | SQL_SUCCESS | — | nothing written |
@@ -813,6 +838,9 @@ All tests use the mock sidecar and the existing fixture harness, like
   - a fresh statement gets `SQL_ATTR_ROW_ARRAY_SIZE` into `usize` as
     `SQL_SUCCESS` and 1;
   - set 4 and 1000 are `SQL_SUCCESS`; the get returns the same value;
+  - set `65535` (the cap boundary) is `SQL_SUCCESS` and reads back 65535; set
+    `65536` is `SQL_ERROR`, diag `HY024`, and the get still reports the previous
+    value;
   - set 0, null `ValuePtr`, and `(-1isize) as SQLPOINTER` are `SQL_ERROR`, diag
     `HY024`, and the get still reports the previous value;
   - set succeeds while prepared and while a cursor is open;
@@ -883,6 +911,9 @@ All tests use the mock sidecar and the existing fixture harness, like
 
 - `attributes.rs::row_array_size_rejects_zero_and_negatives` — 1, 4, 1000 are
   `Applied` and store the value; 0 and -1 are `InvalidValue` (`HY024`).
+- `attributes.rs::row_array_size_rejects_values_above_the_host_cap` — 65535 is
+  `Applied` and stores 65535; 65536 is `InvalidValue` (`HY024`) and leaves the
+  previous value unchanged. `MAX_ROW_ARRAY_SIZE` is 65535.
 - `attributes.rs::row_status_and_rows_fetched_ptr_are_pointer_attributes` — set
   stores an address, null clears it, and
   `value_width(SQL_ATTR_ROW_STATUS_PTR) ==
@@ -925,7 +956,9 @@ All tests use the mock sidecar and the existing fixture harness, like
 
 - `sdk/src/odbc/attributes.rs`
   - `StatementAttributes::set`/`get` for `SQL_ATTR_ROW_ARRAY_SIZE` no longer
-    substitute `01S02`; route it to the ARD header and accept `>= 1`.
+    substitute `01S02`; route it to the ARD header, accept `1..=65535`, and
+    reject a value above `MAX_ROW_ARRAY_SIZE = 65535` (and the `SQL_ROWSET_SIZE`
+    alias) with `InvalidValue` (`HY024`), leaving the stored header unchanged.
   - `SQL_ATTR_ROW_STATUS_PTR`/`SQL_ATTR_ROWS_FETCHED_PTR` no longer return
     `HYC00`; route them to the IRD headers.
   - `value_width` gains the two pointer widths.
@@ -937,7 +970,13 @@ All tests use the mock sidecar and the existing fixture harness, like
     update it.
 - `sdk/src/odbc/descriptor.rs` — expose the existing `array_status_ptr` and
   `rows_processed_ptr` header stores through statement-attribute accessors; add
-  the header round-trip tests above.
+  the header round-trip tests above. The `SQL_DESC_ARRAY_SIZE` header write
+  rejects a value above `MAX_ROW_ARRAY_SIZE = 65535` with `HY092` and leaves the
+  previous value unchanged: the same cap the statement-attribute path uses, but
+  the descriptor write reports the SQLSTATE its own **SQLSetDescField** table
+  lists (`HY092`, "the value in *\*ValuePtr* was not valid for the
+  *FieldIdentifier* argument") rather than the statement-attribute path's
+  `HY024` (see `docs/test-specs/phase-5/sql-set-desc-field.md`).
 - `sdk/src/odbc/info.rs` / `sdk/src/odbc/mod.rs` — **no change**:
   `SQL_GETDATA_EXTENSIONS` stays 3 and no `SQL_GD_BLOCK` constant is added.
 - `sdk/src/odbc/result_set.rs` — `Cursor`/`ResultSet` gain rowset stepping and
@@ -995,7 +1034,7 @@ deviation from a capture; the reference is the only oracle.
 
 | Behavior group | Scenarios | Classification | Outcome |
 |---|---|---|---|
-| `SQL_ATTR_ROW_ARRAY_SIZE` defaults, set, get, values | `row_array_size_*` | reference-derived, no capture | exercised by `set_stmt_attr_row_array_size_through_the_dll` and the `attributes.rs` units; not replayed |
+| `SQL_ATTR_ROW_ARRAY_SIZE` defaults, set, get, values, and the `65535` host cap (`HY024` above it) | `row_array_size_*` | reference-derived, no capture | exercised by `set_stmt_attr_row_array_size_through_the_dll` and the `attributes.rs` units (`row_array_size_rejects_values_above_the_host_cap`); not replayed |
 | `SQL_ATTR_ROW_STATUS_PTR` / `SQL_ATTR_ROWS_FETCHED_PTR` | `row_status_ptr_*`, `rows_fetched_ptr_*`, `block_ptr_*` | reference-derived, no capture | exercised by `set_stmt_attr_row_status_and_rows_fetched_ptr_through_the_dll`; not replayed |
 | Buffer addresses and rowset writes | `fetch_*_rowset*`, `fetch_*_offset*`, `fetch_fixed_*`, `fetch_variable_*` | reference-derived, no capture | exercised by `fetch_block_rowset_through_the_dll` and the `result_set.rs` units; not replayed |
 | End of result, partial rowsets, MAX_ROWS | `fetch_partial_*`, `fetch_past_end_*`, `fetch_exact_*`, `fetch_max_rows_*`, `fetch_rowset_spans_pages`, `fetch_end_by_position_*` | reference-derived, no capture | exercised by `fetch_block_rowset_end_and_max_rows_through_the_dll`, the `statement_fetch` harness section, and the `result_set.rs` units; not replayed |
@@ -1042,10 +1081,15 @@ deviation from a capture; the reference is the only oracle.
    1 makes `SQLGetData` read the current row (the first row of the last rowset)
    normally. `SQL_GD_BLOCK`, `SQLSetPos`, and positioning to other rows of the
    rowset stay out of scope.
-3. **`SQL_ATTR_ROW_ARRAY_SIZE` value width.** The reference types the value as
-   `SQLULEN`. The host reads the ABI `ValuePtr` as a signed native integer, so a
-   value with the high bit set is seen as negative and is `HY024`; every
-   representable value `>= 1` is stored. No new SQLSTATE.
+3. **`SQL_ATTR_ROW_ARRAY_SIZE` value width and the host cap.** The reference
+   types the value as `SQLULEN`. The host reads the ABI `ValuePtr` as a signed
+   native integer, so a value with the high bit set is seen as negative and is
+   `HY024`. The host additionally caps the value at `MAX_ROW_ARRAY_SIZE = 65535`
+   (bounds the per-fetch `SQLUSMALLINT` status array to 128 KiB); `1..=65535` is
+   stored, and a value above the cap is `SQL_ERROR`/`HY024` with the previous
+   value unchanged. The reference fixes no numeric maximum and requires the
+   driver to verify the value (the HY024 row), so the cap is a documented host
+   choice, not a capture deviation. No capture applies.
 4. **`SQL_ATTR_ROW_ARRAY_SIZE` no longer substituted.** The previous
    `SQL_SUCCESS_WITH_INFO`/`01S02` substitution for a value above 1 is removed;
    the value is honored. `01S02` stays available for the other substituted
