@@ -616,6 +616,28 @@ Consequences:
   `--enforce`; it is a gate failure only under `--require-match` (exit 4),
   which the nightly job passes (see the addendum).
 
+A `--compare` file may be a single report or a set of tagged entries,
+`{"schema": 1, "baselines": [<report>, ...]}`. The tool compares against the
+first entry whose tag matches; when no entry matches it produces the same
+mismatch as a single non-matching baseline (empty `phases`, exit 4 under
+`--require-match`). An empty `baselines` array, a non-array `baselines` value,
+a set schema other than 1, and a malformed entry are invalid-baseline runtime
+failures (exit 1), never a gate failure. The nightly files carry one entry per
+runner machine class (see the addendum).
+
+Each `comparison.phases` entry carries `name`, `baseline_p95_ns`,
+`current_p95_ns`, `delta_percent`, `tolerance_percent`, `gated`, and
+`regressed`. `gated` is false when the baseline p95 is below the 100 µs gate
+floor (`report::GATE_FLOOR_NS`); such a phase is reported but can never set
+`regressed`, because at that scale the p95 measures timer granularity and
+syscall jitter rather than driver work. With the 2026-12-16 baselines the
+gated set is the mock `connect`, `prepare`, `execute`, `fetch.page`,
+`catalog.tables`, `info.dbms`, `wide.exec_direct`, `wide.info`,
+`env.parallel`, `scan.getdata.page`, and `scan.bindcol.page` phases, and the
+sidecar `connect`, `prepare`, `execute`, `catalog.tables`, `info.dbms`,
+`wide.exec_direct`, `wide.info`, and `env.parallel` phases; the handshake,
+single-row `getdata`/`bindcol`, and per-call scan phases are report-only.
+
 All other comparison behavior (per-phase `delta_percent`, strict `>` tolerance,
 zero-or-negative baseline p95 → delta 0, `--enforce` exit 3, `--require-match`
 exit 4, the baseline `tolerance_percent` default 50.0) is unchanged.
@@ -736,14 +758,15 @@ protection is untouched.
 - The `workflow_dispatch` trigger takes `perf` (run the job) and `perf_compare`
   (enforce); the nightly cron always enforces. When enforcing, each perf step
   appends `-Compare tools\perf\baselines\<target>-dm.json -Enforce
-  -RequireMatch` and turns exit `3` (regression) or `4` (machine-tag mismatch)
-  into a named failure, so the scheduled run is red and GitHub notifies the
-  user who last modified the cron lines. Without `perf_compare`, the same job
-  captures a fresh report for a baseline refresh.
+  -RequireMatch` and turns exit `3` (regression) or `4` (no baseline entry
+  matches the runner's machine tag) into a named failure, so the scheduled run
+  is red and GitHub notifies the user who last modified the cron lines.
+  Without `perf_compare`, the same job captures a fresh report for a baseline
+  refresh.
 - The checked-in baselines `tools/perf/baselines/mock-dm.json` and
-  `java-h2-dm.json` carry the runner's machine tag and the tolerance. Promotion
-  to a required check under the ADR 0016 §5 evidence rule stays an owner
-  decision.
+  `java-h2-dm.json` are sets carrying one machine-tagged entry and tolerance
+  per runner class. Promotion to a required check under the ADR 0016 §5
+  evidence rule stays an owner decision.
 - The job name is new and non-required; `Driver Manager tier`, `Build`,
   `Unit tests`, `ABI tests`, and every other existing check keep their names.
 
@@ -788,7 +811,10 @@ driver registration or DSN.
 | `comparison_dm_fence` | unit | a DM mock current tag matches only an equal DM mock baseline; it mismatches a mock/`library` baseline, a local baseline, a sidecar DM baseline, a DM baseline with a different `dm_version`, and a DM baseline with `driver_registered` false; every mismatch has empty `phases` and `enforced_exit(..., true) == 0` |
 | `dm_missing_dll_env_is_an_error` | integration | spawning `--target mock --dm --dsn "flex-odbc-perf Test" --iterations 1 --warmup 0 --out <temp>` with `FLEX_ODBC_DLL` removed (and again empty) exits 1, the `--out` file does not exist, and stderr contains `FLEX_ODBC_DLL`; no sidecar child is started |
 | `perf_script_validation` | script | each misuse exits 2, writes nothing to stdout, and names the parameter on stderr: `-Provision` without `-Dm`; `-VerifyCleanup` without `-Dm`; `-Dm -Target local`; `-Dm` with an empty `-Dsn`; explicitly supplied `-Dsn x` without `-Dm`; `-Dll p` without `-Dm`; `-DriverName x` without `-Dm`; `-Enforce` without `-Compare`; `-RequireMatch` without `-Compare`; `-Iterations 0`; `-Warmup -1`; `-ScanRows 5` without `-Target mock`; `-Target mock -ScanRows 0`; `-Target bogus`; `-Target java/h2 -Sidecar ''`; a valid `-Target mock` (no `-Dm`) with `-Out <temp>` and `-ScanRows 200` exits 0, writes the report with `transport "library"`, and both scan page phases report two page samples (200 rows at a 100-row page) |
-| `perf_script_require_match` | script | a mock run compared with `-RequireMatch` against the checked-in Java/H2 baseline (a different machine tag) exits 4, the report's `comparison.matched` is false with no compared phases, and stderr names the mismatch; a mock run compared with `-RequireMatch` against a baseline recorded on this machine exits 0 with `matched` true |
+| `perf_script_require_match` | script | a mock run compared with `-RequireMatch` against the checked-in Java/H2 baseline (a different machine tag) exits 4, the report's `comparison.matched` is false with no compared phases, and stderr names the file with no matching entry; a mock run compared with `-RequireMatch` against a baseline recorded on this machine exits 0 with `matched` true |
+| `baseline_set_selects_the_matching_entry` | unit | a `{"schema": 1, "baselines": [...]}` file with two tagged entries parses; a single report parses as a one-entry set; `compare_set` picks the first entry whose tag matches, uses that entry's p95 and tolerance, and another machine tag picks its own entry; a tag matching no entry is a mismatch with empty phases that exits 4 under `--require-match` |
+| `baseline_set_rejects_a_malformed_set` | unit | an empty `baselines` array, a set schema other than 1, a non-array `baselines`, and a malformed entry are each invalid-baseline errors naming the cause; non-JSON text is still reported as a malformed baseline report |
+| `dm_baseline_sets_are_valid` | unit | both checked-in sets parse; every entry carries tolerance 25.0, the target's phase count (16 mock / 11 sidecar), `target`/`transport "dm"`/`driver_registered true`/a non-empty `dm_version`, and at least one phase at or above the gate floor |
 | `dm_mock_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\mock-dm.json` (elevated) exits 0; the file parses with `mode "mock"`, `target "mock"`, `transport "dm"`, the 16 phase names in order, `samples == iterations` for non-scan phases; the machine tag has a non-empty `dm_version` and `driver_registered == true`; `-VerifyCleanup` confirms the driver key, `ODBC Drivers` value, DSN key, and `ODBC Data Sources` value are gone; the stderr summary is captured |
 | `dm_java_h2_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup -Out target\perf\java-h2-dm.json` (elevated, jar built) exits 0; the file parses with `mode "sidecar"`, `target "sidecar"`, `transport "dm"`, the `--Sidecar` string, the 11 phase names in order, `samples == iterations`; the machine tag has the DM fields with `driver_registered == true`; cleanup verified |
 
@@ -937,37 +963,58 @@ baseline, report-only" outcome above; everything else in this spec still holds.
 
 - **Enforcement.** The nightly job passes `-Compare
   tools\perf\baselines\<target>-dm.json -Enforce -RequireMatch` for both
-  targets. A phase whose p95 exceeds the baseline's `tolerance_percent` exits
-  `3`; a machine tag that does not match the baseline exits `4`. The step
-  turns either into a named `throw`, so the run is red.
+  targets. A phase whose p95 exceeds the matched entry's `tolerance_percent`
+  exits `3`; a machine tag that matches no entry in the file exits `4`. The
+  step turns either into a named `throw`, so the run is red.
 - **No silent pass.** Before `--require-match`, a mismatch exited `0` with an
   empty comparison, so a runner-image or toolchain change would have disabled
   the gate without a signal. The nightly now fails instead, and the response
-  is a baseline refresh.
-- **Tag matching stays the full tag.** The baseline records OS build, CPU
+  is to capture an entry for that machine class.
+- **Tag matching stays the full tag.** A baseline entry records OS build, CPU
   model, core count, RAM, rustc version, cargo profile, and the DM fields.
   Matching on OS/CPU/RAM alone would compare numbers produced by different
   toolchains or Driver Manager versions; a change in any of them is a change
-  of measurement environment, and the run asks for a refresh rather than
+  of measurement environment, and the run asks for an entry rather than
   comparing across it.
-- **Tolerance and sample count.** The tolerance lives in each baseline file.
-  Each nightly run uses `-Iterations 200`, so the gated p95 is the 190th of 200
+- **One entry per runner class.** The hosted `windows-latest` pool mixes CPU
+  models: the 2026-12-16 captures found an AMD and an Intel runner with
+  identical OS build, core count, RAM, rustc version, and DM version, whose
+  per-phase p95s differ by 7–58%. A single baseline would therefore mismatch
+  on roughly half the nightlies. The baseline file is a set —
+  `{"schema": 1, "baselines": [<report>, ...]}` — and the tool compares
+  against the first entry whose tag matches, reporting a mismatch (exit `4`
+  under `--require-match`) only when no entry matches. A single report file
+  is still accepted as a one-entry set.
+- **Gate floor.** A phase whose baseline p95 is below 100 µs is compared and
+  reported with `gated: false`, and can never fail the run. At 2–99 µs the p95
+  is dominated by timer granularity and syscall jitter — the 2026-12-16
+  captures showed `mock.scan.bindcol.call` with an 18.7 µs p95 and a 2.3 ms
+  p99 on one runner. The gated set is the RPC and page-level phases at and
+  above the floor; the handshake, single-row `getdata`/`bindcol`, and per-call
+  scan phases stay report-only.
+- **Tolerance and sample count.** The tolerance lives in each entry. Each
+  nightly run uses `-Iterations 200`, so the gated p95 is the 190th of 200
   samples rather than the second-highest of 30; the scan phases keep their
   page-level samples and ignore `--iterations`. The tolerance starts tighter
   than the §4 provisional 50%, from the spread observed between matched runs.
   It is adjusted as an owner decision when matched runs show the spread; a
   false alert is a tolerance change, never a silenced comparison.
 - **Capture and refresh.** Both targets run in one job, so one dispatch
-  produces both candidate baselines:
+  produces both candidate reports:
 
   1. `gh workflow run ci.yml --ref <branch> -f perf=true -f perf_compare=false`
      runs the job report-only and uploads `perf-dm-reports`.
-  2. Download `mock-dm.json` and `java-h2-dm.json`; add
-     `"tolerance_percent": <value>` to each.
-  3. Commit them as `tools/perf/baselines/mock-dm.json` and
+  2. Download `mock-dm.json` and `java-h2-dm.json`. Each carries the runner's
+     machine tag, so a report from a class the file lacks becomes that
+     class's entry; a report from an existing class refreshes it.
+  3. Add `"tolerance_percent": <value>` to each entry and commit the set as
+     `tools/perf/baselines/mock-dm.json` and
      `tools/perf/baselines/java-h2-dm.json` through a reviewed pull request.
   4. `gh workflow run ci.yml --ref <branch> -f perf=true -f perf_compare=true`
      validates the enforced path before the pull request merges.
+
+  When a scheduled run fails with exit `4`, its uploaded report names the
+  missing class; steps 1–3 add the entry without touching the existing ones.
 - **Notification.** GitHub sends scheduled-workflow notifications to the user
   who last modified the cron lines, at that account's notification email. No
   mail action, allowlist entry, or SMTP secret is involved, so nothing

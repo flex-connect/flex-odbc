@@ -5830,12 +5830,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Resolved: ADR 0016 decision 9 and `feat/nightly-perf-gate`. The job enforces
   the checked-in baselines `tools/perf/baselines/mock-dm.json` and
   `java-h2-dm.json` with `-Compare -Enforce -RequireMatch`: a regression exits
-  `3` and a machine-tag mismatch exits `4`, and either fails the scheduled run
-  instead of publishing an uncompared report. A `workflow_dispatch` trigger
-  captures or refreshes a baseline. Failure notification needs no workflow
-  code: GitHub sends scheduled-workflow notifications to the user who last
-  modified the cron lines, at that account's notification email, so the public
-  repository carries no address, mail action, or SMTP secret.
+  `3` and a machine tag that matches no entry exits `4`, and either fails the
+  scheduled run instead of publishing an uncompared report. Each baseline is a
+  set with one entry per runner class, because the `windows-latest` pool mixes
+  CPU models whose per-phase p95s differ by up to 58% while every other tag
+  field matches. A `workflow_dispatch` trigger captures or refreshes an entry.
+  Failure notification needs no workflow code: GitHub sends scheduled-workflow
+  notifications to the user who last modified the cron lines, at that account's
+  notification email, so the public repository carries no address, mail action,
+  or SMTP secret.
 - Remaining (owner): promote the job to a required check under the §5 evidence
   rule, and tighten the tolerance from the spread of matched runs.
 

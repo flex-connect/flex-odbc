@@ -81,8 +81,8 @@ where
 fn run_local(options: &Options) -> Result<u8, String> {
     // A baseline is read and validated before any phase runs, so a bad
     // baseline never writes a report.
-    let baseline = match &options.compare {
-        Some(path) => Some(load_baseline(path)?),
+    let baselines = match &options.compare {
+        Some(path) => Some(load_baselines(path)?),
         None => None,
     };
 
@@ -93,9 +93,9 @@ fn run_local(options: &Options) -> Result<u8, String> {
         .iter()
         .map(report::PhaseSamples::to_report)
         .collect();
-    let comparison = baseline
+    let comparison = baselines
         .as_ref()
-        .map(|baseline| report::compare(&machine_tag, &phases, baseline));
+        .map(|baselines| report::compare_set(&machine_tag, &phases, baselines));
 
     let report = report::Report {
         schema: 1,
@@ -147,7 +147,7 @@ pub(crate) fn write_and_report(options: &Options, report: &report::Report) -> Re
             if options.require_match && !comparison.matched {
                 match &options.compare {
                     Some(path) => eprintln!(
-                        "flex-odbc-perf: {} does not match this machine's tag; refresh it for this machine",
+                        "flex-odbc-perf: {} has no baseline that matches this machine's tag; capture one for this machine",
                         path.display()
                     ),
                     None => eprintln!("flex-odbc-perf: the baseline does not match this machine"),
@@ -159,10 +159,10 @@ pub(crate) fn write_and_report(options: &Options, report: &report::Report) -> Re
     })
 }
 
-fn load_baseline(path: &PathBuf) -> Result<report::Baseline, String> {
+fn load_baselines(path: &PathBuf) -> Result<Vec<report::Baseline>, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("failed to read baseline {}: {error}", path.display()))?;
-    report::parse_baseline(&text)
+    report::parse_baselines(&text)
         .map_err(|error| format!("invalid baseline {}: {error}", path.display()))
 }
 
@@ -175,13 +175,14 @@ fn summarize(report: &report::Report) {
     );
     if let Some(comparison) = &report.comparison {
         if comparison.matched {
+            let gated = comparison.phases.iter().filter(|phase| phase.gated).count();
             let regressed = comparison
                 .phases
                 .iter()
                 .filter(|phase| phase.regressed)
                 .count();
             eprintln!(
-                "flex-odbc-perf: compared {} phases, {regressed} regressed (tolerance {}%)",
+                "flex-odbc-perf: compared {} phases ({gated} gated), {regressed} regressed (tolerance {}%)",
                 comparison.phases.len(),
                 comparison.tolerance_percent
             );

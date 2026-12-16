@@ -44,8 +44,8 @@ pub const PHASES: [&str; 16] = [
 
 /// Run the mock target and return the process exit code.
 pub fn run(options: &Options) -> Result<u8, String> {
-    let baseline = match &options.compare {
-        Some(path) => Some(load_baseline(path)?),
+    let baselines = match &options.compare {
+        Some(path) => Some(load_baselines(path)?),
         None => None,
     };
     let Some(transport_choice) = options.transport.as_ref() else {
@@ -135,9 +135,9 @@ pub fn run(options: &Options) -> Result<u8, String> {
     }
 
     let phases: Vec<PhaseReport> = samples.iter().map(PhaseSamples::to_report).collect();
-    let comparison = baseline
+    let comparison = baselines
         .as_ref()
-        .map(|baseline| report::compare(&machine_tag, &phases, baseline));
+        .map(|baselines| report::compare_set(&machine_tag, &phases, baselines));
 
     let report = report::Report {
         schema: 1,
@@ -162,10 +162,10 @@ pub fn run(options: &Options) -> Result<u8, String> {
     crate::write_and_report(options, &report)
 }
 
-fn load_baseline(path: &PathBuf) -> Result<report::Baseline, String> {
+fn load_baselines(path: &PathBuf) -> Result<Vec<report::Baseline>, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("failed to read baseline {}: {error}", path.display()))?;
-    report::parse_baseline(&text)
+    report::parse_baselines(&text)
         .map_err(|error| format!("invalid baseline {}: {error}", path.display()))
 }
 

@@ -144,7 +144,7 @@ fn perf_script_require_match() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("does not match this machine's tag"),
+        stderr.contains("has no baseline that matches this machine's tag"),
         "stderr {stderr:?}"
     );
     let report: Value =

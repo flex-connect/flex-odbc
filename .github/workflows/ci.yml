@@ -570,13 +570,14 @@ jobs:
 
   # The nightly Driver Manager gate (ADR 0016 §4/§5): it compares against the
   # checked-in machine-tagged baselines, fails on a regression, and fails when
-  # the runner's machine tag no longer matches a baseline, so a stale baseline
-  # can never silently skip the comparison. Each run uses 200 iterations so the
-  # gated p95 rests on 190 of 200 samples rather than the second-highest of 30;
-  # the scan phases ignore --iterations and keep their page-level samples. A
-  # failed scheduled run notifies the user who last modified the cron lines
-  # through GitHub's notification email; no mail action or SMTP secret is
-  # involved.
+  # the runner's machine tag matches no entry in a baseline set, so a stale or
+  # unknown runner class can never silently skip the comparison. Each baseline
+  # is a set with one entry per runner class because the windows-latest pool
+  # mixes CPU models. Each run uses 200 iterations so the gated p95 rests on
+  # 190 of 200 samples rather than the second-highest of 30; the scan phases
+  # ignore --iterations and keep their page-level samples. A failed scheduled
+  # run notifies the user who last modified the cron lines through GitHub's
+  # notification email; no mail action or SMTP secret is involved.
   perf_dm_nightly:
     name: Driver Manager perf (nightly)
     needs: changes
@@ -637,7 +638,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
               $why = switch ($LASTEXITCODE) {
                   3 { "a performance regression against tools/perf/baselines/mock-dm.json" }
-                  4 { "a machine-tag mismatch; refresh tools/perf/baselines/mock-dm.json for this runner" }
+                  4 { "no entry in tools/perf/baselines/mock-dm.json matches this runner's machine tag; capture one for this machine class" }
                   default { "exit $LASTEXITCODE" }
               }
               throw "the mock Driver Manager perf run failed: $why"
@@ -659,7 +660,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
               $why = switch ($LASTEXITCODE) {
                   3 { "a performance regression against tools/perf/baselines/java-h2-dm.json" }
-                  4 { "a machine-tag mismatch; refresh tools/perf/baselines/java-h2-dm.json for this runner" }
+                  4 { "no entry in tools/perf/baselines/java-h2-dm.json matches this runner's machine tag; capture one for this machine class" }
                   default { "exit $LASTEXITCODE" }
               }
               throw "the Java/H2 Driver Manager perf run failed: $why"

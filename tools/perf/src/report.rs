@@ -56,7 +56,22 @@ pub struct ComparisonPhase {
     pub current_p95_ns: f64,
     pub delta_percent: f64,
     pub tolerance_percent: f64,
+    /// Whether this phase's p95 is large enough to gate on. A phase below
+    /// [`GATE_FLOOR_NS`] is compared and reported but never regresses.
+    #[serde(default = "default_gated")]
+    pub gated: bool,
     pub regressed: bool,
+}
+
+/// The smallest baseline p95, in nanoseconds, that gates.
+///
+/// A sub-100 µs phase's p95 is dominated by timer granularity and syscall
+/// jitter rather than by driver work, so it is reported and never gates. The
+/// Driver Manager nightly baselines gate the phases at and above this floor.
+pub const GATE_FLOOR_NS: f64 = 100_000.0;
+
+fn default_gated() -> bool {
+    true
 }
 
 /// Raw samples for one phase, in iteration order.
@@ -184,6 +199,41 @@ fn default_tolerance() -> f64 {
     50.0
 }
 
+/// Parse and validate a baseline file: either one baseline report or a set
+/// that carries one report per machine tag.
+///
+/// A set is `{"schema": 1, "baselines": [<report>, ...]}`; a set file keeps
+/// one entry for each runner class that runs the gated job, so a shared
+/// runner pool never compares a run against another machine's numbers. An
+/// empty set is invalid. A malformed baseline is a runtime failure
+/// (`exit 1`), never a gate failure.
+pub fn parse_baselines(text: &str) -> Result<Vec<Baseline>, String> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|error| format!("malformed baseline report: {error}"))?;
+    let Some(entries) = value.get("baselines") else {
+        return Ok(vec![parse_baseline(text)?]);
+    };
+    if value["schema"].as_u64() != Some(1) {
+        return Err(format!(
+            "unsupported baseline set schema {}: expected 1",
+            value["schema"]
+        ));
+    }
+    let entries = entries
+        .as_array()
+        .ok_or_else(|| "malformed baseline set: `baselines` is not an array".to_owned())?;
+    if entries.is_empty() {
+        return Err("malformed baseline set: `baselines` is empty".to_owned());
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            parse_baseline(&entry.to_string())
+                .map_err(|error| format!("baseline set entry: {error}"))
+        })
+        .collect()
+}
+
 /// Parse and validate a baseline report. A malformed baseline is a runtime
 /// failure (`exit 1`), never a gate failure.
 pub fn parse_baseline(text: &str) -> Result<Baseline, String> {
@@ -218,25 +268,7 @@ pub fn parse_baseline(text: &str) -> Result<Baseline, String> {
 /// present and equal in the baseline tag.
 /// A mismatch produces no phase entries and never gates.
 pub fn compare(current: &MachineTag, phases: &[PhaseReport], baseline: &Baseline) -> Comparison {
-    let current_tag = serde_json::to_value(current).expect("the machine tag serializes");
-    let keys_match = baseline.machine_tag.iter().all(|(key, expected)| {
-        current_tag
-            .get(key)
-            .is_some_and(|actual| actual == expected)
-    });
-    let optional_matches = [
-        "target",
-        "transport",
-        "sidecar",
-        "dm_version",
-        "driver_registered",
-    ]
-    .iter()
-    .all(|key| match current_tag.get(*key) {
-        Some(actual) => baseline.machine_tag.get(*key) == Some(actual),
-        None => true,
-    });
-    if !(keys_match && optional_matches) {
+    if !tag_matches(current, baseline) {
         return Comparison {
             matched: false,
             tolerance_percent: baseline.tolerance_percent,
@@ -256,13 +288,15 @@ pub fn compare(current: &MachineTag, phases: &[PhaseReport], baseline: &Baseline
             } else {
                 100.0 * (phase.p95_ns - baseline_phase.p95_ns) / baseline_phase.p95_ns
             };
+            let gated = baseline_phase.p95_ns >= GATE_FLOOR_NS;
             Some(ComparisonPhase {
                 name: phase.name.clone(),
                 baseline_p95_ns: baseline_phase.p95_ns,
                 current_p95_ns: phase.p95_ns,
                 delta_percent,
                 tolerance_percent: baseline.tolerance_percent,
-                regressed: delta_percent > baseline.tolerance_percent,
+                gated,
+                regressed: gated && delta_percent > baseline.tolerance_percent,
             })
         })
         .collect();
@@ -272,6 +306,51 @@ pub fn compare(current: &MachineTag, phases: &[PhaseReport], baseline: &Baseline
         tolerance_percent: baseline.tolerance_percent,
         phases: compared,
     }
+}
+
+/// Compare the current run against the first baseline in the set whose tag
+/// matches. No matching entry is a mismatch with no phase entries, exactly as
+/// a single non-matching baseline reports it.
+pub fn compare_set(
+    current: &MachineTag,
+    phases: &[PhaseReport],
+    baselines: &[Baseline],
+) -> Comparison {
+    match baselines
+        .iter()
+        .find(|baseline| tag_matches(current, baseline))
+    {
+        Some(baseline) => compare(current, phases, baseline),
+        None => Comparison {
+            matched: false,
+            tolerance_percent: baselines
+                .first()
+                .map_or_else(default_tolerance, |baseline| baseline.tolerance_percent),
+            phases: Vec::new(),
+        },
+    }
+}
+
+fn tag_matches(current: &MachineTag, baseline: &Baseline) -> bool {
+    let current_tag = serde_json::to_value(current).expect("the machine tag serializes");
+    let keys_match = baseline.machine_tag.iter().all(|(key, expected)| {
+        current_tag
+            .get(key)
+            .is_some_and(|actual| actual == expected)
+    });
+    let optional_matches = [
+        "target",
+        "transport",
+        "sidecar",
+        "dm_version",
+        "driver_registered",
+    ]
+    .iter()
+    .all(|key| match current_tag.get(*key) {
+        Some(actual) => baseline.machine_tag.get(*key) == Some(actual),
+        None => true,
+    });
+    keys_match && optional_matches
 }
 
 /// The enforced exit code: `4` when `--require-match` sees a machine-tag
@@ -588,22 +667,30 @@ mod tests {
     #[test]
     fn comparison_match_and_mismatch() {
         let current = tag();
-        let phases = vec![phase("local.getdata.char", 200.0)];
+        let phases = vec![phase("local.getdata.char", 200_000.0)];
 
         // A matching tag compares the phase and computes the delta.
-        let matched = compare(&current, &phases, &baseline(50.0, 100.0));
+        let matched = compare(&current, &phases, &baseline(50.0, 100_000.0));
         assert!(matched.matched);
         assert_eq!(matched.phases.len(), 1);
+        assert!(matched.phases[0].gated);
         assert!((matched.phases[0].delta_percent - 100.0).abs() < 1e-9);
         assert!(matched.phases[0].regressed);
         assert_eq!(enforced_exit(&matched, true, false), 3);
         assert_eq!(enforced_exit(&matched, true, true), 3);
 
         // Equality with the tolerance is not a regression.
-        let at_limit = compare(&current, &phases, &baseline(100.0, 100.0));
+        let at_limit = compare(&current, &phases, &baseline(100.0, 100_000.0));
         assert!(!at_limit.phases[0].regressed);
         assert_eq!(enforced_exit(&at_limit, true, false), 0);
         assert_eq!(enforced_exit(&at_limit, true, true), 0);
+
+        // A baseline below the gate floor is reported, never gated.
+        let small = compare(&current, &phases, &baseline(50.0, 50_000.0));
+        assert!(small.matched);
+        assert!(!small.phases[0].gated);
+        assert!(!small.phases[0].regressed);
+        assert_eq!(enforced_exit(&small, true, false), 0);
 
         // Report-only mode never gates.
         assert_eq!(enforced_exit(&matched, false, false), 0);
@@ -616,7 +703,7 @@ mod tests {
 
         // One changed tag field is a mismatch with no phases. It stays a
         // report unless the caller requires a match.
-        let mut changed = baseline(50.0, 100.0);
+        let mut changed = baseline(50.0, 100_000.0);
         changed
             .machine_tag
             .insert("cpu".to_owned(), Value::String("another cpu".to_owned()));
@@ -628,8 +715,149 @@ mod tests {
         assert_eq!(enforced_exit(&mismatched, false, true), 4);
     }
 
-    const SIDECAR_COMMAND: &str = "java -jar samples/java-sample/target/java-sidecar.jar";
+    fn baseline_json(tolerance: f64, p95: f64, cpu: &str) -> Value {
+        serde_json::json!({
+            "schema": 1,
+            "mode": "local",
+            "machine_tag": {
+                "os": "windows",
+                "os_build": "22631",
+                "arch": "x86_64",
+                "cpu": cpu,
+                "logical_cores": 20,
+                "ram_bytes": 1,
+                "rustc": "rustc test",
+                "cargo_profile": "debug",
+            },
+            "phases": [{ "name": "local.getdata.char", "p95_ns": p95 }],
+            "tolerance_percent": tolerance,
+        })
+    }
 
+    #[test]
+    fn baseline_set_selects_the_matching_entry() {
+        let amd = baseline_json(25.0, 100_000.0, "cpu");
+        let intel = baseline_json(30.0, 200_000.0, "another cpu");
+        let set = serde_json::json!({ "schema": 1, "baselines": [amd, intel] });
+        let baselines = parse_baselines(&set.to_string()).expect("the set parses");
+        assert_eq!(baselines.len(), 2);
+
+        // A single report is a one-entry set.
+        let single = parse_baselines(&amd.to_string()).expect("the report parses");
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].tolerance_percent, 25.0);
+
+        // The first entry whose tag matches wins, with its own tolerance.
+        let phases = vec![phase("local.getdata.char", 220_000.0)];
+        let matched = compare_set(&tag(), &phases, &baselines);
+        assert!(matched.matched);
+        assert_eq!(matched.tolerance_percent, 25.0);
+        assert_eq!(matched.phases[0].baseline_p95_ns, 100_000.0);
+        assert!(matched.phases[0].regressed);
+
+        // Another machine picks its own entry.
+        let mut other = tag();
+        other.cpu = "another cpu".to_owned();
+        let matched = compare_set(&other, &phases, &baselines);
+        assert!(matched.matched);
+        assert_eq!(matched.tolerance_percent, 30.0);
+        assert_eq!(matched.phases[0].baseline_p95_ns, 200_000.0);
+        assert!(!matched.phases[0].regressed);
+
+        // No entry for this machine is a mismatch that still gates under
+        // `--require-match`.
+        let mut unknown = tag();
+        unknown.cpu = "a third cpu".to_owned();
+        let mismatched = compare_set(&unknown, &phases, &baselines);
+        assert!(!mismatched.matched);
+        assert!(mismatched.phases.is_empty());
+        assert_eq!(mismatched.tolerance_percent, 25.0);
+        assert_eq!(enforced_exit(&mismatched, true, false), 0);
+        assert_eq!(enforced_exit(&mismatched, true, true), 4);
+    }
+
+    #[test]
+    fn baseline_set_rejects_a_malformed_set() {
+        let entry = baseline_json(50.0, 100.0, "cpu");
+
+        for (set, expected) in [
+            (serde_json::json!({ "schema": 1, "baselines": [] }), "empty"),
+            (
+                serde_json::json!({ "schema": 2, "baselines": [entry.clone()] }),
+                "unsupported baseline set schema",
+            ),
+            (
+                serde_json::json!({ "schema": 1, "baselines": 1 }),
+                "not an array",
+            ),
+            (
+                serde_json::json!({ "schema": 1, "baselines": [{ "schema": 1 }] }),
+                "baseline set entry",
+            ),
+        ] {
+            let error = parse_baselines(&set.to_string()).expect_err("the set is invalid");
+            assert!(
+                error.contains(expected),
+                "{error} does not mention {expected}"
+            );
+        }
+
+        // A malformed single report still reports as one.
+        let error = parse_baselines("{").expect_err("the text is not JSON");
+        assert!(error.contains("malformed baseline report"), "{error}");
+    }
+
+    #[test]
+    fn dm_baseline_sets_are_valid() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("baselines");
+        for (name, target, phases) in [
+            ("mock-dm.json", "mock", 16),
+            ("java-h2-dm.json", "sidecar", 11),
+        ] {
+            let path = root.join(name);
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+            let baselines =
+                parse_baselines(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(!baselines.is_empty(), "{name} has no entries");
+            for baseline in &baselines {
+                assert_eq!(baseline.tolerance_percent, 25.0, "{name} tolerance");
+                assert_eq!(baseline.phases.len(), phases, "{name} phase count");
+                for (key, expected) in [("target", target), ("transport", "dm")] {
+                    assert_eq!(
+                        baseline.machine_tag.get(key).and_then(Value::as_str),
+                        Some(expected),
+                        "{name} tag {key}"
+                    );
+                }
+                assert_eq!(
+                    baseline
+                        .machine_tag
+                        .get("driver_registered")
+                        .and_then(Value::as_bool),
+                    Some(true),
+                    "{name} driver_registered"
+                );
+                assert!(
+                    baseline
+                        .machine_tag
+                        .get("dm_version")
+                        .and_then(Value::as_str)
+                        .is_some_and(|version| !version.is_empty()),
+                    "{name} dm_version"
+                );
+                assert!(
+                    baseline
+                        .phases
+                        .iter()
+                        .any(|phase| phase.p95_ns >= GATE_FLOOR_NS),
+                    "{name} gates no phase"
+                );
+            }
+        }
+    }
+
+    const SIDECAR_COMMAND: &str = "java -jar samples/java-sample/target/java-sidecar.jar";
     const SIDECAR_PHASES: [&str; 11] = [
         "sidecar.env.handshake",
         "sidecar.connect",
