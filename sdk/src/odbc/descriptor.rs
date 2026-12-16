@@ -2198,8 +2198,8 @@ pub enum DescriptorSetError {
     InconsistentData,
     /// `HY092`: an IPD `SQL_DESC_UNNAMED` write of `SQL_NAMED`.
     InvalidAttribute,
-    /// `HY024`: a `SQL_DESC_ARRAY_SIZE` write above the host cap
-    /// `MAX_ROW_ARRAY_SIZE`.
+    /// `HY092`: a `SQL_DESC_ARRAY_SIZE` write above the host cap
+    /// `MAX_ROW_ARRAY_SIZE`; the value was not valid for the field identifier.
     InvalidValue,
 }
 
@@ -2211,8 +2211,7 @@ impl DescriptorSetError {
             Self::ImplementationRow => "HY016",
             Self::StringRightTruncated => "22001",
             Self::InconsistentData => "HY021",
-            Self::InvalidAttribute => "HY092",
-            Self::InvalidValue => "HY024",
+            Self::InvalidAttribute | Self::InvalidValue => "HY092",
         }
     }
 
@@ -2224,7 +2223,7 @@ impl DescriptorSetError {
             Self::StringRightTruncated => "String data, right truncated",
             Self::InconsistentData => "Inconsistent descriptor information",
             Self::InvalidAttribute => "Invalid attribute/option identifier",
-            Self::InvalidValue => "Invalid attribute value",
+            Self::InvalidValue => "The value was not valid for the field identifier",
         }
     }
 }
@@ -3141,10 +3140,10 @@ mod tests {
             .set_field(0, SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(65535))
             .expect("array size at the host cap");
         assert_eq!(descriptor.array_size(), 65535);
-        assert_eq!(
-            descriptor.set_field(0, SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(65536)),
-            Err(DescriptorSetError::InvalidValue)
-        );
+        let rejected =
+            descriptor.set_field(0, SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(65536));
+        assert_eq!(rejected, Err(DescriptorSetError::InvalidValue));
+        assert_eq!(rejected.expect_err("above-cap write").sql_state(), "HY092");
         assert_eq!(descriptor.array_size(), 65535);
     }
 
