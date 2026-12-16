@@ -28,6 +28,21 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-15 — `.claude/rules/odbc-behavior.md` rowset-size sentence is doc-behind — open
+- Found by: architect, while reviewing the `memory-m2-rowset-size-cap`
+  implementation.
+- Observed: `.claude/rules/odbc-behavior.md` says `SQL_ATTR_ROW_ARRAY_SIZE`
+  (with the `SQL_ROWSET_SIZE` alias) “accepts any value at or above 1”. After
+  M2 the host caps the fetch rowset size at `MAX_ROW_ARRAY_SIZE = 65535` and
+  rejects a larger value with `SQL_ERROR`/`HY024`
+  (`sdk/src/odbc/attributes.rs`); the ARD header `SQL_DESC_ARRAY_SIZE` write
+  shares the cap (`sdk/src/odbc/descriptor.rs`).
+- Expected: the rule should read that the attribute accepts `1..=65535` and
+  rejects a larger value with `HY024`, leaving the stored value unchanged, and
+  that the `SQL_DESC_ARRAY_SIZE` header shares the cap.
+- Needed: apply in the main session, the only actor allowed to write
+  `.claude/`; a queue task may not.
+
 ### 2026-12-15 — Host-launched sidecar (“auto-spin”) — open
 - Found by: architect, project-owner direction.
 - Observed: ADR 0007 decision 6 removed the process supervisor and states
