@@ -5814,31 +5814,30 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## CI conformance
 
-### 2026-12-15 — Nightly perf job is report-only and cannot detect a regression — open
+### 2026-12-15 — Nightly perf job is report-only and cannot detect a regression — resolved (2026-12-16, `feat/nightly-perf-gate`)
 - Found by: architect, while `fix/perf-ci-benchmark-step` (the benchmark
   smoke-test cost fix)
 - Observed: `perf_dm_nightly` runs `perf.ps1 -Target mock -Dm` and
-  `-Target java/h2 -Dm` and uploads `perf-dm-reports`, but checks in no
-  baseline, passes no `-Compare`/`-Enforce`, and keeps no history, so it
-  publishes numbers nobody compares. The scheduled run was also cancelled
+  `-Target java/h2 -Dm` and uploads `perf-dm-reports`, but checked in no
+  baseline, passed no `-Compare`/`-Enforce`, and kept no history, so it
+  published numbers nobody compared. The scheduled run was also cancelled
   within minutes by the next push to `main` because `concurrency.group`
   keyed only on the ref; the group now includes `github.event_name` and a
   scheduled run is never cancelled, so the job can complete.
 - Expected: ADR 0016 §4/§5 staged gating — a reviewed machine-tagged
   baseline, `-Compare`/`-Enforce`, and the 20-consecutive-green promotion
   rule.
-- Needed: two steps, in order.
-  1. Now (2026-12-15, owner direction): report only — no history store, no
-     comparison, no failing.
-  2. TODO (owner, 2026-12-15): when the gate is enabled, **fail the workflow
-     on a performance regression and send an email**. Gate the small-query p95
-     phases and report the scan; match on OS/CPU/RAM only; start with a
-     tolerance tighter than the provisional 50 % and relax it if false alerts
-     appear. Delivery needs a mail action (an Actions allowlist entry) plus
-     SMTP credentials held as secrets, because GitHub's own notification for a
-     scheduled workflow goes to the user who last modified the cron lines, at
-     that account's notification address, not to a recipient fixed in the
-     repository.
+- Resolved: ADR 0016 decision 9 and `feat/nightly-perf-gate`. The job enforces
+  the checked-in baselines `tools/perf/baselines/mock-dm.json` and
+  `java-h2-dm.json` with `-Compare -Enforce -RequireMatch`: a regression exits
+  `3` and a machine-tag mismatch exits `4`, and either fails the scheduled run
+  instead of publishing an uncompared report. A `workflow_dispatch` trigger
+  captures or refreshes a baseline. Failure notification needs no workflow
+  code: GitHub sends scheduled-workflow notifications to the user who last
+  modified the cron lines, at that account's notification email, so the public
+  repository carries no address, mail action, or SMTP secret.
+- Remaining (owner): promote the job to a required check under the §5 evidence
+  rule, and tighten the tolerance from the spread of matched runs.
 
 ### 2026-12-06 — Sample-job conformance quoting is not workspace-space-safe — resolved (2026-12-11, task `7-sample-conformance-quoting`)
 - Found by: reviewer, while restructuring the sample conformance CI jobs

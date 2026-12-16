@@ -114,14 +114,15 @@ The machine tag records at least the OS build, CPU model, logical core count,
 RAM, rustc version, cargo profile, and, for `--dm`, `dm_version` (the loaded
 `odbc32.dll` file version) and `driver_registered` (the DSN resolves through
 the ODBC registry to a driver DLL). A baseline only compares against a tag with
-the same fields; a mismatch is a report, not a gate failure.
+the same fields; a mismatch is a report, not a gate failure, unless the run
+passes `--require-match`, which the nightly gate does (decision 9).
 
-Checked-in baselines are machine-tagged. The direct-DLL numbers gate; the
-Driver Manager numbers are reported and compared but not gated, because they
-vary by DM version and machine. The comparison base is the merge-base
-baseline, never the PR's own updated baseline. A scheduled job may open a
-baseline-refresh PR; a reviewer approves the new numbers and machine tag, and
-direct commits to `main` stay forbidden.
+Checked-in baselines are machine-tagged. The direct-DLL numbers gate. The
+nightly Driver Manager numbers gate against their own machine-tagged baselines
+(decision 9); a baseline is compared only on a matching tag, so DM and machine
+variance cannot produce a false regression. The comparison base is the
+merge-base baseline, never the PR's own updated baseline. A baseline refresh is
+a reviewed pull request, and direct commits to `main` stay forbidden.
 
 ### 5. Cadence and staged gating
 
@@ -140,15 +141,12 @@ non-zero. The gate uses `--dll --local`.
 
 The CI `perf` job starts non-required and is promoted to a required check only
 after 20 consecutive green enforced runs across at least two runner images.
-The nightly Driver Manager run is not permanently report-only: it may be
-promoted to a gate under the same evidence-based rule once its machine tag
-(including the Driver Manager version and driver registration) matches across
-20 consecutive green enforced nightly runs. Until promoted, DM numbers are
-reported and compared only. The nightly DM job (`0-perf-dm`) exists: it runs on
-the nightly schedule, is non-required, and publishes machine-tagged reports
-(`dm_version` and `driver_registered`) and artifacts. It starts report-only; a
-reviewed DM baseline and promotion under the evidence rule remain owner
-decisions recorded in `docs/deferred.md`.
+The nightly Driver Manager job (`0-perf-dm`) runs on the nightly schedule, is
+non-required, publishes machine-tagged reports (`dm_version` and
+`driver_registered`) and artifacts, and enforces its own baselines (decision
+9): a regression or a machine-tag mismatch fails the scheduled run. Promotion
+to a required check still follows the same evidence rule, and a required-check
+change remains an owner decision recorded in `docs/deferred.md`.
 
 ### 6. Dependency policy
 
@@ -195,6 +193,34 @@ stable:
 performance regression never changes the exit status of the normal PR gate
 until Stage 3.
 
+### 9. Nightly Driver Manager gate
+
+Owner decision, 2026-12-16. It supersedes the report-only staging for the
+nightly job in §5 and the "DM numbers are not gated" rule in §4.
+
+- The nightly job passes `-Compare <baseline> -Enforce -RequireMatch` for both
+  targets, against the checked-in machine-tagged baselines
+  `tools/perf/baselines/mock-dm.json` and `tools/perf/baselines/java-h2-dm.json`.
+- `--require-match` (script `-RequireMatch`) makes a machine-tag mismatch exit
+  `4`. A baseline that no longer matches the runner fails the run instead of
+  skipping the comparison, so the gate cannot silently stop gating when a
+  runner image, CPU, or toolchain changes. The response is to refresh the
+  baseline, not to widen the match.
+- A regression (a phase's p95 above the baseline's `tolerance_percent`) exits
+  `3` and fails the run. The tolerance is carried in each baseline file.
+- Baselines are captured from a `workflow_dispatch` run of the same job
+  (`perf=true`, `perf_compare=false`) and committed through a reviewed pull
+  request. `perf_compare=true` runs the enforced path on demand, so a baseline
+  refresh can be validated before it lands.
+- Failure notification needs no workflow code: GitHub sends scheduled-workflow
+  notifications to the user who last modified the cron lines, at that account's
+  notification email. A workflow-sent mail would need an Actions allowlist
+  entry and SMTP credentials, which this public repository does not hold.
+- The job stays non-required; it does not block a pull request. Promotion to a
+  required check still needs the §5 evidence rule.
+- The tolerance starts tighter than the §4 provisional 50% and is adjusted
+  from the spread of matched runs, as an owner decision.
+
 ## Consequences
 
 - The workspace gains a small benchmark crate excluded from the root
@@ -202,8 +228,8 @@ until Stage 3.
 - CI gains a non-required performance job with published artifacts, staged to
   required after the promotion criteria in §5.
 - Regressions are attributed by phase, and the Driver Manager difference to
-  the direct path becomes visible. The direct path gates; the DM path is
-  reported.
+  the direct path becomes visible. The direct path gates; the nightly DM path
+  gates its own machine tag and fails on a mismatch.
 - Implementers get a documented command to profile their own sidecar against
   the same workloads.
 
@@ -216,13 +242,16 @@ until Stage 3.
   prevents attribution.
 - **Criterion microbenchmarks of individual functions.** Rejected: they do not
   measure the end-to-end call path, which is the contract.
-- **Gate on Driver Manager numbers.** Rejected: DM and machine variance make
-  the gate flaky.
+- **Gate on Driver Manager numbers.** Rejected here because DM and machine
+  variance make a naive gate flaky. Decision 9 reverses this for the nightly
+  only, by comparing on a matching machine tag and failing loudly when the tag
+  does not match.
 
 ## Follow-ups
 
 - This ADR incorporates the 2026-12-12 grill review
   (`docs/adr/0015-0017-grill-notes.md`).
 - The perf-gate promotion and any tolerance change are owner decisions
-  recorded in `docs/deferred.md`.
+  recorded in `docs/deferred.md`. Decision 9 records the 2026-12-16 nightly
+  promotion.
 - The Java/H2 benchmark target depends on the sample work in ADR 0015.

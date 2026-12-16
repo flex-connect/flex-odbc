@@ -42,6 +42,8 @@ pub struct Options {
     pub out: Option<PathBuf>,
     pub compare: Option<PathBuf>,
     pub enforce: bool,
+    /// Fail with exit 4 when the baseline's machine tag does not match.
+    pub require_match: bool,
     pub target: Target,
     pub transport: Option<TransportChoice>,
     /// The DSN name `--dm` passes to the Driver Manager as `DSN=<dsn>;`.
@@ -98,6 +100,7 @@ where
     let mut out: Option<PathBuf> = None;
     let mut compare: Option<PathBuf> = None;
     let mut enforce = false;
+    let mut require_match = false;
 
     let mut index = 0;
     while index < args.len() {
@@ -217,6 +220,12 @@ where
                 }
                 enforce = true;
             }
+            "--require-match" => {
+                if require_match {
+                    return Err("--require-match may appear only once".to_owned());
+                }
+                require_match = true;
+            }
             _ => return Err(format!("unknown argument {flag:?}")),
         }
         index += 1;
@@ -252,12 +261,16 @@ where
         if enforce && compare.is_none() {
             return Err("--enforce requires --compare".to_owned());
         }
+        if require_match && compare.is_none() {
+            return Err("--require-match requires --compare".to_owned());
+        }
         return Ok(Parsed::Run(Options {
             iterations: iterations.unwrap_or(DEFAULT_ITERATIONS),
             warmup: warmup.unwrap_or(DEFAULT_WARMUP),
             out,
             compare,
             enforce,
+            require_match,
             target: Target::Local,
             transport: None,
             dsn: None,
@@ -314,6 +327,9 @@ where
     if enforce && compare.is_none() {
         return Err("--enforce requires --compare".to_owned());
     }
+    if require_match && compare.is_none() {
+        return Err("--require-match requires --compare".to_owned());
+    }
     let target = match target_name {
         "sidecar" => Target::Sidecar,
         _ => Target::Mock,
@@ -325,6 +341,7 @@ where
         out,
         compare,
         enforce,
+        require_match,
         target,
         transport: Some(transport),
         dsn,

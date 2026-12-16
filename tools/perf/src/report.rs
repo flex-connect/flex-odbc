@@ -274,8 +274,16 @@ pub fn compare(current: &MachineTag, phases: &[PhaseReport], baseline: &Baseline
     }
 }
 
-/// The enforced exit code: `3` only when `--enforce` sees a regression.
-pub fn enforced_exit(comparison: &Comparison, enforce: bool) -> u8 {
+/// The enforced exit code: `4` when `--require-match` sees a machine-tag
+/// mismatch, `3` when `--enforce` sees a regression, otherwise `0`.
+///
+/// A mismatch outranks a regression: the phases were never compared, so there
+/// is no regression verdict to report. Without `--require-match` a mismatch
+/// stays a report, as ADR 0016 §4 defines it.
+pub fn enforced_exit(comparison: &Comparison, enforce: bool, require_match: bool) -> u8 {
+    if require_match && !comparison.matched {
+        return 4;
+    }
     if enforce && comparison.phases.iter().any(|phase| phase.regressed) {
         3
     } else {
@@ -588,22 +596,26 @@ mod tests {
         assert_eq!(matched.phases.len(), 1);
         assert!((matched.phases[0].delta_percent - 100.0).abs() < 1e-9);
         assert!(matched.phases[0].regressed);
-        assert_eq!(enforced_exit(&matched, true), 3);
+        assert_eq!(enforced_exit(&matched, true, false), 3);
+        assert_eq!(enforced_exit(&matched, true, true), 3);
 
         // Equality with the tolerance is not a regression.
         let at_limit = compare(&current, &phases, &baseline(100.0, 100.0));
         assert!(!at_limit.phases[0].regressed);
-        assert_eq!(enforced_exit(&at_limit, true), 0);
+        assert_eq!(enforced_exit(&at_limit, true, false), 0);
+        assert_eq!(enforced_exit(&at_limit, true, true), 0);
 
         // Report-only mode never gates.
-        assert_eq!(enforced_exit(&matched, false), 0);
+        assert_eq!(enforced_exit(&matched, false, false), 0);
+        assert_eq!(enforced_exit(&matched, false, true), 0);
 
         // A zero baseline p95 maps to delta 0 and never regresses.
         let zero = compare(&current, &phases, &baseline(50.0, 0.0));
         assert_eq!(zero.phases[0].delta_percent, 0.0);
         assert!(!zero.phases[0].regressed);
 
-        // One changed tag field is a mismatch with no phases and no gate.
+        // One changed tag field is a mismatch with no phases. It stays a
+        // report unless the caller requires a match.
         let mut changed = baseline(50.0, 100.0);
         changed
             .machine_tag
@@ -611,7 +623,9 @@ mod tests {
         let mismatched = compare(&current, &phases, &changed);
         assert!(!mismatched.matched);
         assert!(mismatched.phases.is_empty());
-        assert_eq!(enforced_exit(&mismatched, true), 0);
+        assert_eq!(enforced_exit(&mismatched, true, false), 0);
+        assert_eq!(enforced_exit(&mismatched, true, true), 4);
+        assert_eq!(enforced_exit(&mismatched, false, true), 4);
     }
 
     const SIDECAR_COMMAND: &str = "java -jar samples/java-sample/target/java-sidecar.jar";
@@ -945,7 +959,8 @@ mod tests {
             let comparison = compare(&current, &phases, &baseline);
             assert!(!comparison.matched);
             assert!(comparison.phases.is_empty());
-            assert_eq!(enforced_exit(&comparison, true), 0);
+            assert_eq!(enforced_exit(&comparison, true, false), 0);
+            assert_eq!(enforced_exit(&comparison, true, true), 4);
         }
     }
 

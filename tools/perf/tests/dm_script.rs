@@ -52,6 +52,7 @@ fn perf_script_validation() {
     assert_usage_error(&["-Dll", "p"], "-Dll");
     assert_usage_error(&["-DriverName", "x"], "-DriverName");
     assert_usage_error(&["-Enforce"], "-Enforce");
+    assert_usage_error(&["-RequireMatch"], "-RequireMatch");
     assert_usage_error(&["-Iterations", "0"], "-Iterations");
     assert_usage_error(&["-Warmup", "-1"], "-Warmup");
     assert_usage_error(&["-ScanRows", "5"], "-ScanRows");
@@ -108,4 +109,82 @@ fn perf_script_validation() {
     };
     assert_eq!(samples("mock.scan.getdata.page"), 2);
     assert_eq!(samples("mock.scan.bindcol.page"), 2);
+}
+
+#[test]
+fn perf_script_require_match() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let out = directory.path().join("mock.json");
+
+    // A baseline recorded for another machine tag is a loud failure, not a
+    // skipped comparison: the checked-in Java/H2 baseline is a sidecar run.
+    let mismatched = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("baselines")
+        .join("java-h2.json");
+    let output = run(&[
+        "-Target",
+        "mock",
+        "-Iterations",
+        "1",
+        "-Warmup",
+        "0",
+        "-ScanRows",
+        "200",
+        "-Compare",
+        &mismatched.display().to_string(),
+        "-RequireMatch",
+        "-Out",
+        &out.display().to_string(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("does not match this machine's tag"),
+        "stderr {stderr:?}"
+    );
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(&out).expect("the report is written"))
+            .expect("the report parses");
+    assert_eq!(report["comparison"]["matched"], false);
+    assert!(
+        report["comparison"]["phases"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // A baseline recorded on this machine matches, so -RequireMatch passes
+    // even though the report is only compared, never enforced.
+    let baseline = directory.path().join("baseline.json");
+    fs::copy(&out, &baseline).expect("the report becomes a baseline");
+    let output = run(&[
+        "-Target",
+        "mock",
+        "-Iterations",
+        "1",
+        "-Warmup",
+        "0",
+        "-ScanRows",
+        "200",
+        "-Compare",
+        &baseline.display().to_string(),
+        "-RequireMatch",
+        "-Out",
+        &out.display().to_string(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(&out).expect("the report is written"))
+            .expect("the report parses");
+    assert_eq!(report["comparison"]["matched"], true);
 }
