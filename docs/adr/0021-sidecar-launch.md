@@ -1,11 +1,13 @@
 # 0021 — Optional host-side sidecar launch (“auto-spin”)
 
-- **Status:** Proposed (2026-12-15, project-owner direction; task architect
+- **Status:** Accepted (2026-12-15, project-owner direction; task architect
   design; revised 2026-12-16 with the project owner for the idle-stop
-  lifecycle, decision 7, and the host-chosen loopback port in decision 8). The
-  decisions below are the architect's recommended resolution. No code,
-  configuration, or wire change lands with this ADR; implementation is tracked
-  in `docs/deferred.md`.
+  lifecycle, decision 7, and the host-chosen loopback port in decision 8;
+  accepted and implemented 2026-12-16 by the server idle policy (#722), the
+  host launcher with the idle stop (#723), the host-chosen random port (#728),
+  and the `build-sdk.ps1 -Register` launch mode (#729)). The decisions below
+  are the architect's recommended resolution, and the code, configuration, and
+  documentation changes landed with those tasks.
 - **Date:** 2026-12-15
 - **Deciders:** project owner (direction), task architect (design)
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 §2 and §5
@@ -181,9 +183,13 @@ At the first `SQLAllocHandle(SQL_HANDLE_ENV)` that needs the launched server:
 4. Dial `https://127.0.0.1:<port>` and retry only connection-level failures
    (connection refused, reset, or a TLS handshake that fails because the
    listener is not ready yet) until `SidecarLaunchTimeoutMs`; stop retrying if
-   the child exits, and fail a TLS trust or authentication rejection
-   immediately. The `hello`/`alloc_env` handshake then runs under its existing
-   30-second host constant (ADR 0007 decision 7).
+   the child exits. A TLS trust rejection and a listener that has not finished
+   TLS startup both surface as a closed connection, so a failed handshake
+   against an endpoint that already accepts is retried only inside a bounded
+   2-second readiness settle and then fails as an establish-time TLS failure
+   (`08001`), while an authentication rejection fails immediately. The
+   `hello`/`alloc_env` handshake then runs under its existing 30-second host
+   constant (ADR 0007 decision 7).
 
 The chosen port is released before the child binds, so another process can
 take it. If the child exits before readiness, the host chooses a new port and

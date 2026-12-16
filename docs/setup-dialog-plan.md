@@ -202,9 +202,15 @@ record.
 ODBCINST.INI driver key (HKLM, 64-bit view):
 
 - `Driver` (DLL path), `Setup` (`flex_odbc_setup.dll` path), and the connection
-  values `SidecarCommand`, `ProtocolType`, and the transport values.
+  values `ProtocolType`, the transport values (`TransportEndpoint` outside
+  launch mode, `TransportTls*`, `TransportTokenFile`), and the launch values
+  (`SidecarLaunch`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`,
+  `SidecarIdleTimeoutMs`).
 - `SetupSchema` (absolute JSON path) and `SetupProvider` (absolute command
   line) are setup-only. There is no property-file equivalent.
+- Launch values are driver-key (administrator) configuration only. A DSN never
+  overrides them: they select a process to execute, so they stay out of the
+  DSN and connection-string surfaces.
 
 `ODBC.INI` (HKCU or HKLM): `[ODBC Data Sources]` name -> driver description;
 `[<DSN>]` `Driver=` plus schema values. No `PWD`, no `secret` fields.

@@ -53,11 +53,27 @@ the sidecar and its backend, not by the SDK.
 # 3. One-session-per-environment lifecycle
 
 The host opens exactly one TLS channel per ODBC environment at
-`SQLAllocHandle(SQL_HANDLE_ENV)`. It does not spawn the process:
-`SidecarCommand` is not part of the current configuration, so a local sidecar
-is started by the operator (or by the test harness) before the application
-connects. The channel is opened lazily at environment allocation, not at
-`SQLConnect`.
+`SQLAllocHandle(SQL_HANDLE_ENV)`. The channel is opened lazily at environment
+allocation, not at `SQLConnect`. Who starts the sidecar process depends on the
+deployment mode (ADR 0021):
+
+- **Operator-started (the default).** The host is a pure gRPC client. The
+  operator, a service manager, or the test harness starts the sidecar first and
+  keeps it running for the session; `TransportEndpoint` names it.
+  `SidecarCommand` is a retired pipe-era name and is ignored.
+- **Host-launched (opt-in).** `SidecarLaunch` names a sidecar executable and
+  `SidecarLaunchArgs` its arguments (section 10). The host starts the process
+  at the first environment allocation that needs it, choosing a free loopback
+  port and dialing `https://127.0.0.1:<port>`. One launched process serves
+  every environment and connection of that driver key in the host process;
+  each environment still keeps its own channel and `hello`/`alloc_env` session.
+  The host stops the process after `SidecarIdleTimeoutMs` with no connected
+  connection and no request in flight under any sharing environment: a
+  connected session holds it, `SQLFreeHandle(SQL_HANDLE_ENV)` does not stop it,
+  and the next sidecar-backed call relaunches it on a new port.
+
+The wire below is identical in both modes; a launched sidecar is
+indistinguishable from an operator-started one.
 
 ```text
 SQLAllocHandle(ENV)
@@ -76,7 +92,9 @@ SQLFreeHandle(ENV)
 ```
 
 The `hello` and `alloc_env` handshake uses a fixed 30-second host deadline.
-Requests sent after the handshake are numbered monotonically from 2.
+Requests sent after the handshake are numbered monotonically from 2. In launch
+mode the host first spawns the child on the chosen port and dials it; the
+process is already running in the operator-started mode.
 
 - `SQLDisconnect` sends `disconnect` and keeps the channel and sidecar session
   open, so a later `SQLConnect` on the same environment reuses it.
@@ -112,9 +130,11 @@ so a connect entrypoint reports `IM001`. With no request in flight and no
 connected connection, the host closes the channel without sending `free_env`;
 the next sidecar-backed call reopens it, reruns `hello`/`alloc_env`, and
 re-allocates each disconnected connection, so environment and connection
-handles stay valid. A channel closed by the server or lost to a transport
-failure is not reopened: later calls fail fast and the application must
-allocate a new environment (ADR 0007 §5).
+handles stay valid. In launch mode the process outlives an idle channel close:
+the reopen re-dials the same child while it is alive, and a relaunch after an
+idle stop chooses a new port. A channel closed by the server or lost to a
+transport failure is not reopened: later calls fail fast and the application
+must allocate a new environment (ADR 0007 §5).
 
 # 4. The gRPC transport and the v1 envelope
 
@@ -743,7 +763,7 @@ current directory is never searched. A value may be `REG_SZ` or
 A deployment test may set `FLEX_ODBC_ODBCINST_ROOT` to a path relative to
 `HKCU`.
 
-Required values:
+Required in the operator-started mode:
 
 ```text
 TransportEndpoint = https://sidecar.example.internal:443
@@ -752,23 +772,56 @@ ProtocolType      = protobuf
 
 `TransportEndpoint` must be `https://host[:port]` with no userinfo, path,
 query, or fragment. `ProtocolType` is case-insensitive. TLS material is
-required: a client certificate and key for a remote endpoint or mutual TLS, or
-either that pair or a token file for a loopback endpoint. Server trust comes
-from the Windows system trust store only; the sidecar's certificate must chain
-to a CA the machine store trusts (ADR 0008 decision 2).
+required in both modes: a client certificate and key for a remote endpoint or
+mutual TLS, or either that pair or a token file for a loopback endpoint. Server
+trust comes from the Windows system trust store only; the sidecar's
+certificate must chain to a CA the machine store trusts (ADR 0008 decision 2).
+
+In launch mode (ADR 0021) the host owns the address, so no endpoint is
+configured:
 
 ```text
-TransportIdleTimeoutMs = 300000
-TransportTlsCert       = client.pem
-TransportTlsKey        = client-key.pem
-TransportTlsServerName = sidecar.example.internal
-TransportTokenFile     = sidecar.token
+ProtocolType      = protobuf
+SidecarLaunch     = C:\Program Files\flex-odbc\flex-odbc-mock-sidecar.exe
+SidecarLaunchArgs = --tls-cert "{cert}" --tls-key "{key}" --token-file "{token}" --bind 127.0.0.1:{port}
+```
+
+- `SidecarLaunch` is an absolute path to an existing file. Present and
+  non-empty enables launch mode; it is process lifecycle, not a transport, and
+  is not an alias for the retired `SidecarCommand`.
+- `SidecarLaunchArgs` is required in launch mode and must contain the literal
+  `{port}` token. The host substitutes the decimal port it chose for every
+  occurrence and passes the rest verbatim: no shell, no `%VAR%` expansion, and
+  no split by the host.
+- In launch mode `TransportEndpoint` is optional and unread: the host chooses a
+  free loopback port at each spawn and dials `https://127.0.0.1:<port>`.
+  Authentication is unchanged; the loopback credential rule still applies (a
+  token file or a client certificate pair).
+- A launch-only key is *present* configuration, so a missing `ProtocolType` or
+  other unusable launch value is `IM001` at the connect entrypoints, never
+  `IM002`.
+
+```text
+TransportIdleTimeoutMs  = 300000
+SidecarLaunchTimeoutMs  = 10000
+SidecarIdleTimeoutMs    = 300000
+TransportTlsCert        = client.pem
+TransportTlsKey         = client-key.pem
+TransportTlsServerName  = sidecar.example.internal
+TransportTokenFile      = sidecar.token
 ```
 
 `TransportIdleTimeoutMs` is the host's idle close, in decimal milliseconds;
 absent or empty is 300000 and `0` disables it. A negative, non-numeric, or
 overflowing value is present-but-unusable configuration (`IM001` at a connect
 entrypoint).
+
+`SidecarLaunchTimeoutMs` is the readiness deadline for a spawned child, in
+decimal milliseconds; absent or empty is 10000 and `0` disables the deadline.
+`SidecarIdleTimeoutMs` is the idle-stop grace in decimal milliseconds; absent
+or empty is 300000 and `0` disables the idle stop. It is read only in launch
+mode; without `SidecarLaunch` it has no effect. A negative or non-numeric value
+for either timeout is present-but-unusable configuration.
 
 There is no `TransportTlsCa` value; a stale one is ignored. A private or
 enterprise root is distributed to the machine store by OS policy, not named in
@@ -783,11 +836,13 @@ there is no reload or rotation, and a changed certificate or token requires a
 new environment.
 
 The values `TransportType`, `SidecarCommand`, and `IpcTimeoutMs` are ignored.
-A driver key carrying `transport.token` or `transport.token.env` is ignored;
-`TransportTokenFile` is the only token source. An empty value counts as
-absent.
+The `SidecarLaunch*` values are not aliases for the retired `SidecarCommand`
+(a full command line): a stale `SidecarCommand` stays unknown and cannot start
+a process. A driver key carrying `transport.token` or `transport.token.env` is
+ignored; `TransportTokenFile` is the only token source. An empty value counts
+as absent.
 
-A minimal registration for a local sidecar:
+A minimal registration for an operator-started local sidecar:
 
 ```powershell
 $key = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc'
@@ -804,9 +859,24 @@ New-ItemProperty -Path $key -Name TransportTokenFile -Value 'sidecar.token' `
   -PropertyType String -Force | Out-Null
 ```
 
-`scripts\build-sdk.ps1 -Register` takes the endpoint and credential without
-`-TlsCa`; the driver reads no `TransportTlsCa` value (server trust is the
-Windows system store). The full key
+Launch mode is registered with the same script:
+
+```powershell
+.\scripts\build-sdk.ps1 -Register `
+  -SidecarLaunch "$PWD\target\debug\rust-sidecar.exe" `
+  -SidecarLaunchArgs '--tls-cert "{cert}" --tls-key "{key}" --token-file "{token}" --bind 127.0.0.1:{port}'
+```
+
+`-Register -SidecarLaunch` provisions the per-user TLS material under
+`%LOCALAPPDATA%\flex-odbc\local\<DriverName>\`, imports the certificate into
+`Cert:\CurrentUser\Root`, expands the `{cert}`, `{key}`, and `{token}` tokens
+at write time, leaves `{port}` for the host, and writes the launch values plus
+`TransportTokenFile`; it removes a stale `TransportEndpoint`. It rejects
+`-TransportEndpoint`, `-Port`, and `-TokenFile` in launch mode.
+
+`scripts\build-sdk.ps1 -Register` without launch values takes the endpoint and
+credential without `-TlsCa`; the driver reads no `TransportTlsCa` value (server
+trust is the Windows system store). The full key
 reference, endpoint
 grammar, TLS provisioning, and
 the configuration and transport failure SQLSTATE table are in
