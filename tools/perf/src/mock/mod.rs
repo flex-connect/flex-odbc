@@ -42,10 +42,16 @@ pub const PHASES: [&str; 16] = [
     "mock.scan.bindcol.page",
 ];
 
+/// The phase that scales a comparison to the baseline's machine speed.
+///
+/// It is the heaviest phase and tracks both CPU and syscall speed, so the
+/// other phases' ratios to it are stable across runner CPU models.
+pub const CALIBRATOR: &str = "mock.env.parallel";
+
 /// Run the mock target and return the process exit code.
 pub fn run(options: &Options) -> Result<u8, String> {
-    let baselines = match &options.compare {
-        Some(path) => Some(load_baselines(path)?),
+    let baseline = match &options.compare {
+        Some(path) => Some(load_baseline(path)?),
         None => None,
     };
     let Some(transport_choice) = options.transport.as_ref() else {
@@ -135,9 +141,15 @@ pub fn run(options: &Options) -> Result<u8, String> {
     }
 
     let phases: Vec<PhaseReport> = samples.iter().map(PhaseSamples::to_report).collect();
-    let comparison = baselines
-        .as_ref()
-        .map(|baselines| report::compare_set(&machine_tag, &phases, baselines));
+    let comparison = match &baseline {
+        Some(baseline) => Some(report::compare(
+            &machine_tag,
+            &phases,
+            baseline,
+            Some(CALIBRATOR),
+        )?),
+        None => None,
+    };
 
     let report = report::Report {
         schema: 1,
@@ -162,10 +174,10 @@ pub fn run(options: &Options) -> Result<u8, String> {
     crate::write_and_report(options, &report)
 }
 
-fn load_baselines(path: &PathBuf) -> Result<Vec<report::Baseline>, String> {
+fn load_baseline(path: &PathBuf) -> Result<report::Baseline, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("failed to read baseline {}: {error}", path.display()))?;
-    report::parse_baselines(&text)
+    report::parse_baseline(&text)
         .map_err(|error| format!("invalid baseline {}: {error}", path.display()))
 }
 

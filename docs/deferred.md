@@ -5830,17 +5830,31 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Resolved: ADR 0016 decision 9 and `feat/nightly-perf-gate`. The job enforces
   the checked-in baselines `tools/perf/baselines/mock-dm.json` and
   `java-h2-dm.json` with `-Compare -Enforce -RequireMatch`: a regression exits
-  `3` and a machine tag that matches no entry exits `4`, and either fails the
-  scheduled run instead of publishing an uncompared report. Each baseline is a
-  set with one entry per runner class, because the `windows-latest` pool mixes
-  CPU models whose per-phase p95s differ by up to 58% while every other tag
-  field matches. A `workflow_dispatch` trigger captures or refreshes an entry.
-  Failure notification needs no workflow code: GitHub sends scheduled-workflow
-  notifications to the user who last modified the cron lines, at that account's
-  notification email, so the public repository carries no address, mail action,
-  or SMTP secret.
+  `3` and a machine tag that does not match exits `4`, and either fails the
+  scheduled run instead of publishing an uncompared report. The comparison is
+  normalized by the target's `env.parallel` phase and the CPU model is
+  recorded but not matched, because the `windows-latest` pool mixes CPU models
+  whose absolute p95s differ by up to 1.7x while the normalized ratios agree
+  within about 10%. A `workflow_dispatch` trigger captures or refreshes a
+  baseline. Failure notification needs no workflow code: GitHub sends
+  scheduled-workflow notifications to the user who last modified the cron
+  lines, at that account's notification email, so the public repository
+  carries no address, mail action, or SMTP secret.
 - Remaining (owner): promote the job to a required check under the §5 evidence
   rule, and tighten the tolerance from the spread of matched runs.
+
+### 2026-12-16 — The nightly ratio gate is blind to a machine-wide slowdown — open
+- Found by: architect, while `feat/nightly-perf-gate` (the nightly DM gate)
+- Observed: the nightly comparison divides each phase's p95 by the run's
+  `env.parallel` phase, so a regression that slows the calibrator too — a
+  slowdown confined to the parallel path, or one that slows every phase
+  uniformly — leaves every ratio unchanged and is not gated. The absolute
+  per-phase deltas stay in the report, so a reader sees it, but no run fails.
+- Expected: a calibration measurement that does not run through the driver.
+- Fix: add a host-side calibration phase to the mock and sidecar workloads
+  (fixed CPU work in the benchmark process, no driver call) and normalize by
+  it, so driver-wide slowdowns raise the ratios. It changes the phase tables,
+  the baselines, and the phase-count assertions in the perf specs.
 
 ### 2026-12-06 — Sample-job conformance quoting is not workspace-space-safe — resolved (2026-12-11, task `7-sample-conformance-quoting`)
 - Found by: reviewer, while restructuring the sample conformance CI jobs

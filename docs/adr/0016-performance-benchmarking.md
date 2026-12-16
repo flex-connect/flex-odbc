@@ -101,26 +101,27 @@ the iterations setting. Outliers are not discarded; the fixed iteration count
 is the sample.
 
 The gated metric is p95 per phase, for phases at or above the 100 µs gate
-floor (decision 9). Throughput is reported and compared, not
-gated. The tool's `--compare <baseline.json>` compares against a baseline with
-a matching machine tag, and the script's `-Enforce` switch makes the run exit
-non-zero when a phase's p95 exceeds the baseline by more than the tolerance.
-The initial enforced tolerance is a deliberately loose **50% p95**, provisional
-and carried in the baseline file so each machine tag tightens independently. It
-is tightened from the observed run-to-run spread once at least a dozen matched
-machine-tag runs exist; the CI `perf` job is the authoritative gate, and local
-runs are report-only by default and never tune the CI baselines. The nightly
-Driver Manager baselines carry their own, tighter starting tolerance
-(decision 9).
+floor (decision 9), and the nightly Driver Manager comparison is normalized by
+the target's `env.parallel` phase (decision 9). Throughput is reported and
+compared, not gated. The tool's `--compare <baseline.json>` compares against a
+baseline with a matching machine tag, and the script's `-Enforce` switch makes
+the run exit non-zero when a phase's p95 exceeds the baseline by more than the
+tolerance. The initial enforced tolerance is a deliberately loose **50% p95**,
+provisional and carried in the baseline file so each baseline tightens
+independently. It is tightened from the observed run-to-run spread once at
+least a dozen matched machine-tag runs exist; the CI `perf` job is the
+authoritative gate, and local runs are report-only by default and never tune
+the CI baselines. The nightly Driver Manager baselines carry their own, tighter
+starting tolerance (decision 9).
 
 The machine tag records at least the OS build, CPU model, logical core count,
 RAM, rustc version, cargo profile, and, for `--dm`, `dm_version` (the loaded
 `odbc32.dll` file version) and `driver_registered` (the DSN resolves through
 the ODBC registry to a driver DLL). A baseline only compares against a tag with
-the same fields; a mismatch is a report, not a gate failure, unless the run
-passes `--require-match`, which the nightly gate does (decision 9). A baseline
-file may hold one tagged entry per machine class; the first entry whose tag
-matches the run is the comparison base (decision 9).
+the same fields, except that a normalized comparison (the nightly mock and
+sidecar runs, decision 9) does not match the CPU model, which the calibration
+ratio already accounts for; a mismatch is a report, not a gate failure, unless
+the run passes `--require-match`, which the nightly gate does (decision 9).
 
 Checked-in baselines are machine-tagged. The direct-DLL numbers gate. The
 nightly Driver Manager numbers gate against their own machine-tagged baselines
@@ -206,26 +207,34 @@ nightly job in §5 and the "DM numbers are not gated" rule in §4.
 - The nightly job passes `-Compare <baseline> -Enforce -RequireMatch` for both
   targets, against the checked-in machine-tagged baselines
   `tools/perf/baselines/mock-dm.json` and `tools/perf/baselines/java-h2-dm.json`.
-- A baseline file may carry a **set** of machine-tagged entries
-  (`{"schema": 1, "baselines": [...]}`), one per runner class. The first entry
-  whose tag matches the run compares; a run whose tag matches no entry is the
-  same mismatch as a single non-matching baseline. The hosted `windows-latest`
-  pool mixes CPU models — the 2026-12-16 captures found an AMD and an Intel
-  runner with identical OS build, core count, RAM, rustc version, and DM
-  version, whose per-phase p95s differ by 7–58% — so an exact tag needs one
-  entry per class rather than a relaxed match.
+- The comparison is **machine-normalized**. Each phase's p95 is divided by the
+  run's `env.parallel` p95 over the baseline's, and the normalized ratio is
+  compared; the calibrator phase is the scale and is not itself compared. The
+  CPU model is recorded in the tag but not matched. The hosted `windows-latest`
+  pool mixes CPU models — the 2026-12-16 captures found Intel Family 6, AMD
+  Family 25, and AMD Family 26 runners with identical OS build, core count,
+  RAM, rustc version, and DM version, whose absolute p95s differ by up to
+  1.7x, while the normalized ratios agree within about 10%. One baseline per
+  target therefore serves every runner class, and a new CPU model is not a
+  mismatch.
 - `--require-match` (script `-RequireMatch`) makes a machine-tag mismatch exit
   `4`. A baseline that no longer matches the runner fails the run instead of
   skipping the comparison, so the gate cannot silently stop gating when a
-  runner image, CPU, or toolchain changes. The response is to capture an entry
-  for the new machine class, or refresh the stale one, not to widen the match.
-- A regression (a phase's p95 above the matched entry's `tolerance_percent`)
-  exits `3` and fails the run. The tolerance is carried in each entry.
+  runner image or toolchain changes. The response is to refresh the baseline,
+  not to widen the match.
+- A regression (a phase's normalized p95 above the baseline's by more than
+  `tolerance_percent`) exits `3` and fails the run. The tolerance is carried in
+  the baseline file.
 - The gate floor is 100 µs of baseline p95. A sub-floor phase is compared and
   reported with `gated: false` and never regresses, because at 2–99 µs the
   p95 measures timer granularity and syscall jitter rather than driver work
   (one 2026-12-16 capture showed an 18.7 µs p95 with a 2.3 ms p99). The gated
   set is the RPC and page-level phases at and above the floor.
+- A ratio gate is blind to a slowdown that scales the calibrator too: a
+  regression confined to the parallel path, or one that slows every phase
+  uniformly, leaves the ratios unchanged. Catching it needs a calibration
+  phase that does not run through the driver; that is a recorded follow-up,
+  and the absolute per-phase deltas stay in the report for a human to read.
 - Baselines are captured from a `workflow_dispatch` run of the same job
   (`perf=true`, `perf_compare=false`) and committed through a reviewed pull
   request. `perf_compare=true` runs the enforced path on demand, so a baseline
@@ -262,8 +271,8 @@ nightly job in §5 and the "DM numbers are not gated" rule in §4.
   measure the end-to-end call path, which is the contract.
 - **Gate on Driver Manager numbers.** Rejected here because DM and machine
   variance make a naive gate flaky. Decision 9 reverses this for the nightly
-  only, by comparing on a matching machine tag and failing loudly when the tag
-  does not match.
+  only, by normalizing each phase against the run's `env.parallel` phase and
+  failing loudly when the tag does not match.
 
 ## Follow-ups
 

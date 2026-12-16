@@ -324,8 +324,15 @@ with a stderr message and writes no report.
   phase absent from the baseline is not compared.
 - `delta_percent = 100.0 * (current_p95_ns - baseline_p95_ns) /
   baseline_p95_ns`, as f64. If `baseline_p95_ns <= 0`, `delta_percent = 0.0`.
-- `regressed = delta_percent > tolerance_percent` (strictly greater). Each
-  entry copies the baseline's `tolerance_percent`.
+  A normalized comparison (the mock and sidecar targets, `perf-dm-nightly.md`)
+  divides `current_p95_ns` by `comparison.scale` first and adds
+  `comparison.calibrator`; `--local` is absolute, so it writes no
+  `calibrator` and `scale = 1.0`.
+- `gated = baseline_p95_ns >= 100_000` (the 100 µs gate floor): a sub-floor
+  phase is reported but cannot gate, because at that scale the p95 measures
+  timer granularity and syscall jitter.
+- `regressed = gated && delta_percent > tolerance_percent` (strictly greater).
+  Each entry copies the baseline's `tolerance_percent`.
 - `--enforce` exits 3 when any entry has `regressed = true`; otherwise 0.
   Report-only mode always exits 0. `comparison.matched = false` never gates.
 - The initial enforced tolerance is a deliberately loose 50% p95, provisional.

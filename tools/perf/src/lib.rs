@@ -81,8 +81,8 @@ where
 fn run_local(options: &Options) -> Result<u8, String> {
     // A baseline is read and validated before any phase runs, so a bad
     // baseline never writes a report.
-    let baselines = match &options.compare {
-        Some(path) => Some(load_baselines(path)?),
+    let baseline = match &options.compare {
+        Some(path) => Some(load_baseline(path)?),
         None => None,
     };
 
@@ -93,9 +93,10 @@ fn run_local(options: &Options) -> Result<u8, String> {
         .iter()
         .map(report::PhaseSamples::to_report)
         .collect();
-    let comparison = baselines
-        .as_ref()
-        .map(|baselines| report::compare_set(&machine_tag, &phases, baselines));
+    let comparison = match &baseline {
+        Some(baseline) => Some(report::compare(&machine_tag, &phases, baseline, None)?),
+        None => None,
+    };
 
     let report = report::Report {
         schema: 1,
@@ -147,7 +148,7 @@ pub(crate) fn write_and_report(options: &Options, report: &report::Report) -> Re
             if options.require_match && !comparison.matched {
                 match &options.compare {
                     Some(path) => eprintln!(
-                        "flex-odbc-perf: {} has no baseline that matches this machine's tag; capture one for this machine",
+                        "flex-odbc-perf: {} does not match this machine's tag; refresh it for this runner",
                         path.display()
                     ),
                     None => eprintln!("flex-odbc-perf: the baseline does not match this machine"),
@@ -159,10 +160,10 @@ pub(crate) fn write_and_report(options: &Options, report: &report::Report) -> Re
     })
 }
 
-fn load_baselines(path: &PathBuf) -> Result<Vec<report::Baseline>, String> {
+fn load_baseline(path: &PathBuf) -> Result<report::Baseline, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("failed to read baseline {}: {error}", path.display()))?;
-    report::parse_baselines(&text)
+    report::parse_baseline(&text)
         .map_err(|error| format!("invalid baseline {}: {error}", path.display()))
 }
 
