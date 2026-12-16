@@ -671,8 +671,9 @@ One end-to-end acceptance test (integration test spawning
 The same integration test also writes two temporary baselines from its own
 report: one with a matching machine tag and `tolerance_percent = 50.0`
 (expects exit 0), and one with a matching tag, `tolerance_percent = 0.0`, and
-every phase's `p95_ns = 1.0` so every phase's delta exceeds the tolerance
-(expects exit 3; do not use `0.0`, which the contract maps to delta 0). A third
+every phase's `p95_ns = GATE_FLOOR_NS` so every phase at or above the floor
+regresses (expects exit 3; do not use `0.0`, which the contract maps to delta 0,
+and do not use a sub-floor baseline, which never gates). A third
 baseline with one changed machine-tag field expects `matched = false` and exit
 0 even with `--enforce`. These are temp files under the test's `tempfile`
 directory, never `test-data/expected/`.
