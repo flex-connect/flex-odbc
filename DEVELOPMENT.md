@@ -952,7 +952,7 @@ no sidecar command because the driver discovers its own.
 `scripts/test-dm.ps1` provisions the registration and invokes it. The `abi-test`
 job runs it at the end on every push to `main` and every pull request against a
 GitHub-hosted `windows-latest` runner: `.\scripts\build-sdk.ps1` stages the
-DLLs and config, then
+DLLs, the callback helper, and the config, then
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` requires an
 elevated runner, registers the driver under HKLM and the test DSN as a user
 DSN under HKCU, requires the run to pass, and verifies the cleanup. The E2E job

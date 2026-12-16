@@ -135,7 +135,7 @@ a reviewed pull request, and direct commits to `main` stay forbidden.
 - Per push: `--local` and `--target mock --dll`.
 - Nightly: `--target mock --dm --dsn <name>` and `--target sidecar
   --sidecar "java -jar ..." --dm --dsn <name>`, in the non-required
-  `Driver Manager perf (nightly)` job. `scripts/perf.ps1 -Dm -Provision`
+  `Performance benchmark (nightly)` job. `scripts/perf.ps1 -Dm -Provision`
   provisions a throwaway driver and DSN, runs both, and removes exactly what it
   created.
 - On demand: the full matrix and comparison report.

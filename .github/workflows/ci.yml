@@ -15,18 +15,17 @@ on:
   # The dependency scan also runs weekly; change detection runs there too so it
   # can report the sweep as having no documentation-only diff. Every other job
   # is guarded with `github.event_name != 'schedule'` so the sweep does not
-  # rebuild the world. The nightly cron runs the report-only Driver Manager
-  # performance job.
+  # rebuild the world. The nightly cron runs the performance benchmark job.
   schedule:
     - cron: "17 4 * * 1"
     - cron: "47 3 * * *"
-  # On demand: run the Driver Manager perf job without waiting for the nightly
-  # cron, to capture or refresh its baseline. The rest of the pipeline runs too;
-  # an occasional manual sweep can afford that.
+  # On demand: run the performance benchmark job without waiting for the
+  # nightly cron, to capture or refresh its baseline. The rest of the pipeline
+  # runs too; an occasional manual sweep can afford that.
   workflow_dispatch:
     inputs:
       perf:
-        description: Run the Driver Manager perf job
+        description: Run the performance benchmark job
         type: boolean
         default: false
       perf_compare:
@@ -108,7 +107,7 @@ jobs:
     needs: changes
     # A documentation-only diff cannot change Cargo.lock. The weekly sweep has
     # no diff base, so change detection reports it as code and the scan runs.
-    # The nightly Driver Manager perf cron skips the scan.
+    # The nightly performance cron skips the scan.
     # A skipped required check counts as a pass for branch protection.
     if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'schedule' || github.event.schedule == '17 4 * * 1')
     runs-on: ubuntu-latest
@@ -182,8 +181,8 @@ jobs:
       - name: Build test DLL
         run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
 
-      - name: Build harness, mock sidecar, and callback helper
-        run: cargo build -p flex-odbc-test-harness -p flex-odbc-oauth-callback
+      - name: Build harness and mock sidecar
+        run: cargo build -p flex-odbc-test-harness
 
       - name: Build SDK artifacts
         shell: pwsh
@@ -201,9 +200,11 @@ jobs:
               (Join-Path $release "flex_odbc.dll"),
               (Join-Path $release "flex_odbc_setup.dll"),
               (Join-Path $release "config\setup-schema.json"),
+              # The callback helper is an SDK artifact staged beside the DLL by
+              # build-sdk.ps1, not a test fixture; upload the release copy.
+              (Join-Path $release "flex-odbc-oauth-callback.exe"),
               (Join-Path $debug "flex-odbc-test-harness.exe"),
               (Join-Path $debug "flex-odbc-mock-sidecar.exe"),
-              (Join-Path $debug "flex-odbc-oauth-callback.exe"),
               (Join-Path $debug "rust-sidecar.exe"))) {
               if (-not (Test-Path $file)) { throw "missing build artifact: $file" }
               Copy-Item $file $artifacts
@@ -568,7 +569,7 @@ jobs:
           sidecar-path: 'samples\java-sample\target\java-sidecar.jar'
           strict-acceptance: 'true'
 
-  # The nightly Driver Manager gate (ADR 0016 §4/§5): it compares against the
+  # The nightly performance gate (ADR 0016 §4/§5): it compares against the
   # checked-in machine-tagged baselines, normalized by each run's env.parallel
   # phase so the pool's mixed CPU models do not read as regressions, fails on a
   # regression, and fails when the runner's machine tag does not match, so a
@@ -579,7 +580,7 @@ jobs:
   # modified the cron lines through GitHub's notification email; no mail action
   # or SMTP secret is involved.
   perf_dm_nightly:
-    name: Driver Manager perf (nightly)
+    name: Performance benchmark (nightly)
     needs: changes
     if: github.event.schedule == '47 3 * * *' || (github.event_name == 'workflow_dispatch' && inputs.perf)
     runs-on: windows-latest
@@ -599,7 +600,7 @@ jobs:
           $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
           $principal = [Security.Principal.WindowsPrincipal]::new($identity)
           if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-              throw "the Driver Manager perf job requires an elevated runner to register the driver in HKLM"
+              throw "the performance benchmark job requires an elevated runner to register the driver in HKLM"
           }
 
       # The registered driver must carry the ADR 0008 decision 11 trust seam.
@@ -641,7 +642,7 @@ jobs:
                   4 { "the runner's machine tag does not match tools/perf/baselines/mock-dm.json; refresh it" }
                   default { "exit $LASTEXITCODE" }
               }
-              throw "the mock Driver Manager perf run failed: $why"
+              throw "the mock performance run failed: $why"
           }
 
       - name: Benchmark the Java/H2 target over the Driver Manager
@@ -663,10 +664,10 @@ jobs:
                   4 { "the runner's machine tag does not match tools/perf/baselines/java-h2-dm.json; refresh it" }
                   default { "exit $LASTEXITCODE" }
               }
-              throw "the Java/H2 Driver Manager perf run failed: $why"
+              throw "the Java/H2 performance run failed: $why"
           }
 
-      - name: Upload the Driver Manager perf reports
+      - name: Upload the performance reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
