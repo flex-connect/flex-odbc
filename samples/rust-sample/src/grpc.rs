@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use flex_odbc_proto::Request;
 use flex_odbc_server::{
-    AuthToken, CancelToken, ServerConfig, ServerError, SessionFactory, SessionHandler,
-    SessionReply, TlsIdentity, bind,
+    AuthToken, CancelToken, LaunchMaterial, ServerConfig, ServerError, SessionFactory,
+    SessionHandler, SessionReply, TlsIdentity, bind,
 };
 
 use crate::backend::{Backend, CsvBackend};
@@ -25,46 +25,62 @@ const DEFAULT_BIND: &str = "127.0.0.1:8443";
 const DEFAULT_IDLE_TIMEOUT_MS: u64 = 300_000;
 
 /// The parsed command line.
+#[derive(Debug)]
 pub(crate) struct Options {
     pub(crate) bind: SocketAddr,
-    pub(crate) tls_cert: PathBuf,
-    pub(crate) tls_key: PathBuf,
+    pub(crate) tls_cert: Option<PathBuf>,
+    pub(crate) tls_key: Option<PathBuf>,
     pub(crate) client_ca: Option<PathBuf>,
     pub(crate) token_file: Option<PathBuf>,
     pub(crate) idle_timeout_ms: u64,
     pub(crate) principal: String,
+    pub(crate) launch_material_stdin: bool,
 }
 
 /// Serve the sample over gRPC until the process ends.
 pub(crate) fn run(args: &[String]) -> io::Result<()> {
     let options = parse_args(args).map_err(usage)?;
 
-    let cert_pem = read_file(&options.tls_cert)?;
-    let key_pem = read_file(&options.tls_key)?;
-    let client_ca_pem = match &options.client_ca {
-        Some(path) => Some(read_file(path)?),
-        None => None,
-    };
-    let token = match &options.token_file {
-        Some(path) => {
-            let bytes = read_file(path)?;
-            Some(AuthToken::from_first_line(&bytes).map_err(server_usage)?)
+    let config = if options.launch_material_stdin {
+        let LaunchMaterial { tls, token } = LaunchMaterial::read_stdin().map_err(server_usage)?;
+        ServerConfig {
+            bind: options.bind,
+            tls,
+            token: Some(token),
+            idle_timeout: Duration::from_millis(options.idle_timeout_ms),
+            principal: options.principal,
+            policy: None,
+            advertise_cancel: true,
         }
-        None => None,
-    };
-
-    let config = ServerConfig {
-        bind: options.bind,
-        tls: TlsIdentity {
-            cert_pem,
-            key_pem,
-            client_ca_pem,
-        },
-        token,
-        idle_timeout: Duration::from_millis(options.idle_timeout_ms),
-        principal: options.principal,
-        policy: None,
-        advertise_cancel: true,
+    } else {
+        let cert_path = options.tls_cert.as_deref().expect("--tls-cert is required");
+        let key_path = options.tls_key.as_deref().expect("--tls-key is required");
+        let cert_pem = read_file(cert_path)?;
+        let key_pem = read_file(key_path)?;
+        let client_ca_pem = match &options.client_ca {
+            Some(path) => Some(read_file(path)?),
+            None => None,
+        };
+        let token = match &options.token_file {
+            Some(path) => {
+                let bytes = read_file(path)?;
+                Some(AuthToken::from_first_line(&bytes).map_err(server_usage)?)
+            }
+            None => None,
+        };
+        ServerConfig {
+            bind: options.bind,
+            tls: TlsIdentity {
+                cert_pem,
+                key_pem,
+                client_ca_pem,
+            },
+            token,
+            idle_timeout: Duration::from_millis(options.idle_timeout_ms),
+            principal: options.principal,
+            policy: None,
+            advertise_cancel: true,
+        }
     };
 
     let bound = bind(config, CsvSessionFactory::new()).map_err(server_usage)?;
@@ -92,7 +108,19 @@ fn server_usage(error: ServerError) -> io::Error {
 const USAGE: &str = "\
 usage: rust-sidecar --tls-cert <PEM> --tls-key <PEM>
            [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]
+           [--idle-timeout-ms <N>] [--principal <NAME>]
+       rust-sidecar --launch-material-stdin [--bind <ADDR>]
            [--idle-timeout-ms <N>] [--principal <NAME>]";
+
+const VALUE_FLAGS: [&str; 7] = [
+    "--tls-cert",
+    "--tls-key",
+    "--client-ca",
+    "--token-file",
+    "--bind",
+    "--idle-timeout-ms",
+    "--principal",
+];
 
 /// Parse the server flags. Paths are not read here; [`run`] reads them.
 pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
@@ -103,10 +131,19 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut token_file: Option<PathBuf> = None;
     let mut idle_timeout_ms = DEFAULT_IDLE_TIMEOUT_MS;
     let mut principal = "sidecar".to_owned();
+    let mut launch_material_stdin = false;
 
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
+        if flag == "--launch-material-stdin" {
+            launch_material_stdin = true;
+            index += 1;
+            continue;
+        }
+        if !VALUE_FLAGS.contains(&flag) {
+            return Err(format!("unknown flag: {flag}"));
+        }
         let value = args
             .get(index + 1)
             .ok_or_else(|| format!("{flag} requires a value"))?;
@@ -133,10 +170,28 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
         index += 2;
     }
 
-    let tls_cert = tls_cert.ok_or_else(|| "--tls-cert is required".to_owned())?;
-    let tls_key = tls_key.ok_or_else(|| "--tls-key is required".to_owned())?;
-    if client_ca.is_none() && token_file.is_none() {
-        return Err("at least one of --client-ca or --token-file is required".to_owned());
+    if launch_material_stdin {
+        let conflicting = [
+            ("--tls-cert", tls_cert.is_some()),
+            ("--tls-key", tls_key.is_some()),
+            ("--token-file", token_file.is_some()),
+            ("--client-ca", client_ca.is_some()),
+        ];
+        if let Some((flag, _)) = conflicting.iter().find(|(_, present)| *present) {
+            return Err(format!(
+                "--launch-material-stdin cannot be combined with {flag}"
+            ));
+        }
+    } else {
+        if tls_cert.is_none() {
+            return Err("--tls-cert is required".to_owned());
+        }
+        if tls_key.is_none() {
+            return Err("--tls-key is required".to_owned());
+        }
+        if client_ca.is_none() && token_file.is_none() {
+            return Err("at least one of --client-ca or --token-file is required".to_owned());
+        }
     }
 
     Ok(Options {
@@ -152,6 +207,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
         token_file,
         idle_timeout_ms,
         principal,
+        launch_material_stdin,
     })
 }
 
@@ -377,15 +433,35 @@ mod tests {
             token_file,
             idle_timeout_ms,
             principal,
+            launch_material_stdin,
         } = parsed;
         assert_eq!(bind.port(), 0);
         assert_eq!(bind.ip().to_string(), "127.0.0.1");
-        assert_eq!(tls_cert.to_string_lossy(), "cert.pem");
-        assert_eq!(tls_key.to_string_lossy(), "key.pem");
+        assert_eq!(tls_cert.as_deref(), Some(Path::new("cert.pem")));
+        assert_eq!(tls_key.as_deref(), Some(Path::new("key.pem")));
         assert!(client_ca.is_some());
         assert!(token_file.is_some());
         assert_eq!(idle_timeout_ms, 1234);
         assert_eq!(principal, "service-a");
+        assert!(!launch_material_stdin);
+
+        let launched = parse_args(&args(&["--launch-material-stdin"]))
+            .expect("the bare flag needs no file flags");
+        assert!(launched.launch_material_stdin);
+        assert!(launched.tls_cert.is_none());
+        assert!(launched.tls_key.is_none());
+        assert!(launched.client_ca.is_none());
+        assert!(launched.token_file.is_none());
+        assert_eq!(launched.bind.port(), 8443);
+
+        let combined = parse_args(&args(&[
+            "--launch-material-stdin",
+            "--tls-cert",
+            "cert.pem",
+        ]))
+        .expect_err("the combination is a usage error");
+        assert!(combined.contains("--launch-material-stdin"));
+        assert!(combined.contains("cannot be combined"));
     }
 
     fn mint(names: &[&str]) -> (String, String) {

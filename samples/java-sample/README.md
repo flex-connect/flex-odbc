@@ -42,11 +42,28 @@ java -jar samples\java-sample\target\java-sidecar.jar `
 java-sidecar --tls-cert <PEM> --tls-key <PEM>
     [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]
     [--idle-timeout-ms <N>]
+java-sidecar --launch-material-stdin [--bind <ADDR>]
+    [--idle-timeout-ms <N>]
 ```
 
 - `--tls-cert` and `--tls-key` are required. At least one of `--client-ca`
   (mutual TLS) or `--token-file` (bearer token; first ASCII-trimmed line) is
   required; there is no anonymous or plaintext mode.
+- `--launch-material-stdin` is a bare flag: the server reads the TLS
+  certificate chain, private key, and bearer token from stdin before it binds,
+  and no material file is opened. The payload is three blocks, each a 4-byte
+  little-endian length followed by exactly that many bytes: certificate chain
+  PEM (leaf first), unencrypted private-key PEM (PKCS#8, PKCS#1, or SEC1), and
+  the bearer token. The whole payload is capped at 1 MiB. The token is
+  ASCII-trimmed and must then be non-empty printable ASCII (no CR, LF, NUL, or
+  non-ASCII byte; an interior space is legal). The key must match the leaf
+  certificate.
+- `--launch-material-stdin` cannot be combined with `--tls-cert`, `--tls-key`,
+  `--token-file`, or `--client-ca`; with the flag, `--tls-cert`/`--tls-key` are
+  not required and mutual TLS is unavailable. A malformed or mismatched
+  payload is a stderr error that contains no secret and opens no listener.
+  The host still passes the file flags until `7-launch-owned-material`; this
+  flag is for an operator or supervisor that owns the child's stdin.
 - `--bind` defaults to `127.0.0.1:8443` and `--idle-timeout-ms` to 300000;
   `--idle-timeout-ms 0` disables the idle close.
 - A missing value, unknown flag, unreadable file, or invalid configuration is

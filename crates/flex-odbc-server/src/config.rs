@@ -91,6 +91,38 @@ impl AuthToken {
         Ok(Self(token.to_owned()))
     }
 
+    /// Read a launch-material token block: ASCII-trim both ends, then require
+    /// a non-empty remainder of printable ASCII (`0x20..=0x7E`).
+    pub fn from_block(bytes: &[u8]) -> Result<Self, ServerError> {
+        let mut block = bytes;
+        while let Some((first, rest)) = block.split_first() {
+            if !first.is_ascii_whitespace() {
+                break;
+            }
+            block = rest;
+        }
+        while let Some((last, rest)) = block.split_last() {
+            if !last.is_ascii_whitespace() {
+                break;
+            }
+            block = rest;
+        }
+        if block.is_empty() {
+            return Err(ServerError::Config(
+                "the launch material token was empty after trimming".to_owned(),
+            ));
+        }
+        if !block.iter().all(|byte| (0x20..=0x7e).contains(byte)) {
+            return Err(ServerError::Config(
+                "the launch material token contains a non-printable byte".to_owned(),
+            ));
+        }
+        let token = std::str::from_utf8(block).map_err(|_| {
+            ServerError::Config("the launch material token is not valid ASCII".to_owned())
+        })?;
+        Ok(Self(token.to_owned()))
+    }
+
     /// Whether an `authorization` metadata value presents this bearer token.
     ///
     /// Compared in place so no second copy of the secret is allocated.
@@ -229,7 +261,7 @@ impl TlsIdentity {
     }
 }
 
-fn validate_cert_pem(pem: &[u8]) -> Result<(), ServerError> {
+pub(crate) fn validate_cert_pem(pem: &[u8]) -> Result<(), ServerError> {
     let mut found = false;
     for certificate in CertificateDer::pem_slice_iter(pem) {
         certificate.map_err(|_| {
@@ -245,7 +277,7 @@ fn validate_cert_pem(pem: &[u8]) -> Result<(), ServerError> {
     Ok(())
 }
 
-fn validate_key_pem(pem: &[u8]) -> Result<(), ServerError> {
+pub(crate) fn validate_key_pem(pem: &[u8]) -> Result<(), ServerError> {
     match PrivateKeyDer::from_pem_slice(pem) {
         Ok(_) => Ok(()),
         _ => Err(ServerError::Config(

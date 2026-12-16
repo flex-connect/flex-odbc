@@ -29,6 +29,7 @@
 
 mod authorization;
 mod config;
+mod launch_material;
 mod server;
 mod service;
 mod session;
@@ -37,6 +38,7 @@ pub use authorization::{AuthMethod, AuthorizationPolicy, Decision, RequestContex
 pub use config::{
     AuthToken, DEFAULT_IDLE_TIMEOUT, MAX_MESSAGE_SIZE, ServerConfig, ServerError, TlsIdentity,
 };
+pub use launch_material::LaunchMaterial;
 pub use server::{BoundServer, bind, serve_blocking};
 pub use session::{CancelToken, SessionFactory, SessionHandler, SessionReply};
 

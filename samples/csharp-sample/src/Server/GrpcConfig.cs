@@ -80,6 +80,38 @@ internal sealed class AuthToken : IDisposable
         return new AuthToken(line.Slice(start, last - start + 1).ToArray());
     }
 
+    /// <summary>
+    /// Read a launch-material token block: ASCII-trim both ends, then require
+    /// a non-empty remainder of printable ASCII.
+    /// </summary>
+    public static AuthToken FromBlock(byte[] bytes)
+    {
+        int start = 0;
+        while (start < bytes.Length && IsAsciiWhitespace(bytes[start]))
+        {
+            start++;
+        }
+        int last = bytes.Length - 1;
+        while (last >= start && IsAsciiWhitespace(bytes[last]))
+        {
+            last--;
+        }
+        if (last < start)
+        {
+            throw new GrpcConfigException(
+                "the launch material token was empty after trimming");
+        }
+        for (int index = start; index <= last; index++)
+        {
+            if (bytes[index] < 0x20 || bytes[index] > 0x7E)
+            {
+                throw new GrpcConfigException(
+                    "the launch material token contains a non-printable byte");
+            }
+        }
+        return new AuthToken(bytes[start..(last + 1)]);
+    }
+
     /// <summary>Whether an <c>authorization</c> value presents this token.</summary>
     public bool Authorizes(string presented)
     {

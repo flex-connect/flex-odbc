@@ -14,6 +14,7 @@ path = "src/lib.rs"
 [dependencies]
 flex-odbc-proto = { path = "../flex-odbc-proto" }
 prost.workspace = true
+rustls.workspace = true
 rustls-pki-types.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = [
@@ -29,6 +30,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 rcgen = "0.14"
+rsa = { version = "0.9", features = ["getrandom"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

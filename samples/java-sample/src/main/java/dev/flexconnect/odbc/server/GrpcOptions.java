@@ -18,6 +18,7 @@ import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.Set;
 
 /** The parsed command line and the sample server glue. */
 public final class GrpcOptions {
@@ -26,7 +27,13 @@ public final class GrpcOptions {
     private static final String USAGE =
         "usage: java-sidecar --tls-cert <PEM> --tls-key <PEM>\n"
         + "           [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]\n"
+        + "           [--idle-timeout-ms <N>] [--principal <NAME>]\n"
+        + "       java-sidecar --launch-material-stdin [--bind <ADDR>]\n"
         + "           [--idle-timeout-ms <N>] [--principal <NAME>]";
+
+    private static final Set<String> VALUE_FLAGS = Set.of(
+        "--tls-cert", "--tls-key", "--client-ca", "--token-file",
+        "--bind", "--idle-timeout-ms", "--principal");
 
     private GrpcOptions() {
     }
@@ -39,7 +46,8 @@ public final class GrpcOptions {
         Path clientCa,
         Path tokenFile,
         long idleTimeoutMs,
-        String principal) {
+        String principal,
+        boolean launchMaterialStdin) {
     }
 
     /** Parse the flags. Throws {@link GrpcUsageException} on a usage error. */
@@ -51,10 +59,19 @@ public final class GrpcOptions {
         Path tokenFile = null;
         long idleTimeoutMs = GrpcConfig.DEFAULT_IDLE_TIMEOUT_MS;
         String principal = "sidecar";
+        boolean launchMaterialStdin = false;
 
         int index = 0;
         while (index < args.length) {
             String flag = args[index];
+            if ("--launch-material-stdin".equals(flag)) {
+                launchMaterialStdin = true;
+                index += 1;
+                continue;
+            }
+            if (!VALUE_FLAGS.contains(flag)) {
+                throw new GrpcUsageException("unknown flag: " + flag);
+            }
             if (index + 1 >= args.length) {
                 throw new GrpcUsageException(flag + " requires a value");
             }
@@ -96,15 +113,28 @@ public final class GrpcOptions {
             index += 2;
         }
 
-        if (tlsCert == null) {
-            throw new GrpcUsageException("--tls-cert is required");
-        }
-        if (tlsKey == null) {
-            throw new GrpcUsageException("--tls-key is required");
-        }
-        if (clientCa == null && tokenFile == null) {
-            throw new GrpcUsageException(
-                "at least one of --client-ca or --token-file is required");
+        if (launchMaterialStdin) {
+            String conflicting = tlsCert != null ? "--tls-cert"
+                : tlsKey != null ? "--tls-key"
+                : tokenFile != null ? "--token-file"
+                : clientCa != null ? "--client-ca"
+                : null;
+            if (conflicting != null) {
+                throw new GrpcUsageException(
+                    "--launch-material-stdin cannot be combined with "
+                    + conflicting);
+            }
+        } else {
+            if (tlsCert == null) {
+                throw new GrpcUsageException("--tls-cert is required");
+            }
+            if (tlsKey == null) {
+                throw new GrpcUsageException("--tls-key is required");
+            }
+            if (clientCa == null && tokenFile == null) {
+                throw new GrpcUsageException(
+                    "at least one of --client-ca or --token-file is required");
+            }
         }
 
         return new Options(
@@ -114,21 +144,35 @@ public final class GrpcOptions {
             clientCa,
             tokenFile,
             idleTimeoutMs,
-            principal);
+            principal,
+            launchMaterialStdin);
     }
 
     /** Serve the sample over gRPC until the process ends. */
     public static int run(String[] args, SessionFactory factory) {
+        LaunchMaterial material = null;
         try {
             Options options = parse(args);
-            byte[] certPem = readFile(options.tlsCert());
-            byte[] keyPem = readFile(options.tlsKey());
-            byte[] clientCaPem = options.clientCa() == null
-                ? null
-                : readFile(options.clientCa());
-            AuthToken token = options.tokenFile() == null
-                ? null
-                : AuthToken.fromFirstLine(readFile(options.tokenFile()));
+            byte[] certPem;
+            byte[] keyPem;
+            byte[] clientCaPem;
+            AuthToken token;
+            if (options.launchMaterialStdin()) {
+                material = LaunchMaterial.read(System.in);
+                certPem = material.certPem();
+                keyPem = material.keyPem();
+                clientCaPem = null;
+                token = material.token();
+            } else {
+                certPem = readFile(options.tlsCert());
+                keyPem = readFile(options.tlsKey());
+                clientCaPem = options.clientCa() == null
+                    ? null
+                    : readFile(options.clientCa());
+                token = options.tokenFile() == null
+                    ? null
+                    : AuthToken.fromFirstLine(readFile(options.tokenFile()));
+            }
 
             GrpcServerConfig config = new GrpcServerConfig(
                 options.bind(),
@@ -157,6 +201,10 @@ public final class GrpcOptions {
         } catch (RuntimeException ex) {
             System.err.println("java-sidecar: " + ex.getMessage());
             return 1;
+        } finally {
+            if (material != null) {
+                material.close();
+            }
         }
     }
 

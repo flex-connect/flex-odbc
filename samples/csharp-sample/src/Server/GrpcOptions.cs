@@ -15,6 +15,7 @@ internal sealed class GrpcOptions
 {
     private static readonly HashSet<string> KnownFlags = new(StringComparer.Ordinal)
     {
+        "--launch-material-stdin",
         "--tls-cert",
         "--tls-key",
         "--client-ca",
@@ -26,13 +27,19 @@ internal sealed class GrpcOptions
 
     public required IPEndPoint Bind { get; init; }
 
-    public required string TlsCertPath { get; init; }
+    public string? TlsCertPath { get; init; }
 
-    public required string TlsKeyPath { get; init; }
+    public string? TlsKeyPath { get; init; }
 
     public string? ClientCaPath { get; init; }
 
     public string? TokenFilePath { get; init; }
+
+    /// <summary>
+    /// When true the server reads the launch material from stdin and none of
+    /// the file flags is set.
+    /// </summary>
+    public bool LaunchMaterialStdin { get; init; }
 
     public long IdleTimeoutMs { get; init; }
 
@@ -47,6 +54,7 @@ internal sealed class GrpcOptions
         string? tlsKey = null;
         string? clientCa = null;
         string? tokenFile = null;
+        bool launchMaterialStdin = false;
         long idleTimeoutMs = (long)GrpcLimits.DefaultIdleTimeout.TotalMilliseconds;
         string principal = "sidecar";
 
@@ -57,6 +65,12 @@ internal sealed class GrpcOptions
             if (!KnownFlags.Contains(flag))
             {
                 throw new GrpcUsageException($"unknown flag: {flag}");
+            }
+            if (flag == "--launch-material-stdin")
+            {
+                launchMaterialStdin = true;
+                index++;
+                continue;
             }
             if (index + 1 >= args.Length)
             {
@@ -108,18 +122,34 @@ internal sealed class GrpcOptions
             index += 2;
         }
 
-        if (tlsCert is null)
+        if (launchMaterialStdin)
         {
-            throw new GrpcUsageException("--tls-cert is required");
+            string? conflicting = tlsCert is not null ? "--tls-cert"
+                : tlsKey is not null ? "--tls-key"
+                : tokenFile is not null ? "--token-file"
+                : clientCa is not null ? "--client-ca"
+                : null;
+            if (conflicting is not null)
+            {
+                throw new GrpcUsageException(
+                    $"--launch-material-stdin cannot be combined with {conflicting}");
+            }
         }
-        if (tlsKey is null)
+        else
         {
-            throw new GrpcUsageException("--tls-key is required");
-        }
-        if (clientCa is null && tokenFile is null)
-        {
-            throw new GrpcUsageException(
-                "at least one of --client-ca or --token-file is required");
+            if (tlsCert is null)
+            {
+                throw new GrpcUsageException("--tls-cert is required");
+            }
+            if (tlsKey is null)
+            {
+                throw new GrpcUsageException("--tls-key is required");
+            }
+            if (clientCa is null && tokenFile is null)
+            {
+                throw new GrpcUsageException(
+                    "at least one of --client-ca or --token-file is required");
+            }
         }
 
         return new GrpcOptions
@@ -129,6 +159,7 @@ internal sealed class GrpcOptions
             TlsKeyPath = tlsKey,
             ClientCaPath = clientCa,
             TokenFilePath = tokenFile,
+            LaunchMaterialStdin = launchMaterialStdin,
             IdleTimeoutMs = idleTimeoutMs,
             Principal = principal,
         };
@@ -150,22 +181,40 @@ internal static class GrpcMode
     public const string Usage =
         "usage: csharp-sidecar --tls-cert <PEM> --tls-key <PEM>\n"
         + "           [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]\n"
+        + "           [--idle-timeout-ms <N>] [--principal <NAME>]\n"
+        + "       csharp-sidecar --launch-material-stdin [--bind <ADDR>]\n"
         + "           [--idle-timeout-ms <N>] [--principal <NAME>]";
 
     public static int Run(string[] args)
     {
         GrpcServerConfig? config = null;
+        LaunchMaterial? material = null;
         try
         {
             GrpcOptions options = GrpcOptions.Parse(args);
-            byte[] certPem = ReadFile(options.TlsCertPath);
-            byte[] keyPem = ReadFile(options.TlsKeyPath);
-            byte[]? clientCaPem = options.ClientCaPath is null
-                ? null
-                : ReadFile(options.ClientCaPath);
-            AuthToken? token = options.TokenFilePath is null
-                ? null
-                : AuthToken.FromFirstLine(ReadFile(options.TokenFilePath));
+            byte[] certPem;
+            byte[] keyPem;
+            byte[]? clientCaPem;
+            AuthToken? token;
+            if (options.LaunchMaterialStdin)
+            {
+                material = LaunchMaterial.Read(Console.OpenStandardInput());
+                certPem = material.CertPem;
+                keyPem = material.KeyPem;
+                clientCaPem = null;
+                token = material.Token;
+            }
+            else
+            {
+                certPem = ReadFile(options.TlsCertPath!);
+                keyPem = ReadFile(options.TlsKeyPath!);
+                clientCaPem = options.ClientCaPath is null
+                    ? null
+                    : ReadFile(options.ClientCaPath);
+                token = options.TokenFilePath is null
+                    ? null
+                    : AuthToken.FromFirstLine(ReadFile(options.TokenFilePath));
+            }
 
             config = new GrpcServerConfig
             {
@@ -208,6 +257,7 @@ internal static class GrpcMode
         finally
         {
             config?.Dispose();
+            material?.Dispose();
         }
     }
 
