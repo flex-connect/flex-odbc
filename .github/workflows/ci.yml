@@ -25,8 +25,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A scheduled run shares `main` with every push, so grouping by ref alone
+  # let the next push cancel the nightly sweep. Group by event and never
+  # cancel a scheduled run; push and pull-request behaviour is unchanged.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -150,7 +153,10 @@ jobs:
 
       # The benchmark crate is outside the default gate; build and test it
       # explicitly (ADR 0016 decision 6). The perf measurement job is separate.
-      - name: Build and test the performance benchmark
+      # The mock run is a smoke test of the tool, not a measurement: 200 rows
+      # is two 100-row pages, enough to cross the paged-scan boundary without
+      # the tool's 1,000,000-row default.
+      - name: Build and test the benchmark tool
         run: |
           cargo build -p flex-odbc-perf
           cargo test -p flex-odbc-perf -- --test-threads=1

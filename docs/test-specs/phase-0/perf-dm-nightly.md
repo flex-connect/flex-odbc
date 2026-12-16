@@ -618,9 +618,10 @@ zero-or-negative baseline p95 → delta 0, `--enforce` exit 3, the baseline
 
 ## `scripts/perf.ps1`
 
-PowerShell 7, strict mode. The parameter block gains six parameters; the
-`-Target` `ValidateSet` is replaced by an explicit value check so an invalid
-target is a usage error (exit 2) rather than a parameter-binding error:
+PowerShell 7, strict mode. The parameter block gains the Driver Manager
+parameters and the mock scan bound; the `-Target` `ValidateSet` is replaced by
+an explicit value check so an invalid target is a usage error (exit 2) rather
+than a parameter-binding error:
 
 ```powershell
 param(
@@ -629,6 +630,7 @@ param(
     [string]$Out,
     [int]$Iterations = 30,
     [int]$Warmup = 5,
+    [int]$ScanRows,
     [string]$Target = "local",
     [string]$Sidecar = "java -jar samples/java-sample/target/java-sidecar.jar",
     [string]$SampleData,
@@ -651,6 +653,10 @@ param(
 - `-SampleData` default `<RepoRoot>/test-data`, exported as
   `$env:FLEX_ODBC_SAMPLE_DATA` only for `-Target java/h2`, including the
   `-Dm` form.
+- `-ScanRows` is valid only with `-Target mock` and must be at least 1; either
+  misuse is a usage error naming `-ScanRows`. When bound it is passed through
+  as `--scan-rows`, bounding the mock scan instead of the tool's 1000000-row
+  default.
 - `-Dll` defaults to `target\test-dll\debug\flex_odbc.dll` resolved against
   `$RepoRoot` when `-Dm`. It is resolved to an absolute path, assigned to
   `$env:FLEX_ODBC_DLL`, and written as the registered `Driver` value. `-Dll`,
@@ -658,7 +664,8 @@ param(
   with `-Dm`; each without `-Dm` is a usage error naming the parameter.
 - Invocations from `$RepoRoot`:
   - `-Target local`: `--local --iterations <N> --warmup <N> --out <Out>`.
-  - `-Target mock` without `-Dm`: `--target mock --library ...`.
+  - `-Target mock` without `-Dm`: `--target mock --library ...`, plus
+    `--scan-rows <N>` when `-ScanRows` is bound.
   - `-Target mock -Dm`: set `FLEX_ODBC_DLL`; `--target mock --dm --dsn <Dsn>
     ...`.
   - `-Target java/h2` without `-Dm`: export sample data;
@@ -669,6 +676,7 @@ param(
     `--environments` stays the tool default (4).
 - Usage errors (exit 2, stdout empty, stderr names the parameter):
   `-Enforce` without `-Compare`; `-Iterations < 1`; `-Warmup < 0`;
+  `-ScanRows < 1` or `-ScanRows` without `-Target mock`;
   `-Target java/h2` with an empty/whitespace-only `-Sidecar`; `-Dm` with
   `-Target local`; explicitly supplied `-Dll`, `-Dsn`, `-DriverName`,
   `-Provision`, or `-VerifyCleanup` without `-Dm`; `-Dm` with an empty `-Dsn`
@@ -764,7 +772,7 @@ driver registration or DSN.
 | `dm_report_round_trip` | unit | a mock DM report (`mode "mock"`, `target "mock"`, `transport "dm"`, machine tag `target`/`transport "dm"`/`dm_version`/`driver_registered`) serializes and deserializes; the JSON has exactly the required top-level keys plus optional `comparison`; a sidecar DM report adds `sidecar` and its tag member; a library/dll report has neither `dm_version` nor `driver_registered`; a local report has no `transport` |
 | `comparison_dm_fence` | unit | a DM mock current tag matches only an equal DM mock baseline; it mismatches a mock/`library` baseline, a local baseline, a sidecar DM baseline, a DM baseline with a different `dm_version`, and a DM baseline with `driver_registered` false; every mismatch has empty `phases` and `enforced_exit(..., true) == 0` |
 | `dm_missing_dll_env_is_an_error` | integration | spawning `--target mock --dm --dsn "flex-odbc-perf Test" --iterations 1 --warmup 0 --out <temp>` with `FLEX_ODBC_DLL` removed (and again empty) exits 1, the `--out` file does not exist, and stderr contains `FLEX_ODBC_DLL`; no sidecar child is started |
-| `perf_script_validation` | script | each misuse exits 2, writes nothing to stdout, and names the parameter on stderr: `-Provision` without `-Dm`; `-VerifyCleanup` without `-Dm`; `-Dm -Target local`; `-Dm` with an empty `-Dsn`; explicitly supplied `-Dsn x` without `-Dm`; `-Dll p` without `-Dm`; `-DriverName x` without `-Dm`; `-Enforce` without `-Compare`; `-Iterations 0`; `-Warmup -1`; `-Target bogus`; `-Target java/h2 -Sidecar ''`; a valid `-Target mock` (no `-Dm`) with `-Out <temp>` exits 0 and writes the report with `transport "library"` |
+| `perf_script_validation` | script | each misuse exits 2, writes nothing to stdout, and names the parameter on stderr: `-Provision` without `-Dm`; `-VerifyCleanup` without `-Dm`; `-Dm -Target local`; `-Dm` with an empty `-Dsn`; explicitly supplied `-Dsn x` without `-Dm`; `-Dll p` without `-Dm`; `-DriverName x` without `-Dm`; `-Enforce` without `-Compare`; `-Iterations 0`; `-Warmup -1`; `-ScanRows 5` without `-Target mock`; `-Target mock -ScanRows 0`; `-Target bogus`; `-Target java/h2 -Sidecar ''`; a valid `-Target mock` (no `-Dm`) with `-Out <temp>` and `-ScanRows 200` exits 0, writes the report with `transport "library"`, and both scan page phases report two page samples (200 rows at a 100-row page) |
 | `dm_mock_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\mock-dm.json` (elevated) exits 0; the file parses with `mode "mock"`, `target "mock"`, `transport "dm"`, the 16 phase names in order, `samples == iterations` for non-scan phases; the machine tag has a non-empty `dm_version` and `driver_registered == true`; `-VerifyCleanup` confirms the driver key, `ODBC Drivers` value, DSN key, and `ODBC Data Sources` value are gone; the stderr summary is captured |
 | `dm_java_h2_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup -Out target\perf\java-h2-dm.json` (elevated, jar built) exits 0; the file parses with `mode "sidecar"`, `target "sidecar"`, `transport "dm"`, the `--Sidecar` string, the 11 phase names in order, `samples == iterations`; the machine tag has the DM fields with `driver_registered == true`; cleanup verified |
 
