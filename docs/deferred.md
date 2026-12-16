@@ -1839,6 +1839,25 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Task queue (tooling)
 
+### 2026-12-16 — `test-flex-odbc` stalls in `spawn_child_probe` under the parallel gate — open
+- Found by: task-coder, while implementing `fix-test-gate-timeout-and-reaping`
+- Observed: the 4-way parallel `test.ps1` gate stalled in
+  `platform::tests::spawn_child_probe` for `test-flex-odbc`
+  (`cargo test -p flex-odbc`) until the new 900 s per-job bound killed it. The
+  same suite passes isolated (29 s) and in `gate.ps1 -Sequential`. Pre-existing
+  and unrelated to the timeout/reaping diff.
+- Expected: the suite completes under the parallel gate.
+- Needed: a future task should serialise or bound the probe child.
+
+### 2026-12-16 — `test-flex-odbc-server` cancel-metric assertion flakes under the parallel gate — open
+- Found by: task-coder, while implementing `fix-test-gate-timeout-and-reaping`
+- Observed: under the 4-way parallel `test.ps1` gate, `test-flex-odbc-server`
+  failed `cancel_trips_the_handler_token...` on its cancel-metric assertion; it
+  passes isolated and sequentially. Pre-existing and unrelated to the
+  timeout/reaping diff.
+- Expected: the cancel-metric assertion holds under the parallel gate.
+- Needed: a future task should loosen or bound the cancel-metric ordering.
+
 ### 2026-12-10 — First-run CI failure history has no open reproducible defect — resolved (2026-12-10, task `7-ci-first-run-failures`)
 - Found by: architect, while acting on the 2026-12-10 dev-flow analysis
 - Observed: the `7-dev-flow-timing` analysis recorded 20 `checks-failed`
