@@ -5831,11 +5831,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   no comparison, and no regression gate for now. When enabled, gate the
   small-query p95 phases and report the scan; match on OS/CPU/RAM only; start
   with a tolerance tighter than the provisional 50 % and relax it if false
-  alerts appear. A failed benchmark run already turns the job red, so email
-  notification for that needs only the GitHub account's notification address,
-  configured outside the repository. A regression alert additionally needs
-  the gate above; a workflow-sent mail would need a mail action (an Actions
-  allowlist entry) plus SMTP credentials.
+  alerts appear. A failed benchmark run already turns the job red; GitHub
+  sends scheduled-workflow notifications to the user who last modified the
+  cron lines, at that account's notification address, so delivery needs only
+  an account setting outside the repository. A regression alert additionally
+  needs the gate above; a workflow-sent mail would need a mail action (an
+  Actions allowlist entry) plus SMTP credentials.
 
 ### 2026-12-06 — Sample-job conformance quoting is not workspace-space-safe — resolved (2026-12-11, task `7-sample-conformance-quoting`)
 - Found by: reviewer, while restructuring the sample conformance CI jobs
