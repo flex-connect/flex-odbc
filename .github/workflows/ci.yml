@@ -188,10 +188,9 @@ jobs:
       # is two 100-row pages, enough to cross the paged-scan boundary without
       # the tool's 1,000,000-row default.
       - name: Build benchmark tool
-        run: cargo build -p flex-odbc-perf
-
-      - name: Test benchmark tool
-        run: cargo test -p flex-odbc-perf -- --test-threads=1
+        run: |
+          cargo build -p flex-odbc-perf
+          cargo test -p flex-odbc-perf -- --test-threads=1
 
       - name: Stage binaries
         shell: pwsh
