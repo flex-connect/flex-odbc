@@ -151,5 +151,6 @@
       "throughput_per_sec": 350.0910236661532
     }
   ],
-  "tolerance_percent": 25.0
+  "tolerance_percent": 30.0
 }
+

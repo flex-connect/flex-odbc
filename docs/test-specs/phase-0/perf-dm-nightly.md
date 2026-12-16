@@ -817,7 +817,7 @@ driver registration or DSN.
 | `perf_script_validation` | script | each misuse exits 2, writes nothing to stdout, and names the parameter on stderr: `-Provision` without `-Dm`; `-VerifyCleanup` without `-Dm`; `-Dm -Target local`; `-Dm` with an empty `-Dsn`; explicitly supplied `-Dsn x` without `-Dm`; `-Dll p` without `-Dm`; `-DriverName x` without `-Dm`; `-Enforce` without `-Compare`; `-RequireMatch` without `-Compare`; `-Iterations 0`; `-Warmup -1`; `-ScanRows 5` without `-Target mock`; `-Target mock -ScanRows 0`; `-Target bogus`; `-Target java/h2 -Sidecar ''`; a valid `-Target mock` (no `-Dm`) with `-Out <temp>` and `-ScanRows 200` exits 0, writes the report with `transport "library"`, and both scan page phases report two page samples (200 rows at a 100-row page) |
 | `perf_script_require_match` | script | a mock run compared with `-RequireMatch` against the checked-in Java/H2 baseline (a different machine tag) exits 4, the report's `comparison.matched` is false with no compared phases, and stderr names the file with no matching entry; a mock run compared with `-RequireMatch` against a baseline recorded on this machine exits 0 with `matched` true |
 | `comparison_normalizes_by_the_calibrator` | unit | with a calibrator, a machine 1.6x slower with the same ratios reports every phase at a 0% delta and no regression; a phase 40% slower relative to the calibrator reports a 40% delta and exits 3 under `--enforce`; the calibrator is recorded as `calibrator` with `scale`, is not a compared phase, and a sub-floor phase stays ungated; a run or baseline missing the calibrator is a runtime error naming the side |
-| `dm_baselines_are_valid` | unit | both checked-in baselines parse; each carries tolerance 25.0, the target's phase count (16 mock / 11 sidecar), the target's `env.parallel` calibrator phase, at least one phase at or above the gate floor, `target`/`transport "dm"`/`driver_registered true`/a non-empty `dm_version` |
+| `dm_baselines_are_valid` | unit | both checked-in baselines parse; each carries tolerance 30.0, the target's phase count (16 mock / 11 sidecar), the target's `env.parallel` calibrator phase, at least one phase at or above the gate floor, `target`/`transport "dm"`/`driver_registered true`/a non-empty `dm_version` |
 | `dm_mock_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\mock-dm.json` (elevated) exits 0; the file parses with `mode "mock"`, `target "mock"`, `transport "dm"`, the 16 phase names in order, `samples == iterations` for non-scan phases; the machine tag has a non-empty `dm_version` and `driver_registered == true`; `-VerifyCleanup` confirms the driver key, `ODBC Drivers` value, DSN key, and `ODBC Data Sources` value are gone; the stderr summary is captured |
 | `dm_java_h2_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup -Out target\perf\java-h2-dm.json` (elevated, jar built) exits 0; the file parses with `mode "sidecar"`, `target "sidecar"`, `transport "dm"`, the `--Sidecar` string, the 11 phase names in order, `samples == iterations`; the machine tag has the DM fields with `driver_registered == true`; cleanup verified |
 
@@ -1001,13 +1001,16 @@ baseline, report-only" outcome above; everything else in this spec still holds.
   p99 on one runner. The gated set is the RPC and page-level phases at and
   above the floor; the handshake, single-row `getdata`/`bindcol`, and per-call
   scan phases stay report-only.
-- **Tolerance and sample count.** The tolerance lives in the baseline file.
-  Each nightly run uses `-Iterations 200`, so the gated p95 is the 190th of 200
-  samples rather than the second-highest of 30; the scan phases keep their
-  page-level samples and ignore `--iterations`. The tolerance starts tighter
-  than the §4 provisional 50%, from the spread observed between matched runs.
-  It is adjusted as an owner decision when matched runs show the spread; a
-  false alert is a tolerance change, never a silenced comparison.
+- **Tolerance and sample count.** The tolerance lives in the baseline file and
+  starts at 30%, tighter than the §4 provisional 50%. The 2026-12-16
+  validation run landed on the baseline's own CPU model yet ran 15–25% faster
+  (scale 0.85 mock, 0.75 sidecar), and its largest gated normalized delta was
+  17.7%; 30% leaves headroom without silencing real regressions. Each nightly
+  run uses `-Iterations 200`, so the gated p95 is the 190th of 200 samples
+  rather than the second-highest of 30; the scan phases keep their page-level
+  samples and ignore `--iterations`. It is adjusted as an owner decision when
+  matched runs show the spread; a false alert is a tolerance change, never a
+  silenced comparison.
 - **Capture and refresh.** Both targets run in one job, so one dispatch
   produces both candidate reports:
 

@@ -842,7 +842,7 @@ mod tests {
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
             let baseline = parse_baseline(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
-            assert_eq!(baseline.tolerance_percent, 25.0, "{name} tolerance");
+            assert_eq!(baseline.tolerance_percent, 30.0, "{name} tolerance");
             assert_eq!(baseline.phases.len(), phases, "{name} phase count");
             assert!(
                 baseline.phases.iter().any(|phase| phase.name == calibrator),
@@ -1248,3 +1248,4 @@ mod tests {
         assert_eq!(parsed.tolerance_percent, 50.0);
     }
 }
+

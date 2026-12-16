@@ -245,8 +245,11 @@ nightly job in §5 and the "DM numbers are not gated" rule in §4.
   entry and SMTP credentials, which this public repository does not hold.
 - The job stays non-required; it does not block a pull request. Promotion to a
   required check still needs the §5 evidence rule.
-- The tolerance starts tighter than the §4 provisional 50% and is adjusted
-  from the spread of matched runs, as an owner decision.
+- The tolerance starts at 30% p95, tighter than the §4 provisional 50%. The
+  2026-12-16 validation run landed on the baseline's own CPU model yet ran
+  15–25% faster, and its largest gated normalized delta was 17.7%, so 30%
+  leaves headroom without silencing real regressions. It is adjusted from the
+  spread of matched runs as an owner decision.
 
 ## Consequences
 
