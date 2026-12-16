@@ -12,10 +12,11 @@
 //! approximate-to-exact numeric, binary values, the `SQL_C_NUMERIC`
 //! `SQL_NUMERIC_STRUCT` source for every pair its C-to-SQL table defines, and
 //! the `SQL_C_GUID` `SQLGUID` source for the six character targets and
-//! `SQL_GUID`. The interval types and the single-field interval targets stay
-//! deferred. The C source family selects the governing C-to-SQL table: an
-//! undefined pair is `07006` and a defined-but-deferred pair is `HYC00`, both
-//! before any value or length state.
+//! `SQL_GUID`. The interval C sources (`SQL_C_INTERVAL_*`) decode the 28-byte
+//! `SQL_INTERVAL_STRUCT` and convert to the character, single-field exact
+//! numeric, and same-class interval targets. The C source family selects the
+//! governing C-to-SQL table: an undefined pair is `07006` and a
+//! defined-but-deferred pair is `HYC00`, both before any value or length state.
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,6 +28,7 @@ use flex_odbc_proto::{
 
 use super::ConvertError;
 use super::guid;
+use super::interval::interval_type;
 use super::types::{
     SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DATE, SQL_C_DOUBLE,
     SQL_C_FLOAT, SQL_C_GUID, SQL_C_LONG, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SHORT, SQL_C_SLONG,
@@ -133,6 +135,41 @@ struct DecodedNumeric {
     scale: i32,
 }
 
+/// The byte length of the C `SQL_INTERVAL_STRUCT`.
+const INTERVAL_STRUCT_LEN: usize = 28;
+
+/// A decoded `SQL_C_INTERVAL_*` value. The governing C `ValueType` decides the
+/// class, the fields, and the leading slot; the structure's own `interval_type`
+/// field is ignored (C Interval Structure page). The five slots are the union's
+/// semantic slots: year/day, month/hour, minute, second, and nanoseconds.
+#[derive(Clone, Copy, Debug)]
+struct IntervalInput {
+    value_type: SQLSMALLINT,
+    /// `SQL_FALSE` (0) is positive; any other value is negative. The slot
+    /// magnitudes stay unsigned.
+    sign: i16,
+    slots: [u32; 5],
+}
+
+/// The two interval classes. A C source reaches only its own class's SQL
+/// interval targets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntervalClass {
+    YearMonth,
+    DayTime,
+}
+
+/// One semantic interval field.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntervalField {
+    Year,
+    Month,
+    Day,
+    Hour,
+    Minute,
+    Second,
+}
+
 /// One C buffer read from the application, before SQL-type conversion.
 enum InputValue {
     Integer(i64),
@@ -145,6 +182,9 @@ enum InputValue {
     Timestamp(TimestampValue),
     Binary(Vec<u8>),
     Numeric(NumericInput),
+    /// A `SQL_C_INTERVAL_*` value decoded from the 28-byte
+    /// `SQL_INTERVAL_STRUCT`.
+    Interval(IntervalInput),
     /// A `SQL_C_GUID` value in canonical wire byte order (the `SQLGUID`
     /// struct's leading fields reordered big-endian).
     Guid([u8; 16]),
@@ -320,9 +360,10 @@ fn pair_is_defined(source: SourceFamily, target: TargetFamily) -> bool {
                 | TargetFamily::Timestamp
         ),
         // An interval source reaches an exact numeric target only when the C
-        // interval is a single field (footnote [b]); the caller applies that
-        // boundary before this predicate. An approximate target is never in
-        // either interval table.
+        // interval is a single field (footnote [b]) and a SQL interval target
+        // only when it is in the same class; the caller applies both boundaries
+        // before this predicate. An approximate target is never in either
+        // interval table.
         SourceFamily::Interval => {
             matches!(target, TargetFamily::Character | TargetFamily::Interval)
         }
@@ -337,7 +378,10 @@ fn pair_is_deferred(source: SourceFamily, target: TargetFamily) -> bool {
         // single-field interval target, whose cross-family pair the caller
         // narrows to `TargetFamily::Interval`.
         SourceFamily::Numeric => target == TargetFamily::Interval,
-        SourceFamily::Interval | SourceFamily::Default => true,
+        // The interval C sources convert to their defined targets; only
+        // `SQL_C_DEFAULT` and the identifiers the bind gate let through stay
+        // deferred.
+        SourceFamily::Default => true,
         SourceFamily::Character => target == TargetFamily::Interval,
         SourceFamily::ExactNumeric => target == TargetFamily::Interval,
         _ => false,
@@ -352,13 +396,18 @@ fn check_pair(value_type: SQLSMALLINT, parameter_type: SQLSMALLINT) -> Result<()
     // A single-field interval boundary decides the cross-family pairs: an
     // exact or numeric source reaches only a single-field interval target, and
     // an interval C source reaches an exact numeric target only when the C
-    // interval structure is single-field.
+    // interval structure is single-field. The two interval tables are
+    // class-local, so an interval source reaches only a target in its class.
     let defined = match (source, target) {
         (SourceFamily::ExactNumeric | SourceFamily::Numeric, TargetFamily::Interval) => {
             is_single_field_interval_sql_type(parameter_type)
         }
         (SourceFamily::Interval, TargetFamily::ExactNumeric) => {
             is_single_field_interval_c_type(value_type)
+        }
+        (SourceFamily::Interval, TargetFamily::Interval) => {
+            interval_class(value_type).is_some()
+                && interval_class(value_type) == interval_class(parameter_type)
         }
         _ => pair_is_defined(source, target),
     };
@@ -710,6 +759,18 @@ unsafe fn input_from_bytes(
                 source_scale: binding.source_scale,
             })
         }
+        // The ODBC 3 interval C identifiers are the 101..=113 block; the
+        // assembled buffer is the 28-byte `SQL_INTERVAL_STRUCT`.
+        101..=113 => {
+            if bytes.len() < INTERVAL_STRUCT_LEN {
+                return Err(ConvertError::invalid_length(
+                    "a data-at-execution interval value is shorter than SQL_INTERVAL_STRUCT",
+                ));
+            }
+            let mut raw = [0u8; INTERVAL_STRUCT_LEN];
+            raw.copy_from_slice(&bytes[..INTERVAL_STRUCT_LEN]);
+            InputValue::Interval(decode_interval(&raw, binding.value_type))
+        }
         other => {
             return Err(ConvertError::unsupported(format!(
                 "parameter C type {other} is not implemented"
@@ -724,6 +785,273 @@ unsafe fn input_from_bytes(
 fn canonical_sqlguid(raw: [u8; 16]) -> Result<[u8; 16], ConvertError> {
     guid::sqlguid_bytes(&raw)
         .ok_or_else(|| ConvertError::invalid_length("a SQLGUID value must be exactly 16 bytes"))
+}
+
+/// Decode the 28-byte `SQL_INTERVAL_STRUCT`: a 4-byte little-endian interval
+/// type, a 2-byte little-endian sign, two bytes of padding, and the five 4-byte
+/// little-endian semantic slots at offsets 8, 12, 16, 20, and 24. The interval
+/// type field is ignored; the governing C `ValueType` is carried instead.
+fn decode_interval(bytes: &[u8; INTERVAL_STRUCT_LEN], value_type: SQLSMALLINT) -> IntervalInput {
+    let sign = i16::from_le_bytes([bytes[4], bytes[5]]);
+    let mut slots = [0u32; 5];
+    for (index, slot) in slots.iter_mut().enumerate() {
+        let offset = 8 + index * 4;
+        *slot = u32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]);
+    }
+    IntervalInput {
+        value_type,
+        sign,
+        slots,
+    }
+}
+
+/// The interval class an interval C or SQL identifier names.
+fn interval_class(identifier: SQLSMALLINT) -> Option<IntervalClass> {
+    match interval_type(identifier)? {
+        // SQL_IS_YEAR, SQL_IS_MONTH, SQL_IS_YEAR_TO_MONTH.
+        1 | 2 | 7 => Some(IntervalClass::YearMonth),
+        // SQL_IS_DAY through SQL_IS_MINUTE_TO_SECOND.
+        3..=6 | 8..=13 => Some(IntervalClass::DayTime),
+        _ => None,
+    }
+}
+
+/// The ordered semantic fields an interval identifier carries.
+fn interval_fields(identifier: SQLSMALLINT) -> Option<&'static [IntervalField]> {
+    use IntervalField::{Day, Hour, Minute, Month, Second, Year};
+    Some(match interval_type(identifier)? {
+        1 => &[Year],
+        2 => &[Month],
+        3 => &[Day],
+        4 => &[Hour],
+        5 => &[Minute],
+        6 => &[Second],
+        7 => &[Year, Month],
+        8 => &[Day, Hour],
+        9 => &[Day, Hour, Minute],
+        10 => &[Day, Hour, Minute, Second],
+        11 => &[Hour, Minute],
+        12 => &[Hour, Minute, Second],
+        13 => &[Minute, Second],
+        _ => return None,
+    })
+}
+
+/// The union slot a semantic field occupies.
+fn interval_slot(field: IntervalField) -> usize {
+    match field {
+        IntervalField::Year | IntervalField::Day => 0,
+        IntervalField::Month | IntervalField::Hour => 1,
+        IntervalField::Minute => 2,
+        IntervalField::Second => 3,
+    }
+}
+
+/// The separator between two adjacent interval fields: `-` between year and
+/// month, a space at the day/hour boundary, and `:` between the time fields.
+fn interval_separator(previous: IntervalField, next: IntervalField) -> char {
+    match (previous, next) {
+        (IntervalField::Year, IntervalField::Month) => '-',
+        (IntervalField::Day, IntervalField::Hour) => ' ',
+        _ => ':',
+    }
+}
+
+/// Render an interval's value form: the leading field in its natural digits,
+/// every trailing field two digits, the type's field separators, and a `.`
+/// before the seconds fraction at `seconds_precision` digits. A nonzero sign
+/// prefixes `-`. The reference defines this form for character-to-C only, so
+/// the C-to-character text is the host's convention.
+fn render_interval(
+    fields: &[IntervalField],
+    sign: i16,
+    slots: &[u32; 5],
+    seconds_precision: usize,
+) -> String {
+    let mut text = String::new();
+    if sign != 0 {
+        text.push('-');
+    }
+    let mut previous = None;
+    for (index, &field) in fields.iter().enumerate() {
+        if let Some(previous) = previous {
+            text.push(interval_separator(previous, field));
+        }
+        let value = slots[interval_slot(field)];
+        if index == 0 {
+            text.push_str(&value.to_string());
+        } else {
+            text.push_str(&format!("{value:02}"));
+        }
+        previous = Some(field);
+    }
+    if fields.contains(&IntervalField::Second) && seconds_precision > 0 {
+        text.push('.');
+        let fraction = slots[4] % 1_000_000_000;
+        let digits = format!("{fraction:09}");
+        text.push_str(&digits[..seconds_precision]);
+    }
+    text
+}
+
+/// The character display length the Interval Data Type Length rules fix at the
+/// default leading precision 2 and seconds precision 6.
+fn interval_display_length(identifier: SQLSMALLINT) -> Option<usize> {
+    let fields = interval_fields(identifier)?;
+    let mut length = 2;
+    for _ in fields.iter().skip(1) {
+        length += 2 + 1;
+    }
+    if fields.contains(&IntervalField::Second) {
+        length += 1 + 6;
+    }
+    Some(length)
+}
+
+/// Convert an interval C value to a character target. The character row tests
+/// the target column length against the interval type's display length; the
+/// length formula does not reserve the sign, so a negative value needs one more
+/// column position. ANSI counts bytes and wide counts characters, and the
+/// interval text is ASCII, so the two counts coincide.
+fn interval_character_target(
+    interval: IntervalInput,
+    binding: &ParameterBinding,
+) -> Result<value::Kind, ConvertError> {
+    let fields = interval_fields(interval.value_type)
+        .ok_or_else(|| ConvertError::restricted("the C type is not an interval"))?;
+    let text = render_interval(fields, interval.sign, &interval.slots, 6);
+    let display = interval_display_length(interval.value_type)
+        .ok_or_else(|| ConvertError::restricted("the C type is not an interval"))?;
+    let required = display + usize::from(interval.sign != 0);
+    let limit = binding.column_size;
+    if limit < required as SQLLEN {
+        return Err(ConvertError::right_truncation(format!(
+            "interval text is {required} characters but the column holds {limit}"
+        )));
+    }
+    Ok(value::Kind::Text(text))
+}
+
+/// The leading field of a single-field interval C value as a signed integer.
+/// The `SECOND` fraction is dropped: the exact numeric row defines only
+/// whole-digit truncation (`22003`).
+fn interval_leading_integer(interval: IntervalInput) -> Result<i64, ConvertError> {
+    if !is_single_field_interval_c_type(interval.value_type) {
+        return Err(ConvertError::restricted(
+            "only a single-field interval C value binds to an exact numeric parameter",
+        ));
+    }
+    let field = interval_fields(interval.value_type)
+        .and_then(|fields| fields.first().copied())
+        .ok_or_else(|| ConvertError::restricted("the C type is not an interval"))?;
+    let magnitude = i64::from(interval.slots[interval_slot(field)]);
+    Ok(if interval.sign != 0 {
+        -magnitude
+    } else {
+        magnitude
+    })
+}
+
+/// Convert an interval C value to a same-class interval SQL target. A source
+/// field the target does not carry, a leading field beyond the target's leading
+/// precision (the default 2), or a seconds fraction beyond the target's seconds
+/// precision (the default 6) is a truncated field (`22015`).
+///
+/// The wire has no interval value variant, so the converted value is carried
+/// host-locally as its rendered literal text; the `Parameter`'s SQL type still
+/// identifies the interval.
+fn interval_target(
+    input: &InputValue,
+    binding: &ParameterBinding,
+) -> Result<value::Kind, ConvertError> {
+    let InputValue::Interval(interval) = input else {
+        return Err(ConvertError::restricted(
+            "only interval C data can bind to an interval parameter",
+        ));
+    };
+    let source_fields = interval_fields(interval.value_type)
+        .ok_or_else(|| ConvertError::restricted("the C type is not an interval"))?;
+    let target_fields = interval_fields(binding.parameter_type)
+        .ok_or_else(|| ConvertError::restricted("the SQL type is not an interval"))?;
+    // The pair check already confined the target to the source's class.
+    if source_fields
+        .iter()
+        .any(|field| !target_fields.contains(field))
+    {
+        return Err(interval_truncation(
+            "an interval field is truncated by the target",
+        ));
+    }
+
+    // A widening target carries fields the source type does not; those slots
+    // are not part of the source value and are rendered as zero.
+    let mut slots = interval.slots;
+    for field in target_fields {
+        if !source_fields.contains(field) {
+            slots[interval_slot(*field)] = 0;
+        }
+    }
+    if !source_fields.contains(&IntervalField::Second) {
+        slots[4] = 0;
+    }
+
+    let leading = slots[interval_slot(target_fields[0])];
+    if leading >= 100 {
+        return Err(interval_truncation(
+            "the leading field exceeds the target's leading precision",
+        ));
+    }
+
+    let seconds_precision = if target_fields.contains(&IntervalField::Second) {
+        interval_seconds_precision(binding.decimal_digits)
+    } else {
+        0
+    };
+    if interval_fraction_truncated(slots[4], seconds_precision) {
+        return Err(interval_truncation(
+            "the seconds fraction is truncated by the target",
+        ));
+    }
+
+    Ok(value::Kind::Text(render_interval(
+        target_fields,
+        interval.sign,
+        &slots,
+        seconds_precision,
+    )))
+}
+
+/// The target's seconds precision: `DecimalDigits` when set, else the default
+/// 6. The host's APD stores no separate "unset" marker, so zero is the default.
+fn interval_seconds_precision(decimal_digits: SQLLEN) -> usize {
+    if decimal_digits > 0 {
+        usize::try_from(decimal_digits).unwrap_or(9)
+    } else {
+        6
+    }
+}
+
+/// Whether a fraction's nanoseconds have digits below `precision` fractional
+/// digits.
+fn interval_fraction_truncated(fraction: u32, precision: usize) -> bool {
+    if precision >= 9 {
+        return false;
+    }
+    let unit = 10u32.pow((9 - precision) as u32);
+    fraction % unit != 0
+}
+
+/// A truncated interval field (`22015`).
+fn interval_truncation(message: impl Into<String>) -> ConvertError {
+    ConvertError {
+        sql_state: "22015",
+        message: message.into(),
+    }
 }
 
 /// Read one fixed-width C value from an assembled chunk buffer.
@@ -890,6 +1218,18 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
                 bytes,
                 source_scale: binding.source_scale,
             })
+        }
+        // The length/indicator and `BufferLength` are ignored: the driver
+        // assumes the buffer is the C type's size, so the full 28-byte
+        // `SQL_INTERVAL_STRUCT` is read whatever the indicator says.
+        101..=113 => {
+            let mut bytes = [0u8; INTERVAL_STRUCT_LEN];
+            // SAFETY: the binding contract keeps a SQL_INTERVAL_STRUCT readable
+            // for its 28 bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(pointer, bytes.as_mut_ptr(), INTERVAL_STRUCT_LEN);
+            }
+            InputValue::Interval(decode_interval(&bytes, binding.value_type))
         }
         other => {
             return Err(ConvertError::unsupported(format!(
@@ -1111,6 +1451,7 @@ fn convert(
                 TargetFamily::Date => temporal_date_target(input, binding)?,
                 TargetFamily::Time => temporal_time_target(input, binding)?,
                 TargetFamily::Timestamp => temporal_timestamp_target(input, binding)?,
+                TargetFamily::Interval => interval_target(&input, binding)?,
                 // The family check already rejected every other target.
                 _ => {
                     return Err(ConvertError::unsupported(format!(
@@ -1201,6 +1542,11 @@ fn character_target(
     input: &InputValue,
     binding: &ParameterBinding,
 ) -> Result<value::Kind, ConvertError> {
+    // The interval character row tests the column against the type's display
+    // length, not the rendered text's length, so it renders separately.
+    if let InputValue::Interval(interval) = input {
+        return interval_character_target(*interval, binding);
+    }
     match input {
         InputValue::Date(date) => {
             if !valid_date(date) {
@@ -2022,6 +2368,11 @@ fn text_form(input: &InputValue) -> Result<String, ConvertError> {
                 "a GUID value is rendered by the GUID target path",
             ));
         }
+        InputValue::Interval(_) => {
+            return Err(ConvertError::restricted(
+                "an interval value is rendered by the interval target path",
+            ));
+        }
     })
 }
 
@@ -2060,6 +2411,11 @@ fn integer_target(input: InputValue, sql_type: SQLSMALLINT) -> Result<i64, Conve
         // Character to exact numeric is `22001` for either fractional
         // truncation or a whole-digit loss, and `22018` for a non-literal.
         InputValue::Text(text) => text_in_target(&text, sql_type),
+        // A single-field interval's leading field is the value; its sign is
+        // carried separately and a `SECOND` fraction is dropped.
+        InputValue::Interval(interval) => {
+            integer_in_target(interval_leading_integer(interval)?, sql_type)
+        }
         InputValue::Date(_)
         | InputValue::Time(_)
         | InputValue::Timestamp(_)
@@ -2159,7 +2515,8 @@ fn double_target(input: InputValue, sql_type: SQLSMALLINT) -> Result<f64, Conver
         | InputValue::Timestamp(_)
         | InputValue::Numeric(_)
         | InputValue::Binary(_)
-        | InputValue::Guid(_) => {
+        | InputValue::Guid(_)
+        | InputValue::Interval(_) => {
             return Err(ConvertError::restricted(
                 "only a numeric or character C value can bind to an approximate parameter",
             ));
@@ -2190,7 +2547,8 @@ fn bit_target(input: InputValue) -> Result<bool, ConvertError> {
         | InputValue::Timestamp(_)
         | InputValue::Numeric(_)
         | InputValue::Binary(_)
-        | InputValue::Guid(_) => Err(ConvertError::restricted(
+        | InputValue::Guid(_)
+        | InputValue::Interval(_) => Err(ConvertError::restricted(
             "only a numeric or character C value can bind to a bit parameter",
         )),
     }
@@ -2235,6 +2593,9 @@ fn decimal_target(
         // diagnostic; only a whole-digit loss or an out-of-range value is
         // `22003`.
         InputValue::Double(double) => return decimal_from_double(double, binding, scale),
+        // A single-field interval's leading field is the value; its sign is
+        // carried separately and a `SECOND` fraction is dropped.
+        InputValue::Interval(interval) => interval_leading_integer(interval)?,
         InputValue::Date(_)
         | InputValue::Time(_)
         | InputValue::Timestamp(_)
@@ -3256,16 +3617,13 @@ mod tests {
 
     #[test]
     fn unsupported_c_types_and_data_at_execution_are_unimplemented() {
-        // A single-field interval C source is a defined pair this slice still
+        // `SQL_C_DEFAULT` is a known C type whose conversion this slice still
         // defers.
-        let mut interval = [0u8; 28];
-        let mut indicator: SQLLEN = interval.len() as SQLLEN;
-        let apd = byte_binding(
-            &mut interval,
-            &mut indicator,
-            super::super::types::SQL_C_INTERVAL_YEAR,
-            SQL_INTEGER,
-        );
+        let mut value: i32 = 7;
+        let mut indicator: SQLLEN = 0;
+        let mut apd = binding(super::super::types::SQL_C_DEFAULT, SQL_INTEGER);
+        apd.value = (&mut value as *mut i32) as usize;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
         assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
 
         let mut data_at_exec: SQLLEN = SQL_DATA_AT_EXEC;
