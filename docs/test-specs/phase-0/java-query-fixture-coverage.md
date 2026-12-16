@@ -166,9 +166,9 @@ select '<literal of exactly 300 lowercase chars = "abcdefghij" repeated 30 times
 4. **Paging.** The seam's `PagePolicy.pageSize` pages two rows: `maxRows = 2`
    is honored, a larger ask is clamped to 2, and a smaller non-zero ask is
    honored. `many_rows` therefore drains 74 seam pages (73 x 2 + 1) before the
-   wire layer would re-page at `PAGE_SIZE = 100`. The test asserts the full
-   147-row collection and the ordered sequence, never a 100/47 wire split; the
-   100/47 split belongs to the harness query tier.
+   wire layer pages at `PAGE_SIZE = 500` (all 147 rows fit one wire page). The
+   test asserts the full 147-row collection and the ordered sequence, never a
+   wire split; the harness query tier owns the wire paging.
 5. **Unicode source is ASCII-safe.** `café` and `😀` are built from `char`
    constants (`"caf" + (char) 0x00E9`, and the `0xD83D`/`0xDE00` surrogate
    pair), so the source file stays pure ASCII and compiles under any platform

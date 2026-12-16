@@ -231,7 +231,7 @@ ASCII; a non-ASCII `char` case is a load error and must use `execAs: wchar`.
 - `unicode_wchar` — tagged `# readAs: wchar` and `# execAs: wchar`: `N'café'`
   and the surrogate-pair emoji `N'😀'` read as `SQL_C_WCHAR`.
 - `many_rows` — a deterministic three-way cross join of 3 customers × 7 orders ×
-  7 orders (147 ordered rows), so the host paginates past `PAGE_SIZE = 100`.
+  7 orders (147 ordered rows), within one `PAGE_SIZE = 500` page.
 - `empty_result` — a real three-column schema with zero rows
   (`... where 1 = 0`).
 - `customer_lookup_by_id` — the parameterized fixture: one input binding
@@ -273,7 +273,7 @@ rather than emitting them. The rows below the header remain generated.
 | `scalar_edge_values`, `empty_result` | `SQLFetch` then `SQLGetData` | `SQL_SUCCESS` | n/a | NULL cell → indicator `SQL_NULL_DATA`; empty text is `""` |
 | `wide_text` | `SQLGetData(SQL_C_CHAR)` | `SQL_SUCCESS_WITH_INFO` then `SQL_SUCCESS` | 01004 on the non-final part | assembled text is 300 bytes; accented text matches |
 | `unicode_wchar` | `SQLGetData(SQL_C_WCHAR)` | `SQL_SUCCESS` | n/a | UTF-16LE accented and emoji text match |
-| `many_rows` | `SQLFetch` / page fetch | `SQL_SUCCESS` then `SQL_NO_DATA` | n/a | 147 ordered rows across two pages |
+| `many_rows` | `SQLFetch` / page fetch | `SQL_SUCCESS` then `SQL_NO_DATA` | n/a | 147 ordered rows in one page |
 | `empty_result` | `SQLFetch` | `SQL_NO_DATA` | n/a | zero rows after three described columns |
 | all | `compare_query_rows` | `Ok` | n/a | NULL-aware, numeric/boolean normalized |
 
@@ -292,7 +292,7 @@ rather than emitting them. The rows below the header remain generated.
 - Case classification: these are query fixtures, not `ScenarioDefinition`s, so
   there are no `replay`/`portability` values. All nine cases are **golden**:
   the mock must mirror `GOLDEN_CASES` for every one, including metadata, NULL
-  cells, `readAs: wchar`, `execAs: wchar`, the 147-row pagination, and the
+  cells, `readAs: wchar`, `execAs: wchar`, the 147-row result, and the
   parameterized row. `golden_queries_against_the_mock` stays RED until that
   mirror lands — that is the expected test-first state. The portable-SQL
   rewrite is `query-fixture-portable-sql.md`.
@@ -324,10 +324,9 @@ rather than emitting them. The rows below the header remain generated.
   matrix, so they do not execute `customer_lookup_by_id`. The Java sample runs
   the full `--queries` wave, the mock tier, and the host tier with the mock are
   the full-matrix acceptance.
-- Mock `max_rows` (coder): for `many_rows` the mock must bound the first
-  execute page at the requested `max_rows` (100 of 147 rows, `has_more`), so
-  the host actually paginates across two pages instead of receiving all 147 at
-  once.
+- Mock `max_rows` (coder): for `many_rows` the mock bounds the first execute
+  page at the requested `max_rows`; at `PAGE_SIZE = 500` all 147 rows arrive in
+  one page (`has_more: false`), so the host sends no `fetch`.
 - `--dm` tier: it consumes the checked-in v2 document and now iterates the
   matrix, so it must skip or handle every case whose expected rows contain a
   NULL cell (`scalar_edge_values` today) rather than error. It is not the
