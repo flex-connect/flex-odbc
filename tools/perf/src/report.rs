@@ -1248,4 +1248,3 @@ mod tests {
         assert_eq!(parsed.tolerance_percent, 50.0);
     }
 }
-
