@@ -4,11 +4,12 @@ Current state (2026-12-15): first audit run complete. Counts: **0 carried open,
 0 closed this run, 5 new, 0 disputed, 0 needs-measurement, 0 rejected, 0
 withdrawn.** Cumulative: 5 findings (M1–M5), all low, all open.
 
-- Audit date: 2026-12-15. `main` commit: `1033d445`. Audit branch:
-  `feat/memory-audit-workflow` (HEAD `fb4a747b`; the tree differs from the base
-  only in docs/tooling — `.claude/`, `docs/conversion-matrix.md`,
-  `scripts/audit.ps1` — so every `sdk/`, `crates/`, `proto/` cite below is the
-  base-commit code).
+- Audit date: 2026-12-15. The audit ran on `main` at `1033d445`; this PR
+  re-verifies every cite on `83678cfd` (current `main`). Only
+  `sdk/src/odbc/convert/parameter.rs` moved between the two commits (#705), so
+  M1's line references are updated; every other cited file is unchanged.
+- Audit branch: `feat/memory-audit-20261215` (audit commit `da5344cf`); the
+  workflow tooling landed separately as #706.
 - Inputs: `docs/memory/memory-map.md` (memory-cartographer) and
   `docs/memory/memory-review.md` (memory-evaluator) are git-ignored snapshots;
   this file is the tracked deliverable. Both agents re-verified every finding in
@@ -56,8 +57,8 @@ parameter**: `SQLPutData` rejects a chunk that would push the current parameter
 past `MAX_PARAMETER_BYTES = 1 MiB` (`sdk/src/odbc/ffi/statement.rs:1355-1359`,
 with the chunk read bounded at `:1377-1381` and `:1397-1408`). The **total**
 check lives only in the final request build,
-`parameter_values_with_data_at_execution` (`sdk/src/odbc/convert/parameter.rs:553-609`,
-check at `:595-606`), which runs from `finish_data_at_execution` after every
+`parameter_values_with_data_at_execution` (`sdk/src/odbc/convert/parameter.rs:551-612`,
+check at `:596-605`), which runs from `finish_data_at_execution` after every
 chunk is already resident (`sdk/src/odbc/ffi/statement.rs:1227-1238`). The
 parameter count is the APD/IPD record count, grown by `bind_parameter` to the
 application's 1-based `ParameterNumber` (`sdk/src/odbc/descriptor.rs:1469-1476`;
