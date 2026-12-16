@@ -148,7 +148,8 @@ pub(crate) fn set_row_bind_offset_ptr(ard: &Descriptor, pointer: usize) {
 ///
 /// One fetch writes one `SQLUSMALLINT` row status per rowset element, so this
 /// bound keeps that status array at or below 128 KiB. A larger value is
-/// `HY024` and leaves the stored size unchanged.
+/// `HY024` on the statement-attribute path and `HY092` on the `SQLSetDescField`
+/// header write, and leaves the stored size unchanged.
 pub(crate) const MAX_ROW_ARRAY_SIZE: usize = 65_535;
 
 /// Validate and store `SQL_ATTR_ROW_ARRAY_SIZE` in the statement's ARD header
