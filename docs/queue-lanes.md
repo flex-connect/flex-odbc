@@ -616,7 +616,7 @@ like this:
   and a bounded failed-CI excerpt, and the evidence is not substantive, the
   same architect/coder pass fixes that failure: it adds exactly one fix
   commit on top of the replayed commits, never amends a reviewed commit, and
-  the runner runs the full D3 gate on the final tip. The runner additionally
+  the runner runs the path-scoped gate on the final tip. The runner additionally
   verifies that the fix commit descends from the replay parent, is the only
   commit on top of it, touches no forbidden path, the worktree is on the task
   branch, and the tree is clean. The single force-push then carries the replay
@@ -733,16 +733,21 @@ and returns strict JSON:
 
 ```json
 {"action":"merge|pending|repair|blocked|escalate",
- "reason":"...","evidence":"short"}
+ "reason":"...","evidence":"short","substantive":false}
 ```
 
 The runner applies the verdict:
 
 - `merge` and `pending` continue to the mechanical check wait, which re-reads
   the rollup and is the only path to the merge;
-- `repair` blocks the task with `PR follow-up requested repair ...`; the runner
-  then starts the architect in recovery mode, where it can spawn
-  `task-coder`/`task-triage`, and the runner gates and pushes;
+- `repair` runs the mechanical check wait first: the wait owns the CodeQL-only
+  dismissal and the stale-base refresh, and a passing wait continues to the
+  merge. When the failure survives, the runner routes the task to the architect
+  repair brief (`pending` at stage `implemented`, one trailing
+  `architect-repair` event) with the repair budget of one per distinct
+  fingerprint and a hard cap of three, and returns a requeued delivery result
+  that is neither done nor blocked. A refused route blocks with
+  `PR follow-up requested repair for PR #<n>; repair refused: <reason>`;
 - `blocked` and `escalate` block the task with
   `PR follow-up blocked/escalate ...`;
 - a missing or unparseable verdict records a `pr-followup` event and falls back
@@ -772,7 +777,11 @@ changes, and `queue-control`/`queue-runner` calls, so the child cannot push,
 open/merge a PR, or mutate the queue even if it ignores the
 brief. It may not hand-edit `target/queue/tasks.json`, kill processes, or write
 under `.claude/`. It may not change specs, baselines, protocol definitions, or
-the CodeQL dismissal policy. The runner remains the sole mutator of the task
+the CodeQL dismissal policy. Direct architect/triage repair is limited to
+`scripts/`, `docs/`, and configuration: a fix under `sdk/`, `proto/`,
+`test-harness/src/bin/` (the mock), or `samples/` is implemented by
+`task-coder`. `task-triage` is a leaf for mechanical/tooling diagnosis, never
+for driver, mock, or sample code. The runner remains the sole mutator of the task
 record and the gate authority; it applies the verdict under a fresh queue lock
 after re-checking that the task is still blocked and still needs triage. The
 verdict is strict JSON:
@@ -796,8 +805,13 @@ detected conflicting paths.
   itself. Only for a
   delivery-stage block (`reviewed` or `pr_open`). It must commit on the task
   branch and report the commit SHA; it may run narrow tests, but the runner is
-  the gate authority and runs the full D3 gate on the committed tip in a child
-  process. The runner also verifies that the commit exists, descends from the
+  the gate authority and runs the gate on the committed tip in a child process.
+  The gate is scoped to the fix's changed paths: a docs change gets 5 minutes
+  and `gate.ps1 -Base origin/main` (its docs-only self-detection skips Rust), a
+  Java sample change gets 12 minutes and the CI test step
+  `mvn -B -f samples/java-sample/pom.xml verify`, and anything else, including
+  an empty or mixed list, gets the full D3 gate with 20 minutes. The runner
+  also verifies that the commit exists, descends from the
   pre-triage tip, is the branch tip, the worktree is on the task branch, the
   tracked tree is clean, and no forbidden path was touched (`.claude/`,
   `test-data/expected/`, `docs/test-specs/`, `proto/`,
@@ -807,9 +821,13 @@ detected conflicting paths.
   `pending` at stage `reviewed` with `attempts = 0` and records a `triage-fix`
   event; delivery pushes, opens/updates the PR, and merges. A refused fix
   records `triage escalate: fix refused: <reason>` with a settling `triage`
-  event, so it is not respawned on every poll. If the task state changes while
-  the gate runs, the runner records `triage-fix-abandoned` instead of applying
-  the fix. The architect decides whether a code fix needs `task-reviewer`.
+  event, so it is not respawned on every poll; a gate timeout or gate failure
+  instead records `triage escalate: fix refused: <reason>; fix commit
+  <full-sha> remains on <branch>`, so the queue never leaves the gated commit
+  unnamed. If the task
+  state changes while the gate runs, the runner records
+  `triage-fix-abandoned` instead of applying the fix. The architect decides
+  whether a code fix needs `task-reviewer`.
 - `retry` — reset to `pending` with `attempts = 0` and record
   `triage retry <n>/2: <reason>`. The runner counts prior `triage retry`
   entries and stops at two per task; a third draw records
