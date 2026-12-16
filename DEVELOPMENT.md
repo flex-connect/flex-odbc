@@ -1046,9 +1046,11 @@ publishes the score to the public OpenSSF API that backs the README badge.
 
 `scripts/cleanup-local.ps1` acts on the primary worktree resolved from
 `git worktree list`, never on the worktree it is run from. It refuses unless the
-primary is on `main` and clean and no queue runner or live claimed task is
-active (`-Force` downgrades a refusal to a warning), and it always keeps the
-active lane worktree and `target/queue` state. `feat/*` branches are deleted
+primary is on `main` and clean (`-Force` downgrades a refusal to a warning). A
+live queue runner or claimed task is reported but does not block worktree, path,
+or branch cleanup: the hard-coded keep list protects the active lane worktrees
+and `target/queue` state, and only `-Register`/`-RegisterOnly` refuse while a
+lane is live. `feat/*` branches are deleted
 only when named with `-PruneBranch`, confirmed merged, and checked out nowhere;
 `-WhatIf` previews every removal and branch delete and runs no build or registry
 write.

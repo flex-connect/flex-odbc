@@ -621,8 +621,11 @@ to re-point first.
 ```
 
 The script resolves the primary worktree from `git worktree list` and refuses to
-act unless it is on `main` with a clean `git status`, and unless no queue runner
-or live claimed task is active; `-Force` downgrades a refusal to a warning. A
+act unless it is on `main` with a clean `git status`; `-Force` downgrades a
+refusal to a warning. A live queue runner or claimed task is reported but does
+not block cleanup of unrelated worktrees, paths, and branches; it refuses only
+`-Register`/`-RegisterOnly`, because re-pointing the machine-wide registration
+can disrupt a lane's tests. A
 hard-coded keep list always protects the active lane worktree,
 `target\queue\tasks.json` and its lock, the queue logs, and the architect
 checkpoints. Branches are never deleted by default: `-PruneBranch` names them,
