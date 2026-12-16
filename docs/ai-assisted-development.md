@@ -294,6 +294,15 @@ Bounded autonomy is part of the design:
 - a task is killed after `task_timeout_minutes` (default 90);
 - a stage with no checkpoint for `stage_timeout_minutes` (default 40) is killed
   and retried;
+- each architect runs in a Windows Job Object created with
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; closing the handle on timeout or normal
+  exit kills every descendant, including a tool shell whose `claude` parent has
+  already exited. A failed assignment (an outer job that forbids nesting) is a
+  logged warning, not a failed run;
+- before spawning an architect, the lane runs a preflight sweep that stops
+  stale `flex_odbc-*`/`flex-odbc-*` processes whose image path is under its own
+  `target\`, logging each PID and path. It never touches a process outside the
+  lane, and no match is a no-op; it is the fallback for an unassignable job;
 - a stale claim is reclaimed after the lease expires;
 - a task gets at most `max_attempts` (default 3) before it is blocked;
 - a blocked task never stops the queue: triage is the first responder, and a
