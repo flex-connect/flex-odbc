@@ -100,28 +100,35 @@ carries the per-phase p50/p95/p99 and throughput, plus the raw sample count and
 the iterations setting. Outliers are not discarded; the fixed iteration count
 is the sample.
 
-The gated metric is p95 per phase. Throughput is reported and compared, not
-gated. The tool's `--compare <baseline.json>` compares against a baseline with
-a matching machine tag, and the script's `-Enforce` switch makes the run exit
-non-zero when a phase's p95 exceeds the baseline by more than the tolerance.
-The initial enforced tolerance is a deliberately loose **50% p95**, provisional
-and carried in the baseline file so each machine tag tightens independently. It
-is tightened from the observed run-to-run spread once at least a dozen matched
-machine-tag runs exist; the CI `perf` job is the authoritative gate, and local
-runs are report-only by default and never tune the CI baselines.
+The gated metric is p95 per phase, for phases at or above the 100 µs gate
+floor (decision 9), and the nightly Driver Manager comparison is normalized by
+the target's `env.parallel` phase (decision 9). Throughput is reported and
+compared, not gated. The tool's `--compare <baseline.json>` compares against a
+baseline with a matching machine tag, and the script's `-Enforce` switch makes
+the run exit non-zero when a phase's p95 exceeds the baseline by more than the
+tolerance. The initial enforced tolerance is a deliberately loose **50% p95**,
+provisional and carried in the baseline file so each baseline tightens
+independently. It is tightened from the observed run-to-run spread once at
+least a dozen matched machine-tag runs exist; the CI `perf` job is the
+authoritative gate, and local runs are report-only by default and never tune
+the CI baselines. The nightly Driver Manager baselines carry their own, tighter
+starting tolerance (decision 9).
 
 The machine tag records at least the OS build, CPU model, logical core count,
 RAM, rustc version, cargo profile, and, for `--dm`, `dm_version` (the loaded
 `odbc32.dll` file version) and `driver_registered` (the DSN resolves through
 the ODBC registry to a driver DLL). A baseline only compares against a tag with
-the same fields; a mismatch is a report, not a gate failure.
+the same fields, except that a normalized comparison (the nightly mock and
+sidecar runs, decision 9) does not match the CPU model, which the calibration
+ratio already accounts for; a mismatch is a report, not a gate failure, unless
+the run passes `--require-match`, which the nightly gate does (decision 9).
 
-Checked-in baselines are machine-tagged. The direct-DLL numbers gate; the
-Driver Manager numbers are reported and compared but not gated, because they
-vary by DM version and machine. The comparison base is the merge-base
-baseline, never the PR's own updated baseline. A scheduled job may open a
-baseline-refresh PR; a reviewer approves the new numbers and machine tag, and
-direct commits to `main` stay forbidden.
+Checked-in baselines are machine-tagged. The direct-DLL numbers gate. The
+nightly Driver Manager numbers gate against their own machine-tagged baselines
+(decision 9); a baseline is compared only on a matching tag, so DM and machine
+variance cannot produce a false regression. The comparison base is the
+merge-base baseline, never the PR's own updated baseline. A baseline refresh is
+a reviewed pull request, and direct commits to `main` stay forbidden.
 
 ### 5. Cadence and staged gating
 
@@ -140,15 +147,12 @@ non-zero. The gate uses `--dll --local`.
 
 The CI `perf` job starts non-required and is promoted to a required check only
 after 20 consecutive green enforced runs across at least two runner images.
-The nightly Driver Manager run is not permanently report-only: it may be
-promoted to a gate under the same evidence-based rule once its machine tag
-(including the Driver Manager version and driver registration) matches across
-20 consecutive green enforced nightly runs. Until promoted, DM numbers are
-reported and compared only. The nightly DM job (`0-perf-dm`) exists: it runs on
-the nightly schedule, is non-required, and publishes machine-tagged reports
-(`dm_version` and `driver_registered`) and artifacts. It starts report-only; a
-reviewed DM baseline and promotion under the evidence rule remain owner
-decisions recorded in `docs/deferred.md`.
+The nightly Driver Manager job (`0-perf-dm`) runs on the nightly schedule, is
+non-required, publishes machine-tagged reports (`dm_version` and
+`driver_registered`) and artifacts, and enforces its own baselines (decision
+9): a regression or a machine-tag mismatch fails the scheduled run. Promotion
+to a required check still follows the same evidence rule, and a required-check
+change remains an owner decision recorded in `docs/deferred.md`.
 
 ### 6. Dependency policy
 
@@ -195,6 +199,58 @@ stable:
 performance regression never changes the exit status of the normal PR gate
 until Stage 3.
 
+### 9. Nightly Driver Manager gate
+
+Owner decision, 2026-12-16. It supersedes the report-only staging for the
+nightly job in §5 and the "DM numbers are not gated" rule in §4.
+
+- The nightly job passes `-Compare <baseline> -Enforce -RequireMatch` for both
+  targets, against the checked-in machine-tagged baselines
+  `tools/perf/baselines/mock-dm.json` and `tools/perf/baselines/java-h2-dm.json`.
+- The comparison is **machine-normalized**. Each phase's p95 is divided by the
+  run's `env.parallel` p95 over the baseline's, and the normalized ratio is
+  compared; the calibrator phase is the scale and is not itself compared. The
+  CPU model is recorded in the tag but not matched. The hosted `windows-latest`
+  pool mixes CPU models — the 2026-12-16 captures found Intel Family 6, AMD
+  Family 25, and AMD Family 26 runners with identical OS build, core count,
+  RAM, rustc version, and DM version, whose absolute p95s differ by up to
+  1.7x, while the normalized ratios agree within about 10%. One baseline per
+  target therefore serves every runner class, and a new CPU model is not a
+  mismatch.
+- `--require-match` (script `-RequireMatch`) makes a machine-tag mismatch exit
+  `4`. A baseline that no longer matches the runner fails the run instead of
+  skipping the comparison, so the gate cannot silently stop gating when a
+  runner image or toolchain changes. The response is to refresh the baseline,
+  not to widen the match.
+- A regression (a phase's normalized p95 above the baseline's by more than
+  `tolerance_percent`) exits `3` and fails the run. The tolerance is carried in
+  the baseline file.
+- The gate floor is 100 µs of baseline p95. A sub-floor phase is compared and
+  reported with `gated: false` and never regresses, because at 2–99 µs the
+  p95 measures timer granularity and syscall jitter rather than driver work
+  (one 2026-12-16 capture showed an 18.7 µs p95 with a 2.3 ms p99). The gated
+  set is the RPC and page-level phases at and above the floor.
+- A ratio gate is blind to a slowdown that scales the calibrator too: a
+  regression confined to the parallel path, or one that slows every phase
+  uniformly, leaves the ratios unchanged. Catching it needs a calibration
+  phase that does not run through the driver; that is a recorded follow-up,
+  and the absolute per-phase deltas stay in the report for a human to read.
+- Baselines are captured from a `workflow_dispatch` run of the same job
+  (`perf=true`, `perf_compare=false`) and committed through a reviewed pull
+  request. `perf_compare=true` runs the enforced path on demand, so a baseline
+  refresh can be validated before it lands.
+- Failure notification needs no workflow code: GitHub sends scheduled-workflow
+  notifications to the user who last modified the cron lines, at that account's
+  notification email. A workflow-sent mail would need an Actions allowlist
+  entry and SMTP credentials, which this public repository does not hold.
+- The job stays non-required; it does not block a pull request. Promotion to a
+  required check still needs the §5 evidence rule.
+- The tolerance starts at 30% p95, tighter than the §4 provisional 50%. The
+  2026-12-16 validation run landed on the baseline's own CPU model yet ran
+  15–25% faster, and its largest gated normalized delta was 17.7%, so 30%
+  leaves headroom without silencing real regressions. It is adjusted from the
+  spread of matched runs as an owner decision.
+
 ## Consequences
 
 - The workspace gains a small benchmark crate excluded from the root
@@ -202,8 +258,8 @@ until Stage 3.
 - CI gains a non-required performance job with published artifacts, staged to
   required after the promotion criteria in §5.
 - Regressions are attributed by phase, and the Driver Manager difference to
-  the direct path becomes visible. The direct path gates; the DM path is
-  reported.
+  the direct path becomes visible. The direct path gates; the nightly DM path
+  gates its own machine tag and fails on a mismatch.
 - Implementers get a documented command to profile their own sidecar against
   the same workloads.
 
@@ -216,13 +272,16 @@ until Stage 3.
   prevents attribution.
 - **Criterion microbenchmarks of individual functions.** Rejected: they do not
   measure the end-to-end call path, which is the contract.
-- **Gate on Driver Manager numbers.** Rejected: DM and machine variance make
-  the gate flaky.
+- **Gate on Driver Manager numbers.** Rejected here because DM and machine
+  variance make a naive gate flaky. Decision 9 reverses this for the nightly
+  only, by normalizing each phase against the run's `env.parallel` phase and
+  failing loudly when the tag does not match.
 
 ## Follow-ups
 
 - This ADR incorporates the 2026-12-12 grill review
   (`docs/adr/0015-0017-grill-notes.md`).
 - The perf-gate promotion and any tolerance change are owner decisions
-  recorded in `docs/deferred.md`.
+  recorded in `docs/deferred.md`. Decision 9 records the 2026-12-16 nightly
+  promotion.
 - The Java/H2 benchmark target depends on the sample work in ADR 0015.

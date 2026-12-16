@@ -27,13 +27,13 @@ pub use machine::MachineTag;
 /// The usage line printed for `--help` and after a usage error. The hidden
 /// `--serve` mode is deliberately absent.
 pub const USAGE: &str = "usage: flex-odbc-perf --local [--iterations N] [--warmup N] \
-[--out PATH] [--compare BASELINE] [--enforce]
+[--out PATH] [--compare BASELINE] [--enforce] [--require-match]
        flex-odbc-perf --target mock (--library | --dll PATH | --dm --dsn NAME) \
 [--iterations N] [--warmup N] [--out PATH] [--compare BASELINE] [--enforce] \
-[--scan-rows N] [--environments N]
+[--require-match] [--scan-rows N] [--environments N]
        flex-odbc-perf --target sidecar --sidecar \"<COMMAND>\" \
 (--library | --dll PATH | --dm --dsn NAME) [--iterations N] [--warmup N] \
-[--out PATH] [--compare BASELINE] [--enforce] [--environments N]";
+[--out PATH] [--compare BASELINE] [--enforce] [--require-match] [--environments N]";
 
 /// Run the benchmark with the process arguments (the first is the program).
 pub fn run<I>(args: I) -> ExitCode
@@ -93,9 +93,10 @@ fn run_local(options: &Options) -> Result<u8, String> {
         .iter()
         .map(report::PhaseSamples::to_report)
         .collect();
-    let comparison = baseline
-        .as_ref()
-        .map(|baseline| report::compare(&machine_tag, &phases, baseline));
+    let comparison = match &baseline {
+        Some(baseline) => Some(report::compare(&machine_tag, &phases, baseline, None)?),
+        None => None,
+    };
 
     let report = report::Report {
         schema: 1,
@@ -143,7 +144,18 @@ pub(crate) fn write_and_report(options: &Options, report: &report::Report) -> Re
     }
 
     Ok(match &report.comparison {
-        Some(comparison) => report::enforced_exit(comparison, options.enforce),
+        Some(comparison) => {
+            if options.require_match && !comparison.matched {
+                match &options.compare {
+                    Some(path) => eprintln!(
+                        "flex-odbc-perf: {} does not match this machine's tag; refresh it for this runner",
+                        path.display()
+                    ),
+                    None => eprintln!("flex-odbc-perf: the baseline does not match this machine"),
+                }
+            }
+            report::enforced_exit(comparison, options.enforce, options.require_match)
+        }
         None => 0,
     })
 }
@@ -164,13 +176,14 @@ fn summarize(report: &report::Report) {
     );
     if let Some(comparison) = &report.comparison {
         if comparison.matched {
+            let gated = comparison.phases.iter().filter(|phase| phase.gated).count();
             let regressed = comparison
                 .phases
                 .iter()
                 .filter(|phase| phase.regressed)
                 .count();
             eprintln!(
-                "flex-odbc-perf: compared {} phases, {regressed} regressed (tolerance {}%)",
+                "flex-odbc-perf: compared {} phases ({gated} gated), {regressed} regressed (tolerance {}%)",
                 comparison.phases.len(),
                 comparison.tolerance_percent
             );
@@ -206,6 +219,7 @@ mod tests {
         assert_eq!(options.out, None);
         assert_eq!(options.compare, None);
         assert!(!options.enforce);
+        assert!(!options.require_match);
     }
 
     #[test]
@@ -221,6 +235,7 @@ mod tests {
             "--compare",
             "baseline.json",
             "--enforce",
+            "--require-match",
         ])
         .expect("parses") else {
             panic!("expected a run");
@@ -230,5 +245,26 @@ mod tests {
         assert_eq!(options.out, Some(PathBuf::from("target/perf/x.json")));
         assert_eq!(options.compare, Some(PathBuf::from("baseline.json")));
         assert!(options.enforce);
+        assert!(options.require_match);
+    }
+
+    #[test]
+    fn parse_require_match_needs_compare() {
+        for args in [
+            vec!["--local", "--require-match"],
+            vec!["--target", "mock", "--library", "--require-match"],
+        ] {
+            let error = parse(&args).expect_err("a usage error");
+            assert!(
+                error.contains("--require-match requires --compare"),
+                "{error}"
+            );
+        }
+        let error =
+            parse(&["--local", "--require-match", "--require-match"]).expect_err("a usage error");
+        assert!(
+            error.contains("--require-match may appear only once"),
+            "{error}"
+        );
     }
 }

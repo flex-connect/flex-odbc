@@ -7,6 +7,7 @@ use std::process::Command;
 use flex_odbc::odbc::convert::types::{SQL_C_CHAR, SQL_C_SLONG};
 use flex_odbc::odbc::ffi::{SQLFetch, SQLGetData, SQLGetTypeInfo};
 use flex_odbc::odbc::{self, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLHSTMT, SQLLEN};
+use flex_odbc_perf::report::GATE_FLOOR_NS;
 use flex_odbc_perf::{Fixture, PHASES};
 use serde_json::Value;
 
@@ -135,7 +136,8 @@ fn local_report_covers_phases() {
         "a matching tag does not gate"
     );
 
-    // A zero tolerance with a 1 ns baseline regresses every phase.
+    // A zero tolerance with a baseline at the gate floor regresses every phase
+    // at or above the floor.
     let mut regression = report.clone();
     regression["tolerance_percent"] = Value::from(0.0);
     for phase in regression["phases"]
@@ -143,7 +145,7 @@ fn local_report_covers_phases() {
         .expect("a phase array")
         .iter_mut()
     {
-        phase["p95_ns"] = Value::from(1.0);
+        phase["p95_ns"] = Value::from(GATE_FLOOR_NS);
     }
     let regression_path = directory.path().join("regression.json");
     write_baseline(&regression_path, &regression);

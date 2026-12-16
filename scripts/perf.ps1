@@ -7,8 +7,10 @@
     `-Target java/h2`, or the mock target with `-Target mock`, from the
     repository root and writes the JSON report to -Out. `-Compare
     <baseline.json>` compares against a prior report, and `-Enforce` makes an
-    enforced regression exit 3. The tool creates the output directory; stdout
-    stays empty and the summary goes to stderr.
+    enforced regression exit 3. `-RequireMatch` makes a baseline whose machine
+    tag does not match this machine exit 4, so a stale baseline fails the run
+    instead of silently skipping the comparison. The tool creates the output
+    directory; stdout stays empty and the summary goes to stderr.
 
     `-Dm` drives the same target through the in-process Driver Manager
     (`odbc32.dll`) instead of the linked SDK: it requires `-Dsn`, resolves
@@ -30,6 +32,7 @@
 param(
     [string]$Compare,
     [switch]$Enforce,
+    [switch]$RequireMatch,
     [string]$Out,
     [int]$Iterations = 30,
     [int]$Warmup = 5,
@@ -103,6 +106,9 @@ if ($Target -notin @("local", "java/h2", "mock")) {
 }
 if ($Enforce -and -not $Compare) {
     Write-UsageError "-Enforce requires -Compare"
+}
+if ($RequireMatch -and -not $Compare) {
+    Write-UsageError "-RequireMatch requires -Compare"
 }
 if ($Iterations -lt 1) {
     Write-UsageError "-Iterations must be at least 1"
@@ -201,6 +207,9 @@ if ($Compare) {
 }
 if ($Enforce) {
     $arguments += '--enforce'
+}
+if ($RequireMatch) {
+    $arguments += '--require-match'
 }
 
 $exitCode = 1

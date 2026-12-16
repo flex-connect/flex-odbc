@@ -42,6 +42,12 @@ pub const PHASES: [&str; 16] = [
     "mock.scan.bindcol.page",
 ];
 
+/// The phase that scales a comparison to the baseline's machine speed.
+///
+/// It is the heaviest phase and tracks both CPU and syscall speed, so the
+/// other phases' ratios to it are stable across runner CPU models.
+pub const CALIBRATOR: &str = "mock.env.parallel";
+
 /// Run the mock target and return the process exit code.
 pub fn run(options: &Options) -> Result<u8, String> {
     let baseline = match &options.compare {
@@ -135,9 +141,15 @@ pub fn run(options: &Options) -> Result<u8, String> {
     }
 
     let phases: Vec<PhaseReport> = samples.iter().map(PhaseSamples::to_report).collect();
-    let comparison = baseline
-        .as_ref()
-        .map(|baseline| report::compare(&machine_tag, &phases, baseline));
+    let comparison = match &baseline {
+        Some(baseline) => Some(report::compare(
+            &machine_tag,
+            &phases,
+            baseline,
+            Some(CALIBRATOR),
+        )?),
+        None => None,
+    };
 
     let report = report::Report {
         schema: 1,

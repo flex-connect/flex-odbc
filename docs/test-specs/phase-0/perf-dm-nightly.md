@@ -45,10 +45,10 @@ In scope:
 - the tests and acceptance commands below.
 
 Out of scope: any change to the SDK, the proto, the mock sidecar, the harness,
-the samples, or the SQL Server baseline tooling; any checked-in DM performance
-baseline; any `-Enforce`/gating of DM numbers; any branch-protection or required
-check change; any new crate or native dependency; any ODBC entrypoint or
-SQLSTATE behavior; Linux/unixODBC.
+the samples, or the SQL Server baseline tooling; a checked-in DM performance
+baseline and `-Enforce`/gating of DM numbers (added by the 2026-12-16 addendum);
+any branch-protection or required check change; any new crate or native
+dependency; any ODBC entrypoint or SQLSTATE behavior; Linux/unixODBC.
 
 ## Normative sources
 
@@ -374,17 +374,18 @@ connection text so the 16/11 phase sequences stay transport-agnostic.
 
 ```text
 flex-odbc-perf --local [--iterations N] [--warmup N] [--out PATH]
-               [--compare BASELINE] [--enforce]
+               [--compare BASELINE] [--enforce] [--require-match]
 
 flex-odbc-perf --target mock (--library | --dll PATH | --dm --dsn NAME)
                [--iterations N] [--warmup N] [--out PATH]
-               [--compare BASELINE] [--enforce]
+               [--compare BASELINE] [--enforce] [--require-match]
                [--scan-rows N] [--environments N]
 
 flex-odbc-perf --target sidecar --sidecar "<COMMAND>"
                (--library | --dll PATH | --dm --dsn NAME)
                [--iterations N] [--warmup N] [--out PATH]
-               [--compare BASELINE] [--enforce] [--environments N]
+               [--compare BASELINE] [--enforce] [--require-match]
+               [--environments N]
 ```
 
 - `--dm` is a transport choice alongside `--library` and `--dll PATH`. Exactly
@@ -412,9 +413,11 @@ flex-odbc-perf --target sidecar --sidecar "<COMMAND>"
 - Defaults are unchanged: `--iterations 30`, `--warmup 5`,
   `--scan-rows 1000000`, `--environments 4`, `--out` absent means stdout.
 - `--out`, `--compare`, and `--enforce` behave exactly as in `perf-local.md`;
-  exit codes are `0` success (including a report-only regression and a
-  machine-tag mismatch under `--enforce`), `2` usage error, `3` an enforced
-  regression, `1` any other runtime failure.
+  `--require-match` (requires `--compare`) turns a machine-tag mismatch into
+  exit `4`; exit codes are `0` success (including a report-only regression and
+  a machine-tag mismatch without `--require-match`), `2` usage error, `3` an
+  enforced regression, `4` a machine-tag mismatch under `--require-match`, `1`
+  any other runtime failure.
 - `--help`/`-h` exits 0, prints the two benchmark forms including
   `--dm --dsn NAME`, and omits `--serve`.
 - A usage error writes a message naming the flag and the reason to stderr,
@@ -598,7 +601,10 @@ sample is kept. Write the report with a trailing newline.
 true only when every key the baseline `machine_tag` records equals the current
 tag's value **and** every optional key the current tag records is present and
 equal in the baseline tag. The required optional-key list becomes
-`["target", "transport", "sidecar", "dm_version", "driver_registered"]`.
+`["target", "transport", "sidecar", "dm_version", "driver_registered"]`. The
+`cpu` key is the one exception for these targets: the mock and sidecar
+comparisons are machine-normalized (see below), so `cpu` is recorded for
+provenance and not matched; an absolute `--local` comparison still matches it.
 
 Consequences:
 
@@ -609,12 +615,36 @@ Consequences:
   DM run, and a DM baseline never matches those runs;
 - a DM baseline with a different `dm_version` or `driver_registered` is a
   mismatch;
-- a mismatch produces no `comparison.phases` entries, exits 0 even with
-  `--enforce`, and is never a gate failure.
+- a baseline captured on another CPU model still matches;
+- a mismatch produces no `comparison.phases` entries and exits 0 even with
+  `--enforce`; it is a gate failure only under `--require-match` (exit 4),
+  which the nightly job passes (see the addendum).
+
+For `--target mock` and `--target sidecar`, `compare` takes the target's
+calibrator phase (`mock.env.parallel` / `sidecar.env.parallel`): every phase's
+p95 is divided by `scale`, the run's calibrator p95 over the baseline's, and
+the normalized value is compared. The calibrator phase is the scale and is not
+itself a compared phase. A calibrator that the run or the baseline lacks is an
+invalid-baseline runtime failure (exit 1), never a gate failure. `--local`
+passes no calibrator and stays absolute. `comparison` gains `calibrator` (the
+phase name, absent for `--local`) and `scale` (1.0 when absolute).
+
+Each `comparison.phases` entry carries `name`, `baseline_p95_ns`,
+`current_p95_ns`, `delta_percent`, `tolerance_percent`, `gated`, and
+`regressed`. `gated` is false when the baseline p95 is below the 100 µs gate
+floor (`report::GATE_FLOOR_NS`); such a phase is reported but can never set
+`regressed`, because at that scale the p95 measures timer granularity and
+syscall jitter rather than driver work. With the 2026-12-16 baselines the
+gated set is the mock `connect`, `prepare`, `execute`, `fetch.page`,
+`catalog.tables`, `info.dbms`, `wide.exec_direct`, `wide.info`,
+`scan.getdata.page`, and `scan.bindcol.page` phases, and the sidecar
+`connect`, `prepare`, `execute`, `catalog.tables`, `info.dbms`,
+`wide.exec_direct`, and `wide.info` phases; the handshake, single-row
+`getdata`/`bindcol`, per-call scan, and `env.parallel` phases are report-only.
 
 All other comparison behavior (per-phase `delta_percent`, strict `>` tolerance,
-zero-or-negative baseline p95 → delta 0, `--enforce` exit 3, the baseline
-`tolerance_percent` default 50.0) is unchanged.
+zero-or-negative baseline p95 → delta 0, `--enforce` exit 3, `--require-match`
+exit 4, the baseline `tolerance_percent` default 50.0) is unchanged.
 
 ## `scripts/perf.ps1`
 
@@ -627,6 +657,7 @@ than a parameter-binding error:
 param(
     [string]$Compare,
     [switch]$Enforce,
+    [switch]$RequireMatch,
     [string]$Out,
     [int]$Iterations = 30,
     [int]$Warmup = 5,
@@ -673,9 +704,11 @@ param(
   - `-Target java/h2 -Dm`: export sample data; set `FLEX_ODBC_DLL`;
     `--target sidecar --sidecar "<Sidecar>" --dm --dsn <Dsn> ...`.
   - `--compare <Compare>` and `--enforce` are appended when supplied;
+    `--require-match` is appended with `-RequireMatch`;
     `--environments` stays the tool default (4).
 - Usage errors (exit 2, stdout empty, stderr names the parameter):
-  `-Enforce` without `-Compare`; `-Iterations < 1`; `-Warmup < 0`;
+  `-Enforce` without `-Compare`; `-RequireMatch` without `-Compare`;
+  `-Iterations < 1`; `-Warmup < 0`;
   `-ScanRows < 1` or `-ScanRows` without `-Target mock`;
   `-Target java/h2` with an empty/whitespace-only `-Sidecar`; `-Dm` with
   `-Target local`; explicitly supplied `-Dll`, `-Dsn`, `-DriverName`,
@@ -684,8 +717,8 @@ param(
 - Runtime failures (exit 1, stdout empty): a missing `-Dll` file; `-Provision`
   without elevation; `-Provision` refusing a pre-existing registration;
   `-VerifyCleanup` finding a survivor; any tool failure.
-- Report-only by default; `-Enforce` stays opt-in. Propagate the tool's exit
-  code unchanged (0/3/1); a cleanup failure is exit 1.
+- Report-only by default; `-Enforce` and `-RequireMatch` stay opt-in. Propagate
+  the tool's exit code unchanged (0/3/4/1); a cleanup failure is exit 1.
 
 ## CI contract
 
@@ -704,7 +737,7 @@ protection is untouched.
   perf_dm_nightly:
     name: Driver Manager perf (nightly)
     needs: changes
-    if: github.event.schedule == '47 3 * * *'
+    if: github.event.schedule == '47 3 * * *' || (github.event_name == 'workflow_dispatch' && inputs.perf)
     runs-on: windows-latest
     timeout-minutes: 45
 ```
@@ -715,20 +748,29 @@ protection is untouched.
   --target-dir target\test-dll`; `cargo build -p flex-odbc-perf`; install Java
   21 (`actions/setup-java`, temurin, maven cache); `mvn -B -q -f
   samples/java-sample/pom.xml package -DskipTests`; run
-  `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out
-  target\perf\mock-dm.json`; run `.\scripts\perf.ps1 -Target java/h2 -Dm
-  -Provision -VerifyCleanup -Out target\perf\java-h2-dm.json`. Each perf step
-  redirects the tool's stderr into a `target\perf\*-dm.log` (and echoes it into
-  the job log) so the summary is captured.
+  `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Iterations
+  200 -Out target\perf\mock-dm.json`; run `.\scripts\perf.ps1 -Target java/h2
+  -Dm -Provision -VerifyCleanup -Iterations 200 -Out
+  target\perf\java-h2-dm.json`. Each perf step redirects the tool's stderr into
+  a `target\perf\*-dm.log` (and echoes it into the job log) so the summary is
+  captured. 200 iterations put the gated p95 on 190 of 200 samples instead of
+  the second-highest of 30; the scan phases ignore `--iterations`.
 - An `if: always()` upload step publishes `target/perf/mock-dm.json`,
   `target/perf/java-h2-dm.json`, and `target/perf/*-dm.log` as the
   `perf-dm-reports` artifact (a missing file warns, it does not fail the
   upload).
-- This task checks in no DM baseline. The job passes no `-Compare`/`-Enforce`
-  and starts report-only. A later task may add
-  `tools/perf/baselines/<target>-dm.json` and pass `-Compare <baseline>
-  -Enforce`; promotion under the ADR 0016 §5 20-green-enforced-run rule stays
-  an owner decision.
+- The `workflow_dispatch` trigger takes `perf` (run the job) and `perf_compare`
+  (enforce); the nightly cron always enforces. When enforcing, each perf step
+  appends `-Compare tools\perf\baselines\<target>-dm.json -Enforce
+  -RequireMatch` and turns exit `3` (regression) or `4` (the runner's machine
+  tag does not match) into a named failure, so the scheduled run is red and
+  GitHub notifies the user who last modified the cron lines. Without
+  `perf_compare`, the same job captures a fresh report for a baseline refresh.
+- The checked-in baselines `tools/perf/baselines/mock-dm.json` and
+  `java-h2-dm.json` carry the machine tag and the tolerance; the CPU model is
+  recorded but not matched, and the comparison is normalized by the target's
+  `env.parallel` phase. Promotion to a required check under the ADR 0016 §5
+  evidence rule stays an owner decision.
 - The job name is new and non-required; `Driver Manager tier`, `Build`,
   `Unit tests`, `ABI tests`, and every other existing check keep their names.
 
@@ -772,7 +814,10 @@ driver registration or DSN.
 | `dm_report_round_trip` | unit | a mock DM report (`mode "mock"`, `target "mock"`, `transport "dm"`, machine tag `target`/`transport "dm"`/`dm_version`/`driver_registered`) serializes and deserializes; the JSON has exactly the required top-level keys plus optional `comparison`; a sidecar DM report adds `sidecar` and its tag member; a library/dll report has neither `dm_version` nor `driver_registered`; a local report has no `transport` |
 | `comparison_dm_fence` | unit | a DM mock current tag matches only an equal DM mock baseline; it mismatches a mock/`library` baseline, a local baseline, a sidecar DM baseline, a DM baseline with a different `dm_version`, and a DM baseline with `driver_registered` false; every mismatch has empty `phases` and `enforced_exit(..., true) == 0` |
 | `dm_missing_dll_env_is_an_error` | integration | spawning `--target mock --dm --dsn "flex-odbc-perf Test" --iterations 1 --warmup 0 --out <temp>` with `FLEX_ODBC_DLL` removed (and again empty) exits 1, the `--out` file does not exist, and stderr contains `FLEX_ODBC_DLL`; no sidecar child is started |
-| `perf_script_validation` | script | each misuse exits 2, writes nothing to stdout, and names the parameter on stderr: `-Provision` without `-Dm`; `-VerifyCleanup` without `-Dm`; `-Dm -Target local`; `-Dm` with an empty `-Dsn`; explicitly supplied `-Dsn x` without `-Dm`; `-Dll p` without `-Dm`; `-DriverName x` without `-Dm`; `-Enforce` without `-Compare`; `-Iterations 0`; `-Warmup -1`; `-ScanRows 5` without `-Target mock`; `-Target mock -ScanRows 0`; `-Target bogus`; `-Target java/h2 -Sidecar ''`; a valid `-Target mock` (no `-Dm`) with `-Out <temp>` and `-ScanRows 200` exits 0, writes the report with `transport "library"`, and both scan page phases report two page samples (200 rows at a 100-row page) |
+| `perf_script_validation` | script | each misuse exits 2, writes nothing to stdout, and names the parameter on stderr: `-Provision` without `-Dm`; `-VerifyCleanup` without `-Dm`; `-Dm -Target local`; `-Dm` with an empty `-Dsn`; explicitly supplied `-Dsn x` without `-Dm`; `-Dll p` without `-Dm`; `-DriverName x` without `-Dm`; `-Enforce` without `-Compare`; `-RequireMatch` without `-Compare`; `-Iterations 0`; `-Warmup -1`; `-ScanRows 5` without `-Target mock`; `-Target mock -ScanRows 0`; `-Target bogus`; `-Target java/h2 -Sidecar ''`; a valid `-Target mock` (no `-Dm`) with `-Out <temp>` and `-ScanRows 200` exits 0, writes the report with `transport "library"`, and both scan page phases report two page samples (200 rows at a 100-row page) |
+| `perf_script_require_match` | script | a mock run compared with `-RequireMatch` against the checked-in Java/H2 baseline (a different machine tag) exits 4, the report's `comparison.matched` is false with no compared phases, and stderr names the file with no matching entry; a mock run compared with `-RequireMatch` against a baseline recorded on this machine exits 0 with `matched` true |
+| `comparison_normalizes_by_the_calibrator` | unit | with a calibrator, a machine 1.6x slower with the same ratios reports every phase at a 0% delta and no regression; a phase 40% slower relative to the calibrator reports a 40% delta and exits 3 under `--enforce`; the calibrator is recorded as `calibrator` with `scale`, is not a compared phase, and a sub-floor phase stays ungated; a run or baseline missing the calibrator is a runtime error naming the side |
+| `dm_baselines_are_valid` | unit | both checked-in baselines parse; each carries tolerance 30.0, the target's phase count (16 mock / 11 sidecar), the target's `env.parallel` calibrator phase, at least one phase at or above the gate floor, `target`/`transport "dm"`/`driver_registered true`/a non-empty `dm_version` |
 | `dm_mock_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\mock-dm.json` (elevated) exits 0; the file parses with `mode "mock"`, `target "mock"`, `transport "dm"`, the 16 phase names in order, `samples == iterations` for non-scan phases; the machine tag has a non-empty `dm_version` and `driver_registered == true`; `-VerifyCleanup` confirms the driver key, `ODBC Drivers` value, DSN key, and `ODBC Data Sources` value are gone; the stderr summary is captured |
 | `dm_java_h2_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup -Out target\perf\java-h2-dm.json` (elevated, jar built) exits 0; the file parses with `mode "sidecar"`, `target "sidecar"`, `transport "dm"`, the `--Sidecar` string, the 11 phase names in order, `samples == iterations`; the machine tag has the DM fields with `driver_registered == true`; cleanup verified |
 
@@ -829,7 +874,8 @@ Acceptance matrix:
 | `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup` (elevated, jar built) | exit 0; `target/perf/java-h2-dm.json` with `transport "dm"`, 11 phases; registration removed |
 | `.\scripts\perf.ps1 -Dm -Target local`, `-Provision` without `-Dm`, `-Dsn` without `-Dm` | exit 2; stderr names the parameter; stdout empty |
 | `cargo run -q -p flex-odbc-perf -- --target mock --dm --dsn "<dsn>" --compare <mock-dm baseline>` with a mismatch | exit 0; `comparison.matched` false; no gate |
-| nightly CI job `Driver Manager perf (nightly)` | starts only on `47 3 * * *`; builds the test DLL, the crate, and the jar; runs both report-only; uploads both JSON reports and logs; no required check name changes |
+| the same run with `--require-match` | exit 4; `comparison.matched` false; stderr names the baseline |
+| nightly CI job `Driver Manager perf (nightly)` | starts on `47 3 * * *` and on `workflow_dispatch` with `perf`; builds the test DLL, the crate, and the jar; runs both targets, enforcing the checked-in baselines on the schedule; uploads both JSON reports and logs; no required check name changes |
 | `dependency_scan` | runs on push/PR and the weekly cron; skipped on the nightly cron |
 
 ## Replay plan
@@ -912,3 +958,74 @@ Per-scenario outcome:
   `perf-mock.md`; the timed calls are unchanged, and the DM's setup
   `SQLDriverConnect` is not a timed call. There is no capture question to
   escalate.
+
+## Addendum (2026-12-16): the nightly gate
+
+Owner decision, recorded in ADR 0016 decision 9. It replaces the "no DM
+baseline, report-only" outcome above; everything else in this spec still holds.
+
+- **Enforcement.** The nightly job passes `-Compare
+  tools\perf\baselines\<target>-dm.json -Enforce -RequireMatch` for both
+  targets. A phase whose normalized p95 exceeds the baseline's by more than
+  `tolerance_percent` exits `3`; a machine tag that does not match exits `4`.
+  The step turns either into a named `throw`, so the run is red.
+- **No silent pass.** Before `--require-match`, a mismatch exited `0` with an
+  empty comparison, so a runner-image or toolchain change would have disabled
+  the gate without a signal. The nightly now fails instead, and the response
+  is a baseline refresh.
+- **Tag matching keeps every field except the CPU model.** A baseline entry
+  records OS build, CPU model, core count, RAM, rustc version, cargo profile,
+  and the DM fields. Matching on OS/CPU/RAM alone would compare numbers
+  produced by different toolchains or Driver Manager versions; a change in any
+  of them is a change of measurement environment, and the run asks for a
+  refresh rather than comparing across it.
+- **The comparison is machine-normalized.** The hosted `windows-latest` pool
+  mixes CPU models: the 2026-12-16 captures found Intel Family 6, AMD
+  Family 25, and AMD Family 26 runners with identical OS build, core count,
+  RAM, rustc version, and DM version. Two AMD runners differed by 1.4–1.7x on
+  every gated phase, so neither an absolute gate nor a per-CPU baseline set
+  can work — the pool's model changes every run. Dividing each phase's p95 by
+  the run's `env.parallel` phase over the baseline's collapses that 1.7x
+  machine difference to within ±10% on the gated phases, so one baseline per
+  target serves every runner and the CPU model is not matched. The calibrator
+  itself is the scale, not a compared phase.
+- **Ratio-gate blind spot.** A slowdown that scales the calibrator too — one
+  confined to the parallel path, or one that slows every phase uniformly —
+  leaves the ratios unchanged and is not gated. The absolute per-phase deltas
+  remain in the report; catching it automatically needs a host-side
+  calibration phase, recorded in `docs/deferred.md`.
+- **Gate floor.** A phase whose baseline p95 is below 100 µs is compared and
+  reported with `gated: false`, and can never fail the run. At 2–99 µs the p95
+  is dominated by timer granularity and syscall jitter — the 2026-12-16
+  captures showed `mock.scan.bindcol.call` with an 18.7 µs p95 and a 2.3 ms
+  p99 on one runner. The gated set is the RPC and page-level phases at and
+  above the floor; the handshake, single-row `getdata`/`bindcol`, and per-call
+  scan phases stay report-only.
+- **Tolerance and sample count.** The tolerance lives in the baseline file and
+  starts at 30%, tighter than the §4 provisional 50%. The 2026-12-16
+  validation run landed on the baseline's own CPU model yet ran 15–25% faster
+  (scale 0.85 mock, 0.75 sidecar), and its largest gated normalized delta was
+  17.7%; 30% leaves headroom without silencing real regressions. Each nightly
+  run uses `-Iterations 200`, so the gated p95 is the 190th of 200 samples
+  rather than the second-highest of 30; the scan phases keep their page-level
+  samples and ignore `--iterations`. It is adjusted as an owner decision when
+  matched runs show the spread; a false alert is a tolerance change, never a
+  silenced comparison.
+- **Capture and refresh.** Both targets run in one job, so one dispatch
+  produces both candidate reports:
+
+  1. `gh workflow run ci.yml --ref <branch> -f perf=true -f perf_compare=false`
+     runs the job report-only and uploads `perf-dm-reports`.
+  2. Download `mock-dm.json` and `java-h2-dm.json`; add
+     `"tolerance_percent": <value>` to each.
+  3. Commit them as `tools/perf/baselines/mock-dm.json` and
+     `tools/perf/baselines/java-h2-dm.json` through a reviewed pull request.
+  4. `gh workflow run ci.yml --ref <branch> -f perf=true -f perf_compare=true`
+     validates the enforced path before the pull request merges.
+- **Notification.** GitHub sends scheduled-workflow notifications to the user
+  who last modified the cron lines, at that account's notification email. No
+  mail action, allowlist entry, or SMTP secret is involved, so nothing
+  repository-visible carries a personal address.
+- **Not a required check.** The job stays non-required and does not block a
+  pull request; promotion to required still needs the ADR 0016 §5 evidence
+  rule.
