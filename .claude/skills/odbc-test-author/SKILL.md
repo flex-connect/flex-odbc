@@ -100,6 +100,11 @@ sweep on your own.
 - Record enough in step `args` for a replay: the call's distinguishing inputs
   (kinds and lengths, never connection strings or credentials) and handle
   names.
+- Bound every wait. A test that opens a listener or spawns a child must wait
+  with a deadline (`connect_timeout`, `recv_timeout`, `try_wait` plus a
+  deadline, or a helper such as `wait_for_lines`), and must kill and reap the
+  child in a drop guard. An unbounded wait wedges the whole gate and leaves the
+  test binary holding the build output.
 
 ## Classifying scenarios for replay
 
