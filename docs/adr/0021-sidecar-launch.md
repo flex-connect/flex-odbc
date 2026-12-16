@@ -2,9 +2,10 @@
 
 - **Status:** Proposed (2026-12-15, project-owner direction; task architect
   design; revised 2026-12-16 with the project owner for the idle-stop
-  lifecycle and decision 7). The decisions below are the architect's
-  recommended resolution. No code, configuration, or wire change lands with
-  this ADR; implementation is tracked in `docs/deferred.md`.
+  lifecycle, decision 7, and the host-chosen loopback port in decision 8). The
+  decisions below are the architect's recommended resolution. No code,
+  configuration, or wire change lands with this ADR; implementation is tracked
+  in `docs/deferred.md`.
 - **Date:** 2026-12-15
 - **Deciders:** project owner (direction), task architect (design)
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 §2 and §5
@@ -98,31 +99,36 @@ Four facts constrain the design:
 ### 1. Opt-in, new configuration values — the retired names stay retired
 
 Launch mode is enabled only by new `Sidecar*` values. The `Transport*` values
-remain the transport contract in both modes and are neither renamed nor
-replaced:
+remain the transport contract and are neither renamed nor replaced;
+`TransportEndpoint` is required only outside launch mode (decision 8):
 
 | Value | Meaning |
 |---|---|
 | `SidecarLaunch` | Absolute path to the sidecar executable. Present and non-empty enables launch mode. |
-| `SidecarLaunchArgs` | Optional argument text appended after the executable. Passed to the child verbatim; no shell, no expansion, no split by the host. |
+| `SidecarLaunchArgs` | Argument text appended after the executable. Must contain `{port}` in launch mode; the host substitutes the decimal port it chose. Otherwise passed verbatim; no shell, no variable expansion, no split by the host. |
 | `SidecarLaunchTimeoutMs` | Optional readiness deadline in milliseconds. Absent or empty is `10000`; `0` disables the deadline; a negative or non-numeric value is unusable. |
 | `SidecarIdleTimeoutMs` | Optional idle-stop grace in milliseconds. Absent or empty is `300000`; `0` disables the idle stop; a negative or non-numeric value is unusable. It does not enable launch mode by itself. |
 
-The existing values keep their meaning: `TransportEndpoint` is still the
-address the launched process must bind, `ProtocolType` is still required, and
-the TLS/token material is unchanged. A key with no launch values behaves
-exactly as today (operator-started or remote). A key with `SidecarLaunch`
-present must satisfy all of the following or it is present-but-unusable
-(`IM001` on the connect entrypoints, host-only environment):
+`TransportEndpoint` is required only when launch mode is off. In launch mode
+the host derives the endpoint: it chooses a free loopback port and dials
+`https://127.0.0.1:<port>`, so a configured `TransportEndpoint` is not read
+(decision 8). `ProtocolType` is still required and the TLS/token material is
+unchanged: launch mode removes the address, not the authentication. A key with
+no launch values behaves exactly as today (operator-started or remote). A key
+with `SidecarLaunch` present must satisfy all of the following or it is
+present-but-unusable (`IM001` on the connect entrypoints, host-only
+environment):
 
 - `SidecarLaunch` is absolute, exists, and is a file;
-- `TransportEndpoint` is loopback (`localhost`, `127.0.0.1`, or `::1`);
+- `SidecarLaunchArgs` is present and contains `{port}`;
 - `SidecarLaunchTimeoutMs` parses if present;
 - `SidecarIdleTimeoutMs` parses if present;
-- `SidecarLaunchArgs`, if present, is a single string.
+- the TLS/token material satisfies the loopback credential rule (a token file
+  or a client certificate pair; a loopback endpoint with neither is `IM001`).
 
 `SidecarIdleTimeoutMs` is read only in launch mode; without `SidecarLaunch` it
-has no effect.
+has no effect. `TransportIdleTimeoutMs` is read in both modes: it bounds the
+channel close, not the process (decision 3).
 
 `SidecarCommand`, `TransportType`, and `IpcTimeoutMs` are not aliases and are
 not read. The new `SidecarLaunch*` names share the `Sidecar` prefix but are
@@ -131,14 +137,15 @@ stale `SidecarCommand` stays unknown and cannot silently start a process.
 
 ### 2. A launched process is shared; a session is per environment
 
-One launched process serves the host process for one driver key and endpoint.
-The first environment that needs it spawns it; later environments dial the
-same endpoint and run their own `hello`/`alloc_env` on their own TLS channel.
-Each environment keeps its own channel, session, connection and statement
-state, exactly as with a shared operator-started server. The process is
-tracked per driver key and endpoint; it is stopped by the idle rule in
-decision 3, not by an environment free, or by the host-exit job object if the
-host crashes.
+One launched process serves the host process for one driver key. The first
+environment that needs it spawns it; later environments dial the same derived
+endpoint and run their own `hello`/`alloc_env` on their own TLS channel. Each
+environment keeps its own channel, session, connection and statement state,
+exactly as with a shared operator-started server. The process is tracked per
+driver key in the host process; it is stopped by the idle rule in decision 3,
+not by an environment free, or by the host-exit job object if the host
+crashes. A second host process has its own registry and its own random port,
+so two applications using the same driver key do not collide (decision 8).
 
 This narrows ADR 0001 rather than discarding it: the isolation boundary in
 launch mode is the sidecar's per-channel session (already the gRPC server
@@ -160,22 +167,28 @@ relaunches it, including under an environment that still exists (decision 3).
 At the first `SQLAllocHandle(SQL_HANDLE_ENV)` that needs the launched server:
 
 1. Validate the launch values (decision 1) before spawning.
-2. Create the child with the executable quoted as the first command-line
-   token, `SidecarLaunchArgs` appended verbatim, the host environment
-   inherited, and the child's current directory set to the executable's
-   directory. The host creates no stdin/stdout/stderr pipes; the child inherits
-   the host's standard handles, so sidecar stderr stays visible and a full pipe
-   buffer cannot deadlock it.
+2. Choose a free loopback port (decision 8), substitute it for every `{port}`
+   in `SidecarLaunchArgs`, and create the child with the executable quoted as
+   the first command-line token, the substituted args appended verbatim, the
+   host environment inherited, and the child's current directory set to the
+   executable's directory. The host creates no stdin/stdout/stderr pipes; the
+   child inherits the host's standard handles, so sidecar stderr stays visible
+   and a full pipe buffer cannot deadlock it.
 3. Assign the child to the process-wide kill-on-close Job Object
    (`platform::keep_child_on_host_exit`, the helper the setup provider already
    uses). A nesting refusal is reported and is not fatal, matching the setup
    provider's behavior.
-4. Dial the endpoint and retry only connection-level failures (connection
-   refused, reset, or a TLS handshake that fails because the listener is not
-   ready yet) until `SidecarLaunchTimeoutMs`; stop retrying if the child
-   exits, and fail a TLS trust or authentication rejection immediately. The
-   `hello`/`alloc_env` handshake then runs under its existing 30-second host
-   constant (ADR 0007 decision 7).
+4. Dial `https://127.0.0.1:<port>` and retry only connection-level failures
+   (connection refused, reset, or a TLS handshake that fails because the
+   listener is not ready yet) until `SidecarLaunchTimeoutMs`; stop retrying if
+   the child exits, and fail a TLS trust or authentication rejection
+   immediately. The `hello`/`alloc_env` handshake then runs under its existing
+   30-second host constant (ADR 0007 decision 7).
+
+The chosen port is released before the child binds, so another process can
+take it. If the child exits before readiness, the host chooses a new port and
+retries, bounded by `SidecarLaunchTimeoutMs` and a small attempt cap; the
+failed attempt is invisible to the application.
 
 A successful launch proceeds to the existing channel and session setup. The
 host never waits on the child's stdout for a readiness record: the endpoint is
@@ -204,10 +217,10 @@ connection is connected. It is independent of the process idle rule: the
 process outlives a channel close, and the transparent reopen re-dials the same
 child while it is alive. After an idle stop, the next sidecar-backed call — an
 environment allocation, `SQLConnect`, or `SQLDriverConnect` — relaunches the
-child under the same launch values and then reopens the channel; environment
-handles stay valid and the existing reopen path re-allocates every
-disconnected DBC. The relaunch is bounded by `SidecarLaunchTimeoutMs` and
-reports the decision-4 mapping if it fails.
+child under the same launch values with a newly chosen port and reopens the
+channel at the new endpoint; environment handles stay valid and the existing
+reopen path re-allocates every disconnected DBC. The relaunch is bounded by
+`SidecarLaunchTimeoutMs` and reports the decision-4 mapping if it fails.
 
 A crash or early exit of a live shared process is not respawned under an
 existing environment. Calls fail `08S01` and the transport is down, exactly as
@@ -218,7 +231,8 @@ today; a new environment may launch a replacement.
 | Condition | Result |
 |---|---|
 | No launch values | Operator-started behavior, unchanged. |
-| Launch values present but unusable (relative/missing executable, non-loopback endpoint, unparseable timeout) | Host-only environment; `IM001` on the connect entrypoints. |
+| Launch values present but unusable (relative/missing executable, args without `{port}`, unparseable timeout, no token or client certificate) | Host-only environment; `IM001` on the connect entrypoints. |
+| The chosen port is taken before the child binds | The host chooses another port and retries within the readiness deadline; the failed attempt is invisible to the application. |
 | Spawn fails (access denied, not executable) | Host-only environment; `IM001` on the connect entrypoints, with the OS error on stderr. |
 | Child exits before readiness, or the readiness deadline expires | Environment allocation fails, like today's channel or handshake failure; details on stderr because no handle exists. |
 | Child exits after the session is established | `08S01`, transport down, as today. |
@@ -252,8 +266,12 @@ error on a statement.
 - The idle stop bounds a launched process's lifetime: with no connected
   connection it is terminated after the grace period, and the host does not
   respawn it until a call needs it.
-- Launch mode is loopback-only. A remote endpoint keeps the operator-started
-  contract, where the host has no authority to start a remote process.
+- Launch mode is loopback-only: the host derives `127.0.0.1:<port>` and never
+  dials a configured remote address while launch mode is on. A remote endpoint
+  keeps the operator-started contract, where the host has no authority to
+  start a remote process.
+- The random port is not a secret and is not a security control. It exists to
+  avoid collisions between host processes; authentication is unchanged.
 
 ### 6. Implementation boundaries and tests
 
@@ -261,31 +279,35 @@ The host launcher stays in the host and does not touch the wire, the proto
 set, or a sample's server code; decision 7 is the separate server-side
 deliverable.
 
-- `sdk/src/config.rs`: the launch values and `SidecarIdleTimeoutMs`,
-  validation, and the loopback and absolute-path rules; the retired names
-  remain unread.
+- `sdk/src/config.rs`: the launch values, `SidecarIdleTimeoutMs`, and the
+  `{port}` rule; `TransportEndpoint` is optional and unread in launch mode;
+  the credential rule is evaluated as loopback; the retired names remain
+  unread.
 - `sdk/src/platform.rs`: spawn, Job Object assignment, terminate, and wait;
   the existing helper is reused.
-- A host-owned launcher registry keyed by driver and endpoint; it owns the
-  child, the idle timer, and the relaunch path. `sdk/src/odbc/handles/env.rs`
-  acquires on allocation and releases on free, and the connection path
-  cancels and re-arms the idle timer. The channel open path retries
-  connection-level failures under the launch deadline.
-- Tests: config unit tests for every accept/reject shape, both timeouts, and
-  the retired names staying inert; a platform test for spawn/job/terminate;
-  ABI tests that point a test driver key at a launched sidecar (the existing
-  mock and test trust seam), covering success, missing executable, readiness
-  timeout, early exit, shared-process reuse by two environments, the idle
-  stop, relaunch after an idle stop, and a connected-but-idle DBC holding
-  both the channel and the process. The harness is unchanged: it already
-  starts sidecars itself and is not a launch-mode client.
+- A host-owned launcher registry keyed by the driver key; it owns the chosen
+  port, the child, the idle timer, and the relaunch path.
+  `sdk/src/odbc/handles/env.rs` acquires on allocation and releases on free,
+  and the connection path cancels and re-arms the idle timer. The channel open
+  path retries connection-level failures under the launch deadline.
+- Tests: config unit tests for every accept/reject shape, both timeouts, the
+  `{port}` rule, the ignored `TransportEndpoint`, and the retired names
+  staying inert; a platform test for spawn/job/terminate; launcher tests for
+  port selection, substitution, and the lost-port retry; ABI tests that point
+  a test driver key at a launched sidecar (the existing mock and test trust
+  seam), covering success, missing executable, readiness timeout, early exit,
+  shared-process reuse by two environments, the idle stop, relaunch after an
+  idle stop, and a connected-but-idle DBC holding both the channel and the
+  process. The harness is unchanged: it already starts sidecars itself and is
+  not a launch-mode client.
 - Server idle policy (decision 7): `crates/flex-odbc-server` and the C# and
   Java sample servers treat a connected session as active, with a server-suite
   test in each language. This is a separate deliverable from the host
   launcher, and it also fixes operator-started deployments.
-- Docs after implementation: `docs/grpc-deployment.md` (the key table, a
-  host-launched section, and the connected-session idle rule), `BUILD.md`, and
-  the sample READMEs. The Java Power BI guide may then offer launch mode as an
+- Docs after implementation: `docs/grpc-deployment.md` (the key table with
+  `TransportEndpoint` optional in launch mode, `{port}`, a host-launched
+  section, and the connected-session idle rule), `BUILD.md`, and the sample
+  READMEs. The Java Power BI guide may then offer launch mode as an
   alternative to its manual sidecar shell.
 
 ### 7. A connected session counts as server activity
@@ -301,6 +323,30 @@ Java server's current gRPC `maxConnectionIdle` transport policy must become a
 session-level watcher so a connected session can hold the channel. No wire
 change, and the rule applies to operator-started servers too.
 
+### 8. The host chooses a random loopback port
+
+A fixed `TransportEndpoint` makes two host processes that share a driver key
+collide on the bind port, and it forces a local deployment to pin a port that
+may already be in use. In launch mode the host therefore owns the address:
+
+- It binds a loopback listener on port 0, reads the assigned port, releases
+  the listener, and substitutes the decimal port for every `{port}` in
+  `SidecarLaunchArgs`.
+- It dials `https://127.0.0.1:<port>`. A configured `TransportEndpoint` is not
+  read in launch mode. `TransportTlsServerName` still names the identity the
+  server certificate must present, so a certificate whose subject is a DNS
+  name works without pinning the address.
+- The listener is released before the child binds, so another process can take
+  the port. If the child exits before readiness, the host chooses a new port
+  and retries, bounded by `SidecarLaunchTimeoutMs` and a small attempt cap. A
+  relaunch after an idle stop chooses a new port.
+- The launcher entry is keyed by the driver key, not the endpoint; each host
+  process has its own entry and its own port, so applications do not collide.
+
+`SidecarLaunchArgs` must contain `{port}`; without it the sidecar cannot learn
+the address, so the key is present-but-unusable (`IM001`). The substitution is
+a literal replacement of the token, not shell or `%VAR%` expansion.
+
 ## Consequences
 
 **Positive.** A single-machine demo becomes turnkey: allocate an environment
@@ -309,7 +355,8 @@ manager, and no change to the wire, authentication, or existing deployments.
 Operator-started and remote deployments are untouched when the launch values
 are absent. A quiet application does not keep a process alive indefinitely:
 after the grace period with no connection the host stops it, and a connected
-but idle application keeps it.
+but idle application keeps it. Two host processes using the same driver key no
+longer collide on a fixed port; each gets its own sidecar on its own port.
 
 **Negative and risks.**
 
@@ -333,6 +380,12 @@ but idle application keeps it.
 - The server idle policy change (decision 7) touches the Rust SDK and both
   sample servers; until it lands, an idle connection still loses its channel
   at the server's idle timeout.
+- The host can lose the port race between choosing it and the child's bind; it
+  retries, so a launch can take slightly longer.
+- A configured `TransportEndpoint` is ignored while launch mode is on, so an
+  operator cannot pin a local port.
+- Cross-process sharing of one sidecar is not supported: each host process
+  runs its own.
 - Windows-only, like the host itself; Unix is #4.
 
 ## Alternatives considered
@@ -362,6 +415,16 @@ but idle application keeps it.
   application that frees and reallocates environments, or disconnects and
   reconnects, would pay a process start each cycle. The idle rule keeps the
   process across a quiet gap and still bounds its lifetime.
+- **Keep a fixed `TransportEndpoint` in launch mode.** Rejected: two host
+  processes that share a driver key collide on the bind port, and the second
+  cannot start its sidecar.
+- **Pass the port in an environment variable.** Rejected in favor of the
+  `{port}` token: the token is visible in the command line, keeps the admin's
+  choice of flag, and fails visibly when it is missing; an environment
+  variable is a hidden input.
+- **Let the sidecar bind port 0 and report the address.** Rejected: the host
+  does not read the child's stderr (no pipes), and ADR 0008 decision 10 rules
+  out an inherited-handle bootstrap.
 
 ## References
 

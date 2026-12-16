@@ -28,6 +28,20 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-16 — Local launch mode: host-chosen random port — open
+- Found by: architect, project-owner direction.
+- Observed: launch mode requires a fixed loopback `TransportEndpoint` and
+  passes `SidecarLaunchArgs` verbatim, so two host processes that share a
+  driver key collide on the bind port and a local deployment must pin a port.
+- Expected: ADR 0021 decision 8 — the host chooses a free loopback port,
+  substitutes `{port}` in `SidecarLaunchArgs`, dials
+  `https://127.0.0.1:<port>`, ignores a configured `TransportEndpoint` in
+  launch mode, and retries when another process takes the port.
+- Needed: implement the config change (`TransportEndpoint` optional and unread
+  in launch mode, `{port}` required), the port allocator and substitution, the
+  launcher key change, the retry, tests, and the docs
+  (`docs/grpc-deployment.md`, `BUILD.md`, sample READMEs). Not started.
+
 ### 2026-12-16 — Launched sidecar: a TLS trust rejection waits out a bounded readiness settle — open
 - Found by: task-coder, while implementing the ADR 0021 host launcher
   (`7-sidecar-launch-idle-stop`).
