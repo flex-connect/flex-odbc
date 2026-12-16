@@ -1727,6 +1727,12 @@ pub(crate) mod device_prompt {
         }
     }
 
+    impl Drop for Presenter {
+        fn drop(&mut self) {
+            self.dismiss();
+        }
+    }
+
     /// Post `WM_CLOSE` to one enumerated window.
     unsafe extern "system" fn post_close(hwnd: HWND, _lparam: LPARAM) -> BOOL {
         // SAFETY: `hwnd` is supplied by `EnumThreadWindows` and is a live
