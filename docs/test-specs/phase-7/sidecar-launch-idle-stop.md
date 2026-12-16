@@ -1,5 +1,13 @@
 # Host-launched sidecar with idle stop ("auto-spin") (Phase 7)
 
+> **Superseded (2026-12-16):** the fixed-endpoint parts of this spec — the
+> required loopback `TransportEndpoint`, `LaunchRequiresLoopback`, the
+> endpoint-keyed launcher entry, and the fixed-port ABI fixture — are
+> superseded by
+> [`sidecar-launch-random-port.md`](sidecar-launch-random-port.md) (ADR 0021
+> decision 8). The spawn, idle-stop, relaunch, and failure-mapping rules here
+> remain in force where the new spec does not restate them.
+
 ## Reference
 
 This is not an ODBC entrypoint, so there is no Microsoft ODBC reference page,
