@@ -29,8 +29,9 @@ tonic = { workspace = true, features = ["transport", "tls-ring"] }
 zeroize.workspace = true
 
 [dev-dependencies]
+rand = "0.10"
 rcgen = "0.14"
-rsa = { version = "0.9", features = ["getrandom"] }
+rsa = "0.10"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

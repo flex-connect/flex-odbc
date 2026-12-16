@@ -429,12 +429,12 @@ unauthenticated rejection.
 
 ### Test prerequisites and commands
 
-- `crates/flex-odbc-server/Cargo.toml` gains
-  `rsa = { version = "0.9", features = ["getrandom"] }` under
-  `[dev-dependencies]` (test-only; `rcgen` under the workspace's ring backend
-  cannot generate RSA keys). No production dependency is added for the parser
-  beyond the key-match mechanism the coder chooses (the host's reference
-  implementation uses `rustls`, a workspace dependency).
+- `crates/flex-odbc-server/Cargo.toml` gains `rsa = "0.10"` and
+  `rand = "0.10"` under `[dev-dependencies]` (test-only; `rcgen` under the
+  workspace's ring backend cannot generate RSA keys, and the `rsa` 0.10 series
+  is the line that resolves RUSTSEC-2023-0071). No production dependency is
+  added for the parser beyond the key-match mechanism the coder chooses (the
+  host's reference implementation uses `rustls`, a workspace dependency).
 - `cargo test -q -p flex-odbc-server --test launch_material -- --test-threads=1`
 - `cargo test -q -p flex-odbc-rust-sample --test launch_material_channel -- --test-threads=1`
 - `dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj --filter FullyQualifiedName~LaunchMaterial`

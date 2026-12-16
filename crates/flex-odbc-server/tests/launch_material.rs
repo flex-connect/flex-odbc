@@ -7,10 +7,10 @@
 use std::io::Cursor;
 
 use flex_odbc_server::{AuthToken, LaunchMaterial};
-use rsa::RsaPrivateKey;
+use rand::rng;
+use rsa::PrivateKey;
 use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding};
 use rsa::pkcs8::EncodePrivateKey;
-use rsa::rand_core::OsRng;
 
 const TOKEN: &str = "launch-material-token";
 
@@ -33,7 +33,7 @@ fn mint() -> Material {
 
 /// A self-signed RSA certificate with its PKCS#8 and PKCS#1 key PEMs.
 fn mint_rsa() -> (Material, String) {
-    let key = RsaPrivateKey::new(&mut OsRng, 2048).expect("generate an RSA key");
+    let key = PrivateKey::new(&mut rng(), 2048).expect("generate an RSA key");
     let pkcs8 = key.to_pkcs8_pem(LineEnding::LF).expect("serialize PKCS#8");
     let pkcs1 = key.to_pkcs1_pem(LineEnding::LF).expect("serialize PKCS#1");
     let key_pair = rcgen::KeyPair::from_pem(&pkcs8).expect("load the RSA key");
