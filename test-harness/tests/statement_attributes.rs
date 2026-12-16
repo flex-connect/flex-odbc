@@ -374,7 +374,7 @@ fn statement_attributes() {
 
     assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 0), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "zero row array size");
-    // Every value at or above 1 is honored, not substituted.
+    // Values in `1..=65535` are honored, not substituted.
     assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2), SQL_SUCCESS);
     assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_ARRAY_SIZE), (SQL_SUCCESS, 2));
     assert_eq!(

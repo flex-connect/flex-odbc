@@ -23,6 +23,7 @@ use std::sync::Mutex;
 
 use flex_odbc_proto::Column;
 
+use crate::odbc::attributes::MAX_ROW_ARRAY_SIZE;
 use crate::odbc::convert::types::{
     SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_DEFAULT, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT,
     SQL_C_STINYINT, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT, SQL_CHAR,
@@ -1871,6 +1872,11 @@ impl Descriptor {
                 let DescriptorFieldValue::Integer(size) = value else {
                     return Err(DescriptorSetError::InvalidIdentifier);
                 };
+                // The fetch rowset size is host-capped so the per-fetch row
+                // status array cannot grow without bound.
+                if size > MAX_ROW_ARRAY_SIZE as SQLLEN {
+                    return Err(DescriptorSetError::InvalidValue);
+                }
                 lock(&self.header).array_size = size;
                 Ok(())
             }
@@ -2192,6 +2198,9 @@ pub enum DescriptorSetError {
     InconsistentData,
     /// `HY092`: an IPD `SQL_DESC_UNNAMED` write of `SQL_NAMED`.
     InvalidAttribute,
+    /// `HY024`: a `SQL_DESC_ARRAY_SIZE` write above the host cap
+    /// `MAX_ROW_ARRAY_SIZE`.
+    InvalidValue,
 }
 
 impl DescriptorSetError {
@@ -2203,6 +2212,7 @@ impl DescriptorSetError {
             Self::StringRightTruncated => "22001",
             Self::InconsistentData => "HY021",
             Self::InvalidAttribute => "HY092",
+            Self::InvalidValue => "HY024",
         }
     }
 
@@ -2214,6 +2224,7 @@ impl DescriptorSetError {
             Self::StringRightTruncated => "String data, right truncated",
             Self::InconsistentData => "Inconsistent descriptor information",
             Self::InvalidAttribute => "Invalid attribute/option identifier",
+            Self::InvalidValue => "Invalid attribute value",
         }
     }
 }
@@ -3121,6 +3132,20 @@ mod tests {
         assert_eq!(ard.array_size(), 8);
         assert_eq!(ird.array_status_ptr(), 0x3000);
         assert_eq!(ird.rows_processed_ptr(), 0x4000);
+    }
+
+    #[test]
+    fn array_size_rejects_values_above_the_host_cap() {
+        let descriptor = Descriptor::explicit(1);
+        descriptor
+            .set_field(0, SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(65535))
+            .expect("array size at the host cap");
+        assert_eq!(descriptor.array_size(), 65535);
+        assert_eq!(
+            descriptor.set_field(0, SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(65536)),
+            Err(DescriptorSetError::InvalidValue)
+        );
+        assert_eq!(descriptor.array_size(), 65535);
     }
 
     #[test]

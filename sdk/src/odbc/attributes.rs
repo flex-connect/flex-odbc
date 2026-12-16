@@ -143,12 +143,20 @@ pub(crate) fn set_row_bind_offset_ptr(ard: &Descriptor, pointer: usize) {
     ard.set_bind_offset_ptr(pointer);
 }
 
+/// The host cap on the fetch rowset size (`SQL_ATTR_ROW_ARRAY_SIZE`, the
+/// `SQL_ROWSET_SIZE` alias, and the ARD header `SQL_DESC_ARRAY_SIZE`).
+///
+/// One fetch writes one `SQLUSMALLINT` row status per rowset element, so this
+/// bound keeps that status array at or below 128 KiB. A larger value is
+/// `HY024` and leaves the stored size unchanged.
+pub(crate) const MAX_ROW_ARRAY_SIZE: usize = 65_535;
+
 /// Validate and store `SQL_ATTR_ROW_ARRAY_SIZE` in the statement's ARD header
 /// `SQL_DESC_ARRAY_SIZE`.
 ///
-/// Every native value at or above 1 is honored; 0 (including a null
-/// `ValuePtr`) and a negative value are `HY024` and leave the stored header
-/// unchanged.
+/// A native value in `1..=MAX_ROW_ARRAY_SIZE` is honored; 0 (including a null
+/// `ValuePtr`), a negative value, and a value above the host cap are `HY024`
+/// and leave the stored header unchanged.
 pub(crate) fn set_row_array_size(
     ard: &Descriptor,
     value: isize,
@@ -157,6 +165,11 @@ pub(crate) fn set_row_array_size(
         return Err(AttributeError::InvalidValue(
             "SQL_ATTR_ROW_ARRAY_SIZE must be at least 1".to_owned(),
         ));
+    }
+    if value > MAX_ROW_ARRAY_SIZE as isize {
+        return Err(AttributeError::InvalidValue(format!(
+            "SQL_ATTR_ROW_ARRAY_SIZE must not exceed {MAX_ROW_ARRAY_SIZE}"
+        )));
     }
     ard.set_array_size(value as SQLLEN);
     Ok(AttributeSet::Applied)
@@ -1534,6 +1547,22 @@ mod tests {
             ));
             assert_eq!(ard.array_size(), 1000);
         }
+    }
+
+    #[test]
+    fn row_array_size_rejects_values_above_the_host_cap() {
+        assert_eq!(MAX_ROW_ARRAY_SIZE, 65_535);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        assert_eq!(
+            set_row_array_size(&ard, MAX_ROW_ARRAY_SIZE as isize),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(ard.array_size(), MAX_ROW_ARRAY_SIZE as SQLLEN);
+        assert!(matches!(
+            set_row_array_size(&ard, MAX_ROW_ARRAY_SIZE as isize + 1),
+            Err(AttributeError::InvalidValue(_))
+        ));
+        assert_eq!(ard.array_size(), MAX_ROW_ARRAY_SIZE as SQLLEN);
     }
 
     #[test]
