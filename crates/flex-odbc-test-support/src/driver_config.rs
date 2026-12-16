@@ -9,9 +9,11 @@
 
 use std::cell::Cell;
 use std::ffi::OsStr;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
 use windows_sys::Win32::System::Registry::{
@@ -20,7 +22,7 @@ use windows_sys::Win32::System::Registry::{
 };
 
 use crate::EnvGuard;
-use crate::grpc_fixture::GrpcForwarder;
+use crate::grpc_fixture::{GrpcForwarder, Material, Paths, write_material};
 use crate::test_trust::{DLL_ENV, DllTrustRootsGuard};
 
 /// The test/deployment registry-base override, relative to `HKCU`.
@@ -153,8 +155,81 @@ pub fn registry_value_name(property: &str) -> Option<&'static str> {
         "transport.token.file" => "TransportTokenFile",
         "setup.schema" => "SetupSchema",
         "setup.provider" => "SetupProvider",
+        "sidecar.launch" => "SidecarLaunch",
+        "sidecar.launch_args" => "SidecarLaunchArgs",
+        "sidecar.launch_timeout_ms" => "SidecarLaunchTimeoutMs",
+        "sidecar.idle_timeout_ms" => "SidecarIdleTimeoutMs",
         _ => return None,
     })
+}
+
+/// The launch-argument template: the fixture substitutes `{port}`, `{cert}`,
+/// `{key}`, and `{token}` after it mints the material and picks the port.
+pub const LAUNCH_ARGS_TEMPLATE: &str =
+    "--tls-cert \"{cert}\" --tls-key \"{key}\" --bind 127.0.0.1:{port} --token-file \"{token}\"";
+
+/// A free loopback TCP port: bind `127.0.0.1:0`, read the port, and release it.
+pub fn free_loopback_port() -> u16 {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind a free loopback port");
+    listener
+        .local_addr()
+        .expect("read the loopback port")
+        .port()
+}
+
+/// A sidecar launch-argument string for a concrete port and material, with
+/// every path quoted. `bind` is the bind host, for example `127.0.0.1`.
+pub fn launch_args_for(port: u16, cert: &Path, key: &Path, token: &Path, bind: &str) -> String {
+    format!(
+        "--tls-cert \"{}\" --tls-key \"{}\" --bind {bind}:{port} --token-file \"{}\"",
+        cert.display(),
+        key.display(),
+        token.display()
+    )
+}
+
+/// Whether the loopback endpoint accepts a TCP connection.
+pub fn port_is_open(port: u16) -> bool {
+    TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(200),
+    )
+    .is_ok()
+}
+
+/// Poll until the endpoint's listening state is `open`, bounded by `timeout`.
+pub fn wait_for_port(port: u16, open: bool, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if port_is_open(port) == open {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether a loopback port can still be bound.
+fn port_is_free(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+fn substitute_launch_args(template: &str, port: u16, paths: &Paths) -> String {
+    template
+        .replace("{port}", &port.to_string())
+        .replace("{cert}", &paths.cert.display().to_string())
+        .replace("{key}", &paths.key.display().to_string())
+        .replace("{token}", &paths.token.display().to_string())
+}
+
+/// The launch-mode material a fixture owns. It starts no child.
+struct LaunchFixture {
+    port: u16,
+    cert: PathBuf,
+    key: PathBuf,
+    token: PathBuf,
 }
 
 /// A temporary driver key plus its environment and lock guard.
@@ -168,6 +243,8 @@ pub struct DriverConfigFixture {
     // Dropped before `dir`, so every spawned child is reaped before its
     // certificate and token files disappear.
     grpc: Option<GrpcForwarder>,
+    // Launch-mode material; no child is started by the fixture.
+    launch: Option<LaunchFixture>,
     // Cleared when the fixture drops; the test DLL keeps the process-global
     // roots only while the fixture is alive.
     trust_roots: Option<DllTrustRootsGuard>,
@@ -246,6 +323,54 @@ impl DriverConfigFixture {
         fixture
     }
 
+    /// A base whose `flex-odbc` key launches `executable` on demand.
+    ///
+    /// The fixture mints the server material, picks a free loopback port, and
+    /// writes the launch values. `launch_args` may contain `{port}`, `{cert}`,
+    /// `{key}`, and `{token}`; they are substituted after the material and port
+    /// exist. It starts no child: the host does that at environment allocation.
+    pub fn launch_mode(executable: &Path, launch_args: &str) -> Self {
+        for _ in 0..3 {
+            let mut fixture = Self::new();
+            let material = Material::generate();
+            let paths = write_material(fixture.dir(), &material)
+                .unwrap_or_else(|error| panic!("launch fixture material: {error}"));
+            let port = free_loopback_port();
+            // Another process may have taken the port between the probe bind
+            // and this check; retry the whole fixture on a race.
+            if !port_is_free(port) {
+                continue;
+            }
+            let args = substitute_launch_args(launch_args, port, &paths);
+            let trust_roots = match std::env::var_os(DLL_ENV) {
+                Some(_) => {
+                    let pem = std::fs::read(&paths.cert)
+                        .unwrap_or_else(|error| panic!("read the launch certificate: {error}"));
+                    Some(
+                        DllTrustRootsGuard::for_environment(&pem)
+                            .unwrap_or_else(|error| panic!("launch fixture: {error}")),
+                    )
+                }
+                None => None,
+            };
+            fixture.set("ProtocolType", "protobuf");
+            fixture.set("TransportEndpoint", &format!("https://127.0.0.1:{port}"));
+            fixture.set("TransportTlsServerName", "localhost");
+            fixture.set("TransportTokenFile", &paths.token.display().to_string());
+            fixture.set("SidecarLaunch", &executable.display().to_string());
+            fixture.set("SidecarLaunchArgs", &args);
+            fixture.launch = Some(LaunchFixture {
+                port,
+                cert: paths.cert,
+                key: paths.key,
+                token: paths.token,
+            });
+            fixture.trust_roots = trust_roots;
+            return fixture;
+        }
+        panic!("could not allocate a free loopback port for the launch fixture");
+    }
+
     fn create(create_driver: bool) -> Self {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -282,6 +407,7 @@ impl DriverConfigFixture {
             ini_base,
             key,
             grpc: None,
+            launch: None,
             trust_roots: None,
             dir,
         }
@@ -366,13 +492,46 @@ impl DriverConfigFixture {
         self.dir.path()
     }
 
-    /// The minted server certificate (PEM) the running gRPC forwarder presents,
-    /// when this fixture started one.
+    /// The minted server certificate (PEM) the fixture's forwarder or launched
+    /// sidecar presents, when this fixture started or configured one.
     ///
     /// An in-process driver trusts it through the SDK's test seam; a separate
     /// DLL gets it through [`DllTrustRootsGuard`].
     pub fn server_certificate(&self) -> Option<&Path> {
-        self.grpc.as_ref().map(GrpcForwarder::ca_path)
+        self.grpc
+            .as_ref()
+            .map(GrpcForwarder::ca_path)
+            .or_else(|| self.launch.as_ref().map(|launch| launch.cert.as_path()))
+    }
+
+    /// The server private key (PEM) written for launch mode.
+    pub fn server_key(&self) -> Option<&Path> {
+        self.launch.as_ref().map(|launch| launch.key.as_path())
+    }
+
+    /// The bearer token file the fixture wrote, for either mode.
+    pub fn token_path(&self) -> Option<&Path> {
+        self.launch
+            .as_ref()
+            .map(|launch| launch.token.as_path())
+            .or_else(|| self.grpc.as_ref().map(GrpcForwarder::token_path))
+    }
+
+    /// The loopback port the launch-mode endpoint names.
+    pub fn port(&self) -> Option<u16> {
+        self.launch.as_ref().map(|launch| launch.port)
+    }
+
+    /// Write the launch and idle timeouts, in milliseconds.
+    pub fn set_timeouts(&self, launch_ms: u32, idle_ms: u32) {
+        self.set("SidecarLaunchTimeoutMs", &launch_ms.to_string());
+        self.set("SidecarIdleTimeoutMs", &idle_ms.to_string());
+    }
+
+    /// Replace `SidecarLaunchArgs`, for a test that needs a concrete bind
+    /// address after the fixture picked its endpoint port.
+    pub fn set_launch_args(&self, args: &str) {
+        self.set("SidecarLaunchArgs", args);
     }
 
     /// The bounded stderr tail captured from every child this fixture's

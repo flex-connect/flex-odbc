@@ -71,6 +71,13 @@ A loopback deployment may use `TransportTokenFile = sidecar.token` instead of
 absolute or relative to the DLL directory. `scripts\build-sdk.ps1 -Register
 -TransportEndpoint ... -TokenFile ...` writes the connection values.
 
+To let the driver start this server instead, add `SidecarLaunch` (the absolute
+path to `rust-sidecar.exe`) and `SidecarLaunchArgs` (the server flags above) to
+the key. The host then spawns the process at the first environment allocation,
+shares it across environments, and stops it after `SidecarIdleTimeoutMs` with
+no connected connection. See
+[docs/grpc-deployment.md](../../docs/grpc-deployment.md#host-launched-sidecar).
+
 The sidecar accepts any non-empty connection string and rejects strings
 containing `FAIL` so the error path can be exercised. It loads the fixture
 `customers.csv` and `orders.csv` from the directory named by

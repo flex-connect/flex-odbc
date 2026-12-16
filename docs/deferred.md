@@ -28,6 +28,23 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-16 — Launched sidecar: a TLS trust rejection waits out a bounded readiness settle — open
+- Found by: task-coder, while implementing the ADR 0021 host launcher
+  (`7-sidecar-launch-idle-stop`).
+- Observed: ADR 0021 decision 4 requires failing a TLS trust rejection
+  immediately. Tonic maps a certificate rejection and a connection to a
+  listener that has not finished TLS startup to the same `IpcError::Closed`,
+  so `sdk/src/launcher.rs` cannot tell them apart. A freshly spawned child
+  therefore retries a closed handshake for a bounded 2 s readiness settle
+  before failing; an already-running process and an authentication rejection
+  still fail immediately.
+- Expected: the ADR's "immediately" for a trust rejection.
+- Needed: decide whether to keep the bounded settle (current behavior,
+  documented in `docs/grpc-deployment.md`) or distinguish the two cases, for
+  example by inspecting the handshake error source or probing the TLS
+  listener; if kept, the ADR wording should say "after a bounded readiness
+  settle".
+
 ### 2026-12-15 — `.claude/rules/odbc-behavior.md` rowset-size sentence is doc-behind — open
 - Found by: architect, while reviewing the `memory-m2-rowset-size-cap`
   implementation.
@@ -43,7 +60,7 @@ driver behavior to resolve an item silently.
 - Needed: apply in the main session, the only actor allowed to write
   `.claude/`; a queue task may not.
 
-### 2026-12-15 — Host-launched sidecar (“auto-spin”) — open
+### 2026-12-15 — Host-launched sidecar (“auto-spin”) — resolved (2026-12-16, `7-sidecar-launch-idle-stop`)
 - Found by: architect, project-owner direction.
 - Observed: ADR 0007 decision 6 removed the process supervisor and states
   “There is no local-process production mode”; `SidecarCommand`,
@@ -57,12 +74,9 @@ driver behavior to resolve an item silently.
   a grace period with no connected connection (an idle connection holds the
   process); a connected session counting as server activity; and unchanged
   TLS/token authentication. The retired `SidecarCommand` stays retired.
-- Needed: two deliverables in ADR 0021 §6. First the server idle policy
-  (decision 7): a connected session is activity in the Rust server SDK and
-  the C# and Java sample servers, with a server-suite test in each language.
-  Then the host launcher: config, validation, spawn, Job Object, the idle
-  timer and relaunch path, and tests; update `docs/grpc-deployment.md`,
-  `BUILD.md`, and the sample READMEs. Not started.
+- Needed: none. The server idle policy landed as `7-server-idle-connected-session`
+  (#722) and the host launcher as `7-sidecar-launch-idle-stop`, with
+  `docs/grpc-deployment.md`, `BUILD.md`, and the sample READMEs updated.
 
 ### 2026-12-14 — ADR 0015 §7 three-part names narrowed for the Java sample — resolved (2026-12-14, `java-catalog-identity`)
 - Found by: architect, while reviewing the `java-catalog-identity` fixture.

@@ -7,7 +7,8 @@ use std::ffi::{OsStr, OsString};
 mod driver_config;
 #[cfg(windows)]
 pub use driver_config::{
-    DRIVER_NAME, DriverConfigFixture, ODBCINI_ROOT_ENV, ODBCINST_ROOT_ENV, registry_value_name,
+    DRIVER_NAME, DriverConfigFixture, LAUNCH_ARGS_TEMPLATE, ODBCINI_ROOT_ENV, ODBCINST_ROOT_ENV,
+    free_loopback_port, launch_args_for, port_is_open, registry_value_name, wait_for_port,
 };
 
 #[cfg(windows)]

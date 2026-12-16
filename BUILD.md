@@ -114,6 +114,10 @@ present-but-unusable (`IM001`):
 | `TransportEndpoint` | Required; `https://host[:port]`. |
 | `TransportTlsCert`, `TransportTlsKey`, `TransportTlsServerName` | TLS client identity and verification name; paths are absolute or relative to the DLL directory. |
 | `TransportTokenFile` | Bearer token file; the only token source. |
+| `SidecarLaunch` | Optional; absolute path to a sidecar executable the host starts on demand (launch mode). |
+| `SidecarLaunchArgs` | Optional; one verbatim argument string appended after the executable. |
+| `SidecarLaunchTimeoutMs` | Optional; readiness deadline in ms (default 10000, `0` disables). |
+| `SidecarIdleTimeoutMs` | Optional; idle-stop grace in ms (default 300000, `0` disables); read only in launch mode. |
 | `SetupSchema`, `SetupProvider` | Setup-only; never satisfy the connection configuration. |
 
 Server trust roots come from the Windows system trust store only; there is no
@@ -131,6 +135,16 @@ allocation. Unknown values, including a stale `TransportType`,
 `SidecarCommand`, or `IpcTimeoutMs`, are ignored and do not count as
 configuration. TLS and token material paths resolve against the DLL directory.
 The process CWD is never used.
+
+To enable **launch mode**, add `SidecarLaunch` (an absolute, existing
+executable) plus the loopback `TransportEndpoint` and its TLS/token material.
+The host then starts the sidecar at the first environment allocation instead of
+requiring an operator-started server; `SidecarLaunchArgs` carries the server
+flags verbatim, and `SidecarLaunchTimeoutMs`/`SidecarIdleTimeoutMs` bound
+startup and the idle stop. Launch mode is loopback-only and keeps the same
+authentication; a relative/missing executable, a non-loopback endpoint, or an
+unparseable timeout is `IM001`. See
+[docs/grpc-deployment.md](docs/grpc-deployment.md#host-launched-sidecar).
 
 ### `SQLGetInfo` overrides
 

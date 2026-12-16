@@ -41,6 +41,12 @@ pub const DRIVER_NAME: &str = "flex-odbc";
 /// The default host idle close, matching the server SDKs' idle timeout.
 pub const DEFAULT_TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// The default readiness deadline for a host-launched sidecar.
+pub const DEFAULT_SIDECAR_LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The default idle-stop grace for a host-launched sidecar.
+pub const DEFAULT_SIDECAR_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
 pub const REGISTRY_PROTOCOL_TYPE: &str = "ProtocolType";
 pub const REGISTRY_TRANSPORT_ENDPOINT: &str = "TransportEndpoint";
 pub const REGISTRY_TRANSPORT_IDLE_TIMEOUT: &str = "TransportIdleTimeoutMs";
@@ -50,6 +56,10 @@ pub const REGISTRY_TRANSPORT_TLS_SERVER_NAME: &str = "TransportTlsServerName";
 pub const REGISTRY_TRANSPORT_TOKEN_FILE: &str = "TransportTokenFile";
 pub const REGISTRY_SETUP_SCHEMA: &str = "SetupSchema";
 pub const REGISTRY_SETUP_PROVIDER: &str = "SetupProvider";
+pub const REGISTRY_SIDECAR_LAUNCH: &str = "SidecarLaunch";
+pub const REGISTRY_SIDECAR_LAUNCH_ARGS: &str = "SidecarLaunchArgs";
+pub const REGISTRY_SIDECAR_LAUNCH_TIMEOUT: &str = "SidecarLaunchTimeoutMs";
+pub const REGISTRY_SIDECAR_IDLE_TIMEOUT: &str = "SidecarIdleTimeoutMs";
 
 /// The diagnostic names used for the registry values.
 pub const PROPERTY_PROTOCOL_TYPE: &str = "protocol.type";
@@ -61,6 +71,10 @@ pub const PROPERTY_TRANSPORT_TLS_SERVER_NAME: &str = "transport.tls.server_name"
 pub const PROPERTY_TRANSPORT_TOKEN_FILE: &str = "transport.token.file";
 pub const PROPERTY_SETUP_SCHEMA: &str = "setup.schema";
 pub const PROPERTY_SETUP_PROVIDER: &str = "setup.provider";
+pub const PROPERTY_SIDECAR_LAUNCH: &str = "sidecar.launch";
+pub const PROPERTY_SIDECAR_LAUNCH_ARGS: &str = "sidecar.launch_args";
+pub const PROPERTY_SIDECAR_LAUNCH_TIMEOUT: &str = "sidecar.launch_timeout_ms";
+pub const PROPERTY_SIDECAR_IDLE_TIMEOUT: &str = "sidecar.idle_timeout_ms";
 
 /// The `ODBCINST.INI` base key, in production under `HKLM`.
 const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
@@ -101,6 +115,20 @@ pub struct DriverConfig {
     /// `SQLGetInfo` values. A malformed or ambiguous entry never appears here:
     /// the built-in default applies instead.
     pub info_overrides: Vec<(SQLUSMALLINT, InfoValue)>,
+    /// Absolute path of a sidecar executable the host starts on demand. Present
+    /// and non-empty enables launch mode.
+    pub sidecar_launch: Option<PathBuf>,
+    /// Argument text appended after the executable, passed to the child
+    /// verbatim (no shell, no expansion, no split).
+    pub sidecar_launch_args: Option<String>,
+    /// Readiness deadline for the launched child. `None` (the value `0`)
+    /// disables the deadline.
+    pub sidecar_launch_timeout: Option<Duration>,
+    /// Idle-stop grace for the launched child. `None` (the value `0`) disables
+    /// the idle stop. Read only in launch mode.
+    pub sidecar_idle_timeout: Option<Duration>,
+    /// The resolved registry key path, used as the launcher registry key.
+    pub driver_key: String,
 }
 
 impl DriverConfig {
@@ -128,6 +156,11 @@ impl DriverConfig {
             setup_schema: None,
             setup_provider: None,
             info_overrides: Vec::new(),
+            sidecar_launch: None,
+            sidecar_launch_args: None,
+            sidecar_launch_timeout: None,
+            sidecar_idle_timeout: None,
+            driver_key: String::new(),
         }
     }
 }
@@ -344,6 +377,10 @@ struct RegistryValues {
     token_file: Option<String>,
     setup_schema: Option<String>,
     setup_provider: Option<String>,
+    sidecar_launch: Option<String>,
+    sidecar_launch_args: Option<String>,
+    sidecar_launch_timeout: Option<String>,
+    sidecar_idle_timeout: Option<String>,
     /// Parsed `SqlGetInfo.*` overrides, sorted by InfoType.
     info_overrides: Vec<(SQLUSMALLINT, InfoValue)>,
 }
@@ -352,7 +389,10 @@ impl RegistryValues {
     /// Whether the key supplies any connection configuration. Setup values do
     /// not count: they must not turn an otherwise empty key into a usable
     /// configuration. Unknown values, including a stale `SidecarCommand` or
-    /// `TransportType`, are not read and do not count.
+    /// `TransportType`, are not read and do not count. A launch value counts:
+    /// a launch-only key is present configuration, so its missing required
+    /// values are `IM001`, never `IM002`. A whitespace-only value is absent,
+    /// matching `resolve`'s trim.
     fn has_any_connection_value(&self) -> bool {
         [
             &self.protocol_type,
@@ -361,9 +401,14 @@ impl RegistryValues {
             &self.tls_key,
             &self.tls_server_name,
             &self.token_file,
+            &self.sidecar_launch,
         ]
         .into_iter()
-        .any(|value| value.as_deref().is_some_and(|value| !value.is_empty()))
+        .any(|value| {
+            value
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+        })
     }
 }
 
@@ -429,6 +474,33 @@ impl DriverConfig {
         };
         crate::transport::validate_credentials(&transport_endpoint, &grpc_auth)?;
 
+        // Launch values are read only when `SidecarLaunch` is present and
+        // non-empty; without it the other three are inert and never parsed.
+        let sidecar_launch = values
+            .sidecar_launch
+            .as_deref()
+            .map(str::trim)
+            .filter(|raw| !raw.is_empty())
+            .map(validate_launch_path)
+            .transpose()?;
+        let (sidecar_launch_args, sidecar_launch_timeout, sidecar_idle_timeout) =
+            match sidecar_launch {
+                Some(_) => (
+                    value(&values.sidecar_launch_args),
+                    parse_launch_timeout(
+                        PROPERTY_SIDECAR_LAUNCH_TIMEOUT,
+                        value(&values.sidecar_launch_timeout).as_deref(),
+                        DEFAULT_SIDECAR_LAUNCH_TIMEOUT,
+                    )?,
+                    parse_launch_timeout(
+                        PROPERTY_SIDECAR_IDLE_TIMEOUT,
+                        value(&values.sidecar_idle_timeout).as_deref(),
+                        DEFAULT_SIDECAR_IDLE_TIMEOUT,
+                    )?,
+                ),
+                None => (None, None, None),
+            };
+
         Ok(Self {
             protocol_type,
             transport_endpoint,
@@ -437,8 +509,51 @@ impl DriverConfig {
             setup_schema: value(&values.setup_schema).map(PathBuf::from),
             setup_provider: value(&values.setup_provider),
             info_overrides: values.info_overrides.clone(),
+            sidecar_launch,
+            sidecar_launch_args,
+            sidecar_launch_timeout,
+            sidecar_idle_timeout,
+            driver_key: key.to_owned(),
         })
     }
+}
+
+/// Validate a `SidecarLaunch` executable: absolute, existing, and a file.
+fn validate_launch_path(raw: &str) -> Result<PathBuf, ConfigError> {
+    let path = PathBuf::from(raw);
+    let invalid = |reason: &'static str| ConfigError::InvalidLaunchPath {
+        value: raw.to_owned(),
+        reason,
+    };
+    if !path.is_absolute() {
+        return Err(invalid("the path must be absolute"));
+    }
+    if !path.exists() {
+        return Err(invalid("the file does not exist"));
+    }
+    if !path.is_file() {
+        return Err(invalid("the path is not a file"));
+    }
+    Ok(path)
+}
+
+/// Parse a launch timeout: decimal milliseconds, absent or empty is `default`,
+/// and `0` disables it (`None`).
+fn parse_launch_timeout(
+    property: &'static str,
+    raw: Option<&str>,
+    default: Duration,
+) -> Result<Option<Duration>, ConfigError> {
+    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(Some(default));
+    };
+    let millis: u64 = text
+        .parse()
+        .map_err(|_| ConfigError::InvalidLaunchTimeout {
+            property,
+            value: text.to_owned(),
+        })?;
+    Ok((millis != 0).then(|| Duration::from_millis(millis)))
 }
 
 /// Parse `TransportIdleTimeoutMs`: decimal milliseconds, absent or empty is
@@ -492,6 +607,10 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         token_file: read(REGISTRY_TRANSPORT_TOKEN_FILE)?,
         setup_schema: read(REGISTRY_SETUP_SCHEMA)?,
         setup_provider: read(REGISTRY_SETUP_PROVIDER)?,
+        sidecar_launch: read(REGISTRY_SIDECAR_LAUNCH)?,
+        sidecar_launch_args: read(REGISTRY_SIDECAR_LAUNCH_ARGS)?,
+        sidecar_launch_timeout: read(REGISTRY_SIDECAR_LAUNCH_TIMEOUT)?,
+        sidecar_idle_timeout: read(REGISTRY_SIDECAR_IDLE_TIMEOUT)?,
         info_overrides: read_info_overrides(&key),
     })
 }
@@ -1514,5 +1633,295 @@ mod tests {
         let error = load(&key).expect_err("overrides are not connection configuration");
         assert!(matches!(error, ConfigError::NotFound { .. }), "{error}");
         assert_eq!(error.sql_state(), "IM002");
+    }
+
+    #[cfg(windows)]
+    mod launch {
+        use super::*;
+
+        /// An absolute path that exists and is a file.
+        fn executable() -> String {
+            std::env::current_exe()
+                .expect("current executable")
+                .display()
+                .to_string()
+        }
+
+        fn launch_key() -> TestDriverKey {
+            let key = grpc_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
+            key
+        }
+
+        fn assert_im001(error: ConfigError) {
+            assert_eq!(error.sql_state(), "IM001", "{error}");
+        }
+
+        #[test]
+        fn launch_absent_is_off() {
+            let loaded = load(&grpc_key()).expect("load");
+            assert!(loaded.config.sidecar_launch.is_none());
+            assert!(loaded.config.sidecar_launch_args.is_none());
+            assert!(loaded.config.sidecar_launch_timeout.is_none());
+            assert!(loaded.config.sidecar_idle_timeout.is_none());
+        }
+
+        #[test]
+        fn launch_empty_is_off() {
+            for raw in ["", "   ", "\t"] {
+                let key = grpc_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH, raw);
+                key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--flag");
+                key.set(REGISTRY_SIDECAR_LAUNCH_TIMEOUT, "abc");
+                key.set(REGISTRY_SIDECAR_IDLE_TIMEOUT, "abc");
+                let loaded = load(&key).expect("load");
+                assert!(loaded.config.sidecar_launch.is_none(), "{raw:?}");
+                assert!(loaded.config.sidecar_launch_args.is_none(), "{raw:?}");
+                assert!(loaded.config.sidecar_launch_timeout.is_none(), "{raw:?}");
+                assert!(loaded.config.sidecar_idle_timeout.is_none(), "{raw:?}");
+            }
+        }
+
+        #[test]
+        fn launch_relative_path_is_im001() {
+            for raw in ["sidecar.exe", ".\\sidecar.exe", "C:relative\\sidecar.exe"] {
+                let key = grpc_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH, raw);
+                let error = load(&key).expect_err("relative executable");
+                assert!(matches!(error, ConfigError::InvalidLaunchPath { .. }));
+                assert_im001(error);
+            }
+        }
+
+        #[test]
+        fn launch_missing_file_is_im001() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let raw = temp.path().join("missing.exe").display().to_string();
+            let key = grpc_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH, &raw);
+            let error = load(&key).expect_err("missing executable");
+            assert!(matches!(error, ConfigError::InvalidLaunchPath { .. }));
+            assert_im001(error);
+        }
+
+        #[test]
+        fn launch_directory_is_im001() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let raw = temp.path().display().to_string();
+            let key = grpc_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH, &raw);
+            let error = load(&key).expect_err("directory executable");
+            assert!(matches!(error, ConfigError::InvalidLaunchPath { .. }));
+            assert_im001(error);
+        }
+
+        #[test]
+        fn launch_accepts_an_absolute_existing_file() {
+            let path = executable();
+            let key = grpc_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH, &path);
+            let loaded = load(&key).expect("load");
+            assert_eq!(loaded.config.sidecar_launch, Some(PathBuf::from(&path)));
+        }
+
+        #[test]
+        fn launch_args_are_kept_verbatim() {
+            let args = "--bind 127.0.0.1:8443 --flag \"a b\" & x";
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, args);
+            let loaded = load(&key).expect("load");
+            assert_eq!(loaded.config.sidecar_launch_args.as_deref(), Some(args));
+
+            let empty = launch_key();
+            empty.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "");
+            assert!(
+                load(&empty)
+                    .expect("load")
+                    .config
+                    .sidecar_launch_args
+                    .is_none()
+            );
+        }
+
+        #[test]
+        fn launch_args_non_string_is_im001() {
+            let key = launch_key();
+            key.set_u32(REGISTRY_SIDECAR_LAUNCH_ARGS, 7);
+            let error = load(&key).expect_err("non-string args");
+            assert!(matches!(error, ConfigError::RegistryType { .. }), "{error}");
+            assert_im001(error);
+        }
+
+        #[test]
+        fn launch_timeout_absent_or_empty_is_10s() {
+            let absent = launch_key();
+            assert_eq!(
+                load(&absent).expect("load").config.sidecar_launch_timeout,
+                Some(DEFAULT_SIDECAR_LAUNCH_TIMEOUT)
+            );
+
+            let empty = launch_key();
+            empty.set(REGISTRY_SIDECAR_LAUNCH_TIMEOUT, "");
+            assert_eq!(
+                load(&empty).expect("load").config.sidecar_launch_timeout,
+                Some(DEFAULT_SIDECAR_LAUNCH_TIMEOUT)
+            );
+        }
+
+        #[test]
+        fn launch_timeout_zero_disables() {
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_TIMEOUT, "0");
+            assert!(
+                load(&key)
+                    .expect("load")
+                    .config
+                    .sidecar_launch_timeout
+                    .is_none()
+            );
+        }
+
+        #[test]
+        fn launch_timeout_negative_or_non_numeric_is_im001() {
+            for raw in ["-1", "abc", "1.5", "18446744073709551616"] {
+                let key = launch_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH_TIMEOUT, raw);
+                let error = load(&key).expect_err("bad launch timeout");
+                assert!(matches!(error, ConfigError::InvalidLaunchTimeout { .. }));
+                assert_im001(error);
+            }
+        }
+
+        #[test]
+        fn idle_timeout_absent_or_empty_is_300s() {
+            let absent = launch_key();
+            assert_eq!(
+                load(&absent).expect("load").config.sidecar_idle_timeout,
+                Some(DEFAULT_SIDECAR_IDLE_TIMEOUT)
+            );
+
+            let empty = launch_key();
+            empty.set(REGISTRY_SIDECAR_IDLE_TIMEOUT, "");
+            assert_eq!(
+                load(&empty).expect("load").config.sidecar_idle_timeout,
+                Some(DEFAULT_SIDECAR_IDLE_TIMEOUT)
+            );
+        }
+
+        #[test]
+        fn idle_timeout_zero_disables() {
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_IDLE_TIMEOUT, "0");
+            assert!(
+                load(&key)
+                    .expect("load")
+                    .config
+                    .sidecar_idle_timeout
+                    .is_none()
+            );
+        }
+
+        #[test]
+        fn idle_timeout_negative_or_non_numeric_is_im001() {
+            for raw in ["-1", "abc", "1.5", "18446744073709551616"] {
+                let key = launch_key();
+                key.set(REGISTRY_SIDECAR_IDLE_TIMEOUT, raw);
+                let error = load(&key).expect_err("bad idle timeout");
+                assert!(matches!(error, ConfigError::InvalidLaunchTimeout { .. }));
+                assert_im001(error);
+            }
+        }
+
+        #[test]
+        fn idle_timeout_without_launch_is_inert() {
+            let key = grpc_key();
+            key.set(REGISTRY_SIDECAR_IDLE_TIMEOUT, "abc");
+            let loaded = load(&key).expect("inert idle timeout");
+            assert!(loaded.config.sidecar_idle_timeout.is_none());
+        }
+
+        #[test]
+        fn launch_timeout_without_launch_is_inert() {
+            let key = grpc_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_TIMEOUT, "abc");
+            let loaded = load(&key).expect("inert launch timeout");
+            assert!(loaded.config.sidecar_launch_timeout.is_none());
+        }
+
+        #[test]
+        fn launch_requires_a_loopback_endpoint() {
+            let temp = tempfile::tempdir().expect("tempdir");
+
+            let remote = grpc_key();
+            remote.set(REGISTRY_SIDECAR_LAUNCH, &executable());
+            remote.set(REGISTRY_TRANSPORT_ENDPOINT, "https://203.0.113.10:443");
+            remote.set(REGISTRY_TRANSPORT_TLS_CERT, "client.pem");
+            remote.set(REGISTRY_TRANSPORT_TLS_KEY, "client.key");
+            let loaded = load(&remote).expect("load");
+            let error = loaded
+                .config
+                .grpc_client_plan(temp.path())
+                .expect_err("remote launch");
+            assert!(matches!(error, ConfigError::LaunchRequiresLoopback { .. }));
+            assert_im001(error);
+
+            let token = temp.path().join("token");
+            std::fs::write(&token, b"launch-token\n").expect("write token");
+            for endpoint in ["https://127.0.0.1:8443", "https://[::1]:8443"] {
+                let key = grpc_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
+                key.set(REGISTRY_TRANSPORT_ENDPOINT, endpoint);
+                key.set(REGISTRY_TRANSPORT_TOKEN_FILE, &token.display().to_string());
+                let loaded = load(&key).expect("load");
+                let plan = loaded
+                    .config
+                    .grpc_client_plan(temp.path())
+                    .unwrap_or_else(|error| panic!("{endpoint}: {error}"));
+                let launch = plan.launch.expect("launch plan");
+                assert_eq!(launch.executable, PathBuf::from(executable()));
+            }
+        }
+
+        #[test]
+        fn retired_names_do_not_enable_launch() {
+            let key = grpc_key();
+            key.set("SidecarCommand", &executable());
+            key.set("TransportType", "pipe");
+            key.set("IpcTimeoutMs", "5000");
+            let loaded = load(&key).expect("retired names are inert");
+            assert!(loaded.config.sidecar_launch.is_none());
+        }
+
+        #[test]
+        fn launch_only_key_is_im001_not_im002() {
+            let key = TestDriverKey::new();
+            key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
+            let error = load(&key).expect_err("launch-only key");
+            assert!(matches!(error, ConfigError::MissingRegistryValue { .. }));
+            assert_im001(error);
+        }
+
+        #[test]
+        fn whitespace_launch_only_key_is_im002_not_im001() {
+            let key = TestDriverKey::new();
+            key.set(REGISTRY_SIDECAR_LAUNCH, "   ");
+            let error = load(&key).expect_err("a whitespace launch is launch-off");
+            assert!(matches!(error, ConfigError::NotFound { .. }), "{error}");
+            assert_eq!(error.sql_state(), "IM002");
+        }
+
+        #[test]
+        fn launch_loopback_still_requires_a_credential() {
+            let key = TestDriverKey::new();
+            key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+            key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://127.0.0.1:8443");
+            key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
+            let error = load(&key).expect_err("anonymous loopback launch");
+            assert!(matches!(
+                error,
+                ConfigError::LoopbackCredentialRequired { .. }
+            ));
+            assert_im001(error);
+        }
     }
 }

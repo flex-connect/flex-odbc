@@ -1583,6 +1583,72 @@ impl Job {
     pub fn terminate(&self) {}
 }
 
+/// Spawn a sidecar process for host-launched mode (ADR 0021 decision 3).
+///
+/// The executable is the program (quoted as the first command-line token by
+/// the platform layer) and `args` is appended verbatim as one raw tail: no
+/// shell, no environment expansion, and no split by the host. The child's
+/// current directory is the executable's directory, and it inherits the host's
+/// three standard handles, so sidecar stderr stays visible and a full pipe
+/// buffer cannot deadlock it.
+#[cfg(windows)]
+pub fn spawn_child(
+    program: &Path,
+    args: Option<&str>,
+) -> Result<std::process::Child, PlatformError> {
+    use std::os::windows::process::CommandExt;
+
+    let mut command = std::process::Command::new(program);
+    if let Some(parent) = program.parent() {
+        command.current_dir(parent);
+    }
+    command
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit());
+    if let Some(args) = args.filter(|args| !args.is_empty()) {
+        command.raw_arg(args);
+    }
+    command.spawn().map_err(|source| PlatformError::Spawn {
+        program: program.display().to_string(),
+        source,
+    })
+}
+
+/// Unix has no launch mode yet (issue #4).
+#[cfg(not(windows))]
+pub fn spawn_child(
+    program: &Path,
+    args: Option<&str>,
+) -> Result<std::process::Child, PlatformError> {
+    let mut command = std::process::Command::new(program);
+    if let Some(parent) = program.parent() {
+        command.current_dir(parent);
+    }
+    command
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit());
+    if let Some(args) = args.filter(|args| !args.is_empty()) {
+        command.arg(args);
+    }
+    command.spawn().map_err(|source| PlatformError::Spawn {
+        program: program.display().to_string(),
+        source,
+    })
+}
+
+/// Terminate and reap a launched child. Idempotent; every error is swallowed.
+pub fn terminate_child(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Whether a launched child has exited, reaping it when it has.
+pub fn child_exited(child: &mut std::process::Child) -> bool {
+    matches!(child.try_wait(), Ok(Some(_)))
+}
+
 /// Keep a spawned sidecar from outliving the host (ADR 0001 follow-up, #22).
 ///
 /// Windows: assign the child to one process-wide Job Object created with
@@ -1828,6 +1894,293 @@ pub(crate) mod device_prompt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The environment variable naming the probe child's output file.
+    #[cfg(windows)]
+    const PROBE_ENV: &str = "FLEX_ODBC_SPAWN_CHILD_PROBE";
+
+    /// An `#[ignore]` helper that runs as a launched child and records what the
+    /// parent's spawn handed it: the current directory, its argument vector, and
+    /// the identity of its three standard handles.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "spawned as a probe child by the spawn_child tests"]
+    fn spawn_child_probe() {
+        use std::os::windows::io::AsRawHandle;
+
+        let Some(path) = std::env::var_os(PROBE_ENV) else {
+            return;
+        };
+        let mut output = String::new();
+        if let Ok(cwd) = std::env::current_dir() {
+            output.push_str(&format!("cwd={}\n", cwd.display()));
+        }
+        for arg in std::env::args_os() {
+            output.push_str(&format!("arg={}\n", arg.to_string_lossy()));
+        }
+        for (name, handle) in [
+            ("stdin", std::io::stdin().as_raw_handle()),
+            ("stdout", std::io::stdout().as_raw_handle()),
+            ("stderr", std::io::stderr().as_raw_handle()),
+        ] {
+            output.push_str(&format!("{name}={}\n", handle as isize));
+            output.push_str(&format!("{name}_type={}\n", file_type(handle)));
+            output.push_str(&format!(
+                "{name}_id={}\n",
+                file_identity(handle).unwrap_or_else(|| "none".to_owned())
+            ));
+        }
+        std::fs::write(path, output).expect("write the probe output");
+    }
+
+    /// A handle's file identity as `serial-high-low`, or `None` when the
+    /// handle is not a file.
+    #[cfg(windows)]
+    fn file_identity(handle: std::os::windows::io::RawHandle) -> Option<String> {
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+
+        // SAFETY: a zeroed information structure is valid before the call.
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `handle` is live and `info` is writable.
+        let ok = unsafe { GetFileInformationByHandle(handle as HANDLE, &mut info) };
+        (ok != 0).then(|| {
+            format!(
+                "{}-{}-{}",
+                info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
+            )
+        })
+    }
+
+    #[cfg(windows)]
+    fn file_type(handle: std::os::windows::io::RawHandle) -> u32 {
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::Storage::FileSystem::GetFileType;
+
+        // SAFETY: `handle` is live; GetFileType only inspects it.
+        unsafe { GetFileType(handle as HANDLE) }
+    }
+
+    /// The recorded probe output.
+    #[cfg(windows)]
+    struct Probe {
+        cwd: Option<PathBuf>,
+        args: Vec<String>,
+        values: Vec<(String, String)>,
+    }
+
+    #[cfg(windows)]
+    impl Probe {
+        fn value(&self, name: &str) -> Option<&str> {
+            self.values
+                .iter()
+                .find_map(|(key, value)| (key == name).then_some(value.as_str()))
+        }
+    }
+
+    #[cfg(windows)]
+    fn read_probe(path: &Path) -> Probe {
+        let text = std::fs::read_to_string(path).expect("the probe wrote its output");
+        let mut probe = Probe {
+            cwd: None,
+            args: Vec::new(),
+            values: Vec::new(),
+        };
+        for line in text.lines() {
+            if let Some(value) = line.strip_prefix("cwd=") {
+                probe.cwd = Some(PathBuf::from(value));
+            } else if let Some(value) = line.strip_prefix("arg=") {
+                probe.args.push(value.to_owned());
+            } else if let Some((key, value)) = line.split_once('=') {
+                probe.values.push((key.to_owned(), value.to_owned()));
+            }
+        }
+        probe
+    }
+
+    /// Copy the test executable into `dir` and spawn it with `tail` appended
+    /// verbatim. The caller waits for the child and reads the probe output.
+    #[cfg(windows)]
+    fn spawn_probe(dir: &Path, tail: &str) -> std::process::Child {
+        let program = dir.join("probe.exe");
+        std::fs::copy(
+            std::env::current_exe().expect("current executable"),
+            &program,
+        )
+        .expect("copy the test executable");
+        let output = dir.join("probe-output.txt");
+
+        // SAFETY: the crate's tests run with `--test-threads=1`. The child
+        // inherits a copy of the environment at creation, so the variable is
+        // removed again immediately.
+        unsafe { std::env::set_var(PROBE_ENV, &output) };
+        let child = spawn_child(&program, Some(tail)).expect("spawn the probe");
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(PROBE_ENV) };
+        child
+    }
+
+    /// Run the probe and return what it recorded.
+    #[cfg(windows)]
+    fn run_probe(dir: &Path, tail: &str) -> Probe {
+        let mut child = spawn_probe(dir, tail);
+        let status = child.wait().expect("wait for the probe");
+        assert!(status.success(), "the probe exited with {status:?}");
+        read_probe(&dir.join("probe-output.txt"))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn spawn_child_quotes_the_program_and_keeps_args_verbatim() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("sidecar dir with spaces");
+        std::fs::create_dir_all(&dir).expect("create the spaced directory");
+
+        let probe = run_probe(
+            &dir,
+            r#"--ignored --exact platform::tests::spawn_child_probe "a b" & x"#,
+        );
+
+        assert_eq!(
+            probe.cwd.as_deref(),
+            Some(dir.as_path()),
+            "the child's current directory is the executable's directory"
+        );
+        let program = dir.join("probe.exe");
+        assert_eq!(
+            probe.args.first().map(Path::new),
+            Some(program.as_path()),
+            "the spaced executable path is one argument: {:?}",
+            probe.args
+        );
+        assert_eq!(
+            &probe.args[probe.args.len() - 3..],
+            ["a b", "&", "x"],
+            "the argument tail is verbatim and not split: {:?}",
+            probe.args
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn spawn_child_inherits_the_standard_handles() {
+        use std::os::windows::io::AsRawHandle;
+
+        const STD_INPUT: u32 = -10_i32 as u32;
+        const STD_OUTPUT: u32 = -11_i32 as u32;
+        const STD_ERROR: u32 = -12_i32 as u32;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("sidecar dir with spaces");
+        std::fs::create_dir_all(&dir).expect("create the spaced directory");
+
+        // Use ordinary file handles as the process standard handles: unlike a
+        // console handle, a file handle carries the inheritable flag, so
+        // `Command` passes it through unchanged instead of duplicating it.
+        let input_path = temp.path().join("stdin.txt");
+        std::fs::write(&input_path, b"").expect("create the stdin file");
+        let input = std::fs::File::open(&input_path).expect("open the stdin file");
+        let output = std::fs::File::create(temp.path().join("stdout.txt")).expect("create stdout");
+        let error = std::fs::File::create(temp.path().join("stderr.txt")).expect("create stderr");
+        let handles = [
+            input.as_raw_handle(),
+            output.as_raw_handle(),
+            error.as_raw_handle(),
+        ];
+        for handle in handles {
+            assert!(make_inheritable(handle), "a file handle is inheritable");
+        }
+
+        let saved = [
+            get_std_handle(STD_INPUT),
+            get_std_handle(STD_OUTPUT),
+            get_std_handle(STD_ERROR),
+        ];
+        set_std_handle(STD_INPUT, handles[0]);
+        set_std_handle(STD_OUTPUT, handles[1]);
+        set_std_handle(STD_ERROR, handles[2]);
+
+        let mut child = spawn_probe(&dir, "--ignored --exact platform::tests::spawn_child_probe");
+
+        set_std_handle(STD_INPUT, saved[0]);
+        set_std_handle(STD_OUTPUT, saved[1]);
+        set_std_handle(STD_ERROR, saved[2]);
+
+        let status = child.wait().expect("wait for the probe");
+        assert!(status.success(), "the probe exited with {status:?}");
+        let probe = read_probe(&dir.join("probe-output.txt"));
+        let disk = windows_sys::Win32::Storage::FileSystem::FILE_TYPE_DISK.to_string();
+        for (name, handle) in [
+            ("stdin", handles[0]),
+            ("stdout", handles[1]),
+            ("stderr", handles[2]),
+        ] {
+            let recorded = probe
+                .value(name)
+                .unwrap_or_else(|| panic!("the probe did not record {name}"));
+            assert_ne!(recorded, "0", "{name} must not be null");
+            assert_eq!(
+                probe.value(&format!("{name}_type")),
+                Some(disk.as_str()),
+                "{name} must be the inherited file, not a new pipe"
+            );
+            let identity = file_identity(handle).expect("the parent handle is a file");
+            assert_eq!(
+                probe.value(&format!("{name}_id")),
+                Some(identity.as_str()),
+                "{name} must reference the parent's file"
+            );
+        }
+    }
+
+    /// Mark a standard handle inheritable so `Command` passes it through
+    /// unchanged instead of duplicating it.
+    #[cfg(windows)]
+    fn make_inheritable(handle: std::os::windows::io::RawHandle) -> bool {
+        use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+        // SAFETY: `handle` is one of this process's live standard handles.
+        unsafe {
+            SetHandleInformation(handle as HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) != 0
+        }
+    }
+
+    #[cfg(windows)]
+    fn get_std_handle(id: u32) -> std::os::windows::io::RawHandle {
+        unsafe extern "system" {
+            fn GetStdHandle(std_handle: u32) -> *mut core::ffi::c_void;
+        }
+        // SAFETY: GetStdHandle has no preconditions.
+        unsafe { GetStdHandle(id) }
+    }
+
+    #[cfg(windows)]
+    fn set_std_handle(id: u32, handle: std::os::windows::io::RawHandle) {
+        unsafe extern "system" {
+            fn SetStdHandle(std_handle: u32, handle: *mut core::ffi::c_void) -> i32;
+        }
+        // SAFETY: `handle` is a live handle for this process.
+        unsafe {
+            SetStdHandle(id, handle);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn terminate_child_kills_and_reaps() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn a long-lived child");
+
+        terminate_child(&mut child);
+        assert!(child_exited(&mut child), "the child is killed and reaped");
+    }
 
     #[cfg(windows)]
     #[test]

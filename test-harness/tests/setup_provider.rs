@@ -47,6 +47,11 @@ fn config_with(provider: Option<&str>) -> DriverConfig {
         setup_provider: provider.map(str::to_owned),
         transport_idle_timeout: None,
         info_overrides: Vec::new(),
+        sidecar_launch: None,
+        sidecar_launch_args: None,
+        sidecar_launch_timeout: None,
+        sidecar_idle_timeout: None,
+        driver_key: String::new(),
     }
 }
 

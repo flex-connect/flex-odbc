@@ -15,6 +15,7 @@ use flex_odbc_proto::{
     AllocConnectRequest, AuthMaterial, ConnectRequest, OAuth2Provider, request, response,
 };
 
+use crate::error::IpcError;
 use crate::oauth::ConnectCancel;
 use crate::oauth::cache::CacheKey;
 use crate::odbc::auth;
@@ -385,6 +386,16 @@ fn connect_forwarded_with_deadline(
     // and before the connect frames are sent. A failed reopen is the
     // establish-time classification on this entrypoint.
     if let Err(error) = env.ensure_sidecar() {
+        // A relaunch that failed because its launch configuration is unusable
+        // (the executable vanished or is no longer startable) is the stored
+        // decision-4 `IM001`, never the transport `08001`. A genuine transport
+        // re-establish failure has no stored config failure and keeps `08001`.
+        if matches!(error, IpcError::Reestablish(_))
+            && let Some(failure) = env.config_failure()
+        {
+            dbc.diags.set(failure.sql_state, 0, failure.message);
+            return SQL_ERROR;
+        }
         return handle_request_failure(
             &dbc.diags,
             &env,
@@ -1154,6 +1165,7 @@ mod tests {
                 token: None,
                 token_property: None,
                 idle_timeout: None,
+                launch: None,
             };
             env.install_sidecar(Arc::new(sidecar), plan, next_request_id);
             let dbc_id = handles::alloc_dbc(env_id, 7).expect("connection");

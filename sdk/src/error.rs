@@ -45,6 +45,18 @@ pub enum ConfigError {
     #[error("invalid TransportIdleTimeoutMs '{value}': expected decimal milliseconds")]
     InvalidIdleTimeout { value: String },
 
+    #[error("invalid SidecarLaunch path '{value}': {reason}")]
+    InvalidLaunchPath { value: String, reason: &'static str },
+
+    #[error("invalid {property} '{value}': expected decimal milliseconds")]
+    InvalidLaunchTimeout {
+        property: &'static str,
+        value: String,
+    },
+
+    #[error("launch mode requires a loopback TransportEndpoint, not {endpoint}")]
+    LaunchRequiresLoopback { endpoint: String },
+
     #[error("TransportTlsCert and TransportTlsKey must be set together")]
     IncompleteTlsIdentity,
 
@@ -106,6 +118,9 @@ impl ConfigError {
             | ConfigError::RegistryType { .. }
             | ConfigError::InvalidEndpoint { .. }
             | ConfigError::InvalidIdleTimeout { .. }
+            | ConfigError::InvalidLaunchPath { .. }
+            | ConfigError::InvalidLaunchTimeout { .. }
+            | ConfigError::LaunchRequiresLoopback { .. }
             | ConfigError::IncompleteTlsIdentity
             | ConfigError::InvalidServerName { .. }
             | ConfigError::LoopbackCredentialRequired { .. }
@@ -135,6 +150,13 @@ pub enum PlatformError {
 
     #[error("could not keep the sidecar alive with the host: {0}")]
     JobObject(String),
+
+    #[error("could not start {program}: {source}")]
+    Spawn {
+        program: String,
+        #[source]
+        source: std::io::Error,
+    },
 
     #[error("could not open the system browser: {0}")]
     OpenBrowser(String),
@@ -222,6 +244,9 @@ pub enum SidecarError {
 
     #[error("could not start the sidecar transport threads: {0}")]
     Thread(#[source] std::io::Error),
+
+    #[error("could not start the sidecar process: {0}")]
+    Launch(String),
 
     #[error("invalid gRPC client configuration: {0}")]
     Config(#[from] ConfigError),

@@ -24,7 +24,8 @@ dotnet build samples\csharp-sample\src\Sidecar.csproj -c Debug
 ## Run the server
 
 The host is always the gRPC client and connects to the `TransportEndpoint` in
-the driver key; it does not start the process. Start the server first:
+the driver key; by default it does not start the process. Start the server
+first:
 
 ```powershell
 dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll `
@@ -66,6 +67,13 @@ A loopback deployment may use `TransportTokenFile = sidecar.token` instead of
 `TransportTlsCert`/`TransportTlsKey`. There is no `driver.properties` and no
 `FLEX_ODBC_CONFIG`; the process current directory is never searched. Paths are
 absolute or relative to the DLL directory.
+
+To let the driver start this server instead, add `SidecarLaunch` (the absolute
+path to the built `CSharpSidecar` executable) and `SidecarLaunchArgs` (the
+server flags above) to the key. The host then spawns the process at the first
+environment allocation, shares it across environments, and stops it after
+`SidecarIdleTimeoutMs` with no connected connection. See
+[docs/grpc-deployment.md](../../docs/grpc-deployment.md#host-launched-sidecar).
 
 The CSV backend loads `customers.csv` and `orders.csv` from the directory named
 by `FLEX_ODBC_SAMPLE_DATA` when it creates a channel's session; an unset
