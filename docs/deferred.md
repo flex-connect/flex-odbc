@@ -51,13 +51,18 @@ driver behavior to resolve an item silently.
   deployment, including the Java Power BI demo, therefore needs an
   operator-started sidecar shell.
 - Expected: ADR 0021 defines an opt-in loopback launch mode with
-  `SidecarLaunch`, `SidecarLaunchArgs`, and `SidecarLaunchTimeoutMs`; a
-  shared host-started process with per-environment sessions; bounded
-  readiness; a kill-on-close Job Object; and unchanged TLS/token
-  authentication.
-- Needed: implement the config, launcher, lifecycle, and tests in ADR 0021 §6;
-  update `docs/grpc-deployment.md`, `BUILD.md`, and the sample READMEs. Not
-  started.
+  `SidecarLaunch`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and
+  `SidecarIdleTimeoutMs`; a shared host-started process with per-environment
+  sessions; bounded readiness; a kill-on-close Job Object; an idle stop after
+  a grace period with no connected connection (an idle connection holds the
+  process); a connected session counting as server activity; and unchanged
+  TLS/token authentication. The retired `SidecarCommand` stays retired.
+- Needed: two deliverables in ADR 0021 §6. First the server idle policy
+  (decision 7): a connected session is activity in the Rust server SDK and
+  the C# and Java sample servers, with a server-suite test in each language.
+  Then the host launcher: config, validation, spawn, Job Object, the idle
+  timer and relaunch path, and tests; update `docs/grpc-deployment.md`,
+  `BUILD.md`, and the sample READMEs. Not started.
 
 ### 2026-12-14 — ADR 0015 §7 three-part names narrowed for the Java sample — resolved (2026-12-14, `java-catalog-identity`)
 - Found by: architect, while reviewing the `java-catalog-identity` fixture.

@@ -1,9 +1,10 @@
 # 0021 — Optional host-side sidecar launch (“auto-spin”)
 
 - **Status:** Proposed (2026-12-15, project-owner direction; task architect
-  design). The decisions below are the architect's recommended resolution.
-  No code, configuration, or wire change lands with this ADR; implementation is
-  tracked in `docs/deferred.md` (2026-12-15).
+  design; revised 2026-12-16 with the project owner for the idle-stop
+  lifecycle and decision 7). The decisions below are the architect's
+  recommended resolution. No code, configuration, or wire change lands with
+  this ADR; implementation is tracked in `docs/deferred.md`.
 - **Date:** 2026-12-15
 - **Deciders:** project owner (direction), task architect (design)
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 §2 and §5
@@ -42,6 +43,16 @@ designed: the host starts the sidecar on demand — “auto-spin” — so a dem
 desktop deployment does not need a second shell or a service manager. The
 feature must not regress the operator-started remote contract and must not
 reuse the retired names.
+
+On 2026-12-16 the owner settled the process lifecycle. The host, not an
+environment free, owns the stop: a launched sidecar keeps running while any
+connection under it is connected, and the host stops it only after a grace
+period with no connected connection. An idle connection is still a
+connection, so no request needs to be in flight for it to hold the process.
+That makes the server's own channel idle policy part of the contract: a
+connected session must count as activity, or the server would close the
+channel under an idle connection before the process rule can matter
+(decision 7).
 
 ### Two deployment modes, one transport contract
 
@@ -95,18 +106,23 @@ replaced:
 | `SidecarLaunch` | Absolute path to the sidecar executable. Present and non-empty enables launch mode. |
 | `SidecarLaunchArgs` | Optional argument text appended after the executable. Passed to the child verbatim; no shell, no expansion, no split by the host. |
 | `SidecarLaunchTimeoutMs` | Optional readiness deadline in milliseconds. Absent or empty is `10000`; `0` disables the deadline; a negative or non-numeric value is unusable. |
+| `SidecarIdleTimeoutMs` | Optional idle-stop grace in milliseconds. Absent or empty is `300000`; `0` disables the idle stop; a negative or non-numeric value is unusable. It does not enable launch mode by itself. |
 
 The existing values keep their meaning: `TransportEndpoint` is still the
 address the launched process must bind, `ProtocolType` is still required, and
 the TLS/token material is unchanged. A key with no launch values behaves
-exactly as today (operator-started or remote). A key with any launch value must satisfy
-all of the following or it is present-but-unusable (`IM001` on the connect
-entrypoints, host-only environment):
+exactly as today (operator-started or remote). A key with `SidecarLaunch`
+present must satisfy all of the following or it is present-but-unusable
+(`IM001` on the connect entrypoints, host-only environment):
 
 - `SidecarLaunch` is absolute, exists, and is a file;
 - `TransportEndpoint` is loopback (`localhost`, `127.0.0.1`, or `::1`);
 - `SidecarLaunchTimeoutMs` parses if present;
+- `SidecarIdleTimeoutMs` parses if present;
 - `SidecarLaunchArgs`, if present, is a single string.
+
+`SidecarIdleTimeoutMs` is read only in launch mode; without `SidecarLaunch` it
+has no effect.
 
 `SidecarCommand`, `TransportType`, and `IpcTimeoutMs` are not aliases and are
 not read. The new `SidecarLaunch*` names share the `Sidecar` prefix but are
@@ -120,8 +136,9 @@ The first environment that needs it spawns it; later environments dial the
 same endpoint and run their own `hello`/`alloc_env` on their own TLS channel.
 Each environment keeps its own channel, session, connection and statement
 state, exactly as with a shared operator-started server. The process is
-reference-counted by live environments and is stopped when the last one is
-freed, or by the host-exit job object if the host crashes.
+tracked per driver key and endpoint; it is stopped by the idle rule in
+decision 3, not by an environment free, or by the host-exit job object if the
+host crashes.
 
 This narrows ADR 0001 rather than discarding it: the isolation boundary in
 launch mode is the sidecar's per-channel session (already the gRPC server
@@ -132,11 +149,13 @@ environment. Launch mode is a single-machine convenience, not a
 multi-tenant isolation claim.
 
 A second launch attempt while a live process exists does not spawn. If the
-shared process has died, a new environment may relaunch it; existing
+shared process has crashed, a new environment may relaunch it; existing
 environments whose transport died stay down (`08S01`) and recover by
-reconnecting through a new environment, as today.
+reconnecting through a new environment, as today. An idle-stopped process is
+different: the host stopped it deliberately, so the next sidecar-backed call
+relaunches it, including under an environment that still exists (decision 3).
 
-### 3. Lifecycle: spawn before dialing, readiness bounded, stop on last free
+### 3. Lifecycle: spawn before dialing, readiness bounded, idle stop
 
 At the first `SQLAllocHandle(SQL_HANDLE_ENV)` that needs the launched server:
 
@@ -163,16 +182,32 @@ host never waits on the child's stdout for a readiness record: the endpoint is
 the readiness signal, and no inherited-handle bootstrap is introduced (ADR
 0008 decision 10).
 
-On the last `SQLFreeHandle(SQL_HANDLE_ENV)` for the shared process, the host
-sends the best-effort `free_env`, closes the channel, and terminates and reaps
-the child. If the child has already exited, its exit is reaped and ignored.
-The host-exit Job Object covers normal exit and a host crash.
+On `SQLFreeHandle(SQL_HANDLE_ENV)` for the shared process, the host sends the
+best-effort `free_env` and closes the channel. It does not stop the child: the
+child's lifetime is the idle rule below, so an application that frees and
+reallocates environments does not pay a process start each cycle.
 
-The idle close (ADR 0007 decision 5) still closes an environment's channel
-after `TransportIdleTimeoutMs`; a launched process keeps running across that
-close so the transparent reopen re-dials the same process. Launch mode does
-not add a stop-on-idle rule: stopping would race the reopen timer, discard the
-sidecar's session state, and lose its stderr.
+The idle rule stops the child when no connection under any environment that
+shares it is connected for `SidecarIdleTimeoutMs` (decision 1). The timer is
+armed when the child starts and re-armed when the last connected connection
+disconnects or its environment is freed; any new connection cancels it. At
+expiry the host closes every channel that is still open (best effort, no
+`free_env`), terminates and reaps the child, and records that the shared
+process is gone. A connected-but-idle connection holds both its channel and
+the process: no request has to be in flight for it to count. A zero value
+disables the idle stop, so the process lives until the host-exit Job Object
+closes.
+
+The channel idle close (ADR 0007 decision 5) still closes an environment's
+channel after `TransportIdleTimeoutMs` when no request is in flight and no
+connection is connected. It is independent of the process idle rule: the
+process outlives a channel close, and the transparent reopen re-dials the same
+child while it is alive. After an idle stop, the next sidecar-backed call — an
+environment allocation, `SQLConnect`, or `SQLDriverConnect` — relaunches the
+child under the same launch values and then reopens the channel; environment
+handles stay valid and the existing reopen path re-allocates every
+disconnected DBC. The relaunch is bounded by `SidecarLaunchTimeoutMs` and
+reports the decision-4 mapping if it fails.
 
 A crash or early exit of a live shared process is not respawned under an
 existing environment. Calls fail `08S01` and the transport is down, exactly as
@@ -188,6 +223,8 @@ today; a new environment may launch a replacement.
 | Child exits before readiness, or the readiness deadline expires | Environment allocation fails, like today's channel or handshake failure; details on stderr because no handle exists. |
 | Child exits after the session is established | `08S01`, transport down, as today. |
 | Child exits during `free_env` teardown | Ignored. |
+| Idle stop with no connected connection | Not a failure. The next sidecar-backed call relaunches and reopens; a failed relaunch uses the rows above. |
+| Idle stop while a connection is connected | Cannot occur: the timer requires zero connected connections. |
 
 No new SQLSTATE is introduced. A launch failure is never reported as a data
 error on a statement.
@@ -209,36 +246,60 @@ error on a statement.
   channel.
 - The process tree is bounded: the Job Object's
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` kills the sidecar and its descendants
-  when the host exits, and the last-environment free terminates it explicitly.
+  when the host exits, and the idle stop terminates it explicitly.
   The host does not loop on respawn, so a crashing executable cannot become a
   fork bomb.
+- The idle stop bounds a launched process's lifetime: with no connected
+  connection it is terminated after the grace period, and the host does not
+  respawn it until a call needs it.
 - Launch mode is loopback-only. A remote endpoint keeps the operator-started
   contract, where the host has no authority to start a remote process.
 
 ### 6. Implementation boundaries and tests
 
-The implementation stays in the host and does not touch the wire, the proto
-set, or a sample's server code:
+The host launcher stays in the host and does not touch the wire, the proto
+set, or a sample's server code; decision 7 is the separate server-side
+deliverable.
 
-- `sdk/src/config.rs`: the new values, validation, and the loopback and
-  absolute-path rules; the retired names remain unread.
+- `sdk/src/config.rs`: the launch values and `SidecarIdleTimeoutMs`,
+  validation, and the loopback and absolute-path rules; the retired names
+  remain unread.
 - `sdk/src/platform.rs`: spawn, Job Object assignment, terminate, and wait;
   the existing helper is reused.
-- A host-owned launcher registry keyed by driver and endpoint, refcounted by
-  environments; `sdk/src/odbc/handles/env.rs` acquires on allocation and
-  releases on free. The channel open path retries connection-level failures
-  under the launch deadline.
-- Tests: config unit tests for every accept/reject shape and for the retired
-  names staying inert; a platform test for spawn/job/terminate; ABI tests that
-  point a test driver key at a launched sidecar (the existing mock and test
-  trust seam), covering success, missing executable, readiness timeout, early
-  exit, shared-process reuse by two environments, and last-free termination.
-  The harness is unchanged: it already starts sidecars itself and is not a
-  launch-mode client.
-- Docs after implementation: `docs/grpc-deployment.md` (the key table and a
-  host-launched section), `BUILD.md`, and the sample READMEs. The Java Power BI
-  guide may then offer launch mode as an alternative to its manual sidecar
-  shell.
+- A host-owned launcher registry keyed by driver and endpoint; it owns the
+  child, the idle timer, and the relaunch path. `sdk/src/odbc/handles/env.rs`
+  acquires on allocation and releases on free, and the connection path
+  cancels and re-arms the idle timer. The channel open path retries
+  connection-level failures under the launch deadline.
+- Tests: config unit tests for every accept/reject shape, both timeouts, and
+  the retired names staying inert; a platform test for spawn/job/terminate;
+  ABI tests that point a test driver key at a launched sidecar (the existing
+  mock and test trust seam), covering success, missing executable, readiness
+  timeout, early exit, shared-process reuse by two environments, the idle
+  stop, relaunch after an idle stop, and a connected-but-idle DBC holding
+  both the channel and the process. The harness is unchanged: it already
+  starts sidecars itself and is not a launch-mode client.
+- Server idle policy (decision 7): `crates/flex-odbc-server` and the C# and
+  Java sample servers treat a connected session as active, with a server-suite
+  test in each language. This is a separate deliverable from the host
+  launcher, and it also fixes operator-started deployments.
+- Docs after implementation: `docs/grpc-deployment.md` (the key table, a
+  host-launched section, and the connected-session idle rule), `BUILD.md`, and
+  the sample READMEs. The Java Power BI guide may then offer launch mode as an
+  alternative to its manual sidecar shell.
+
+### 7. A connected session counts as server activity
+
+The server-side idle close must not end a channel while a connection under its
+session is connected. The server already learns connections from its own
+`alloc_connect`/`free_connect` handling, so the rule is: close an idle channel
+after its idle timeout only when no call is in flight and no connection is
+connected. This mirrors the host's channel idle close (ADR 0007 decision 5)
+and is what makes “an idle connection keeps the sidecar alive” true end to
+end. It changes the Rust server SDK and the C# and Java sample servers; the
+Java server's current gRPC `maxConnectionIdle` transport policy must become a
+session-level watcher so a connected session can hold the channel. No wire
+change, and the rule applies to operator-started servers too.
 
 ## Consequences
 
@@ -246,7 +307,9 @@ set, or a sample's server code:
 and the driver starts the server. There is no second shell, no service
 manager, and no change to the wire, authentication, or existing deployments.
 Operator-started and remote deployments are untouched when the launch values
-are absent.
+are absent. A quiet application does not keep a process alive indefinitely:
+after the grace period with no connection the host stops it, and a connected
+but idle application keeps it.
 
 **Negative and risks.**
 
@@ -263,7 +326,13 @@ are absent.
   owns the sidecar's log destination; the driver adds no log file.
 - The host does not respawn a crashed process under a live environment, so an
   application that keeps one environment open still needs its normal
-  reconnect path after a crash.
+  reconnect path after a crash. An idle stop is different: the host performed
+  it, so the next sidecar-backed call relaunches.
+- The first call after an idle stop pays a process start, bounded by
+  `SidecarLaunchTimeoutMs`.
+- The server idle policy change (decision 7) touches the Rust SDK and both
+  sample servers; until it lands, an idle connection still loses its channel
+  at the server's idle timeout.
 - Windows-only, like the host itself; Unix is #4.
 
 ## Alternatives considered
@@ -284,10 +353,15 @@ are absent.
   collide on the bind port. A per-environment port or an inherited-port
   bootstrap would be a new configuration and bootstrap contract; the shared
   process with per-channel sessions reuses the existing server model.
-- **Stop the launched process on idle close.** Rejected: it races the
-  transparent-reopen timer, discards session state, and loses the sidecar's
-  stderr. The process is local and cheap to keep until the last environment
-  frees.
+- **Stop the launched process on the channel idle close.** Rejected: the
+  channel close fires at `TransportIdleTimeoutMs` even while an environment
+  is still in use, and stopping there makes the next call pay a full process
+  start. The chosen rule stops only after a grace period with no connected
+  connection.
+- **Stop the launched process on the last environment free.** Rejected: an
+  application that frees and reallocates environments, or disconnects and
+  reconnects, would pay a process start each cycle. The idle rule keeps the
+  process across a quiet gap and still bounds its lifetime.
 
 ## References
 
@@ -303,4 +377,6 @@ are absent.
 - `sdk/src/config.rs` — the registry value table and the stale-value rule.
 - `sdk/src/platform.rs` — `keep_child_on_host_exit` and the setup-provider Job
   Object precedent.
-- `docs/deferred.md` (2026-12-15) — implementation tracker for this ADR.
+- `crates/flex-odbc-server/src/server.rs` — the server idle watch that decision
+  7 changes; the C# and Java sample servers carry the same policy.
+- `docs/deferred.md` — implementation tracker for this ADR.
