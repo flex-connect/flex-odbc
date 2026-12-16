@@ -16,11 +16,16 @@
 param(
     [switch]$Parallel,
     [int]$Throttle = 4,
+    # Per-job wall-clock bound for the parallel tiers. -1 keeps the defaults
+    # (package jobs 900 s, harness tiers 1200 s); 0 disables the bound.
+    [int]$JobTimeoutSeconds = -1,
     # Accepted for compatibility: the reduced Rust and C# starters run the query
     # tier only, so there is no replay wave to skip.
     [switch]$AllowUnsupported,
     # Query bisection names: forwarded as repeated --case to --queries waves.
-    [string[]]$Case = @()
+    [string[]]$Case = @(),
+    # Acceptance self-test for the per-job timeout (no build, no network).
+    [switch]$SelfTestJobTimeout
 )
 
 $ErrorActionPreference = "Stop"
@@ -113,12 +118,14 @@ function Restore-QuietEnv {
 function Invoke-ParallelJobs {
     # Run each job in its own process with the parent environment, at most
     # $Throttle at a time. Per-job logs keep failures readable; throws after
-    # every job finishes when any failed.
+    # every job finishes when any failed. A job's own `TimeoutSeconds` wins;
+    # otherwise `-JobTimeoutSeconds` applies (0 means no bound).
     param(
         [array]$Jobs,
         [int]$Throttle = 4,
         [string]$RepoRoot,
-        [string]$LogRoot
+        [string]$LogRoot,
+        [int]$JobTimeoutSeconds = 0
     )
 
     if ($Throttle -lt 1) { $Throttle = 1 }
@@ -132,12 +139,14 @@ function Invoke-ParallelJobs {
     # ProcessStartInfo, so an already-quoted `--sidecar` value is not exposed to
     # the job's native `&` argument marshalling.
     $runner = {
-        param($Job, $ExitFile, $LogFile, $HelperPath)
+        param($Job, $ExitFile, $LogFile, $HelperPath, $DefaultTimeoutSeconds)
         . $HelperPath
         $code = 1
+        $timeout = if ($Job.ContainsKey('TimeoutSeconds')) { [int]$Job.TimeoutSeconds } else { [int]$DefaultTimeoutSeconds }
         try {
             $code = Invoke-Process -FilePath $Job.FilePath -Arguments @($Job.Args) `
-                -WorkingDirectory $Job.WorkingDirectory -LogFile $LogFile
+                -WorkingDirectory $Job.WorkingDirectory -LogFile $LogFile `
+                -TimeoutSeconds $timeout -JobName $Job.Name
         } catch {
             Set-Content -Path $LogFile -Value $_
         }
@@ -158,21 +167,27 @@ function Invoke-ParallelJobs {
             $safeName = ($job.Name -replace '[^A-Za-z0-9_.-]', '_')
             $logFile = Join-Path $LogRoot ($safeName + '.log')
             $exitFile = Join-Path $LogRoot ($safeName + '.exit')
-            $processJob = Start-Job -ScriptBlock $runner -ArgumentList $job, $exitFile, $logFile, $HarnessInvocation
+            $timeout = if ($job.ContainsKey('TimeoutSeconds')) { [int]$job.TimeoutSeconds } else { [int]$JobTimeoutSeconds }
+            $processJob = Start-Job -ScriptBlock $runner -ArgumentList $job, $exitFile, $logFile, $HarnessInvocation, $JobTimeoutSeconds
             $running += [pscustomobject]@{
-                Name  = $job.Name
-                Job   = $processJob
-                Log   = $logFile
-                Exit  = $exitFile
-                Start = [DateTime]::UtcNow
+                Name    = $job.Name
+                Job     = $processJob
+                Log     = $logFile
+                Exit    = $exitFile
+                Start   = [DateTime]::UtcNow
+                Timeout = $timeout
             }
         }
         if ($running.Count -eq 0) { break }
-        $completed = @(Wait-Job -Job @($running | ForEach-Object { $_.Job }) -Any)
+        # Bounded slices, never an unbounded wait: a helper that wedges inside
+        # its runspace must not hold the gate. The in-job Invoke-Process bound
+        # is the primary timeout; this loop is the backstop.
+        $completed = @(Wait-Job -Job @($running | ForEach-Object { $_.Job }) -Any -Timeout 5)
         foreach ($processJob in $completed) {
             $item = $running | Where-Object { $_.Job.Id -eq $processJob.Id } | Select-Object -First 1
             if (-not $item) { continue }
-            $null = Receive-Job -Job $processJob -AutoRemoveJob -Wait
+            $null = Receive-Job -Job $processJob
+            Remove-Job -Job $processJob -Force
             $code = if (Test-Path $item.Exit) {
                 [int]((Get-Content $item.Exit -Raw).Trim())
             } else {
@@ -188,9 +203,29 @@ function Invoke-ParallelJobs {
             $running = @($running | Where-Object { $_.Job.Id -ne $processJob.Id })
             if ($code -eq 0) {
                 Write-Host ("  {0,-26} {1,7:N1}s  pass" -f $item.Name, $seconds) -ForegroundColor DarkGray
+            } elseif ($code -eq 124) {
+                Write-Host ("  {0,-26} {1,7:N1}s  TIMEOUT ({2}s)" -f $item.Name, $seconds, $item.Timeout) -ForegroundColor Red
             } else {
                 Write-Host ("  {0,-26} {1,7:N1}s  FAIL ({2})" -f $item.Name, $seconds, $code) -ForegroundColor Red
             }
+        }
+        # A job past its bound plus a grace is a wedged helper: stop it, name
+        # it, and record 124 so the gate fails fast.
+        foreach ($item in @($running)) {
+            if ($item.Timeout -le 0) { continue }
+            $seconds = ([DateTime]::UtcNow - $item.Start).TotalSeconds
+            if ($seconds -lt ($item.Timeout + 30)) { continue }
+            $jobId = $item.Job.Id
+            Stop-Job -Job $item.Job -ErrorAction SilentlyContinue
+            Remove-Job -Job $item.Job -Force -ErrorAction SilentlyContinue
+            $results += [pscustomobject]@{
+                Name     = $item.Name
+                ExitCode = 124
+                Seconds  = $seconds
+                Log      = $item.Log
+            }
+            Write-Host ("  {0,-26} {1,7:N1}s  TIMEOUT ({2}s)" -f $item.Name, $seconds, $item.Timeout) -ForegroundColor Red
+            $running = @($running | Where-Object { $_.Job.Id -ne $jobId })
         }
     }
 
@@ -209,8 +244,64 @@ function Invoke-ParallelJobs {
     return $results
 }
 
+function Invoke-JobTimeoutSelfTest {
+    # Acceptance self-test for the per-job timeout: a child that writes its PID
+    # and sleeps past a 2 s bound must exit 124, leave one log line naming the
+    # job and the bound, and leave no live child process. Hermetic: a throwaway
+    # directory under the temp path, removed in finally.
+    function Test-ProcessAlive([int]$ProcessId) {
+        try { $null = Get-Process -Id $ProcessId -ErrorAction Stop; return $true } catch { return $false }
+    }
+
+    $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-job-timeout-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $pidFile = Join-Path $dir 'child.pid'
+    try {
+        $pwshPath = (Get-Process -Id $PID).Path
+        $logFile = Join-Path $dir 'selftest-sleep.log'
+        $childScript = "Set-Content -LiteralPath '$pidFile' -Value `$PID; Start-Sleep -Seconds 30"
+        $code = Invoke-Process -FilePath $pwshPath `
+            -Arguments @('-NoProfile', '-NonInteractive', '-Command', $childScript) `
+            -LogFile $logFile -TimeoutSeconds 2 -JobName 'selftest-sleep'
+        if ($code -ne 124) {
+            throw "job-timeout self-test: expected exit 124, got $code"
+        }
+
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        while (-not (Test-Path -LiteralPath $pidFile) -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        if (-not (Test-Path -LiteralPath $pidFile)) {
+            throw "job-timeout self-test: the child never wrote its PID"
+        }
+        $childPid = [int]((Get-Content -LiteralPath $pidFile -Raw).Trim())
+        if (Test-ProcessAlive $childPid) {
+            throw "job-timeout self-test: child $childPid is still alive after the timeout"
+        }
+
+        $log = if (Test-Path -LiteralPath $logFile) { Get-Content -LiteralPath $logFile -Raw } else { '' }
+        $expected = '[timeout] selftest-sleep: killed after 2s (process tree)'
+        if (-not $log.Contains($expected)) {
+            throw "job-timeout self-test: the log does not name the job and the bound: '$log'"
+        }
+        Write-Host 'PASS job-timeout'
+    } finally {
+        if (Test-Path -LiteralPath $pidFile) {
+            $stray = [int]((Get-Content -LiteralPath $pidFile -Raw).Trim())
+            if (Test-ProcessAlive $stray) { Stop-Process -Id $stray -Force -ErrorAction SilentlyContinue }
+        }
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-TestTiers {
-    param([string]$RepoRoot, [int]$Throttle)
+    param([string]$RepoRoot, [int]$Throttle, [int]$JobTimeoutSeconds = -1)
+
+    # Per-job bounds: package jobs 900 s, harness tiers 1200 s. Both are more
+    # than ten times the warm tier, below the CI Unit tests cap, and below the
+    # runner's 40-minute stage timeout. -JobTimeoutSeconds overrides both.
+    $packageTimeout = if ($JobTimeoutSeconds -ge 0) { $JobTimeoutSeconds } else { 900 }
+    $harnessTimeout = if ($JobTimeoutSeconds -ge 0) { $JobTimeoutSeconds } else { 1200 }
 
     Write-Host "Compiling all test targets..." -ForegroundColor Cyan
     cargo test -q --workspace --exclude flex-odbc-perf --no-run
@@ -250,6 +341,7 @@ function Invoke-TestTiers {
             FilePath         = $artifact.executable
             Args             = @('--test-threads=1')
             WorkingDirectory = $harnessRoot
+            TimeoutSeconds   = $harnessTimeout
         }
     }
 
@@ -270,9 +362,10 @@ function Invoke-TestTiers {
     )
     $packageJobs = foreach ($package in $packages) {
         @{
-            Name     = "test-$package"
-            FilePath = 'cargo'
-            Args     = @('test', '-q', '-p', $package, '--', '--test-threads=1')
+            Name           = "test-$package"
+            FilePath       = 'cargo'
+            Args           = @('test', '-q', '-p', $package, '--', '--test-threads=1')
+            TimeoutSeconds = $packageTimeout
         }
     }
 
@@ -286,8 +379,11 @@ function Invoke-HarnessMatrix {
         [string]$Dll,
         [string[]]$SampleCommands,
         [int]$Throttle,
-        [string[]]$Case = @()
+        [string[]]$Case = @(),
+        [int]$JobTimeoutSeconds = -1
     )
+
+    $harnessTimeout = if ($JobTimeoutSeconds -ge 0) { $JobTimeoutSeconds } else { 1200 }
 
     $harness = Join-Path $RepoRoot "target\debug\flex-odbc-test-harness.exe"
     if (-not (Test-Path $harness)) {
@@ -334,11 +430,22 @@ function Invoke-HarnessMatrix {
         # scripts\abi-query-tier.ps1, so the local job and CI cannot drift.
         @{ Name = 'abi-query-tier';       FilePath = 'pwsh'; Args = @('-NoProfile', '-File', (Join-Path $RepoRoot 'scripts\abi-query-tier.ps1'), '-Harness', $harness, '-Dll', $Dll) }
     )
+    foreach ($job in $jobs) { $job.TimeoutSeconds = $harnessTimeout }
     $null = Invoke-ParallelJobs -Jobs $jobs -Throttle $Throttle -RepoRoot $RepoRoot
 }
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
+if ($SelfTestJobTimeout) {
+    try {
+        Invoke-JobTimeoutSelfTest
+        Write-Host 'job-timeout self-test passed'
+        exit 0
+    } catch {
+        Write-Host $_.Exception.Message
+        exit 1
+    }
+}
 
 $savedEnv = @{
     CARGO_TERM_COLOR = [Environment]::GetEnvironmentVariable("CARGO_TERM_COLOR")
@@ -409,6 +516,14 @@ try {
             throw "sample-conformance quoting self-test failed with exit code $LASTEXITCODE"
         }
 
+        # Lock the per-job timeout: a child that outlives a 2 s bound must be
+        # killed, logged, and reported as 124.
+        Write-Host "Checking the job-timeout self-test..." -ForegroundColor Cyan
+        & (Join-Path $PSScriptRoot 'test.ps1') -SelfTestJobTimeout
+        if ($LASTEXITCODE -ne 0) {
+            throw "job-timeout self-test failed with exit code $LASTEXITCODE"
+        }
+
         # The custom-scheme conformance cases spawn the staged helper from the
         # target directory.
         cargo build -q -p flex-odbc-oauth-callback
@@ -457,7 +572,7 @@ try {
         # run must never load the system-store-only release DLL.
         $env:FLEX_ODBC_DLL = $TestDll
         if ($Parallel) {
-            Invoke-TestTiers -RepoRoot $RepoRoot -Throttle $Throttle
+            Invoke-TestTiers -RepoRoot $RepoRoot -Throttle $Throttle -JobTimeoutSeconds $JobTimeoutSeconds
         } else {
             # cargo -q already forwards --quiet to libtest. A second -q after --
             # fails with "Option 'quiet' given more than once" on this toolchain.
@@ -590,7 +705,7 @@ try {
         if ($Parallel) {
             Write-Host "Running the harness matrix..." -ForegroundColor Cyan
             Invoke-HarnessMatrix -RepoRoot $RepoRoot -Dll $TestDll -SampleCommands $SampleCommands -Throttle $Throttle `
-                -Case $Case
+                -Case $Case -JobTimeoutSeconds $JobTimeoutSeconds
         } else {
             # A base invocation with no tier flag is the unified run. The Rust
             # and C# starters run
