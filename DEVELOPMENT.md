@@ -999,6 +999,8 @@ mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, in
 .\scripts\audit.ps1 -Kind document                             # cumulative doc-vs-code audit; commits the result, adds accepted code findings to the queue
 .\scripts\audit.ps1 -Kind document -NoQueue                    # same, but print the -AddTask commands instead
 .\scripts\audit.ps1 -Kind architecture                         # cumulative architecture audit; commits the result
+.\scripts\audit.ps1 -Kind memory                               # cumulative memory audit; proof-status findings, measurement queued
+.\scripts\audit.ps1 -Kind memory -WhatIf                       # print the brief; run nothing
 .\scripts\audit.ps1 -Kind document -WhatIf                     # print the brief; run nothing
 .\scripts\check-audit-deliverable.ps1 -SelfTest                # guard self-test (no git, no network)
 cargo install cargo-deny --locked --version 0.22.3             # once per machine for the security scan
@@ -1160,7 +1162,7 @@ process on every machine:
   document-evaluator roles, each with its tool list and a `model` alias.
 - `.claude/rules/` and `.claude/skills/` — path-scoped rules and the test
   authoring, architecture-audit, document-audit, CodeQL-triage, security-audit,
-  and workflow-audit skills.
+  workflow-audit, and memory-audit skills.
 - `.claude/skills/architecture-audit/` and `.claude/skills/document-audit/` —
   each spawns a cartographer/evaluator pair, reconciles at most two
   counter-rounds, and writes a cumulative deliverable
@@ -1170,7 +1172,11 @@ process on every machine:
   commits the deliverable and doc edits when the guard passes, and queues
   accepted code findings by default (`-NoQueue` prints them);
   `scripts/check-audit-deliverable.ps1` is the deterministic guard, and
-  `gate.ps1` runs it before the docs-only early return.
+  `gate.ps1` runs it before the docs-only early return. The security, workflow,
+  and memory audits use the same three-stage pattern: their ledgers are
+  `docs/security/agreed-findings.md` (`S` IDs),
+  `docs/workflow/agreed-findings.md` (`W` IDs), and
+  `docs/memory/agreed-findings.md` (`M` IDs), selected with `-Kind`.
 - `scripts/queue-runner.ps1` — the durable task runner, in one or two lanes:
   `-QueueNumber 1|2`, `-Status`, `-Progress`, and the lane stop sentinels.
   `scripts/queue-control.ps1` owns every operator mutation and the locked
