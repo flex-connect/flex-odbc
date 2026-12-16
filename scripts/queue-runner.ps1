@@ -7316,9 +7316,11 @@ function Invoke-ToolingSelfTests {
     Write-Host 'PASS normal-mode-denylist'
 
     # --- delivery-followup-repair ------------------------------------------
-    # A follow-up repair is advisory: the mechanical check wait owns CodeQL-only
-    # dismissal and the stale-base refresh, then blocks the task itself when the
-    # failure survives. Only blocked and escalate stop delivery before the wait.
+    # A follow-up repair runs the mechanical check wait first: it owns
+    # CodeQL-only dismissal and the stale-base refresh, then routes the task to
+    # the architect repair brief when the failure survives. Only blocked and
+    # escalate stop delivery before the wait. The route itself is exercised by
+    # followup-repair-route below.
     Assert-TlEqual (Get-PrFollowUpDeliveryStop 'repair') '' 'delivery-followup-repair' 'repair proceeds to the mechanical wait'
     Assert-TlEqual (Get-PrFollowUpDeliveryStop 'merge') '' 'delivery-followup-repair' 'merge proceeds to the mechanical wait'
     Assert-TlEqual (Get-PrFollowUpDeliveryStop 'pending') '' 'delivery-followup-repair' 'pending proceeds to the mechanical wait'
@@ -7340,8 +7342,139 @@ function Invoke-ToolingSelfTests {
     $script:CiExcerptCache['pr:77'] = ''
     $fuTask = [pscustomobject]@{ id = 'fu2'; branch = 'fix/fu2'; title = 'fu2' }
     $fuBrief = Build-ArchitectPrFollowUpBrief $fuTask '77'
-    Assert-TlTrue ($fuBrief -match 'mechanical check wait') 'delivery-followup-repair' 'the brief says the mechanical wait runs before a block'
+    Assert-TlTrue ($fuBrief -match 'mechanical check wait') 'delivery-followup-repair' 'the brief says the mechanical wait runs before the repair route'
     Write-Host 'PASS delivery-followup-repair'
+
+    # --- followup-repair-route ---------------------------------------------
+    # A follow-up `repair` verdict routes through the same transition as the
+    # triage `repair` verdict, so the budget and the identical-failure guard
+    # cannot diverge. The route is allowed only within the budget and the
+    # guard, and the follow-up parser carries the structured substantive flag.
+    function New-FrTask([string]$Id, [hashtable]$Extra = @{}) {
+        $task = [pscustomobject]@{
+            id = $Id; status = 'pending'; stage = 'pr_open'; attempts = 2
+            claimed_at = '2026-12-16T00:00:00Z'; claimed_by_pid = 4242
+            last_error = 'PR #729 checks failed: Java sample FAILURE'; queue = 1
+        }
+        foreach ($key in $Extra.Keys) { $task | Add-Member -NotePropertyName $key -NotePropertyValue $Extra[$key] -Force }
+        $task
+    }
+
+    $frVerdict = [pscustomobject]@{
+        Action = 'repair'; Reason = 'flaky Java test'; Evidence = 'Java sample FAILURE'; Substantive = $false
+    }
+    $frTask = New-FrTask 'fr1' @{
+        progress = @([pscustomobject]@{
+                at = 't'; event = 'checks-failed'; detail = 'PR #729 checks failed: Java sample FAILURE'
+                fingerprint = 'fp-java'; tip = 'tip-729'; kind = 'deterministic'
+            })
+    }
+    $route = Invoke-ArchitectRepairRoute $frTask $frVerdict
+    Assert-TlTrue ([bool]$route.Routed) 'followup-repair-route' 'a fresh fingerprint is routed'
+    Assert-TlEqual ([string]$frTask.status) 'pending' 'followup-repair-route' 'the routed task is pending'
+    Assert-TlEqual ([string]$frTask.stage) 'implemented' 'followup-repair-route' 'the routed task restarts at implemented'
+    Assert-TlEqual ([int]$frTask.attempts) 0 'followup-repair-route' 'attempts are reset'
+    Assert-TlTrue ($null -eq $frTask.claimed_at -and $null -eq $frTask.claimed_by_pid) 'followup-repair-route' 'the claim is cleared'
+    Assert-TlTrue ($null -eq $frTask.last_error) 'followup-repair-route' 'last_error is cleared'
+    $frEvents = @($frTask.progress | Where-Object { [string]$_.event -eq 'architect-repair' })
+    Assert-TlEqual $frEvents.Count 1 'followup-repair-route' 'one architect-repair event is recorded'
+    Assert-TlTrue ([string]$frEvents[0].detail -like 'architect repair 1/3: *') 'followup-repair-route' 'the detail counts the budget'
+    Assert-TlEqual ([string]$frEvents[0].fingerprint) 'fp-java' 'followup-repair-route' 'the event records the fingerprint'
+    Assert-TlEqual ([string]$frEvents[0].tip) 'tip-729' 'followup-repair-route' 'the event records the tip'
+    Assert-TlEqual ([string]$frEvents[0].kind) 'deterministic' 'followup-repair-route' 'the event records the kind'
+    Assert-TlEqual ([string]$frTask.failure_signature) 'fp-java' 'followup-repair-route' 'failure_signature mirrors the fingerprint'
+
+    $sameTask = New-FrTask 'fr2' @{
+        progress = @(
+            [pscustomobject]@{ at = 't'; event = 'checks-failed'; detail = 'x'; fingerprint = 'fp-java'; tip = 'tip-729'; kind = 'deterministic' },
+            [pscustomobject]@{ at = 't'; event = 'architect-repair'; detail = 'architect repair 1/3: prior'; fingerprint = 'fp-java'; tip = 'tip-729'; kind = 'deterministic' }
+        )
+    }
+    $sameRoute = Invoke-ArchitectRepairRoute $sameTask $frVerdict
+    Assert-TlTrue (-not [bool]$sameRoute.Routed) 'followup-repair-route' 'the same fingerprint is refused'
+    Assert-TlTrue ([string]$sameRoute.Refusal -like 'this failure signature was already repaired*') 'followup-repair-route' 'the signature refusal is returned'
+    Assert-TlEqual ([string]$sameTask.status) 'pending' 'followup-repair-route' 'a refusal mutates nothing'
+
+    $spentTask = New-FrTask 'fr3' @{
+        progress = @(
+            [pscustomobject]@{ at = 't'; event = 'checks-failed'; detail = 'x'; fingerprint = 'fp-new'; tip = 'tip-729'; kind = 'deterministic' },
+            [pscustomobject]@{ at = 't'; event = 'architect-repair'; detail = 'architect repair 1/3: a'; fingerprint = 'fp-a' },
+            [pscustomobject]@{ at = 't'; event = 'architect-repair'; detail = 'architect repair 2/3: b'; fingerprint = 'fp-b' },
+            [pscustomobject]@{ at = 't'; event = 'architect-repair'; detail = 'architect repair 3/3: c'; fingerprint = 'fp-c' }
+        )
+    }
+    $spentRoute = Invoke-ArchitectRepairRoute $spentTask $frVerdict
+    Assert-TlTrue (-not [bool]$spentRoute.Routed) 'followup-repair-route' 'the hard cap is enforced'
+    Assert-TlTrue ([string]$spentRoute.Refusal -like 'architect repair budget spent*') 'followup-repair-route' 'the budget refusal is returned'
+
+    $substantiveTask = New-FrTask 'fr4' @{
+        progress = @([pscustomobject]@{ at = 't'; event = 'checks-failed'; detail = 'x'; fingerprint = 'fp-java'; tip = 'tip-729'; kind = 'deterministic' })
+    }
+    $substantiveRoute = Invoke-ArchitectRepairRoute $substantiveTask ([pscustomobject]@{
+            Action = 'repair'; Reason = 'needs query-baselines.json regenerated'; Evidence = 'query-baselines.json'; Substantive = $true
+        })
+    Assert-TlTrue (-not [bool]$substantiveRoute.Routed) 'followup-repair-route' 'substantive evidence is refused'
+    Assert-TlTrue ([string]$substantiveRoute.Refusal -like 'substantive*') 'followup-repair-route' 'the substantive refusal is returned'
+
+    $parsedSub = ConvertFrom-PrFollowUpVerdict '{"action":"repair","reason":"r","substantive":false}'
+    Assert-TlTrue ($parsedSub.PSObject.Properties['Substantive']) 'followup-repair-route' 'the follow-up verdict carries the substantive member'
+    Assert-TlTrue ($false -eq [bool]$parsedSub.Substantive) 'followup-repair-route' 'a JSON false substantive parses'
+    $parsedYes = ConvertFrom-PrFollowUpVerdict '{"action":"repair","reason":"r","substantive":"yes"}'
+    Assert-TlTrue ([bool]$parsedYes.Substantive) 'followup-repair-route' 'the yes spelling parses true'
+    $parsedZero = ConvertFrom-PrFollowUpVerdict '{"action":"repair","reason":"r","substantive":"0"}'
+    Assert-TlTrue ($false -eq [bool]$parsedZero.Substantive) 'followup-repair-route' 'the 0 spelling parses false'
+    $lastWithSub = ConvertFrom-PrFollowUpVerdict ('{"action":"repair","reason":"r","substantive":false}' + "`n" + '{"action":"merge","reason":"m"}')
+    Assert-TlEqual $lastWithSub.Action 'merge' 'followup-repair-route' 'the last verdict still wins'
+
+    $script:CiExcerptCache['pr:729'] = ''
+    $routeBriefTask = [pscustomobject]@{ id = 'fr5'; branch = 'fix/fr5'; title = 'fr5' }
+    $routeBrief = Build-ArchitectPrFollowUpBrief $routeBriefTask '729'
+    Assert-TlTrue ($routeBrief -match 'repair brief') 'followup-repair-route' 'the follow-up brief names the repair route'
+    Assert-TlTrue ($routeBrief -match 'hard cap 3') 'followup-repair-route' 'the follow-up brief states the repair budget'
+    Write-Host 'PASS followup-repair-route'
+
+    # --- triage-gate-scope -------------------------------------------------
+    # The triage fix gate is scoped to the changed paths: docs and Java pay a
+    # shorter cap and run only the Java CI job's test step; everything else runs
+    # the full D3 gate.
+    $docsPlan = Get-TriageGatePlan @('docs/queue-lanes.md', 'README.md')
+    Assert-TlEqual ([string]$docsPlan.Kind) 'docs' 'triage-gate-scope' 'docs and a root markdown file are a docs change'
+    Assert-TlEqual ([int]$docsPlan.TimeoutMinutes) 5 'triage-gate-scope' 'the docs cap is five minutes'
+    Assert-TlTrue ([int]$docsPlan.TimeoutMinutes -lt 20) 'triage-gate-scope' 'the docs cap is below twenty'
+    $docsCommand = (@($docsPlan.Command) -join ' ')
+    Assert-TlTrue ($docsCommand -match 'gate\.ps1' -and $docsCommand -match '-Base origin/main') 'triage-gate-scope' 'the docs command runs the gate against origin/main'
+
+    $javaPlan = Get-TriageGatePlan @('samples/java-sample/src/test/java/dev/flexconnect/odbc/server/GrpcTestSupport.java')
+    Assert-TlEqual ([string]$javaPlan.Kind) 'java' 'triage-gate-scope' 'a java-sample path is a java change'
+    Assert-TlEqual ([int]$javaPlan.TimeoutMinutes) 12 'triage-gate-scope' 'the java cap is twelve minutes'
+    Assert-TlTrue ([int]$javaPlan.TimeoutMinutes -lt 20) 'triage-gate-scope' 'the java cap is below twenty'
+    $javaCommand = (@($javaPlan.Command) -join ' ')
+    Assert-TlTrue ($javaCommand -match 'mvn -B -f samples/java-sample/pom\.xml verify') 'triage-gate-scope' 'the java command is the CI test step'
+
+    $fullPlan = Get-TriageGatePlan @('sdk/src/lib.rs')
+    Assert-TlEqual ([string]$fullPlan.Kind) 'full' 'triage-gate-scope' 'a driver path is a full change'
+    Assert-TlEqual ([int]$fullPlan.TimeoutMinutes) 20 'triage-gate-scope' 'the full cap is twenty minutes'
+
+    $mixedPlan = Get-TriageGatePlan @('docs/a.md', 'samples/java-sample/pom.xml')
+    Assert-TlEqual ([string]$mixedPlan.Kind) 'full' 'triage-gate-scope' 'a mixed docs and java change is full'
+
+    $emptyPlan = Get-TriageGatePlan @()
+    Assert-TlEqual ([string]$emptyPlan.Kind) 'full' 'triage-gate-scope' 'an empty path list is full'
+
+    $scriptPlan = Get-TriageGatePlan @('scripts/queue-runner.ps1')
+    Assert-TlEqual ([string]$scriptPlan.Kind) 'full' 'triage-gate-scope' 'a scripts path is not docs'
+    Write-Host 'PASS triage-gate-scope'
+
+    # --- triage-gate-refusal-detail ----------------------------------------
+    # A refused triage fix names the full commit SHA and branch so the queue
+    # never leaves a fix commit unnamed.
+    $sha = 'fa3fb2c9' + ('0' * 32)
+    $refusalDetail = Format-TriageFixRefusalDetail 'gate timed out after 5 minute(s)' $sha 'fix/java-flake'
+    Assert-TlEqual $refusalDetail ('triage escalate: fix refused: gate timed out after 5 minute(s); fix commit {0} remains on fix/java-flake' -f $sha) 'triage-gate-refusal-detail' 'the detail names the full SHA and branch'
+    Assert-TlEqual $sha.Length 40 'triage-gate-refusal-detail' 'the test SHA is 40 characters'
+    $noCommitDetail = Format-TriageFixRefusalDetail 'fix commit does not exist' '' 'fix/java-flake'
+    Assert-TlEqual $noCommitDetail 'triage escalate: fix refused: fix commit does not exist' 'triage-gate-refusal-detail' 'an empty commit has no SHA clause'
+    Write-Host 'PASS triage-gate-refusal-detail'
 
 }
 
@@ -7940,6 +8073,28 @@ Done.
         Remove-Item -LiteralPath $fixDir -Recurse -Force -ErrorAction SilentlyContinue
     }
     Write-Host 'PASS triage-fix-routing'
+
+    # --- triage-brief-agent (role boundary) --------------------------------
+    # The recovery brief limits direct architect/triage repair to scripts/,
+    # docs/, and configuration; driver, mock, and sample code go through
+    # task-coder. Appended after the existing cases so a red boundary does not
+    # skip them.
+    $boundaryBrief = Build-ArchitectRecoveryBrief $briefTask ''
+    Assert-TrTrue ($boundaryBrief -match '(?m)^.*samples/.*task-coder.*$') 'triage-brief-agent' 'the recovery brief names task-coder for samples/'
+    Assert-TrTrue ($boundaryBrief -match 'scripts/') 'triage-brief-agent' 'the recovery brief names the scripts/ limit'
+    Assert-TrTrue ($boundaryBrief -match 'docs/') 'triage-brief-agent' 'the recovery brief names the docs/ limit'
+    Write-Host 'PASS triage-brief-agent (role boundary)'
+
+    # --- triage-repair-brief-agent -----------------------------------------
+    $repairBriefTask = [pscustomobject]@{
+        id = 'rb'; status = 'blocked'; stage = 'pr_open'; attempts = 2
+        branch = 'feat/rb'; title = 'rb'; last_error = 'checks failed'
+    }
+    $repairBrief = Build-ArchitectRepairBrief $repairBriefTask '' 1
+    Assert-TrTrue ($repairBrief -match '(?m)^.*samples/.*task-coder.*$') 'triage-repair-brief-agent' 'the repair brief names task-coder for samples/'
+    Assert-TrTrue ($repairBrief -match 'scripts/') 'triage-repair-brief-agent' 'the repair brief names the scripts/ limit'
+    Assert-TrTrue ($repairBrief -match 'docs/') 'triage-repair-brief-agent' 'the repair brief names the docs/ limit'
+    Write-Host 'PASS triage-repair-brief-agent'
 }
 
 # The runner entrypoint. scripts/queue-control.ps1 and scripts/queue-proposer.ps1
