@@ -425,8 +425,10 @@ pub struct DataAtExecutionState {
     /// Finalized bytes per parameter (`None` is `SQL_NULL_DATA`), aligned with
     /// `parameters`.
     assembled: Vec<Option<Vec<u8>>>,
-    /// Total raw bytes held in `assembled`.
-    assembled_bytes: usize,
+    /// Total wire-size lower bound of the parameters finalized so far.
+    assembled_wire: usize,
+    /// Wire-size lower bound of the current parameter's chunks.
+    chunks_wire: usize,
 }
 
 /// What one `SQLParamData` call must do.
@@ -456,7 +458,8 @@ impl DataAtExecutionState {
             null: false,
             supplied: false,
             assembled: vec![None; count],
-            assembled_bytes: 0,
+            assembled_wire: 0,
+            chunks_wire: 0,
         }
     }
 
@@ -472,11 +475,12 @@ impl DataAtExecutionState {
             None
         } else {
             let chunks = std::mem::take(&mut self.chunks);
-            self.assembled_bytes += chunks.len();
+            self.assembled_wire += self.chunks_wire;
             Some(chunks)
         };
         self.current += 1;
         self.chunks = Vec::new();
+        self.chunks_wire = 0;
         self.null = false;
         self.supplied = false;
         if self.current < self.parameters.len() {
@@ -523,9 +527,19 @@ impl DataAtExecutionState {
         self.chunks.len()
     }
 
-    /// The total raw bytes of the parameters finalized so far.
-    pub fn assembled_len(&self) -> usize {
-        self.assembled_bytes
+    /// The total wire-size lower bound of the parameters finalized so far.
+    pub fn assembled_wire_len(&self) -> usize {
+        self.assembled_wire
+    }
+
+    /// The wire-size lower bound of the current parameter's chunks.
+    pub fn chunks_wire_len(&self) -> usize {
+        self.chunks_wire
+    }
+
+    /// Account for a chunk's wire-size lower bound.
+    pub fn add_chunk_wire(&mut self, wire: usize) {
+        self.chunks_wire += wire;
     }
 
     /// Append a non-NULL chunk's bytes to the current parameter.
