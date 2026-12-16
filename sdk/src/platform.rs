@@ -41,7 +41,7 @@ pub(crate) mod token_store {
 
     use crate::oauth::cache::{CacheEntry, CacheKey};
     use crate::oauth::protected_store::{
-        self, MAX_AGE_SECONDS, MAX_ENTRIES, Plaintext, ProtectedTokenStore,
+        self, MAX_AGE_SECONDS, MAX_ENTRIES, MAX_ENTRY_BYTES, Plaintext, ProtectedTokenStore,
     };
 
     /// The test/deployment override for the cache directory. A non-empty value
@@ -80,6 +80,11 @@ pub(crate) mod token_store {
         fn load(&self, key: &CacheKey, now: u64) -> Option<CacheEntry> {
             let root = cache_root()?;
             let path = entry_path(&root, key);
+            let len = std::fs::metadata(&path).ok()?.len();
+            if len > MAX_ENTRY_BYTES {
+                let _ = std::fs::remove_file(&path);
+                return None;
+            }
             #[cfg(test)]
             if let Some(probe) = self.read_probe.as_ref() {
                 probe.store(true, Ordering::SeqCst);
