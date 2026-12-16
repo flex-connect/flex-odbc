@@ -703,3 +703,83 @@ fn statement_bind_col() {
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
+
+#[test]
+fn bind_col_rejects_a_column_number_above_the_host_cap() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS);
+
+    let mut data = [0xAAu8; 64];
+    let mut indicator: SQLLEN = 77;
+
+    // An in-range bind before an execute: the result-column check is deferred,
+    // but the host cap is not.
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+
+    let (return_code, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "read the implicit ARD");
+    let descriptor_count = |desc: SQLHDESC| {
+        let (return_code, value) = get_desc_field_numeric(desc, 0, SQL_DESC_COUNT as SQLSMALLINT);
+        assert_eq!(return_code, SQL_SUCCESS, "read SQL_DESC_COUNT");
+        value
+    };
+    assert_eq!(descriptor_count(ard), 1);
+
+    let before = config.reported();
+    for column in [(SQLSMALLINT::MAX as SQLUSMALLINT) + 1, SQLUSMALLINT::MAX] {
+        assert_eq!(
+            bind(
+                stmt,
+                column,
+                SQL_C_CHAR,
+                data.as_mut_ptr().cast(),
+                data.len() as SQLLEN,
+                &mut indicator,
+            ),
+            SQL_ERROR,
+            "column {column}"
+        );
+        expect_sqlstate(
+            SQL_HANDLE_STMT,
+            stmt,
+            "07009",
+            "column number above the host cap",
+        );
+    }
+
+    // Neither rejected bind grows the ARD or changes SQL_DESC_COUNT, and no
+    // frame reaches the sidecar.
+    assert_eq!(descriptor_count(ard), 1);
+    assert_eq!(
+        config.reported(),
+        before,
+        "SQLBindCol must not send a sidecar frame"
+    );
+
+    // The earlier binding is intact and still writes its buffer.
+    execute(stmt, NAME_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 5);
+    assert_eq!(&data[..6], b"Alice\0");
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}

@@ -962,3 +962,105 @@ fn describe_param_reports_a_transport_failure() {
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC after 08S01");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV after 08S01");
 }
+
+#[test]
+fn bind_parameter_rejects_a_parameter_number_above_the_host_cap() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut value: i32 = 7;
+    let mut indicator: SQLLEN = 4;
+    // An in-range bind gives both the APD and the IPD a record.
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            0,
+            (&mut value as *mut i32).cast(),
+            4,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "in-range bind: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let (return_code, apd) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "read the implicit APD");
+    let (return_code, ipd) = get_stmt_attr_handle(stmt, SQL_ATTR_IMP_PARAM_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "read the implicit IPD");
+    let descriptor_count = |desc: SQLHDESC| {
+        let (return_code, count) = get_desc_field_numeric(desc, 0, SQL_DESC_COUNT as SQLSMALLINT);
+        assert_eq!(return_code, SQL_SUCCESS, "read SQL_DESC_COUNT");
+        count
+    };
+    assert_eq!((descriptor_count(apd), descriptor_count(ipd)), (1, 1));
+
+    let before = config.reported();
+    for number in [(SQLSMALLINT::MAX as SQLUSMALLINT) + 1, SQLUSMALLINT::MAX] {
+        assert_eq!(
+            bind_parameter(
+                stmt,
+                number,
+                SQL_PARAM_INPUT,
+                SQL_C_SLONG,
+                SQL_INTEGER,
+                10,
+                0,
+                (&mut value as *mut i32).cast(),
+                4,
+                &mut indicator,
+            ),
+            SQL_ERROR,
+            "parameter {number}"
+        );
+        expect_sqlstate(
+            SQL_HANDLE_STMT,
+            stmt,
+            "07009",
+            "parameter number above the host cap",
+        );
+    }
+
+    // Neither list grows, the earlier binding is unchanged, and no frame
+    // reaches the sidecar.
+    assert_eq!((descriptor_count(apd), descriptor_count(ipd)), (1, 1));
+    assert_eq!(
+        config.reported(),
+        before,
+        "SQLBindParameter must not send a sidecar frame"
+    );
+
+    // The number gate runs before the kind check: an invalid kind at a number
+    // above the cap is still 07009, not HY105.
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            (SQLSMALLINT::MAX as SQLUSMALLINT) + 1,
+            0,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            0,
+            (&mut value as *mut i32).cast(),
+            4,
+            &mut indicator,
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07009",
+        "the number gate precedes the kind check",
+    );
+    assert_eq!((descriptor_count(apd), descriptor_count(ipd)), (1, 1));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+}

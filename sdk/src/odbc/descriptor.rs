@@ -1254,15 +1254,28 @@ impl Descriptor {
     /// metadata) when the descriptor does not have one yet, so the record
     /// count grows to the highest bound column. Descriptor column 0 is the
     /// bookmark, which `SQLBindCol` rejects, so it creates no record.
-    pub fn bind_column(&self, column_number: SQLUSMALLINT, binding: ColumnBinding) {
+    ///
+    /// `ColumnNumber` is a `SQLUSMALLINT`, but the ARD `SQL_DESC_COUNT` header
+    /// is a `SQLSMALLINT`, so a number above `SQLSMALLINT::MAX` is an invalid
+    /// descriptor index. The check runs before the record list grows, so one
+    /// high bind cannot size it.
+    pub fn bind_column(
+        &self,
+        column_number: SQLUSMALLINT,
+        binding: ColumnBinding,
+    ) -> Result<(), DescriptorSetError> {
         let Some(index) = usize::from(column_number).checked_sub(1) else {
-            return;
+            return Ok(());
         };
+        if column_number > SQLSMALLINT::MAX as SQLUSMALLINT {
+            return Err(DescriptorSetError::InvalidIndex);
+        }
         let mut records = lock(&self.records);
         while records.len() <= index {
             records.push(DescriptorRecord::metadata(Column::default()));
         }
         records[index].binding = Some(binding);
+        Ok(())
     }
 
     /// Write the column-0 bookmark record from a `SQLBindCol(0)` binding. It is
@@ -1467,15 +1480,28 @@ impl Descriptor {
     /// Bind one parameter on the APD, replacing an earlier binding for the same
     /// parameter number. The record list grows to the highest bound parameter,
     /// so `SQL_DESC_COUNT` equals the number of bound parameters.
-    pub fn bind_parameter(&self, parameter_number: SQLUSMALLINT, binding: ParameterBinding) {
+    ///
+    /// `ParameterNumber` is a `SQLUSMALLINT`, but the APD and IPD
+    /// `SQL_DESC_COUNT` headers are `SQLSMALLINT`, so a number above
+    /// `SQLSMALLINT::MAX` is an invalid descriptor index. The check runs before
+    /// the record list grows, so one high bind cannot size it.
+    pub fn bind_parameter(
+        &self,
+        parameter_number: SQLUSMALLINT,
+        binding: ParameterBinding,
+    ) -> Result<(), DescriptorSetError> {
         let Some(index) = usize::from(parameter_number).checked_sub(1) else {
-            return;
+            return Ok(());
         };
+        if parameter_number > SQLSMALLINT::MAX as SQLUSMALLINT {
+            return Err(DescriptorSetError::InvalidIndex);
+        }
         let mut records = lock(&self.records);
         while records.len() <= index {
             records.push(DescriptorRecord::metadata(Column::default()));
         }
         records[index].parameter = Some(binding);
+        Ok(())
     }
 
     /// Release one parameter's binding. Unbinding a parameter that was not
@@ -2839,8 +2865,8 @@ mod tests {
             ..first
         };
 
-        ard.bind_column(1, first);
-        ard.bind_column(3, first);
+        ard.bind_column(1, first).expect("bind column 1");
+        ard.bind_column(3, first).expect("bind column 3");
         assert_eq!(ard.bound_columns(), vec![(1, first), (3, first)]);
         // The binding is an ARD record, so the descriptor count follows the
         // highest bound column.
@@ -2849,7 +2875,7 @@ mod tests {
 
         // Rebinding replaces rather than duplicating, and the order stays by
         // column number.
-        ard.bind_column(1, replacement);
+        ard.bind_column(1, replacement).expect("rebind column 1");
         assert_eq!(ard.bound_columns(), vec![(1, replacement), (3, first)]);
 
         // Unbinding a column that is not bound succeeds as a no-op; unbinding
@@ -2866,11 +2892,40 @@ mod tests {
         assert_eq!(ard.record_count(), 0);
 
         // SQL_UNBIND releases every column and resets the count to 0.
-        ard.bind_column(2, first);
+        ard.bind_column(2, first).expect("bind column 2");
         assert_eq!(ard.record_count(), 2);
         ard.clear_bindings();
         assert!(ard.bound_columns().is_empty());
         assert_eq!(ard.record_count(), 0);
+    }
+
+    #[test]
+    fn bind_column_rejects_an_index_above_the_host_cap() {
+        let binding = super::ColumnBinding {
+            target_type: 1,
+            target_value: 0x1000,
+            buffer_length: 64,
+            indicator: 0,
+        };
+        // SQLSMALLINT::MAX is the inclusive upper bound; the record list grows
+        // to that column.
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 4);
+        let highest = SQLSMALLINT::MAX as SQLUSMALLINT;
+        assert_eq!(ard.bind_column(highest, binding), Ok(()));
+        assert_eq!(ard.record_count(), usize::from(highest));
+        assert_eq!(
+            ard.record(highest).expect("highest column").binding,
+            Some(binding)
+        );
+
+        // One past the cap is an invalid descriptor index, and the record list
+        // does not grow.
+        let capped = Descriptor::implicit(DescriptorKind::Ard, 5);
+        assert_eq!(
+            capped.bind_column(highest + 1, binding),
+            Err(DescriptorSetError::InvalidIndex)
+        );
+        assert_eq!(capped.record_count(), 0);
     }
 
     #[test]
@@ -2893,8 +2948,8 @@ mod tests {
             ..first
         };
 
-        apd.bind_parameter(1, first);
-        apd.bind_parameter(3, first);
+        apd.bind_parameter(1, first).expect("bind parameter 1");
+        apd.bind_parameter(3, first).expect("bind parameter 3");
         assert_eq!(apd.bound_parameters(), vec![(1, first), (3, first)]);
         // The binding is an APD record, so the count follows the highest bound
         // parameter. Parameter 2 has a record but no binding.
@@ -2902,7 +2957,8 @@ mod tests {
 
         // Rebinding replaces rather than duplicating, and a failed unbind of an
         // unbound parameter keeps the count.
-        apd.bind_parameter(1, replacement);
+        apd.bind_parameter(1, replacement)
+            .expect("rebind parameter 1");
         assert_eq!(apd.bound_parameters(), vec![(1, replacement), (3, first)]);
         apd.unbind_parameter(2);
         assert_eq!(apd.record_count(), 3);
@@ -2917,6 +2973,41 @@ mod tests {
         apd.clear_parameters();
         assert!(apd.bound_parameters().is_empty());
         assert_eq!(apd.record_count(), 0);
+    }
+
+    #[test]
+    fn bind_parameter_rejects_a_parameter_number_above_the_host_cap() {
+        let binding = super::ParameterBinding {
+            value_type: 1,
+            parameter_type: 12,
+            parameter_kind: 1,
+            value: 0x1000,
+            buffer_length: 64,
+            indicator: 0x2000,
+            column_size: 10,
+            decimal_digits: 0,
+            source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+            source_scale: 0,
+        };
+        // SQLSMALLINT::MAX is the inclusive upper bound; the record list grows
+        // to that parameter.
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 4);
+        let highest = SQLSMALLINT::MAX as SQLUSMALLINT;
+        assert_eq!(apd.bind_parameter(highest, binding), Ok(()));
+        assert_eq!(apd.record_count(), usize::from(highest));
+        assert_eq!(
+            apd.record(highest).expect("highest parameter").parameter,
+            Some(binding)
+        );
+
+        // One past the cap is an invalid descriptor index, and the record list
+        // does not grow.
+        let capped = Descriptor::implicit(DescriptorKind::Apd, 5);
+        assert_eq!(
+            capped.bind_parameter(highest + 1, binding),
+            Err(DescriptorSetError::InvalidIndex)
+        );
+        assert_eq!(capped.record_count(), 0);
     }
 
     #[test]
@@ -2936,7 +3027,8 @@ mod tests {
                 source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
                 source_scale: 0,
             },
-        );
+        )
+        .expect("bind parameter");
 
         // No override: the host default precision and scale.
         let bindings = apd.bound_parameters();
@@ -2977,7 +3069,7 @@ mod tests {
             buffer_length: 64,
             indicator: 0,
         };
-        descriptor.bind_column(2, binding);
+        descriptor.bind_column(2, binding).expect("bind column 2");
 
         descriptor.materialize(&[integer()]);
         assert_eq!(descriptor.record_count(), 1);
@@ -3473,7 +3565,8 @@ mod tests {
                 buffer_length: 4,
                 indicator: 0,
             },
-        );
+        )
+        .expect("bind column");
         assert_eq!(ard.check_data_ptr_record(1), Ok(()));
 
         // A consistent IPD record passes; the forced check stores nothing.
@@ -3507,7 +3600,8 @@ mod tests {
                 buffer_length: 0,
                 indicator: 0,
             },
-        );
+        )
+        .expect("bind column");
         assert_eq!(ard.check_data_ptr_record(1), Ok(()));
         assert_eq!(
             ard.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x2000)),
@@ -3714,7 +3808,8 @@ mod tests {
                 buffer_length: 32,
                 indicator: 0x2000,
             },
-        );
+        )
+        .expect("bind column");
         let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
 
         apd.copy_from(&ard).expect("copy");
@@ -3777,7 +3872,8 @@ mod tests {
                 buffer_length: 4,
                 indicator: 0x2000,
             },
-        );
+        )
+        .expect("bind column");
         let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
 
         apd.copy_from(&ard).expect("copy");
@@ -3816,7 +3912,8 @@ mod tests {
                 buffer_length: 4,
                 indicator: 0,
             },
-        );
+        )
+        .expect("bind column");
         let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
 
         apd.copy_from(&ard).expect("copy");
@@ -3848,7 +3945,8 @@ mod tests {
                 source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
                 source_scale: 0,
             },
-        );
+        )
+        .expect("bind parameter");
         let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
         ard.bind_column(
             1,
@@ -3858,7 +3956,8 @@ mod tests {
                 buffer_length: 4,
                 indicator: 0x2000,
             },
-        );
+        )
+        .expect("bind column");
 
         apd.copy_from(&ard).expect("copy");
 
@@ -3898,7 +3997,8 @@ mod tests {
                 buffer_length: 0,
                 indicator: 0,
             },
-        );
+        )
+        .expect("bind column");
         let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
 
         apd.copy_from(&ard).expect("copy");
@@ -4103,7 +4203,8 @@ mod tests {
                 buffer_length: 32,
                 indicator: 0,
             },
-        );
+        )
+        .expect("bind column");
         let bound = ard.record(1).expect("bound record");
         assert_eq!(ard.desc_rec_numeric(&bound, SQL_DESC_TYPE), Some(1));
         assert_eq!(
@@ -4386,13 +4487,13 @@ mod tests {
             source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
             source_scale: 0,
         };
-        apd.bind_parameter(1, parameter);
+        apd.bind_parameter(1, parameter).expect("bind parameter");
         assert_eq!(
             apd.check_data_ptr_record(1),
             Err(DescriptorSetError::InconsistentData)
         );
         parameter.decimal_digits = 2;
-        apd.bind_parameter(1, parameter);
+        apd.bind_parameter(1, parameter).expect("rebind parameter");
         assert_eq!(apd.check_data_ptr_record(1), Ok(()));
 
         // Bullet (3): an explicit precision override on a timestamp is checked.
