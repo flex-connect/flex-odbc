@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn server_page_boundaries() {
-        let mut session = PerfSession::new(250);
+        let mut session = PerfSession::new(1250);
         let connection_id = connect(&mut session);
         let reply = session.call(request(
             3,
@@ -711,7 +711,7 @@ mod tests {
         let first = operation(&reply).page.clone().expect("page 1");
         assert_eq!(
             (first.first_row, first.row_count, first.has_more),
-            (1, 100, true)
+            (1, 500, true)
         );
 
         let reply = session.call(request(
@@ -726,7 +726,7 @@ mod tests {
         let second = operation(&reply).page.clone().expect("page 2");
         assert_eq!(
             (second.first_row, second.row_count, second.has_more),
-            (101, 100, true)
+            (501, 500, true)
         );
 
         let reply = session.call(request(
@@ -741,12 +741,12 @@ mod tests {
         let third = operation(&reply).page.clone().expect("page 3");
         assert_eq!(
             (third.first_row, third.row_count, third.has_more),
-            (201, 50, false)
+            (1001, 250, false)
         );
 
-        // Row 1 and row 250 are exactly the deterministic all-family values.
+        // Row 1 and row 1250 are exactly the deterministic all-family values.
         assert_deterministic_row(&first.rows[0].cells, 1);
-        assert_deterministic_row(&third.rows[49].cells, 250);
+        assert_deterministic_row(&third.rows[249].cells, 1250);
     }
 
     #[test]
@@ -1003,20 +1003,20 @@ mod tests {
     /// catalog and info replies.
     #[test]
     fn mock_bench_server_default_ok() {
-        let mut session = PerfSession::new(250);
+        let mut session = PerfSession::new(1250);
         let connection_id = connect(&mut session);
 
         let reply = exec_direct(&mut session, connection_id, 1, result::QUERY_SCAN, 10);
         let first = operation(&reply).page.clone().expect("page 1");
         assert_eq!(
             (first.first_row, first.row_count, first.has_more),
-            (1, 100, true)
+            (1, 500, true)
         );
         let reply = fetch(&mut session, connection_id, 1, 11);
         let second = operation(&reply).page.clone().expect("page 2");
         assert_eq!(
             (second.first_row, second.row_count, second.has_more),
-            (101, 100, true)
+            (501, 500, true)
         );
 
         let reply = session.call(request(

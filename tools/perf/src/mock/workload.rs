@@ -14,6 +14,7 @@ use flex_odbc::odbc::{
 };
 
 use super::client::Transport;
+use super::result::PAGE_SIZE;
 use crate::cli::TransportChoice;
 use crate::local::TimestampStruct;
 use crate::report::PhaseSamples;
@@ -410,7 +411,7 @@ fn phase_fetch_page(
         || {
             close_cursor(transport, stmt);
             check(transport.execute(stmt), "SQLExecute (perf_pages)");
-            for _ in 0..100 {
+            for _ in 0..PAGE_SIZE {
                 check(transport.fetch(stmt), "SQLFetch (drain page 1)");
             }
         },

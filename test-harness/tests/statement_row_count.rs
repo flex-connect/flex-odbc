@@ -12,10 +12,10 @@ use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
-/// Two host pages (`PAGE_SIZE` is 100) plus one row, above the largest
+/// Two host pages (`PAGE_SIZE` is 500) plus one row, above the largest
 /// expected result. A sidecar that returns `SQL_SUCCESS` forever instead of
 /// `SQL_NO_DATA` fails the test instead of looping unbounded.
-const MAX_FETCH_ROWS: usize = 2 * 100 + 1;
+const MAX_FETCH_ROWS: usize = 2 * 500 + 1;
 
 const CUSTOMER_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const EMPTY_QUERY: &[u8] = b"select customer_id from customers where 1 = 0\0";

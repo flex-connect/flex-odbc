@@ -326,7 +326,7 @@ pub const SQL_PARAM_OUTPUT_STREAM: SQLSMALLINT = 16;
 /// Bulk reads are host-driven: the sidecar returns at most this many rows per
 /// page and reports `has_more`; `SQLFetch` requests the next page only when the
 /// cursor reaches the end of the buffered one.
-pub const PAGE_SIZE: u32 = 100;
+pub const PAGE_SIZE: u32 = 500;
 
 /// Row status values `SQLFetch` writes into the `SQL_ATTR_ROW_STATUS_PTR`
 /// array. The values match the Windows SDK (`um/sqlext.h`).

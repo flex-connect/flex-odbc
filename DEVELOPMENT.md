@@ -1290,7 +1290,7 @@ read these settings, and a contributor who does not use Claude Code can ignore
   statement's `Result` metadata; `SQLGetData` reads columns from that page in
   the supported C target types, and `SQLFetch` writes the same row into the
   ARD's column-wise `SQLBindCol` buffers.
-  Bulk reads are host-driven: the host asks for `PAGE_SIZE` (100) rows per page
+  Bulk reads are host-driven: the host asks for `PAGE_SIZE` (500) rows per page
   in `ExecDirectRequest`/`FetchRequest`.
 - The 64 MiB message bound applies to every `Call`; an oversized message is a
   protocol error. See `docs/adr/0001-sidecar-per-environment.md` and the table

@@ -172,8 +172,8 @@ fn mock_bench_golden_rows_match() {
     );
 }
 
-/// The `bench` result is non-empty: `many_rows` fetches all 147 rows across
-/// two pages.
+/// The `bench` result is non-empty: `many_rows` fetches all 147 rows from one
+/// 500-row page.
 #[test]
 fn mock_bench_is_not_empty() {
     let config = mock();
@@ -184,14 +184,13 @@ fn mock_bench_is_not_empty() {
     let rows = exec_direct_rows(&driver, &case);
     assert_eq!(rows.len(), 147, "bench many_rows row count");
 
-    // A single page would stop at the host's 100-row page with no fetch behind
-    // it, so exactly one `fetch` frame proves the cached remainder was served.
+    // All 147 rows fit in one 500-row host page, so no `fetch` frame is sent.
     let fetches = config
         .reported()
         .lines()
         .filter(|line| line.starts_with("fetch "))
         .count();
-    assert_eq!(fetches, 1, "one fetch request serves the 47-row remainder");
+    assert_eq!(fetches, 0, "147 rows fit one page and need no fetch");
     assert!(
         config
             .reported()
@@ -239,7 +238,7 @@ fn mock_bench_prepared_execute_matches() {
     assert_eq!(bench_rows.len(), 147, "bench prepared row count");
     assert_eq!(bench_rows, ok_rows, "prepared rows differ from ok");
     assert_eq!(bench_fetches, ok_fetches, "prepared paging differs from ok");
-    assert_eq!(bench_fetches, 1, "the 47-row remainder is one fetch");
+    assert_eq!(bench_fetches, 0, "147 rows fit one page and need no fetch");
 }
 
 /// `bench-floor` is a successful reply with no result set.

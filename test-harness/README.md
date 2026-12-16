@@ -201,7 +201,7 @@ query lives in the data, not in code.
 - `expected/unicode_wchar.csv` — `# readAs: wchar` and `# execAs: wchar`:
   accented and emoji text executed wide and read as `SQL_C_WCHAR`.
 - `expected/many_rows.csv` — 147 ordered rows from a three-way cross join,
-  crossing the 100-row page.
+  within one 500-row page.
 - `expected/empty_result.csv` — a real three-column schema with zero rows.
 
 `query_cases()` returns all nine cases (`country_revenue`,

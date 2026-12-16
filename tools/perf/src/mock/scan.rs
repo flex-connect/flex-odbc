@@ -6,7 +6,7 @@ use std::time::Instant;
 use flex_odbc::odbc::{SQLHDBC, SQLHSTMT};
 
 use super::client::Transport;
-use super::result::PAGE_SIZE;
+use super::result::SCAN_PAGE_ROWS;
 use super::workload::{
     Buffers, alloc_dbc, alloc_env, alloc_stmt, check, driver_connect, free_stmt_handle, prepare,
     set_odbc3,
@@ -32,13 +32,13 @@ fn prepare_scan(transport: &dyn Transport, dbc: SQLHDBC) -> SQLHSTMT {
 }
 
 fn page_count(scan_rows: usize) -> usize {
-    scan_rows.div_ceil(PAGE_SIZE)
+    scan_rows.div_ceil(SCAN_PAGE_ROWS)
 }
 
 fn rows_in_page(page: usize, scan_rows: usize) -> usize {
-    let first = page * PAGE_SIZE + 1;
+    let first = page * SCAN_PAGE_ROWS + 1;
     let remaining = scan_rows.saturating_sub(first - 1);
-    remaining.min(PAGE_SIZE)
+    remaining.min(SCAN_PAGE_ROWS)
 }
 
 fn scan_getdata_call(transport: &dyn Transport, dbc: SQLHDBC, scan_rows: usize) -> PhaseSamples {

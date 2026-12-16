@@ -200,7 +200,7 @@ const SQL_UB_ON: u64 = 1;
 const SQL_UB_VARIABLE: u64 = 2;
 
 /// Rows the mock-only `many_rows` query returns, for bounded static pages.
-const MANY_ROW_COUNT: usize = 250;
+const MANY_ROW_COUNT: usize = 1250;
 
 const SQL_CHAR: i32 = 1;
 const SQL_INTEGER: i32 = 4;
@@ -321,7 +321,7 @@ const SAMPLE_IS_GRANTABLE: &str = "YES";
 const SAMPLE_COLUMN_PRIVILEGES: [&str; 4] = ["INSERT", "REFERENCES", "SELECT", "UPDATE"];
 
 /// The default page size when a request leaves `max_rows` at zero.
-const DEFAULT_PAGE_ROWS: u32 = 100;
+const DEFAULT_PAGE_ROWS: u32 = 500;
 
 /// A modeled query whose column nullability the backend cannot determine. It
 /// is the `SQL_NULLABLE_UNKNOWN` (2) carriage the host must pass through.
@@ -8447,8 +8447,9 @@ mod tests {
     use flex_odbc::odbc::sql_normalize::mappings::normalize_units;
     use std::collections::HashSet;
 
-    /// The many_rows golden case is executed at `PAGE_SIZE` (100), so the first
-    /// page stops at 100 rows and the remaining 47 wait for a fetch request.
+    /// The many_rows golden case is executed here with an explicit 100-row
+    /// page, so the first page stops at 100 rows and the remaining 47 wait for
+    /// a fetch request.
     #[test]
     fn golden_many_rows_paginates_at_the_requested_bound() {
         let mut session = Session::new();
