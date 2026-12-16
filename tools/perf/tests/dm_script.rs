@@ -29,36 +29,46 @@ fn run(args: &[&str]) -> Output {
         .expect("PowerShell runs")
 }
 
-fn assert_usage_error(args: &[&str], named: &str) {
-    let output = run(args);
-    assert_eq!(output.status.code(), Some(2), "args {args:?}");
-    assert!(output.stdout.is_empty(), "stdout is empty for {args:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains(named),
-        "stderr {stderr:?} names {named} for {args:?}"
-    );
-}
-
 #[test]
 fn perf_script_validation() {
-    assert_usage_error(&["-Provision"], "-Provision");
-    assert_usage_error(&["-VerifyCleanup"], "-VerifyCleanup");
-    assert_usage_error(&["-Dm", "-Target", "local"], "-Dm");
-    assert_usage_error(&["-Dm", "-Dsn", ""], "-Dsn");
-    assert_usage_error(&["-Dm", "-Dsn", "flex*"], "-Dsn");
-    assert_usage_error(&["-Dm", "-DriverName", "flex*"], "-DriverName");
-    assert_usage_error(&["-Dsn", "x"], "-Dsn");
-    assert_usage_error(&["-Dll", "p"], "-Dll");
-    assert_usage_error(&["-DriverName", "x"], "-DriverName");
-    assert_usage_error(&["-Enforce"], "-Enforce");
-    assert_usage_error(&["-RequireMatch"], "-RequireMatch");
-    assert_usage_error(&["-Iterations", "0"], "-Iterations");
-    assert_usage_error(&["-Warmup", "-1"], "-Warmup");
-    assert_usage_error(&["-ScanRows", "5"], "-ScanRows");
-    assert_usage_error(&["-Target", "mock", "-ScanRows", "0"], "-ScanRows");
-    assert_usage_error(&["-Target", "bogus"], "-Target");
-    assert_usage_error(&["-Target", "java/h2", "-Sidecar", ""], "-Sidecar");
+    // Each probe is a separate PowerShell process that exits during parameter
+    // validation, so process startup dominates its work. Run the independent
+    // probes together instead of one after another.
+    let probes: &[(&[&str], &str)] = &[
+        (&["-Provision"], "-Provision"),
+        (&["-VerifyCleanup"], "-VerifyCleanup"),
+        (&["-Dm", "-Target", "local"], "-Dm"),
+        (&["-Dm", "-Dsn", ""], "-Dsn"),
+        (&["-Dm", "-Dsn", "flex*"], "-Dsn"),
+        (&["-Dm", "-DriverName", "flex*"], "-DriverName"),
+        (&["-Dsn", "x"], "-Dsn"),
+        (&["-Dll", "p"], "-Dll"),
+        (&["-DriverName", "x"], "-DriverName"),
+        (&["-Enforce"], "-Enforce"),
+        (&["-RequireMatch"], "-RequireMatch"),
+        (&["-Iterations", "0"], "-Iterations"),
+        (&["-Warmup", "-1"], "-Warmup"),
+        (&["-ScanRows", "5"], "-ScanRows"),
+        (&["-Target", "mock", "-ScanRows", "0"], "-ScanRows"),
+        (&["-Target", "bogus"], "-Target"),
+        (&["-Target", "java/h2", "-Sidecar", ""], "-Sidecar"),
+    ];
+    std::thread::scope(|scope| {
+        let outputs: Vec<_> = probes
+            .iter()
+            .map(|(args, _)| scope.spawn(move || run(args)))
+            .collect();
+        for ((args, named), output) in probes.iter().zip(outputs) {
+            let output = output.join().expect("the probe process starts");
+            assert_eq!(output.status.code(), Some(2), "args {args:?}");
+            assert!(output.stdout.is_empty(), "stdout is empty for {args:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(named),
+                "stderr {stderr:?} names {named} for {args:?}"
+            );
+        }
+    });
 
     // A plain mock run is report-only, unprivileged, and names the linked SDK.
     // Two 100-row pages exercise the paged scan without the tool's default

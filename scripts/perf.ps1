@@ -187,29 +187,29 @@ if ($Dm) {
     $env:FLEX_ODBC_DLL = $Dll
 }
 
-$arguments = @('run', '-q', '-p', 'flex-odbc-perf', '--')
+$toolArguments = @()
 if ($Target -eq "local") {
-    $arguments += '--local'
+    $toolArguments += '--local'
 }
 elseif ($Target -eq "mock") {
-    $arguments += @('--target', 'mock')
-    if ($Dm) { $arguments += @('--dm', '--dsn', $Dsn) } else { $arguments += '--library' }
-    if ($PSBoundParameters.ContainsKey("ScanRows")) { $arguments += @('--scan-rows', "$ScanRows") }
+    $toolArguments += @('--target', 'mock')
+    if ($Dm) { $toolArguments += @('--dm', '--dsn', $Dsn) } else { $toolArguments += '--library' }
+    if ($PSBoundParameters.ContainsKey("ScanRows")) { $toolArguments += @('--scan-rows', "$ScanRows") }
 }
 else {
     $env:FLEX_ODBC_SAMPLE_DATA = $SampleData
-    $arguments += @('--target', 'sidecar', '--sidecar', $Sidecar)
-    if ($Dm) { $arguments += @('--dm', '--dsn', $Dsn) } else { $arguments += '--library' }
+    $toolArguments += @('--target', 'sidecar', '--sidecar', $Sidecar)
+    if ($Dm) { $toolArguments += @('--dm', '--dsn', $Dsn) } else { $toolArguments += '--library' }
 }
-$arguments += @('--iterations', "$Iterations", '--warmup', "$Warmup", '--out', $Out)
+$toolArguments += @('--iterations', "$Iterations", '--warmup', "$Warmup", '--out', $Out)
 if ($Compare) {
-    $arguments += @('--compare', $Compare)
+    $toolArguments += @('--compare', $Compare)
 }
 if ($Enforce) {
-    $arguments += '--enforce'
+    $toolArguments += '--enforce'
 }
 if ($RequireMatch) {
-    $arguments += '--require-match'
+    $toolArguments += '--require-match'
 }
 
 $exitCode = 1
@@ -220,7 +220,16 @@ try {
     if ($Provision) {
         $provisionState = New-PerfProvisioning -Dll $Dll -DriverName $DriverName -Dsn $Dsn
     }
-    cargo @arguments
+    # Cargo sets CARGO_BIN_EXE_flex-odbc-perf for an integration test to the
+    # binary it already built. Running that binary directly keeps the test from
+    # re-entering cargo, which rebuilds the library for the non-test profile.
+    $prebuilt = ${env:CARGO_BIN_EXE_flex-odbc-perf}
+    if ($prebuilt -and (Test-Path -LiteralPath $prebuilt)) {
+        & $prebuilt @toolArguments
+    }
+    else {
+        cargo run -q -p flex-odbc-perf -- @toolArguments
+    }
     $exitCode = $LASTEXITCODE
     if ($null -eq $exitCode) { $exitCode = 1 }
 }
