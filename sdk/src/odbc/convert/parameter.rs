@@ -1933,8 +1933,8 @@ fn character_binary_target(
     }
     let mut bytes = Vec::with_capacity(produced);
     for pair in units.chunks_exact(2) {
-        let high = hex_digit(pair[0]).ok_or_else(|| non_hexadecimal_pair(pair))?;
-        let low = hex_digit(pair[1]).ok_or_else(|| non_hexadecimal_pair(pair))?;
+        let high = hex_digit(pair[0]).ok_or_else(non_hexadecimal_pair)?;
+        let low = hex_digit(pair[1]).ok_or_else(non_hexadecimal_pair)?;
         bytes.push((high << 4) | low);
     }
     Ok(value::Kind::Binary(bytes))
@@ -1950,11 +1950,8 @@ fn hex_digit(unit: u16) -> Option<u8> {
     }
 }
 
-fn non_hexadecimal_pair(pair: &[u16]) -> ConvertError {
-    ConvertError::invalid_character(format!(
-        "character parameter pair {:?}{:?} is not hexadecimal",
-        pair[0], pair[1]
-    ))
+fn non_hexadecimal_pair() -> ConvertError {
+    ConvertError::invalid_character("character parameter pair is not hexadecimal")
 }
 
 fn text_target(
@@ -2079,7 +2076,7 @@ fn integer_in_target(value: i64, sql_type: SQLSMALLINT) -> Result<i64, ConvertEr
         Ok(value)
     } else {
         Err(ConvertError::out_of_range(format!(
-            "parameter value {value} is out of range for SQL type {sql_type}"
+            "parameter value is out of range for SQL type {sql_type}"
         )))
     }
 }
@@ -2207,13 +2204,13 @@ fn numeric_bit(value: f64) -> Result<bool, ConvertError> {
     } else if value == 1.0 {
         Ok(true)
     } else if value > 0.0 && value < 2.0 {
-        Err(ConvertError::right_truncation(format!(
-            "parameter value {value} truncates fractional digits for SQL_BIT"
-        )))
+        Err(ConvertError::right_truncation(
+            "parameter value truncates fractional digits for SQL_BIT",
+        ))
     } else {
-        Err(ConvertError::out_of_range(format!(
-            "parameter value {value} is out of range for SQL_BIT"
-        )))
+        Err(ConvertError::out_of_range(
+            "parameter value is out of range for SQL_BIT",
+        ))
     }
 }
 
@@ -3199,11 +3196,13 @@ mod tests {
         // SAFETY: the buffers above outlive the call.
         let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("out of range");
         assert_eq!(error.sql_state, "22003");
+        assert!(!error.message.contains("40000"), "{}", error.message);
     }
 
     #[test]
     fn unsigned_bindings_use_the_full_range() {
         let mut value: u64 = u64::MAX;
+        let sentinel = value.to_string();
         let mut indicator: SQLLEN = 0;
         let mut approximate = binding(SQL_C_UBIGINT, SQL_DOUBLE);
         approximate.value = (&mut value as *mut u64) as usize;
@@ -3221,6 +3220,7 @@ mod tests {
         // SAFETY: the buffers above outlive the call.
         let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("signed overflow");
         assert_eq!(error.sql_state, "22003");
+        assert!(!error.message.contains(&sentinel), "{}", error.message);
     }
 
     #[test]
@@ -5551,5 +5551,28 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    #[test]
+    fn conversion_diagnostics_do_not_echo_the_bound_bit_or_binary_text() {
+        // Character to bit: a fractional value is 22001 and a whole value
+        // outside the domain is 22003; neither names the parsed number.
+        for (text, expected) in [("1.5", "22001"), ("2", "22003")] {
+            let error = character_diagnostic(text, SQL_BIT, 0, 0);
+            assert_eq!(error.sql_state, expected, "text {text}");
+            assert!(
+                !error.message.contains(text),
+                "text {text}: {}",
+                error.message
+            );
+        }
+
+        // Character to binary: a non-hexadecimal pair is 22018 and does not
+        // echo the sentinel text or its decimal code units.
+        let error =
+            character_hex_result(b"zz", 2, SQL_BINARY, 2).expect_err("a non-hexadecimal pair");
+        assert_eq!(error.sql_state, "22018");
+        assert!(!error.message.contains("zz"), "{}", error.message);
+        assert!(!error.message.contains("122"), "{}", error.message);
     }
 }
