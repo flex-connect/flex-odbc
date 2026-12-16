@@ -1030,7 +1030,10 @@ fn interval_target(
 /// 6. The host's APD stores no separate "unset" marker, so zero is the default.
 fn interval_seconds_precision(decimal_digits: SQLLEN) -> usize {
     if decimal_digits > 0 {
-        usize::try_from(decimal_digits).unwrap_or(9)
+        // The fraction is nanoseconds (at most nine digits); a larger target
+        // precision cannot truncate it and must not index past the rendered
+        // digits.
+        usize::try_from(decimal_digits).map_or(9, |precision| precision.min(9))
     } else {
         6
     }
