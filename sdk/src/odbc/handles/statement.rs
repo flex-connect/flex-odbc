@@ -425,6 +425,8 @@ pub struct DataAtExecutionState {
     /// Finalized bytes per parameter (`None` is `SQL_NULL_DATA`), aligned with
     /// `parameters`.
     assembled: Vec<Option<Vec<u8>>>,
+    /// Total raw bytes held in `assembled`.
+    assembled_bytes: usize,
 }
 
 /// What one `SQLParamData` call must do.
@@ -454,6 +456,7 @@ impl DataAtExecutionState {
             null: false,
             supplied: false,
             assembled: vec![None; count],
+            assembled_bytes: 0,
         }
     }
 
@@ -468,7 +471,9 @@ impl DataAtExecutionState {
         self.assembled[self.current] = if self.null {
             None
         } else {
-            Some(std::mem::take(&mut self.chunks))
+            let chunks = std::mem::take(&mut self.chunks);
+            self.assembled_bytes += chunks.len();
+            Some(chunks)
         };
         self.current += 1;
         self.chunks = Vec::new();
@@ -516,6 +521,11 @@ impl DataAtExecutionState {
     /// The number of raw bytes accumulated for the current parameter.
     pub fn chunks_len(&self) -> usize {
         self.chunks.len()
+    }
+
+    /// The total raw bytes of the parameters finalized so far.
+    pub fn assembled_len(&self) -> usize {
+        self.assembled_bytes
     }
 
     /// Append a non-NULL chunk's bytes to the current parameter.

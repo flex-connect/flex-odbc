@@ -1357,6 +1357,19 @@ fn put_data_chunk(
             "parameter text is longer than 1 MiB",
         ));
     }
+    // The raw bytes held across all parameters are a conservative lower bound
+    // on the encoded request, so rejecting here cannot refuse a request the
+    // final build would accept.
+    if state
+        .assembled_len()
+        .saturating_add(state.chunks_len())
+        .saturating_add(bytes.len())
+        > crate::ipc::grpc::MAX_MESSAGE_SIZE
+    {
+        return Err(ConvertError::invalid_length(
+            "the bound parameters exceed the 64 MiB request limit",
+        ));
+    }
     if bytes.is_empty() {
         state.mark_supplied();
     } else {
@@ -9193,7 +9206,11 @@ mod tests {
             source_scale: 0,
         };
         let parameters: Vec<usize> = (1..=65).collect();
-        let bindings = parameters.iter().copied().map(|n| (n, binding(n))).collect();
+        let bindings = parameters
+            .iter()
+            .copied()
+            .map(|n| (n, binding(n)))
+            .collect();
         let mut state = handles::DataAtExecutionState::new(
             handles::DataAtExecutionTarget::Prepared,
             bindings,
