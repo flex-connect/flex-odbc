@@ -1258,6 +1258,19 @@ fn finish_data_at_execution(
     }
 }
 
+/// The fewest wire bytes a chunk can produce. UTF-16LE C data shrinks to
+/// UTF-8 (at most two raw bytes per wire byte); ANSI C data never shrinks
+/// below its byte length; a fixed-width C value's encoded size is not
+/// bounded by its raw size, so it contributes nothing to the conservative
+/// total (the final encoded-length check still covers it).
+fn wire_lower_bound(value_type: SQLSMALLINT, raw_len: usize) -> usize {
+    match value_type {
+        SQL_C_WCHAR => raw_len / 2,
+        _ if is_character_c_type(value_type) => raw_len,
+        _ => 0,
+    }
+}
+
 /// Read one `SQLPutData` chunk and append it to the current parameter.
 ///
 /// A `SQL_NULL_DATA` chunk supplies a NULL value; a `SQL_DEFAULT_PARAM` chunk
@@ -1357,6 +1370,21 @@ fn put_data_chunk(
             "parameter text is longer than 1 MiB",
         ));
     }
+    // The wire-size lower bounds held across all parameters are a conservative
+    // bound on the encoded request, so rejecting here cannot refuse a request
+    // the final build would accept.
+    let wire = wire_lower_bound(binding.value_type, bytes.len());
+    if state
+        .assembled_wire_len()
+        .saturating_add(state.chunks_wire_len())
+        .saturating_add(wire)
+        > crate::ipc::grpc::MAX_MESSAGE_SIZE
+    {
+        return Err(ConvertError::invalid_length(
+            "the bound parameters exceed the 64 MiB request limit",
+        ));
+    }
+    state.add_chunk_wire(wire);
     if bytes.is_empty() {
         state.mark_supplied();
     } else {
@@ -9176,5 +9204,120 @@ mod tests {
         assert_eq!(statement.ird.record_count(), 0, "no IRD record");
 
         free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn data_at_execution_chunks_stop_at_the_total_request_limit() {
+        let binding = |value: usize| ParameterBinding {
+            value_type: 1,
+            parameter_type: 12,
+            parameter_kind: 1,
+            value,
+            buffer_length: 0,
+            indicator: 1,
+            column_size: 0,
+            decimal_digits: 0,
+            source_precision: 38,
+            source_scale: 0,
+        };
+        let parameters: Vec<usize> = (1..=65).collect();
+        let bindings = parameters
+            .iter()
+            .copied()
+            .map(|n| (n, binding(n)))
+            .collect();
+        let mut state = handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Prepared,
+            bindings,
+            parameters,
+        );
+
+        // Each of the first 64 parameters fills exactly the 1 MiB per-parameter
+        // cap, so 64 MiB is assembled with nothing yet rejected.
+        let buffer = vec![b'x'; 1 << 20];
+        for _ in 0..64 {
+            assert!(matches!(
+                state.advance(),
+                handles::ParamDataStep::NeedData(_)
+            ));
+            put_data_chunk(
+                &mut state,
+                buffer.as_ptr() as SQLPOINTER,
+                (1 << 20) as SQLLEN,
+            )
+            .expect("a 1 MiB chunk is within the per-parameter cap");
+        }
+
+        // The 65th 1 MiB chunk would push the request past the 64 MiB total.
+        assert!(matches!(
+            state.advance(),
+            handles::ParamDataStep::NeedData(_)
+        ));
+        let error = put_data_chunk(
+            &mut state,
+            buffer.as_ptr() as SQLPOINTER,
+            (1 << 20) as SQLLEN,
+        )
+        .expect_err("the 65th MiB exceeds the 64 MiB request limit");
+        assert_eq!(error.sql_state, "HY090");
+        assert_eq!(
+            error.message,
+            "the bound parameters exceed the 64 MiB request limit"
+        );
+    }
+
+    #[test]
+    fn wide_data_at_execution_chunks_shrink_on_the_wire_and_are_not_rejected() {
+        let binding = |value: usize| ParameterBinding {
+            value_type: SQL_C_WCHAR,
+            parameter_type: SQL_VARCHAR,
+            parameter_kind: 1,
+            value,
+            buffer_length: 0,
+            indicator: 1,
+            column_size: 1 << 20,
+            decimal_digits: 0,
+            source_precision: 38,
+            source_scale: 0,
+        };
+        let parameters: Vec<usize> = (1..=65).collect();
+        let bindings = parameters
+            .iter()
+            .copied()
+            .map(|n| (n, binding(n)))
+            .collect();
+        let mut state = handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Prepared,
+            bindings,
+            parameters,
+        );
+
+        // Each parameter fills the 1 MiB raw cap with ASCII UTF-16LE, which
+        // encodes to 512 KiB on the wire, so 65 of them fit in 64 MiB encoded.
+        let buffer: Vec<u8> = (0..(1 << 19)).flat_map(|_| [0x78u8, 0x00]).collect();
+        for _ in 0..65 {
+            assert!(matches!(
+                state.advance(),
+                handles::ParamDataStep::NeedData(_)
+            ));
+            put_data_chunk(
+                &mut state,
+                buffer.as_ptr() as SQLPOINTER,
+                (1 << 20) as SQLLEN,
+            )
+            .expect("ASCII UTF-16LE shrinks on the wire and is within the total");
+        }
+        assert_eq!(state.advance(), handles::ParamDataStep::Execute);
+
+        // The final encoded-length check accepts the same total.
+        let assembled = state.assembled_values();
+        let values = unsafe {
+            parameter::parameter_values_with_data_at_execution(&state.bindings, Some(&assembled))
+        };
+        assert!(
+            values.is_ok(),
+            "the encoded request is within 64 MiB: {:?}",
+            values.err()
+        );
     }
 }
