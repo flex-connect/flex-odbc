@@ -4,8 +4,12 @@ import dev.flexconnect.odbc.backend.SidecarBackend;
 import dev.flexconnect.odbc.controller.RequestRouter;
 import dev.flexconnect.odbc.controller.RoutingResult;
 import dev.flexconnect.odbc.model.CancelToken;
+import dev.flexconnect.odbc.proto.AllocConnectRequest;
 import dev.flexconnect.odbc.proto.AllocEnvRequest;
 import dev.flexconnect.odbc.proto.CancelRequest;
+import dev.flexconnect.odbc.proto.ConnectRequest;
+import dev.flexconnect.odbc.proto.DisconnectRequest;
+import dev.flexconnect.odbc.proto.FreeConnectRequest;
 import dev.flexconnect.odbc.proto.FreeEnvRequest;
 import dev.flexconnect.odbc.proto.HelloRequest;
 import dev.flexconnect.odbc.proto.Request;
@@ -184,6 +188,43 @@ final class GrpcTestSupport {
             .setProtocolVersion(1)
             .setRequestId(requestId)
             .setFreeEnv(FreeEnvRequest.newBuilder())
+            .build();
+    }
+
+    static Request allocConnect(long requestId) {
+        return Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(requestId)
+            .setAllocConnect(AllocConnectRequest.newBuilder())
+            .build();
+    }
+
+    static Request connect(
+            long requestId, long connectionId, String connectionString) {
+        return Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(requestId)
+            .setConnect(ConnectRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setConnectionString(connectionString))
+            .build();
+    }
+
+    static Request disconnect(long requestId, long connectionId) {
+        return Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(requestId)
+            .setDisconnect(DisconnectRequest.newBuilder()
+                .setConnectionId(connectionId))
+            .build();
+    }
+
+    static Request freeConnect(long requestId, long connectionId) {
+        return Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(requestId)
+            .setFreeConnect(FreeConnectRequest.newBuilder()
+                .setConnectionId(connectionId))
             .build();
     }
 
@@ -454,6 +495,11 @@ final class GrpcTestSupport {
             metrics.creates.incrementAndGet();
             SidecarBackend backend = TestData.backend();
             return new SessionHandler() {
+                @Override
+                public int connectedCount() {
+                    return backend.connectedCount();
+                }
+
                 @Override
                 public SessionReply call(Request request, CancelToken cancel) {
                     RoutingResult result = RequestRouter.route(request, backend, cancel);

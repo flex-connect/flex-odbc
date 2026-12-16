@@ -234,6 +234,8 @@ internal sealed class RouterSession : ISessionHandler
         this.backend = backend;
     }
 
+    public int ConnectedCount => backend.ConnectedCount;
+
     public SessionReply Call(Request request, ICancelToken token)
     {
         RoutingResult result = RequestRouter.Route(request, backend, token);

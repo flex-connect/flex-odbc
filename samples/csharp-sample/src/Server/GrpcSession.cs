@@ -30,6 +30,12 @@ internal interface ISessionHandler
     /// </summary>
     SessionReply Call(Request request, ICancelToken token);
 
+    /// <summary>
+    /// Connections under this session that are currently connected. The idle
+    /// watcher treats a nonzero count as activity. The default reports none.
+    /// </summary>
+    int ConnectedCount => 0;
+
     /// <summary>Channel closed, idle-closed, or after a close reply.</summary>
     void Close();
 }
@@ -114,6 +120,7 @@ internal sealed class SessionSlot
     private readonly ConcurrentDictionary<ulong, InFlightCall> inFlight = new();
     private ISessionHandler? handler;
     private int closed;
+    private int connected;
     private long lastActivityTicks = Environment.TickCount64;
 
     public SessionSlot(ISessionHandler handler)
@@ -124,6 +131,11 @@ internal sealed class SessionSlot
     public bool IsClosed => Volatile.Read(ref closed) != 0;
 
     public int InFlightCount => inFlight.Count;
+
+    /// <summary>
+    /// The handler's connected-connection count as of the last completed call.
+    /// </summary>
+    public int ConnectedCount => Volatile.Read(ref connected);
 
     public TimeSpan TimeSinceActivity =>
         TimeSpan.FromMilliseconds(Environment.TickCount64 - Interlocked.Read(ref lastActivityTicks));
@@ -200,6 +212,7 @@ internal sealed class SessionSlot
                 Console.Error.WriteLine("csharp-sidecar: sidecar handler panicked");
                 return CallOutcome.Panicked;
             }
+            Volatile.Write(ref connected, session.ConnectedCount);
             if (reply.Close)
             {
                 CloseLocked();

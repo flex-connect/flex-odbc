@@ -30,6 +30,8 @@ public sealed class CsvBackend : ISidecarBackend
 
     public bool SupportsBookmarks => true;
 
+    public int ConnectedCount => connections.Values.Count(connected => connected);
+
     // The cancellation check for the operation currently in flight. The router
     // installs one per call; the default is never cancelled.
     private ICancelToken cancel = NeverCancelToken.Instance;

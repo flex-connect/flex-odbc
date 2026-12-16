@@ -24,6 +24,15 @@ public interface SidecarBackend {
     default void setCancel(CancelToken cancel) {
     }
 
+    /**
+     * Connections under this backend that are currently connected. The server
+     * treats a nonzero count as activity when deciding whether a channel is
+     * idle. The default reports none.
+     */
+    default int connectedCount() {
+        return 0;
+    }
+
     OperationResponse allocEnv();
 
     OperationResponse freeEnv();

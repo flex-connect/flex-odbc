@@ -172,6 +172,53 @@ internal static class GrpcTestSupport
         };
     }
 
+    public static Request AllocConnect(ulong requestId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            AllocConnect = new AllocConnectRequest(),
+        };
+    }
+
+    public static Request Connect(
+        ulong requestId,
+        ulong connectionId,
+        string connectionString)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            Connect = new ConnectRequest
+            {
+                ConnectionId = connectionId,
+                ConnectionString = connectionString,
+            },
+        };
+    }
+
+    public static Request Disconnect(ulong requestId, ulong connectionId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            Disconnect = new DisconnectRequest { ConnectionId = connectionId },
+        };
+    }
+
+    public static Request FreeConnect(ulong requestId, ulong connectionId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            FreeConnect = new FreeConnectRequest { ConnectionId = connectionId },
+        };
+    }
+
     public static Request Cancel(ulong requestId, ulong target)
     {
         return new Request

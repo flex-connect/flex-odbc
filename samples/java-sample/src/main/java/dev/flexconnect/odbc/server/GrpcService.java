@@ -51,7 +51,7 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
     public void call(Request request, StreamObserver<Response> responseObserver) {
         SessionSlot slot = SLOT.get();
         if (slot == null) {
-            responseObserver.onError(closed());
+            responseObserver.onError(unavailable());
             return;
         }
         try {
@@ -386,6 +386,13 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
         return failedPrecondition("the sidecar session is closed");
     }
 
+    /** The session is gone from the registry (idle-closed), so the host reopens. */
+    private static StatusRuntimeException unavailable() {
+        return Status.UNAVAILABLE
+            .withDescription("the sidecar session is closed")
+            .asRuntimeException();
+    }
+
     private static StatusRuntimeException failedPrecondition(String message) {
         return Status.FAILED_PRECONDITION.withDescription(message).asRuntimeException();
     }
@@ -425,7 +432,7 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
             String id = call.getAttributes().get(GrpcServer.SESSION_ID);
             SessionSlot slot = id == null ? null : registry.get(id);
             if (slot == null) {
-                call.close(Status.FAILED_PRECONDITION.withDescription(
+                call.close(Status.UNAVAILABLE.withDescription(
                     "the sidecar session is closed"), new Metadata());
                 return new ServerCall.Listener<ReqT>() {
                 };

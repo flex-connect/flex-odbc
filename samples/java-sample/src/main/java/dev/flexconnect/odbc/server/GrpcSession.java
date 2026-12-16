@@ -25,6 +25,14 @@ public final class GrpcSession {
          */
         SessionReply call(Request request, CancelToken cancel);
 
+        /**
+         * Connections under this session that are currently connected. The idle
+         * watcher treats a nonzero count as activity. The default reports none.
+         */
+        default int connectedCount() {
+            return 0;
+        }
+
         /** Channel closed, idle-closed, or after a close reply. Runs once. */
         default void close() {
         }
@@ -89,6 +97,7 @@ public final class GrpcSession {
         private final AtomicBoolean closed = new AtomicBoolean();
         private SessionHandler handler;
         private volatile long lastActivityNanos = System.nanoTime();
+        private volatile int connected;
 
         public SessionSlot(SessionHandler handler) {
             this.handler = handler;
@@ -100,6 +109,14 @@ public final class GrpcSession {
 
         public int inFlightCount() {
             return inFlight.size();
+        }
+
+        /**
+         * The handler's connected-connection count as of the last completed
+         * call.
+         */
+        public int connectedCount() {
+            return connected;
         }
 
         public long timeSinceActivityMillis() {
@@ -162,6 +179,7 @@ public final class GrpcSession {
                     System.err.println("java-sidecar: sidecar handler panicked");
                     return CallOutcome.panicked();
                 }
+                connected = session.connectedCount();
                 if (reply.close()) {
                     closeLocked();
                 }

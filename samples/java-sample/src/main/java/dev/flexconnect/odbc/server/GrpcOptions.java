@@ -231,6 +231,11 @@ public final class GrpcOptions {
         }
 
         @Override
+        public int connectedCount() {
+            return backend.connectedCount();
+        }
+
+        @Override
         public SessionReply call(Request request, CancelToken cancel) {
             RoutingResult result = RequestRouter.route(request, backend, cancel);
             return new SessionReply(result.response(), result.close());

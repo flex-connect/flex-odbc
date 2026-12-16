@@ -33,6 +33,13 @@ public interface ISidecarBackend
     /// </summary>
     bool SupportsSetPos { get; }
 
+    /// <summary>
+    /// Connections under this backend that are currently connected. The server
+    /// treats a nonzero count as activity when deciding whether a channel is
+    /// idle. The default reports none.
+    /// </summary>
+    int ConnectedCount => 0;
+
     OperationResponse AllocEnv();
     OperationResponse FreeEnv();
     OperationResponse SetEnvAttr(int attribute, long value);

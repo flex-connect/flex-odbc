@@ -293,7 +293,8 @@ async fn wait_true(receiver: &mut watch::Receiver<bool>) {
     }
 }
 
-/// Close a quiet channel after `timeout`, but never while a call is in flight.
+/// Close a quiet channel after `timeout`, but never while a call is in flight
+/// or a connection under the session is connected.
 async fn idle_watch(
     slot: std::sync::Arc<SessionSlot>,
     timeout: Duration,
@@ -303,7 +304,7 @@ async fn idle_watch(
         return;
     }
     loop {
-        if slot.in_flight_count() > 0 {
+        if slot.in_flight_count() > 0 || slot.connected_count() > 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
             continue;
         }

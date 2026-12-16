@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -50,6 +50,12 @@ pub trait SessionHandler: Send + 'static {
         self.call(request)
     }
 
+    /// Connections under this session that are currently connected. The idle
+    /// watcher treats a nonzero count as activity. The default reports none.
+    fn connected_count(&self) -> usize {
+        0
+    }
+
     /// Channel closed, idle-closed, or after a `close` reply. Runs once.
     fn close(&mut self) {}
 }
@@ -78,6 +84,9 @@ pub(crate) struct SessionSlot {
     closed: AtomicBool,
     in_flight: Mutex<HashMap<u64, InFlightCall>>,
     last_activity: Mutex<Instant>,
+    /// The handler's connected-connection count, refreshed after every call so
+    /// the idle watcher never locks the handler.
+    connected: AtomicUsize,
 }
 
 /// One dispatched call's cancellation handles: the async signal the service
@@ -105,6 +114,7 @@ impl SessionSlot {
             closed: AtomicBool::new(false),
             in_flight: Mutex::new(HashMap::new()),
             last_activity: Mutex::new(Instant::now()),
+            connected: AtomicUsize::new(0),
         }
     }
 
@@ -119,6 +129,11 @@ impl SessionSlot {
 
     pub(crate) fn in_flight_count(&self) -> usize {
         lock(&self.in_flight).len()
+    }
+
+    /// The handler's connected-connection count as of the last completed call.
+    pub(crate) fn connected_count(&self) -> usize {
+        self.connected.load(Ordering::Acquire)
     }
 
     pub(crate) fn time_since_activity(&self) -> Duration {
@@ -193,6 +208,8 @@ impl SessionSlot {
             session.call_with_cancel(request, token)
         })) {
             Ok(reply) => {
+                self.connected
+                    .store(session.connected_count(), Ordering::Release);
                 if reply.close {
                     let mut session = guard.take().expect("the session is still present");
                     self.closed.store(true, Ordering::Release);
