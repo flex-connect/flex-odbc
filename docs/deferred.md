@@ -61,8 +61,9 @@ driver behavior to resolve an item silently.
 - Resolution: the bounded settle is kept. `READINESS_SETTLE` in
   `sdk/src/launcher.rs` is 2 s; a failed handshake against an endpoint that
   already accepts is retried only inside that window, then reported as
-  `08001`. ADR 0021 decision 3 now says "after a bounded readiness settle",
-  and `docs/grpc-deployment.md` documents the same behavior.
+  `08001`. ADR 0021 decision 3 now describes the failure as happening "inside
+  a bounded 2-second readiness settle", and `docs/grpc-deployment.md`
+  documents the same behavior.
 
 ### 2026-12-15 — `.claude/rules/odbc-behavior.md` rowset-size sentence is doc-behind — open
 - Found by: architect, while reviewing the `memory-m2-rowset-size-cap`

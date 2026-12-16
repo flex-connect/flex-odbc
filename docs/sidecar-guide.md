@@ -763,7 +763,7 @@ current directory is never searched. A value may be `REG_SZ` or
 A deployment test may set `FLEX_ODBC_ODBCINST_ROOT` to a path relative to
 `HKCU`.
 
-Required outside launch mode:
+Required in the operator-started mode:
 
 ```text
 TransportEndpoint = https://sidecar.example.internal:443
