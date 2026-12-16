@@ -971,8 +971,12 @@ All tests use the mock sidecar and the existing fixture harness, like
 - `sdk/src/odbc/descriptor.rs` — expose the existing `array_status_ptr` and
   `rows_processed_ptr` header stores through statement-attribute accessors; add
   the header round-trip tests above. The `SQL_DESC_ARRAY_SIZE` header write
-  rejects a value above `MAX_ROW_ARRAY_SIZE = 65535` with `HY024` (the same cap
-  the statement-attribute path uses) and leaves the previous value unchanged.
+  rejects a value above `MAX_ROW_ARRAY_SIZE = 65535` with `HY092` and leaves the
+  previous value unchanged: the same cap the statement-attribute path uses, but
+  the descriptor write reports the SQLSTATE its own **SQLSetDescField** table
+  lists (`HY092`, "the value in *\*ValuePtr* was not valid for the
+  *FieldIdentifier* argument") rather than the statement-attribute path's
+  `HY024` (see `docs/test-specs/phase-5/sql-set-desc-field.md`).
 - `sdk/src/odbc/info.rs` / `sdk/src/odbc/mod.rs` — **no change**:
   `SQL_GETDATA_EXTENSIONS` stays 3 and no `SQL_GD_BLOCK` constant is added.
 - `sdk/src/odbc/result_set.rs` — `Cursor`/`ResultSet` gain rowset stepping and
