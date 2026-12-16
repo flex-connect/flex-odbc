@@ -764,6 +764,21 @@ fn bind_col_rejects_a_column_number_above_the_host_cap() {
         );
     }
 
+    // A null-target unbind is not a real bind: it is unaffected by the cap at
+    // any column number and changes no record.
+    assert_eq!(
+        bind(
+            stmt,
+            SQLUSMALLINT::MAX,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "a null-target unbind above the host cap still succeeds"
+    );
+
     // Neither rejected bind grows the ARD or changes SQL_DESC_COUNT, and no
     // frame reaches the sidecar.
     assert_eq!(descriptor_count(ard), 1);

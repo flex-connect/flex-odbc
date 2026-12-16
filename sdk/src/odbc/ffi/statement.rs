@@ -2102,9 +2102,10 @@ pub unsafe extern "system" fn SQLDescribeParam(
 /// unbinds the column (and succeeds even when it was not bound); otherwise
 /// column 0 and a column past an executed result are `SQL_ERROR`/`07009`, an
 /// unknown C target is `SQL_ERROR`/`HY003`, and a negative `BufferLength` is
-/// `SQL_ERROR`/`HY090`. A column above `SQLSMALLINT::MAX` is also
-/// `SQL_ERROR`/`07009` before any record growth, even before an execute when
-/// the result-column check cannot run. Known-but-deferred C targets bind
+/// `SQL_ERROR`/`HY090`. A real bind at a column above `SQLSMALLINT::MAX` is
+/// also `SQL_ERROR`/`07009` before any record growth, even before an execute
+/// when the result-column check cannot run; a null-target unbind at any column
+/// number is unaffected and succeeds. Known-but-deferred C targets bind
 /// successfully; their conversions remain deferred to the fetch. Before an
 /// execute the column count is unknown, so the binding is stored and the
 /// column check deferred.
@@ -2134,19 +2135,10 @@ pub unsafe extern "system" fn SQLBindCol(
         }
         stmt.diags.clear();
 
-        // Column 0 is the bookmark. The ARD `SQL_DESC_COUNT` header is a
-        // `SQLSMALLINT`, so a bindable column number above `SQLSMALLINT::MAX`
-        // is an invalid descriptor index. The cap is independent of the result
-        // set, so it applies before an execute, and it runs before any record
-        // growth so one high bind cannot size the list.
-        if column_number > SQLSMALLINT::MAX as SQLUSMALLINT {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
-            return SQL_ERROR;
-        }
-
         // The reference ignores TargetType and BufferLength when the target
         // pointer is null: the call unbinds the column. Column 0 releases the
-        // bookmark binding.
+        // bookmark binding. An unbind grows no record, so the column-number
+        // cap below does not apply to it.
         let ard = stmt.effective_ard();
         if target_value.is_null() {
             if column_number == 0 {
@@ -2155,6 +2147,17 @@ pub unsafe extern "system" fn SQLBindCol(
                 ard.unbind_column(column_number);
             }
             return SQL_SUCCESS;
+        }
+
+        // Column 0 is the bookmark. For a real bind, the ARD `SQL_DESC_COUNT`
+        // header is a `SQLSMALLINT`, so a bindable column number above
+        // `SQLSMALLINT::MAX` is an invalid descriptor index. The cap is
+        // independent of the result set, so it applies before an execute, and
+        // it runs before any record growth so one high bind cannot size the
+        // list.
+        if column_number > SQLSMALLINT::MAX as SQLUSMALLINT {
+            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
         }
 
         // Column 0 is the bookmark column. It is valid only with bookmarks
