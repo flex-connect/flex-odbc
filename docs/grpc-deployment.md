@@ -177,8 +177,12 @@ SidecarIdleTimeoutMs    = 300000
   it dies with the host. A nesting refusal is reported on stderr and is not
   fatal. The host then dials the endpoint, retrying connection-level failures
   until `SidecarLaunchTimeoutMs` (absent/empty `10000`, `0` disables); it stops
-  retrying if the child exits and fails a TLS trust or authentication rejection
-  immediately.
+  retrying if the child exits. A TLS trust rejection and a listener that has
+  not finished its TLS startup both surface as a closed connection, so a
+  freshly spawned child gets a bounded 2 s readiness settle: a failed handshake
+  against an endpoint that already accepts is retried only inside that window
+  and then fails, while an authentication rejection fails immediately (the
+  settle is recorded in `docs/deferred.md`).
 - **One process, many sessions.** One launched process serves every environment
   of that driver key and endpoint; each environment keeps its own TLS channel
   and `hello`/`alloc_env` session.

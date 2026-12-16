@@ -28,6 +28,23 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-16 — Launched sidecar: a TLS trust rejection waits out a bounded readiness settle — open
+- Found by: task-coder, while implementing the ADR 0021 host launcher
+  (`7-sidecar-launch-idle-stop`).
+- Observed: ADR 0021 decision 4 requires failing a TLS trust rejection
+  immediately. Tonic maps a certificate rejection and a connection to a
+  listener that has not finished TLS startup to the same `IpcError::Closed`,
+  so `sdk/src/launcher.rs` cannot tell them apart. A freshly spawned child
+  therefore retries a closed handshake for a bounded 2 s readiness settle
+  before failing; an already-running process and an authentication rejection
+  still fail immediately.
+- Expected: the ADR's "immediately" for a trust rejection.
+- Needed: decide whether to keep the bounded settle (current behavior,
+  documented in `docs/grpc-deployment.md`) or distinguish the two cases, for
+  example by inspecting the handshake error source or probing the TLS
+  listener; if kept, the ADR wording should say "after a bounded readiness
+  settle".
+
 ### 2026-12-15 — `.claude/rules/odbc-behavior.md` rowset-size sentence is doc-behind — open
 - Found by: architect, while reviewing the `memory-m2-rowset-size-cap`
   implementation.

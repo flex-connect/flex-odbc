@@ -391,7 +391,8 @@ impl RegistryValues {
     /// configuration. Unknown values, including a stale `SidecarCommand` or
     /// `TransportType`, are not read and do not count. A launch value counts:
     /// a launch-only key is present configuration, so its missing required
-    /// values are `IM001`, never `IM002`.
+    /// values are `IM001`, never `IM002`. A whitespace-only value is absent,
+    /// matching `resolve`'s trim.
     fn has_any_connection_value(&self) -> bool {
         [
             &self.protocol_type,
@@ -403,7 +404,11 @@ impl RegistryValues {
             &self.sidecar_launch,
         ]
         .into_iter()
-        .any(|value| value.as_deref().is_some_and(|value| !value.is_empty()))
+        .any(|value| {
+            value
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+        })
     }
 }
 
@@ -1894,6 +1899,15 @@ mod tests {
             let error = load(&key).expect_err("launch-only key");
             assert!(matches!(error, ConfigError::MissingRegistryValue { .. }));
             assert_im001(error);
+        }
+
+        #[test]
+        fn whitespace_launch_only_key_is_im002_not_im001() {
+            let key = TestDriverKey::new();
+            key.set(REGISTRY_SIDECAR_LAUNCH, "   ");
+            let error = load(&key).expect_err("a whitespace launch is launch-off");
+            assert!(matches!(error, ConfigError::NotFound { .. }), "{error}");
+            assert_eq!(error.sql_state(), "IM002");
         }
 
         #[test]

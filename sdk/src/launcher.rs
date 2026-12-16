@@ -375,6 +375,16 @@ impl Entry {
             platform::terminate_child(&mut child);
         }
     }
+
+    /// A channel claim failed because the channel was busy: undo the stop
+    /// decision but keep the idle deadline exactly as a concurrent completion
+    /// re-armed it. The loop re-checks the expired deadline after the notify
+    /// and waits for the next completion, so the stop is never lost.
+    fn defer_stop(&self) {
+        let mut state = self.lock();
+        state.stopping = false;
+        self.changed.notify_all();
+    }
 }
 
 /// Spawn the child and assign it to the host-exit job. A nesting refusal is
@@ -534,9 +544,9 @@ fn idle_loop(entry: Weak<Entry>) {
         }
         // Mark the entry stopping first: no new child spawns while the stop is
         // decided, and a concurrent acquire on an already-open channel is
-        // resolved by the per-channel claim below.
+        // resolved by the per-channel claim below. The deadline stays armed:
+        // a deferred stop re-checks it after the completion notify.
         state.stopping = true;
-        state.idle_deadline = None;
         drop(state);
 
         // Claim every channel before closing any. A busy channel defers the
@@ -556,10 +566,7 @@ fn idle_loop(entry: Weak<Entry>) {
             for channel in &claimed {
                 channel.release_process_stop_claim();
             }
-            let mut state = entry.lock();
-            state.stopping = false;
-            state.idle_deadline = None;
-            entry.changed.notify_all();
+            entry.defer_stop();
             continue;
         }
 
@@ -580,7 +587,65 @@ fn idle_loop(entry: Weak<Entry>) {
         let mut state = entry.lock();
         state.run = RunState::Gone;
         state.started_at = None;
+        state.idle_deadline = None;
         state.stopping = false;
         entry.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry() -> Arc<Entry> {
+        Arc::new(Entry::new(LaunchSpec {
+            executable: PathBuf::from(r"C:\sidecar\mock.exe"),
+            args: None,
+            launch_timeout: None,
+            idle_timeout: Some(Duration::from_millis(50)),
+        }))
+    }
+
+    #[test]
+    fn defer_stop_keeps_the_rearmed_idle_deadline() {
+        let entry = entry();
+        let rearmed = Instant::now() + Duration::from_secs(30);
+        {
+            let mut state = entry.lock();
+            state.run = RunState::Running;
+            state.stopping = true;
+            state.idle_deadline = Some(rearmed);
+        }
+
+        entry.defer_stop();
+
+        let state = entry.lock();
+        assert!(!state.stopping, "the stop decision is undone");
+        assert_eq!(
+            state.idle_deadline,
+            Some(rearmed),
+            "a completion's re-armed deadline survives the busy deferral"
+        );
+    }
+
+    #[test]
+    fn defer_stop_keeps_an_expired_deadline_armed() {
+        let entry = entry();
+        let expired = Instant::now() - Duration::from_secs(1);
+        {
+            let mut state = entry.lock();
+            state.run = RunState::Running;
+            state.stopping = true;
+            state.idle_deadline = Some(expired);
+        }
+
+        entry.defer_stop();
+
+        let state = entry.lock();
+        assert_eq!(
+            state.idle_deadline,
+            Some(expired),
+            "the loop re-checks the expired deadline instead of losing the stop"
+        );
     }
 }

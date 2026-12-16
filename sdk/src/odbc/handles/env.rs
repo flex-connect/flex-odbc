@@ -316,8 +316,8 @@ impl Environment {
             Ok(sidecar) => sidecar,
             Err(SidecarError::Config(error)) => {
                 // A failed relaunch reports the decision-4 mapping: the spawn
-                // defect is stored so later entrypoints report IM001, and this
-                // call reports the transport failure.
+                // defect is stored so the connect entrypoint reports IM001
+                // from it, never the transport 08001.
                 self.record_config_failure(&error);
                 return Err(IpcError::Reestablish(format!(
                     "could not relaunch the sidecar: {error}"

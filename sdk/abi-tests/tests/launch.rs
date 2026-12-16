@@ -351,6 +351,39 @@ fn launch_relaunch_after_idle_stop_reopens_the_channel() {
 }
 
 #[test]
+fn launch_relaunch_missing_executable_is_im001() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let executable = dir.path().join("mock-sidecar.exe");
+    std::fs::copy(mock(), &executable).expect("copy the mock sidecar");
+    let fixture = DriverConfigFixture::launch_mode(&executable, LAUNCH_ARGS_TEMPLATE);
+    fixture.set_timeouts(10_000, 500);
+    let port = fixture.port().expect("launch port");
+    let library = open_library();
+
+    let handles = alloc_pair(&library);
+    assert_eq!(
+        sql_connect(&library, handles.dbc, "user", "password"),
+        SQL_SUCCESS
+    );
+    assert_eq!(disconnect(&library, handles.dbc), SQL_SUCCESS);
+    assert!(
+        wait_for_port(port, false, Duration::from_secs(15)),
+        "the child idle-stops"
+    );
+
+    // The executable is no longer startable: the failed relaunch is a local
+    // configuration defect, never the establish-time transport 08001.
+    std::fs::rename(&executable, dir.path().join("moved.exe")).expect("rename the executable");
+    assert_eq!(
+        sql_connect(&library, handles.dbc, "user", "password"),
+        SQL_ERROR
+    );
+    assert_eq!(state(&library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+
+    free_pair(&library, &handles);
+}
+
+#[test]
 fn launch_env_free_does_not_stop_the_child() {
     let fixture = launch_fixture();
     fixture.set_timeouts(10_000, 5000);
