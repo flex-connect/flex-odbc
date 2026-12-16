@@ -417,14 +417,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      # The OAuth2 custom-scheme cases stage the SDK's callback helper from
-      # target\debug as a test fixture. A separate binary is not built by
-      # `cargo test`, so build it before running the harness tests.
-      - name: Build callback helper
-        run: cargo build -p flex-odbc-oauth-callback
-
-      - name: Build test-harness
-        run: cargo build -p flex-odbc-test-harness
+      # This job tests the workspace source, not the staged SDK folder, and
+      # `cargo test` does not build the separate OAuth2 callback helper that
+      # the custom-scheme cases stage from target\debug, so build both.
+      - name: Build test-harness and callback helper
+        run: cargo build -p flex-odbc-test-harness -p flex-odbc-oauth-callback
 
       - name: Unified run parity
         shell: pwsh
