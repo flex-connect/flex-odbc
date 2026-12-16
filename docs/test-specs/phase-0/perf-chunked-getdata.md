@@ -106,7 +106,7 @@ change and must stay green after it.
 | `statement_get_data` part-read block | integration | unchanged (`:137-148`, `:254-266`); its continuations change `BufferLength` (3→64, 4→64), so they exercise the slow path and pin that a buffer change still continues from the offset |
 | new: continuation with a changed `BufferLength` | integration | `credit_limit` `5000.00` as `SQL_C_CHAR` buffer 6 → `"5000."`, indicator 7, `01004`; then buffer 4 → `SQL_ERROR`/`22003` (the whole-part check is re-evaluated, not skipped by the cache) |
 | new: target-type change mid-part | integration | `name` `"Alice"` as `SQL_C_CHAR` buffer 3 → `"Al"`, indicator 5, `01004`; then `SQL_C_WCHAR` buffer 4 → indicator 10, bytes `A\0\0\0`, `01004`; then `SQL_C_WCHAR` buffer 64 → `"lice"`, indicator 8, `SQL_SUCCESS` |
-| new: column change mid-part | integration | `select name, country from customers order by customer_id`; read column 1 partially, column 2 fully, then column 1 again from offset 0 |
+| new: column change mid-part | integration | the 7-column golden query `select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id`; read column 2 (`"Alice"`) partially, column 3 (`"US"`) fully, then column 2 again from offset 0 |
 | unit `wchar_part_read_*` | unit | unchanged; the 8/8/8 case exercises the fast path and the 4→6 case the slow path |
 | unit read-state resets | unit | unchanged; the reset drops the cache with the state |
 
@@ -145,9 +145,9 @@ before values are p95 1,170,700 / 1,894,800 / 1,281,100 ns and p50 641,200 /
 
 ## Docs and one-PR scope
 
-- `docs/architecture/code-map.md:936-939` describes `SQLGetData` as reading
-  through `convert::{value_from_cell, convert}` on every call; add that a
-  continuation serves the cached encoded part bytes. Minor, one sentence.
+- `docs/architecture/code-map.md` is git-ignored (`.gitignore:90`); its
+  `SQLGetData` note is a local audit artifact and is not part of the commit.
+  No tracked architecture doc changes.
 - No `.claude/` change: `.claude/rules/odbc-behavior.md` describes the
   `(column, target type)` read state, which the cache preserves. No
   `docs/agent-changes/` proposal is needed.
@@ -155,9 +155,9 @@ before values are p95 1,170,700 / 1,894,800 / 1,281,100 ns and p50 641,200 /
   outcomes) or `docs/test-specs/phase-2/sql-get-data-c-data-types.md` (it has no
   per-call re-encode wording).
 - One PR: `sdk/src/odbc/result_set.rs` (`ReadState`, `get_data`,
-  `write_character`, unit tests), `test-harness/tests/statement_get_data.rs`
-  (the new guards), and the code-map sentence. No `convert/`, `proto/`, mock,
-  sample, script, or baseline change.
+  `write_character`, unit tests) and `test-harness/tests/statement_get_data.rs`
+  (the new guards). No `convert/`, `proto/`, mock, sample, script, or baseline
+  change; the code-map note stays local and uncommitted.
 
 ## Replay plan
 
