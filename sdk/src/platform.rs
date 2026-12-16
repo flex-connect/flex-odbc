@@ -1934,14 +1934,22 @@ mod tests {
     }
 
     /// A handle's file identity as `serial-high-low`, or `None` when the
-    /// handle is not a file.
+    /// handle is not a disk file.
+    ///
+    /// `GetFileInformationByHandle` issues a volume query that blocks when the
+    /// handle is a pipe whose peer never answers it (a test runner's inherited
+    /// standard input, for example), so only a disk handle is queried: a
+    /// non-disk handle has no file identity to report.
     #[cfg(windows)]
     fn file_identity(handle: std::os::windows::io::RawHandle) -> Option<String> {
         use windows_sys::Win32::Foundation::HANDLE;
         use windows_sys::Win32::Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+            BY_HANDLE_FILE_INFORMATION, FILE_TYPE_DISK, GetFileInformationByHandle,
         };
 
+        if file_type(handle) != FILE_TYPE_DISK {
+            return None;
+        }
         // SAFETY: a zeroed information structure is valid before the call.
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: `handle` is live and `info` is writable.
@@ -2022,13 +2030,50 @@ mod tests {
         child
     }
 
+    /// How long a probe child may run before the parent stops waiting for it.
+    #[cfg(windows)]
+    const PROBE_EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Wait for `child` to exit, at most `timeout`, polling every 10 ms.
+    ///
+    /// A child that never exits returns `false` so the caller can kill it and
+    /// fail the test that spawned it instead of hanging the whole suite.
+    #[cfg(windows)]
+    fn wait_for_exit(child: &mut std::process::Child, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return true,
+                Ok(None) => {}
+                // A wait failure is reported by the caller's `wait`.
+                Err(_) => return true,
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// Run the probe and return what it recorded.
     #[cfg(windows)]
     fn run_probe(dir: &Path, tail: &str) -> Probe {
         let mut child = spawn_probe(dir, tail);
+        wait_for_probe(&mut child);
+        read_probe(&dir.join("probe-output.txt"))
+    }
+
+    /// Wait for a probe child under [`PROBE_EXIT_TIMEOUT`] and assert it
+    /// exited successfully. A wedged child is killed and the failure names the
+    /// test that spawned it.
+    #[cfg(windows)]
+    fn wait_for_probe(child: &mut std::process::Child) {
+        if !wait_for_exit(child, PROBE_EXIT_TIMEOUT) {
+            terminate_child(child);
+            panic!("the spawn probe child did not exit within {PROBE_EXIT_TIMEOUT:?}");
+        }
         let status = child.wait().expect("wait for the probe");
         assert!(status.success(), "the probe exited with {status:?}");
-        read_probe(&dir.join("probe-output.txt"))
     }
 
     #[cfg(windows)]
@@ -2060,6 +2105,60 @@ mod tests {
             ["a b", "&", "x"],
             "the argument tail is verbatim and not split: {:?}",
             probe.args
+        );
+    }
+
+    /// A pipe has no file identity, and querying one can block on the pipe's
+    /// peer, so a non-disk handle must be reported as `none` without a query.
+    #[cfg(windows)]
+    #[test]
+    fn a_pipe_handle_has_no_file_identity() {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::Storage::FileSystem::FILE_TYPE_PIPE;
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+
+        let mut read: HANDLE = std::ptr::null_mut();
+        let mut write: HANDLE = std::ptr::null_mut();
+        // SAFETY: both out-parameters are writable, and a null security
+        // attributes pointer asks for the default inheritable anonymous pipe.
+        let created = unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), 0) };
+        assert!(created != 0, "create an anonymous pipe");
+
+        assert_eq!(file_type(read), FILE_TYPE_PIPE);
+        assert!(
+            file_identity(read).is_none(),
+            "a pipe handle must not be queried for a file identity"
+        );
+
+        // SAFETY: both handles came from CreatePipe and are closed once here.
+        unsafe {
+            CloseHandle(read);
+            CloseHandle(write);
+        }
+    }
+
+    /// The probe wait is bounded: a child that never exits is reported to the
+    /// spawning test instead of blocking the suite.
+    #[cfg(windows)]
+    #[test]
+    fn a_probe_child_that_never_exits_is_reported() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn a long-lived child");
+
+        let started = std::time::Instant::now();
+        let exited = wait_for_exit(&mut child, std::time::Duration::from_millis(200));
+        let elapsed = started.elapsed();
+        terminate_child(&mut child);
+
+        assert!(!exited, "a live child is not reported as exited");
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "the bounded wait returned after {elapsed:?}"
         );
     }
 
@@ -2108,8 +2207,7 @@ mod tests {
         set_std_handle(STD_OUTPUT, saved[1]);
         set_std_handle(STD_ERROR, saved[2]);
 
-        let status = child.wait().expect("wait for the probe");
-        assert!(status.success(), "the probe exited with {status:?}");
+        wait_for_probe(&mut child);
         let probe = read_probe(&dir.join("probe-output.txt"));
         let disk = windows_sys::Win32::Storage::FileSystem::FILE_TYPE_DISK.to_string();
         for (name, handle) in [
