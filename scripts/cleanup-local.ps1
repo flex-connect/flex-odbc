@@ -7,9 +7,12 @@ branches in the primary checkout.
 .DESCRIPTION
 Run from any worktree; the script resolves the primary worktree from
 `git worktree list --porcelain` and acts only there. It refuses to act unless
-that primary is on `main` with an empty `git status --porcelain`, and unless no
-queue runner or live claimed task is active. `-Force` downgrades those refusals
-to loud warnings, but the hard-coded keep list still protects lane state.
+that primary is on `main` with an empty `git status --porcelain`. A live queue
+runner or claimed task does not block cleanup of unrelated worktrees, paths, and
+branches: the hard-coded keep list protects lane state, and the lanes are
+reported. `-Register` and `-RegisterOnly` still refuse while a lane is live,
+because re-pointing the machine-wide driver registration can disrupt a lane's
+tests. `-Force` downgrades the refusals to loud warnings.
 
 Registration currently points at a worktree this script removes, so it is
 re-pointed first: `-Register` runs `scripts/build-sdk.ps1 -Register` from the
@@ -303,7 +306,7 @@ if (-not $RegisterOnly) {
 if ($Register -or $RegisterOnly) { Write-Host "  register        scripts\build-sdk.ps1 -Register from $Primary" }
 if ($PruneBranch.Count) { Write-Host "  prune branches  $($PruneBranch -join ', ')" }
 Write-Host 'Keep list:'
-foreach ($keep in $Keep) { Write-Host "  $keep" }
+foreach ($keepPath in $Keep) { Write-Host "  $keepPath" }
 
 $refusals = [System.Collections.Generic.List[string]]::new()
 $branch = (& git -C $Primary rev-parse --abbrev-ref HEAD).Trim()
@@ -314,8 +317,13 @@ $dirty = @(& git -C $Primary status --porcelain)
 if ($dirty.Count -gt 0) {
     $refusals.Add('primary worktree is not clean')
 }
-foreach ($live in @(Get-LiveLaneState)) {
-    $refusals.Add($live)
+$liveLanes = @(Get-LiveLaneState)
+foreach ($live in $liveLanes) {
+    if ($Register -or $RegisterOnly) {
+        $refusals.Add($live)
+    } else {
+        Write-Host "  active lane: $live (protected by the keep list; cleanup continues)"
+    }
 }
 $driverKey = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc'
 if (-not ($Register -or $RegisterOnly)) {
@@ -346,7 +354,7 @@ if (-not ($Register -or $RegisterOnly)) {
 }
 if ($refusals.Count -gt 0) {
     $message = "Cleanup refused: $($refusals -join '; '). " +
-        "Check out 'main' in $Primary, make it clean, and stop the lanes; " +
+        "Check out 'main' in $Primary and make it clean; stop the lanes before -Register; " +
         'or pass -Force to downgrade this to a warning.'
     if ($Force -or $WhatIfPreference) {
         Write-Warning $message
