@@ -6,16 +6,16 @@
 //! `Parameter` per bound number. A NULL binding becomes a NULL `Cell`; an
 //! unbound number is omitted from the request.
 //!
-//! Character C data (`SQL_C_CHAR`/`SQL_C_WCHAR`) converts to the exact-numeric
-//! and timestamp SQL targets, and this module also implements the date/time
-//! targets from character and temporal C sources, approximate-to-exact numeric,
-//! binary values, the `SQL_C_NUMERIC` `SQL_NUMERIC_STRUCT` source for every
-//! pair its C-to-SQL table defines, and the `SQL_C_GUID` `SQLGUID` source for
-//! the six character targets and `SQL_GUID`. The interval types,
-//! character-to-binary, and the single-field interval targets stay deferred. The
-//! C source family selects the governing C-to-SQL table: an undefined pair is
-//! `07006` and a defined-but-deferred pair is `HYC00`, both before any value or
-//! length state.
+//! Character C data (`SQL_C_CHAR`/`SQL_C_WCHAR`) converts to the exact-numeric,
+//! timestamp, and binary SQL targets, and this module also implements the
+//! date/time targets from character and temporal C sources,
+//! approximate-to-exact numeric, binary values, the `SQL_C_NUMERIC`
+//! `SQL_NUMERIC_STRUCT` source for every pair its C-to-SQL table defines, and
+//! the `SQL_C_GUID` `SQLGUID` source for the six character targets and
+//! `SQL_GUID`. The interval types and the single-field interval targets stay
+//! deferred. The C source family selects the governing C-to-SQL table: an
+//! undefined pair is `07006` and a defined-but-deferred pair is `HYC00`, both
+//! before any value or length state.
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -338,9 +338,7 @@ fn pair_is_deferred(source: SourceFamily, target: TargetFamily) -> bool {
         // narrows to `TargetFamily::Interval`.
         SourceFamily::Numeric => target == TargetFamily::Interval,
         SourceFamily::Interval | SourceFamily::Default => true,
-        SourceFamily::Character => {
-            matches!(target, TargetFamily::Binary | TargetFamily::Interval)
-        }
+        SourceFamily::Character => target == TargetFamily::Interval,
         SourceFamily::ExactNumeric => target == TargetFamily::Interval,
         _ => false,
     }
@@ -1109,6 +1107,7 @@ fn convert(
                     value::Kind::DoubleValue(double_target(input, binding.parameter_type)?)
                 }
                 TargetFamily::Bit => value::Kind::Bit(bit_target(input)?),
+                TargetFamily::Binary => character_binary_target(&input, binding)?,
                 TargetFamily::Date => temporal_date_target(input, binding)?,
                 TargetFamily::Time => temporal_time_target(input, binding)?,
                 TargetFamily::Timestamp => temporal_timestamp_target(input, binding)?,
@@ -1909,6 +1908,56 @@ fn binary_bytes_target(
         )));
     }
     Ok(value::Kind::Binary(bytes.to_vec()))
+}
+
+/// Convert character data to a binary target: each pair of hexadecimal digits
+/// is one byte. `D` is the decoded character count and `N = floor(D / 2)` is
+/// the produced byte count. The C to SQL: Character table tests `N` against
+/// `ColumnSize` before validity, so an over-length value is `22001` even when it
+/// also contains a non-hex unit. The trailing unit of an odd-length value is
+/// dropped and is not validated.
+fn character_binary_target(
+    input: &InputValue,
+    binding: &ParameterBinding,
+) -> Result<value::Kind, ConvertError> {
+    let InputValue::Text(text) = input else {
+        return Err(ConvertError::restricted(
+            "only character C data can bind to a binary parameter",
+        ));
+    };
+    let units: Vec<char> = text.chars().collect();
+    let produced = units.len() / 2;
+    let limit = usize::try_from(binding.column_size).unwrap_or(0);
+    if produced > limit {
+        return Err(ConvertError::right_truncation(format!(
+            "character parameter converts to {produced} bytes but the column holds {}",
+            binding.column_size
+        )));
+    }
+    let mut bytes = Vec::with_capacity(produced);
+    for pair in units.chunks_exact(2) {
+        let high = hex_digit(pair[0]).ok_or_else(|| non_hexadecimal_pair(pair))?;
+        let low = hex_digit(pair[1]).ok_or_else(|| non_hexadecimal_pair(pair))?;
+        bytes.push((high << 4) | low);
+    }
+    Ok(value::Kind::Binary(bytes))
+}
+
+/// The value of one ASCII hexadecimal digit, or `None` for any other unit.
+fn hex_digit(unit: char) -> Option<u8> {
+    match unit {
+        '0'..='9' => Some(unit as u8 - b'0'),
+        'a'..='f' => Some(unit as u8 - b'a' + 10),
+        'A'..='F' => Some(unit as u8 - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn non_hexadecimal_pair(pair: &[char]) -> ConvertError {
+    ConvertError::invalid_character(format!(
+        "character parameter pair {:?}{:?} is not hexadecimal",
+        pair[0], pair[1]
+    ))
 }
 
 fn text_target(
@@ -3404,6 +3453,27 @@ mod tests {
         apd
     }
 
+    /// A `SQL_C_WCHAR` binding over a UTF-16LE byte buffer whose indicator is a
+    /// byte count.
+    fn wide_character_binding(
+        buffer: &mut Vec<u8>,
+        indicator: &mut SQLLEN,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLLEN,
+    ) -> ParameterBinding {
+        let mut apd = binding(SQL_C_WCHAR, parameter_type);
+        apd.value = buffer.as_mut_ptr() as usize;
+        apd.buffer_length = buffer.len() as SQLLEN;
+        apd.indicator = (indicator as *mut SQLLEN) as usize;
+        apd.column_size = column_size;
+        apd
+    }
+
+    /// The UTF-16LE bytes of `text`, one 16-bit unit per character.
+    fn wide_bytes(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
     fn decimal_text_result(
         text: &str,
         column_size: SQLLEN,
@@ -4489,6 +4559,226 @@ mod tests {
         assert_eq!(materialize_one(apd).unwrap_err().sql_state, "07006");
     }
 
+    /// Materialize an ANSI `SQL_C_CHAR` value as a binary target. `value` is
+    /// the buffer bytes; for `SQL_NTS` the caller includes the NUL terminator.
+    fn character_hex_result(
+        value: &[u8],
+        indicator_value: SQLLEN,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLLEN,
+    ) -> Result<value::Kind, ConvertError> {
+        let mut buffer = value.to_vec();
+        let mut indicator = indicator_value;
+        let apd = character_binding(&mut buffer, &mut indicator, parameter_type, column_size, 0);
+        materialize_one(apd)
+    }
+
+    #[test]
+    fn character_binary_is_a_known_pair() {
+        // The C type and the SQL type resolve independently: SQL_C_CHAR (1) as
+        // the source and SQL_BINARY (-2) as the target name a defined,
+        // implemented pair, as does the wide source to SQL_VARBINARY.
+        assert!(check_pair(SQL_C_CHAR, SQL_BINARY).is_ok());
+        assert!(check_pair(SQL_C_WCHAR, SQL_VARBINARY).is_ok());
+    }
+
+    #[test]
+    fn character_hex_pairs_convert_to_binary() {
+        assert_eq!(
+            character_hex_result(b"01FF", 4, SQL_BINARY, 4).expect("hex pairs"),
+            value::Kind::Binary(vec![0x01, 0xFF])
+        );
+    }
+
+    #[test]
+    fn character_hex_varbinary_and_longvarbinary_share_the_row() {
+        for parameter_type in [SQL_VARBINARY, SQL_LONGVARBINARY] {
+            assert_eq!(
+                character_hex_result(b"01FF", 4, parameter_type, 2)
+                    .expect("a binary family target"),
+                value::Kind::Binary(vec![0x01, 0xFF])
+            );
+        }
+    }
+
+    #[test]
+    fn character_hex_pairs_accept_lowercase() {
+        for value in [b"01ff".as_slice(), b"01Ff".as_slice()] {
+            assert_eq!(
+                character_hex_result(value, 4, SQL_BINARY, 2).expect("case-insensitive hex"),
+                value::Kind::Binary(vec![0x01, 0xFF])
+            );
+        }
+    }
+
+    #[test]
+    fn character_hex_pairs_drop_an_odd_trailing_unit() {
+        // The trailing unit is neither converted nor validated.
+        for value in [b"01FFA".as_slice(), b"01FFG".as_slice()] {
+            assert_eq!(
+                character_hex_result(value, 5, SQL_BINARY, 2).expect("odd trailing unit"),
+                value::Kind::Binary(vec![0x01, 0xFF])
+            );
+        }
+    }
+
+    #[test]
+    fn character_hex_pairs_ignore_the_nts_terminator() {
+        assert_eq!(
+            character_hex_result(b"01FF\0", SQLLEN::from(SQL_NTS), SQL_BINARY, 2)
+                .expect("NTS value"),
+            value::Kind::Binary(vec![0x01, 0xFF])
+        );
+    }
+
+    #[test]
+    fn character_hex_pairs_use_the_explicit_length() {
+        assert_eq!(
+            character_hex_result(b"01FFGG", 4, SQL_BINARY, 2).expect("explicit length"),
+            value::Kind::Binary(vec![0x01, 0xFF])
+        );
+    }
+
+    #[test]
+    fn character_hex_empty_and_one_unit_are_empty_binary() {
+        assert_eq!(
+            character_hex_result(b"", 0, SQL_BINARY, 0).expect("empty value"),
+            value::Kind::Binary(Vec::new())
+        );
+        assert_eq!(
+            character_hex_result(b"A", 1, SQL_BINARY, 0).expect("one unit"),
+            value::Kind::Binary(Vec::new())
+        );
+    }
+
+    #[test]
+    fn character_hex_column_size_is_a_hard_limit() {
+        assert_eq!(
+            character_hex_result(b"01FF", 4, SQL_BINARY, 2).expect("two bytes fit"),
+            value::Kind::Binary(vec![0x01, 0xFF])
+        );
+        // ColumnSize 0 is a real zero-byte column, not an "unlimited" sentinel.
+        assert_eq!(
+            character_hex_result(b"01FF", 4, SQL_BINARY, 1)
+                .expect_err("over one byte")
+                .sql_state,
+            "22001"
+        );
+        assert_eq!(
+            character_hex_result(b"01FF", 4, SQL_BINARY, 0)
+                .expect_err("over zero bytes")
+                .sql_state,
+            "22001"
+        );
+    }
+
+    #[test]
+    fn character_hex_non_hexadecimal_is_22018() {
+        assert_eq!(
+            character_hex_result(b"0G", 2, SQL_BINARY, 2)
+                .expect_err("a non-hex letter")
+                .sql_state,
+            "22018"
+        );
+        // An interior NUL with an explicit length is data, not a terminator.
+        assert_eq!(
+            character_hex_result(b"0\0", 2, SQL_BINARY, 2)
+                .expect_err("an interior NUL")
+                .sql_state,
+            "22018"
+        );
+    }
+
+    #[test]
+    fn character_hex_non_ascii_byte_is_22018() {
+        assert_eq!(
+            character_hex_result(&[b'0', 0xFF], 2, SQL_BINARY, 2)
+                .expect_err("a non-ASCII unit")
+                .sql_state,
+            "22018"
+        );
+    }
+
+    #[test]
+    fn character_hex_over_length_precedes_validity() {
+        assert_eq!(
+            character_hex_result(b"0G", 2, SQL_BINARY, 0)
+                .expect_err("over length")
+                .sql_state,
+            "22001"
+        );
+        assert_eq!(
+            character_hex_result(b"0G", 2, SQL_BINARY, 1)
+                .expect_err("in length, not hex")
+                .sql_state,
+            "22018"
+        );
+    }
+
+    #[test]
+    fn wide_character_hex_pairs_convert_like_ansi() {
+        let mut buffer = wide_bytes("01FF");
+        let mut indicator = buffer.len() as SQLLEN;
+        let apd = wide_character_binding(&mut buffer, &mut indicator, SQL_VARBINARY, 2);
+        assert_eq!(
+            materialize_one(apd).expect("wide hex pairs"),
+            value::Kind::Binary(vec![0x01, 0xFF])
+        );
+    }
+
+    #[test]
+    fn wide_character_hex_non_ascii_unit_is_22018() {
+        let mut buffer = wide_bytes("0\u{0100}");
+        let mut indicator = buffer.len() as SQLLEN;
+        let apd = wide_character_binding(&mut buffer, &mut indicator, SQL_BINARY, 2);
+        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "22018");
+    }
+
+    #[test]
+    fn character_hex_null_data_is_a_null_parameter() {
+        let mut indicator: SQLLEN = SQL_NULL_DATA;
+        let mut apd = binding(SQL_C_CHAR, SQL_VARBINARY);
+        apd.value = 0;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        apd.column_size = 2;
+        // SAFETY: the indicator above outlives the call and a null value
+        // pointer is permitted with SQL_NULL_DATA.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("null value");
+        let cell = parameters[0].value.as_ref().expect("a null cell");
+        assert!(cell.null);
+        assert!(cell.value.is_none());
+    }
+
+    #[test]
+    fn character_hex_default_param_is_07s01() {
+        assert_eq!(
+            character_hex_result(b"01FF", SQL_DEFAULT_PARAM, SQL_BINARY, 2)
+                .expect_err("default parameter")
+                .sql_state,
+            "07S01"
+        );
+    }
+
+    #[test]
+    fn character_hex_target_guid_is_07006() {
+        assert_eq!(
+            character_hex_result(b"01FF", 4, SQL_GUID, 16)
+                .expect_err("undefined pair")
+                .sql_state,
+            "07006"
+        );
+    }
+
+    #[test]
+    fn character_interval_target_stays_deferred() {
+        assert_eq!(
+            character_hex_result(b"01FF", 4, super::super::types::SQL_INTERVAL_DAY, 10)
+                .expect_err("deferred pair")
+                .sql_state,
+            "HYC00"
+        );
+    }
+
     #[test]
     fn undefined_and_deferred_pairs_follow_the_family_check() {
         let mut numeric = [0u8; 19];
@@ -4533,11 +4823,15 @@ mod tests {
             value::Kind::Text(GUID_TEXT.to_owned())
         );
 
-        // Character to binary is defined but deferred.
-        let mut text = b"ab".to_vec();
+        // Character to binary is defined and implemented.
+        let mut text = b"01".to_vec();
         let mut indicator: SQLLEN = 2;
-        let apd = byte_binding(&mut text, &mut indicator, SQL_C_CHAR, SQL_BINARY);
-        assert_eq!(materialize_one(apd).unwrap_err().sql_state, "HYC00");
+        let mut apd = byte_binding(&mut text, &mut indicator, SQL_C_CHAR, SQL_BINARY);
+        apd.column_size = 1;
+        assert_eq!(
+            materialize_one(apd).expect("SQL_C_CHAR -> SQL_BINARY"),
+            value::Kind::Binary(vec![0x01])
+        );
 
         // Character to interval is defined but deferred.
         let apd = byte_binding(
