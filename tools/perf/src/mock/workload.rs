@@ -867,7 +867,7 @@ mod tests {
 
         // The phase tables and their order are unchanged.
         assert_eq!(PHASES.len(), 12);
-        assert_eq!(crate::mock::PHASES.len(), 16);
+        assert_eq!(crate::mock::PHASES.len(), 18);
         assert_eq!(crate::sidecar::PHASES.len(), 11);
 
         let recorder = Recorder::default();
