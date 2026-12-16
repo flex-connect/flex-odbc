@@ -123,6 +123,7 @@ Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.
 - [docs/memory/agreed-findings.md](./docs/memory/agreed-findings.md) — cumulative memory audit ledger: handle, FFI, transport, result-buffer, conversion, and static-cache ownership mapped to release paths and bounds, with a proof status per finding. Run it with `scripts/audit.ps1 -Kind memory`.
 - [docs/performance/agreed-findings.md](./docs/performance/agreed-findings.md) — cumulative performance audit ledger: measured hot paths, benchmark coverage, and machine-tagged `P` findings. Run it with `scripts/audit.ps1 -Kind performance`; the benchmark is [ADR 0016](./docs/adr/0016-performance-benchmarking.md).
 - [docs/odbc-support.md](./docs/odbc-support.md) — supported ODBC entrypoints by use case, with status and notes.
+- [docs/strategic-direction.md](./docs/strategic-direction.md) — next bets after the Java/Power BI milestone: the four directions, the data-source gap analysis, and the recommendation.
 - [docs/sidecar-guide.md](./docs/sidecar-guide.md) — how to write a sidecar: lifecycle, protocol, paging, SQLSTATEs, timeouts, configuration, and testing.
 - [docs/adr/](./docs/adr/) — architecture decisions, including ADR 0010 (scrollable static cursors, `SQLFetchScroll`, and `SQLExtendedFetch`).
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — branch/PR process and code style.
