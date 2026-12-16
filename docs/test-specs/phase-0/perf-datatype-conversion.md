@@ -406,7 +406,7 @@ whole form, so no `01004` (right truncation), `22003` (whole-part loss), or
 | 11 | `status` | `SQL_C_SLONG` | 4 bytes | `10` / 4 | `40` / 4 | character → integer `ok` (numeric text) |
 | 12 | `country` | `SQL_C_WCHAR` | 16 bytes | `US` (UTF-16LE, 4 bytes) / 4 | `FR` / 4 | character → WCHAR `ok` |
 | 13 | `category` | `SQL_C_CHAR` | 32 bytes | `hardware` / 8 | `software` / 8 | character → CHAR `ok` |
-| 14 | `notes` | `SQL_C_CHAR` | 64 bytes | `note 1` / 7 | `note 500` / 8 | character → CHAR `ok` |
+| 14 | `notes` | `SQL_C_CHAR` | 64 bytes | `note 1` / 6 | `note 500` / 8 | character → CHAR `ok` |
 
 Buffer sizes are minimums: `order_ts` needs 20 bytes (19 characters plus the
 terminator) and `ship_date` 11, `delivery_time` 9, `invoice_id` 8,
