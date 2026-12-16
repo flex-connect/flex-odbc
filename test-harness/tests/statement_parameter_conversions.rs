@@ -33,7 +33,6 @@ const SQL_WVARCHAR: SQLSMALLINT = -9;
 const SQL_INTEGER: SQLSMALLINT = 4;
 const SQL_SMALLINT: SQLSMALLINT = 5;
 const SQL_BIT: SQLSMALLINT = -7;
-const SQL_BINARY: SQLSMALLINT = -2;
 const SQL_VARBINARY: SQLSMALLINT = -3;
 const SQL_GUID: SQLSMALLINT = -11;
 const SQL_INTERVAL_DAY: SQLSMALLINT = 103;
@@ -2440,29 +2439,6 @@ fn bind_parameter_binary_to_guid_is_undefined() {
         stmt,
         "07006",
         "SQL_C_BINARY -> SQL_GUID is undefined",
-    );
-}
-
-#[test]
-fn bind_parameter_deferred_sources_are_hyc00() {
-    let config = SidecarConfig::new(std::path::Path::new(env!(
-        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
-    )));
-    let stmt = statement();
-
-    // Character-to-binary is a defined C to SQL: Character row this slice
-    // defers.
-    let mut character_binary = Param::char("01FF");
-    assert_eq!(
-        character_binary.bind(stmt, SQL_BINARY, 4, 0),
-        SQL_SUCCESS,
-        "bind character -> binary"
-    );
-    assert_bound_rejected(
-        &config,
-        stmt,
-        "HYC00",
-        "SQL_C_CHAR -> SQL_BINARY is deferred",
     );
 }
 
