@@ -163,11 +163,12 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --exclude flex-odbc-perf -- -D warnings
 
-      # Everything a consumer receives: the driver DLL, the setup DLL, the
-      # setup schema, and the OAuth2 callback helper. build-sdk.ps1 builds the
+      # The SDK deliverable: the driver DLL, the setup DLL, the setup schema,
+      # and the OAuth2 callback helper. A driver also needs a sidecar
+      # implementation, which a developer supplies. build-sdk.ps1 builds the
       # release binaries and stages the setup DLL, helper, and schema beside
       # flex_odbc.dll.
-      - name: Build driver (SDK)
+      - name: Build SDK
         shell: pwsh
         run: .\scripts\build-sdk.ps1
 
@@ -176,7 +177,9 @@ jobs:
       - name: Build test DLL
         run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
 
-      - name: Build harness and mock sidecar
+      # The crate's bins are the harness, the mock sidecar, and the stub setup
+      # provider.
+      - name: Build test-harness
         run: cargo build -p flex-odbc-test-harness
 
       # The benchmark crate is outside the default gate; build and test it
@@ -420,7 +423,7 @@ jobs:
       - name: Build callback helper
         run: cargo build -p flex-odbc-oauth-callback
 
-      - name: Build harness and mock sidecar
+      - name: Build test-harness
         run: cargo build -p flex-odbc-test-harness
 
       - name: Unified run parity
