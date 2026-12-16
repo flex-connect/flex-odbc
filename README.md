@@ -120,6 +120,7 @@ Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.
 - [docs/ai-assisted-development.md](./docs/ai-assisted-development.md) — the agentic development workflow: roles, queue, boundaries, blocked-task recovery, and how to validate it.
 - [docs/security/agreed-findings.md](./docs/security/agreed-findings.md) — the cumulative security audit ledger: re-reviews of dismissed CodeQL alerts and policy/code drift. Run it with `scripts/audit.ps1 -Kind security`; the policy is [docs/security-review.md](./docs/security-review.md).
 - [docs/workflow/agreed-findings.md](./docs/workflow/agreed-findings.md) — cumulative workflow audit ledger: documented roles, boundaries, invariants, and log/status rules mapped to code and self-tests, in both directions.
+- [docs/memory/agreed-findings.md](./docs/memory/agreed-findings.md) — cumulative memory audit ledger: handle, FFI, transport, result-buffer, conversion, and static-cache ownership mapped to release paths and bounds, with a proof status per finding. Run it with `scripts/audit.ps1 -Kind memory`.
 - [docs/odbc-support.md](./docs/odbc-support.md) — supported ODBC entrypoints by use case, with status and notes.
 - [docs/sidecar-guide.md](./docs/sidecar-guide.md) — how to write a sidecar: lifecycle, protocol, paging, SQLSTATEs, timeouts, configuration, and testing.
 - [docs/adr/](./docs/adr/) — architecture decisions, including ADR 0010 (scrollable static cursors, `SQLFetchScroll`, and `SQLExtendedFetch`).
