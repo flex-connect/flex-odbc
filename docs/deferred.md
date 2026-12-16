@@ -42,7 +42,7 @@ driver behavior to resolve an item silently.
   (3 spawn attempts within the deadline), keys the launcher by driver, and
   relaunches on a new port; docs and sample READMEs updated.
 
-### 2026-12-16 — Launched sidecar: a TLS trust rejection waits out a bounded readiness settle — open
+### 2026-12-16 — Launched sidecar: a TLS trust rejection waits out a bounded readiness settle — resolved (2026-12-16, `7-launch-mode-guides`)
 - Found by: task-coder, while implementing the ADR 0021 host launcher
   (`7-sidecar-launch-idle-stop`).
 - Observed: ADR 0021 decision 4 requires failing a TLS trust rejection
@@ -58,6 +58,11 @@ driver behavior to resolve an item silently.
   example by inspecting the handshake error source or probing the TLS
   listener; if kept, the ADR wording should say "after a bounded readiness
   settle".
+- Resolution: the bounded settle is kept. `READINESS_SETTLE` in
+  `sdk/src/launcher.rs` is 2 s; a failed handshake against an endpoint that
+  already accepts is retried only inside that window, then reported as
+  `08001`. ADR 0021 decision 3 now says "after a bounded readiness settle",
+  and `docs/grpc-deployment.md` documents the same behavior.
 
 ### 2026-12-15 — `.claude/rules/odbc-behavior.md` rowset-size sentence is doc-behind — open
 - Found by: architect, while reviewing the `memory-m2-rowset-size-cap`
