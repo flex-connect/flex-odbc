@@ -163,18 +163,13 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --exclude flex-odbc-perf -- -D warnings
 
-      # The benchmark crate is outside the default gate; build and test it
-      # explicitly (ADR 0016 decision 6). The perf measurement job is separate.
-      # The mock run is a smoke test of the tool, not a measurement: 200 rows
-      # is two 100-row pages, enough to cross the paged-scan boundary without
-      # the tool's 1,000,000-row default.
-      - name: Build and test the benchmark tool
-        run: |
-          cargo build -p flex-odbc-perf
-          cargo test -p flex-odbc-perf -- --test-threads=1
-
-      - name: Build driver
-        run: cargo build --release -p flex-odbc
+      # Everything a consumer receives: the driver DLL, the setup DLL, the
+      # setup schema, and the OAuth2 callback helper. build-sdk.ps1 builds the
+      # release binaries and stages the setup DLL, helper, and schema beside
+      # flex_odbc.dll.
+      - name: Build driver (SDK)
+        shell: pwsh
+        run: .\scripts\build-sdk.ps1
 
       # The ADR 0008 decision 11 test DLL carries the test-only trust-root seam.
       # It is a separate artifact; the release DLL stays system-store-only.
@@ -184,9 +179,16 @@ jobs:
       - name: Build harness and mock sidecar
         run: cargo build -p flex-odbc-test-harness
 
-      - name: Build SDK artifacts
-        shell: pwsh
-        run: .\scripts\build-sdk.ps1
+      # The benchmark crate is outside the default gate; build and test it
+      # explicitly (ADR 0016 decision 6). The perf measurement job is separate.
+      # The mock run is a smoke test of the tool, not a measurement: 200 rows
+      # is two 100-row pages, enough to cross the paged-scan boundary without
+      # the tool's 1,000,000-row default.
+      - name: Build benchmark tool
+        run: cargo build -p flex-odbc-perf
+
+      - name: Test benchmark tool
+        run: cargo test -p flex-odbc-perf -- --test-threads=1
 
       - name: Stage binaries
         shell: pwsh
@@ -412,10 +414,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      # A test fixture that is a separate binary is not built by `cargo test`.
-      # The OAuth2 custom-scheme cases stage flex-odbc-oauth-callback.exe from
-      # the target directory, so build it before running the harness tests.
-      - name: Build callback helper fixture
+      # The OAuth2 custom-scheme cases stage the SDK's callback helper from
+      # target\debug as a test fixture. A separate binary is not built by
+      # `cargo test`, so build it before running the harness tests.
+      - name: Build callback helper
         run: cargo build -p flex-odbc-oauth-callback
 
       - name: Build harness and mock sidecar
