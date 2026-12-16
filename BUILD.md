@@ -81,17 +81,47 @@ trust store, and registers the supplied endpoint, server name, and token file.
 A client certificate pair is configured by writing `TransportTlsCert` and
 `TransportTlsKey` into the driver key directly.
 
+To register **launch mode**, pass `-SidecarLaunch` (an absolute path to the
+sidecar executable) and `-SidecarLaunchArgs`. The script provisions the same
+per-user TLS material as the local mode under
+`%LOCALAPPDATA%\flex-odbc\local\<DriverName>\`, imports the certificate
+(`-NoTrustStore` skips it), and writes `SidecarLaunch`, the expanded
+`SidecarLaunchArgs`, both timeouts, `TransportTlsServerName`, and
+`TransportTokenFile`. It writes no `TransportEndpoint` and removes a stale one.
+The host starts the sidecar at the first environment allocation and chooses a
+free loopback port at each spawn.
+
+```powershell
+.\scripts\build-sdk.ps1 -Register -SidecarLaunch "$PWD\target\debug\rust-sidecar.exe" `
+    -SidecarLaunchArgs '--tls-cert "{cert}" --tls-key "{key}" --token-file "{token}" --bind 127.0.0.1:{port}'
+```
+
+The argument string is one verbatim template. The script resolves three tokens
+at write time and leaves the fourth for the host:
+
+| Token | Resolved by | Value |
+|---|---|---|
+| `{token}` | the script | the minted/reused `token.txt` path |
+| `{cert}` | the script | the minted/reused `server-cert.pem` path |
+| `{key}` | the script | the minted/reused `server-key.pem` path |
+| `{port}` | the host | the free loopback port chosen for each spawn |
+
+The launch values are driver-key only: they are read from
+`HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` and never from a DSN, a connection
+string, or an environment variable.
+
 Registration requires elevation; the mint and CurrentUser trust import happen
 unprivileged before the elevated registry write, so run the
 script from an elevated shell to avoid the prompt. `.\scripts\build-sdk.ps1
 -SelfTest` runs an unprivileged self-test of the mint, reuse, endpoint,
-driver-name, and trust-isolation helpers. The default build does not
-register; the Driver Manager steps at the end of CI's `abi` job run
-`.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`, which provisions
-the driver itself. The required `dm-tier` check name is a gate that depends on
-`changes`, `build`, `test`, and `abi` and only preserves the check name. The
-registered setup DLL uses the generic DSN dialog described by the staged
-schema.
+driver-name, launch-input, launch-mode-conflict, launch-timeout,
+launch-argument, launch-value-map, and trust-isolation helpers. The default
+build does not register; the Driver Manager steps at the end of CI's `abi` job
+run `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`, which
+provisions the driver itself. The required `dm-tier` check name is a gate that
+depends on `changes`, `build`, `test`, and `abi` and only preserves the check
+name. The registered setup DLL uses the generic DSN dialog described by the
+staged schema.
 
 The driver resolves its sidecar configuration at `SQLAllocHandle(SQL_HANDLE_ENV)`
 from the resolved registry driver entry, which is the only source:

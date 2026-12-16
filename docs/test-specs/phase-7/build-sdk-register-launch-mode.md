@@ -275,10 +275,12 @@ and before any build output) and again on the elevated `-RegisterOnly` half:
 
 `-Register` (non-only) runs this block before the build; `-RegisterOnly` runs
 it before the elevated registry write. The elevated re-launch passes the
-original `-SidecarLaunch`, the original `-SidecarLaunchArgs` template, and the
+resolved `-SidecarLaunch`, the expanded `-SidecarLaunchArgs`, and the
 normalized decimal timeouts; it re-validates and re-expands against the same
-reused material (the elevated process runs as the same user, so `LOCALAPPDATA`
-is the same directory and the expanded paths are identical).
+reused material (re-expanding an already-expanded string is a no-op; the
+elevated process runs as the same user, so `LOCALAPPDATA` is the same directory
+and the paths are identical). The already-elevated `-Register` path writes the
+same expanded value, so both paths produce one result.
 
 ## Helper seams
 
@@ -375,10 +377,11 @@ one `self-test <name>: pass|fail - <detail>` line per case.
 - **Launch mode rejects `-TokenFile`.** The script mints or reuses the token
   under `%LOCALAPPDATA%`, exactly as local mode does; a supplied token file
   would leave two token sources. `launch-mode-conflicts` pins the rejection.
-- **The elevated half re-expands the template.** `-RegisterOnly` receives the
-  original template and the normalized timeouts, not the expanded text, so one
-  source of truth exists; the elevated process runs as the same user, so the
-  reused material paths and the expanded string are identical. The existing
+- **The elevated half re-expands the string.** `-RegisterOnly` receives the
+  expanded arguments and the normalized timeouts, so the already-elevated and
+  elevated paths write the same value; re-expanding an already-expanded string
+  is a no-op, and the elevated process runs as the same user, so the reused
+  material paths are identical. The existing
   `Start-Process -ArgumentList` quoting is unchanged and is not self-tested;
   `SidecarLaunchArgs` therefore must not end in an odd number of backslashes
   (a PowerShell/CRT quoting limitation of the current hop, not of launch mode).
