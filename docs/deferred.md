@@ -5827,16 +5827,18 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: ADR 0016 §4/§5 staged gating — a reviewed machine-tagged
   baseline, `-Compare`/`-Enforce`, and the 20-consecutive-green promotion
   rule.
-- Needed: owner decision. Current direction (2026-12-15): no history store,
-  no comparison, and no regression gate for now. When enabled, gate the
-  small-query p95 phases and report the scan; match on OS/CPU/RAM only; start
-  with a tolerance tighter than the provisional 50 % and relax it if false
-  alerts appear. A failed benchmark run already turns the job red; GitHub
-  sends scheduled-workflow notifications to the user who last modified the
-  cron lines, at that account's notification address, so delivery needs only
-  an account setting outside the repository. A regression alert additionally
-  needs the gate above; a workflow-sent mail would need a mail action (an
-  Actions allowlist entry) plus SMTP credentials.
+- Needed: two steps, in order.
+  1. Now (2026-12-15, owner direction): report only — no history store, no
+     comparison, no failing.
+  2. TODO (owner, 2026-12-15): when the gate is enabled, **fail the workflow
+     on a performance regression and send an email**. Gate the small-query p95
+     phases and report the scan; match on OS/CPU/RAM only; start with a
+     tolerance tighter than the provisional 50 % and relax it if false alerts
+     appear. Delivery needs a mail action (an Actions allowlist entry) plus
+     SMTP credentials held as secrets, because GitHub's own notification for a
+     scheduled workflow goes to the user who last modified the cron lines, at
+     that account's notification address, not to a recipient fixed in the
+     repository.
 
 ### 2026-12-06 — Sample-job conformance quoting is not workspace-space-safe — resolved (2026-12-11, task `7-sample-conformance-quoting`)
 - Found by: reviewer, while restructuring the sample conformance CI jobs
