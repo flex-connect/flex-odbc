@@ -7,8 +7,11 @@ RPC.
 
 The gRPC transport is built unconditionally; there is no feature gate.
 Configuration comes only from the `ODBCINST.INI` driver key and requires
-`ProtocolType=protobuf` and `TransportEndpoint=https://host[:port]`, plus TLS
-material or a bearer-token file (ADR 0007, ADR 0008). Request deadlines come
+`ProtocolType=protobuf` and, outside launch mode,
+`TransportEndpoint=https://host[:port]`, plus TLS
+material or a bearer-token file (ADR 0007, ADR 0008). In launch mode the host
+starts the sidecar itself and chooses its loopback port, so no endpoint is
+configured. Request deadlines come
 from the ODBC attributes rather than a transport setting:
 `SQL_ATTR_LOGIN_TIMEOUT` for connect and authentication,
 `SQL_ATTR_QUERY_TIMEOUT` for query operations, and `SQL_ATTR_CONNECTION_TIMEOUT`
@@ -111,11 +114,11 @@ present-but-unusable (`IM001`):
 | Value | Meaning |
 |---|---|
 | `ProtocolType` | Required; `protobuf`, case-insensitive. |
-| `TransportEndpoint` | Required; `https://host[:port]`. |
+| `TransportEndpoint` | Required outside launch mode; `https://host[:port]`. Ignored in launch mode. |
 | `TransportTlsCert`, `TransportTlsKey`, `TransportTlsServerName` | TLS client identity and verification name; paths are absolute or relative to the DLL directory. |
 | `TransportTokenFile` | Bearer token file; the only token source. |
 | `SidecarLaunch` | Optional; absolute path to a sidecar executable the host starts on demand (launch mode). |
-| `SidecarLaunchArgs` | Optional; one verbatim argument string appended after the executable. |
+| `SidecarLaunchArgs` | Required in launch mode; one verbatim argument string appended after the executable, containing `{port}`. |
 | `SidecarLaunchTimeoutMs` | Optional; readiness deadline in ms (default 10000, `0` disables). |
 | `SidecarIdleTimeoutMs` | Optional; idle-stop grace in ms (default 300000, `0` disables); read only in launch mode. |
 | `SetupSchema`, `SetupProvider` | Setup-only; never satisfy the connection configuration. |
@@ -125,25 +128,28 @@ Server trust roots come from the Windows system trust store only; there is no
 unknown value and is ignored; a server certificate that does not chain to the
 system store fails establish with `08001` (ADR 0008 decisions 1-2).
 
-`ProtocolType` and `TransportEndpoint` are both required. A loopback endpoint
-needs a client certificate and key pair or a `TransportTokenFile`; a remote
-(non-loopback) endpoint requires a client certificate and key pair, so a token
-alone is not enough. A missing driver key or a key with no connection values is
-`IM002`; a present-but-unusable key (missing or invalid values, unusable
-credentials, or an invalid endpoint) is host-only `IM001` at environment
-allocation. Unknown values, including a stale `TransportType`,
-`SidecarCommand`, or `IpcTimeoutMs`, are ignored and do not count as
-configuration. TLS and token material paths resolve against the DLL directory.
-The process CWD is never used.
+Outside launch mode `ProtocolType` and `TransportEndpoint` are both required. A
+loopback endpoint needs a client certificate and key pair or a
+`TransportTokenFile`; a remote (non-loopback) endpoint requires a client
+certificate and key pair, so a token alone is not enough. A missing driver key
+or a key with no connection values is `IM002`; a present-but-unusable key
+(missing or invalid values, unusable credentials, or an invalid endpoint) is
+host-only `IM001` at environment allocation. Unknown values, including a stale
+`TransportType`, `SidecarCommand`, or `IpcTimeoutMs`, are ignored and do not
+count as configuration. TLS and token material paths resolve against the DLL
+directory. The process CWD is never used.
 
 To enable **launch mode**, add `SidecarLaunch` (an absolute, existing
-executable) plus the loopback `TransportEndpoint` and its TLS/token material.
-The host then starts the sidecar at the first environment allocation instead of
-requiring an operator-started server; `SidecarLaunchArgs` carries the server
-flags verbatim, and `SidecarLaunchTimeoutMs`/`SidecarIdleTimeoutMs` bound
-startup and the idle stop. Launch mode is loopback-only and keeps the same
-authentication; a relative/missing executable, a non-loopback endpoint, or an
-unparseable timeout is `IM001`. See
+executable) and `SidecarLaunchArgs` with its TLS/token material. The host then
+starts the sidecar at the first environment allocation instead of requiring an
+operator-started server; `SidecarLaunchArgs` carries the server flags verbatim,
+and `SidecarLaunchTimeoutMs`/`SidecarIdleTimeoutMs` bound startup and the idle
+stop. Launch mode is loopback-only and keeps the same authentication, and no
+`TransportEndpoint` is needed: the host chooses a free loopback port at each
+spawn, replaces every `{port}` in `SidecarLaunchArgs` with it, and dials
+`https://127.0.0.1:<port>`; a configured `TransportEndpoint` is ignored, so an
+operator cannot pin a port. A relative/missing executable, args absent or
+without `{port}`, or an unparseable timeout is `IM001`. See
 [docs/grpc-deployment.md](docs/grpc-deployment.md#host-launched-sidecar).
 
 ### `SQLGetInfo` overrides

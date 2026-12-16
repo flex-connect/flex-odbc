@@ -15,6 +15,7 @@ mod statement;
 
 pub(crate) use channel::Channel;
 pub use connection::Connection;
+pub(crate) use env::connect_plan;
 pub use env::{ConfigFailure, Environment};
 pub use registry::{
     HandleObject, alloc_dbc, alloc_desc, alloc_env, alloc_stmt, free, free_descriptors,

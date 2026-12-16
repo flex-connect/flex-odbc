@@ -1,7 +1,8 @@
 # gRPC transport deployment and operator guide
 
 gRPC over TLS is the only transport. A sidecar runs as a gRPC server, and the
-host is always the client: it opens the TLS channel to `TransportEndpoint` at
+host is always the client: it opens the TLS channel to `TransportEndpoint` (or,
+in launch mode, to the loopback port it chooses) at
 `SQLAllocHandle(SQL_HANDLE_ENV)` and drives the version-1 `Request`/`Response`
 envelope over the unary `Sidecar.Call` RPC. There is no feature gate. This guide
 is the operator reference for building,
@@ -42,7 +43,8 @@ searched. The test tiers use `FLEX_ODBC_ODBCINST_ROOT` (a path relative to
 
 A configuration requires:
 
-- `TransportEndpoint=https://host[:port]`;
+- `TransportEndpoint=https://host[:port]`, unless launch mode is on (the host
+  derives a loopback endpoint there and never reads a configured value);
 - `ProtocolType=protobuf` (case-insensitive);
 - TLS material: a client certificate and key pair for a remote endpoint, or
   either that pair or a `TransportTokenFile` for a loopback endpoint.
@@ -60,15 +62,15 @@ its `%VAR%` references expanded by the host.
 
 | Value | Required | Shape |
 |---|---|---|
-| `TransportEndpoint` | yes | `https://host[:port]`, no userinfo/path/query/fragment |
+| `TransportEndpoint` | outside launch mode | `https://host[:port]`, no userinfo/path/query/fragment; not read at all in launch mode |
 | `ProtocolType` | yes | `protobuf` (case-insensitive) |
 | `TransportTlsCert` | conditional | PEM file, client certificate chain, leaf first |
 | `TransportTlsKey` | conditional | unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1) |
-| `TransportTlsServerName` | no | DNS name used for verification and SNI |
+| `TransportTlsServerName` | no | DNS name used for verification and SNI; default `127.0.0.1` in launch mode |
 | `TransportTokenFile` | no | path; first line, ASCII-trimmed, is the token |
 | `TransportIdleTimeoutMs` | no | decimal milliseconds; absent or empty is 300000, `0` disables the host idle close |
 | `SidecarLaunch` | no | absolute path to a sidecar executable; present and non-empty enables host launch mode |
-| `SidecarLaunchArgs` | no | argument text appended to the executable verbatim (no shell, no expansion, no split) |
+| `SidecarLaunchArgs` | launch mode | argument text appended to the executable verbatim (no shell, no expansion, no split); required in launch mode and must contain `{port}` |
 | `SidecarLaunchTimeoutMs` | no | decimal milliseconds; absent or empty is 10000, `0` disables the readiness deadline |
 | `SidecarIdleTimeoutMs` | no | decimal milliseconds; absent or empty is 300000, `0` disables the idle stop; read only in launch mode |
 
@@ -150,42 +152,57 @@ demo needs no second shell or service manager (ADR 0021). It changes only
 process lifecycle; the wire, the handshake, and authentication are unchanged,
 and a launched sidecar is indistinguishable from an operator-started one.
 
+In launch mode the host owns the address: it chooses a free loopback port and
+dials `https://127.0.0.1:<port>`. No `TransportEndpoint` is needed, and a
+configured one is ignored.
+
 ```text
-TransportEndpoint       = https://127.0.0.1:8443
 ProtocolType            = protobuf
 TransportTokenFile      = sidecar.token
 SidecarLaunch           = C:\Program Files\flex-odbc\flex-odbc-mock-sidecar.exe
-SidecarLaunchArgs       = --tls-cert "server.pem" --tls-key "server-key.pem" --bind 127.0.0.1:8443 --token-file "sidecar.token"
+SidecarLaunchArgs       = --tls-cert "server.pem" --tls-key "server-key.pem" --bind 127.0.0.1:{port} --token-file "sidecar.token"
 SidecarLaunchTimeoutMs  = 10000
 SidecarIdleTimeoutMs    = 300000
 ```
 
 - **Present but unusable is `IM001`.** `SidecarLaunch` must be an absolute,
-  existing file, the endpoint must be loopback, both timeouts must parse, and
-  `SidecarLaunchArgs` must be one string. A launch-only key is *present*
-  configuration, so its missing `ProtocolType`/`TransportEndpoint` is `IM001`,
-  never `IM002`.
-- **Loopback and authentication still apply.** A launched sidecar binds a
-  loopback endpoint and is authenticated exactly as above (TLS plus a token or
-  client certificate). Launch mode adds no anonymous path and puts no secret on
-  the command line. `SidecarLaunchArgs` is one verbatim string: the host never
-  invokes a shell, expands `%VAR%`, or splits it.
+  existing file, `SidecarLaunchArgs` must be present and contain `{port}`, both
+  timeouts must parse, and the TLS/token material must satisfy the loopback
+  credential rule (a token file or a client certificate pair). A launch-only key
+  is *present* configuration, so its missing `ProtocolType` is `IM001`, never
+  `IM002`.
+- **Authentication still applies.** A launched sidecar is authenticated exactly
+  as a loopback server (TLS plus a token or client certificate). Launch mode
+  adds no anonymous path and puts no secret on the command line.
+  `SidecarLaunchArgs` is one verbatim string: the host never invokes a shell,
+  expands `%VAR%`, or splits it.
+- **The host chooses the port.** At each spawn the host binds a loopback
+  listener on port 0, reads the assigned port, releases the listener, and
+  replaces every `{port}` in `SidecarLaunchArgs` with the decimal port; it then
+  dials `https://127.0.0.1:<port>`. The substitution is literal. Because the
+  listener is released before the child binds, another process can take the
+  port; if the child exits before it is ready the host chooses a new port and
+  retries, up to 3 spawn attempts within `SidecarLaunchTimeoutMs`, and the
+  failed attempt is invisible to the application. `TransportTlsServerName`
+  still names the certificate identity, so a certificate for a DNS name works
+  without pinning the address; it defaults to `127.0.0.1`.
 - **Spawn and readiness.** The executable is quoted as the first command-line
-  token and the args are appended verbatim; the host environment is inherited,
-  the child's current directory is the executable's directory, no stdio pipes
-  are created, and the child joins the process-wide kill-on-close Job Object so
-  it dies with the host. A nesting refusal is reported on stderr and is not
-  fatal. The host then dials the endpoint, retrying connection-level failures
-  until `SidecarLaunchTimeoutMs` (absent/empty `10000`, `0` disables); it stops
-  retrying if the child exits. A TLS trust rejection and a listener that has
-  not finished its TLS startup both surface as a closed connection, so a
-  freshly spawned child gets a bounded 2 s readiness settle: a failed handshake
-  against an endpoint that already accepts is retried only inside that window
-  and then fails, while an authentication rejection fails immediately (the
-  settle is recorded in `docs/deferred.md`).
-- **One process, many sessions.** One launched process serves every environment
-  of that driver key and endpoint; each environment keeps its own TLS channel
-  and `hello`/`alloc_env` session.
+  token and the substituted args are appended; the host environment is
+  inherited, the child's current directory is the executable's directory, no
+  stdio pipes are created, and the child joins the process-wide kill-on-close
+  Job Object so it dies with the host. A nesting refusal is reported on stderr
+  and is not fatal. The host then dials the chosen port, retrying
+  connection-level failures until `SidecarLaunchTimeoutMs` (absent/empty
+  `10000`, `0` disables); it stops retrying if the child exits. A TLS trust
+  rejection and a listener that has not finished its TLS startup both surface as
+  a closed connection, so a freshly spawned child gets a bounded 2 s readiness
+  settle: a failed handshake against an endpoint that already accepts is retried
+  only inside that window and then fails, while an authentication rejection
+  fails immediately (the settle is recorded in `docs/deferred.md`).
+- **One process per driver key.** One launched process serves every environment
+  of that driver key; each environment keeps its own TLS channel and
+  `hello`/`alloc_env` session. Each host process has its own entry and its own
+  port, so two applications sharing a driver key do not collide.
 - **Free does not stop the child.** `SQLFreeHandle(SQL_HANDLE_ENV)` sends the
   best-effort `free_env` and closes the channel, but leaves the process
   running.
@@ -193,9 +210,10 @@ SidecarIdleTimeoutMs    = 300000
   is connected and no request is in flight for `SidecarIdleTimeoutMs`
   (absent/empty `300000`, `0` disables), the host closes every open channel
   (best effort, no `free_env`), terminates and reaps the child, and records it
-  gone. The next sidecar-backed call relaunches the child under the same values
-  and reopens the channel; environment handles stay valid. A connected-but-idle
-  connection holds both its channel and the process.
+  gone. The next sidecar-backed call draws a new port, relaunches the child
+  under the same values, and dials the new endpoint; environment handles stay
+  valid. A connected-but-idle connection holds both its channel and the
+  process.
 - **Failure mapping.** A crash or early exit of a live process is `08S01` and is
   not respawned under that environment; a new environment may launch a
   replacement. A child that exits before readiness or misses the deadline
@@ -227,6 +245,8 @@ TransportTlsServerName = sidecar.example.internal
 ```
 
 ### Endpoint grammar and loopback classification
+
+This section applies to a configured endpoint, that is, outside launch mode.
 
 `TransportEndpoint` is `scheme://host[:port]`:
 
@@ -455,8 +475,18 @@ connection disconnects. `--idle-timeout-ms 0` disables the idle close.
 | Condition | SQLSTATE |
 |---|---|
 | Missing or invalid key, unreadable or malformed PEM, cert/key pair mismatch, unreadable or empty token source, invalid token value, invalid endpoint syntax, a loopback endpoint with neither a client certificate nor a token, a remote endpoint without mutual TLS | `IM001` |
+| `SidecarLaunch` relative, missing, or a directory; `SidecarLaunchArgs` absent or without `{port}`; launch mode with neither a token file nor a client certificate pair; a loopback port that cannot be chosen | `IM001` |
 | TLS handshake failure, untrusted/expired/hostname-mismatched server certificate, rejected client certificate, required token rejected on the first call, unreachable endpoint | `08001` |
 | A later call rejected as `UNAUTHENTICATED`/`PERMISSION_DENIED`, expired or revoked token, closed channel, transport failure mid-operation | `08S01` |
+| A chosen port taken before the launched child binds | No SQLSTATE: the host chooses another port and retries (up to 3 spawn attempts within `SidecarLaunchTimeoutMs`); exhausting them fails the allocation like a channel or handshake failure |
+
+In launch mode a configured `TransportEndpoint` is ignored, so an operator
+cannot pin a port; the host chooses it. A port lost between the host's draw and
+the child's bind is retried with a new port (up to 3 spawn attempts within
+`SidecarLaunchTimeoutMs`); the application sees only the final outcome. A lost
+port that exhausts the attempts or the deadline, and a readiness deadline that
+expires with a live child, fail the environment allocation like a channel or
+handshake failure, with details on stderr because no handle exists.
 
 A local configuration defect is never `08001`: the environment is allocated
 host-only with the stored `IM001`, and the connect entrypoints report it.

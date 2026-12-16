@@ -6300,7 +6300,7 @@ fn redact_segment(segment: &str) -> String {
 const GRPC_USAGE: &str = "\
 usage: flex-odbc-mock-sidecar --tls-cert <PEM> --tls-key <PEM>
            [--bind <ADDR>] (--token-file <PATH> | --client-ca <PEM>)
-           [--idle-timeout-ms <N>] [--exit-on-free-env]";
+           [--idle-timeout-ms <N>] [--bind-port-file <PATH>] [--exit-on-free-env]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -8239,6 +8239,27 @@ mod grpc_mode {
                 std::process::exit(1);
             }
         };
+        // Test-only observation: append the bound port before serving, so a
+        // launch-mode test learns the host-chosen port.
+        if let Some(path) = &options.bind_port_file {
+            let line = format!("{}\n", bound.local_addr().port());
+            let written = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut file| {
+                    use std::io::Write;
+                    file.write_all(line.as_bytes())?;
+                    file.flush()
+                });
+            if let Err(error) = written {
+                eprintln!(
+                    "mock-sidecar: could not write --bind-port-file {}: {error}",
+                    path.display()
+                );
+                std::process::exit(1);
+            }
+        }
         // Exactly one line carries this marker; the fixtures parse the address
         // from it and require it before the first request is served.
         eprintln!("mock-sidecar: grpc listening on {}", bound.local_addr());
@@ -8261,6 +8282,7 @@ mod grpc_mode {
         token_file: Option<PathBuf>,
         client_ca: Option<PathBuf>,
         idle_timeout: Duration,
+        bind_port_file: Option<PathBuf>,
         exit_on_free_env: bool,
     }
 
@@ -8272,6 +8294,7 @@ mod grpc_mode {
             let mut token_file = None;
             let mut client_ca = None;
             let mut idle_timeout = DEFAULT_IDLE_TIMEOUT;
+            let mut bind_port_file = None;
             let mut exit_on_free_env = false;
 
             let mut index = 0;
@@ -8290,6 +8313,7 @@ mod grpc_mode {
                         | "--token-file"
                         | "--client-ca"
                         | "--idle-timeout-ms"
+                        | "--bind-port-file"
                 ) {
                     return Err(format!("unknown argument {flag:?}"));
                 }
@@ -8315,6 +8339,7 @@ mod grpc_mode {
                             .map_err(|error| format!("--idle-timeout-ms {value:?}: {error}"))?;
                         idle_timeout = Duration::from_millis(millis);
                     }
+                    "--bind-port-file" => bind_port_file = Some(PathBuf::from(value)),
                     _ => unreachable!("the flag was matched above"),
                 }
             }
@@ -8333,6 +8358,7 @@ mod grpc_mode {
                 token_file,
                 client_ca,
                 idle_timeout,
+                bind_port_file,
                 exit_on_free_env,
             })
         }

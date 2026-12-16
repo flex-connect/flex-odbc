@@ -1,8 +1,8 @@
 //! The process-wide registry of host-launched sidecars (ADR 0021).
 //!
-//! One entry serves every environment of one driver key and endpoint, so one
-//! launched process backs all of them. The entry owns the child, the idle
-//! timer, and the relaunch path; an environment owns its own channel and
+//! One entry serves every environment of one driver key, so one launched
+//! process backs all of them. The entry owns the child, its chosen port, the
+//! idle timer, and the relaunch path; an environment owns its own channel and
 //! session exactly as with an operator-started sidecar.
 //!
 //! The global registry lock is held only for the map lookup or insert. Spawn,
@@ -23,13 +23,19 @@ use crate::platform;
 use crate::sidecar::Sidecar;
 use crate::transport::{GrpcClientPlan, LaunchPlan};
 
-/// The process-wide launcher key: the driver key and the endpoint.
+/// The process-wide launcher key: the driver key only. Each host process has
+/// its own entry and its own chosen port, so two applications do not collide.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct LaunchKey {
     pub driver: String,
-    pub host: String,
-    pub port: u16,
 }
+
+/// The total spawn attempts one acquire makes when a child exits before it is
+/// ready. The lost port is invisible to the application.
+const MAX_LAUNCH_ATTEMPTS: usize = 3;
+
+/// The bounded number of port draws when a drawn port is already excluded.
+const MAX_PORT_DRAWS: usize = 8;
 
 /// How often the readiness dial retries a connection-level failure.
 const RETRY_INTERVAL: Duration = Duration::from_millis(25);
@@ -63,7 +69,7 @@ impl LaunchSpec {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RunState {
     /// No child is running; the next acquire spawns one.
     Gone,
@@ -77,6 +83,10 @@ struct EntryState {
     run: RunState,
     child: Option<Child>,
     spec: LaunchSpec,
+    /// The port the live child was told to bind.
+    port: Option<u16>,
+    /// The most recently stopped child's port; a new spawn never reuses it.
+    last_port: Option<u16>,
     /// Every channel installed for this key, for the process idle stop.
     channels: Vec<Weak<Channel>>,
     /// Connected connections across every environment of this key.
@@ -106,6 +116,8 @@ impl Entry {
                 run: RunState::Gone,
                 child: None,
                 spec,
+                port: None,
+                last_port: None,
                 channels: Vec::new(),
                 connected: 0,
                 idle_deadline: None,
@@ -122,6 +134,11 @@ impl Entry {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The readiness deadline this entry's spawned children use.
+    fn launch_timeout(&self) -> Option<Duration> {
+        self.lock().spec.launch_timeout
     }
 
     fn wait<'a>(&self, state: MutexGuard<'a, EntryState>) -> MutexGuard<'a, EntryState> {
@@ -167,6 +184,31 @@ enum Ensured {
     AlreadyRunning,
 }
 
+/// Why a readiness dial failed.
+enum DialFailure {
+    /// The child exited before it became ready. A child this acquire spawned
+    /// is reaped and retried on a new port; an already-running child is not
+    /// respawned.
+    ChildExited,
+    /// The readiness deadline expired with a live child; no new port is drawn.
+    Deadline,
+    /// A local defect, a TLS trust or authentication rejection, or a thread
+    /// failure. Never retried.
+    Fatal(SidecarError),
+}
+
+impl DialFailure {
+    fn into_error(self, launch_timeout: Option<Duration>) -> SidecarError {
+        match self {
+            Self::ChildExited => SidecarError::Launch(
+                "the launched sidecar exited before it became ready".to_owned(),
+            ),
+            Self::Deadline => launch_timeout_error(launch_timeout),
+            Self::Fatal(error) => error,
+        }
+    }
+}
+
 static REGISTRY: OnceLock<Mutex<HashMap<LaunchKey, Arc<Entry>>>> = OnceLock::new();
 
 fn registry() -> &'static Mutex<HashMap<LaunchKey, Arc<Entry>>> {
@@ -197,16 +239,49 @@ fn entry_for(plan: &LaunchPlan) -> Arc<Entry> {
     entry
 }
 
-/// Acquire a sidecar for one environment. In launch mode this spawns the
-/// child if needed, dials with retry under the readiness deadline, and returns
-/// the established transport.
+/// Acquire a sidecar for one environment. In launch mode this chooses a
+/// port, spawns the child if needed, dials it under the readiness deadline,
+/// and retries on a fresh port when the child exits before it is ready.
 pub fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarError> {
     let Some(launch) = plan.launch.as_ref() else {
         return Sidecar::connect_grpc(plan).map(Arc::new);
     };
     let entry = entry_for(launch);
-    let ensured = entry.ensure_running()?;
-    entry.dial(plan, ensured)
+    let launch_timeout = entry.launch_timeout();
+    let deadline = launch_timeout.map(|timeout| Instant::now() + timeout);
+    let mut tried: Vec<u16> = Vec::new();
+    let mut attempts = 0;
+    loop {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(launch_timeout_error(launch_timeout));
+        }
+        let (ensured, port) = entry.ensure_running(&tried)?;
+        tried.push(port);
+        let spawned = matches!(&ensured, Ensured::Spawned);
+        match entry.dial(&plan.for_launch_dial(port), ensured, deadline) {
+            Ok(sidecar) => return Ok(sidecar),
+            Err(DialFailure::ChildExited) if spawned => {
+                attempts += 1;
+                // Terminate and reap the exited child, record its port, and
+                // draw a new one for the next attempt.
+                entry.fail_launch();
+                if attempts >= MAX_LAUNCH_ATTEMPTS {
+                    return Err(SidecarError::Launch(format!(
+                        "the launched sidecar exited before it became ready after {attempts} attempts"
+                    )));
+                }
+            }
+            Err(other) => return Err(other.into_error(launch_timeout)),
+        }
+    }
+}
+
+/// The launch error for a readiness deadline that expired.
+fn launch_timeout_error(launch_timeout: Option<Duration>) -> SidecarError {
+    SidecarError::Launch(format!(
+        "the launched sidecar did not accept a connection within {} ms",
+        launch_timeout.map_or(0, |timeout| timeout.as_millis())
+    ))
 }
 
 /// Mark one environment's establishment in progress, so the idle stop does not
@@ -219,6 +294,19 @@ impl Drop for Establishing {
     fn drop(&mut self) {
         let mut state = self.entry.lock();
         state.establishing = state.establishing.saturating_sub(1);
+        // The handshake is a request in flight, so the idle interval starts
+        // when the last establishment ends rather than running down while the
+        // environment is still spawning, dialing, or handshaking.
+        if state.establishing == 0
+            && !state.stopping
+            && state.run == RunState::Running
+            && state.connected == 0
+        {
+            state.idle_deadline = state
+                .spec
+                .idle_timeout
+                .map(|timeout| Instant::now() + timeout);
+        }
         self.entry.changed.notify_all();
     }
 }
@@ -234,10 +322,15 @@ pub fn establishing(plan: &LaunchPlan) -> Establishing {
 }
 
 impl Entry {
-    /// Ensure a live child, spawning one (or a replacement) when needed.
-    fn ensure_running(self: &Arc<Self>) -> Result<Ensured, SidecarError> {
+    /// Ensure a live child, choosing a port and spawning one (or a
+    /// replacement) when needed. A live child keeps its port.
+    ///
+    /// `exclude` names the ports this acquire already tried; the draw also
+    /// excludes the most recently stopped child's port, so a relaunch never
+    /// reuses it.
+    fn ensure_running(self: &Arc<Self>, exclude: &[u16]) -> Result<(Ensured, u16), SidecarError> {
         loop {
-            let spec = {
+            let (spec, excluded) = {
                 let mut state = self.lock();
                 match state.run {
                     RunState::Running => {
@@ -249,11 +342,13 @@ impl Entry {
                             continue;
                         }
                         if !state.child.as_mut().is_some_and(platform::child_exited) {
-                            return Ok(Ensured::AlreadyRunning);
+                            let port = state.port.expect("a running child was told its port");
+                            return Ok((Ensured::AlreadyRunning, port));
                         }
-                        // A crashed shared process: reap it and launch a
-                        // replacement for this environment.
+                        // A crashed shared process: record its port and launch
+                        // a replacement for this environment.
                         state.run = RunState::Gone;
+                        state.last_port = state.port.take();
                         state.idle_deadline = None;
                     }
                     RunState::Spawning => {
@@ -262,20 +357,32 @@ impl Entry {
                     }
                     RunState::Gone => {}
                 }
+                let mut excluded = exclude.to_vec();
+                excluded.extend(state.last_port);
                 state.run = RunState::Spawning;
-                state.spec.clone()
+                (state.spec.clone(), excluded)
             };
             self.reap_exited();
-            let spawned = spawn(&spec);
+            let port = match choose_loopback_port(&excluded) {
+                Ok(port) => port,
+                Err(error) => {
+                    let mut state = self.lock();
+                    state.run = RunState::Gone;
+                    self.changed.notify_all();
+                    return Err(error);
+                }
+            };
+            let spawned = spawn(&spec, port);
             let mut state = self.lock();
             match spawned {
                 Ok(child) => {
                     state.child = Some(child);
                     state.run = RunState::Running;
+                    state.port = Some(port);
                     state.started_at = Some(Instant::now());
                     state.idle_deadline = spec.idle_timeout.map(|timeout| Instant::now() + timeout);
                     self.changed.notify_all();
-                    return Ok(Ensured::Spawned);
+                    return Ok((Ensured::Spawned, port));
                 }
                 Err(error) => {
                     state.run = RunState::Gone;
@@ -288,10 +395,17 @@ impl Entry {
         }
     }
 
-    /// Take and reap a child that already exited. No lock is held across the
-    /// reap.
+    /// Take and reap a child that already exited, recording its port so the
+    /// replacement draws a new one. No lock is held across the reap.
     fn reap_exited(&self) {
-        let child = self.lock().child.take();
+        let child = {
+            let mut state = self.lock();
+            let child = state.child.take();
+            if child.is_some() {
+                state.last_port = state.port.take().or(state.last_port);
+            }
+            child
+        };
         if let Some(mut child) = child {
             platform::terminate_child(&mut child);
         }
@@ -304,17 +418,11 @@ impl Entry {
         self: &Arc<Self>,
         plan: &GrpcClientPlan,
         ensured: Ensured,
-    ) -> Result<Arc<Sidecar>, SidecarError> {
-        let launch_timeout = self.lock().spec.launch_timeout;
-        let deadline = launch_timeout.map(|timeout| Instant::now() + timeout);
+        deadline: Option<Instant>,
+    ) -> Result<Arc<Sidecar>, DialFailure> {
         loop {
             if self.child_has_exited() {
-                if matches!(ensured, Ensured::Spawned) {
-                    self.fail_launch();
-                }
-                return Err(SidecarError::Launch(
-                    "the launched sidecar exited before it became ready".to_owned(),
-                ));
+                return Err(DialFailure::ChildExited);
             }
             match Sidecar::connect_grpc(plan) {
                 Ok(sidecar) => return Ok(Arc::new(sidecar)),
@@ -336,17 +444,14 @@ impl Entry {
                         if matches!(ensured, Ensured::Spawned) {
                             self.fail_launch();
                         }
-                        return Err(error);
+                        return Err(DialFailure::Fatal(error));
                     }
                     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                         if matches!(ensured, Ensured::Spawned) {
                             self.fail_launch();
-                            return Err(SidecarError::Launch(format!(
-                                "the launched sidecar did not accept a connection within {} ms",
-                                launch_timeout.map_or(0, |timeout| timeout.as_millis())
-                            )));
+                            return Err(DialFailure::Deadline);
                         }
-                        return Err(error);
+                        return Err(DialFailure::Fatal(error));
                     }
                     std::thread::sleep(RETRY_INTERVAL);
                 }
@@ -360,12 +465,13 @@ impl Entry {
     }
 
     /// Terminate and reap the child after a launch failure and record the
-    /// process gone, so the next attempt spawns fresh.
+    /// process gone, so the next attempt spawns fresh on a new port.
     fn fail_launch(&self) {
         let child = {
             let mut state = self.lock();
             let child = state.child.take();
             state.run = RunState::Gone;
+            state.last_port = state.port.take();
             state.started_at = None;
             state.idle_deadline = None;
             self.changed.notify_all();
@@ -387,10 +493,11 @@ impl Entry {
     }
 }
 
-/// Spawn the child and assign it to the host-exit job. A nesting refusal is
-/// reported and is not fatal.
-fn spawn(spec: &LaunchSpec) -> Result<Child, SidecarError> {
-    let child = platform::spawn_child(&spec.executable, spec.args.as_deref()).map_err(|error| {
+/// Spawn the child with `port` substituted into its argument text, and assign
+/// it to the host-exit job. A nesting refusal is reported and is not fatal.
+fn spawn(spec: &LaunchSpec, port: u16) -> Result<Child, SidecarError> {
+    let args = spec.args.as_deref().map(|args| substitute_port(args, port));
+    let child = platform::spawn_child(&spec.executable, args.as_deref()).map_err(|error| {
         eprintln!(
             "flex-odbc: could not start the launched sidecar {}: {error}",
             spec.executable.display()
@@ -404,6 +511,36 @@ fn spawn(spec: &LaunchSpec) -> Result<Child, SidecarError> {
         eprintln!("flex-odbc: could not keep the launched sidecar in the host job: {error}");
     }
     Ok(child)
+}
+
+/// The decimal port substituted for every `{port}` token in the launch
+/// arguments. This is a literal replacement, not shell or `%VAR%` expansion.
+fn substitute_port(args: &str, port: u16) -> String {
+    args.replace("{port}", &port.to_string())
+}
+
+/// Bind a loopback listener on port 0, read the assigned port, and release the
+/// listener before the child binds. The draw re-draws, a bounded number of
+/// times, when the port is in `exclude`. A bind failure is a local launch
+/// defect (`IM001`), not retried.
+fn choose_loopback_port(exclude: &[u16]) -> Result<u16, SidecarError> {
+    let unavailable =
+        |reason: String| SidecarError::Config(ConfigError::LaunchPortUnavailable { reason });
+    for _ in 0..MAX_PORT_DRAWS {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|error| unavailable(error.to_string()))?;
+        let port = listener
+            .local_addr()
+            .map_err(|error| unavailable(error.to_string()))?
+            .port();
+        drop(listener);
+        if !exclude.contains(&port) {
+            return Ok(port);
+        }
+    }
+    Err(unavailable(format!(
+        "no distinct port after {MAX_PORT_DRAWS} draws"
+    )))
 }
 
 /// Whether the endpoint accepts a TCP connection, which means the listener is
@@ -575,6 +712,7 @@ fn idle_loop(entry: Weak<Entry>) {
             state
                 .channels
                 .retain(|registered| registered.strong_count() > 0);
+            state.last_port = state.port.take();
             state.child.take()
         };
         for channel in &claimed {
@@ -647,5 +785,192 @@ mod tests {
             Some(expired),
             "the loop re-checks the expired deadline instead of losing the stop"
         );
+    }
+
+    fn cmd() -> PathBuf {
+        std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join("System32")
+            .join("cmd.exe")
+    }
+
+    fn plan(driver: &str, args: String, launch_timeout: Option<Duration>) -> GrpcClientPlan {
+        GrpcClientPlan {
+            uri_host: "127.0.0.1".to_owned(),
+            port: 0,
+            server_name: "127.0.0.1".to_owned(),
+            loopback: true,
+            cert_pem: None,
+            key_pem: None,
+            token: None,
+            token_property: None,
+            idle_timeout: None,
+            launch: Some(LaunchPlan {
+                key: LaunchKey {
+                    driver: driver.to_owned(),
+                },
+                executable: cmd(),
+                args: Some(args),
+                launch_timeout,
+                idle_timeout: None,
+            }),
+        }
+    }
+
+    fn log_lines(path: &std::path::Path) -> Vec<String> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn wait_for_lines(path: &std::path::Path, count: usize, timeout: Duration) -> Vec<String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let lines = log_lines(path);
+            if lines.len() >= count {
+                return lines;
+            }
+            assert!(Instant::now() < deadline, "the child did not log in time");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn choose_loopback_port_returns_a_bindable_loopback_port() {
+        let port = choose_loopback_port(&[]).expect("a loopback port");
+        assert!(
+            std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),
+            "the chosen port is bindable"
+        );
+    }
+
+    #[test]
+    fn substitute_port_replaces_every_token() {
+        let args = substitute_port("--bind 127.0.0.1:{port} --x {port}", 4567);
+        assert_eq!(args.matches("4567").count(), 2);
+        assert!(!args.contains("{port}"));
+        assert_eq!(substitute_port("--flag", 4567), "--flag");
+    }
+
+    /// Keep the readiness dial hermetic: a valid injected root means the
+    /// connect path never depends on the machine's system store.
+    fn test_roots() -> crate::ipc::trust_roots::TrustRootsGuard {
+        let identity = crate::test_certs::TlsIdentity::generate();
+        crate::ipc::trust_roots::TrustRootsGuard::install(identity.server_cert.as_bytes())
+            .expect("install the test trust root")
+    }
+
+    #[test]
+    fn lost_port_retries_three_distinct_ports_then_fails() {
+        let _roots = test_roots();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let log = temp.path().join("ports.txt");
+        let args = format!("/c echo {{port}} >> \"{}\"", log.display());
+        let plan = plan(
+            "lost_port_retries_three_distinct_ports_then_fails",
+            args,
+            Some(Duration::from_secs(5)),
+        );
+        let error = match acquire(&plan) {
+            Ok(_) => panic!("every child exits before it is ready"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, SidecarError::Launch(_)), "{error}");
+
+        let lines = wait_for_lines(&log, 3, Duration::from_secs(5));
+        assert_eq!(lines.len(), 3, "exactly three spawn attempts");
+        let ports: Vec<u16> = lines
+            .iter()
+            .map(|line| line.trim().parse().expect("a decimal port"))
+            .collect();
+        assert!(!lines.iter().any(|line| line.contains("{port}")));
+        assert_eq!(
+            ports.iter().collect::<std::collections::HashSet<_>>().len(),
+            3,
+            "every attempt draws a distinct port: {ports:?}"
+        );
+    }
+
+    #[test]
+    fn readiness_deadline_expiry_does_not_respawn() {
+        let _roots = test_roots();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let log = temp.path().join("ports.txt");
+        let args = format!(
+            "/c echo {{port}} >> \"{}\" & ping -n 30 127.0.0.1 >nul",
+            log.display()
+        );
+        let plan = plan(
+            "readiness_deadline_expiry_does_not_respawn",
+            args,
+            Some(Duration::from_millis(300)),
+        );
+        let started = Instant::now();
+        let error = match acquire(&plan) {
+            Ok(_) => panic!("the child never binds"),
+            Err(error) => error,
+        };
+        let elapsed = started.elapsed();
+        assert!(matches!(error, SidecarError::Launch(_)), "{error}");
+        assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+
+        let lines = wait_for_lines(&log, 1, Duration::from_secs(5));
+        assert_eq!(lines.len(), 1, "one attempt, no respawn");
+        // The live child that never bound is terminated and reaped.
+        let entry = lookup(&LaunchKey {
+            driver: "readiness_deadline_expiry_does_not_respawn".to_owned(),
+        })
+        .expect("the launcher entry");
+        let state = entry.lock();
+        assert!(state.child.is_none(), "the child is reaped");
+        assert_eq!(state.run, RunState::Gone);
+    }
+
+    #[test]
+    fn relaunch_chooses_a_new_port() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let log = temp.path().join("ports.txt");
+        let args = format!(
+            "/c echo {{port}} >> \"{}\" & ping -n 30 127.0.0.1 >nul",
+            log.display()
+        );
+        let entry = Arc::new(Entry::new(LaunchSpec {
+            executable: cmd(),
+            args: Some(args),
+            launch_timeout: None,
+            idle_timeout: None,
+        }));
+
+        let (ensured, first) = entry.ensure_running(&[]).expect("the first spawn");
+        assert!(matches!(ensured, Ensured::Spawned));
+        wait_for_lines(&log, 1, Duration::from_secs(5));
+
+        entry.fail_launch();
+        let (ensured, second) = entry.ensure_running(&[]).expect("the relaunch");
+        assert!(matches!(ensured, Ensured::Spawned));
+        let lines = wait_for_lines(&log, 2, Duration::from_secs(5));
+        assert_eq!(lines.len(), 2);
+        assert_ne!(first, second, "a relaunch never reuses the stopped port");
+        entry.fail_launch();
+    }
+
+    #[test]
+    fn endpoint_accepts_uses_the_dial_port() {
+        let listener =
+            std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind a loopback listener");
+        let port = listener.local_addr().expect("local address").port();
+        let base = plan("endpoint_accepts_uses_the_dial_port", String::new(), None);
+        assert_eq!(base.port, 0);
+        let dial = base.for_launch_dial(port);
+        assert!(endpoint_accepts(&dial), "the dial clone names the listener");
+        assert!(
+            !endpoint_accepts(&base),
+            "the placeholder port is not dialed"
+        );
+        drop(listener);
     }
 }

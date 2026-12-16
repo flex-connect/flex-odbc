@@ -269,6 +269,28 @@ pub(crate) fn validate_credentials(
     Ok(())
 }
 
+/// Validate the TLS/token credential rule for a host-launched loopback
+/// sidecar. The endpoint is not known yet (the host chooses the port), so the
+/// rule is always the loopback one: a token file or a full client certificate
+/// pair, with a valid server-name override.
+pub(crate) fn validate_loopback_credentials(
+    auth: &crate::config::GrpcAuthKeys,
+) -> Result<(), ConfigError> {
+    if auth.cert.is_some() != auth.key.is_some() {
+        return Err(ConfigError::IncompleteTlsIdentity);
+    }
+    if let Some(name) = auth.server_name.as_deref() {
+        plan::validate_server_name(name)?;
+    }
+    let has_mtls = auth.cert.is_some() && auth.key.is_some();
+    if !has_mtls && auth.token_file.is_none() {
+        return Err(ConfigError::LoopbackCredentialRequired {
+            endpoint: "127.0.0.1".to_owned(),
+        });
+    }
+    Ok(())
+}
+
 mod plan {
     use std::net::ToSocketAddrs;
     use std::path::{Path, PathBuf};
@@ -276,7 +298,9 @@ mod plan {
     use rustls_pki_types::pem::PemObject;
     use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
-    use crate::config::{DriverConfig, PROPERTY_TRANSPORT_TOKEN_FILE};
+    use crate::config::{
+        DriverConfig, GrpcAuthKeys, PROPERTY_TRANSPORT_ENDPOINT, PROPERTY_TRANSPORT_TOKEN_FILE,
+    };
     use crate::error::ConfigError;
     use crate::launcher::LaunchKey;
     use crate::secret::Secret;
@@ -312,10 +336,22 @@ mod plan {
         pub(crate) launch: Option<LaunchPlan>,
     }
 
+    impl GrpcClientPlan {
+        /// The base launch plan carries the placeholder loopback address
+        /// (`127.0.0.1:0`); the launcher clones it per dial with the port it
+        /// chose for the live child. Every other field is unchanged.
+        pub(crate) fn for_launch_dial(&self, port: u16) -> GrpcClientPlan {
+            let mut plan = self.clone();
+            plan.uri_host = "127.0.0.1".to_owned();
+            plan.port = port;
+            plan
+        }
+    }
+
     /// The process-lifecycle values of a host-launched sidecar (ADR 0021).
     #[derive(Debug, Clone)]
     pub struct LaunchPlan {
-        /// The process-wide launcher key: driver key and endpoint.
+        /// The process-wide launcher key: the driver key only.
         pub key: LaunchKey,
         /// Absolute path of the sidecar executable.
         pub executable: PathBuf,
@@ -328,12 +364,56 @@ mod plan {
     }
 
     /// Resolve the endpoint classification, credentials, and material.
+    ///
+    /// Launch mode branches before the endpoint is classified: the host
+    /// derives `127.0.0.1:<chosen port>`, so the configured endpoint is never
+    /// touched and the credential rule is always the loopback one.
     pub fn build_grpc_client_plan(
         config: &DriverConfig,
         base: &Path,
     ) -> Result<GrpcClientPlan, ConfigError> {
-        let endpoint = &config.transport_endpoint;
         let auth = &config.grpc_auth;
+
+        if let Some(executable) = config.sidecar_launch.as_ref() {
+            super::validate_loopback_credentials(auth)?;
+            let server_name = match auth.server_name.as_deref() {
+                Some(name) => {
+                    validate_server_name(name)?;
+                    name.to_owned()
+                }
+                None => "127.0.0.1".to_owned(),
+            };
+            let material = read_client_material(auth, base)?;
+            return Ok(GrpcClientPlan {
+                uri_host: "127.0.0.1".to_owned(),
+                port: 0,
+                server_name,
+                loopback: true,
+                cert_pem: material.cert_pem,
+                key_pem: material.key_pem,
+                token: material.token,
+                token_property: material.token_property,
+                idle_timeout: config.transport_idle_timeout,
+                launch: Some(LaunchPlan {
+                    key: LaunchKey {
+                        driver: config.driver_key.clone(),
+                    },
+                    executable: executable.clone(),
+                    args: config.sidecar_launch_args.clone(),
+                    launch_timeout: config.sidecar_launch_timeout,
+                    idle_timeout: config.sidecar_idle_timeout,
+                }),
+            });
+        }
+
+        let endpoint =
+            config
+                .transport_endpoint
+                .as_ref()
+                .ok_or(ConfigError::MissingRegistryValue {
+                    property: PROPERTY_TRANSPORT_ENDPOINT,
+                    key: config.driver_key.clone(),
+                })?;
 
         let (classification, default_server_name) = classify_endpoint(endpoint)?;
         let uri_host = classification
@@ -344,30 +424,6 @@ mod plan {
                 EndpointHost::Name(name) => name.clone(),
             });
 
-        // Launch mode reuses this classification: a launched process can only
-        // bind the local machine, so a remote endpoint is a configuration
-        // defect checked before any material is read.
-        let launch = match config.sidecar_launch.as_ref() {
-            Some(executable) => {
-                if !classification.loopback {
-                    return Err(ConfigError::LaunchRequiresLoopback {
-                        endpoint: endpoint.to_string(),
-                    });
-                }
-                Some(LaunchPlan {
-                    key: LaunchKey {
-                        driver: config.driver_key.clone(),
-                        host: uri_host.clone(),
-                        port: endpoint.port,
-                    },
-                    executable: executable.clone(),
-                    args: config.sidecar_launch_args.clone(),
-                    launch_timeout: config.sidecar_launch_timeout,
-                    idle_timeout: config.sidecar_idle_timeout,
-                })
-            }
-            None => None,
-        };
         let server_name = match auth.server_name.as_deref() {
             Some(name) => {
                 validate_server_name(name)?;
@@ -394,6 +450,35 @@ mod plan {
             });
         }
 
+        let material = read_client_material(auth, base)?;
+        Ok(GrpcClientPlan {
+            uri_host,
+            port: endpoint.port,
+            server_name,
+            loopback: classification.loopback,
+            cert_pem: material.cert_pem,
+            key_pem: material.key_pem,
+            token: material.token,
+            token_property: material.token_property,
+            idle_timeout: config.transport_idle_timeout,
+            launch: None,
+        })
+    }
+
+    /// The client material read from the configured paths.
+    struct ClientMaterial {
+        cert_pem: Option<Secret<Vec<u8>>>,
+        key_pem: Option<Secret<Vec<u8>>>,
+        token: Option<Secret<String>>,
+        token_property: Option<&'static str>,
+    }
+
+    /// Read the PEM/token material and validate a client certificate pair.
+    /// Shared by the launch and operator-started branches.
+    fn read_client_material(
+        auth: &GrpcAuthKeys,
+        base: &Path,
+    ) -> Result<ClientMaterial, ConfigError> {
         let cert_path = auth.cert.as_ref().map(|path| resolve_path(base, path));
         let key_path = auth.key.as_ref().map(|path| resolve_path(base, path));
         let cert_pem = match &cert_path {
@@ -417,18 +502,11 @@ mod plan {
             .token_file
             .as_ref()
             .map(|_| PROPERTY_TRANSPORT_TOKEN_FILE);
-
-        Ok(GrpcClientPlan {
-            uri_host,
-            port: endpoint.port,
-            server_name,
-            loopback: classification.loopback,
+        Ok(ClientMaterial {
             cert_pem,
             key_pem,
             token,
             token_property,
-            idle_timeout: config.transport_idle_timeout,
-            launch,
         })
     }
 

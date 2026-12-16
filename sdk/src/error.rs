@@ -54,8 +54,11 @@ pub enum ConfigError {
         value: String,
     },
 
-    #[error("launch mode requires a loopback TransportEndpoint, not {endpoint}")]
-    LaunchRequiresLoopback { endpoint: String },
+    #[error("invalid SidecarLaunchArgs '{value}': {reason}")]
+    InvalidLaunchArgs { value: String, reason: &'static str },
+
+    #[error("could not choose a loopback port for the launched sidecar: {reason}")]
+    LaunchPortUnavailable { reason: String },
 
     #[error("TransportTlsCert and TransportTlsKey must be set together")]
     IncompleteTlsIdentity,
@@ -120,7 +123,8 @@ impl ConfigError {
             | ConfigError::InvalidIdleTimeout { .. }
             | ConfigError::InvalidLaunchPath { .. }
             | ConfigError::InvalidLaunchTimeout { .. }
-            | ConfigError::LaunchRequiresLoopback { .. }
+            | ConfigError::InvalidLaunchArgs { .. }
+            | ConfigError::LaunchPortUnavailable { .. }
             | ConfigError::IncompleteTlsIdentity
             | ConfigError::InvalidServerName { .. }
             | ConfigError::LoopbackCredentialRequired { .. }

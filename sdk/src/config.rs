@@ -100,8 +100,9 @@ pub struct GrpcAuthKeys {
 pub struct DriverConfig {
     /// Wire protocol name; validated as `protobuf` at load.
     pub protocol_type: String,
-    /// The required remote endpoint.
-    pub transport_endpoint: TransportEndpoint,
+    /// The configured endpoint. `None` in launch mode, where the host derives
+    /// the loopback address and never reads a configured endpoint.
+    pub transport_endpoint: Option<TransportEndpoint>,
     /// The host idle close interval. `Some` closes an idle channel after this
     /// long; `None` (the value `0`) disables the idle close.
     pub transport_idle_timeout: Option<Duration>,
@@ -150,7 +151,9 @@ impl DriverConfig {
     pub(crate) fn test_grpc(endpoint: &str, auth: GrpcAuthKeys) -> Self {
         Self {
             protocol_type: "protobuf".to_owned(),
-            transport_endpoint: TransportEndpoint::parse(endpoint).expect("a valid test endpoint"),
+            transport_endpoint: Some(
+                TransportEndpoint::parse(endpoint).expect("a valid test endpoint"),
+            ),
             transport_idle_timeout: Some(DEFAULT_TRANSPORT_IDLE_TIMEOUT),
             grpc_auth: auth,
             setup_schema: None,
@@ -460,9 +463,6 @@ impl DriverConfig {
         if !protocol_type.eq_ignore_ascii_case("protobuf") {
             return Err(ConfigError::UnsupportedProtocol(protocol_type));
         }
-        let endpoint = value(&values.transport_endpoint)
-            .ok_or_else(|| missing(PROPERTY_TRANSPORT_ENDPOINT))?;
-        let transport_endpoint = TransportEndpoint::parse(&endpoint)?;
         let transport_idle_timeout =
             parse_idle_timeout(value(&values.transport_idle_timeout).as_deref())?;
 
@@ -472,7 +472,6 @@ impl DriverConfig {
             server_name: value(&values.tls_server_name),
             token_file: value(&values.token_file).map(PathBuf::from),
         };
-        crate::transport::validate_credentials(&transport_endpoint, &grpc_auth)?;
 
         // Launch values are read only when `SidecarLaunch` is present and
         // non-empty; without it the other three are inert and never parsed.
@@ -483,22 +482,34 @@ impl DriverConfig {
             .filter(|raw| !raw.is_empty())
             .map(validate_launch_path)
             .transpose()?;
-        let (sidecar_launch_args, sidecar_launch_timeout, sidecar_idle_timeout) =
-            match sidecar_launch {
-                Some(_) => (
-                    value(&values.sidecar_launch_args),
-                    parse_launch_timeout(
+
+        // In launch mode the host derives the endpoint, so the configured
+        // `TransportEndpoint` is never parsed or classified. Outside launch
+        // mode it is required exactly as before.
+        let (transport_endpoint, sidecar_launch_args, sidecar_launch_timeout, sidecar_idle_timeout) =
+            match &sidecar_launch {
+                Some(_) => {
+                    let args = validate_launch_args(value(&values.sidecar_launch_args).as_deref())?;
+                    let launch_timeout = parse_launch_timeout(
                         PROPERTY_SIDECAR_LAUNCH_TIMEOUT,
                         value(&values.sidecar_launch_timeout).as_deref(),
                         DEFAULT_SIDECAR_LAUNCH_TIMEOUT,
-                    )?,
-                    parse_launch_timeout(
+                    )?;
+                    let idle_timeout = parse_launch_timeout(
                         PROPERTY_SIDECAR_IDLE_TIMEOUT,
                         value(&values.sidecar_idle_timeout).as_deref(),
                         DEFAULT_SIDECAR_IDLE_TIMEOUT,
-                    )?,
-                ),
-                None => (None, None, None),
+                    )?;
+                    crate::transport::validate_loopback_credentials(&grpc_auth)?;
+                    (None, Some(args), launch_timeout, idle_timeout)
+                }
+                None => {
+                    let endpoint = value(&values.transport_endpoint)
+                        .ok_or_else(|| missing(PROPERTY_TRANSPORT_ENDPOINT))?;
+                    let endpoint = TransportEndpoint::parse(&endpoint)?;
+                    crate::transport::validate_credentials(&endpoint, &grpc_auth)?;
+                    (Some(endpoint), None, None, None)
+                }
             };
 
         Ok(Self {
@@ -535,6 +546,25 @@ fn validate_launch_path(raw: &str) -> Result<PathBuf, ConfigError> {
         return Err(invalid("the path is not a file"));
     }
     Ok(path)
+}
+
+/// Validate `SidecarLaunchArgs` in launch mode: required, non-blank, and must
+/// contain the literal `{port}` token the host replaces. The text is kept
+/// verbatim; the only transformation is that substitution.
+fn validate_launch_args(raw: Option<&str>) -> Result<String, ConfigError> {
+    let Some(args) = raw.filter(|args| !args.trim().is_empty()) else {
+        return Err(ConfigError::InvalidLaunchArgs {
+            value: raw.unwrap_or_default().to_owned(),
+            reason: "SidecarLaunchArgs is required in launch mode",
+        });
+    };
+    if !args.contains("{port}") {
+        return Err(ConfigError::InvalidLaunchArgs {
+            value: args.to_owned(),
+            reason: "SidecarLaunchArgs must contain the {port} token",
+        });
+    }
+    Ok(args.to_owned())
 }
 
 /// Parse a launch timeout: decimal milliseconds, absent or empty is `default`,
@@ -597,9 +627,22 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         })
     };
 
+    // Launch mode is determined from the raw `SidecarLaunch` first. In launch
+    // mode the host derives the endpoint, so the configured value is not read
+    // at all: its syntax and even its registry type are ignored.
+    let sidecar_launch = read(REGISTRY_SIDECAR_LAUNCH)?;
+    let launch_on = sidecar_launch
+        .as_deref()
+        .is_some_and(|raw| !raw.trim().is_empty());
+    let transport_endpoint = if launch_on {
+        None
+    } else {
+        read(REGISTRY_TRANSPORT_ENDPOINT)?
+    };
+
     Ok(RegistryValues {
         protocol_type: read(REGISTRY_PROTOCOL_TYPE)?,
-        transport_endpoint: read(REGISTRY_TRANSPORT_ENDPOINT)?,
+        transport_endpoint,
         transport_idle_timeout: read(REGISTRY_TRANSPORT_IDLE_TIMEOUT)?,
         tls_cert: read(REGISTRY_TRANSPORT_TLS_CERT)?,
         tls_key: read(REGISTRY_TRANSPORT_TLS_KEY)?,
@@ -607,7 +650,7 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         token_file: read(REGISTRY_TRANSPORT_TOKEN_FILE)?,
         setup_schema: read(REGISTRY_SETUP_SCHEMA)?,
         setup_provider: read(REGISTRY_SETUP_PROVIDER)?,
-        sidecar_launch: read(REGISTRY_SIDECAR_LAUNCH)?,
+        sidecar_launch,
         sidecar_launch_args: read(REGISTRY_SIDECAR_LAUNCH_ARGS)?,
         sidecar_launch_timeout: read(REGISTRY_SIDECAR_LAUNCH_TIMEOUT)?,
         sidecar_idle_timeout: read(REGISTRY_SIDECAR_IDLE_TIMEOUT)?,
@@ -893,7 +936,7 @@ mod tests {
             assert_eq!(loaded.config.protocol_type, protocol);
             assert_eq!(
                 loaded.config.transport_endpoint,
-                TransportEndpoint::parse("https://127.0.0.1:443").expect("parse")
+                Some(TransportEndpoint::parse("https://127.0.0.1:443").expect("parse"))
             );
             assert_eq!(
                 loaded.config.grpc_auth.token_file,
@@ -1038,7 +1081,7 @@ mod tests {
         let loaded = load(&key).expect("stale keys are ignored");
         assert_eq!(
             loaded.config.transport_endpoint,
-            TransportEndpoint::parse("https://127.0.0.1:443").expect("parse")
+            Some(TransportEndpoint::parse("https://127.0.0.1:443").expect("parse"))
         );
     }
 
@@ -1183,7 +1226,7 @@ mod tests {
         let loaded = load(&key).expect("unknown values are ignored");
         assert_eq!(
             loaded.config.transport_endpoint,
-            TransportEndpoint::parse("https://127.0.0.1:443").expect("parse")
+            Some(TransportEndpoint::parse("https://127.0.0.1:443").expect("parse"))
         );
     }
 
@@ -1415,7 +1458,7 @@ mod tests {
         let loaded = load_named(&key, "Sample Driver").expect("load");
         assert_eq!(
             loaded.config.transport_endpoint,
-            TransportEndpoint::parse("https://127.0.0.1:443").expect("parse")
+            Some(TransportEndpoint::parse("https://127.0.0.1:443").expect("parse"))
         );
         assert_eq!(loaded.config.protocol_type, "protobuf");
         assert_eq!(
@@ -1647,10 +1690,22 @@ mod tests {
                 .to_string()
         }
 
+        /// A launch-mode key with a token credential and the standard args. It
+        /// writes no `TransportEndpoint`.
         fn launch_key() -> TestDriverKey {
-            let key = grpc_key();
+            let key = TestDriverKey::new();
+            key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+            key.set(REGISTRY_TRANSPORT_TOKEN_FILE, "token");
             key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
+            key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--bind 127.0.0.1:{port}");
             key
+        }
+
+        /// Write a readable token file and return its path.
+        fn token_file(temp: &tempfile::TempDir) -> String {
+            let path = temp.path().join("token");
+            std::fs::write(&path, b"launch-token\n").expect("write the token");
+            path.display().to_string()
         }
 
         fn assert_im001(error: ConfigError) {
@@ -1718,29 +1773,50 @@ mod tests {
         #[test]
         fn launch_accepts_an_absolute_existing_file() {
             let path = executable();
-            let key = grpc_key();
-            key.set(REGISTRY_SIDECAR_LAUNCH, &path);
-            let loaded = load(&key).expect("load");
+            let loaded = load(&launch_key()).expect("load");
             assert_eq!(loaded.config.sidecar_launch, Some(PathBuf::from(&path)));
         }
 
         #[test]
         fn launch_args_are_kept_verbatim() {
-            let args = "--bind 127.0.0.1:8443 --flag \"a b\" & x";
+            let args = "--bind 127.0.0.1:{port} --flag \"a b\" & x";
             let key = launch_key();
             key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, args);
             let loaded = load(&key).expect("load");
             assert_eq!(loaded.config.sidecar_launch_args.as_deref(), Some(args));
+        }
 
-            let empty = launch_key();
-            empty.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "");
-            assert!(
-                load(&empty)
-                    .expect("load")
-                    .config
-                    .sidecar_launch_args
-                    .is_none()
-            );
+        #[test]
+        fn launch_args_require_port() {
+            // Absent args: no `SidecarLaunchArgs` value at all.
+            let absent = TestDriverKey::new();
+            absent.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+            absent.set(REGISTRY_TRANSPORT_TOKEN_FILE, "token");
+            absent.set(REGISTRY_SIDECAR_LAUNCH, &executable());
+            let error = load(&absent).expect_err("absent args");
+            assert!(matches!(error, ConfigError::InvalidLaunchArgs { .. }));
+            assert_im001(error);
+
+            for raw in ["", "   ", "--bind 127.0.0.1:8443"] {
+                let key = launch_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, raw);
+                let error = load(&key).expect_err(raw);
+                assert!(
+                    matches!(error, ConfigError::InvalidLaunchArgs { .. }),
+                    "{raw}"
+                );
+                assert_im001(error);
+            }
+        }
+
+        #[test]
+        fn launch_args_accept_one_and_many_ports() {
+            for args in ["--bind 127.0.0.1:{port}", "--a {port} --b {port}"] {
+                let key = launch_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, args);
+                let loaded = load(&key).expect("load");
+                assert_eq!(loaded.config.sidecar_launch_args.as_deref(), Some(args));
+            }
         }
 
         #[test]
@@ -1849,37 +1925,174 @@ mod tests {
         }
 
         #[test]
-        fn launch_requires_a_loopback_endpoint() {
+        fn launch_without_endpoint_loads() {
+            let loaded = load(&launch_key()).expect("load");
+            assert!(loaded.config.transport_endpoint.is_none());
+            assert!(loaded.config.sidecar_launch.is_some());
+        }
+
+        #[test]
+        fn launch_with_a_valid_endpoint_ignores_it() {
             let temp = tempfile::tempdir().expect("tempdir");
+            let key = launch_key();
+            key.set(REGISTRY_TRANSPORT_TOKEN_FILE, &token_file(&temp));
+            key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://203.0.113.10:443");
+            let loaded = load(&key).expect("load");
+            assert!(loaded.config.transport_endpoint.is_none());
+            let plan = loaded.config.grpc_client_plan(temp.path()).expect("plan");
+            assert!(plan.loopback);
+            assert_eq!(plan.uri_host, "127.0.0.1");
+            assert_eq!(plan.port, 0);
+        }
 
-            let remote = grpc_key();
-            remote.set(REGISTRY_SIDECAR_LAUNCH, &executable());
-            remote.set(REGISTRY_TRANSPORT_ENDPOINT, "https://203.0.113.10:443");
-            remote.set(REGISTRY_TRANSPORT_TLS_CERT, "client.pem");
-            remote.set(REGISTRY_TRANSPORT_TLS_KEY, "client.key");
-            let loaded = load(&remote).expect("load");
-            let error = loaded
-                .config
-                .grpc_client_plan(temp.path())
-                .expect_err("remote launch");
-            assert!(matches!(error, ConfigError::LaunchRequiresLoopback { .. }));
-            assert_im001(error);
-
-            let token = temp.path().join("token");
-            std::fs::write(&token, b"launch-token\n").expect("write token");
-            for endpoint in ["https://127.0.0.1:8443", "https://[::1]:8443"] {
-                let key = grpc_key();
-                key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
+        #[test]
+        fn launch_with_a_malformed_endpoint_ignores_it() {
+            for endpoint in ["http://127.0.0.1:1/nope?x", "not an endpoint"] {
+                let key = launch_key();
                 key.set(REGISTRY_TRANSPORT_ENDPOINT, endpoint);
-                key.set(REGISTRY_TRANSPORT_TOKEN_FILE, &token.display().to_string());
                 let loaded = load(&key).expect("load");
-                let plan = loaded
-                    .config
-                    .grpc_client_plan(temp.path())
-                    .unwrap_or_else(|error| panic!("{endpoint}: {error}"));
-                let launch = plan.launch.expect("launch plan");
-                assert_eq!(launch.executable, PathBuf::from(executable()));
+                assert!(loaded.config.transport_endpoint.is_none(), "{endpoint}");
             }
+        }
+
+        #[test]
+        fn launch_with_a_non_string_endpoint_ignores_it() {
+            let key = launch_key();
+            key.set_u32(REGISTRY_TRANSPORT_ENDPOINT, 7);
+            let loaded = load(&key).expect("the endpoint value is not read in launch mode");
+            assert!(loaded.config.transport_endpoint.is_none());
+        }
+
+        #[test]
+        fn launch_loopback_credential_token_only() {
+            let loaded = load(&launch_key()).expect("load");
+            assert!(loaded.config.grpc_auth.token_file.is_some());
+            assert!(loaded.config.grpc_auth.cert.is_none());
+            assert!(loaded.config.grpc_auth.key.is_none());
+        }
+
+        #[test]
+        fn launch_loopback_credential_cert_pair_only() {
+            let key = TestDriverKey::new();
+            key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+            key.set(REGISTRY_TRANSPORT_TLS_CERT, "client.pem");
+            key.set(REGISTRY_TRANSPORT_TLS_KEY, "client.key");
+            key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
+            key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--bind 127.0.0.1:{port}");
+            let loaded = load(&key).expect("load");
+            assert_eq!(
+                loaded.config.grpc_auth.cert,
+                Some(PathBuf::from("client.pem"))
+            );
+            assert_eq!(
+                loaded.config.grpc_auth.key,
+                Some(PathBuf::from("client.key"))
+            );
+            assert!(loaded.config.grpc_auth.token_file.is_none());
+        }
+
+        #[test]
+        fn launch_loopback_credential_neither_is_im001() {
+            let key = TestDriverKey::new();
+            key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+            key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
+            key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--bind 127.0.0.1:{port}");
+            let error = load(&key).expect_err("no credential");
+            assert!(matches!(
+                error,
+                ConfigError::LoopbackCredentialRequired { .. }
+            ));
+            assert_im001(error);
+        }
+
+        #[test]
+        fn launch_loopback_credential_half_pair_is_im001() {
+            for (cert, key_value) in [(Some("client.pem"), None), (None, Some("client.key"))] {
+                let key = TestDriverKey::new();
+                key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+                if let Some(cert) = cert {
+                    key.set(REGISTRY_TRANSPORT_TLS_CERT, cert);
+                }
+                if let Some(key_value) = key_value {
+                    key.set(REGISTRY_TRANSPORT_TLS_KEY, key_value);
+                }
+                key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
+                key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--bind 127.0.0.1:{port}");
+                let error = load(&key).expect_err("half identity");
+                assert!(
+                    matches!(error, ConfigError::IncompleteTlsIdentity),
+                    "{error}"
+                );
+                assert_im001(error);
+            }
+        }
+
+        #[test]
+        fn launch_default_server_name_is_the_dial_host() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let key = launch_key();
+            key.set(REGISTRY_TRANSPORT_TOKEN_FILE, &token_file(&temp));
+            let loaded = load(&key).expect("load");
+            let plan = loaded.config.grpc_client_plan(temp.path()).expect("plan");
+            assert_eq!(plan.server_name, "127.0.0.1");
+
+            key.set(REGISTRY_TRANSPORT_TLS_SERVER_NAME, "sidecar.example");
+            let loaded = load(&key).expect("load");
+            let plan = loaded.config.grpc_client_plan(temp.path()).expect("plan");
+            assert_eq!(plan.server_name, "sidecar.example");
+        }
+
+        #[test]
+        fn launch_plan_key_is_the_driver_key_only() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let key = launch_key();
+            key.set(REGISTRY_TRANSPORT_TOKEN_FILE, &token_file(&temp));
+            let loaded = load(&key).expect("load");
+            let plan = loaded.config.grpc_client_plan(temp.path()).expect("plan");
+            let launch = plan.launch.as_ref().expect("launch plan");
+            assert_eq!(launch.key.driver, loaded.config.driver_key);
+            assert_eq!(plan.uri_host, "127.0.0.1");
+            assert_eq!(plan.port, 0);
+            assert!(plan.loopback);
+        }
+
+        #[test]
+        fn launch_absent_still_requires_an_endpoint() {
+            let key = TestDriverKey::new();
+            key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+            key.set(REGISTRY_TRANSPORT_TOKEN_FILE, "token");
+            let error = load(&key).expect_err("no endpoint");
+            assert!(matches!(
+                &error,
+                ConfigError::MissingRegistryValue {
+                    property: "transport.endpoint",
+                    ..
+                }
+            ));
+            assert_im001(error);
+        }
+
+        #[test]
+        fn launch_dial_clone_carries_the_chosen_port() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let key = launch_key();
+            key.set(REGISTRY_TRANSPORT_TOKEN_FILE, &token_file(&temp));
+            key.set(REGISTRY_TRANSPORT_TLS_SERVER_NAME, "sidecar.example");
+            let loaded = load(&key).expect("load");
+            let plan = loaded.config.grpc_client_plan(temp.path()).expect("plan");
+            let dial = plan.for_launch_dial(4567);
+            assert_eq!(dial.uri_host, "127.0.0.1");
+            assert_eq!(dial.port, 4567);
+            assert_eq!(dial.server_name, plan.server_name);
+            assert_eq!(dial.cert_pem, plan.cert_pem);
+            assert_eq!(dial.key_pem, plan.key_pem);
+            assert_eq!(dial.token, plan.token);
+            assert_eq!(dial.token_property, plan.token_property);
+            assert_eq!(dial.idle_timeout, plan.idle_timeout);
+            assert_eq!(
+                dial.launch.as_ref().map(|launch| &launch.key),
+                plan.launch.as_ref().map(|launch| &launch.key)
+            );
         }
 
         #[test]
@@ -1908,20 +2121,6 @@ mod tests {
             let error = load(&key).expect_err("a whitespace launch is launch-off");
             assert!(matches!(error, ConfigError::NotFound { .. }), "{error}");
             assert_eq!(error.sql_state(), "IM002");
-        }
-
-        #[test]
-        fn launch_loopback_still_requires_a_credential() {
-            let key = TestDriverKey::new();
-            key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
-            key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://127.0.0.1:8443");
-            key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
-            let error = load(&key).expect_err("anonymous loopback launch");
-            assert!(matches!(
-                error,
-                ConfigError::LoopbackCredentialRequired { .. }
-            ));
-            assert_im001(error);
         }
     }
 }

@@ -40,8 +40,9 @@ fn request() -> SetupRequest {
 fn config_with(provider: Option<&str>) -> DriverConfig {
     DriverConfig {
         protocol_type: "protobuf".to_owned(),
-        transport_endpoint: TransportEndpoint::parse("https://127.0.0.1:443")
-            .expect("valid endpoint"),
+        transport_endpoint: Some(
+            TransportEndpoint::parse("https://127.0.0.1:443").expect("valid endpoint"),
+        ),
         grpc_auth: Default::default(),
         setup_schema: None,
         setup_provider: provider.map(str::to_owned),
