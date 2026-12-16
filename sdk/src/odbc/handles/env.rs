@@ -609,7 +609,7 @@ impl Drop for Environment {
 }
 
 /// Connect (and in launch mode spawn or relaunch) the sidecar a plan names.
-fn connect_plan(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarError> {
+pub(crate) fn connect_plan(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarError> {
     if plan.launch.is_some() {
         launcher::acquire(plan)
     } else {

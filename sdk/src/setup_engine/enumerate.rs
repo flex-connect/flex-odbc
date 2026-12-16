@@ -12,7 +12,6 @@
 //! All failures are informational; the caller keeps the dialog usable.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{
@@ -27,7 +26,7 @@ use crate::odbc::handles::{self, Environment};
 use crate::odbc::{SQL_SUCCESS, SQL_SUCCESS_WITH_INFO};
 use crate::platform;
 use crate::setup_engine::dsn;
-use crate::sidecar::{self, EstablishFailure, Sidecar};
+use crate::sidecar::{self, EstablishFailure};
 
 /// The host's default cap when the caller passes `max_items == 0`.
 pub const DEFAULT_MAX_ITEMS: u32 = 1_024;
@@ -164,10 +163,19 @@ fn establish(
     if budget.remaining().is_none() {
         return Err(probe_timeout("the probe timed out before the handshake"));
     }
-    let sidecar = match Sidecar::connect_grpc(&plan) {
+    // The shared launch-aware connect spawns or relaunches a host-launched
+    // sidecar, so enumeration dials the child's chosen port instead of the
+    // plan's placeholder.
+    let sidecar = match handles::connect_plan(&plan) {
         Ok(sidecar) => sidecar,
         Err(SidecarError::Config(error)) => {
             return Err(failure(error.sql_state(), error.to_string()));
+        }
+        Err(SidecarError::Launch(message)) => {
+            return Err(state_failure(
+                "08001",
+                format!("Cannot start the sidecar: {message}"),
+            ));
         }
         Err(error) => {
             return Err(state_failure(
@@ -182,7 +190,7 @@ fn establish(
     };
     match sidecar::run_handshake(&sidecar, 0, handshake_deadline) {
         Ok(next_request_id) => {
-            env.install_sidecar(Arc::new(sidecar), plan, next_request_id);
+            env.install_sidecar(sidecar, plan, next_request_id);
             Ok(())
         }
         Err(EstablishFailure::Timeout(message)) => {

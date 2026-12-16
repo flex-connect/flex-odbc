@@ -1,8 +1,9 @@
 //! ABI: the host-launched sidecar and its idle stop (ADR 0021).
 //!
-//! The driver key carries `SidecarLaunch`; the DLL spawns the mock itself. The
-//! tests observe the child only through its listening endpoint, the launch
-//! marker, and the DLL's return codes.
+//! The driver key carries `SidecarLaunch`; the DLL chooses a loopback port,
+//! spawns the mock itself, and substitutes `{port}` into the launch arguments.
+//! The tests observe the child only through the port the mock reports in its
+//! bind-port file, the port's listening state, and the DLL's return codes.
 //!
 //! Build the driver with `--features test-trust-roots` and the mock first:
 //! `cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll`
@@ -14,8 +15,8 @@ mod common;
 
 use common::*;
 use flex_odbc_test_support::{
-    DriverConfigFixture, EnvGuard, LAUNCH_ARGS_TEMPLATE, free_loopback_port, launch_args_for,
-    port_is_open, wait_for_port,
+    DriverConfigFixture, EnvGuard, LAUNCH_ARGS_TEMPLATE, bound_ports, free_loopback_port,
+    launch_args_for, port_is_open, wait_for_bound_ports, wait_for_port,
 };
 
 fn mock() -> PathBuf {
@@ -31,6 +32,15 @@ fn mock() -> PathBuf {
 /// A launch-mode driver key with the standard mock arguments.
 fn launch_fixture() -> DriverConfigFixture {
     DriverConfigFixture::launch_mode(&mock(), LAUNCH_ARGS_TEMPLATE)
+}
+
+/// The first port the launched mock reported.
+fn first_port(fixture: &DriverConfigFixture) -> u16 {
+    wait_for_bound_ports(fixture.bind_port_file(), 1, Duration::from_secs(15))
+        .expect("the launched sidecar reports its port")
+        .first()
+        .copied()
+        .expect("one port")
 }
 
 /// The DLL stays mapped for the test process. The launcher's process-wide idle
@@ -89,7 +99,6 @@ fn state(library: &Library, handle_type: i16, handle: SqlHandle) -> String {
 #[test]
 fn launch_success_allocates_and_connects() {
     let fixture = launch_fixture();
-    let port = fixture.port().expect("launch port");
     let library = open_library();
 
     let handles = alloc_pair(&library);
@@ -97,10 +106,10 @@ fn launch_success_allocates_and_connects() {
         sql_connect(&library, handles.dbc, "user", "password"),
         SQL_SUCCESS
     );
-    assert!(
-        wait_for_port(port, true, Duration::from_secs(15)),
-        "the launched endpoint is listening"
-    );
+    let ports = wait_for_bound_ports(fixture.bind_port_file(), 1, Duration::from_secs(15))
+        .expect("the launched sidecar reports its port");
+    assert_eq!(ports.len(), 1);
+    assert!(port_is_open(ports[0]), "the launched endpoint is listening");
     free_pair(&library, &handles);
 }
 
@@ -110,7 +119,7 @@ fn launch_missing_executable_is_host_only_im001() {
         let dir = tempfile::tempdir().expect("tempdir");
         dir.path().join("missing.exe")
     };
-    let _fixture = DriverConfigFixture::launch_mode(&missing, LAUNCH_ARGS_TEMPLATE);
+    let fixture = DriverConfigFixture::launch_mode(&missing, LAUNCH_ARGS_TEMPLATE);
     let library = open_library();
     let handles = alloc_pair(&library);
 
@@ -124,6 +133,10 @@ fn launch_missing_executable_is_host_only_im001() {
         SQL_ERROR
     );
     assert_eq!(state(&library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+    assert!(
+        bound_ports(fixture.bind_port_file()).is_empty(),
+        "no child is launched"
+    );
     free_pair(&library, &handles);
 }
 
@@ -132,7 +145,7 @@ fn launch_spawn_failure_is_host_only_im001() {
     let dir = tempfile::tempdir().expect("tempdir");
     let bogus = dir.path().join("not-a-program.txt");
     std::fs::write(&bogus, b"this is not a Windows executable").expect("write the bogus file");
-    let _fixture = DriverConfigFixture::launch_mode(&bogus, LAUNCH_ARGS_TEMPLATE);
+    let fixture = DriverConfigFixture::launch_mode(&bogus, LAUNCH_ARGS_TEMPLATE);
     let library = open_library();
     let handles = alloc_pair(&library);
 
@@ -141,51 +154,67 @@ fn launch_spawn_failure_is_host_only_im001() {
         SQL_ERROR
     );
     assert_eq!(state(&library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+    assert!(
+        bound_ports(fixture.bind_port_file()).is_empty(),
+        "no child is launched"
+    );
     free_pair(&library, &handles);
 }
 
 #[test]
 fn launch_readiness_timeout_fails_allocation() {
-    let fixture = launch_fixture();
-    let endpoint = fixture.port().expect("launch port");
-    let mut other = free_loopback_port();
-    while other == endpoint {
-        other = free_loopback_port();
-    }
-    let args = launch_args_for(
-        other,
-        fixture.server_certificate().expect("certificate"),
-        fixture.server_key().expect("key"),
-        fixture.token_path().expect("token"),
-        "127.0.0.1",
-    );
-    fixture.set_launch_args(&args);
-    fixture.set_timeouts(1000, 0);
     let library = open_library();
+    for _ in 0..5 {
+        let fixture = launch_fixture();
+        let fixed = free_loopback_port();
+        if port_is_open(fixed) {
+            // Another process took the fixed port; retry the setup.
+            continue;
+        }
+        // The host substitutes `{port}` in the port-file path too, but the
+        // mock binds the fixed port and the assertion only watches that port.
+        let port_file = fixture.dir().join("readiness-{port}.txt");
+        let args = launch_args_for(
+            fixture.server_certificate().expect("certificate"),
+            fixture.server_key().expect("key"),
+            fixture.token_path().expect("token"),
+            &format!("127.0.0.1:{fixed}"),
+            &port_file,
+        );
+        fixture.set_launch_args(&args);
+        fixture.set_timeouts(1000, 0);
 
-    let started = Instant::now();
-    let (return_code, env) = alloc(&library, SQL_HANDLE_ENV, std::ptr::null_mut());
-    let elapsed = started.elapsed();
-    assert_eq!(return_code, SQL_ERROR);
-    assert!(env.is_null(), "no environment handle is returned");
-    assert!(elapsed >= Duration::from_millis(1000), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
-    assert!(
-        wait_for_port(other, false, Duration::from_secs(5)),
-        "the child that bound the wrong port is terminated"
-    );
+        let started = Instant::now();
+        let (return_code, env) = alloc(&library, SQL_HANDLE_ENV, std::ptr::null_mut());
+        let elapsed = started.elapsed();
+        if return_code == SQL_SUCCESS {
+            // The host happened to draw the same port the child binds; retry.
+            assert_eq!(free(&library, SQL_HANDLE_ENV, env), SQL_SUCCESS);
+            continue;
+        }
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(env.is_null(), "no environment handle is returned");
+        assert!(elapsed >= Duration::from_millis(1000), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+        assert!(
+            wait_for_port(fixed, false, Duration::from_secs(5)),
+            "the child that bound the wrong port is terminated"
+        );
+        return;
+    }
+    panic!("could not set up a free fixed bind port");
 }
 
 #[test]
 fn launch_early_exit_fails_allocation_promptly() {
     let fixture = launch_fixture();
-    let port = fixture.port().expect("launch port");
     let missing = fixture.dir().join("missing.pem");
-    let args = format!(
-        "--tls-cert \"{}\" --tls-key \"{}\" --bind 127.0.0.1:{port} --token-file \"{}\"",
-        missing.display(),
-        missing.display(),
-        fixture.token_path().expect("token").display()
+    let args = launch_args_for(
+        &missing,
+        &missing,
+        fixture.token_path().expect("token"),
+        "127.0.0.1:{port}",
+        fixture.bind_port_file(),
     );
     fixture.set_launch_args(&args);
     fixture.set_timeouts(30_000, 0);
@@ -200,33 +229,17 @@ fn launch_early_exit_fails_allocation_promptly() {
         elapsed < Duration::from_secs(5),
         "the early exit is detected promptly, not after the 30 s deadline: {elapsed:?}"
     );
+    assert!(
+        bound_ports(fixture.bind_port_file()).is_empty(),
+        "the child never bound a port"
+    );
 }
 
 #[test]
 fn launch_shared_process_serves_two_environments_once() {
-    let windows = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let cmd = windows.join("System32").join("cmd.exe");
-    let marker_dir = tempfile::tempdir().expect("tempdir");
-    let marker = marker_dir.path().join("launch-marker.txt");
-    let fixture = DriverConfigFixture::launch_mode(&cmd, LAUNCH_ARGS_TEMPLATE);
-    let port = fixture.port().expect("launch port");
-    let flags = launch_args_for(
-        port,
-        fixture.server_certificate().expect("certificate"),
-        fixture.server_key().expect("key"),
-        fixture.token_path().expect("token"),
-        "127.0.0.1",
-    );
-    let args = format!(
-        "/c echo x >> \"{}\" & \"{}\" {flags}",
-        marker.display(),
-        mock().display()
-    );
-    fixture.set_launch_args(&args);
-
+    let fixture = launch_fixture();
     let library = open_library();
+
     let first = alloc_pair(&library);
     assert_eq!(
         sql_connect(&library, first.dbc, "user", "password"),
@@ -238,11 +251,19 @@ fn launch_shared_process_serves_two_environments_once() {
         SQL_SUCCESS
     );
 
-    let lines = std::fs::read_to_string(&marker)
-        .unwrap_or_default()
-        .lines()
-        .count();
-    assert_eq!(lines, 1, "one launched process serves both environments");
+    let ports = wait_for_bound_ports(fixture.bind_port_file(), 1, Duration::from_secs(15))
+        .expect("the launched sidecar reports its port");
+    assert_eq!(
+        ports.len(),
+        1,
+        "one launched process serves both environments"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        bound_ports(fixture.bind_port_file()).len(),
+        1,
+        "a second environment does not spawn another process"
+    );
 
     free_pair(&library, &first);
     free_pair(&library, &second);
@@ -252,7 +273,6 @@ fn launch_shared_process_serves_two_environments_once() {
 fn launch_idle_stop_after_last_disconnect() {
     let fixture = launch_fixture();
     fixture.set_timeouts(10_000, 2000);
-    let port = fixture.port().expect("launch port");
     let library = open_library();
 
     let handles = alloc_pair(&library);
@@ -260,6 +280,7 @@ fn launch_idle_stop_after_last_disconnect() {
         sql_connect(&library, handles.dbc, "user", "password"),
         SQL_SUCCESS
     );
+    let port = first_port(&fixture);
     assert_eq!(disconnect(&library, handles.dbc), SQL_SUCCESS);
 
     std::thread::sleep(Duration::from_millis(500));
@@ -279,7 +300,6 @@ fn launch_connected_but_idle_holds_channel_and_process() {
     let fixture = launch_fixture();
     fixture.set("TransportIdleTimeoutMs", "1000");
     fixture.set_timeouts(10_000, 800);
-    let port = fixture.port().expect("launch port");
     let library = open_library();
 
     let handles = alloc_pair(&library);
@@ -287,6 +307,7 @@ fn launch_connected_but_idle_holds_channel_and_process() {
         sql_connect(&library, handles.dbc, "user", "password"),
         SQL_SUCCESS
     );
+    let port = first_port(&fixture);
     std::thread::sleep(Duration::from_millis(2500));
     assert!(port_is_open(port), "the process stays while connected");
 
@@ -311,7 +332,6 @@ fn launch_connected_but_idle_holds_channel_and_process() {
 fn launch_relaunch_after_idle_stop_reopens_the_channel() {
     let fixture = launch_fixture();
     fixture.set_timeouts(10_000, 500);
-    let port = fixture.port().expect("launch port");
     let library = open_library();
 
     let handles = alloc_pair(&library);
@@ -319,9 +339,10 @@ fn launch_relaunch_after_idle_stop_reopens_the_channel() {
         sql_connect(&library, handles.dbc, "user", "password"),
         SQL_SUCCESS
     );
+    let first = first_port(&fixture);
     assert_eq!(disconnect(&library, handles.dbc), SQL_SUCCESS);
     assert!(
-        wait_for_port(port, false, Duration::from_secs(15)),
+        wait_for_port(first, false, Duration::from_secs(15)),
         "the first child idle-stops"
     );
 
@@ -330,8 +351,12 @@ fn launch_relaunch_after_idle_stop_reopens_the_channel() {
         SQL_SUCCESS,
         "the existing connection relaunches the child"
     );
+    let ports = wait_for_bound_ports(fixture.bind_port_file(), 2, Duration::from_secs(15))
+        .expect("the relaunch reports a new port");
+    assert_eq!(ports.len(), 2);
+    assert_ne!(ports[0], ports[1], "a relaunch chooses a new port");
     assert!(
-        wait_for_port(port, true, Duration::from_secs(15)),
+        port_is_open(ports[1]),
         "the relaunched endpoint is listening"
     );
 
@@ -341,11 +366,17 @@ fn launch_relaunch_after_idle_stop_reopens_the_channel() {
         SQL_SUCCESS,
         "a second environment shares the relaunched process"
     );
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        bound_ports(fixture.bind_port_file()).len(),
+        2,
+        "the second environment does not spawn a third child"
+    );
 
     free_pair(&library, &second);
     free_pair(&library, &handles);
     assert!(
-        wait_for_port(port, false, Duration::from_secs(15)),
+        wait_for_port(ports[1], false, Duration::from_secs(15)),
         "the relaunched child idle-stops after the last environment is freed"
     );
 }
@@ -357,7 +388,6 @@ fn launch_relaunch_missing_executable_is_im001() {
     std::fs::copy(mock(), &executable).expect("copy the mock sidecar");
     let fixture = DriverConfigFixture::launch_mode(&executable, LAUNCH_ARGS_TEMPLATE);
     fixture.set_timeouts(10_000, 500);
-    let port = fixture.port().expect("launch port");
     let library = open_library();
 
     let handles = alloc_pair(&library);
@@ -365,6 +395,7 @@ fn launch_relaunch_missing_executable_is_im001() {
         sql_connect(&library, handles.dbc, "user", "password"),
         SQL_SUCCESS
     );
+    let port = first_port(&fixture);
     assert_eq!(disconnect(&library, handles.dbc), SQL_SUCCESS);
     assert!(
         wait_for_port(port, false, Duration::from_secs(15)),
@@ -387,7 +418,6 @@ fn launch_relaunch_missing_executable_is_im001() {
 fn launch_env_free_does_not_stop_the_child() {
     let fixture = launch_fixture();
     fixture.set_timeouts(10_000, 5000);
-    let port = fixture.port().expect("launch port");
     let library = open_library();
 
     let handles = alloc_pair(&library);
@@ -395,6 +425,7 @@ fn launch_env_free_does_not_stop_the_child() {
         sql_connect(&library, handles.dbc, "user", "password"),
         SQL_SUCCESS
     );
+    let port = first_port(&fixture);
     assert_eq!(disconnect(&library, handles.dbc), SQL_SUCCESS);
     assert_eq!(free(&library, SQL_HANDLE_DBC, handles.dbc), SQL_SUCCESS);
     assert_eq!(free(&library, SQL_HANDLE_ENV, handles.env), SQL_SUCCESS);
@@ -413,7 +444,6 @@ fn launch_env_free_does_not_stop_the_child() {
 #[test]
 fn launch_crash_is_not_respawned_under_the_environment() {
     let fixture = launch_fixture();
-    let port = fixture.port().expect("launch port");
     let env_guard = EnvGuard::new();
     env_guard.set("MOCK_SIDECAR_MODE", "die-after-connect");
     let library = open_library();
@@ -423,6 +453,7 @@ fn launch_crash_is_not_respawned_under_the_environment() {
         sql_connect(&library, handles.dbc, "user", "password"),
         SQL_SUCCESS
     );
+    let first = first_port(&fixture);
     let (return_code, stmt) = alloc(&library, SQL_HANDLE_STMT, handles.dbc);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(
@@ -432,14 +463,17 @@ fn launch_crash_is_not_respawned_under_the_environment() {
     );
     assert_eq!(state(&library, SQL_HANDLE_STMT, stmt), "08S01");
     assert!(
-        wait_for_port(port, false, Duration::from_secs(5)),
+        wait_for_port(first, false, Duration::from_secs(5)),
         "the crashed child is not respawned under the environment"
     );
 
-    // A new environment launches a replacement.
+    // A new environment launches a replacement on a new port.
     let (return_code, new_env) = alloc(&library, SQL_HANDLE_ENV, std::ptr::null_mut());
     assert_eq!(return_code, SQL_SUCCESS);
     assert!(!new_env.is_null());
+    let ports = wait_for_bound_ports(fixture.bind_port_file(), 2, Duration::from_secs(15))
+        .expect("the new environment launches a replacement");
+    assert_ne!(ports[0], ports[1], "the replacement chooses a new port");
     assert_eq!(free(&library, SQL_HANDLE_ENV, new_env), SQL_SUCCESS);
 
     assert_eq!(free(&library, SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
@@ -452,7 +486,6 @@ fn launch_zero_idle_timeout_keeps_the_child() {
     let fixture = launch_fixture();
     fixture.set("TransportIdleTimeoutMs", "500");
     fixture.set_timeouts(10_000, 0);
-    let port = fixture.port().expect("launch port");
     let library = open_library();
 
     let handles = alloc_pair(&library);
@@ -460,11 +493,49 @@ fn launch_zero_idle_timeout_keeps_the_child() {
         sql_connect(&library, handles.dbc, "user", "password"),
         SQL_SUCCESS
     );
+    let port = first_port(&fixture);
     assert_eq!(disconnect(&library, handles.dbc), SQL_SUCCESS);
     std::thread::sleep(Duration::from_secs(3));
     assert!(
         port_is_open(port),
         "a zero idle timeout disables the idle stop"
+    );
+    free_pair(&library, &handles);
+}
+
+#[test]
+fn launch_ignores_a_configured_endpoint() {
+    for endpoint in ["https://203.0.113.10:443", "not an endpoint"] {
+        let fixture = launch_fixture();
+        fixture.set("TransportEndpoint", endpoint);
+        let library = open_library();
+        let handles = alloc_pair(&library);
+        assert_eq!(
+            sql_connect(&library, handles.dbc, "user", "password"),
+            SQL_SUCCESS,
+            "{endpoint} is ignored"
+        );
+        let ports = wait_for_bound_ports(fixture.bind_port_file(), 1, Duration::from_secs(15))
+            .expect("the launched sidecar reports its port");
+        assert!(
+            port_is_open(ports[0]),
+            "{endpoint} is never dialed; the chosen port is"
+        );
+        free_pair(&library, &handles);
+    }
+}
+
+#[test]
+fn launch_default_verification_name_is_the_dial_host() {
+    let fixture = launch_fixture();
+    fixture.set("TransportTlsServerName", "");
+    let library = open_library();
+
+    let handles = alloc_pair(&library);
+    assert_eq!(
+        sql_connect(&library, handles.dbc, "user", "password"),
+        SQL_SUCCESS,
+        "the minted certificate is valid for 127.0.0.1"
     );
     free_pair(&library, &handles);
 }
