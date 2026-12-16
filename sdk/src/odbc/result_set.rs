@@ -32,6 +32,35 @@ pub struct ReadState {
     pub offset: usize,
     /// All data for the column was returned; the next read is `SQL_NO_DATA`.
     pub consumed: bool,
+    /// The whole encoded value for a character target (ANSI bytes for
+    /// `SQL_C_CHAR`, UTF-16LE for `SQL_C_WCHAR`), so a continuation slices it
+    /// instead of decoding and re-encoding the value. `None` for a fixed,
+    /// binary, or NULL read.
+    pub encoded: Option<Vec<u8>>,
+    /// The conversion warning (`01S07`) the cached value was produced with.
+    pub warning: Option<&'static str>,
+    /// The `BufferLength` the whole-part conversion was validated at; a
+    /// continuation with a different length re-runs the conversion.
+    pub validated_buffer_length: SQLLEN,
+    /// The cached value's unit width in bytes: 1 for ANSI, 2 for UTF-16LE.
+    pub unit: usize,
+}
+
+impl ReadState {
+    /// A fresh, unconsumed read state for `column` and `target_type` with no
+    /// cached value.
+    fn new(column: usize, target_type: SQLSMALLINT) -> Self {
+        Self {
+            column,
+            target_type,
+            offset: 0,
+            consumed: false,
+            encoded: None,
+            warning: None,
+            validated_buffer_length: 0,
+            unit: 0,
+        }
+    }
 }
 
 /// The cursor type snapshotted when the cursor opens (ADR 0010 decision 2).
@@ -778,6 +807,40 @@ impl ResultSet {
             return SQL_ERROR;
         };
 
+        // Decide the continuation fast path before decoding the cell. A
+        // continuation is the same column and target type, not yet consumed,
+        // with a cached whole-value encoding validated at the same
+        // `BufferLength`; it serves the next part from the cache without
+        // decoding or re-encoding the value. Every other call runs the full
+        // path below, which refreshes the cache on success. Reading the state
+        // here is side-effect free, and the consumed check still runs after
+        // `value_from_cell` below, so the malformed-cell error precedence is
+        // unchanged.
+        let read_state = self.cursor.read_state.as_ref();
+        let same_column = read_state.is_some_and(|state| state.column == column - 1);
+        let consumed = same_column && read_state.is_some_and(|state| state.consumed);
+        let fresh =
+            !same_column || !read_state.is_some_and(|state| state.target_type == target_type);
+        let continuation = !fresh
+            && !consumed
+            && read_state.is_some_and(|state| {
+                state.encoded.is_some() && state.validated_buffer_length == buffer_length
+            });
+        if continuation {
+            // SAFETY: forwarded from the caller; the same character-target
+            // buffer contract as the full path.
+            return unsafe {
+                write_character(
+                    &mut self.cursor,
+                    diags,
+                    target_value,
+                    buffer_length,
+                    length_or_indicator,
+                    false,
+                )
+            };
+        }
+
         let value = match value_from_cell(column_metadata, cell) {
             Ok(value) => value,
             Err(error) => {
@@ -790,14 +853,10 @@ impl ResultSet {
         // one with a different C target: once all data for a column has been
         // returned, the reference says SQL_NO_DATA for all calls after the
         // first. A NULL cell consumes the column on its first read.
-        let read_state = self.cursor.read_state.as_ref();
-        let same_column = read_state.is_some_and(|state| state.column == column - 1);
-        if same_column && read_state.is_some_and(|state| state.consumed) {
+        if consumed {
             diags.record_return(SQL_NO_DATA);
             return SQL_NO_DATA;
         }
-        let fresh =
-            !same_column || !read_state.is_some_and(|state| state.target_type == target_type);
 
         if value == SqlValue::Null {
             if length_or_indicator.is_null() {
@@ -811,10 +870,8 @@ impl ResultSet {
             // is non-null.
             unsafe { *length_or_indicator = SQL_NULL_DATA };
             self.cursor.read_state = Some(ReadState {
-                column: column - 1,
-                target_type,
-                offset: 0,
                 consumed: true,
+                ..ReadState::new(column - 1, target_type)
             });
             return SQL_SUCCESS;
         }
@@ -828,12 +885,7 @@ impl ResultSet {
         };
 
         if fresh {
-            self.cursor.read_state = Some(ReadState {
-                column: column - 1,
-                target_type,
-                offset: 0,
-                consumed: false,
-            });
+            self.cursor.read_state = Some(ReadState::new(column - 1, target_type));
         }
 
         match conversion.data {
@@ -877,6 +929,14 @@ impl ResultSet {
                 }
             }
             TargetData::Char(text) => {
+                // Cache the whole encoded value so a continuation at the same
+                // `BufferLength` slices it instead of re-encoding.
+                if let Some(state) = self.cursor.read_state.as_mut() {
+                    state.encoded = Some(encode_ansi(&text));
+                    state.warning = conversion.warning;
+                    state.validated_buffer_length = buffer_length;
+                    state.unit = 1;
+                }
                 // SAFETY: the caller guarantees the character target is writable
                 // for `buffer_length` bytes.
                 unsafe {
@@ -886,17 +946,22 @@ impl ResultSet {
                         target_value,
                         buffer_length,
                         length_or_indicator,
-                        encode_ansi(&text),
-                        1,
-                        conversion.warning,
                         fresh,
                     )
                 }
             }
             TargetData::Wchar(text) => {
-                let mut bytes = Vec::with_capacity(text.len() * 2);
+                // Cache the whole UTF-16LE value so a continuation at the same
+                // `BufferLength` slices it instead of re-encoding.
+                let mut encoded = Vec::with_capacity(text.len() * 2);
                 for unit in text.encode_utf16() {
-                    bytes.extend_from_slice(&unit.to_le_bytes());
+                    encoded.extend_from_slice(&unit.to_le_bytes());
+                }
+                if let Some(state) = self.cursor.read_state.as_mut() {
+                    state.encoded = Some(encoded);
+                    state.warning = conversion.warning;
+                    state.validated_buffer_length = buffer_length;
+                    state.unit = 2;
                 }
                 // SAFETY: as above, with UTF-16LE units.
                 unsafe {
@@ -906,9 +971,6 @@ impl ResultSet {
                         target_value,
                         buffer_length,
                         length_or_indicator,
-                        bytes,
-                        2,
-                        conversion.warning,
                         fresh,
                     )
                 }
@@ -989,10 +1051,8 @@ impl ResultSet {
             // SAFETY: the caller supplies a writable SQLLEN when non-null.
             unsafe { *length_or_indicator = SQL_NULL_DATA };
             self.cursor.read_state = Some(ReadState {
-                column: BOOKMARK_COLUMN,
-                target_type,
-                offset: 0,
                 consumed: true,
+                ..ReadState::new(BOOKMARK_COLUMN, target_type)
             });
             return SQL_SUCCESS;
         }
@@ -1000,12 +1060,7 @@ impl ResultSet {
         match mode {
             BookmarkMode::Variable => {
                 if fresh {
-                    self.cursor.read_state = Some(ReadState {
-                        column: BOOKMARK_COLUMN,
-                        target_type,
-                        offset: 0,
-                        consumed: false,
-                    });
+                    self.cursor.read_state = Some(ReadState::new(BOOKMARK_COLUMN, target_type));
                 }
                 // SAFETY: forwarded from the caller, with the variable-bookmark
                 // buffer contract.
@@ -1038,10 +1093,9 @@ impl ResultSet {
                     unsafe { *length_or_indicator = bytes.len() as SQLLEN };
                 }
                 self.cursor.read_state = Some(ReadState {
-                    column: BOOKMARK_COLUMN,
-                    target_type,
                     offset: bytes.len(),
                     consumed: true,
+                    ..ReadState::new(BOOKMARK_COLUMN, target_type)
                 });
                 SQL_SUCCESS
             }
@@ -1529,6 +1583,10 @@ unsafe fn write_bound_character(
 /// Copy the next part of an encoded character target and report its
 /// indicator, truncation warning, and consumption.
 ///
+/// The whole encoded value and the conversion warning are read from the read
+/// state's cache; a continuation slices it rather than receiving an owned
+/// copy.
+///
 /// For a `SQL_C_CHAR` target (`unit` 1), the copy stops on a whole-character
 /// boundary in the active ANSI code page: a two-byte character that does not
 /// fit in `BufferLength - 1` bytes is held for the next call. On a single-byte
@@ -1538,21 +1596,23 @@ unsafe fn write_bound_character(
 /// after the high surrogate of a non-BMP code point backs off that unit so the
 /// pair stays whole for the next call; the indicator and `01004` rule still
 /// describe the bytes remaining at the start of the call.
-#[allow(clippy::too_many_arguments)]
 unsafe fn write_character(
     cursor: &mut Cursor,
     diags: &DiagSink,
     target_value: SQLPOINTER,
     buffer_length: SQLLEN,
     length_or_indicator: *mut SQLLEN,
-    encoded: Vec<u8>,
-    unit: usize,
-    warning: Option<&'static str>,
     fresh: bool,
 ) -> SQLRETURN {
     let Some(state) = cursor.read_state.as_mut() else {
         // The caller always installs the state before dispatching here.
         diags.set("HY000", 0, "Internal error: no SQLGetData read state");
+        return SQL_ERROR;
+    };
+    let unit = state.unit;
+    let warning = state.warning;
+    let Some(encoded) = state.encoded.as_deref() else {
+        diags.set("HY000", 0, "Internal error: no cached character value");
         return SQL_ERROR;
     };
     if state.offset > encoded.len() {
@@ -1576,7 +1636,7 @@ unsafe fn write_character(
     let mut copied = if unit == 1 {
         // ANSI part reads stop on an active-code-page character boundary; on a
         // single-byte code page this is the plain byte prefix.
-        ansi_part_boundary(&encoded, offset, capacity_bytes, is_ansi_lead_byte)
+        ansi_part_boundary(encoded, offset, capacity_bytes, is_ansi_lead_byte)
     } else {
         capacity_bytes.min(remaining)
     };
@@ -1861,6 +1921,10 @@ mod tests {
             target_type: 1,
             offset: 3,
             consumed: false,
+            encoded: None,
+            warning: None,
+            validated_buffer_length: 0,
+            unit: 0,
         }
     }
 

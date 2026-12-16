@@ -23,6 +23,8 @@ const DECIMAL_QUERY: &[u8] = b"select credit_limit from customers order by custo
 const RATING_QUERY: &[u8] = b"select rating from customers order by customer_id\0";
 const ACTIVE_QUERY: &[u8] = b"select active from customers order by customer_id\0";
 const COUNTRY_QUERY: &[u8] = b"select country from customers order by customer_id\0";
+const NAME_COUNTRY_QUERY: &[u8] = b"select customer_id, name, country, created_at, credit_limit, \
+     active, rating from customers order by customer_id\0";
 const CREATED_AT_QUERY: &[u8] = b"select created_at from customers order by customer_id\0";
 const NULL_QUERY: &[u8] = b"select cast(null as int) as nullable_value\0";
 const NO_RESULT_QUERY: &[u8] =
@@ -692,6 +694,121 @@ fn statement_get_data_cursor_state_without_a_result_set() {
         "24000",
         "close cursor on a non-query",
     );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+/// A continuation that changes `BufferLength` re-runs the whole-part
+/// conversion check, so the encoded-value cache does not bypass `22003`.
+#[test]
+fn statement_get_data_continuation_revalidates_a_changed_buffer_length() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    // A 6-byte buffer returns the whole part that fits ("5000.") and reports
+    // the 7 bytes available at the start of the call.
+    positioned(stmt, DECIMAL_QUERY);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 6);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "decimal part read");
+    assert_eq!(text.as_deref(), Some("5000."));
+    assert_eq!(indicator, Some(7));
+
+    // The next call changes BufferLength, so the conversion re-runs: a 4-byte
+    // buffer cannot hold the four whole digits, and the cached bytes do not
+    // suppress the whole-part check.
+    let (return_code, _, _) = get_data(stmt, 1, SQL_C_CHAR, 4);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22003", "shrinking buffer");
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+/// A target-type change mid-part starts the read over for the new target.
+#[test]
+fn statement_get_data_target_type_change_restarts_a_part_read() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    // Part of "Alice" as ANSI, reporting 5 bytes remaining.
+    positioned(stmt, NAME_QUERY);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 3);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "ANSI part read");
+    assert_eq!(text.as_deref(), Some("Al"));
+    assert_eq!(indicator, Some(5));
+
+    // SQL_C_WCHAR is a different target type, so the read starts at offset 0
+    // and reports the whole UTF-16LE value's byte length.
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_WCHAR, 4);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "wide part read");
+    assert_eq!(indicator, 10);
+    assert_eq!(&bytes[..4], [b'A', 0, 0, 0]);
+
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_WCHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(indicator, 8);
+    assert_eq!(&bytes[..8], utf16("lice").as_slice());
+    assert_eq!(&bytes[8..10], [0, 0]);
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+/// A column change mid-part starts the read over from offset 0.
+#[test]
+fn statement_get_data_column_change_restarts_a_part_read() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    positioned(stmt, NAME_COUNTRY_QUERY);
+
+    // Read column 2 ("Alice") partially.
+    let (return_code, text, indicator) = get_data(stmt, 2, SQL_C_CHAR, 3);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "column 2 part read");
+    assert_eq!(text.as_deref(), Some("Al"));
+    assert_eq!(indicator, Some(5));
+
+    // Read column 3 ("US") fully; a different column starts over.
+    let (return_code, text, indicator) = get_data(stmt, 3, SQL_C_CHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("US"));
+    assert_eq!(indicator, Some(2));
+
+    // Returning to column 2 restarts it from offset 0, not the earlier part.
+    let (return_code, text, indicator) = get_data(stmt, 2, SQL_C_CHAR, 3);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "column 2 restart");
+    assert_eq!(text.as_deref(), Some("Al"));
+    assert_eq!(indicator, Some(5));
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
