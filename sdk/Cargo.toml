@@ -63,6 +63,9 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# The frozen three-block stdin parser, so the launch framing test proves the
+# host produces exactly the payload the server SDK accepts.
+flex-odbc-server = { path = "../crates/flex-odbc-server" }
 rcgen = "0.14"
 tempfile.workspace = true
 tokio = { workspace = true, features = [

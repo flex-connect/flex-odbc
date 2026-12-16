@@ -174,13 +174,7 @@ fn launch_readiness_timeout_fails_allocation() {
         // The host substitutes `{port}` in the port-file path too, but the
         // mock binds the fixed port and the assertion only watches that port.
         let port_file = fixture.dir().join("readiness-{port}.txt");
-        let args = launch_args_for(
-            fixture.server_certificate().expect("certificate"),
-            fixture.server_key().expect("key"),
-            fixture.token_path().expect("token"),
-            &format!("127.0.0.1:{fixed}"),
-            &port_file,
-        );
+        let args = launch_args_for(&format!("127.0.0.1:{fixed}"), &port_file);
         fixture.set_launch_args(&args);
         fixture.set_timeouts(1000, 0);
 
@@ -208,14 +202,10 @@ fn launch_readiness_timeout_fails_allocation() {
 #[test]
 fn launch_early_exit_fails_allocation_promptly() {
     let fixture = launch_fixture();
-    let missing = fixture.dir().join("missing.pem");
-    let args = launch_args_for(
-        &missing,
-        &missing,
-        fixture.token_path().expect("token"),
-        "127.0.0.1:{port}",
-        fixture.bind_port_file(),
-    );
+    // The mock reads and accepts the host material, then exits before binding.
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_MODE", "close");
+    let args = launch_args_for("127.0.0.1:{port}", fixture.bind_port_file());
     fixture.set_launch_args(&args);
     fixture.set_timeouts(30_000, 0);
     let library = open_library();
@@ -296,9 +286,10 @@ fn launch_idle_stop_after_last_disconnect() {
 }
 
 #[test]
-fn launch_connected_but_idle_holds_channel_and_process() {
+fn launch_connected_but_idle_holds_the_process() {
     let fixture = launch_fixture();
-    fixture.set("TransportIdleTimeoutMs", "1000");
+    // `TransportIdleTimeoutMs` is unread in launch mode: the process idle stop
+    // bounds the child instead of the channel idle close.
     fixture.set_timeouts(10_000, 800);
     let library = open_library();
 
@@ -316,7 +307,7 @@ fn launch_connected_but_idle_holds_channel_and_process() {
     assert_eq!(
         exec_direct(&library, stmt, "SELECT 1"),
         SQL_SUCCESS,
-        "the connection still executes after the channel idle close"
+        "the connection still executes while the process is held"
     );
     assert_eq!(free(&library, SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
 
@@ -484,7 +475,6 @@ fn launch_crash_is_not_respawned_under_the_environment() {
 #[test]
 fn launch_zero_idle_timeout_keeps_the_child() {
     let fixture = launch_fixture();
-    fixture.set("TransportIdleTimeoutMs", "500");
     fixture.set_timeouts(10_000, 0);
     let library = open_library();
 
@@ -504,38 +494,108 @@ fn launch_zero_idle_timeout_keeps_the_child() {
 }
 
 #[test]
-fn launch_ignores_a_configured_endpoint() {
-    for endpoint in ["https://203.0.113.10:443", "not an endpoint"] {
-        let fixture = launch_fixture();
-        fixture.set("TransportEndpoint", endpoint);
-        let library = open_library();
-        let handles = alloc_pair(&library);
-        assert_eq!(
-            sql_connect(&library, handles.dbc, "user", "password"),
-            SQL_SUCCESS,
-            "{endpoint} is ignored"
-        );
-        let ports = wait_for_bound_ports(fixture.bind_port_file(), 1, Duration::from_secs(15))
-            .expect("the launched sidecar reports its port");
-        assert!(
-            port_is_open(ports[0]),
-            "{endpoint} is never dialed; the chosen port is"
-        );
-        free_pair(&library, &handles);
-    }
-}
-
-#[test]
-fn launch_default_verification_name_is_the_dial_host() {
+fn launch_ignores_operator_transport_configuration() {
     let fixture = launch_fixture();
-    fixture.set("TransportTlsServerName", "");
+    // Launch mode reads none of these values, so even unusable ones must not
+    // fail the load or the connect.
+    fixture.set("TransportEndpoint", "not an endpoint");
+    fixture.set("TransportTlsServerName", "not a valid name!");
+    fixture.set("TransportTlsCert", r"C:\missing\client.pem");
+    fixture.set("TransportTlsKey", r"C:\missing\client.key");
+    fixture.set("TransportTokenFile", r"C:\missing\token");
+    fixture.set("TransportIdleTimeoutMs", "not-a-number");
     let library = open_library();
 
     let handles = alloc_pair(&library);
     assert_eq!(
         sql_connect(&library, handles.dbc, "user", "password"),
         SQL_SUCCESS,
-        "the minted certificate is valid for 127.0.0.1"
+        "the launch key ignores every operator transport value"
     );
+    let ports = wait_for_bound_ports(fixture.bind_port_file(), 1, Duration::from_secs(15))
+        .expect("the launched sidecar reports its port");
+    assert!(port_is_open(ports[0]), "the chosen port is dialed");
     free_pair(&library, &handles);
+}
+
+#[test]
+fn launch_success_leaves_no_material_file() {
+    let fixture = launch_fixture();
+    // A fresh `LOCALAPPDATA` proves the host creates no state directory.
+    let local = tempfile::tempdir().expect("tempdir");
+    let env_guard = EnvGuard::new();
+    env_guard.set("LOCALAPPDATA", &local.path().display().to_string());
+    let library = open_library();
+
+    let handles = alloc_pair(&library);
+    assert_eq!(
+        sql_connect(&library, handles.dbc, "user", "password"),
+        SQL_SUCCESS
+    );
+    wait_for_bound_ports(fixture.bind_port_file(), 1, Duration::from_secs(15))
+        .expect("the launched sidecar reports its port");
+
+    // The fixture owns only the bind-port file; the host mints the material in
+    // memory and writes no file.
+    let mut names: Vec<String> = std::fs::read_dir(fixture.dir())
+        .expect("list the fixture directory")
+        .map(|entry| {
+            entry
+                .expect("directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec!["bound-ports.txt".to_owned()],
+        "no material file is written to the fixture directory"
+    );
+    assert!(
+        std::fs::read_dir(local.path())
+            .expect("list the state directory")
+            .next()
+            .is_none(),
+        "the host creates no state directory"
+    );
+
+    free_pair(&library, &handles);
+}
+
+#[test]
+fn launch_impostor_listener_is_rejected_without_fallback() {
+    let fixture = launch_fixture();
+    fixture.set_timeouts(20_000, 0);
+    // The mock serves a freshly minted certificate instead of the host's
+    // material, so the host's pin rejects every attempt.
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_IGNORE_LAUNCH_MATERIAL", "1");
+    let library = open_library();
+
+    let started = Instant::now();
+    let (return_code, env) = alloc(&library, SQL_HANDLE_ENV, std::ptr::null_mut());
+    let elapsed = started.elapsed();
+    assert_eq!(
+        return_code, SQL_ERROR,
+        "the pinned handshake never succeeds"
+    );
+    assert!(env.is_null(), "no environment handle is returned");
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "the attempt cap bounds the failure: {elapsed:?}"
+    );
+
+    // A pin mismatch is a failed attempt: the host respawns on a new port
+    // rather than accepting the impostor or falling back to the system store.
+    let ports = wait_for_bound_ports(fixture.bind_port_file(), 2, Duration::from_secs(15))
+        .expect("the host respawned after the pin mismatch");
+    assert!(ports.len() >= 2, "{ports:?}");
+    for port in &ports {
+        assert!(
+            wait_for_port(*port, false, Duration::from_secs(10)),
+            "the rejected child {port} is terminated"
+        );
+    }
 }

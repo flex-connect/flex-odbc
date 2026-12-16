@@ -22,7 +22,7 @@ use windows_sys::Win32::System::Registry::{
 };
 
 use crate::EnvGuard;
-use crate::grpc_fixture::{GrpcForwarder, Material, Paths, write_material};
+use crate::grpc_fixture::GrpcForwarder;
 use crate::test_trust::{DLL_ENV, DllTrustRootsGuard};
 
 /// The test/deployment registry-base override, relative to `HKCU`.
@@ -163,9 +163,10 @@ pub fn registry_value_name(property: &str) -> Option<&'static str> {
     })
 }
 
-/// The launch-argument template: the fixture substitutes `{cert}`, `{key}`,
-/// `{token}`, and `{port_file}`; the host substitutes `{port}`.
-pub const LAUNCH_ARGS_TEMPLATE: &str = "--tls-cert \"{cert}\" --tls-key \"{key}\" --bind 127.0.0.1:{port} --token-file \"{token}\" --bind-port-file \"{port_file}\"";
+/// The launch-argument template: the fixture substitutes `{port_file}` and the
+/// host substitutes `{port}` and appends `--launch-material-stdin`. The
+/// template names no material file: launch mode mints its own.
+pub const LAUNCH_ARGS_TEMPLATE: &str = "--bind 127.0.0.1:{port} --bind-port-file \"{port_file}\"";
 
 /// A free loopback TCP port: bind `127.0.0.1:0`, read the port, and release it.
 pub fn free_loopback_port() -> u16 {
@@ -176,24 +177,14 @@ pub fn free_loopback_port() -> u16 {
         .port()
 }
 
-/// A sidecar launch-argument string for concrete material, with every path
-/// quoted. `bind` is inserted after `--bind`: the standard case passes
+/// A sidecar launch-argument string for the mock, with every path quoted.
+/// `bind` is inserted after `--bind`: the standard case passes
 /// `127.0.0.1:{port}` (the host substitutes `{port}`), and the readiness case
-/// passes a fixed address. Any `{port}` in `port_file` stays literal.
-pub fn launch_args_for(
-    cert: &Path,
-    key: &Path,
-    token: &Path,
-    bind: &str,
-    port_file: &Path,
-) -> String {
-    format!(
-        "--tls-cert \"{}\" --tls-key \"{}\" --bind {bind} --token-file \"{}\" --bind-port-file \"{}\"",
-        cert.display(),
-        key.display(),
-        token.display(),
-        port_file.display()
-    )
+/// passes a fixed address. Any `{port}` in `port_file` stays literal. The
+/// template names no material file; the host mints the material and appends
+/// `--launch-material-stdin`.
+pub fn launch_args_for(bind: &str, port_file: &Path) -> String {
+    format!("--bind {bind} --bind-port-file \"{}\"", port_file.display())
 }
 
 /// Parse the complete non-empty lines of a bind-port file as decimal ports.
@@ -244,19 +235,13 @@ pub fn wait_for_port(port: u16, open: bool, timeout: Duration) -> bool {
     }
 }
 
-fn substitute_launch_args(template: &str, paths: &Paths, port_file: &Path) -> String {
-    template
-        .replace("{cert}", &paths.cert.display().to_string())
-        .replace("{key}", &paths.key.display().to_string())
-        .replace("{token}", &paths.token.display().to_string())
-        .replace("{port_file}", &port_file.display().to_string())
+fn substitute_launch_args(template: &str, port_file: &Path) -> String {
+    template.replace("{port_file}", &port_file.display().to_string())
 }
 
-/// The launch-mode material a fixture owns. It starts no child.
+/// The launch-mode fixture state. The host mints the material at each spawn,
+/// so the fixture owns only the port file. It starts no child.
 struct LaunchFixture {
-    cert: PathBuf,
-    key: PathBuf,
-    token: PathBuf,
     bind_port_file: PathBuf,
 }
 
@@ -353,42 +338,24 @@ impl DriverConfigFixture {
 
     /// A base whose `flex-odbc` key launches `executable` on demand.
     ///
-    /// The fixture mints the server material, creates a bind-port file, and
-    /// writes the launch values. `launch_args` may contain `{cert}`, `{key}`,
-    /// `{token}`, and `{port_file}`; the fixture substitutes those and leaves
-    /// `{port}` for the host. It writes no `TransportEndpoint` and starts no
-    /// child: the host chooses the port and spawns at environment allocation.
+    /// The host mints the authentication material at each spawn, so the fixture
+    /// writes only `ProtocolType` and the launch values: no `TransportEndpoint`,
+    /// no TLS value, no token file, no trust root, and no state directory.
+    /// `launch_args` may contain `{port_file}`; the fixture substitutes it and
+    /// leaves `{port}` for the host, which also appends
+    /// `--launch-material-stdin`. It starts no child: the host chooses the port
+    /// and spawns at environment allocation.
     pub fn launch_mode(executable: &Path, launch_args: &str) -> Self {
         let mut fixture = Self::new();
-        let material = Material::generate();
-        let paths = write_material(fixture.dir(), &material)
-            .unwrap_or_else(|error| panic!("launch fixture material: {error}"));
         let bind_port_file = fixture.dir().join("bound-ports.txt");
         std::fs::File::create(&bind_port_file).expect("create the bind-port file");
-        let args = substitute_launch_args(launch_args, &paths, &bind_port_file);
-        let trust_roots = match std::env::var_os(DLL_ENV) {
-            Some(_) => {
-                let pem = std::fs::read(&paths.cert)
-                    .unwrap_or_else(|error| panic!("read the launch certificate: {error}"));
-                Some(
-                    DllTrustRootsGuard::for_environment(&pem)
-                        .unwrap_or_else(|error| panic!("launch fixture: {error}")),
-                )
-            }
-            None => None,
-        };
+        let args = substitute_launch_args(launch_args, &bind_port_file);
         fixture.set("ProtocolType", "protobuf");
-        fixture.set("TransportTlsServerName", "localhost");
-        fixture.set("TransportTokenFile", &paths.token.display().to_string());
         fixture.set("SidecarLaunch", &executable.display().to_string());
         fixture.set("SidecarLaunchArgs", &args);
-        fixture.launch = Some(LaunchFixture {
-            cert: paths.cert,
-            key: paths.key,
-            token: paths.token,
-            bind_port_file,
-        });
-        fixture.trust_roots = trust_roots;
+        fixture.set("SidecarLaunchTimeoutMs", "10000");
+        fixture.set("SidecarIdleTimeoutMs", "300000");
+        fixture.launch = Some(LaunchFixture { bind_port_file });
         fixture
     }
 
@@ -513,29 +480,14 @@ impl DriverConfigFixture {
         self.dir.path()
     }
 
-    /// The minted server certificate (PEM) the fixture's forwarder or launched
-    /// sidecar presents, when this fixture started or configured one.
+    /// The server certificate (PEM) the fixture's in-process forwarder
+    /// presents, when this fixture started one. A launch-mode fixture has no
+    /// material file: the host mints the certificate and pins it.
     ///
     /// An in-process driver trusts it through the SDK's test seam; a separate
     /// DLL gets it through [`DllTrustRootsGuard`].
     pub fn server_certificate(&self) -> Option<&Path> {
-        self.grpc
-            .as_ref()
-            .map(GrpcForwarder::ca_path)
-            .or_else(|| self.launch.as_ref().map(|launch| launch.cert.as_path()))
-    }
-
-    /// The server private key (PEM) written for launch mode.
-    pub fn server_key(&self) -> Option<&Path> {
-        self.launch.as_ref().map(|launch| launch.key.as_path())
-    }
-
-    /// The bearer token file the fixture wrote, for either mode.
-    pub fn token_path(&self) -> Option<&Path> {
-        self.launch
-            .as_ref()
-            .map(|launch| launch.token.as_path())
-            .or_else(|| self.grpc.as_ref().map(GrpcForwarder::token_path))
+        self.grpc.as_ref().map(GrpcForwarder::ca_path)
     }
 
     /// The file the launched mock appends its bound port to.

@@ -806,6 +806,7 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
+            pin: None,
             launch: Some(LaunchPlan {
                 key: LaunchKey {
                     driver: driver.to_owned(),
@@ -868,11 +869,16 @@ mod tests {
         let _roots = test_roots();
         let temp = tempfile::tempdir().expect("tempdir");
         let log = temp.path().join("ports.txt");
-        let args = format!("/c echo {{port}} >> \"{}\"", log.display());
+        // The child lives past the stdin write and then exits, so every attempt
+        // fails as an early exit rather than as a stdin-write defect.
+        let args = format!(
+            "/c echo {{port}} >> \"{}\" & ping -n 2 127.0.0.1 >nul",
+            log.display()
+        );
         let plan = plan(
             "lost_port_retries_three_distinct_ports_then_fails",
             args,
-            Some(Duration::from_secs(5)),
+            Some(Duration::from_secs(10)),
         );
         let error = match acquire(&plan) {
             Ok(_) => panic!("every child exits before it is ready"),
@@ -945,12 +951,12 @@ mod tests {
             idle_timeout: None,
         }));
 
-        let (ensured, first) = entry.ensure_running(&[]).expect("the first spawn");
+        let (ensured, first, _material) = entry.ensure_running(&[]).expect("the first spawn");
         assert!(matches!(ensured, Ensured::Spawned));
         wait_for_lines(&log, 1, Duration::from_secs(5));
 
         entry.fail_launch();
-        let (ensured, second) = entry.ensure_running(&[]).expect("the relaunch");
+        let (ensured, second, _material) = entry.ensure_running(&[]).expect("the relaunch");
         assert!(matches!(ensured, Ensured::Spawned));
         let lines = wait_for_lines(&log, 2, Duration::from_secs(5));
         assert_eq!(lines.len(), 2);
@@ -965,12 +971,198 @@ mod tests {
         let port = listener.local_addr().expect("local address").port();
         let base = plan("endpoint_accepts_uses_the_dial_port", String::new(), None);
         assert_eq!(base.port, 0);
-        let dial = base.for_launch_dial(port);
+        let dial = base.for_launch_dial(
+            port,
+            crate::secret::Secret::new("dial-token".to_owned()),
+            crate::transport::LaunchPin::new([1_u8; 32]),
+        );
         assert!(endpoint_accepts(&dial), "the dial clone names the listener");
         assert!(
             !endpoint_accepts(&base),
             "the placeholder port is not dialed"
         );
         drop(listener);
+    }
+
+    /// Host-minted launch material (ADR 0021 decision 9).
+    mod owned_material {
+        use super::*;
+        use std::sync::Arc;
+
+        use rustls::client::danger::ServerCertVerifier;
+        use rustls_pki_types::pem::PemObject;
+        use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+
+        fn leaf(material: &LaunchMaterial) -> CertificateDer<'static> {
+            CertificateDer::from_pem_slice(material.cert_pem().expose())
+                .expect("the minted certificate is PEM")
+        }
+
+        /// A child that stays alive past the material write without reading it.
+        fn lingering_args() -> String {
+            "/c ping -n 30 127.0.0.1 >nul".to_owned()
+        }
+
+        fn entry() -> Arc<Entry> {
+            Arc::new(Entry::new(LaunchSpec {
+                executable: cmd(),
+                args: Some(lingering_args()),
+                launch_timeout: None,
+                idle_timeout: None,
+            }))
+        }
+
+        #[test]
+        fn mint_produces_a_self_signed_loopback_leaf() {
+            let material = LaunchMaterial::mint().expect("mint the launch material");
+            let leaf = leaf(&material);
+
+            // Self-signed and valid for the loopback IP: the leaf verifies as
+            // its own root for 127.0.0.1, which also proves the SAN.
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(leaf.clone()).expect("the minted leaf is a root");
+            let verifier = rustls::client::WebPkiServerVerifier::builder(Arc::new(roots))
+                .build()
+                .expect("build the verifier");
+            let name =
+                ServerName::IpAddress(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST).into());
+            verifier
+                .verify_server_cert(&leaf, &[], &name, &[], UnixTime::now())
+                .expect("the minted leaf is valid for IP 127.0.0.1");
+
+            // The private key matches the leaf certificate.
+            let parsed =
+                rustls::server::ParsedCertificate::try_from(&leaf).expect("the minted leaf parses");
+            let key = PrivateKeyDer::from_pem_slice(material.key_pem().expose())
+                .expect("the minted key is unencrypted PEM");
+            let signing = rustls::crypto::ring::sign::any_supported_type(&key)
+                .expect("a supported signing key");
+            let public = signing.public_key().expect("the key has a public key");
+            assert_eq!(
+                parsed.subject_public_key_info().as_ref(),
+                public.as_ref(),
+                "the private key matches the leaf certificate"
+            );
+        }
+
+        #[test]
+        fn frame_is_three_length_prefixed_blocks_in_order() {
+            let material = LaunchMaterial::mint().expect("mint the launch material");
+            let framed = material.frame();
+            let bytes = framed.expose();
+
+            let mut offset = 0;
+            let mut blocks: Vec<&[u8]> = Vec::new();
+            for _ in 0..3 {
+                assert!(
+                    bytes.len() >= offset + 4,
+                    "a 4-byte length prefix is present"
+                );
+                let len = u32::from_le_bytes(
+                    bytes[offset..offset + 4]
+                        .try_into()
+                        .expect("a 4-byte little-endian prefix"),
+                ) as usize;
+                assert!(len > 0, "no block is empty");
+                offset += 4;
+                assert!(bytes.len() >= offset + len, "the block body is present");
+                blocks.push(&bytes[offset..offset + len]);
+                offset += len;
+            }
+            assert_eq!(offset, bytes.len(), "no trailing bytes");
+
+            assert!(
+                blocks[0].starts_with(b"-----BEGIN CERTIFICATE-----"),
+                "the first block is the certificate PEM"
+            );
+            assert!(
+                blocks[1].starts_with(b"-----BEGIN PRIVATE KEY-----"),
+                "the second block is the PKCS#8 key PEM"
+            );
+            assert_eq!(
+                blocks[2],
+                material.token().expose().as_bytes(),
+                "the third block is the token"
+            );
+
+            // The frozen sidecar parser accepts exactly this payload.
+            let parsed = flex_odbc_server::LaunchMaterial::parse(bytes)
+                .expect("the frozen parser accepts the host payload");
+            assert_eq!(
+                parsed.token.expose(),
+                material.token().expose().as_str(),
+                "the parsed token is the minted token"
+            );
+        }
+
+        #[test]
+        fn spki_pin_is_32_bytes_and_differs_between_mints() {
+            let first = LaunchMaterial::mint().expect("first mint");
+            let second = LaunchMaterial::mint().expect("second mint");
+            assert_eq!(first.spki_sha256().len(), 32);
+            assert_eq!(second.spki_sha256().len(), 32);
+            assert_ne!(
+                first.spki_sha256(),
+                second.spki_sha256(),
+                "every mint has its own key"
+            );
+            assert_ne!(
+                first.token().expose(),
+                second.token().expose(),
+                "every mint has its own token"
+            );
+        }
+
+        #[test]
+        fn relaunch_mints_fresh_material() {
+            let entry = entry();
+            let (_, first_port, first) = entry.ensure_running(&[]).expect("the first spawn");
+            entry.fail_launch();
+            let (_, second_port, second) = entry.ensure_running(&[]).expect("the relaunch");
+            entry.fail_launch();
+
+            assert_ne!(first_port, second_port, "a relaunch draws a new port");
+            assert_ne!(
+                first.token().expose(),
+                second.token().expose(),
+                "a relaunch mints a fresh token"
+            );
+            assert_ne!(
+                first.spki_sha256(),
+                second.spki_sha256(),
+                "a relaunch mints a fresh certificate"
+            );
+        }
+
+        #[test]
+        fn pin_accepts_the_matching_leaf_and_rejects_another() {
+            let first = LaunchMaterial::mint().expect("first mint");
+            let second = LaunchMaterial::mint().expect("second mint");
+            let pin = first.pin();
+            assert!(
+                pin.accepts_leaf(&leaf(&first)),
+                "the pin accepts the leaf it was minted from"
+            );
+            assert!(
+                !pin.accepts_leaf(&leaf(&second)),
+                "the pin rejects another child's leaf"
+            );
+            assert_eq!(pin.spki_sha256(), first.spki_sha256());
+        }
+
+        #[test]
+        fn pin_records_a_mismatch() {
+            let first = LaunchMaterial::mint().expect("first mint");
+            let second = LaunchMaterial::mint().expect("second mint");
+            let pin = first.pin();
+            assert!(!pin.recorded_mismatch());
+            assert!(pin.accepts_leaf(&leaf(&first)));
+            assert!(!pin.recorded_mismatch(), "a match records nothing");
+            assert!(!pin.accepts_leaf(&leaf(&second)));
+            assert!(
+                pin.recorded_mismatch(),
+                "the verifier's clone shares the record, so the launcher can respawn"
+            );
+        }
     }
 }

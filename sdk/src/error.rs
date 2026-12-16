@@ -370,11 +370,11 @@ mod tests {
             ConfigError::InvalidServerName {
                 value: "bad name".to_owned(),
             },
-            ConfigError::LoopbackCredentialRequired {
+            ConfigError::CredentialRequired {
                 endpoint: "https://127.0.0.1".to_owned(),
             },
-            ConfigError::RemoteMutualTlsRequired {
-                endpoint: "https://example.com".to_owned(),
+            ConfigError::LaunchMaterial {
+                reason: "the certificate could not be generated".to_owned(),
             },
             ConfigError::UnreadableMaterial {
                 path: PathBuf::from(r"C:\missing\ca.pem"),

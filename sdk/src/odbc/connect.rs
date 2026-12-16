@@ -1165,6 +1165,7 @@ mod tests {
                 token: None,
                 token_property: None,
                 idle_timeout: None,
+                pin: None,
                 launch: None,
             };
             env.install_sidecar(Arc::new(sidecar), plan, next_request_id);

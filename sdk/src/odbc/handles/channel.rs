@@ -482,6 +482,7 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout,
+            pin: None,
             launch: None,
         }
     }
