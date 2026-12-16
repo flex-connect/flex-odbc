@@ -20,6 +20,9 @@
     `-Target java/h2` exports `FLEX_ODBC_SAMPLE_DATA` (default
     `<RepoRoot>/test-data`). `-Target local` exports nothing.
 
+    `-ScanRows N` (mock only) bounds the mock scan instead of the tool's
+    1000000-row default; it is passed through as `--scan-rows`.
+
     The privileged HKLM/HKCU registration, its cleanup, and the survivor check
     live in `scripts/dm-provisioning.ps1`, shared with `scripts/test-dm.ps1`.
 #>
@@ -30,6 +33,7 @@ param(
     [string]$Out,
     [int]$Iterations = 30,
     [int]$Warmup = 5,
+    [int]$ScanRows,
     [string]$Target = "local",
     [string]$Sidecar = "java -jar samples/java-sample/target/java-sidecar.jar",
     [string]$SampleData,
@@ -106,6 +110,14 @@ if ($Iterations -lt 1) {
 if ($Warmup -lt 0) {
     Write-UsageError "-Warmup must be at least 0"
 }
+if ($PSBoundParameters.ContainsKey("ScanRows")) {
+    if ($Target -ne "mock") {
+        Write-UsageError "-ScanRows is valid only with -Target mock"
+    }
+    if ($ScanRows -lt 1) {
+        Write-UsageError "-ScanRows must be at least 1"
+    }
+}
 if ($Target -eq "java/h2" -and [string]::IsNullOrWhiteSpace($Sidecar)) {
     Write-UsageError "-Sidecar must not be empty for -Target java/h2"
 }
@@ -176,6 +188,7 @@ if ($Target -eq "local") {
 elseif ($Target -eq "mock") {
     $arguments += @('--target', 'mock')
     if ($Dm) { $arguments += @('--dm', '--dsn', $Dsn) } else { $arguments += '--library' }
+    if ($PSBoundParameters.ContainsKey("ScanRows")) { $arguments += @('--scan-rows', "$ScanRows") }
 }
 else {
     $env:FLEX_ODBC_SAMPLE_DATA = $SampleData

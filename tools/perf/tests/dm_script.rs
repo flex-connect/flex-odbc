@@ -54,10 +54,15 @@ fn perf_script_validation() {
     assert_usage_error(&["-Enforce"], "-Enforce");
     assert_usage_error(&["-Iterations", "0"], "-Iterations");
     assert_usage_error(&["-Warmup", "-1"], "-Warmup");
+    assert_usage_error(&["-ScanRows", "5"], "-ScanRows");
+    assert_usage_error(&["-Target", "mock", "-ScanRows", "0"], "-ScanRows");
     assert_usage_error(&["-Target", "bogus"], "-Target");
     assert_usage_error(&["-Target", "java/h2", "-Sidecar", ""], "-Sidecar");
 
     // A plain mock run is report-only, unprivileged, and names the linked SDK.
+    // Two 100-row pages exercise the paged scan without the tool's default
+    // 1,000,000-row scan, which the scan phases run regardless of -Iterations
+    // and -Warmup.
     let directory = tempfile::tempdir().expect("a temporary directory");
     let out = directory.path().join("mock.json");
     let output = run(&[
@@ -67,6 +72,8 @@ fn perf_script_validation() {
         "1",
         "-Warmup",
         "0",
+        "-ScanRows",
+        "200",
         "-Out",
         &out.display().to_string(),
     ]);
@@ -88,4 +95,17 @@ fn perf_script_validation() {
             .expect("a machine tag")
             .contains_key("dm_version")
     );
+
+    // The bounded scan still crosses a page boundary.
+    let phases = report["phases"].as_array().expect("a phase array");
+    let samples = |name: &str| {
+        phases
+            .iter()
+            .find(|phase| phase["name"] == name)
+            .unwrap_or_else(|| panic!("the report has {name}"))["samples"]
+            .as_u64()
+            .expect("a sample count")
+    };
+    assert_eq!(samples("mock.scan.getdata.page"), 2);
+    assert_eq!(samples("mock.scan.bindcol.page"), 2);
 }
