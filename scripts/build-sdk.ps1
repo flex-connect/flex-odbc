@@ -642,6 +642,267 @@ function Invoke-BuildSdkSelfTest {
         catch {
             Add-SelfTestResult -Results $results -Name 'drivername-validation' -Pass $false -Detail $_.Exception.Message
         }
+
+        try {
+            $detail = $null
+            foreach ($bad in @('', '   ', '--bind 127.0.0.1:8443')) {
+                if ($detail) { break }
+                $reason = Test-LaunchArguments -Arguments $bad
+                if (-not $reason) { $detail = "accepted launch args '$bad'" }
+            }
+            foreach ($good in @('--bind 127.0.0.1:{port}', '--a {port} --b {port}')) {
+                if ($detail) { break }
+                $reason = Test-LaunchArguments -Arguments $good
+                if ($reason) { $detail = "rejected '$good' ($reason)" }
+            }
+            if (-not $detail) {
+                $sidecar = Join-Path $tempRoot 'launch-sidecar.exe'
+                [IO.File]::WriteAllText($sidecar, '')
+                $resolved = Assert-LaunchExecutable -Path $sidecar
+                if ($resolved -ne $sidecar) { $detail = "Assert-LaunchExecutable returned '$resolved'" }
+            }
+            foreach ($bad in @('relative\sidecar.exe', (Join-Path $tempRoot 'missing.exe'), $tempRoot)) {
+                if ($detail) { break }
+                $accepted = $true
+                try {
+                    Assert-LaunchExecutable -Path $bad | Out-Null
+                }
+                catch {
+                    $accepted = $false
+                }
+                if ($accepted) { $detail = "accepted launch executable '$bad'" }
+            }
+            if ($detail) {
+                Add-SelfTestResult -Results $results -Name 'launch-inputs' -Pass $false -Detail $detail
+            }
+            else {
+                Add-SelfTestResult -Results $results -Name 'launch-inputs' -Pass $true
+            }
+        }
+        catch {
+            Add-SelfTestResult -Results $results -Name 'launch-inputs' -Pass $false -Detail $_.Exception.Message
+        }
+
+        try {
+            $detail = $null
+            $accepted = $true
+            try {
+                Resolve-RegistrationMode -SidecarLaunch 'C:\sidecar.exe' `
+                    -TransportEndpoint 'https://127.0.0.1:8443' -TokenFile '' -PortSupplied:$false | Out-Null
+            }
+            catch {
+                $accepted = $false
+            }
+            if ($accepted) { $detail = '-TransportEndpoint was accepted with -SidecarLaunch' }
+            if (-not $detail) {
+                $accepted = $true
+                try {
+                    Resolve-RegistrationMode -SidecarLaunch 'C:\sidecar.exe' `
+                        -TransportEndpoint '' -TokenFile '' -PortSupplied:$true | Out-Null
+                }
+                catch {
+                    $accepted = $false
+                }
+                if ($accepted) { $detail = '-Port was accepted with -SidecarLaunch' }
+            }
+            if (-not $detail) {
+                $accepted = $true
+                try {
+                    Resolve-RegistrationMode -SidecarLaunch 'C:\sidecar.exe' `
+                        -TransportEndpoint '' -TokenFile 'C:\token.txt' -PortSupplied:$false | Out-Null
+                }
+                catch {
+                    $accepted = $false
+                }
+                if ($accepted) { $detail = '-TokenFile was accepted with -SidecarLaunch' }
+            }
+            if (-not $detail) {
+                $accepted = $true
+                try {
+                    Resolve-RegistrationMode -SidecarLaunch '' `
+                        -TransportEndpoint '' -TokenFile 'C:\token.txt' -PortSupplied:$false | Out-Null
+                }
+                catch {
+                    $accepted = $false
+                }
+                if ($accepted) { $detail = '-TokenFile was accepted in local mode' }
+            }
+            if (-not $detail) {
+                $mode = (Resolve-RegistrationMode -SidecarLaunch 'C:\sidecar.exe' `
+                    -TransportEndpoint '' -TokenFile '' -PortSupplied:$false).Mode
+                if ($mode -ne 'launch') { $detail = "launch mode resolved as '$mode'" }
+            }
+            if (-not $detail) {
+                $mode = (Resolve-RegistrationMode -SidecarLaunch '' `
+                    -TransportEndpoint '' -TokenFile '' -PortSupplied:$false).Mode
+                if ($mode -ne 'local') { $detail = "local mode resolved as '$mode'" }
+            }
+            if (-not $detail) {
+                $mode = (Resolve-RegistrationMode -SidecarLaunch '' `
+                    -TransportEndpoint 'https://127.0.0.1:8443' -TokenFile 'C:\token.txt' -PortSupplied:$false).Mode
+                if ($mode -ne 'explicit') { $detail = "explicit mode resolved as '$mode'" }
+            }
+            if ($detail) {
+                Add-SelfTestResult -Results $results -Name 'launch-mode-conflicts' -Pass $false -Detail $detail
+            }
+            else {
+                Add-SelfTestResult -Results $results -Name 'launch-mode-conflicts' -Pass $true
+            }
+        }
+        catch {
+            Add-SelfTestResult -Results $results -Name 'launch-mode-conflicts' -Pass $false -Detail $_.Exception.Message
+        }
+
+        try {
+            $detail = $null
+            $valid = @(
+                @{ Text = '10000'; Expected = [uint64]10000 },
+                @{ Text = '0'; Expected = [uint64]0 },
+                @{ Text = ''; Expected = [uint64]10000 },
+                @{ Text = ' 250 '; Expected = [uint64]250 }
+            )
+            foreach ($case in $valid) {
+                if ($detail) { break }
+                $actual = ConvertTo-LaunchTimeoutMilliseconds -Text $case.Text `
+                    -Property 'SidecarLaunchTimeoutMs' -Default ([uint64]10000)
+                if ($actual -ne $case.Expected) { $detail = "'$($case.Text)' parsed as $actual" }
+            }
+            if (-not $detail) {
+                $actual = ConvertTo-LaunchTimeoutMilliseconds -Text '300000' `
+                    -Property 'SidecarIdleTimeoutMs' -Default ([uint64]300000)
+                if ($actual -ne [uint64]300000) { $detail = "the idle default parsed as $actual" }
+            }
+            foreach ($bad in @('abc', '-1', '1.5', '0x10', '18446744073709551616')) {
+                if ($detail) { break }
+                $accepted = $true
+                try {
+                    ConvertTo-LaunchTimeoutMilliseconds -Text $bad `
+                        -Property 'SidecarLaunchTimeoutMs' -Default ([uint64]10000) | Out-Null
+                }
+                catch {
+                    $accepted = $false
+                }
+                if ($accepted) { $detail = "accepted timeout '$bad'" }
+            }
+            if (-not $detail) {
+                $message = $null
+                try {
+                    ConvertTo-LaunchTimeoutMilliseconds -Text 'abc' `
+                        -Property 'SidecarIdleTimeoutMs' -Default ([uint64]300000) | Out-Null
+                }
+                catch {
+                    $message = $_.Exception.Message
+                }
+                if (-not $message -or -not $message.Contains('SidecarIdleTimeoutMs')) {
+                    $detail = 'the timeout error does not name its property'
+                }
+            }
+            if ($detail) {
+                Add-SelfTestResult -Results $results -Name 'launch-timeout-parse' -Pass $false -Detail $detail
+            }
+            else {
+                Add-SelfTestResult -Results $results -Name 'launch-timeout-parse' -Pass $true
+            }
+        }
+        catch {
+            Add-SelfTestResult -Results $results -Name 'launch-timeout-parse' -Pass $false -Detail $_.Exception.Message
+        }
+
+        try {
+            $detail = $null
+            $launchMaterial = Initialize-LocalMaterial -StateDirectory (Join-Path $tempRoot 'launch')
+            $template = '--tls-cert "{cert}" --tls-key "{key}" --token-file "{token}" --bind 127.0.0.1:{port}'
+            $expanded = Expand-LaunchArguments -Arguments $template -TokenPath $launchMaterial.TokenPath `
+                -CertPath $launchMaterial.CertPath -KeyPath $launchMaterial.KeyPath
+            $expected = '--tls-cert "' + $launchMaterial.CertPath + '" --tls-key "' + $launchMaterial.KeyPath +
+                '" --token-file "' + $launchMaterial.TokenPath + '" --bind 127.0.0.1:{port}'
+            if ($expanded -ne $expected) {
+                $detail = "substitution produced '$expanded'"
+            }
+            elseif (-not $expanded.Contains('{port}')) {
+                $detail = 'the {port} token was substituted'
+            }
+            elseif ($expanded.Contains('{cert}') -or $expanded.Contains('{key}') -or $expanded.Contains('{token}')) {
+                $detail = 'a material token survived the substitution'
+            }
+            if (-not $detail) {
+                $plain = '--bind 127.0.0.1:{port}'
+                $unchanged = Expand-LaunchArguments -Arguments $plain -TokenPath $launchMaterial.TokenPath `
+                    -CertPath $launchMaterial.CertPath -KeyPath $launchMaterial.KeyPath
+                if ($unchanged -ne $plain) { $detail = 'a template without material tokens changed' }
+            }
+            if (-not $detail) {
+                $upper = '--tls-cert "{CERT}" --bind 127.0.0.1:{port}'
+                $unchanged = Expand-LaunchArguments -Arguments $upper -TokenPath $launchMaterial.TokenPath `
+                    -CertPath $launchMaterial.CertPath -KeyPath $launchMaterial.KeyPath
+                if ($unchanged -ne $upper) { $detail = 'the substitution is not case-sensitive' }
+            }
+            if ($detail) {
+                Add-SelfTestResult -Results $results -Name 'launch-arg-substitution' -Pass $false -Detail $detail
+            }
+            else {
+                Add-SelfTestResult -Results $results -Name 'launch-arg-substitution' -Pass $true
+            }
+        }
+        catch {
+            Add-SelfTestResult -Results $results -Name 'launch-arg-substitution' -Pass $false -Detail $_.Exception.Message
+        }
+
+        try {
+            $detail = $null
+            $launchNames = @('SidecarLaunch', 'SidecarLaunchArgs', 'SidecarLaunchTimeoutMs', 'SidecarIdleTimeoutMs')
+            $plainMap = New-DriverValueMap -DriverDll 'flex_odbc.dll' -SetupDll 'flex_odbc_setup.dll' `
+                -SetupSchema 'setup-schema.json' -TlsServerName 'localhost' -TokenFile 'C:\token.txt' `
+                -TransportEndpoint 'https://127.0.0.1:8443' -SidecarLaunch '' -SidecarLaunchArgs '' `
+                -SidecarLaunchTimeoutMs ([uint64]10000) -SidecarIdleTimeoutMs ([uint64]300000)
+            foreach ($name in $launchNames) {
+                if ($detail) { break }
+                if ($plainMap.Contains($name)) { $detail = "the non-launch map contains $name" }
+            }
+            if (-not $detail -and -not $plainMap.Contains('TransportEndpoint')) {
+                $detail = 'the non-launch map lacks TransportEndpoint'
+            }
+            if (-not $detail) {
+                $removals = @(Get-DriverValueRemovals -LaunchMode:$false)
+                foreach ($name in $launchNames) {
+                    if ($detail) { break }
+                    if ($removals -notcontains $name) { $detail = "the non-launch removals lack $name" }
+                }
+            }
+            if (-not $detail) {
+                $launchMap = New-DriverValueMap -DriverDll 'flex_odbc.dll' -SetupDll 'flex_odbc_setup.dll' `
+                    -SetupSchema 'setup-schema.json' -TlsServerName 'localhost' -TokenFile 'C:\token.txt' `
+                    -TransportEndpoint '' -SidecarLaunch 'C:\sidecar.exe' `
+                    -SidecarLaunchArgs '--bind 127.0.0.1:{port}' `
+                    -SidecarLaunchTimeoutMs ([uint64]0) -SidecarIdleTimeoutMs ([uint64]300000)
+                if ($launchMap.Contains('TransportEndpoint')) { $detail = 'the launch map contains TransportEndpoint' }
+                elseif ($launchMap['ProtocolType'] -ne 'protobuf') { $detail = 'the launch map lacks ProtocolType=protobuf' }
+                elseif ($launchMap['SidecarLaunch'] -ne 'C:\sidecar.exe') { $detail = 'the launch map lacks SidecarLaunch' }
+                elseif ($launchMap['SidecarLaunchArgs'] -ne '--bind 127.0.0.1:{port}') { $detail = 'the launch map lacks SidecarLaunchArgs' }
+                elseif ($launchMap['SidecarLaunchTimeoutMs'] -ne '0') { $detail = 'the launch timeout is not the decimal text 0' }
+                elseif ($launchMap['SidecarIdleTimeoutMs'] -ne '300000') { $detail = 'the idle timeout is not the decimal text 300000' }
+                elseif ($launchMap['TransportTokenFile'] -ne 'C:\token.txt') { $detail = 'the launch map lacks TransportTokenFile' }
+            }
+            if (-not $detail) {
+                $launchRemovals = @(Get-DriverValueRemovals -LaunchMode:$true)
+                foreach ($name in $launchNames) {
+                    if ($detail) { break }
+                    if ($launchRemovals -contains $name) { $detail = "launch mode removes $name" }
+                }
+                if (-not $detail -and $launchRemovals -notcontains 'TransportEndpoint') {
+                    $detail = 'launch mode does not remove a stale TransportEndpoint'
+                }
+            }
+            if ($detail) {
+                Add-SelfTestResult -Results $results -Name 'launch-value-map' -Pass $false -Detail $detail
+            }
+            else {
+                Add-SelfTestResult -Results $results -Name 'launch-value-map' -Pass $true
+            }
+        }
+        catch {
+            Add-SelfTestResult -Results $results -Name 'launch-value-map' -Pass $false -Detail $_.Exception.Message
+        }
     }
     finally {
         if (Test-Path -LiteralPath $tempRoot) {
