@@ -15,6 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::launcher::{self, LaunchKey};
 use crate::sidecar::Sidecar;
 use crate::transport::GrpcClientPlan;
 
@@ -25,7 +26,7 @@ pub(super) enum Reopen {
     /// The channel is open; a request slot is already reserved.
     Acquired(Arc<Sidecar>),
     /// The channel was idle-closed; the caller owns the reopen.
-    Plan(GrpcClientPlan),
+    Plan(Box<GrpcClientPlan>),
     /// No reopen is possible: host-only, dead, or the environment is stopping.
     Closed,
 }
@@ -58,6 +59,8 @@ enum ChannelState {
 struct ChannelData {
     state: ChannelState,
     plan: Option<GrpcClientPlan>,
+    /// The launcher entry this channel belongs to in launch mode.
+    launch_key: Option<LaunchKey>,
     /// `Some` closes an idle channel; `None` (the value `0`) disables it.
     idle_timeout: Option<Duration>,
     /// Requests holding a reserved slot (data, cancel, or auth refresh).
@@ -67,10 +70,16 @@ struct ChannelData {
     last_complete: Instant,
     reopening: bool,
     stopping: bool,
+    /// The idle thread was halted for a process stop and must be restarted on
+    /// the next reopen.
+    idle_halted: bool,
+    /// A process idle stop reserved this idle channel; a concurrent acquire
+    /// waits until the stop takes it (IdleClosed) or releases it.
+    stop_claim: bool,
 }
 
 /// The single channel and lifecycle state of one ODBC environment.
-pub(super) struct Channel {
+pub(crate) struct Channel {
     data: Mutex<ChannelData>,
     changed: Condvar,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -82,12 +91,15 @@ impl Channel {
             data: Mutex::new(ChannelData {
                 state: ChannelState::HostOnly,
                 plan: None,
+                launch_key: None,
                 idle_timeout: None,
                 in_flight: 0,
                 connected: 0,
                 last_complete: Instant::now(),
                 reopening: false,
                 stopping: false,
+                idle_halted: false,
+                stop_claim: false,
             }),
             changed: Condvar::new(),
             thread: Mutex::new(None),
@@ -101,13 +113,17 @@ impl Channel {
     /// Install a freshly established channel and arm the idle thread.
     pub(super) fn install(self: &Arc<Self>, sidecar: Arc<Sidecar>, plan: GrpcClientPlan) {
         let idle_timeout = plan.idle_timeout;
+        let launch_key = plan.launch.as_ref().map(|launch| launch.key.clone());
         {
             let mut data = self.data();
             data.state = ChannelState::Open(sidecar);
             data.plan = Some(plan);
+            data.launch_key = launch_key;
             data.idle_timeout = idle_timeout;
             data.last_complete = Instant::now();
             data.reopening = false;
+            data.idle_halted = false;
+            data.stop_claim = false;
             self.changed.notify_all();
         }
         self.ensure_thread();
@@ -136,6 +152,16 @@ impl Channel {
             if data.stopping {
                 return Reopen::Closed;
             }
+            if data.stop_claim {
+                // A process idle stop reserved this idle channel; wait for it
+                // to take the channel (IdleClosed, then reopen) or release it
+                // (another channel was busy).
+                data = self
+                    .changed
+                    .wait(data)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                continue;
+            }
             if let ChannelState::Open(sidecar) = &data.state {
                 let sidecar = Arc::clone(sidecar);
                 data.in_flight += 1;
@@ -153,7 +179,7 @@ impl Channel {
                     return Reopen::Closed;
                 };
                 data.reopening = true;
-                return Reopen::Plan(plan);
+                return Reopen::Plan(Box::new(plan));
             }
             return Reopen::Closed;
         }
@@ -177,6 +203,8 @@ impl Channel {
             data.reopening = false;
             data.in_flight += 1;
             data.last_complete = Instant::now();
+            data.idle_halted = false;
+            data.stop_claim = false;
             self.changed.notify_all();
         }
         self.ensure_thread();
@@ -203,22 +231,114 @@ impl Channel {
 
     /// Record one completed request.
     fn complete(&self) {
-        let mut data = self.data();
-        data.in_flight = data.in_flight.saturating_sub(1);
-        data.last_complete = Instant::now();
-        self.changed.notify_all();
+        let launch_key = {
+            let mut data = self.data();
+            data.in_flight = data.in_flight.saturating_sub(1);
+            data.last_complete = Instant::now();
+            self.changed.notify_all();
+            data.launch_key.clone()
+        };
+        if let Some(key) = launch_key {
+            launcher::request_completed(&key);
+        }
     }
 
     pub(super) fn connection_connected(&self) {
-        let mut data = self.data();
-        data.connected += 1;
-        self.changed.notify_all();
+        let launch_key = {
+            let mut data = self.data();
+            data.connected += 1;
+            self.changed.notify_all();
+            data.launch_key.clone()
+        };
+        if let Some(key) = launch_key {
+            launcher::connection_opened(&key);
+        }
     }
 
     pub(super) fn connection_disconnected(&self) {
+        let launch_key = {
+            let mut data = self.data();
+            data.connected = data.connected.saturating_sub(1);
+            self.changed.notify_all();
+            data.launch_key.clone()
+        };
+        if let Some(key) = launch_key {
+            launcher::connection_closed(&key);
+        }
+    }
+
+    /// The launcher entry this channel belongs to, if it is in launch mode.
+    pub(crate) fn launch_key(&self) -> Option<LaunchKey> {
+        self.data().launch_key.clone()
+    }
+
+    /// The existing channel idle condition: no request in flight and no
+    /// connected connection.
+    pub(crate) fn is_idle(&self) -> bool {
+        let data = self.data();
+        data.in_flight == 0 && data.connected == 0
+    }
+
+    /// Reserve this idle channel for a process idle stop.
+    ///
+    /// Returns `false` without changing anything when the channel is busy, so
+    /// the stop defers to the next completion. A concurrent acquire waits on
+    /// the claim instead of using a channel that is about to be closed.
+    pub(crate) fn claim_process_stop(&self) -> bool {
         let mut data = self.data();
-        data.connected = data.connected.saturating_sub(1);
+        if data.in_flight == 0 && data.connected == 0 {
+            data.stop_claim = true;
+            self.changed.notify_all();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Release a claim that was not followed by a stop because another channel
+    /// was busy, so a waiting acquire can use the open channel again.
+    pub(crate) fn release_process_stop_claim(&self) {
+        let mut data = self.data();
+        data.stop_claim = false;
         self.changed.notify_all();
+    }
+
+    /// Close an open channel for a process idle stop.
+    ///
+    /// Unlike [`Channel::stop_and_take`], the channel is not made `Dead`: it
+    /// stops and joins its idle thread without `stopping`, takes the sidecar
+    /// without sending `free_env`, shuts it down, and leaves the retained plan
+    /// so the existing reopen path re-dials the relaunched child.
+    pub(crate) fn close_for_process_stop(&self) {
+        {
+            let mut data = self.data();
+            data.idle_halted = true;
+            self.changed.notify_all();
+        }
+        let handle = lock(&self.thread).take();
+        if let Some(handle) = handle
+            && handle.thread().id() != thread::current().id()
+        {
+            let _ = handle.join();
+        }
+        let sidecar = {
+            let mut data = self.data();
+            // Clear the claim and move to `IdleClosed` under one lock, so a
+            // waiting acquire sees a reopenable channel, never an open one.
+            data.stop_claim = false;
+            let sidecar = match std::mem::replace(&mut data.state, ChannelState::IdleClosed) {
+                ChannelState::Open(sidecar) => Some(sidecar),
+                other => {
+                    data.state = other;
+                    None
+                }
+            };
+            self.changed.notify_all();
+            sidecar
+        };
+        if let Some(sidecar) = sidecar {
+            sidecar.shutdown();
+        }
     }
 
     /// The installed sidecar, if the channel is open.
@@ -260,7 +380,7 @@ impl Channel {
     fn ensure_thread(self: &Arc<Self>) {
         {
             let data = self.data();
-            if data.stopping || data.idle_timeout.is_none() {
+            if data.stopping || data.idle_halted || data.idle_timeout.is_none() {
                 return;
             }
         }
@@ -303,7 +423,7 @@ fn idle_loop(channel: Weak<Channel>) {
             return;
         };
         let mut data = channel.data();
-        if data.stopping {
+        if data.stopping || data.idle_halted {
             return;
         }
         let deadline = idle_deadline(
@@ -362,6 +482,7 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout,
+            launch: None,
         }
     }
 

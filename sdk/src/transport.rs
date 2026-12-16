@@ -235,6 +235,7 @@ pub fn classify(host: &EndpointHost, resolved: &[IpAddr]) -> Classification {
     }
 }
 
+pub(crate) use plan::LaunchPlan;
 pub use plan::{GrpcClientPlan, build_grpc_client_plan};
 
 /// Validate the mandatory-TLS credential rule without reading any material.
@@ -277,7 +278,9 @@ mod plan {
 
     use crate::config::{DriverConfig, PROPERTY_TRANSPORT_TOKEN_FILE};
     use crate::error::ConfigError;
+    use crate::launcher::LaunchKey;
     use crate::secret::Secret;
+    use std::time::Duration;
 
     use super::{EndpointHost, TransportEndpoint, classify};
 
@@ -305,6 +308,23 @@ mod plan {
         pub(crate) token_property: Option<&'static str>,
         /// The host idle close interval; `None` disables it.
         pub(crate) idle_timeout: Option<std::time::Duration>,
+        /// Host-launched process values; `None` is operator-started mode.
+        pub(crate) launch: Option<LaunchPlan>,
+    }
+
+    /// The process-lifecycle values of a host-launched sidecar (ADR 0021).
+    #[derive(Debug, Clone)]
+    pub struct LaunchPlan {
+        /// The process-wide launcher key: driver key and endpoint.
+        pub key: LaunchKey,
+        /// Absolute path of the sidecar executable.
+        pub executable: PathBuf,
+        /// Verbatim argument text appended after the executable.
+        pub args: Option<String>,
+        /// Readiness deadline; `None` (the value `0`) disables it.
+        pub launch_timeout: Option<Duration>,
+        /// Idle-stop grace; `None` (the value `0`) disables it.
+        pub idle_timeout: Option<Duration>,
     }
 
     /// Resolve the endpoint classification, credentials, and material.
@@ -323,6 +343,31 @@ mod plan {
                 EndpointHost::Ip(ip) => ip.to_string(),
                 EndpointHost::Name(name) => name.clone(),
             });
+
+        // Launch mode reuses this classification: a launched process can only
+        // bind the local machine, so a remote endpoint is a configuration
+        // defect checked before any material is read.
+        let launch = match config.sidecar_launch.as_ref() {
+            Some(executable) => {
+                if !classification.loopback {
+                    return Err(ConfigError::LaunchRequiresLoopback {
+                        endpoint: endpoint.to_string(),
+                    });
+                }
+                Some(LaunchPlan {
+                    key: LaunchKey {
+                        driver: config.driver_key.clone(),
+                        host: uri_host.clone(),
+                        port: endpoint.port,
+                    },
+                    executable: executable.clone(),
+                    args: config.sidecar_launch_args.clone(),
+                    launch_timeout: config.sidecar_launch_timeout,
+                    idle_timeout: config.sidecar_idle_timeout,
+                })
+            }
+            None => None,
+        };
         let server_name = match auth.server_name.as_deref() {
             Some(name) => {
                 validate_server_name(name)?;
@@ -383,6 +428,7 @@ mod plan {
             token,
             token_property,
             idle_timeout: config.transport_idle_timeout,
+            launch,
         })
     }
 

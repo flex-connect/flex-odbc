@@ -1247,6 +1247,11 @@ mod tests {
             setup_schema: schema_path,
             setup_provider: provider_command.map(str::to_owned),
             info_overrides: Vec::new(),
+            sidecar_launch: None,
+            sidecar_launch_args: None,
+            sidecar_launch_timeout: None,
+            sidecar_idle_timeout: None,
+            driver_key: String::new(),
         }
     }
 

@@ -67,6 +67,10 @@ its `%VAR%` references expanded by the host.
 | `TransportTlsServerName` | no | DNS name used for verification and SNI |
 | `TransportTokenFile` | no | path; first line, ASCII-trimmed, is the token |
 | `TransportIdleTimeoutMs` | no | decimal milliseconds; absent or empty is 300000, `0` disables the host idle close |
+| `SidecarLaunch` | no | absolute path to a sidecar executable; present and non-empty enables host launch mode |
+| `SidecarLaunchArgs` | no | argument text appended to the executable verbatim (no shell, no expansion, no split) |
+| `SidecarLaunchTimeoutMs` | no | decimal milliseconds; absent or empty is 10000, `0` disables the readiness deadline |
+| `SidecarIdleTimeoutMs` | no | decimal milliseconds; absent or empty is 300000, `0` disables the idle stop; read only in launch mode |
 
 Paths are absolute, or relative to the DLL directory. The CWD is never the
 base, and there is no `~` expansion; a path value stored in a `REG_EXPAND_SZ`
@@ -79,6 +83,11 @@ flight and no connected connection, the channel closes after that interval and
 the next sidecar-backed call reopens it (ADR 0007 §5). A negative,
 non-numeric, or overflowing value is present-but-unusable configuration, so a
 connect entrypoint reports `IM001`.
+
+The `SidecarLaunch*` values enable a host-launched sidecar (see
+[Host-launched sidecar](#host-launched-sidecar) below). They are not aliases
+for the retired `SidecarCommand`, `TransportType`, or `IpcTimeoutMs`, which stay
+unknown and ignored. A key with no launch value behaves exactly as before.
 
 ### Trust roots and private CAs
 
@@ -132,6 +141,61 @@ TLS; there is no plaintext mode. A loopback token may come **only** from
 `TransportTokenFile`; a `transport.token` or `transport.token.env` key is
 ignored. At least one credential is required, so an anonymous loopback channel
 cannot be configured.
+
+### Host-launched sidecar
+
+Launch mode is an opt-in local-process deployment: the host starts the sidecar
+itself at the first environment allocation that needs it, so a single-machine
+demo needs no second shell or service manager (ADR 0021). It changes only
+process lifecycle; the wire, the handshake, and authentication are unchanged,
+and a launched sidecar is indistinguishable from an operator-started one.
+
+```text
+TransportEndpoint       = https://127.0.0.1:8443
+ProtocolType            = protobuf
+TransportTokenFile      = sidecar.token
+SidecarLaunch           = C:\Program Files\flex-odbc\flex-odbc-mock-sidecar.exe
+SidecarLaunchArgs       = --tls-cert "server.pem" --tls-key "server-key.pem" --bind 127.0.0.1:8443 --token-file "sidecar.token"
+SidecarLaunchTimeoutMs  = 10000
+SidecarIdleTimeoutMs    = 300000
+```
+
+- **Present but unusable is `IM001`.** `SidecarLaunch` must be an absolute,
+  existing file, the endpoint must be loopback, both timeouts must parse, and
+  `SidecarLaunchArgs` must be one string. A launch-only key is *present*
+  configuration, so its missing `ProtocolType`/`TransportEndpoint` is `IM001`,
+  never `IM002`.
+- **Loopback and authentication still apply.** A launched sidecar binds a
+  loopback endpoint and is authenticated exactly as above (TLS plus a token or
+  client certificate). Launch mode adds no anonymous path and puts no secret on
+  the command line. `SidecarLaunchArgs` is one verbatim string: the host never
+  invokes a shell, expands `%VAR%`, or splits it.
+- **Spawn and readiness.** The executable is quoted as the first command-line
+  token and the args are appended verbatim; the host environment is inherited,
+  the child's current directory is the executable's directory, no stdio pipes
+  are created, and the child joins the process-wide kill-on-close Job Object so
+  it dies with the host. A nesting refusal is reported on stderr and is not
+  fatal. The host then dials the endpoint, retrying connection-level failures
+  until `SidecarLaunchTimeoutMs` (absent/empty `10000`, `0` disables); it stops
+  retrying if the child exits and fails a TLS trust or authentication rejection
+  immediately.
+- **One process, many sessions.** One launched process serves every environment
+  of that driver key and endpoint; each environment keeps its own TLS channel
+  and `hello`/`alloc_env` session.
+- **Free does not stop the child.** `SQLFreeHandle(SQL_HANDLE_ENV)` sends the
+  best-effort `free_env` and closes the channel, but leaves the process
+  running.
+- **Idle stop and relaunch.** When no connection under any sharing environment
+  is connected and no request is in flight for `SidecarIdleTimeoutMs`
+  (absent/empty `300000`, `0` disables), the host closes every open channel
+  (best effort, no `free_env`), terminates and reaps the child, and records it
+  gone. The next sidecar-backed call relaunches the child under the same values
+  and reopens the channel; environment handles stay valid. A connected-but-idle
+  connection holds both its channel and the process.
+- **Failure mapping.** A crash or early exit of a live process is `08S01` and is
+  not respawned under that environment; a new environment may launch a
+  replacement. A child that exits before readiness or misses the deadline
+  fails the environment allocation, with details on stderr.
 
 ### Remote with mutual TLS
 

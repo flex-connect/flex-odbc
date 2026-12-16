@@ -1154,6 +1154,7 @@ mod tests {
                 token: None,
                 token_property: None,
                 idle_timeout: None,
+                launch: None,
             };
             env.install_sidecar(Arc::new(sidecar), plan, next_request_id);
             let dbc_id = handles::alloc_dbc(env_id, 7).expect("connection");

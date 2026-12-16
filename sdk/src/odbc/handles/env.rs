@@ -1,7 +1,7 @@
 //! Environment handle.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,6 +9,7 @@ use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, request, response};
 
 use crate::config::DriverConfig;
 use crate::error::{ConfigError, IpcError, SidecarError};
+use crate::launcher;
 use crate::odbc::auth::AuthCapabilities;
 use crate::odbc::diag::DiagSink;
 use crate::odbc::info::InfoValue;
@@ -48,6 +49,8 @@ pub struct Environment {
     info_overrides: Mutex<Vec<(SQLUSMALLINT, InfoValue)>>,
     pub diags: DiagSink,
     next_request_id: AtomicU64,
+    /// The launcher was released once, on free or drop.
+    launcher_released: AtomicBool,
 }
 
 impl Environment {
@@ -60,6 +63,7 @@ impl Environment {
             info_overrides: Mutex::new(Vec::new()),
             diags: DiagSink::new(),
             next_request_id: AtomicU64::new(0),
+            launcher_released: AtomicBool::new(false),
         }
     }
 
@@ -114,11 +118,19 @@ impl Environment {
                 return Ok(());
             }
         };
-        let sidecar = match Sidecar::connect_grpc(&plan) {
+        // The idle stop must not end a child that this environment is still
+        // spawning, dialing, or handshaking; the guard ends after install.
+        let _establishing = plan.launch.as_ref().map(launcher::establishing);
+        let sidecar = match connect_plan(&plan) {
             Ok(sidecar) => sidecar,
             Err(SidecarError::Config(error)) => {
                 self.record_config_failure(&error);
                 return Ok(());
+            }
+            Err(SidecarError::Launch(message)) => {
+                // A launched process that never became ready fails the
+                // allocation: no environment handle exists to carry details.
+                return Err(message);
             }
             Err(error) => {
                 // A TLS handshake, trust, or hostname failure is an establish-time
@@ -140,10 +152,10 @@ impl Environment {
     /// A server-reported per-request failure leaves a host-only environment with
     /// `HY000`: the channel was intact, but no session was installed. An
     /// `alloc_env` rejection is an allocation error with no handle.
-    fn finish_establish(&self, sidecar: Sidecar, plan: GrpcClientPlan) -> Result<(), String> {
+    fn finish_establish(&self, sidecar: Arc<Sidecar>, plan: GrpcClientPlan) -> Result<(), String> {
         match sidecar::run_handshake(&sidecar, 0, sidecar::env_handshake_deadline()) {
             Ok(next_request_id) => {
-                self.install_sidecar(Arc::new(sidecar), plan, next_request_id);
+                self.install_sidecar(sidecar, plan, next_request_id);
                 Ok(())
             }
             Err(EstablishFailure::Transport(message) | EstablishFailure::Timeout(message)) => {
@@ -172,6 +184,9 @@ impl Environment {
         plan: GrpcClientPlan,
         next_request_id: u64,
     ) {
+        if let Some(launch) = plan.launch.as_ref() {
+            launcher::register_channel(&launch.key, Arc::downgrade(&self.channel));
+        }
         self.channel.install(sidecar, plan);
         self.next_request_id
             .store(next_request_id, Ordering::Relaxed);
@@ -289,13 +304,28 @@ impl Environment {
     }
 
     fn reopen(&self, plan: &GrpcClientPlan) -> Result<Active, IpcError> {
+        // A relaunch is an establishment too: the idle stop defers until the
+        // reopened channel is installed.
+        let _establishing = plan.launch.as_ref().map(launcher::establishing);
         let deadline = sidecar::env_handshake_deadline();
         let start = self.next_request_id.load(Ordering::Relaxed);
         // Release the claim on every exit that does not install a channel,
         // including a panic, so later acquire calls can retry.
         let claim = ReopenClaim::claimed(&self.channel);
-        let sidecar = match Sidecar::connect_grpc(plan) {
+        let sidecar = match connect_plan(plan) {
             Ok(sidecar) => sidecar,
+            Err(SidecarError::Config(error)) => {
+                // A failed relaunch reports the decision-4 mapping: the spawn
+                // defect is stored so later entrypoints report IM001, and this
+                // call reports the transport failure.
+                self.record_config_failure(&error);
+                return Err(IpcError::Reestablish(format!(
+                    "could not relaunch the sidecar: {error}"
+                )));
+            }
+            Err(SidecarError::Launch(message)) => {
+                return Err(IpcError::Reestablish(message));
+            }
             Err(error) => {
                 return Err(EstablishFailure::Transport(error.to_string()).into_ipc());
             }
@@ -307,7 +337,6 @@ impl Environment {
         match result {
             Ok(next) => {
                 self.next_request_id.store(next, Ordering::Relaxed);
-                let sidecar = Arc::new(sidecar);
                 match self.channel.finish_reopen(sidecar) {
                     Some(active) => {
                         claim.disarm();
@@ -520,8 +549,11 @@ impl Environment {
     /// open channel and close it.
     ///
     /// An idle-closed channel sends nothing; its server session ended with the
-    /// channel.
+    /// channel. The launched child is not stopped here: its lifetime is the
+    /// idle rule, so freeing and reallocating environments does not pay a
+    /// process start each cycle.
     pub fn dissolve(&self, deadline: Duration) {
+        self.release_launcher();
         let Some(sidecar) = self.channel.stop_and_take() else {
             return;
         };
@@ -532,6 +564,16 @@ impl Environment {
             Some(deadline),
         );
         sidecar.shutdown();
+    }
+
+    /// Release the launcher entry once, on free or drop.
+    fn release_launcher(&self) {
+        if self.launcher_released.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(key) = self.channel.launch_key() {
+            launcher::release(&key);
+        }
     }
 
     /// `SQLEndTran` for an environment scope.
@@ -558,9 +600,20 @@ impl Environment {
 impl Drop for Environment {
     /// A dropped environment joins its idle timer and closes an open channel,
     /// even when `SQLFreeHandle(ENV)` was never reached (a host-only or failed
-    /// allocation has no timer and nothing to close).
+    /// allocation has no timer and nothing to close). The launcher entry is
+    /// released so the child's idle rule starts even without an explicit free.
     fn drop(&mut self) {
+        self.release_launcher();
         self.shutdown();
+    }
+}
+
+/// Connect (and in launch mode spawn or relaunch) the sidecar a plan names.
+fn connect_plan(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarError> {
+    if plan.launch.is_some() {
+        launcher::acquire(plan)
+    } else {
+        Sidecar::connect_grpc(plan).map(Arc::new)
     }
 }
 

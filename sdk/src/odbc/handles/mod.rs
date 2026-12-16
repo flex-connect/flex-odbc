@@ -13,6 +13,7 @@ mod env;
 mod registry;
 mod statement;
 
+pub(crate) use channel::Channel;
 pub use connection::Connection;
 pub use env::{ConfigFailure, Environment};
 pub use registry::{

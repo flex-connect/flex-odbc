@@ -211,14 +211,14 @@ fn decode_line(line: &[u8]) -> String {
 }
 
 /// Freshly minted material for one fixture.
-struct Material {
-    cert_pem: String,
-    key_pem: String,
-    token: String,
+pub(crate) struct Material {
+    pub(crate) cert_pem: String,
+    pub(crate) key_pem: String,
+    pub(crate) token: String,
 }
 
 impl Material {
-    fn generate() -> Self {
+    pub(crate) fn generate() -> Self {
         let rcgen::CertifiedKey { cert, signing_key } = rcgen::generate_simple_self_signed(vec![
             "localhost".to_owned(),
             "127.0.0.1".to_owned(),
@@ -234,13 +234,13 @@ impl Material {
 }
 
 /// The three files a fixture writes into its temporary directory.
-struct Paths {
-    cert: PathBuf,
-    key: PathBuf,
-    token: PathBuf,
+pub(crate) struct Paths {
+    pub(crate) cert: PathBuf,
+    pub(crate) key: PathBuf,
+    pub(crate) token: PathBuf,
 }
 
-fn write_material(dir: &Path, material: &Material) -> Result<Paths, String> {
+pub(crate) fn write_material(dir: &Path, material: &Material) -> Result<Paths, String> {
     let cert = dir.join("server.pem");
     let key = dir.join("server-key.pem");
     let token = dir.join("token");
