@@ -79,6 +79,7 @@ cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 
 | P12 | low | measurement integrity | The non-scan phases measure cold-cache work after an IPC reset. | `tools/perf` phase design |
 | P13 | low | fetch and conversion allocations | A single-row bound fetch clones the row twice and re-collects the bindings. | `sdk/src/odbc/ffi/statement.rs`, `sdk/src/odbc/descriptor.rs` |
 | P14 | low | benchmark tooling / documentation | ADR 0016 names a mode the CLI cannot express. | `docs/adr/0016-performance-benchmarking.md` |
+| P15 | medium | benchmark coverage | No phase measures the common non-default conversions or a realistic mixed-type fact query. | `tools/perf` (the two `mock.convert.*` phases) |
 
 **Queue disposition.** P5 and P6 are accepted bounded code findings with a
 before number, machine tag, commit, expected effect, acceptance metric, and
@@ -86,7 +87,9 @@ exact after command; they are queued. P1–P4, P7–P12, and P14 are
 measurement-integrity, benchmark-tooling, CI, baseline, or ADR changes, which
 the audit does not queue. P13 is a code finding, but its acceptance needs a
 release baseline (P10) and its expected effect is inside the debug noise; it is
-`operator-run` until P10 lands.
+`operator-run` until P10 lands. P15 is a benchmark-coverage follow-up recorded
+2026-12-16 with the same record fields and the operator one-clock rule; it is
+queued as `perf-p15-datatype-conversion`.
 
 ## Finding sections
 
@@ -522,6 +525,64 @@ scope, and the governing ADR/contract constraint.
   gate run that skips the Rust tier (docs-only diff).
 - **One-PR scope:** the ADR sentence.
 - **Constraint:** the ADR itself.
+
+### P15 — No phase measures the common non-default conversions or a mixed-type fact query (medium)
+
+- **Category:** benchmark coverage. **Owning area:** `tools/perf` (the two
+  `mock.convert.*` phases).
+- **Recorded:** 2026-12-16, as the follow-up the P6 measurement named. The
+  eight-type scan (`mock.scan.*`) binds each SQL type to a mostly natural C
+  target, so it cannot show the cost of the common non-default conversions or
+  of a realistic mixed-type fact query.
+- **Measurement:** `target/perf/datatype-baseline-{1,2,3}.json`; tag above
+  (identical: `os=windows`, `os_build=26300`, `arch=x86_64`,
+  `cpu="AMD64 Family 25 Model 117 Stepping 2, AuthenticAMD"`,
+  `logical_cores=16`, `ram_bytes=51307216896`,
+  `rustc="rustc 1.100.1 (20ddd0171 2026-11-25)"`, `cargo_profile=debug`,
+  `target=mock`, `transport=library`); branch base `12ba79db` ("P6: raise the
+  result page size from 100 rows", #727); 30 iterations, 5 warmup. Three
+  consecutive runs of
+  `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/datatype-baseline.json`.
+  - `mock.convert.query` p95 26,400,900 / 26,471,100 / 26,456,300 → median
+    26,456,300 ns, spread 1.00×; p50 median 24,879,400 ns for one 500-row,
+    14-column query (execute + 500 fetches + 7,000 `SQLGetData` calls, one
+    clock).
+  - `mock.convert.page` p95 9,388,400 / 10,397,700 / 10,677,700 → median
+    10,397,700 ns, spread 1.14×; p50 median 8,051,800 ns for one bound
+    500-row page (500 `SQLFetch` calls writing 14 bindings).
+  - Per row: about 49.8 µs for the getdata query and 16.1 µs for the bound
+    page, so the mixed-type and non-default conversion share is now visible.
+- **Code evidence:** `tools/perf/src/mock/convert.rs` (the two phases and the
+  fourteen targets), `tools/perf/src/mock/result.rs` (`QUERY_CONVERT` and
+  `convert_row`), `tools/perf/src/mock/server.rs` (`server_convert_query`),
+  `tools/perf/src/mock/mod.rs` (`PHASES` 16 → 18).
+- **Problem:** the benchmark's scan and one-row coverage bound eight SQL types
+  to mostly natural C targets. It cannot show the cost of the common
+  non-default conversions (exact numeric and decimal to `SQL_C_CHAR`/
+  `SQL_C_DOUBLE`, timestamp/date/time to `SQL_C_CHAR`, numeric text to
+  `SQL_C_SLONG`, `VARCHAR` to `SQL_C_WCHAR`, `WVARCHAR` to `SQL_C_CHAR`, and a
+  NULL cell) or of a realistic fact query with more numeric measures than
+  text.
+- **Smallest fix:** one expression-salted `perf_convert` query (no fixture
+  table) with 14 columns — seven numeric, three datetimes, three short
+  dimensions, and a sub-255-character notes column — read by one full-query
+  phase and one bound-page phase, each with one clock per sample and no
+  per-call clocks. It is not a full SQL-type × C-type matrix.
+- **Expected effect and acceptance:** the report exposes the mixed-type
+  query's cost; the new phases run green with `samples == iterations` (30),
+  and every pre-existing phase's p95 stays within the operator 3× p95
+  quick-function allowance of its before value. Observed median ratios are
+  0.95–1.77× (largest: `mock.catalog.tables` 1.77×), inside the allowance.
+- **One-PR scope:** `tools/perf/src/mock/{convert,result,server,workload,mod}.rs`,
+  `tools/perf/tests/mock_acceptance.rs`,
+  `docs/test-specs/phase-0/perf-mock.md`,
+  `docs/test-specs/phase-0/perf-datatype-conversion.md`, and this ledger.
+  `PAGE_SIZE`, the SDK, the wire protocol, and every existing phase's
+  measurement are unchanged.
+- **Constraint:** ADR 0016 (the report-only benchmark); the host conversion
+  matrix (`docs/conversion-matrix.md` Matrix 1) fixes every expected pair as
+  `ok`. The operator rule stands: measure the whole query or group with one
+  clock per iteration, because less clock measuring is closer to real use.
 
 ## Disputed — human decision required
 
