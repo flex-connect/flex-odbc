@@ -401,16 +401,21 @@ defines no SQLSTATE for a value above the `SQL_DESC_COUNT` representable range,
 so this is a host policy bound, not a captured deviation (memory-audit
 finding M3).
 
-- A bind at `ColumnNumber` 1..=32767 succeeds and grows the ARD record list to
-  that column (subject to the existing result-set column check).
-- A bind at `ColumnNumber` above 32767 (for example 32768 or 65535) is
-  `SQL_ERROR`/`07009` and the record list does not grow: the check runs before
-  the records are extended, so one high bind does not allocate a 65535-record
-  list. `07009` is the function's invalid-descriptor-index state; the host uses
-  it because the number gate and the result-set column check already report
-  `07009`, and the reference names no other state for an invalid index. The cap
-  is independent of the result set, so it applies before an execute, when the
-  column-count check cannot.
+- A real bind (non-null *TargetValuePtr*) at `ColumnNumber` 1..=32767 succeeds
+  and grows the ARD record list to that column (subject to the existing
+  result-set column check).
+- A real bind (non-null *TargetValuePtr*) at `ColumnNumber` above 32767 (for
+  example 32768 or 65535) is `SQL_ERROR`/`07009` and the record list does not
+  grow: the check runs before the records are extended, so one high bind does
+  not allocate a 65535-record list. `07009` is the function's
+  invalid-descriptor-index state; the host uses it because the number gate and
+  the result-set column check already report `07009`, and the reference names no
+  other state for an invalid index. The cap is independent of the result set, so
+  it applies before an execute, when the column-count check cannot.
+- The cap applies only to a real bind (a non-null *TargetValuePtr*): a null
+  *TargetValuePtr* unbind at any *ColumnNumber*, including one above 32767,
+  still returns `SQL_SUCCESS`, grows nothing, and changes no record, so the
+  record-growth cap never rejects an unbind.
 - A failed bind leaves every earlier binding and `SQL_DESC_COUNT` unchanged
   (the reference's failed-bind rule above).
 - No capture applies: a SQL Server capture cannot exercise a 65535-column bind,
@@ -420,8 +425,10 @@ finding M3).
   `descriptor.rs::bind_column_rejects_an_index_above_the_host_cap` pins the
   record-list non-growth and the inclusive 32767 boundary, and the SDK test
   `bind_col_rejects_a_column_number_above_the_host_cap` in
-  `test-harness/tests/statement_bind_col.rs` pins `SQL_ERROR`/`07009` for 32768
-  and 65535 and an unchanged `SQL_DESC_COUNT` after an earlier in-range bind.
+  `test-harness/tests/statement_bind_col.rs` pins `SQL_ERROR`/`07009` for a real
+  bind at 32768 and 65535, an unchanged `SQL_DESC_COUNT` after an earlier
+  in-range bind, and `SQLBindCol(stmt, 65535, ..., NULL, ...)` -> `SQL_SUCCESS`
+  with an unchanged `SQL_DESC_COUNT` (the unbind carve-out).
 
 ## Error precedence
 
@@ -430,10 +437,12 @@ finding M3).
    unknown `TargetType` (`HY003`), negative `BufferLength` (`HY090`).
 2. Driver bind validation: the host rejects a `ColumnNumber` past the result's
    column count with `SQL_ERROR`/`07009`. SQL Server deviates and accepts it
-   (`bind_col_column_out_of_range`, reference-only). A `ColumnNumber` above the
-   host cap (`SQLSMALLINT::MAX`) is also `SQL_ERROR`/`07009`, before any record
-   growth; both number checks precede the C-type and buffer-length checks. No
-   other captured portable bind fails at bind time.
+   (`bind_col_column_out_of_range`, reference-only). A real bind at a
+   `ColumnNumber` above the host cap (`SQLSMALLINT::MAX`) is also
+   `SQL_ERROR`/`07009`, before any record growth; a null-target unbind is exempt
+   (see "Host rule: ColumnNumber host cap"). Both number checks precede the
+   C-type and buffer-length checks. No other captured portable bind fails at
+   bind time.
 3. Fetch-time: NULL data with a null indicator (`22002`); character truncation
    (`01004`); the conversion errors (`22003`, `01S07`, `07006`) defined by the
    SQLGetData matrix, which the bind path reuses.
@@ -487,9 +496,9 @@ finding M3).
   needed its columns); adding them to the mock is part of the implementation
   commit, not this fixture.
 - Host cap: no replay change. The `ColumnNumber` cap has no captured scenario;
-  the planned host-local rejection test (unit plus `statement_bind_col.rs`)
-  lands with the implementation commit. No `PENDING_REPLAY` entry is added and
-  the golden set is unchanged.
+  the planned host-local test (unit plus `statement_bind_col.rs`) covers the cap
+  and its null-target unbind carve-out, and lands with the implementation
+  commit. No `PENDING_REPLAY` entry is added and the golden set is unchanged.
 
 Per-scenario outcome at this fixture commit:
 
