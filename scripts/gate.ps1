@@ -97,7 +97,11 @@ try {
     try {
         foreach ($check in @(
                 @{ Deliverable = 'docs/architecture/doc-code-audit.md'; Prefix = 'D' },
-                @{ Deliverable = 'docs/architecture/agreed-findings.md'; Prefix = 'F' })) {
+                @{ Deliverable = 'docs/architecture/agreed-findings.md'; Prefix = 'F' },
+                @{ Deliverable = 'docs/security/agreed-findings.md'; Prefix = 'S' },
+                @{ Deliverable = 'docs/workflow/agreed-findings.md'; Prefix = 'W' },
+                @{ Deliverable = 'docs/memory/agreed-findings.md'; Prefix = 'M' },
+                @{ Deliverable = 'docs/performance/agreed-findings.md'; Prefix = 'P' })) {
             & (Join-Path $PSScriptRoot 'check-audit-deliverable.ps1') `
                 -Deliverable $check.Deliverable -Prefix $check.Prefix -BaselineRef $mergeBase
             if ($LASTEXITCODE -ne 0) {

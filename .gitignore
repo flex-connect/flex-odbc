@@ -80,12 +80,13 @@ SQL.LOG
 # Regenerate with the architecture-cartographer and architecture-evaluator agents
 # (or the document-cartographer and document-evaluator agents, the
 # security-cartographer and security-evaluator agents, the
-# workflow-cartographer and workflow-evaluator agents, or the
-# memory-cartographer and memory-evaluator agents); only the actionable
+# workflow-cartographer and workflow-evaluator agents, the
+# memory-cartographer and memory-evaluator agents, or the
+# performance-cartographer and performance-evaluator agents); only the actionable
 # deliverables (docs/architecture/agreed-findings.md,
 # docs/architecture/doc-code-audit.md, docs/security/agreed-findings.md,
-# docs/workflow/agreed-findings.md, and docs/memory/agreed-findings.md) are
-# tracked.
+# docs/workflow/agreed-findings.md, docs/memory/agreed-findings.md, and
+# docs/performance/agreed-findings.md) are tracked.
 docs/architecture/code-map.md
 docs/architecture/design-review.md
 docs/architecture/doc-map.md
@@ -96,6 +97,8 @@ docs/workflow/workflow-map.md
 docs/workflow/workflow-review.md
 docs/memory/memory-map.md
 docs/memory/memory-review.md
+docs/performance/performance-map.md
+docs/performance/performance-review.md
 
 # ==========================================
 # 🌍 OS & IDE

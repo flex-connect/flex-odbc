@@ -61,7 +61,7 @@ exists to make the model's work checkable.
 
 ## 3. Who does what
 
-The project defines fifteen agents in `.claude/agents/`. Each has a narrow tool
+The project defines nineteen agents in `.claude/agents/`. Each has a narrow tool
 surface and a written boundary. `task-architect` drives the whole task: it
 spawns the tester, coder, and reviewer, and is started again by the runner to
 recover a blocked task (where it may spawn `task-triage` or `task-coder`) or
@@ -85,6 +85,7 @@ work.
 | `security-cartographer` / `security-evaluator` | Periodic security audit: re-review every dismissed CodeQL alert against the policy and the code, check `docs/security-review.md` against the implementation and tests in both directions, and reconcile into `docs/security/agreed-findings.md`. Read-only for source and policy. | No |
 | `workflow-cartographer` / `workflow-evaluator` | Periodic workflow audit: map every documented role, boundary, invariant, rule, stage, status, and log mapping to code and a self-test, find drift in both directions between this guide and the queue code, and reconcile into the cumulative ledger `docs/workflow/agreed-findings.md`. Read-only for source, tests, specs, baselines, configuration, and queue state. | No |
 | `memory-cartographer` / `memory-evaluator` | Periodic memory audit: map every handle, FFI, transport, result-buffer, conversion, and static allocation to its owner, release paths, and bound; evaluate leaks, unbounded growth, and high-water with one proof status per finding; reconcile into the cumulative ledger `docs/memory/agreed-findings.md`. Read-only for source; measurement is queued, never run. | No |
+| `performance-cartographer` / `performance-evaluator` | Periodic performance audit: map the hot paths and the benchmark protocol, measure report-only with `flex-odbc-perf`, and record only numbers a reproducible machine-tagged run supports. The evaluator is the narrow exception to the read-only audit rule: its only non-read commands are the declared benchmark runs, which write `target/perf/*.json`; it never edits code or a baseline. | No |
 
 Two conventions make the cast work:
 
@@ -554,6 +555,7 @@ Run these before merging a workflow change; all must exit 0.
 | Security policy, dismissed CodeQL alerts, and the cumulative security ledger | `Get-CodeQlAlertLocationClass`, `Get-CodeQlDismissalDecision`, `Invoke-CodeQlAlertDismissal`, `scripts/codeql-alerts.ps1` | `-SelfTestTooling` (`delivery-codeql-dismissal`), `check-audit-deliverable.ps1 -Prefix S -SelfTest` | `docs/security-review.md`, `docs/queue-lanes.md` CodeQL section, `docs/security/agreed-findings.md` |
 | Agent role boundaries | `.claude/agents/*`, runner briefs | role self-tests where applicable | this guide, section 4.1 |
 | Workflow audit (docs to code and code to docs) | the functions in the rows above, plus `Format-LogLine`, `Get-EventLogFields`, `Get-ArchitectBlockReason`, `Add-QueueTaskRecord`, `Get-SafeTaskLogId` | `-SelfTestTooling`, `-SelfTestTriage`, `-SelfTestRepair`, `-SelfTestCheckWait`, `queue-control.ps1 -SelfTest`, `check-audit-deliverable.ps1 -Prefix W -SelfTest` | `docs/workflow/agreed-findings.md`, `docs/queue-lanes.md`, `docs/queue-progress.md`, this guide |
+| Performance audit (hot paths, benchmark protocol, and the cumulative ledger) | `tools/perf`, `scripts/perf.ps1`, `scripts/audit.ps1 -Kind performance` | `cargo test -p flex-odbc-perf`, `check-audit-deliverable.ps1 -Prefix P -SelfTest` | `docs/performance/agreed-findings.md`, `DEVELOPMENT.md` performance benchmark section, ADR 0016 |
 | Memory audit (ownership, release paths, bounds, high-water) | `scripts/audit.ps1 -Kind memory`, `.claude/skills/memory-audit`, `memory-cartographer`, `memory-evaluator` | `check-audit-deliverable.ps1 -Prefix M -SelfTest`, `audit.ps1 -Kind memory -WhatIf` | `docs/memory/agreed-findings.md`, `docs/agent-changes/memory-audit-tool.md`, `docs/memory/memory-map.md` (ignored snapshot) |
 
 ### 10.4 Change checklist
@@ -673,7 +675,7 @@ Rust or a test. It is the system around the model:
   no credential or captured-data leakage, and no permission laundering between
   agents.
 - **Documented the operating model** in `CLAUDE.md`, eighteen ADRs, path-scoped
-  rules, six project skills, and this guide, so the workflow is reproducible
+  rules, eight project skills, and this guide, so the workflow is reproducible
   by someone other than its author.
 
-*Last updated: 2026-12-14.*
+*Last updated: 2026-12-15.*

@@ -4,8 +4,8 @@ Run one flex-odbc audit with a cumulative-ledger guard.
 
 .DESCRIPTION
 Starts one `claude -p` process that invokes the document-audit,
-architecture-audit, security-audit, workflow-audit, or memory-audit skill.
-Before the run it snapshots the tracked deliverable;
+architecture-audit, security-audit, workflow-audit, memory-audit, or
+performance-audit skill. Before the run it snapshots the tracked deliverable;
 after the run it verifies with `scripts/check-audit-deliverable.ps1` that every
 prior finding ID is still present. On a timeout, a nonzero exit, or a lost
 finding, it restores the snapshot and fails, so a repeated or scheduled run
@@ -28,6 +28,11 @@ so it never adds findings to the queue regardless of `-Queue`.
 for source and never builds or tests; accepted findings follow the same
 `-Queue` behavior as the other code audits, and a `needs-measurement` entry is
 queued as a measurement task rather than a fix.
+`performance` writes `docs/performance/agreed-findings.md` with `P` IDs. It is
+read-only for tracked files except the cumulative ledger; the only other writes
+are report-only benchmark artifacts under `target/perf/`. Accepted bounded code
+findings are queued with their measurement contract; tooling-only, baseline,
+protocol/ADR, and `.claude/` findings are not queued.
 
 .PARAMETER Queue
 The default: accepted code findings are added with
@@ -49,11 +54,13 @@ audit runs, and no document, log, snapshot, or queue changes.
 .\scripts\audit.ps1 -Kind document -NoQueue
 .\scripts\audit.ps1 -Kind workflow -WhatIf
 .\scripts\audit.ps1 -Kind memory -WhatIf
+.\scripts\audit.ps1 -Kind performance -TimeoutMinutes 180
+.\scripts\audit.ps1 -Kind performance -WhatIf
 .\scripts\audit.ps1 -Kind document -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('document', 'architecture', 'security', 'workflow', 'memory')][string]$Kind = 'document',
+    [ValidateSet('document', 'architecture', 'security', 'workflow', 'memory', 'performance')][string]$Kind = 'document',
     [string]$ClaudePath = '',
     [int]$TimeoutMinutes = 120,
     [switch]$Queue,
@@ -65,7 +72,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $auditKind = $Kind
 $auditClaudePath = $ClaudePath
-$auditTimeoutMinutes = $TimeoutMinutes
+# The performance audit builds the benchmark crate and runs the required modes
+# (up to three runs each); give it a longer default unless the operator names a
+# timeout.
+$auditTimeoutMinutes = if ($Kind -eq 'performance' -and -not $PSBoundParameters.ContainsKey('TimeoutMinutes')) {
+    180
+} else {
+    $TimeoutMinutes
+}
 $auditQueue = -not [bool]$NoQueue
 
 # The runner's entrypoint does not run when the file is dot-sourced. Its
@@ -81,6 +95,7 @@ switch ($auditKind) {
     'security' { $deliverable = 'docs\security\agreed-findings.md'; $prefix = 'S' }
     'workflow' { $deliverable = 'docs\workflow\agreed-findings.md'; $prefix = 'W' }
     'memory' { $deliverable = 'docs\memory\agreed-findings.md'; $prefix = 'M' }
+    'performance' { $deliverable = 'docs\performance\agreed-findings.md'; $prefix = 'P' }
 }
 $skill = "$auditKind-audit"
 $deliverablePath = Join-Path $script:RepoRoot $deliverable
@@ -93,6 +108,8 @@ $queueLine = if ($auditKind -eq 'workflow') {
     'This audit is read-only: do not change source, tests, specs, baselines, configuration, or queue state, and do not add tasks to the queue. Each accepted finding maps to one reviewable PR the operator opens later.'
 } elseif ($auditKind -eq 'memory') {
     'Add accepted code findings with a code-path or existing-instrumentation proof to the local queue with scripts/queue-control.ps1 -AddTask, under target/audit-queue/. Queue each needs-measurement entry as a task that runs its exact command and threshold; never queue a fix for an unproven finding, and never queue a disputed finding. If the process is denied that command, print the JSON and command instead of failing.'
+} elseif ($auditKind -eq 'performance' -and $auditQueue) {
+    'Queue only an accepted bounded code finding whose task goal carries the before number, the machine tag, and the exact after command. Never queue a disputed finding, a baseline refresh, a protocol/ADR change, a tooling-only change, or a finding that touches .claude/. If the process is denied that command, print the JSON and command instead of failing.'
 } elseif ($auditQueue) {
     'Add accepted code findings to the local queue with scripts/queue-control.ps1 -AddTask, under target/audit-queue/. Never queue a disputed finding. If the process is denied that command, print the JSON and command instead of failing.'
 } else {
@@ -182,6 +199,18 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $postStatus = @(& git -C $script:RepoRoot status --porcelain)
+if ($auditKind -eq 'performance') {
+    # The performance audit may change only the cumulative ledger and, when a
+    # finding is deferred, the deferred log. A baseline, code, or configuration
+    # edit is a failure, not something to commit.
+    $allowed = @(($deliverable -replace '\\', '/'), 'docs/deferred.md')
+    $unexpected = @($postStatus | ForEach-Object { $_.Substring(3).Trim('"') } |
+        Where-Object { $_ -and $_ -notin $allowed })
+    if ($unexpected.Count -gt 0) {
+        Restore-Deliverable
+        throw ("performance audit changed unexpected path(s): {0}. Nothing was committed. Log: {1}" -f ($unexpected -join ', '), $script:LogPath)
+    }
+}
 if ($postStatus.Count -gt 0) {
     & git -C $script:RepoRoot add -A
     if ($LASTEXITCODE -ne 0) { throw 'git add failed after the audit' }

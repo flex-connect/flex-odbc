@@ -624,6 +624,13 @@ cargo run -q -p flex-odbc-perf -- --local
 .\scripts\perf.ps1
 ```
 
+The performance audit (`/performance-audit`, `.\scripts\audit.ps1 -Kind
+performance`, ADR 0016) uses this tool report-only. It maps the hot paths and
+the benchmark's coverage, measures `--local` and `--target mock --library`, and
+records cumulative `P` findings in `docs/performance/agreed-findings.md`. It
+never edits a baseline, never runs `-Enforce` or `-Dm`, and never spawns a
+sidecar from stage 2.
+
 - The SDK conformance test (`test-harness/tests`) runs that scenario against the
   mock with its report/pid assertions, then covers `fail`, `close`, `garbage`,
   `bad-version`, `die-after-env`, `die-after-connect`, `die-after-prepare`,
@@ -1001,6 +1008,8 @@ mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, in
 .\scripts\audit.ps1 -Kind architecture                         # cumulative architecture audit; commits the result
 .\scripts\audit.ps1 -Kind memory                               # cumulative memory audit; proof-status findings, measurement queued
 .\scripts\audit.ps1 -Kind memory -WhatIf                       # print the brief; run nothing
+.\scripts\audit.ps1 -Kind performance                          # cumulative performance audit; measures report-only, commits the ledger
+.\scripts\audit.ps1 -Kind performance -NoQueue                 # same, but print the -AddTask commands instead
 .\scripts\audit.ps1 -Kind document -WhatIf                     # print the brief; run nothing
 .\scripts\check-audit-deliverable.ps1 -SelfTest                # guard self-test (no git, no network)
 cargo install cargo-deny --locked --version 0.22.3             # once per machine for the security scan
@@ -1158,11 +1167,14 @@ process on every machine:
 - `.claude/agents/*.md` — the tester, coder, and reviewer roles from
   `docs/roadmap.md`, the task-queue architect and planner, the
   architect-dispatched `task-triage` and `task-pr-watcher` leaves, and the
-  architecture-cartographer, architecture-evaluator, document-cartographer, and
-  document-evaluator roles, each with its tool list and a `model` alias.
+  architecture-cartographer, architecture-evaluator, document-cartographer,
+  document-evaluator, security-cartographer, security-evaluator,
+  workflow-cartographer, workflow-evaluator, memory-cartographer,
+  memory-evaluator, performance-cartographer, and performance-evaluator roles,
+  each with its tool list and a `model` alias.
 - `.claude/rules/` and `.claude/skills/` — path-scoped rules and the test
   authoring, architecture-audit, document-audit, CodeQL-triage, security-audit,
-  workflow-audit, and memory-audit skills.
+  workflow-audit, memory-audit, and performance-audit skills.
 - `.claude/skills/architecture-audit/` and `.claude/skills/document-audit/` —
   each spawns a cartographer/evaluator pair, reconciles at most two
   counter-rounds, and writes a cumulative deliverable
@@ -1173,10 +1185,17 @@ process on every machine:
   accepted code findings by default (`-NoQueue` prints them);
   `scripts/check-audit-deliverable.ps1` is the deterministic guard, and
   `gate.ps1` runs it before the docs-only early return. The security, workflow,
-  and memory audits use the same three-stage pattern: their ledgers are
-  `docs/security/agreed-findings.md` (`S` IDs),
-  `docs/workflow/agreed-findings.md` (`W` IDs), and
-  `docs/memory/agreed-findings.md` (`M` IDs), selected with `-Kind`.
+  memory, and performance audits use the same three-stage pattern: their
+  ledgers are `docs/security/agreed-findings.md` (`S` IDs),
+  `docs/workflow/agreed-findings.md` (`W` IDs),
+  `docs/memory/agreed-findings.md` (`M` IDs), and
+  `docs/performance/agreed-findings.md` (`P` IDs), selected with `-Kind`.
+- `.claude/skills/performance-audit/` — measures the SDK hot paths with the
+  report-only `flex-odbc-perf` tool, records `P` findings with the command,
+  report, machine tag, and commit, and writes
+  `docs/performance/agreed-findings.md`. `scripts/audit.ps1 -Kind performance`
+  runs it with a 180-minute default, and the evaluator is the one audit agent
+  allowed to build and run the benchmark; it never edits code or a baseline.
 - `scripts/queue-runner.ps1` — the durable task runner, in one or two lanes:
   `-QueueNumber 1|2`, `-Status`, `-Progress`, and the lane stop sentinels.
   `scripts/queue-control.ps1` owns every operator mutation and the locked

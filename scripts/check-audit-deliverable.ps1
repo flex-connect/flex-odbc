@@ -1,18 +1,23 @@
 # Offline guard: an audit deliverable must keep every prior finding ID.
 #
-# The document, architecture, security, workflow, and memory audits are
-# cumulative. A repeated or scheduled run may update a finding's status and
-# evidence, but it must not drop a finding the baseline already recorded. This
-# script extracts the finding IDs (`D<n>`, `F<n>`, `S<n>`, `W<n>`, or `M<n>`)
-# from a baseline ref or file and from the working-tree deliverable, and exits 1
-# listing every baseline ID the new file lost.
+# The document, architecture, security, workflow, memory, and performance
+# audits are cumulative. A repeated or scheduled run may update a finding's
+# status and evidence, but it must not drop a finding the baseline already
+# recorded. This script extracts the finding IDs (`D<n>`, `F<n>`, `S<n>`,
+# `W<n>`, `M<n>`, or `P<n>`) from a baseline ref or file and from the
+# working-tree deliverable, and exits 1 listing every baseline ID the new file
+# lost.
+#
+# For the `P` prefix, the percentile tokens `P50`, `P95`, and `P99` are not
+# finding IDs; the ledger writes percentiles lowercase, and the guard ignores
+# these three uppercase spellings so a performance table cannot invent IDs.
 #
 # It reads only git and the repository; no network and no build. Use
 # `-BaselineRef` for a committed baseline (the gate passes the branch point) or
 # `-BaselinePath` for a snapshot a runner wrote before the audit.
 param(
     [string]$Deliverable = 'docs/architecture/doc-code-audit.md',
-    [ValidateSet('D', 'F', 'S', 'W', 'M')][string]$Prefix = 'D',
+    [ValidateSet('D', 'F', 'S', 'W', 'M', 'P')][string]$Prefix = 'D',
     [string]$BaselineRef = 'HEAD',
     [string]$BaselinePath = '',
     [switch]$SelfTest,
@@ -26,6 +31,7 @@ function Get-FindingIds([string]$Text, [string]$Prefix) {
     $pattern = '\b' + [regex]::Escape($Prefix) + '\d+\b'
     $ids = New-Object System.Collections.Generic.HashSet[string]
     foreach ($match in [regex]::Matches($Text, $pattern)) {
+        if ($Prefix -eq 'P' -and $match.Value -in @('P50', 'P95', 'P99')) { continue }
         [void]$ids.Add($match.Value)
     }
     return @($ids | Sort-Object { [int]($_.Substring(1)) })
@@ -51,7 +57,10 @@ if ($SelfTest) {
         @{ Name = 'workflow-missing'; Prefix = 'W'; Baseline = "| W1 | a |`n| W2 | b |`n"; New = "| W1 | a |`n"; Missing = @('W2') },
         @{ Name = 'memory-preserved'; Prefix = 'M'; Baseline = "| M1 | a |`n| M2 | b |`nM3 is open.`n"; New = "| M1 | a |`n| M2 | b |`nM3 is open.`n| M4 | c |`n"; Missing = @() },
         @{ Name = 'memory-missing'; Prefix = 'M'; Baseline = "| M1 | a |`n| M2 | b |`n"; New = "| M1 | a |`n"; Missing = @('M2') },
-        @{ Name = 'memory-scoped'; Prefix = 'M'; Baseline = "| M1 | a |`n| W1 | b |`n| F1 | c |`n"; New = "| M1 | a |`n"; Missing = @() }
+        @{ Name = 'memory-scoped'; Prefix = 'M'; Baseline = "| M1 | a |`n| W1 | b |`n| F1 | c |`n"; New = "| M1 | a |`n"; Missing = @() },
+        @{ Name = 'performance-preserved'; Prefix = 'P'; Baseline = "| P1 | a |`n| P2 | b |`n"; New = "| P1 | a |`n| P2 | b |`n| P3 | c |`n"; Missing = @() },
+        @{ Name = 'performance-missing'; Prefix = 'P'; Baseline = "| P1 | a |`n| P2 | b |`n"; New = "| P1 | a |`n"; Missing = @('P2') },
+        @{ Name = 'performance-percentiles-not-ids'; Prefix = 'P'; Baseline = "| P1 | a |`nP50 P95 P99 are percentiles.`n"; New = "| P1 | a |`np50 / p95 / p99`n"; Missing = @() }
     )
     $failed = 0
     foreach ($case in $cases) {
