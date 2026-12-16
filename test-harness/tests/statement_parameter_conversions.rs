@@ -64,6 +64,7 @@ const SQL_C_SLONG: SQLSMALLINT = -16;
 const SQL_REAL: SQLSMALLINT = 7;
 const SQL_INTERVAL_DAY_TO_SECOND: SQLSMALLINT = 110;
 const SQL_C_INTERVAL_DAY_TO_SECOND: SQLSMALLINT = 110;
+const SQL_C_INTERVAL_YEAR: SQLSMALLINT = 101;
 
 // The ODBC 2.x numeric C identifiers share their values with the 2.x concise
 // SQL types; the driver reads a value by argument position. The SQL targets
@@ -1062,6 +1063,21 @@ impl FixedParam {
             value_type,
             buffer_length: None,
         }
+    }
+
+    /// A 28-byte `SQL_INTERVAL_STRUCT`: a 4-byte little-endian interval type, a
+    /// 2-byte little-endian sign, two bytes of padding, and the five 4-byte
+    /// little-endian semantic slots (year/day, month/hour, minute, second,
+    /// fraction).
+    fn interval(value_type: SQLSMALLINT, sign: i16, slots: [u32; 5]) -> Self {
+        let mut bytes = [0u8; 28];
+        bytes[0..4].copy_from_slice(&u32::from(value_type as u16).to_le_bytes());
+        bytes[4..6].copy_from_slice(&sign.to_le_bytes());
+        for (index, slot) in slots.iter().enumerate() {
+            let offset = 8 + index * 4;
+            bytes[offset..offset + 4].copy_from_slice(&slot.to_le_bytes());
+        }
+        Self::raw(value_type, &bytes)
     }
 
     fn from_struct<T: Copy>(value_type: SQLSMALLINT, value: &T) -> Self {
@@ -2943,6 +2959,81 @@ fn bind_parameter_interval_sources_reject_approximate_and_multi_field_exact_targ
         stmt,
         "07006",
         "SQL_C_INTERVAL_DAY_TO_SECOND -> SQL_INTEGER is undefined",
+    );
+}
+
+#[test]
+fn bind_parameter_interval_character_target_success() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // A single-field year interval renders its natural digits; the character
+    // row tests the target column length, so a two-character column holds "63".
+    let mut param = FixedParam::interval(SQL_C_INTERVAL_YEAR, 0, [63, 0, 0, 0, 0]);
+    assert_eq!(param.bind(stmt, SQL_VARCHAR, 2, 0), SQL_SUCCESS, "bind");
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_INTERVAL_YEAR -> SQL_VARCHAR");
+    assert!(
+        config.reported().contains("1 = '63'"),
+        "the mock substitutes the rendered interval text: {}",
+        config.reported()
+    );
+}
+
+#[test]
+fn bind_parameter_interval_exact_numeric_target_success() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // Footnote [b]: a single-field interval C type converts to an exact numeric
+    // target. The mock substitutes the numeric literal 63.
+    let mut integer = FixedParam::interval(SQL_C_INTERVAL_YEAR, 0, [63, 0, 0, 0, 0]);
+    assert_eq!(
+        integer.bind(stmt, SQL_INTEGER, 2, 0),
+        SQL_SUCCESS,
+        "bind integer"
+    );
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_INTERVAL_YEAR -> SQL_INTEGER");
+    assert!(
+        config.reported().contains("1 = 63"),
+        "the mock substitutes the numeric value: {}",
+        config.reported()
+    );
+
+    let before = config.reported();
+    let mut decimal = FixedParam::interval(SQL_C_INTERVAL_YEAR, 0, [63, 0, 0, 0, 0]);
+    assert_eq!(
+        decimal.bind(stmt, SQL_DECIMAL, 2, 0),
+        SQL_SUCCESS,
+        "bind decimal"
+    );
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_INTERVAL_YEAR -> SQL_DECIMAL");
+    let reported = config.reported();
+    assert!(
+        reported[before.len()..].contains("1 = 63"),
+        "the mock substitutes the decimal value: {}",
+        &reported[before.len()..]
     );
 }
 
