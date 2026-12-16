@@ -433,7 +433,9 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].state_str(), "IM001");
         assert!(
-            records[0].message.contains("TransportTlsCert"),
+            records[0]
+                .message
+                .contains("requires a client certificate or a TransportTokenFile token"),
             "{}",
             records[0].message
         );
