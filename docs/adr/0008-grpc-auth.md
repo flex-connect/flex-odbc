@@ -13,7 +13,11 @@
   Windows system store only, and decision 11 settles the test-only trust seam.
   The `7-grpc-system-trust` implementation landed 2026-12-10: the host, the
   fixtures, the scripts, and the conformance tiers use the Windows system
-  store and the feature-gated test trust seam.
+  store and the feature-gated test trust seam. Amended 2026-12-16 by
+  `7-launch-owned-material`: launch-mode SPKI pinning is a production trust
+  source scoped to one host-launched child (decision 12), and a remote
+  endpoint no longer requires mutual TLS — at least one client credential, a
+  certificate pair or a bearer token, is required (decision 2).
   The deployment and operator guide is
   [docs/grpc-deployment.md](../grpc-deployment.md).
 - **Date:** 2026-12-07
@@ -36,8 +40,10 @@
 
 ADR 0007 decision 4 fixes the security model for a remote transport: the host
 is always the client, there is no anonymous mode, loopback is not a trust
-boundary, remote endpoints require TLS 1.2+ and mutual TLS, and a failure to
-authenticate is a transport failure. It deliberately does not name the
+boundary, remote endpoints require TLS 1.2+, and a failure to
+authenticate is a transport failure. (This ADR's 2026-12-16 amendment narrows
+"mutual TLS" to "at least one client credential", a certificate pair or a
+bearer token; decision 2.) It deliberately does not name the
 configuration keys or the exact shapes of the material, because none of that
 existed when the transport was designed.
 
@@ -127,13 +133,17 @@ the gRPC transport, which is the only transport; a stale
   validated locally at allocation: the leaf certificate's public key must match
   the private key, and a mismatch is `IM001`. Encrypted keys and passphrases are
   not accepted in v1 (decision 10).
-- **Remote (non-loopback) endpoints require mutual TLS.** The client
-  certificate is the host's identity; a bearer token does not substitute for
-  it. A token may be configured in addition, but the server still requires the
-  certificate.
-- **Loopback endpoints may use either** mutual TLS or a bearer token. Both may
-  be configured; at least one credential is required, so an anonymous
-  loopback channel is not reachable by configuration.
+- **Every endpoint requires at least one client credential.** A client
+  certificate pair, a bearer token, or both; neither is `IM001`. Remote and
+  loopback use the same rule, and a token is no longer a loopback-only
+  substitute for mutual TLS. The sidecar's policy remains the authority: a
+  server that requires mutual TLS or a token rejects an unauthenticated host,
+  which surfaces as `08001` at establish or `08S01` on a later call. An
+  IP-allowlist-only anonymous host is not part of this decision.
+- **Launch mode is the exception on the server-trust side.** A host-launched
+  child is authenticated by a per-child SPKI pin the host minted, in place of
+  the system store (decision 12). Every other endpoint still trusts the
+  Windows system store, and only that store.
 - Material is read once at `SQLAllocHandle(ENV)`. There is no in-process
   reload, rotation, or renegotiation path: a changed client certificate, or a
   system store changed after allocation, requires a new environment,
@@ -149,7 +159,7 @@ trailing ASCII whitespace removed.
 If the value is non-empty but the file is unreadable, empty, or yields no
 token, allocation fails with `IM001`; it does not fall through to another
 source. A missing or empty value means no token is configured, which is valid
-only when mutual TLS is configured (decision 2).
+only when a client certificate pair is configured (decision 2).
 
 The former `transport.token` (a literal token string) and `transport.token.env`
 (the name of an environment variable) sources are removed. A literal secret
@@ -162,10 +172,11 @@ ambient override. A driver key that still carries a value named
 `TransportToken` or `TransportTokenEnv` is treated as an unknown value and
 ignored.
 
-**Loopback restriction.** For a loopback endpoint a bearer token may come only
-from `TransportTokenFile`, a dedicated file with deployment ACLs (decision 10).
-Mutual TLS remains the required credential for a remote endpoint; the token is
-optional there (decision 2).
+**Loopback restriction.** For an operator-started loopback endpoint a bearer
+token may come only from `TransportTokenFile`, a dedicated file with deployment
+ACLs (decision 10). In launch mode the host mints the token and delivers it to
+the child over the inherited stdin pipe; `TransportTokenFile` is not read in
+launch mode (ADR 0021 decision 9, decision 12).
 
 This decision governs how the **host** obtains the token it presents. How the
 sidecar obtains its expected copy, and how both copies are delivered and
@@ -174,9 +185,8 @@ rotated for a local deployment, is settled by decision 10.
 - The token is sent as gRPC metadata `authorization: Bearer <token>` on every
   `Call`, including the out-of-band cancel `Call`. It is never placed in a
   `Request` or `Response` field.
-- The token is required for a loopback endpoint only when no client
-  certificate is configured. For a remote endpoint it is optional and never a
-  substitute for mutual TLS.
+- The token is required only when no client certificate is configured, for a
+  loopback or a remote endpoint alike (decision 2).
 - The token is read once at environment allocation. There is no refresh. An
   expired or revoked token therefore surfaces mid-session as a `08S01`
   authentication failure (decision 5), not as a reconnect.
@@ -195,8 +205,8 @@ defaults to 443.
 - A host is loopback when it is an IPv4 literal in `127.0.0.0/8`, the IPv6
   literal `::1`, or the name `localhost` **that resolves exclusively to such
   addresses**. Resolution happens at allocation; if `localhost` resolves to
-  any non-loopback address, the endpoint is remote and requires mutual TLS
-  (decision 2). The resolved address set validated here is the one the channel
+  any non-loopback address, the endpoint is remote (decision 2). The
+  credential rule is the same either way. The resolved address set validated here is the one the channel
   uses, so a hosts-file or DNS override cannot downgrade the credential rule.
   The unspecified addresses `0.0.0.0` and `::`, multicast, and empty hosts are
   rejected.
@@ -210,8 +220,8 @@ defaults to 443.
 | Aspect | Loopback | Remote |
 |---|---|---|
 | Scheme | `https` | `https` |
-| Server authentication | Windows system trust store | Windows system trust store |
-| Host authentication | mutual TLS or bearer token | mutual TLS required; token optional |
+| Server authentication | Windows system trust store (launch mode: per-child SPKI pin) | Windows system trust store |
+| Host authentication | client certificate pair, bearer token, or both; at least one | same; at least one |
 | Minimum TLS | 1.2 | 1.2 |
 | Anonymous | never | never |
 
@@ -231,7 +241,7 @@ SQLSTATE purposes; no session exists until both succeed.
 
 - **Establish-time failures report `08001`.** This covers a TLS handshake
   failure, an untrusted, expired, or hostname-mismatched server certificate, a
-  rejected client certificate, a required token that the server rejects on the
+  launch-mode SPKI pin mismatch (decision 12), a rejected client certificate, a required token that the server rejects on the
   first authenticated call, and an unreachable endpoint. The environment is
   allocated host-only without a session and records the failure for the
   connect entrypoints, exactly as an unusable configuration does today;
@@ -243,7 +253,8 @@ SQLSTATE purposes; no session exists until both succeed.
   is attempted (ADR 0007 §3 and §5).
 - **Local configuration defects are `IM001`, not auth failures.** A missing
   required key, an unreadable file, malformed PEM, a certificate/key mismatch,
-  an auth key under `pipe`, or an invalid endpoint is reported on the
+  a launch-mode material minting or delivery failure, an auth key under `pipe`,
+  or an invalid endpoint is reported on the
   host-only environment as a configuration error. It is not a `08001`.
 - Diagnostics name the key or source that failed and never the secret. An
   authentication error from the peer is summarized by category; the
@@ -349,12 +360,13 @@ the sidecar. The same token goes into the host's file and the sidecar's file
 `TransportTokenFile` and the sidecar's `--token-file` name it. The ACL is the
 privacy boundary; the directory is not.
 
-An inherited-handle private bootstrap is **not adopted in v1**. In the
-gRPC-only deployment the host neither spawns nor supervises the sidecar (ADR
-0007), so no parent process can hand a handle to the child and there is no
-control channel for a second one. A handle-passing API would be a new
-OS-specific surface with no caller in this repository. An inherited-handle
-bootstrap can return only with a process supervisor and a new decision.
+An inherited-handle private bootstrap is **not adopted for an operator-started
+or remote sidecar**. In those deployments the host neither spawns nor
+supervises the sidecar (ADR 0007), so no parent process can hand a handle to
+the child. The one host-spawned path is launch mode (ADR 0021), and there the
+host delivers its own minted material over the child's inherited stdin pipe
+(decision 12); that is a host-owned credential channel, not a general
+handle-passing API.
 
 The driver key is machine-scoped, so its `TransportTokenFile` must be readable
 by every account that loads the driver. When the token must be per-user, run
@@ -422,8 +434,8 @@ patch.
 
 | Step | Host (`flex_odbc.dll`) | Sidecar / server SDK | Deployment tooling |
 |---|---|---|---|
-| Mint bearer token | no | no | yes, per sidecar start |
-| Deliver and ACL the token file | reads once | reads once (`--token-file`) | writes, ACLs, names the path |
+| Mint bearer token | launch mode only, per child spawn | no | yes, per sidecar start |
+| Deliver and ACL the token file | reads once (operator-started); not read in launch mode | reads once (`--token-file`) | writes, ACLs, names the path |
 | Issue, renew, and distribute certificates | no | reads once | yes |
 | Export from the Windows store | no | no | yes (to PEM) |
 | Validate material locally | yes (parse, cert/key match) | yes | no |
@@ -499,6 +511,35 @@ release build:
 This decision adds no wire field, SQLSTATE, or production configuration.
 Rejected alternatives are in the next section.
 
+### 12. Launch-mode pinning is a production trust source
+
+A host-launched sidecar (ADR 0021) is authenticated by a per-child SPKI pin,
+not by the Windows system store. This is a production trust source, and it is
+the only one besides the store:
+
+- At each spawn the host mints an ephemeral self-signed server certificate and
+  key and a bearer token, delivers them to the child over its inherited stdin
+  pipe, and records the leaf's SPKI SHA-256 (ADR 0021 decision 9).
+- The client TLS plan for that child uses a `rustls` server-certificate
+  verifier that accepts the handshake only when the presented leaf's SPKI
+  SHA-256 equals the pin and the handshake signature verifies. It consults no
+  root store and presents no client identity, and it does not fall back to the
+  system store on a mismatch.
+- A pin mismatch is a failed launch attempt: the host draws a new port, mints
+  fresh material, and respawns within the launch deadline and attempt cap;
+  exhausting them is an establish-time failure (`08001`).
+- The pin is scoped to one child per spawn. It is held only in the launcher's
+  state, is never a driver-key value, and is not reachable from a DSN, a
+  connection string, or the environment. It is discarded when the child stops;
+  a relaunch mints fresh material and a fresh pin.
+- This is **not** the test-only trust seam of decision 11. The seam injects a
+  root into a test build; the launch pin is compiled into the release DLL and
+  trusts exactly the process the host started. The seam and the pin are
+  independent, and a launch plan uses the pin even when the seam is compiled
+  in.
+- Operator-started loopback and remote endpoints are unchanged: they trust the
+  Windows system store, and only that store.
+
 ## Alternatives considered
 
 - **One opaque `transport.auth` blob.** Rejected: it cannot be validated at
@@ -523,9 +564,18 @@ Rejected alternatives are in the next section.
 - **Running TLS conformance only in-process and dropping the DLL tier.**
   Rejected: it loses the FFI-boundary and separate-DLL coverage. The
   feature-gated test DLL keeps both tiers (decision 11).
-- **Bearer token instead of mutual TLS for remote.** Rejected: ADR 0007
-  requires mutual TLS so the sidecar authenticates the host; a token is a
-  weaker shared secret and does not satisfy that decision.
+- **Bearer token instead of mutual TLS for remote.** Accepted as one of the
+  two client credentials (2026-12-16): the host always presents a credential
+  and fails closed without one, and the sidecar's policy decides whether a
+  token alone is sufficient for its listener. An unauthenticated host is still
+  never reachable by configuration.
+- **Keep mutual TLS mandatory for remote.** Rejected: it forced every remote
+  deployment to provision a client certificate and key when a bearer token is
+  the same caller identity for ADR 0007 §4a, and the sidecar already owns the
+  stronger policy when it wants it.
+- **Trust the launch certificate through the system store.** Rejected: it
+  would require writing a file, importing a root, or weakening the store, and
+  it does not bind trust to the specific child the host started.
 - **Token in a protobuf envelope field.** Rejected: it changes the wire schema
   and `PROTOCOL_VERSION`, puts a secret in the message stream where redaction
   and logging are harder, and gRPC metadata is the transport-native place for
@@ -565,11 +615,12 @@ Rejected alternatives are in the next section.
 
 - The authentication values are grpc-only; the gRPC-only flip removed pipe, so
   there is no pipe configuration to affect.
-- A remote deployment must provision a client certificate and a server
-  certificate that chains to the Windows system store. A loopback deployment
-  must provision a server certificate that chains to the system store, plus
-  either a client certificate or a token; a loopback token must live in an
-  ACL-restricted file, which is the only token source. A private or enterprise
+- A remote deployment must provision a server certificate that chains to the
+  Windows system store and at least one client credential: a client
+  certificate pair, a token in an ACL-restricted file, or both. A loopback
+  deployment uses the same rule. A launch-mode deployment provisions no
+  material at all: the host mints the token and the server certificate per
+  spawn and pins the child (decision 12). A private or enterprise
   root is distributed to the machine store by OS policy, never named in the
   driver key.
 - `TransportTlsCa` is no longer configuration. A stale value is an unknown
@@ -650,3 +701,10 @@ Rejected alternatives are in the next section.
 - **Queued:** credential issuance, token and certificate distribution, and
   rotation ordering are deployment tooling outside this repository (decision
   10); the host contract for them is settled.
+- **Launch-owned material, landed (`7-launch-owned-material`).** Decision 12
+  adds the production launch-mode SPKI pin: the host mints the token and the
+  ephemeral self-signed certificate per spawn, delivers them over the child's
+  stdin, and verifies the child by the pinned leaf key with no system-store
+  fallback. The same change drops `RemoteMutualTlsRequired`: every endpoint
+  requires at least one client credential, a certificate pair or a bearer
+  token (decision 2), and the sidecar's listener policy remains the authority.

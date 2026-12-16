@@ -64,6 +64,12 @@ driver behavior to resolve an item silently.
   `08001`. ADR 0021 decision 3 now describes the failure as happening "inside
   a bounded 2-second readiness settle", and `docs/grpc-deployment.md`
   documents the same behavior.
+- Addendum 2026-12-16 (`7-launch-owned-material`): the launch-mode pin verifier
+  records a certificate-key mismatch explicitly, so a launched child no longer
+  depends on the settle window to tell a trust rejection from a listener that
+  has not finished TLS startup. A mismatch is a failed attempt (new port, fresh
+  material) and the settle covers only readiness. Operator-started mode is
+  unchanged, and there is still no system-store fallback in launch mode.
 
 ### 2026-12-15 — `.claude/rules/odbc-behavior.md` rowset-size sentence is doc-behind — open
 - Found by: architect, while reviewing the `memory-m2-rowset-size-cap`
