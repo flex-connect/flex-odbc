@@ -51,6 +51,15 @@ const SQL_C_BINARY: SQLSMALLINT = -2;
 const SQL_C_NUMERIC: SQLSMALLINT = 2;
 const SQL_C_GUID: SQLSMALLINT = -11;
 const SQL_C_DOUBLE: SQLSMALLINT = 8;
+
+/// The spec's worked-example `SQLGUID` bytes: `Data1`..`Data3` little-endian
+/// and `Data4` unchanged.
+const GUID: [u8; 16] = [
+    0xff, 0x19, 0x96, 0x6f, 0x86, 0x8b, 0x11, 0xd0, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9, 0x64, 0xff,
+];
+
+/// The 36-character uppercase canonical text of [`GUID`].
+const GUID_TEXT: &str = "6F9619FF-8B86-D011-B42D-00C04FC964FF";
 const SQL_C_FLOAT: SQLSMALLINT = 7;
 const SQL_C_SLONG: SQLSMALLINT = -16;
 const SQL_REAL: SQLSMALLINT = 7;
@@ -957,6 +966,9 @@ struct FixedParam {
     buffer: Vec<u8>,
     indicator: SQLLEN,
     value_type: SQLSMALLINT,
+    /// Overrides the `BufferLength` the bind passes; `None` uses the buffer
+    /// length.
+    buffer_length: Option<SQLLEN>,
 }
 
 impl FixedParam {
@@ -1003,6 +1015,11 @@ impl FixedParam {
         Self::raw(SQL_C_BINARY, bytes)
     }
 
+    /// A 16-byte `SQLGUID` for the spec's worked-example value.
+    fn guid() -> Self {
+        Self::raw(SQL_C_GUID, &GUID)
+    }
+
     /// A 19-byte `SQL_NUMERIC_STRUCT` with the little-endian magnitude.
     fn numeric(precision: u8, scale: i8, sign: u8, magnitude: u128) -> Self {
         let mut value = NumericStruct {
@@ -1022,6 +1039,7 @@ impl FixedParam {
             buffer: Vec::new(),
             indicator: SQL_NULL_DATA,
             value_type: SQL_C_NUMERIC,
+            buffer_length: None,
         }
     }
 
@@ -1031,11 +1049,19 @@ impl FixedParam {
         self
     }
 
+    /// Replace the `BufferLength` the bind passes, keeping the same data
+    /// buffer.
+    fn with_buffer_length(mut self, buffer_length: SQLLEN) -> Self {
+        self.buffer_length = Some(buffer_length);
+        self
+    }
+
     fn raw(value_type: SQLSMALLINT, bytes: &[u8]) -> Self {
         Self {
             buffer: bytes.to_vec(),
             indicator: bytes.len() as SQLLEN,
             value_type,
+            buffer_length: None,
         }
     }
 
@@ -1049,6 +1075,7 @@ impl FixedParam {
             buffer: bytes.to_vec(),
             indicator: bytes.len() as SQLLEN,
             value_type,
+            buffer_length: None,
         }
     }
 
@@ -1069,7 +1096,7 @@ impl FixedParam {
         column_size: SQLULEN,
         decimal_digits: SQLSMALLINT,
     ) -> SQLRETURN {
-        let buffer_length = self.buffer.len() as SQLLEN;
+        let buffer_length = self.buffer_length.unwrap_or(self.buffer.len() as SQLLEN);
         // A NULL parameter is bound with a null value pointer, as the
         // reference's SQL_NULL_DATA row describes.
         let pointer: *mut c_void = if self.indicator == SQL_NULL_DATA {
@@ -2423,16 +2450,6 @@ fn bind_parameter_deferred_sources_are_hyc00() {
     )));
     let stmt = statement();
 
-    // SQL_C_GUID is a known C type whose defined pairs this slice defers to
-    // HYC00.
-    let mut guid = FixedParam::raw(SQL_C_GUID, &[0u8; 16]);
-    assert_eq!(
-        guid.bind(stmt, SQL_CHAR, 36, 0),
-        SQL_SUCCESS,
-        "bind guid -> character"
-    );
-    assert_bound_rejected(&config, stmt, "HYC00", "SQL_C_GUID -> SQL_CHAR is deferred");
-
     // Character-to-binary is a defined C to SQL: Character row this slice
     // defers.
     let mut character_binary = Param::char("01FF");
@@ -2486,36 +2503,410 @@ fn bind_parameter_deferred_sources_still_reject_undefined_targets() {
 }
 
 #[test]
-fn bind_parameter_guid_defined_targets_are_hyc00() {
+fn bind_parameter_guid_is_a_known_c_type() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
     let stmt = statement();
 
-    // The function-specific C to SQL: GUID table defines the six character
-    // targets and SQL_GUID; this slice defers every defined GUID pair. The
-    // generic C Data Types footnote [k] names only SQL_CHAR/SQL_WCHAR and does
-    // not govern the function-specific table.
-    let mut varchar = FixedParam::raw(SQL_C_GUID, &[0u8; 16]);
+    // -11 is a known C data type at the ValueType position (and SQL_GUID at
+    // the ParameterType position); the bind is host-local and sends no frame.
+    let before = config.reported();
+    let mut param = FixedParam::guid();
     assert_eq!(
-        varchar.bind(stmt, SQL_VARCHAR, 36, 0),
+        param.bind(stmt, SQL_GUID, 16, 0),
         SQL_SUCCESS,
-        "bind guid -> varchar"
+        "bind SQL_C_GUID -> SQL_GUID: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "a bind must not reach the sidecar"
+    );
+
+    // ValueType 3 is outside the known C set.
+    let mut unknown = FixedParam::raw(3, &[0u8; 16]);
+    assert_eq!(
+        unknown.bind(stmt, SQL_INTEGER, 10, 0),
+        SQL_ERROR,
+        "bind ValueType 3"
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY003", "ValueType 3");
+}
+
+#[test]
+fn bind_parameter_guid_character_target_success() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::guid();
+    assert_eq!(param.bind(stmt, SQL_VARCHAR, 36, 0), SQL_SUCCESS, "bind");
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_GUID -> SQL_VARCHAR");
+    assert!(
+        config.reported().contains(GUID_TEXT),
+        "the mock substitutes the canonical text: {}",
+        config.reported()
+    );
+}
+
+#[test]
+fn bind_parameter_guid_character_target_35_is_22001() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::guid();
+    assert_eq!(param.bind(stmt, SQL_VARCHAR, 35, 0), SQL_SUCCESS, "bind");
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "22001",
+        "the 36-character text is longer than the 35-character column",
+    );
+}
+
+#[test]
+fn bind_parameter_guid_character_target_zero_is_22001() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // A specified column length below 36 is 22001, including 0: the
+    // character row is a hard column-length test, not the `limit > 0`
+    // sentinel.
+    let mut param = FixedParam::guid();
+    assert_eq!(param.bind(stmt, SQL_CHAR, 0, 0), SQL_SUCCESS, "bind");
+    assert_bound_rejected(&config, stmt, "22001", "a zero-length column");
+}
+
+#[test]
+fn bind_parameter_guid_wide_target_counts_characters() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut wide = FixedParam::guid();
+    assert_eq!(wide.bind(stmt, SQL_WVARCHAR, 36, 0), SQL_SUCCESS, "bind 36");
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_C_GUID -> SQL_WVARCHAR(36)");
+
+    let mut short = FixedParam::guid();
+    assert_eq!(
+        short.bind(stmt, SQL_WVARCHAR, 35, 0),
+        SQL_SUCCESS,
+        "bind 35"
     );
     assert_bound_rejected(
         &config,
         stmt,
-        "HYC00",
-        "SQL_C_GUID -> SQL_VARCHAR is deferred",
+        "22001",
+        "a wide column of 35 characters cannot hold the 36-character text",
+    );
+}
+
+#[test]
+fn bind_parameter_guid_ignores_the_length_indicator() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The length/indicator is ignored: the 16-byte struct is always read.
+    for indicator in [0, 99, SQLLEN::from(SQL_NTS)] {
+        let mut param = FixedParam::guid().with_indicator(indicator);
+        assert_eq!(
+            param.bind(stmt, SQL_VARCHAR, 36, 0),
+            SQL_SUCCESS,
+            "bind indicator {indicator}"
+        );
+        assert_eq!(
+            exec_bound(stmt),
+            SQL_SUCCESS,
+            "indicator {indicator}: {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_one_row(stmt, &format!("indicator {indicator} reads 16 bytes"));
+    }
+}
+
+#[test]
+fn bind_parameter_guid_ignores_buffer_length() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // The conversion assumes the buffer is the C type's size.
+    for buffer_length in [0, 1] {
+        let mut param = FixedParam::guid().with_buffer_length(buffer_length);
+        assert_eq!(
+            param.bind(stmt, SQL_VARCHAR, 36, 0),
+            SQL_SUCCESS,
+            "bind BufferLength {buffer_length}"
+        );
+        assert_eq!(
+            exec_bound(stmt),
+            SQL_SUCCESS,
+            "BufferLength {buffer_length}: {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_one_row(
+            stmt,
+            &format!("BufferLength {buffer_length} reads 16 bytes"),
+        );
+    }
+}
+
+#[test]
+fn bind_parameter_guid_null_data_binds_a_null() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::guid().with_indicator(SQL_NULL_DATA);
+    assert_eq!(
+        param.bind(stmt, SQL_VARCHAR, 36, 0),
+        SQL_SUCCESS,
+        "bind null"
+    );
+    assert_eq!(
+        exec_bound(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_one_row(stmt, "SQL_NULL_DATA parameter");
+    assert!(
+        config.reported().contains("1 = NULL"),
+        "the mock substitutes NULL: {}",
+        config.reported()
+    );
+}
+
+#[test]
+fn bind_parameter_guid_default_param_is_07s01() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::guid().with_indicator(SQL_DEFAULT_PARAM);
+    assert_eq!(
+        param.bind(stmt, SQL_VARCHAR, 36, 0),
+        SQL_SUCCESS,
+        "bind default"
+    );
+    assert_bound_rejected(&config, stmt, "07S01", "SQL_DEFAULT_PARAM");
+}
+
+#[test]
+fn bind_parameter_guid_integer_target_is_07006() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::guid();
+    assert_eq!(param.bind(stmt, SQL_INTEGER, 10, 0), SQL_SUCCESS, "bind");
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "SQL_C_GUID -> SQL_INTEGER is undefined",
+    );
+}
+
+#[test]
+fn bind_parameter_guid_date_target_is_07006() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::guid();
+    assert_eq!(param.bind(stmt, SQL_TYPE_DATE, 10, 0), SQL_SUCCESS, "bind");
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "SQL_C_GUID -> SQL_TYPE_DATE is undefined",
+    );
+}
+
+#[test]
+fn bind_parameter_guid_multi_field_interval_is_07006() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut param = FixedParam::guid();
+    assert_eq!(
+        param.bind(stmt, SQL_INTERVAL_DAY_TO_SECOND, 10, 0),
+        SQL_SUCCESS,
+        "bind"
+    );
+    assert_bound_rejected(
+        &config,
+        stmt,
+        "07006",
+        "SQL_C_GUID -> SQL_INTERVAL_DAY_TO_SECOND is undefined",
+    );
+}
+
+#[test]
+fn bind_parameter_guid_data_at_execution_defined_pair() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut query = NULLABLE.to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
     );
 
-    let mut guid = FixedParam::raw(SQL_C_GUID, &[0u8; 16]);
+    let before = config.reported();
+    let mut indicator: SQLLEN = SQL_DATA_AT_EXEC;
     assert_eq!(
-        guid.bind(stmt, SQL_GUID, 16, 0),
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_GUID,
+            SQL_VARCHAR,
+            36,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut indicator,
+        ),
         SQL_SUCCESS,
-        "bind guid -> guid"
+        "bind data-at-execution guid -> varchar"
     );
-    assert_bound_rejected(&config, stmt, "HYC00", "SQL_C_GUID -> SQL_GUID is deferred");
+    assert_eq!(
+        execute(stmt),
+        SQL_NEED_DATA,
+        "data-at-execution execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "a data-at-execution parameter must not reach the sidecar before its value"
+    );
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA, "SQLParamData: token");
+    assert_eq!(
+        put_data(stmt, Some(&GUID), GUID.len() as SQLLEN),
+        SQL_SUCCESS,
+        "SQLPutData: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The assembled 16 bytes enter the same defined pair at the final
+    // SQLParamData.
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "final SQLParamData: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    // The final SQLParamData executes the prepared statement; one substituted
+    // row proves the assembled 16-byte GUID reached the mock as text.
+    assert_one_row(stmt, "data-at-execution SQL_C_GUID -> SQL_VARCHAR");
+}
+
+#[test]
+fn bind_parameter_guid_data_at_execution_undefined_pair() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut query = NULLABLE.to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let before = config.reported();
+    let mut indicator: SQLLEN = SQL_DATA_AT_EXEC;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_GUID,
+            SQL_INTEGER,
+            10,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind data-at-execution guid -> integer"
+    );
+    assert_eq!(
+        execute(stmt),
+        SQL_NEED_DATA,
+        "data-at-execution execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA, "SQLParamData: token");
+    assert_eq!(
+        put_data(stmt, Some(&GUID), GUID.len() as SQLLEN),
+        SQL_SUCCESS,
+        "SQLPutData: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The family check precedes the assembled decode: SQL_INTEGER is not in
+    // the C to SQL: GUID table.
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_ERROR,
+        "final SQLParamData: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07006",
+        "SQL_C_GUID -> SQL_INTEGER is undefined",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "a rejected pair must not reach the sidecar"
+    );
 }
 
 #[test]

@@ -53,6 +53,11 @@ mod tests {
     }
 
     #[test]
+    fn sqlguid_bytes_is_its_own_inverse() {
+        assert_eq!(sqlguid_bytes(&SQLGUID), Some(CANONICAL));
+    }
+
+    #[test]
     fn text_is_uppercase_canonical() {
         assert_eq!(
             render_text(&CANONICAL).as_deref(),
