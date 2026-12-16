@@ -40,7 +40,7 @@ In scope:
 - the `scripts/perf.ps1` additions `-Target mock`, `-Dm`, `-Dll`, `-Dsn`,
   `-DriverName`, `-Provision`, and `-VerifyCleanup`, with DM driver and DSN
   provisioning in the shared `scripts/dm-provisioning.ps1`;
-- the nightly CI job `Driver Manager perf (nightly)`, the second cron, and the
+- the nightly CI job `Performance benchmark (nightly)`, the second cron, and the
   `dependency_scan` schedule guard;
 - the tests and acceptance commands below.
 
@@ -735,7 +735,7 @@ protection is untouched.
 
 ```yaml
   perf_dm_nightly:
-    name: Driver Manager perf (nightly)
+    name: Performance benchmark (nightly)
     needs: changes
     if: github.event.schedule == '47 3 * * *' || (github.event_name == 'workflow_dispatch' && inputs.perf)
     runs-on: windows-latest
@@ -875,7 +875,7 @@ Acceptance matrix:
 | `.\scripts\perf.ps1 -Dm -Target local`, `-Provision` without `-Dm`, `-Dsn` without `-Dm` | exit 2; stderr names the parameter; stdout empty |
 | `cargo run -q -p flex-odbc-perf -- --target mock --dm --dsn "<dsn>" --compare <mock-dm baseline>` with a mismatch | exit 0; `comparison.matched` false; no gate |
 | the same run with `--require-match` | exit 4; `comparison.matched` false; stderr names the baseline |
-| nightly CI job `Driver Manager perf (nightly)` | starts on `47 3 * * *` and on `workflow_dispatch` with `perf`; builds the test DLL, the crate, and the jar; runs both targets, enforcing the checked-in baselines on the schedule; uploads both JSON reports and logs; no required check name changes |
+| nightly CI job `Performance benchmark (nightly)` | starts on `47 3 * * *` and on `workflow_dispatch` with `perf`; builds the test DLL, the crate, and the jar; runs both targets, enforcing the checked-in baselines on the schedule; uploads both JSON reports and logs; no required check name changes |
 | `dependency_scan` | runs on push/PR and the weekly cron; skipped on the nightly cron |
 
 ## Replay plan
@@ -910,7 +910,7 @@ Per-scenario outcome:
 | `.\scripts\perf.ps1 -Target mock` | host-only tooling | red: `-Target mock` is rejected | **green** (mock library, unchanged shape) |
 | `dm_mock_run_covers_phases` | host-only tooling, operator | red/not run: no transport, script, or job | **green** in the nightly CI (elevated) |
 | `dm_java_h2_run_covers_phases` | host-only tooling, operator | red/not run: no transport, script, or job | **green** in the nightly CI (elevated) |
-| nightly `Driver Manager perf (nightly)` job | host-only tooling, operator | red: no job, no cron | **green** on the nightly schedule |
+| nightly `Performance benchmark (nightly)` job | host-only tooling, operator | red: no job, no cron | **green** on the nightly schedule |
 | `dependency_scan` weekly guard | host-only tooling | red: no nightly cron to guard | **green** |
 
 ## Conflicts / pending
