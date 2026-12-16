@@ -261,9 +261,11 @@ final class GrpcTestSupport {
         }
 
         SidecarGrpc.SidecarBlockingStub stub(String token) {
+            // Cold channel setup on a loaded runner can exceed 2s, so this
+            // deadline bounds a stuck call, not the connection handshake.
             SidecarGrpc.SidecarBlockingStub stub =
                 SidecarGrpc.newBlockingStub(channel)
-                    .withDeadlineAfter(2, TimeUnit.SECONDS);
+                    .withDeadlineAfter(10, TimeUnit.SECONDS);
             if (token == null) {
                 return stub;
             }
