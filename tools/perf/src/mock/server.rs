@@ -999,6 +999,41 @@ mod tests {
         assert_eq!(operation(&first), operation(&second));
     }
 
+    /// The P15 convert query serves one 500-row page and an empty next page,
+    /// and the existing queries still answer.
+    #[test]
+    fn server_convert_query() {
+        let mut session = PerfSession::new(0);
+        let connection_id = connect(&mut session);
+
+        let reply = exec_direct(&mut session, connection_id, 1, result::QUERY_CONVERT, 10);
+        let executed = operation(&reply);
+        assert!(executed.success, "convert exec_direct succeeds");
+        let result = executed.result.as_ref().expect("convert result metadata");
+        assert_eq!(result.columns.len(), 14);
+        let page = executed.page.as_ref().expect("convert first page");
+        assert_eq!(
+            (page.first_row, page.row_count, page.has_more),
+            (1, 500, false)
+        );
+        assert_eq!(page.rows.len(), 500);
+
+        let reply = fetch(&mut session, connection_id, 1, 11);
+        let page = operation(&reply).page.as_ref().expect("empty next page");
+        assert_eq!(
+            (page.first_row, page.row_count, page.has_more),
+            (501, 0, false)
+        );
+        assert!(page.rows.is_empty());
+
+        let reply = exec_direct(&mut session, connection_id, 2, result::QUERY_SMALL, 12);
+        assert!(
+            operation(&reply).success,
+            "the existing queries still answer"
+        );
+        assert!(operation(&reply).result.is_some());
+    }
+
     /// A session in the default `ok` mode keeps the page boundaries and the
     /// catalog and info replies.
     #[test]

@@ -5,12 +5,13 @@
 //! page at a time.
 
 use flex_odbc::odbc::convert::types::{
-    SQL_BIT, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER, SQL_TYPE_TIMESTAMP, SQL_VARBINARY,
-    SQL_VARCHAR, SQL_WVARCHAR,
+    SQL_BIGINT, SQL_BIT, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER, SQL_TYPE_DATE,
+    SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WVARCHAR,
 };
 use flex_odbc_proto::value;
 use flex_odbc_proto::{
-    Cell, Column, DecimalValue, Page, Result as ResultMeta, Row, TimestampValue, Value,
+    Cell, Column, DateValue, DecimalValue, Page, Result as ResultMeta, Row, TimeValue,
+    TimestampValue, Value,
 };
 
 /// The page size the host requests (`sdk/src/odbc/mod.rs`).
@@ -28,6 +29,10 @@ pub const QUERY_SMALL: &str = "select n from perf_small";
 pub const QUERY_PAGES: &str = "select n from perf_pages";
 pub const QUERY_ROW: &str = "select n from perf_row";
 pub const QUERY_SCAN: &str = "select n from perf_scan";
+
+/// The P15 mixed-type fact query: one 500-row page of fourteen columns, each
+/// read with a non-default conversion target.
+pub const QUERY_CONVERT: &str = "select n * 1000003 + 7 as order_id, n * 7919 + 101 as invoice_id, n * 17 + 3 as quantity, mod(n - 1, 8) as warehouse_code, cast(n * 0.37 + 12.5 as decimal(12,2)) as unit_price, cast(n * 25000.19 + 0.99 as decimal(12,2)) as revenue, cast(null as integer) as promo_id, cast(date '2024-01-01' + (n - 1) * interval '1' day + (n + 510) * interval '1' minute as timestamp) as order_ts, date '2024-01-01' + n * interval '1' day as ship_date, time '06:00:00' + n * interval '1' second as delivery_time, status, country, category, notes from perf_convert";
 
 /// The Java/H2 sample's `QueryCatalog.Kind.CUSTOMER_IDS` query.
 pub const QUERY_CUSTOMERS_SMALL: &str = "select customer_id from customers order by customer_id";
@@ -114,13 +119,53 @@ fn binary(bytes: &[u8]) -> Cell {
     }
 }
 
+fn date(year: i32, month: u32, day: u32) -> Cell {
+    Cell {
+        null: false,
+        value: Some(Value {
+            kind: Some(value::Kind::Date(DateValue { year, month, day })),
+        }),
+    }
+}
+
+fn time(hour: u32, minute: u32, second: u32, nanosecond: u32) -> Cell {
+    Cell {
+        null: false,
+        value: Some(Value {
+            kind: Some(value::Kind::Time(TimeValue {
+                hour,
+                minute,
+                second,
+                nanosecond,
+            })),
+        }),
+    }
+}
+
+fn null() -> Cell {
+    Cell {
+        null: true,
+        value: None,
+    }
+}
+
 fn column(name: &str, type_code: i16, column_size: u64, decimal_digits: i32) -> Column {
+    column_nullable(name, type_code, column_size, decimal_digits, false)
+}
+
+fn column_nullable(
+    name: &str,
+    type_code: i16,
+    column_size: u64,
+    decimal_digits: i32,
+    nullable: bool,
+) -> Column {
     Column {
         name: name.to_owned(),
         type_code: i32::from(type_code),
         column_size,
         decimal_digits,
-        nullable: false,
+        nullable,
         nullability: None,
     }
 }
@@ -150,6 +195,22 @@ pub fn result(query: &str) -> Option<ResultMeta> {
             column("timestamp_col", SQL_TYPE_TIMESTAMP, 23, 3),
             column("binary_col", SQL_VARBINARY, 8, 0),
         ],
+        QUERY_CONVERT => vec![
+            column("order_id", SQL_BIGINT, 19, 0),
+            column("invoice_id", SQL_BIGINT, 19, 0),
+            column("quantity", SQL_INTEGER, 10, 0),
+            column("warehouse_code", SQL_INTEGER, 10, 0),
+            column("unit_price", SQL_DECIMAL, 12, 2),
+            column("revenue", SQL_DECIMAL, 12, 2),
+            column_nullable("promo_id", SQL_INTEGER, 10, 0, true),
+            column("order_ts", SQL_TYPE_TIMESTAMP, 19, 0),
+            column("ship_date", SQL_TYPE_DATE, 10, 0),
+            column("delivery_time", SQL_TYPE_TIME, 8, 0),
+            column("status", SQL_VARCHAR, 8, 0),
+            column("country", SQL_VARCHAR, 2, 0),
+            column("category", SQL_WVARCHAR, 16, 0),
+            column("notes", SQL_VARCHAR, 64, 0),
+        ],
         _ => return None,
     };
     Some(ResultMeta { columns })
@@ -164,6 +225,7 @@ pub fn row_count(query: &str, scan_rows: usize) -> Option<u64> {
         QUERY_ROW => Some(1),
         QUERY_CUSTOMERS_SMALL | QUERY_CUSTOMERS_ROW => Some(6),
         QUERY_SCAN => Some(scan_rows as u64),
+        QUERY_CONVERT => Some(PAGE_SIZE as u64),
         _ => None,
     }
 }
@@ -191,6 +253,79 @@ fn customer_row(index: u64) -> Option<Vec<Cell>> {
     ])
 }
 
+/// The calendar date `days` after `year-month-day`.
+fn add_days(year: i32, month: u32, day: u32, days: u32) -> (i32, u32, u32) {
+    fn days_in_month(year: i32, month: u32) -> u32 {
+        match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+            _ => 28,
+        }
+    }
+    let mut year = year;
+    let mut month = month;
+    let mut day = day + days;
+    loop {
+        let month_days = days_in_month(year, month);
+        if day <= month_days {
+            break;
+        }
+        day -= month_days;
+        month += 1;
+        if month > 12 {
+            month = 1;
+            year += 1;
+        }
+    }
+    (year, month, day)
+}
+
+/// One 1-based row of the P15 mixed-type fact query.
+fn convert_row(index: u64) -> Option<Vec<Cell>> {
+    if index == 0 || index > PAGE_SIZE as u64 {
+        return None;
+    }
+    let n = index;
+    let (order_year, order_month, order_day) = add_days(2024, 1, 1, (n - 1) as u32);
+    let order_minute = 30 + n as u32;
+    let (ship_year, ship_month, ship_day) = add_days(2024, 1, 1, n as u32);
+    let delivery_second = n as u32;
+    let statuses = ["10", "20", "30", "40"];
+    let countries = ["US", "CA", "DE", "FR"];
+    let categories = ["hardware", "software", "services"];
+    let offset = (n - 1) as usize;
+    Some(vec![
+        integer(1_000_003 * n as i64 + 7),
+        integer(7_919 * n as i64 + 101),
+        integer(17 * n as i64 + 3),
+        integer((n - 1) as i64 % 8),
+        decimal(37 * n as i64 + 1_250, 2),
+        decimal(2_500_019 * n as i64 + 99, 2),
+        null(),
+        timestamp(
+            order_year,
+            order_month,
+            order_day,
+            8 + order_minute / 60,
+            order_minute % 60,
+            0,
+            0,
+        ),
+        date(ship_year, ship_month, ship_day),
+        time(
+            6 + delivery_second / 3_600,
+            (delivery_second / 60) % 60,
+            delivery_second % 60,
+            0,
+        ),
+        text(statuses[offset % statuses.len()]),
+        text(countries[offset % countries.len()]),
+        text(categories[offset % categories.len()]),
+        text(&format!("note {n}")),
+    ])
+}
+
 /// One 1-based row of a known query.
 pub fn row(query: &str, index: u64) -> Option<Row> {
     let query = query.trim().to_lowercase();
@@ -198,6 +333,7 @@ pub fn row(query: &str, index: u64) -> Option<Row> {
         QUERY_SMALL | QUERY_PAGES => vec![integer(index as i64)],
         QUERY_CUSTOMERS_SMALL => vec![integer(index as i64)],
         QUERY_CUSTOMERS_ROW => customer_row(index)?,
+        QUERY_CONVERT => convert_row(index)?,
         QUERY_ROW | QUERY_SCAN => {
             let i = index;
             vec![
@@ -575,5 +711,175 @@ mod tests {
             assert!(row_count(query, 250).is_some(), "row_count {query}");
             assert!(row(query, 1).is_some(), "row {query}");
         }
+    }
+
+    #[test]
+    fn convert_result_shape() {
+        let meta = result(QUERY_CONVERT).expect("the convert result");
+        let expected: [(&str, i32, u64, i32, bool); 14] = [
+            ("order_id", -5, 19, 0, false),
+            ("invoice_id", -5, 19, 0, false),
+            ("quantity", 4, 10, 0, false),
+            ("warehouse_code", 4, 10, 0, false),
+            ("unit_price", 3, 12, 2, false),
+            ("revenue", 3, 12, 2, false),
+            ("promo_id", 4, 10, 0, true),
+            ("order_ts", 93, 19, 0, false),
+            ("ship_date", 91, 10, 0, false),
+            ("delivery_time", 92, 8, 0, false),
+            ("status", 12, 8, 0, false),
+            ("country", 12, 2, 0, false),
+            ("category", -9, 16, 0, false),
+            ("notes", 12, 64, 0, false),
+        ];
+        assert_eq!(meta.columns.len(), expected.len());
+        for (column, (name, type_code, column_size, decimal_digits, nullable)) in
+            meta.columns.iter().zip(expected)
+        {
+            assert_eq!(
+                (
+                    column.name.as_str(),
+                    column.type_code,
+                    column.column_size,
+                    column.decimal_digits,
+                    column.nullable,
+                ),
+                (name, type_code, column_size, decimal_digits, nullable),
+                "column {name}"
+            );
+        }
+
+        assert_eq!(row_count(QUERY_CONVERT, 0), Some(500));
+        let first = page(QUERY_CONVERT, 1, PAGE_SIZE, 0).expect("convert page 1");
+        assert_eq!(
+            (first.first_row, first.row_count, first.has_more),
+            (1, 500, false)
+        );
+        assert_eq!(first.rows.len(), 500);
+        let second = page(QUERY_CONVERT, 2, PAGE_SIZE, 0).expect("convert page 2");
+        assert_eq!(
+            (second.first_row, second.row_count, second.has_more),
+            (501, 0, false)
+        );
+        assert!(second.rows.is_empty());
+        assert!(result("select n from unknown").is_none());
+    }
+
+    struct ConvertAnchors {
+        integers: [i64; 4],
+        decimals: [(i64, i32); 2],
+        timestamp: (i32, u32, u32, u32, u32, u32, u32),
+        date: (i32, u32, u32),
+        time: (u32, u32, u32, u32),
+        texts: [&'static str; 4],
+    }
+
+    fn assert_convert_row(index: u64, anchors: ConvertAnchors) {
+        let row = row(QUERY_CONVERT, index).expect("a convert row");
+        assert_eq!(row.cells.len(), 14, "row {index} has fourteen cells");
+
+        for (column, expected) in anchors.integers.iter().enumerate() {
+            match kind(&row, column) {
+                value::Kind::Integer(value) => {
+                    assert_eq!(value, expected, "row {index} column {column}")
+                }
+                other => panic!("row {index} column {column} is not an integer: {other:?}"),
+            }
+        }
+        for (offset, (unscaled, scale)) in anchors.decimals.iter().enumerate() {
+            let column = 4 + offset;
+            match kind(&row, column) {
+                value::Kind::DecimalValue(decimal) => {
+                    assert_eq!(decimal.unscaled, *unscaled, "row {index} column {column}");
+                    assert_eq!(decimal.scale, *scale, "row {index} column {column} scale");
+                }
+                other => panic!("row {index} column {column} is not a decimal: {other:?}"),
+            }
+        }
+
+        assert!(row.cells[6].null, "row {index} promo_id is NULL");
+        assert!(
+            row.cells[6].value.is_none(),
+            "row {index} promo_id has no value"
+        );
+
+        match kind(&row, 7) {
+            value::Kind::Timestamp(stamp) => assert_eq!(
+                (
+                    stamp.year,
+                    stamp.month,
+                    stamp.day,
+                    stamp.hour,
+                    stamp.minute,
+                    stamp.second,
+                    stamp.nanosecond,
+                ),
+                anchors.timestamp,
+                "row {index} order_ts"
+            ),
+            other => panic!("row {index} order_ts is not a timestamp: {other:?}"),
+        }
+        match kind(&row, 8) {
+            value::Kind::Date(date) => assert_eq!(
+                (date.year, date.month, date.day),
+                anchors.date,
+                "row {index} ship_date"
+            ),
+            other => panic!("row {index} ship_date is not a date: {other:?}"),
+        }
+        match kind(&row, 9) {
+            value::Kind::Time(time) => assert_eq!(
+                (time.hour, time.minute, time.second, time.nanosecond),
+                anchors.time,
+                "row {index} delivery_time"
+            ),
+            other => panic!("row {index} delivery_time is not a time: {other:?}"),
+        }
+        for (offset, expected) in anchors.texts.iter().enumerate() {
+            let column = 10 + offset;
+            match kind(&row, column) {
+                value::Kind::Text(text) => {
+                    assert_eq!(text, expected, "row {index} column {column}")
+                }
+                other => panic!("row {index} column {column} is not text: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn convert_deterministic_rows() {
+        assert_convert_row(
+            1,
+            ConvertAnchors {
+                integers: [1_000_010, 8_020, 20, 0],
+                decimals: [(1_287, 2), (2_500_118, 2)],
+                timestamp: (2024, 1, 1, 8, 31, 0, 0),
+                date: (2024, 1, 2),
+                time: (6, 0, 1, 0),
+                texts: ["10", "US", "hardware", "note 1"],
+            },
+        );
+        assert_convert_row(
+            366,
+            ConvertAnchors {
+                integers: [366_001_105, 2_898_455, 6_225, 5],
+                decimals: [(14_792, 2), (915_007_053, 2)],
+                timestamp: (2024, 12, 31, 14, 36, 0, 0),
+                date: (2025, 1, 1),
+                time: (6, 6, 6, 0),
+                texts: ["20", "CA", "services", "note 366"],
+            },
+        );
+        assert_convert_row(
+            500,
+            ConvertAnchors {
+                integers: [500_001_507, 3_959_601, 8_503, 3],
+                decimals: [(19_750, 2), (1_250_009_599, 2)],
+                timestamp: (2025, 5, 14, 16, 50, 0, 0),
+                date: (2025, 5, 15),
+                time: (6, 8, 20, 0),
+                texts: ["40", "FR", "software", "note 500"],
+            },
+        );
     }
 }

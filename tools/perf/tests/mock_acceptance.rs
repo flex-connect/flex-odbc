@@ -13,14 +13,15 @@ use flex_odbc::odbc::convert::types::{
 };
 use flex_odbc::odbc::{
     SQL_ATTR_ODBC_VERSION, SQL_DRIVER_NOPROMPT, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
-    SQL_NTS, SQL_OV_ODBC3, SQL_SUCCESS, SQLHANDLE, SQLLEN, SQLPOINTER, SQLRETURN,
+    SQL_NTS, SQL_NULL_DATA, SQL_OV_ODBC3, SQL_SUCCESS, SQLHANDLE, SQLLEN, SQLPOINTER, SQLRETURN,
+    SQLSMALLINT,
 };
 use flex_odbc_perf::TimestampStruct;
 use flex_odbc_perf::mock::client::{Dll, Linked, Transport};
-use flex_odbc_perf::mock::result::QUERY_SCAN;
+use flex_odbc_perf::mock::result::{QUERY_CONVERT, QUERY_SCAN};
 use flex_odbc_test_support::{DllTrustRootsGuard, DriverConfigFixture, GrpcCommandServer};
 
-const PHASES: [&str; 16] = [
+const PHASES: [&str; 18] = [
     "mock.env.handshake",
     "mock.connect",
     "mock.prepare",
@@ -33,6 +34,8 @@ const PHASES: [&str; 16] = [
     "mock.wide.exec_direct",
     "mock.wide.info",
     "mock.env.parallel",
+    "mock.convert.query",
+    "mock.convert.page",
     "mock.scan.getdata.call",
     "mock.scan.getdata.page",
     "mock.scan.bindcol.call",
@@ -316,6 +319,363 @@ fn assert_deterministic_anchor(rows: &[FetchedRow]) {
         .try_into()
         .expect("a 4-byte integer");
     assert_eq!(i32::from_le_bytes(integer), 250);
+}
+
+const NULL_SENTINEL: u8 = 0xA5;
+
+/// One convert row's fourteen C-target buffers and their indicators.
+#[derive(Debug, PartialEq)]
+struct ConvertRow {
+    buffers: Vec<Vec<u8>>,
+    indicators: Vec<isize>,
+}
+
+/// The fourteen P15 buffers from the spec's buffer table.
+struct ConvertBuffers {
+    order_id: [u8; 8],
+    invoice_id: [u8; 24],
+    quantity: [u8; 16],
+    warehouse_code: [u8; 8],
+    unit_price: [u8; 32],
+    revenue: [u8; 8],
+    promo_id: [u8; 4],
+    order_ts: [u8; 32],
+    ship_date: [u8; 16],
+    delivery_time: [u8; 16],
+    status: [u8; 4],
+    country: [u8; 16],
+    category: [u8; 32],
+    notes: [u8; 64],
+    indicators: [SQLLEN; 14],
+}
+
+impl ConvertBuffers {
+    fn new() -> Self {
+        Self {
+            order_id: [0; 8],
+            invoice_id: [0; 24],
+            quantity: [0; 16],
+            warehouse_code: [0; 8],
+            unit_price: [0; 32],
+            revenue: [0; 8],
+            // Pre-filled so the untouched NULL cell proves itself.
+            promo_id: [NULL_SENTINEL; 4],
+            order_ts: [0; 32],
+            ship_date: [0; 16],
+            delivery_time: [0; 16],
+            status: [0; 4],
+            country: [0; 16],
+            category: [0; 32],
+            notes: [0; 64],
+            indicators: [0; 14],
+        }
+    }
+
+    fn targets(&mut self) -> [(u16, SQLSMALLINT, SQLPOINTER, SQLLEN); 14] {
+        [
+            (1, SQL_C_DOUBLE, self.order_id.as_mut_ptr().cast(), 8),
+            (2, SQL_C_CHAR, self.invoice_id.as_mut_ptr().cast(), 24),
+            (3, SQL_C_CHAR, self.quantity.as_mut_ptr().cast(), 16),
+            (4, SQL_C_DOUBLE, self.warehouse_code.as_mut_ptr().cast(), 8),
+            (5, SQL_C_CHAR, self.unit_price.as_mut_ptr().cast(), 32),
+            (6, SQL_C_DOUBLE, self.revenue.as_mut_ptr().cast(), 8),
+            (7, SQL_C_SLONG, self.promo_id.as_mut_ptr().cast(), 4),
+            (8, SQL_C_CHAR, self.order_ts.as_mut_ptr().cast(), 32),
+            (9, SQL_C_CHAR, self.ship_date.as_mut_ptr().cast(), 16),
+            (10, SQL_C_CHAR, self.delivery_time.as_mut_ptr().cast(), 16),
+            (11, SQL_C_SLONG, self.status.as_mut_ptr().cast(), 4),
+            (12, SQL_C_WCHAR, self.country.as_mut_ptr().cast(), 16),
+            (13, SQL_C_CHAR, self.category.as_mut_ptr().cast(), 32),
+            (14, SQL_C_CHAR, self.notes.as_mut_ptr().cast(), 64),
+        ]
+    }
+
+    fn read(&mut self, transport: &dyn Transport, stmt: SQLHANDLE) {
+        let targets = self.targets();
+        for (index, (column, target, pointer, length)) in targets.into_iter().enumerate() {
+            check(
+                transport.get_data(
+                    stmt,
+                    column,
+                    target,
+                    pointer,
+                    length,
+                    &mut self.indicators[index],
+                ),
+                "SQLGetData (perf_convert)",
+            );
+        }
+    }
+
+    fn bind(&mut self, transport: &dyn Transport, stmt: SQLHANDLE) {
+        let targets = self.targets();
+        for (index, (column, target, pointer, length)) in targets.into_iter().enumerate() {
+            check(
+                transport.bind_col(
+                    stmt,
+                    column,
+                    target,
+                    pointer,
+                    length,
+                    &mut self.indicators[index],
+                ),
+                "SQLBindCol (perf_convert)",
+            );
+        }
+    }
+
+    fn snapshot(&self) -> ConvertRow {
+        ConvertRow {
+            buffers: vec![
+                self.order_id.to_vec(),
+                self.invoice_id.to_vec(),
+                self.quantity.to_vec(),
+                self.warehouse_code.to_vec(),
+                self.unit_price.to_vec(),
+                self.revenue.to_vec(),
+                self.promo_id.to_vec(),
+                self.order_ts.to_vec(),
+                self.ship_date.to_vec(),
+                self.delivery_time.to_vec(),
+                self.status.to_vec(),
+                self.country.to_vec(),
+                self.category.to_vec(),
+                self.notes.to_vec(),
+            ],
+            indicators: self.indicators.to_vec(),
+        }
+    }
+}
+
+fn assert_convert_cell(row: &ConvertRow, column: usize, expected: &[u8], indicator: isize) {
+    assert_eq!(row.indicators[column], indicator, "column {}", column + 1);
+    assert_eq!(
+        &row.buffers[column][..expected.len()],
+        expected,
+        "column {} bytes",
+        column + 1
+    );
+}
+
+fn assert_null_cell(row: &ConvertRow, column: usize) {
+    assert_eq!(
+        row.indicators[column],
+        SQL_NULL_DATA,
+        "column {} is SQL_NULL_DATA",
+        column + 1
+    );
+    assert_eq!(
+        row.buffers[column],
+        vec![NULL_SENTINEL; 4],
+        "column {} buffer is untouched",
+        column + 1
+    );
+}
+
+fn assert_convert_row_one(row: &ConvertRow) {
+    assert_convert_cell(row, 0, &1_000_010.0f64.to_le_bytes(), 8);
+    assert_convert_cell(row, 1, b"8020", 4);
+    assert_convert_cell(row, 2, b"20", 2);
+    assert_convert_cell(row, 3, &0.0f64.to_le_bytes(), 8);
+    assert_convert_cell(row, 4, b"12.87", 5);
+    assert_convert_cell(row, 5, &(2_500_118.0f64 / 100.0).to_le_bytes(), 8);
+    assert_null_cell(row, 6);
+    assert_convert_cell(row, 7, b"2024-01-01 08:31:00", 19);
+    assert_convert_cell(row, 8, b"2024-01-02", 10);
+    assert_convert_cell(row, 9, b"06:00:01", 8);
+    assert_convert_cell(row, 10, &10i32.to_le_bytes(), 4);
+    assert_convert_cell(row, 11, &[0x55, 0x00, 0x53, 0x00], 4);
+    assert_convert_cell(row, 12, b"hardware", 8);
+    assert_convert_cell(row, 13, b"note 1", 6);
+}
+
+fn assert_convert_row_five_hundred(row: &ConvertRow) {
+    assert_convert_cell(row, 0, &500_001_507.0f64.to_le_bytes(), 8);
+    assert_convert_cell(row, 1, b"3959601", 7);
+    assert_convert_cell(row, 2, b"8503", 4);
+    assert_convert_cell(row, 3, &3.0f64.to_le_bytes(), 8);
+    assert_convert_cell(row, 4, b"197.50", 6);
+    assert_convert_cell(row, 5, &(1_250_009_599.0f64 / 100.0).to_le_bytes(), 8);
+    assert_null_cell(row, 6);
+    assert_convert_cell(row, 7, b"2025-05-14 16:50:00", 19);
+    assert_convert_cell(row, 8, b"2025-05-15", 10);
+    assert_convert_cell(row, 9, b"06:08:20", 8);
+    assert_convert_cell(row, 10, &40i32.to_le_bytes(), 4);
+    assert_convert_cell(row, 11, &[0x46, 0x00, 0x52, 0x00], 4);
+    assert_convert_cell(row, 12, b"software", 8);
+    assert_convert_cell(row, 13, b"note 500", 8);
+}
+
+fn open_connection(transport: &dyn Transport) -> (SQLHANDLE, SQLHANDLE) {
+    let mut env: SQLHANDLE = ptr::null_mut();
+    check(
+        transport.alloc_handle(SQL_HANDLE_ENV, ptr::null_mut(), &mut env),
+        "SQLAllocHandle(ENV)",
+    );
+    check(
+        transport.set_env_attr(
+            env,
+            SQL_ATTR_ODBC_VERSION,
+            (SQL_OV_ODBC3 as usize) as SQLPOINTER,
+            0,
+        ),
+        "SQLSetEnvAttr(SQL_ATTR_ODBC_VERSION)",
+    );
+    let mut dbc: SQLHANDLE = ptr::null_mut();
+    check(
+        transport.alloc_handle(SQL_HANDLE_DBC, env, &mut dbc),
+        "SQLAllocHandle(DBC)",
+    );
+    let mut dsn = b"DSN=mock;\0".to_vec();
+    check(
+        transport.driver_connect(dbc, dsn.as_mut_ptr(), SQL_NTS, SQL_DRIVER_NOPROMPT),
+        "SQLDriverConnect",
+    );
+    (env, dbc)
+}
+
+fn alloc_statement(transport: &dyn Transport, dbc: SQLHANDLE) -> SQLHANDLE {
+    let mut stmt: SQLHANDLE = ptr::null_mut();
+    check(
+        transport.alloc_handle(SQL_HANDLE_STMT, dbc, &mut stmt),
+        "SQLAllocHandle(STMT)",
+    );
+    stmt
+}
+
+#[test]
+fn convert_phase_sample_counts() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let out = directory.path().join("convert.json");
+    let output = run(&[
+        "--target",
+        "mock",
+        "--library",
+        "--iterations",
+        "3",
+        "--warmup",
+        "1",
+        "--scan-rows",
+        "250",
+        "--environments",
+        "2",
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the mock run succeeds: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report = read_report(&out);
+    assert_eq!(phase_names(&report), PHASES, "18 phases in order");
+    for name in ["mock.convert.query", "mock.convert.page"] {
+        let entry = phase(&report, name);
+        assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
+        assert_metrics(entry);
+    }
+    for (name, expected) in [
+        ("mock.scan.getdata.call", 2000u64),
+        ("mock.scan.getdata.page", 3),
+        ("mock.scan.bindcol.call", 250),
+        ("mock.scan.bindcol.page", 3),
+    ] {
+        assert_eq!(
+            phase(&report, name)["samples"].as_u64(),
+            Some(expected),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn convert_rows_and_bindcol_parity() {
+    let exe = env!("CARGO_BIN_EXE_flex-odbc-perf");
+    let server =
+        GrpcCommandServer::start(&format!("\"{exe}\" --serve")).expect("start the perf sidecar");
+    let certificate = fs::read(server.ca_path()).expect("read the fixture certificate");
+    let fixture = DriverConfigFixture::new();
+    fixture.set("ProtocolType", "protobuf");
+    fixture.set("TransportEndpoint", &server.endpoint());
+    fixture.set("TransportTlsServerName", "localhost");
+    fixture.set(
+        "TransportTokenFile",
+        &server.token_path().display().to_string(),
+    );
+
+    let _trust = TrustRootsGuard::install(&certificate).expect("install linked trust roots");
+    let transport = Linked;
+    let (env, dbc) = open_connection(&transport);
+    let mut query = format!("{QUERY_CONVERT}\0").into_bytes();
+
+    // The getdata path: fetch all 500 rows and read all 14 columns each row.
+    let getdata_stmt = alloc_statement(&transport, dbc);
+    check(
+        transport.exec_direct(getdata_stmt, query.as_mut_ptr(), i32::from(SQL_NTS)),
+        "SQLExecDirect(perf_convert)",
+    );
+    let mut getdata_buffers = ConvertBuffers::new();
+    let mut getdata_rows = Vec::new();
+    for index in 1..=500u64 {
+        check(transport.fetch(getdata_stmt), "SQLFetch (getdata)");
+        getdata_buffers.read(&transport, getdata_stmt);
+        if index == 1 || index == 500 {
+            getdata_rows.push(getdata_buffers.snapshot());
+        }
+    }
+    check(
+        transport.free_handle(SQL_HANDLE_STMT, getdata_stmt),
+        "SQLFreeHandle(STMT) getdata",
+    );
+
+    // The bound-page path: bind the same 14 targets once, then fetch all 500.
+    let bound_stmt = alloc_statement(&transport, dbc);
+    check(
+        transport.prepare(bound_stmt, query.as_mut_ptr(), i32::from(SQL_NTS)),
+        "SQLPrepare(perf_convert)",
+    );
+    let mut bound_buffers = ConvertBuffers::new();
+    bound_buffers.bind(&transport, bound_stmt);
+    check(transport.execute(bound_stmt), "SQLExecute(perf_convert)");
+    let mut bound_rows = Vec::new();
+    for index in 1..=500u64 {
+        check(transport.fetch(bound_stmt), "SQLFetch (bound)");
+        if index == 1 || index == 500 {
+            bound_rows.push(bound_buffers.snapshot());
+        }
+    }
+    check(
+        transport.free_handle(SQL_HANDLE_STMT, bound_stmt),
+        "SQLFreeHandle(STMT) bound",
+    );
+
+    check(transport.disconnect(dbc), "SQLDisconnect");
+    check(
+        transport.free_handle(SQL_HANDLE_DBC, dbc),
+        "SQLFreeHandle(DBC)",
+    );
+    check(
+        transport.free_handle(SQL_HANDLE_ENV, env),
+        "SQLFreeHandle(ENV)",
+    );
+
+    assert_convert_row_one(&getdata_rows[0]);
+    assert_convert_row_five_hundred(&getdata_rows[1]);
+    assert_convert_row_one(&bound_rows[0]);
+    assert_convert_row_five_hundred(&bound_rows[1]);
+    assert_eq!(
+        getdata_rows[0], bound_rows[0],
+        "row 1 getdata and bindcol parity"
+    );
+    assert_eq!(
+        getdata_rows[1], bound_rows[1],
+        "row 500 getdata and bindcol parity"
+    );
+
+    drop(fixture);
+    drop(server);
 }
 
 #[test]
