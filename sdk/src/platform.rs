@@ -1639,6 +1639,8 @@ pub fn open_browser(_url: &str) -> Result<(), PlatformError> {
 /// device-code presenter; `oauth/device.rs` keeps the flow and the prompt text.
 #[cfg(windows)]
 pub(crate) mod device_prompt {
+    #[cfg(test)]
+    use std::sync::atomic::AtomicBool;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
@@ -1658,11 +1660,18 @@ pub(crate) mod device_prompt {
     #[derive(Default)]
     pub(crate) struct Presenter {
         thread: Mutex<Option<(Arc<AtomicU32>, thread::JoinHandle<()>)>>,
+        #[cfg(test)]
+        dismiss_probe: Option<Arc<AtomicBool>>,
     }
 
     impl Presenter {
         pub(crate) fn new() -> Self {
             Self::default()
+        }
+
+        #[cfg(test)]
+        pub(crate) fn set_dismiss_probe(&mut self, probe: Arc<AtomicBool>) {
+            self.dismiss_probe = Some(probe);
         }
 
         /// Show `text` with `caption` and return once the thread has started.
@@ -1695,6 +1704,10 @@ pub(crate) mod device_prompt {
 
         /// Post `WM_CLOSE` to the box, if one is open.
         pub(crate) fn dismiss(&self) {
+            #[cfg(test)]
+            if let Some(probe) = self.dismiss_probe.as_ref() {
+                probe.store(true, Ordering::SeqCst);
+            }
             let taken = self
                 .thread
                 .lock()
@@ -1813,5 +1826,21 @@ mod tests {
         }
         assert_eq!(decode_ansi(&[b'c', b'a', b'f', 0xE9]), "café");
         assert_eq!(encode_ansi("café"), vec![b'c', b'a', b'f', 0xE9]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dropping_a_presenter_calls_dismiss() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut presenter = device_prompt::Presenter::new();
+        let probe = Arc::new(AtomicBool::new(false));
+        presenter.set_dismiss_probe(Arc::clone(&probe));
+        drop(presenter);
+        assert!(
+            probe.load(Ordering::SeqCst),
+            "Drop for Presenter must call dismiss so the prompt thread can exit"
+        );
     }
 }
