@@ -88,6 +88,23 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
 - *ParameterType* "must be one of the values listed in the SQL Data Types section of Appendix D ... This argument sets the SQL_DESC_TYPE, SQL_DESC_CONCISE_TYPE, and SQL_DESC_DATETIME_INTERVAL_CODE fields of the IPD."
 - "An application calls **SQLBindParameter** to bind each parameter marker in a SQL statement. Bindings remain in effect until the application calls **SQLBindParameter** again, calls **SQLFreeStmt** with the SQL_RESET_PARAMS option, or calls **SQLSetDescField** to set the SQL_DESC_COUNT header field of the APD to 0."
 
+### SQLBindParameter — descriptor mapping and failed-bind rule
+
+Verbatim from the "Arguments" and "Descriptors" sections.
+
+- *ParameterNumber* [Input] "Parameter number, ordered sequentially in
+  increasing parameter order, starting at 1."
+- "Calls **SQLGetDescField** to get the APD's SQL_DESC_COUNT field, and if the
+  value of the *ColumnNumber* argument exceeds the value of SQL_DESC_COUNT,
+  calls **SQLSetDescField** to increase the value of SQL_DESC_COUNT to
+  *ColumnNumber*." (step 2; step 5 repeats the rule for the IPD)
+- "If the call to **SQLBindParameter** fails, the content of the descriptor
+  fields that it would have set in the APD are undefined, and the
+  SQL_DESC_COUNT field of the APD is unchanged. In addition, the
+  SQL_DESC_LENGTH, SQL_DESC_PRECISION, SQL_DESC_SCALE, and SQL_DESC_TYPE fields
+  of the appropriate record in the IPD are undefined and the SQL_DESC_COUNT
+  field of the IPD is unchanged."
+
 ### SQLBindParameter — ValueType datetime and interval rules
 
 Verbatim from the "*ValueType* Argument" section.
@@ -1490,6 +1507,38 @@ every command from repeated `--sidecar` arguments or
 `--queries`, it combines with `--replay`/`--queries`, is rejected with `--dm`,
 and does not modify `REQUIRED_SCENARIOS`, the golden set, or `PENDING_REPLAY`.
 
+## Host rule: ParameterNumber host cap (`07009`)
+
+*ParameterNumber* is `SQLUSMALLINT` (0..=65535), but the APD and IPD
+`SQL_DESC_COUNT` headers are `SQLSMALLINT`, so the host caps a bindable parameter
+index at `SQLSMALLINT::MAX` (32767). The reference fixes no maximum
+*ParameterNumber* and defines no SQLSTATE for a value above the `SQL_DESC_COUNT`
+representable range, so this is a host policy bound, not a captured deviation
+(memory-audit finding M3).
+
+- A bind at `ParameterNumber` 1..=32767 succeeds and grows the APD and IPD
+  record lists to that parameter.
+- A bind at `ParameterNumber` above 32767 (for example 32768 or 65535) is
+  `SQL_ERROR`/`07009` and neither record list grows, so one high bind does not
+  allocate a 65535-record APD/IPD pair. The number gate runs before the kind and
+  type checks, so the state is `07009` rather than `HY105`/`HY003`/`HY004`.
+- A failed bind leaves every earlier binding and both `SQL_DESC_COUNT` headers
+  unchanged (the reference's failed-bind rule above).
+- `07009` is the reference's invalid-descriptor-index state for this function
+  (its table row names only "less than 1"); the host extends that state to a
+  number above the representable `SQL_DESC_COUNT`. The alternative `HY000`
+  contradicts its own description ("no implementation-specific SQLSTATE was
+  defined"), and the host already reports `07009` for a number below 1.
+- No capture applies: a SQL Server capture cannot exercise a 65535-parameter
+  bind, and the reference is silent above the range. This adds no
+  `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no baseline change, and no
+  mock change. The rejection test lands with the implementation commit: the unit
+  `descriptor.rs::bind_parameter_rejects_a_parameter_number_above_the_host_cap`
+  pins the record-list non-growth and the inclusive 32767 boundary, and the SDK
+  test `bind_parameter_rejects_a_parameter_number_above_the_host_cap` in
+  `test-harness/tests/statement_bind_parameter.rs` pins `SQL_ERROR`/`07009` for
+  32768 and 65535 and unchanged APD/IPD counts after an earlier in-range bind.
+
 ## Scenarios
 
 These are direct SDK conformance tests (`test-harness/tests/statement_bind_parameter.rs`),
@@ -1500,6 +1549,7 @@ stray frame would be observable.
 |---|---|---|
 | `bind_parameter_is_host_local_across_bind_rebind_and_null` | host-local | Bind and rebind succeed; a null `ParameterValuePtr` with `SQL_NULL_DATA` binds a NULL parameter (it does not unbind); no sidecar frame is sent. |
 | `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator), `HY104`, `HYC00` for the streamed kinds, `SQL_SUCCESS` for `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT`, and `SQL_SUCCESS` for a null value with a data-at-execution indicator and for a null indicator with a non-null value (input/input-output). |
+| `bind_parameter_rejects_a_parameter_number_above_the_host_cap` | host-local | `ParameterNumber` above `SQLSMALLINT::MAX` (32768, 65535) is `SQL_ERROR`/`07009` with no APD/IPD record growth and an unchanged earlier binding and `SQL_DESC_COUNT`; 32767 is accepted; no sidecar frame is sent. |
 | `num_params_reports_the_marker_count_after_prepare` | mock sidecar | `HY010` before prepare; the prepared text's marker count afterwards; bindings and `SQL_RESET_PARAMS` do not change the count; a marker inside a string literal is not counted; a null output pointer is guarded. |
 | `describe_param_reports_the_sidecar_parameter_metadata` | mock sidecar | `HY010` before prepare; the mock's per-marker records (VARCHAR, ColumnSize `10 * n`, digits 0, `SQL_NULLABLE`) for parameters 1 and 2; `07009` for 0 and for a number past the markers; a binding does not change the answer; a statement with no markers reports no parameters. |
 | `describe_param_ignores_markers_inside_string_literals` | mock sidecar | A quoted `?` is a literal, not a marker: `select '?' ... where id = ?` has one parameter, so parameter 2 is `07009`. |
@@ -1608,6 +1658,7 @@ only on `return`.
 | Call | Return | SQLSTATE | State |
 |---|---|---|---|
 | `SQLBindParameter(stmt, 0, ...)` | `SQL_ERROR` | `07009` | any (checked before prepare) |
+| `SQLBindParameter(stmt, 32768, ...)` (or 65535) | `SQL_ERROR` | `07009` | any (host cap, checked with the number gate before any record growth) |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, 9999, ...)` | `SQL_ERROR` | `HY003` | any (the DM screens it in the capture) |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, 9999, ...)` | `SQL_ERROR` | `HY004` | any |
 | `SQLBindParameter(stmt, 1, ..., BufferLength = -1)` | `SQL_ERROR` | `HY090` | any |
@@ -1890,6 +1941,19 @@ only on `return`.
   fields; the `SQL_DESC_TYPE`/`SQL_DESC_DATETIME_INTERVAL_CODE` reference rule
   is the separate real gap under "Conflicts / pending", not part of this
   fixture.
+- **`ParameterNumber` host cap (memory-audit M3).** The bind rejects a number
+  above `SQLSMALLINT::MAX` (32767) with `SQL_ERROR`/`07009` instead of growing
+  the APD/IPD record lists to the application's index. It is a host cap, not a
+  capture deviation (a capture cannot exercise a 65535-parameter bind and the
+  reference is silent above the `SQL_DESC_COUNT` range). The red-first contract
+  is the unit
+  `descriptor.rs::bind_parameter_rejects_a_parameter_number_above_the_host_cap`
+  and the SDK test
+  `bind_parameter_rejects_a_parameter_number_above_the_host_cap` in
+  `test-harness/tests/statement_bind_parameter.rs`; both land in the
+  implementation commit. No `ScenarioDefinition`, `REQUIRED_SCENARIOS` entry,
+  baseline change, mock change, golden-list entry, or `PENDING_REPLAY` entry is
+  added.
 - Assertions: direct return codes and `SQLSTATE`s; a successful conversion
   reaches the mock (a non-empty page, or the looked-up row for a scale-zero
   decimal), and a rejected conversion leaves the mock report file unchanged.
@@ -2150,3 +2214,10 @@ only on `return`.
   implementation. No reference conflict exists: the cases use only the
   `SQL_C_CHAR` -> `SQL_INTEGER` conversion and the inert
   ColumnSize/DecimalDigits values the digest defines.
+- **`ParameterNumber` above the host cap is host-defined.** The reference fixes
+  no maximum *ParameterNumber* and its `07009` row (marked (DM)) names only a
+  value below 1, so a number above `SQLSMALLINT::MAX` has no defined state. The
+  host caps at the APD/IPD `SQL_DESC_COUNT` width and reports `07009` (the
+  function's invalid-descriptor-index state, already used for the number gate),
+  leaves both counts unchanged, and never grows the record list. This is a host
+  cap, not a capture deviation; see "Host rule: ParameterNumber host cap".
