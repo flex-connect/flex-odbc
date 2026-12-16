@@ -1403,9 +1403,7 @@ fn fraction_truncated(nanosecond: u32, decimal_digits: SQLLEN) -> bool {
 fn character_date_text(text: &str, binding: &ParameterBinding) -> Result<DateValue, ConvertError> {
     let trimmed = text.trim();
     let invalid = || {
-        ConvertError::invalid_character(format!(
-            "parameter text {text:?} is not a valid date or timestamp literal"
-        ))
+        ConvertError::invalid_character("parameter text is not a valid date or timestamp literal")
     };
 
     let date = if let Some((date_part, time_part)) = trimmed.split_once(' ') {
@@ -1457,9 +1455,7 @@ fn character_date_text(text: &str, binding: &ParameterBinding) -> Result<DateVal
 fn character_time_text(text: &str, binding: &ParameterBinding) -> Result<TimeValue, ConvertError> {
     let trimmed = text.trim();
     let invalid = || {
-        ConvertError::invalid_character(format!(
-            "parameter text {text:?} is not a valid time or timestamp literal"
-        ))
+        ConvertError::invalid_character("parameter text is not a valid time or timestamp literal")
     };
 
     let (time, length_text) = if let Some((date_part, time_part)) = trimmed.split_once(' ') {
@@ -2092,13 +2088,13 @@ fn double_in_target(double: f64, sql_type: SQLSMALLINT) -> Result<i64, ConvertEr
     let truncated = double.trunc();
     if !double.is_finite() || truncated < i64::MIN as f64 || truncated >= i64::MAX as f64 {
         return Err(ConvertError::out_of_range(format!(
-            "parameter value {double} is out of range for SQL type {sql_type}"
+            "parameter value is out of range for SQL type {sql_type}"
         )));
     }
     let value = truncated as i64;
     integer_in_target(value, sql_type).map_err(|_| {
         ConvertError::out_of_range(format!(
-            "parameter value {double} is out of range for SQL type {sql_type}"
+            "parameter value is out of range for SQL type {sql_type}"
         ))
     })
 }
@@ -2108,7 +2104,7 @@ fn text_in_target(text: &str, sql_type: SQLSMALLINT) -> Result<i64, ConvertError
     if let Ok(value) = trimmed.parse::<i64>() {
         return integer_in_target(value, sql_type).map_err(|_| {
             ConvertError::right_truncation(format!(
-                "parameter text {text:?} loses whole digits for SQL type {sql_type}"
+                "parameter text loses whole digits for SQL type {sql_type}"
             ))
         });
     }
@@ -2116,17 +2112,17 @@ fn text_in_target(text: &str, sql_type: SQLSMALLINT) -> Result<i64, ConvertError
     let truncated = value.trunc();
     if !value.is_finite() || truncated < i64::MIN as f64 || truncated >= i64::MAX as f64 {
         return Err(ConvertError::right_truncation(format!(
-            "parameter text {text:?} loses whole digits for SQL type {sql_type}"
+            "parameter text loses whole digits for SQL type {sql_type}"
         )));
     }
     if truncated != value {
         return Err(ConvertError::right_truncation(format!(
-            "parameter text {text:?} truncates fractional digits for SQL type {sql_type}"
+            "parameter text truncates fractional digits for SQL type {sql_type}"
         )));
     }
     integer_in_target(truncated as i64, sql_type).map_err(|_| {
         ConvertError::right_truncation(format!(
-            "parameter text {text:?} loses whole digits for SQL type {sql_type}"
+            "parameter text loses whole digits for SQL type {sql_type}"
         ))
     })
 }
@@ -2136,14 +2132,14 @@ fn text_in_target(text: &str, sql_type: SQLSMALLINT) -> Result<i64, ConvertError
 /// exponent does, and each caller reports it as the target's range state.
 fn parse_numeric_literal(text: &str) -> Result<f64, ConvertError> {
     let trimmed = text.trim();
-    let value = trimmed.parse::<f64>().map_err(|_| {
-        ConvertError::invalid_character(format!("parameter text {text:?} is not a numeric literal"))
-    })?;
+    let value = trimmed
+        .parse::<f64>()
+        .map_err(|_| ConvertError::invalid_character("parameter text is not a numeric literal"))?;
     let has_exponent = trimmed.bytes().any(|byte| byte == b'e' || byte == b'E');
     if !value.is_finite() && !has_exponent {
-        return Err(ConvertError::invalid_character(format!(
-            "parameter text {text:?} is not a numeric literal"
-        )));
+        return Err(ConvertError::invalid_character(
+            "parameter text is not a numeric literal",
+        ));
     }
     Ok(value)
 }
@@ -2300,9 +2296,9 @@ fn decimal_text(
         let total_digits = significant.len() as i128 + total_exponent;
         // Anything longer than `i64::MAX`'s digits cannot be represented.
         if total_digits > 19 {
-            return Err(ConvertError::out_of_range(format!(
-                "parameter text {text:?} is outside the representable numeric domain"
-            )));
+            return Err(ConvertError::out_of_range(
+                "parameter text is outside the representable numeric domain",
+            ));
         }
         let mut value = 0i128;
         for &digit in significant {
@@ -2317,21 +2313,21 @@ fn decimal_text(
         if drop >= significant.len() as u128 {
             // Every significant digit lies beyond the bound scale.
             return Err(ConvertError::right_truncation(format!(
-                "parameter text {text:?} truncates fractional digits at scale {scale}"
+                "parameter text truncates fractional digits at scale {scale}"
             )));
         }
         let drop = drop as usize;
         let kept = significant.len() - drop;
         if significant[kept..].iter().any(|&digit| digit != 0) {
             return Err(ConvertError::right_truncation(format!(
-                "parameter text {text:?} truncates fractional digits at scale {scale}"
+                "parameter text truncates fractional digits at scale {scale}"
             )));
         }
         let kept = &significant[..kept];
         if kept.len() > 19 {
-            return Err(ConvertError::out_of_range(format!(
-                "parameter text {text:?} is outside the representable numeric domain"
-            )));
+            return Err(ConvertError::out_of_range(
+                "parameter text is outside the representable numeric domain",
+            ));
         }
         let mut value = 0i128;
         for &digit in kept {
@@ -2344,16 +2340,16 @@ fn decimal_text(
     // signed value has to fit `i64`.
     let signed = if negative { -magnitude } else { magnitude };
     if signed < i128::from(i64::MIN) || signed > i128::from(i64::MAX) {
-        return Err(ConvertError::out_of_range(format!(
-            "parameter text {text:?} is outside the representable numeric domain"
-        )));
+        return Err(ConvertError::out_of_range(
+            "parameter text is outside the representable numeric domain",
+        ));
     }
     let unscaled = signed as i64;
 
     let precision = binding.column_size;
     if precision > 0 && digit_count(unscaled) > precision as usize {
         return Err(ConvertError::right_truncation(format!(
-            "parameter text {text:?} loses whole digits for precision {precision}"
+            "parameter text loses whole digits for precision {precision}"
         )));
     }
     Ok(DecimalValue { unscaled, scale })
@@ -2387,9 +2383,9 @@ fn decimal_from_double(
     let magnitude: i128 = if total_exponent >= 0 {
         let total_digits = significant.len() as i128 + total_exponent;
         if total_digits > 19 {
-            return Err(ConvertError::out_of_range(format!(
-                "approximate parameter {double} is outside the representable numeric domain"
-            )));
+            return Err(ConvertError::out_of_range(
+                "approximate parameter is outside the representable numeric domain",
+            ));
         }
         let mut value = 0i128;
         for &digit in significant {
@@ -2405,9 +2401,9 @@ fn decimal_from_double(
         let drop = usize::try_from((-total_exponent).min(i128::from(u32::MAX))).unwrap_or(0);
         let kept = significant.len().saturating_sub(drop);
         if kept > 19 {
-            return Err(ConvertError::out_of_range(format!(
-                "approximate parameter {double} is outside the representable numeric domain"
-            )));
+            return Err(ConvertError::out_of_range(
+                "approximate parameter is outside the representable numeric domain",
+            ));
         }
         let mut value = 0i128;
         for &digit in &significant[..kept] {
@@ -2418,16 +2414,16 @@ fn decimal_from_double(
 
     let signed = if negative { -magnitude } else { magnitude };
     if signed < i128::from(i64::MIN) || signed > i128::from(i64::MAX) {
-        return Err(ConvertError::out_of_range(format!(
-            "approximate parameter {double} is outside the representable numeric domain"
-        )));
+        return Err(ConvertError::out_of_range(
+            "approximate parameter is outside the representable numeric domain",
+        ));
     }
     let unscaled = signed as i64;
 
     let precision = binding.column_size;
     if precision > 0 && digit_count(unscaled) > precision as usize {
         return Err(ConvertError::out_of_range(format!(
-            "approximate parameter {double} loses whole digits for precision {precision}"
+            "approximate parameter loses whole digits for precision {precision}"
         )));
     }
     Ok(DecimalValue { unscaled, scale })
@@ -2435,9 +2431,7 @@ fn decimal_from_double(
 fn parse_numeric_text(text: &str) -> Result<(bool, Vec<u8>, i128), ConvertError> {
     let trimmed = text.trim();
     let bytes = trimmed.as_bytes();
-    let invalid = || {
-        ConvertError::invalid_character(format!("parameter text {text:?} is not a numeric literal"))
-    };
+    let invalid = || ConvertError::invalid_character("parameter text is not a numeric literal");
     if bytes.is_empty() {
         return Err(invalid());
     }
@@ -2534,9 +2528,9 @@ fn parse_numeric_text(text: &str) -> Result<(bool, Vec<u8>, i128), ConvertError>
 fn timestamp_text(text: &str, binding: &ParameterBinding) -> Result<TimestampValue, ConvertError> {
     let trimmed = text.trim();
     let invalid = || {
-        ConvertError::invalid_character(format!(
-            "parameter text {text:?} is not a valid date, time, or timestamp literal"
-        ))
+        ConvertError::invalid_character(
+            "parameter text is not a valid date, time, or timestamp literal",
+        )
     };
 
     let (year, month, day, hour, minute, second, nanosecond, length_text) =
@@ -5419,5 +5413,143 @@ mod tests {
         apd.indicator = (&mut default as *mut SQLLEN) as usize;
         let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("default parameter");
         assert_eq!(error.sql_state, "07S01");
+    }
+
+    /// Drive an ANSI character binding to a target and return the diagnostic it
+    /// rejects.
+    fn character_diagnostic(
+        text: &str,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLLEN,
+        decimal_digits: SQLLEN,
+    ) -> ConvertError {
+        let mut buffer = text.as_bytes().to_vec();
+        buffer.push(0);
+        let mut indicator: SQLLEN = text.len() as SQLLEN;
+        let apd = character_binding(
+            &mut buffer,
+            &mut indicator,
+            parameter_type,
+            column_size,
+            decimal_digits,
+        );
+        // SAFETY: the buffers above outlive the call.
+        unsafe { parameter_values(&[(1, apd)]) }.expect_err("rejected character value")
+    }
+
+    /// Drive a `SQL_C_DOUBLE` binding to a target and return the diagnostic it
+    /// rejects.
+    fn double_diagnostic(
+        value: f64,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLLEN,
+        decimal_digits: SQLLEN,
+    ) -> ConvertError {
+        let mut value = value;
+        let mut indicator: SQLLEN = 0;
+        let mut apd = binding(SQL_C_DOUBLE, parameter_type);
+        apd.value = (&mut value as *mut f64) as usize;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        apd.column_size = column_size;
+        apd.decimal_digits = decimal_digits;
+        // SAFETY: the buffers above outlive the call.
+        unsafe { parameter_values(&[(1, apd)]) }.expect_err("rejected approximate value")
+    }
+
+    #[test]
+    fn conversion_diagnostics_do_not_echo_the_bound_text() {
+        const SENTINEL: &str = "s3cr3t-value";
+
+        // A text that is not a date, time, timestamp, or numeric literal names
+        // the expected family but not the value it rejected.
+        for target in [
+            SQL_TYPE_DATE,
+            SQL_DATE,
+            SQL_TYPE_TIME,
+            SQL_TIME,
+            SQL_TYPE_TIMESTAMP,
+            SQL_TIMESTAMP,
+        ] {
+            let error = character_diagnostic(SENTINEL, target, 10, 0);
+            assert_eq!(error.sql_state, "22018", "target {target}");
+            assert!(
+                !error.message.contains(SENTINEL),
+                "target {target}: {}",
+                error.message
+            );
+        }
+        for target in [SQL_INTEGER, SQL_DECIMAL] {
+            let error = character_diagnostic(SENTINEL, target, 10, 0);
+            assert_eq!(error.sql_state, "22018", "target {target}");
+            assert!(
+                !error.message.contains(SENTINEL),
+                "target {target}: {}",
+                error.message
+            );
+        }
+
+        // Whole-digit loss and fractional truncation to an integer target.
+        for (text, expected) in [("2147483648", "22001"), ("3.5", "22001")] {
+            let error = character_diagnostic(text, SQL_INTEGER, 0, 0);
+            assert_eq!(error.sql_state, expected, "text {text}");
+            assert!(
+                !error.message.contains(text),
+                "text {text}: {}",
+                error.message
+            );
+        }
+
+        // Decimal target: numeric literal, fractional truncation at the bound
+        // scale, whole-digit loss for the bound precision, and the
+        // representable domain.
+        for (text, column_size, decimal_digits, expected) in [
+            (SENTINEL, 10, 0, "22018"),
+            ("1.2345", 10, 2, "22001"),
+            ("1234", 2, 0, "22001"),
+            ("99999999999999999999", 38, 0, "22003"),
+        ] {
+            let error = character_diagnostic(text, SQL_DECIMAL, column_size, decimal_digits);
+            assert_eq!(error.sql_state, expected, "text {text}");
+            assert!(
+                !error.message.contains(text),
+                "text {text}: {}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn conversion_diagnostics_do_not_echo_the_bound_double() {
+        const SENTINEL: f64 = 1.0e19;
+        let sentinel = SENTINEL.to_string();
+
+        // An approximate value out of range for an integer target.
+        let error = double_diagnostic(SENTINEL, SQL_INTEGER, 0, 0);
+        assert_eq!(error.sql_state, "22003");
+        assert!(
+            !error.message.contains(sentinel.as_str()),
+            "{}",
+            error.message
+        );
+
+        // The representable decimal domain.
+        let error = double_diagnostic(SENTINEL, SQL_DECIMAL, 38, 0);
+        assert_eq!(error.sql_state, "22003");
+        assert!(
+            !error.message.contains(sentinel.as_str()),
+            "{}",
+            error.message
+        );
+
+        // A whole-digit loss against the bound precision.
+        const PRECISION_VALUE: f64 = 98_765.0;
+        let precision_value = PRECISION_VALUE.to_string();
+        let error = double_diagnostic(PRECISION_VALUE, SQL_DECIMAL, 3, 0);
+        assert_eq!(error.sql_state, "22003");
+        assert!(
+            !error.message.contains(precision_value.as_str()),
+            "{}",
+            error.message
+        );
     }
 }
