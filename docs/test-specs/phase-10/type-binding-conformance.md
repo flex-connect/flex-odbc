@@ -382,9 +382,13 @@ expect this mock change as part of the slice.
 4.10 pins the reference's "ignored when there is no bound parameter" rule: the
 gate rejects an effective APD array size above one only when at least one
 parameter is bound. 4.11/4.12 pin that a null-target `SQLBindCol` releases the
-whole record binding (a direct `SQL_DESC_DATA_PTR` write included) and that a
-later `SQLBindCol` replaces the record's type and pointers instead of the stale
-descriptor override winning.
+data buffer and the record's type, length, and pointer overrides (a direct
+`SQL_DESC_DATA_PTR` write included) and that a later `SQLBindCol` replaces the
+record's type and pointers instead of the stale descriptor override winning.
+The reference also allows an indicator-only binding (a null `TargetValuePtr`
+with a valid `StrLen_or_IndPtr`); this host releases the indicator pointer with
+the binding, matching the phase-2 pinned behavior, and that deviation is
+recorded in `docs/deferred.md`.
 
 Chosen disposition for 4.7/4.8: reject with `HYC00` before the round trip. No
 processed-count or status array is written because no set is processed. The

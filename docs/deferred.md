@@ -6906,6 +6906,25 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   (`SQL_ATTR_PARAMS_PROCESSED_PTR`, the parameter status array, per-row
   diagnostics, and the `07002`/`HY000` rules for a partial array). Full array
   binding is outside this slice; the gate is deliberate, not a regression.
+- Also: `SQLSetStmtAttr(SQL_ATTR_PARAMSET_SIZE)` above one with no bound
+  parameter still returns `HYC00` from the forwarded sidecar policy (ADR 0012
+  decision 3), so the reference's "ignored when no parameter is bound" rule is
+  honored only for a descriptor-set `SQL_DESC_ARRAY_SIZE`.
+
+### 2026-12-17 — `SQLBindCol` cannot keep an indicator-only binding — open
+- Found by: reviewer, task `10-type-binding-conformance` (B4).
+- Observed: the SQLBindCol reference says an application "can unbind the data
+  buffer for a column but still have a length/indicator buffer bound for the
+  column, if the *TargetValuePtr* argument in the call to **SQLBindCol** is a
+  null pointer but the *StrLen_or_IndPtr* argument is a valid value." This host
+  clears the whole record binding, including `SQL_DESC_INDICATOR_PTR` and
+  `SQL_DESC_OCTET_LENGTH_PTR`, on a null-target `SQLBindCol`, so the next fetch
+  writes neither the data buffer nor the indicator. The phase-2 test
+  `test-harness/tests/statement_bind_col.rs` pins the indicator untouched after
+  such an unbind.
+- Needed: an indicator-only binding path (retain the length/indicator pointer,
+  write the length or `SQL_NULL_DATA` with no data buffer) and a phase-2 test
+  update. Outside this slice, which only releases the binding.
 
 ### 2026-12-17 — `SQL_TXN_CAPABLE` stays at the reference default and is not forwarded — open
 - Found by: coder, task `10-type-binding-conformance` (F6).
