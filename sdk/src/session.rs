@@ -592,7 +592,7 @@ impl Session {
     /// the transport backstop when the operation has no ODBC deadline.
     #[cfg(test)]
     pub(crate) fn bound(&self, deadline: Option<Instant>) -> Instant {
-        deadline.unwrap_or_else(|| Instant::now() + self.backstop)
+        deadline.unwrap_or_else(|| bounded_instant(self.backstop))
     }
 
     /// The absolute instant and the period an expiry reports for `deadline`.
@@ -607,7 +607,7 @@ impl Session {
                 report: at.saturating_duration_since(Instant::now()),
             },
             None => CallDeadline {
-                at: Instant::now() + self.backstop,
+                at: bounded_instant(self.backstop),
                 report: self.backstop,
             },
         }
@@ -729,6 +729,25 @@ pub(crate) struct CallDeadline {
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
+
+/// The furthest instant a bounded wait may name: `now + duration`.
+///
+/// A configuration value beyond the platform's `Instant` range falls back to
+/// [`MAX_BOUND_OFFSET`] instead of panicking, so no registry value can turn an
+/// otherwise bounded call into an FFI failure. The fallback is still far beyond
+/// any real call, so the call stays bounded.
+pub(crate) fn bounded_instant(duration: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(duration)
+        .or_else(|| now.checked_add(MAX_BOUND_OFFSET))
+        .unwrap_or(now)
+}
+
+/// The largest offset [`bounded_instant`] falls back to: one hundred years.
+///
+/// It is far beyond any ODBC call yet small enough that every supported
+/// platform can represent `Instant::now() + offset`.
+const MAX_BOUND_OFFSET: Duration = crate::config::MAX_TRANSPORT_MAX_CALL;
 
 /// Wait for a response on `receiver` under the per-request deadline.
 #[cfg(test)]

@@ -25,7 +25,7 @@ use prost::Message as _;
 use crate::error::{IpcError, SidecarError};
 use crate::ipc::PROTOCOL_VERSION;
 use crate::ipc::{SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport};
-use crate::session::{self, InFlight, Session, lock};
+use crate::session::{self, CallDeadline, InFlight, Session, bounded_instant, lock};
 
 pub use crate::session::{CancelOutcome, CancelTarget};
 
@@ -310,28 +310,28 @@ impl Sidecar {
     /// Send one versioned request and decode the enveloped response.
     ///
     /// `deadline` is the ODBC attribute's deadline for this operation; `None`
-    /// waits without a deadline. It is converted to one absolute instant at
-    /// this entry so the slot wait, the response wait, and any refresh stage
-    /// consume the same bound.
+    /// is bounded by the transport backstop. It is converted to one absolute
+    /// instant at this entry so the slot wait, the response wait, and any
+    /// refresh stage consume the same bound.
     pub fn request(
         &self,
         request_id: u64,
         body: request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
-        let deadline = deadline.map(|duration| Instant::now() + duration);
+        let deadline = self.session.call_deadline(deadline.map(bounded_instant));
         self.request_until(request_id, body, deadline)
     }
 
-    /// Send one request under an absolute deadline computed once at the
+    /// Send one request under the absolute deadline computed once at the
     /// operation's entry.
     pub(crate) fn request_until(
         &self,
         request_id: u64,
         body: request::Body,
-        deadline: Option<Instant>,
+        deadline: CallDeadline,
     ) -> Result<response::Body, IpcError> {
-        let in_flight = InFlight::from_body(request_id, &body, deadline);
+        let in_flight = InFlight::from_body(request_id, &body, Some(deadline.at));
         self.request_as(request_id, body, deadline, in_flight)
     }
 
@@ -344,7 +344,7 @@ impl Sidecar {
         &self,
         request_id: u64,
         body: request::Body,
-        deadline: Option<Instant>,
+        deadline: CallDeadline,
         mut in_flight: InFlight,
     ) -> Result<response::Body, IpcError> {
         // Register the queued marker before the slot wait, so a cancel that
@@ -353,13 +353,12 @@ impl Sidecar {
             .target()
             .map(|target| self.session.enqueue(target));
 
-        // Hold the round-trip slot, never the environment's sidecar lock. A
-        // deadline bounds the wait, so a call queued behind another request's
-        // round trip cannot outlive the operation's own timeout. An absent
-        // deadline is bounded by the transport backstop. The budget is the time
-        // left at this entry, so a timeout diagnostic names a meaningful period
-        // instead of zero.
-        let bound = self.session.call_deadline(deadline);
+        // Hold the round-trip slot, never the environment's sidecar lock. The
+        // operation computed one absolute instant at entry, so this wait and
+        // the response wait share it and a call queued behind another request's
+        // round trip cannot outlive the operation's own timeout. An absent ODBC
+        // deadline was bounded by the transport backstop at entry.
+        let bound = deadline;
         // The in-flight record carries the same instant, so a cancel of a
         // request with no ODBC deadline still waits under the backstop.
         in_flight.deadline = Some(bound.at);
@@ -463,14 +462,14 @@ impl Sidecar {
         &self,
         request_id: u64,
         body: request::Body,
-        deadline: Option<Instant>,
+        deadline: CallDeadline,
         connection_id: u64,
     ) -> Result<response::Body, IpcError> {
         self.request_as(
             request_id,
             body,
             deadline,
-            internal_in_flight(request_id, connection_id, deadline),
+            internal_in_flight(request_id, connection_id, Some(deadline.at)),
         )
     }
 
@@ -541,8 +540,8 @@ impl Sidecar {
             self.session.remove_waiter(request_id);
             return NotifyOutcome::Failed(IpcError::Closed);
         }
-        // A teardown notice with no ODBC deadline is bounded by the transport
-        // backstop, like a data request.
+        // The operation computed one absolute instant at entry; a notice with
+        // no ODBC deadline is bounded by the transport backstop.
         let bound = self.session.call_deadline(deadline);
         if self.transport.write(request, Some(bound.at)).is_err() {
             self.session.remove_waiter(request_id);
@@ -699,6 +698,7 @@ impl Sidecar {
         deadline: Option<Instant>,
         refresh: Option<&crate::odbc::auth::RefreshContext>,
     ) -> Result<response::Body, IpcError> {
+        let deadline = self.session.call_deadline(deadline);
         let send = |body: request::Body, internal: bool| {
             let request_id = next_request_id.fetch_add(1, Ordering::Relaxed);
             if internal {

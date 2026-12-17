@@ -47,6 +47,13 @@ pub const DEFAULT_TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// absent or `0`, and `0` does not disable it.
 pub const DEFAULT_TRANSPORT_MAX_CALL: Duration = Duration::from_secs(300);
 
+/// The largest accepted `TransportMaxCallMs`: one hundred years.
+///
+/// A larger value is clamped here so `Instant::now() + backstop` can never
+/// overflow the platform's clock and panic a call. The clamp is far beyond any
+/// real call, so a normal positive value is used unchanged.
+pub(crate) const MAX_TRANSPORT_MAX_CALL: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
 /// The default readiness deadline for a host-launched sidecar.
 pub const DEFAULT_SIDECAR_LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -670,7 +677,7 @@ fn parse_max_call(raw: Option<&str>) -> Result<Duration, ConfigError> {
     Ok(if millis == 0 {
         DEFAULT_TRANSPORT_MAX_CALL
     } else {
-        Duration::from_millis(millis)
+        Duration::from_millis(millis).min(MAX_TRANSPORT_MAX_CALL)
     })
 }
 

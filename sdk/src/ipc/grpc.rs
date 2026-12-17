@@ -56,6 +56,14 @@ pub const MAX_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
 /// hanging a call. It is a transport-internal bound, not the session deadline.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How long a terminal close waits for the dispatch task to end after aborting
+/// it.
+///
+/// The abort cancels the loop's `recv`, so it normally finishes at once; the
+/// bound keeps `SQLFreeHandle(ENV)` from hanging on a task that cannot be
+/// scheduled.
+const DISPATCH_CLOSE_WAIT: Duration = Duration::from_secs(1);
+
 /// The one Tokio runtime every transport in this process shares.
 ///
 /// Four worker threads, named `flex-odbc-grpc`. The runtime is never shut
@@ -530,8 +538,23 @@ impl SessionAbort for GrpcAbort {
         // End the dispatch task, which drops the client and channel, so the
         // peer observes the connection close before `SQLFreeHandle(ENV)`
         // returns. The shared runtime itself stays alive for other transports.
-        if let Some(dispatch) = lock(&self.state.dispatch).take() {
-            dispatch.abort();
+        let dispatch = lock(&self.state.dispatch).take();
+        let Some(dispatch) = dispatch else {
+            return;
+        };
+        dispatch.abort();
+        // `abort` only requests cancellation. Wait, bounded, for the task to
+        // finish and drop its channel; a task that cannot be scheduled is
+        // detached rather than blocking the close forever.
+        let deadline = Instant::now() + DISPATCH_CLOSE_WAIT;
+        while !dispatch.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if dispatch.is_finished() && tokio::runtime::Handle::try_current().is_err() {
+            // Reap the finished task's result. A finished task has already
+            // dropped its channel; never block a runtime worker on its own
+            // runtime.
+            let _ = shared_runtime().block_on(dispatch);
         }
     }
 }
