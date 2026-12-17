@@ -194,6 +194,17 @@ Rules every sidecar must honor:
 The client imposes an internal one-second connect timeout so an unreachable
 endpoint fails fast. That internal bound is not an ODBC session deadline.
 
+Every channel in the process is driven by one multi-thread Tokio runtime with
+four worker threads, named `flex-odbc-grpc`. Closing a channel (`SQLFreeHandle`
+on the environment, or an idle close) ends that channel's dispatch task and
+drops the channel so the peer observes the connection close; the runtime itself
+is process-lifetime and is never shut down. The client applies HTTP/2 keepalive
+on every endpoint (a 30-second ping interval, a 10-second ping timeout, pings
+while idle) and a 60-second TCP keepalive, so a half-open peer is detected
+instead of leaving a call waiting. The module is pinned in the process before
+the first runtime thread starts, so a thread that outlives an unloaded DLL
+cannot execute unmapped code.
+
 # 5. Capability negotiation and authentication material
 
 The host sends `HelloRequest` with `min_version` and `max_version` set to 1 and
@@ -780,6 +791,18 @@ The fixed constant applies because no DBC attribute exists before a connection
 is allocated. A missed `hello` or `alloc_env` deadline leaves a host-only
 environment whose connect entrypoints report the stored `08001`; a transport
 failure on `set_env_attr` or `alloc_connect` also reports `08001`.
+
+A zero attribute means "no ODBC deadline", not "wait forever": the host also
+applies a transport-liveness backstop, `TransportMaxCallMs` (absent, empty, or
+`0` is 300000 ms; a positive value overrides it). The operation computes one
+absolute instant at entry — its ODBC deadline, or now plus the backstop — and
+uses it for the slot wait, the reopen wait, the response wait, the refresh and
+retry stages, and the cancel acknowledgement. Expiry maps to the operation's
+existing timeout SQLSTATE (`HYT00`, `HYT01`, or `08001` on the establish path)
+and the diagnostic names the configured backstop period. The backstop is a
+transport setting, not an ODBC attribute, so it does not change what `0` means
+to the application. Keepalive detects a dead peer; the backstop bounds a peer
+that stays connected but never answers.
 `SQLDisconnect` tears the connection down locally and treats the `disconnect`
 notice as notification-only: a transport or sidecar failure posts `01002` with
 `SQL_SUCCESS_WITH_INFO` (the disconnect still succeeded locally), while a
@@ -887,6 +910,7 @@ flags.
 
 ```text
 TransportIdleTimeoutMs  = 300000
+TransportMaxCallMs      = 300000
 SidecarLaunchTimeoutMs  = 10000
 SidecarIdleTimeoutMs    = 300000
 TransportTlsCert        = client.pem          # not read in launch mode
@@ -900,6 +924,12 @@ absent or empty is 300000 and `0` disables it. It is not read in launch mode,
 where `SidecarIdleTimeoutMs` bounds the child instead. A negative, non-numeric,
 or overflowing value is present-but-unusable configuration (`IM001` at a
 connect entrypoint).
+
+`TransportMaxCallMs` is the transport-liveness backstop for one call, in
+decimal milliseconds; absent, empty, or `0` is 300000 (five minutes) and a
+positive value overrides it. It is read in launch mode and operator-started
+mode alike, and `0` does not disable it. A non-numeric or overflowing value is
+present-but-unusable configuration.
 
 `SidecarLaunchTimeoutMs` is the readiness deadline for a spawned child, in
 decimal milliseconds; absent or empty is 10000 and `0` disables the deadline.

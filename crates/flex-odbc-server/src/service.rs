@@ -123,15 +123,20 @@ impl SidecarService {
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         // The guard moves into the blocking task so the data slot stays busy
         // until the handler really returns, even after a cancel or a dropped
-        // client RPC answers the caller early.
+        // client RPC answers the caller early. It is dropped before the reply
+        // is handed to the async task: the client sends its next data request
+        // as soon as it receives this reply, and a slot still held here would
+        // reject that request as a second in-flight data request (`HY010`).
         tokio::task::spawn_blocking(move || {
-            let _ = result_tx.send(slot.run_call(request, token));
+            let outcome = slot.run_call(request, token);
             drop(guard);
+            let _ = result_tx.send(outcome);
         });
 
-        // Prefer the handler's own reply when both are ready: the handler
-        // finishing drops the signal sender, which must not be read as a
-        // cancellation. A genuine cancel fires the signal while the handler is
+        // Prefer the handler's own reply when both are ready. Dropping the
+        // signal sender on normal completion must not be read as a
+        // cancellation (`CancelSignal::cancelled` stays pending on a dropped
+        // sender); a genuine cancel fires the signal while the handler is
         // still running, so the result branch is pending.
         let outcome = tokio::select! {
             biased;
@@ -274,5 +279,221 @@ fn error_response(
         protocol_version: PROTOCOL_VERSION,
         request_id,
         body: Some(body),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::mpsc;
+    use std::sync::{Condvar, Mutex};
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::time::{Duration, Instant};
+
+    use flex_odbc_proto::AllocConnectRequest;
+
+    use crate::session::{CancelToken, SessionHandler, SessionReply};
+
+    /// A handler that reports when it starts and then blocks until released.
+    struct GatedHandler {
+        started: Option<mpsc::Sender<()>>,
+        release: mpsc::Receiver<()>,
+    }
+
+    impl SessionHandler for GatedHandler {
+        fn call(&mut self, request: Request, _token: CancelToken) -> SessionReply {
+            if let Some(started) = self.started.take() {
+                let _ = started.send(());
+            }
+            let _ = self.release.recv();
+            SessionReply {
+                response: Response {
+                    protocol_version: PROTOCOL_VERSION,
+                    request_id: request.request_id,
+                    body: Some(response::Body::Operation(OperationResponse {
+                        success: true,
+                        ..OperationResponse::default()
+                    })),
+                },
+                close: false,
+            }
+        }
+    }
+
+    /// A waker that records the data slot's in-flight count at every wakeup.
+    struct RecordingWake {
+        slot: Arc<SessionSlot>,
+        counts: Arc<Mutex<Vec<usize>>>,
+        signal: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl Wake for RecordingWake {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.counts
+                .lock()
+                .expect("the counts lock")
+                .push(self.slot.in_flight_count());
+            let (flag, condvar) = self.signal.as_ref();
+            *flag.lock().expect("the signal lock") = true;
+            condvar.notify_all();
+        }
+    }
+
+    /// Wait for the next wakeup of the recording waker, bounded so a bug fails
+    /// instead of hanging the suite.
+    fn wait_for_wake(signal: &(Mutex<bool>, Condvar)) {
+        let (flag, condvar) = signal;
+        let mut woken = flag.lock().expect("the signal lock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !*woken {
+            let now = Instant::now();
+            assert!(now < deadline, "the dispatch made no progress");
+            let (next, _) = condvar
+                .wait_timeout(woken, deadline - now)
+                .expect("the signal lock");
+            woken = next;
+        }
+        *woken = false;
+    }
+
+    #[test]
+    fn the_data_slot_is_released_before_the_reply_is_delivered() {
+        // A data request that finishes must free the one-data-request slot
+        // before its reply can be observed. Otherwise the client, which sends
+        // its next data request as soon as it reads the reply, races the guard
+        // drop and is rejected with `HY010` (a second in-flight data request).
+        //
+        // The recording waker observes the slot at the instant the reply's
+        // result future is woken: the oneshot sender wakes it synchronously
+        // inside `send`, so on the buggy ordering (send, then drop the guard)
+        // the first wakeup sees the slot still held.
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let slot = Arc::new(SessionSlot::new(Box::new(GatedHandler {
+            started: Some(started_tx),
+            release: release_rx,
+        })));
+        let service = SidecarService::new(
+            Arc::clone(&slot),
+            None,
+            AuthMethod::BearerToken,
+            "test".to_owned(),
+            None,
+            false,
+        );
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("the test runtime");
+        let _entered = runtime.enter();
+
+        let request = Request {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: 7,
+            body: Some(request::Body::AllocConnect(AllocConnectRequest::default())),
+        };
+        let mut dispatch = Box::pin(service.dispatch(request));
+
+        let signal = Arc::new((Mutex::new(false), Condvar::new()));
+        let counts = Arc::new(Mutex::new(Vec::new()));
+        let waker = Waker::from(Arc::new(RecordingWake {
+            slot: Arc::clone(&slot),
+            counts: Arc::clone(&counts),
+            signal: Arc::clone(&signal),
+        }));
+        let mut context = Context::from_waker(&waker);
+
+        // The first poll spawns the handler and registers the waker; the
+        // handler is gated so the reply cannot race that registration.
+        assert!(matches!(
+            dispatch.as_mut().poll(&mut context),
+            Poll::Pending
+        ));
+        started_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the handler started");
+
+        release_tx.send(()).expect("release the handler");
+        wait_for_wake(signal.as_ref());
+        loop {
+            match dispatch.as_mut().poll(&mut context) {
+                Poll::Ready(result) => {
+                    result.expect("the dispatch answers");
+                    break;
+                }
+                Poll::Pending => wait_for_wake(signal.as_ref()),
+            }
+        }
+
+        let counts = counts.lock().expect("the counts lock");
+        assert_eq!(
+            counts.first().copied(),
+            Some(0),
+            "the data slot must be free before the reply is delivered; wakeups saw {counts:?}"
+        );
+    }
+
+    /// A handler that never runs in the cancellation tests.
+    struct NoopHandler;
+
+    impl SessionHandler for NoopHandler {
+        fn call(&mut self, request: Request, _token: CancelToken) -> SessionReply {
+            SessionReply {
+                response: Response {
+                    protocol_version: PROTOCOL_VERSION,
+                    request_id: request.request_id,
+                    body: Some(response::Body::Operation(OperationResponse::default())),
+                },
+                close: false,
+            }
+        }
+    }
+
+    #[test]
+    fn a_finished_call_is_not_reported_as_cancelled() {
+        // The normal completion path only drops the signal sender. The service
+        // races that signal against the handler's result, so a dropped sender
+        // must not read as a cancellation: otherwise a finished call answers
+        // `HY008`.
+        let slot = Arc::new(SessionSlot::new(Box::new(NoopHandler)));
+        let (guard, signal, _token) = slot
+            .begin_call(1, true)
+            .unwrap_or_else(|_| panic!("begin the call"));
+        drop(guard);
+
+        let mut cancelled = Box::pin(signal.cancelled());
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(
+            matches!(cancelled.as_mut().poll(&mut context), Poll::Pending),
+            "a dropped signal sender is a finished call, not a cancellation"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_call_still_reports_cancellation() {
+        let slot = Arc::new(SessionSlot::new(Box::new(NoopHandler)));
+        let (guard, signal, _token) = slot
+            .begin_call(1, true)
+            .unwrap_or_else(|_| panic!("begin the call"));
+
+        let mut cancelled = Box::pin(signal.cancelled());
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(matches!(
+            cancelled.as_mut().poll(&mut context),
+            Poll::Pending
+        ));
+
+        assert!(slot.cancel(1), "the in-flight call is cancelled");
+        assert!(
+            matches!(cancelled.as_mut().poll(&mut context), Poll::Ready(())),
+            "a real cancel must resolve the signal"
+        );
+        drop(guard);
     }
 }
