@@ -1885,14 +1885,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   probe wait is bounded and names the probe. The launch-mode host now also
   gives a launched child a host-owned stdin pipe instead of inheriting one.
 
-### 2026-12-16 — `test-flex-odbc-server` cancel-metric assertion flakes under the parallel gate — open
+### 2026-12-16 — `test-flex-odbc-server` cancel-metric assertion flakes under the parallel gate — resolved (2026-12-16)
 - Found by: task-coder, while implementing `fix-test-gate-timeout-and-reaping`
 - Observed: under the 4-way parallel `test.ps1` gate, `test-flex-odbc-server`
   failed `cancel_trips_the_handler_token...` on its cancel-metric assertion; it
   passes isolated and sequentially. Pre-existing and unrelated to the
   timeout/reaping diff.
-- Expected: the cancel-metric assertion holds under the parallel gate.
-- Needed: a future task should loosen or bound the cancel-metric ordering.
+- Cause: the transport answers a cancelled call with `HY008` as soon as the
+  cancel signal fires, independently of the blocking handler, so the test could
+  read the metric before the handler recorded it.
+- Fixed: the handler signals after it records the observation, and the test
+  waits for that signal under the shared test deadline before asserting.
 
 ### 2026-12-10 — First-run CI failure history has no open reproducible defect — resolved (2026-12-10, task `7-ci-first-run-failures`)
 - Found by: architect, while acting on the 2026-12-10 dev-flow analysis

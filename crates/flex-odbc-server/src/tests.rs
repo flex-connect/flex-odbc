@@ -33,6 +33,15 @@ struct Metrics {
     closes: AtomicUsize,
     /// The token state the handler last observed after its blocking wait.
     token_cancelled: AtomicBool,
+    /// Signals the test once the handler has recorded what it observed.
+    token_observed: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+}
+
+impl Metrics {
+    /// Signal `sender` once the handler has recorded its token observation.
+    fn watch_token(&self, sender: std::sync::mpsc::Sender<()>) {
+        *lock(&self.token_observed) = Some(sender);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -200,6 +209,9 @@ impl SessionHandler for TestSession {
             self.metrics
                 .token_cancelled
                 .store(cancelled, Ordering::SeqCst);
+            if let Some(sender) = lock(&self.metrics.token_observed).take() {
+                let _ = sender.send(());
+            }
         }
 
         SessionReply {
@@ -630,6 +642,8 @@ fn cancel_for_a_completed_request_is_hy008_not_accepted() {
 fn cancel_trips_the_handler_token_and_a_later_call_is_untripped() {
     let pki = TestPki::generate();
     let metrics = Arc::new(Metrics::default());
+    let (observed_tx, observed_rx) = std::sync::mpsc::channel();
+    metrics.watch_token(observed_tx);
     let gate = Gate::new();
     let bound = bind(
         config(&pki, Some(TOKEN), Duration::ZERO),
@@ -664,6 +678,12 @@ fn cancel_trips_the_handler_token_and_a_later_call_is_untripped() {
                 .expect("the original call task")
                 .expect("the original call answers HY008");
             assert_eq!(operation(&original).sql_state, "HY008");
+            // The transport answers HY008 as soon as the cancel signal fires,
+            // which can precede the handler's own observation. Wait for the
+            // handler to record it before reading the metric.
+            observed_rx
+                .recv_timeout(WAIT)
+                .expect("the handler recorded its token observation");
             assert!(
                 metrics.token_cancelled.load(Ordering::SeqCst),
                 "the handler observes the tripped token"
