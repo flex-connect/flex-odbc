@@ -81,6 +81,18 @@ the provider invoice when a preset carries a custom price, so compare token
 counts against the billing dashboard rather than trusting the estimate alone.
 Usage lines are diagnostic and never affect routing, the gate, or delivery.
 
+Summarize them per task and lane with:
+
+```powershell
+.\scripts\queue-usage.ps1 -Days 30
+```
+
+`-Lane 1|2` filters to one lane, `-Task <id>` to one task (an exact id or a
+unique prefix), and `-Json` emits the rows for further analysis. The script only
+reads the logs, so it adds no work to a lane. An attempt killed before it wrote
+its `usage-total` line is summed from its `usage` lines instead; an attempt from
+a runner that predates the capture contributes no row.
+
 | Event | Written by | When |
 |---|---|---|
 | `claimed` | runner | the runnable task is claimed for an attempt |

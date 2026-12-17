@@ -1650,15 +1650,19 @@ function Add-ClaudeUsage($Parsed, [string]$Label) {
     $script:UsageTotals.output = $script:UsageTotals.output + $output
     $script:UsageTotals.thinking = $script:UsageTotals.thinking + $thinking
     $script:UsageTotals.cost = $script:UsageTotals.cost + $cost
-    Write-RunnerLog ("usage {0}: in={1} cache_read={2} cache_write={3} out={4} thinking={5} cli_cost_usd={6:N6}" -f
-        $Label, $input, $cacheRead, $cacheWrite, $output, $thinking, $cost) 'runner' 'usage'
+    # Invariant culture keeps the decimal point a dot, so queue-usage.ps1 can
+    # parse the line on any machine culture.
+    Write-RunnerLog ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture,
+            "usage {0}: in={1} cache_read={2} cache_write={3} out={4} thinking={5} cli_cost_usd={6:F6}",
+            $Label, $input, $cacheRead, $cacheWrite, $output, $thinking, $cost)) 'runner' 'usage'
 }
 
 function Format-UsageTotal($Totals) {
     if (-not $Totals -or $Totals.calls -le 0) { return '' }
-    "usage total: calls={0} in={1} cache_read={2} cache_write={3} out={4} thinking={5} cli_cost_usd={6:N6}" -f
+    [string]::Format([System.Globalization.CultureInfo]::InvariantCulture,
+        "usage total: calls={0} in={1} cache_read={2} cache_write={3} out={4} thinking={5} cli_cost_usd={6:F6}",
         $Totals.calls, $Totals.input, $Totals.cache_read, $Totals.cache_write,
-        $Totals.output, $Totals.thinking, $Totals.cost
+        $Totals.output, $Totals.thinking, $Totals.cost)
 }
 
 function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0, [string]$PermissionMode = 'acceptEdits', [string[]]$DisallowedTools = @(), [string]$Agent = '', [string]$Label = 'architect') {
