@@ -74,14 +74,16 @@ fn handle_statement_operation(
 /// Catalog results carry `DATA_TYPE` and (for `SQLColumns`,
 /// `SQLProcedureColumns`, and `SQLSpecialColumns`) `COLUMN_SIZE`. Under
 /// `SQL_OV_ODBC2` the datetime `DATA_TYPE` reports the 2.x concise code
-/// (9/10/11); approximate-numeric `COLUMN_SIZE` is the binary precision
-/// (`SQL_REAL` 24, `SQL_FLOAT`/`SQL_DOUBLE` 53) in both versions, matching
-/// `SQLGetTypeInfo` and the `NUM_PREC_RADIX` 2 declaration. A result without a
-/// `DATA_TYPE` column is untouched.
+/// (9/10/11) and approximate-numeric `COLUMN_SIZE` is the binary precision
+/// (`SQL_REAL` 24, `SQL_FLOAT`/`SQL_DOUBLE` 53). Under `SQL_OV_ODBC3` the
+/// sidecar's `COLUMN_SIZE` passes through unchanged; `SQLGetTypeInfo` stays
+/// version-independent and declares the binary form through `NUM_PREC_RADIX`
+/// 2. A result without a `DATA_TYPE` column is untouched.
 fn map_catalog_page(env: &handles::Environment, columns: &[Column], page: &mut Page) {
     let Some(data_type_index) = columns.iter().position(|column| column.name == "DATA_TYPE") else {
         return;
     };
+    let odbc2 = env.is_odbc2();
     let column_size_index = columns
         .iter()
         .position(|column| column.name == "COLUMN_SIZE");
@@ -99,7 +101,7 @@ fn map_catalog_page(env: &handles::Environment, columns: &[Column], page: &mut P
         if mapped != data_type {
             set_catalog_cell_integer(cell, i64::from(mapped));
         }
-        if let Some(index) = column_size_index {
+        if let Some(index) = column_size_index.filter(|_| odbc2) {
             let binary_precision = match data_type {
                 SQL_REAL => Some(24),
                 SQL_FLOAT | SQL_DOUBLE => Some(53),
@@ -365,10 +367,13 @@ fn exec_direct(
     // Snapshot the APD before resetting execution state: a conversion
     // failure is a validation failure and leaves the previous state alone.
     let apd = stmt.effective_apd();
+    let bindings = apd.bound_parameters();
     // Multi-row parameter arrays are not implemented: a set size above one
     // would make the APD pointers arrays. Reject before any request or state
-    // change. A size of 0 or 1 keeps the single-row behavior.
-    if apd.array_size() > 1 {
+    // change. The reference ignores the parameter-set size when no parameter
+    // is bound, so an unused APD array size keeps the single-row behavior; a
+    // size of 0 or 1 does too.
+    if apd.array_size() > 1 && !bindings.is_empty() {
         stmt.diags.set(
             "HYC00",
             0,
@@ -376,7 +381,6 @@ fn exec_direct(
         );
         return SQL_ERROR;
     }
-    let bindings = apd.bound_parameters();
     let has_output = bindings
         .iter()
         .any(|(_, binding)| parameter::is_output_capable(binding));
@@ -1054,10 +1058,13 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         // Snapshot the APD before resetting execution state: a conversion
         // failure is a validation failure and leaves the previous state alone.
         let apd = stmt.effective_apd();
+        let bindings = apd.bound_parameters();
         // Multi-row parameter arrays are not implemented: a set size above one
         // would make the APD pointers arrays. Reject before any request or
-        // state change. A size of 0 or 1 keeps the single-row behavior.
-        if apd.array_size() > 1 {
+        // state change. The reference ignores the parameter-set size when no
+        // parameter is bound, so an unused APD array size keeps the single-row
+        // behavior; a size of 0 or 1 does too.
+        if apd.array_size() > 1 && !bindings.is_empty() {
             stmt.diags.set(
                 "HYC00",
                 0,
@@ -1065,7 +1072,6 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             );
             return SQL_ERROR;
         }
-        let bindings = apd.bound_parameters();
         let has_output = bindings
             .iter()
             .any(|(_, binding)| parameter::is_output_capable(binding));
@@ -8351,7 +8357,7 @@ unsafe fn get_desc_field(
             // SAFETY: forwarded from the caller.
             return unsafe { write_descriptor_integer(field, value, value_pointer) };
         }
-        if let Some(pointer) = record.descriptor_pointer(kind, field) {
+        if let Some(pointer) = record.pointer_attribute(kind, field) {
             // SAFETY: forwarded from the caller.
             return unsafe { write_descriptor_pointer(value_pointer, pointer) };
         }
@@ -9209,19 +9215,22 @@ mod tests {
             ..Default::default()
         };
 
-        // ODBC 3.x keeps the 3.x datetime code and still reports the binary
-        // precision for approximate numerics.
+        // ODBC 3.x keeps the 3.x datetime code and passes the sidecar's
+        // approximate-numeric COLUMN_SIZE through unchanged.
         map_catalog_page(&env, &columns, &mut page);
         assert_eq!(catalog_cell_integer(&page.rows[0].cells[0]), Some(93));
         assert_eq!(catalog_cell_integer(&page.rows[0].cells[1]), Some(23));
-        assert_eq!(catalog_cell_integer(&page.rows[1].cells[1]), Some(53));
-        assert_eq!(catalog_cell_integer(&page.rows[2].cells[1]), Some(24));
+        assert_eq!(catalog_cell_integer(&page.rows[1].cells[1]), Some(15));
+        assert_eq!(catalog_cell_integer(&page.rows[2].cells[1]), Some(7));
 
-        // ODBC 2.x maps the datetime DATA_TYPE to 11.
+        // ODBC 2.x maps the datetime DATA_TYPE to 11 and the approximate-numeric
+        // COLUMN_SIZE to the binary precision (SQL_DOUBLE 53, SQL_REAL 24).
         *handles::lock(&env.odbc_version) = crate::odbc::SQL_OV_ODBC2;
         map_catalog_page(&env, &columns, &mut page);
         assert_eq!(catalog_cell_integer(&page.rows[0].cells[0]), Some(11));
         assert_eq!(catalog_cell_integer(&page.rows[0].cells[1]), Some(23));
+        assert_eq!(catalog_cell_integer(&page.rows[1].cells[1]), Some(53));
+        assert_eq!(catalog_cell_integer(&page.rows[2].cells[1]), Some(24));
 
         // A result without DATA_TYPE is untouched.
         let mut plain = page.clone();
@@ -9241,11 +9250,71 @@ mod tests {
         );
     }
 
+    /// Scenario 2.13: the approximate-numeric `COLUMN_SIZE` binary mapping is
+    /// an ODBC 2.x catalog-install step only. An ODBC 3.x application receives
+    /// the sidecar's value byte for byte, so a non-53 `SQL_DOUBLE` size stays.
+    #[test]
+    fn catalog_approximate_numeric_size_passes_through_under_odbc3() {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        let columns = [
+            Column {
+                name: "DATA_TYPE".to_owned(),
+                ..Default::default()
+            },
+            Column {
+                name: "COLUMN_SIZE".to_owned(),
+                ..Default::default()
+            },
+        ];
+        let cell = |value: i64| Cell {
+            null: false,
+            value: Some(flex_odbc_proto::Value {
+                kind: Some(value::Kind::Integer(value)),
+            }),
+        };
+        let mut page = Page {
+            rows: vec![Row {
+                bookmark: 0,
+                cells: vec![cell(i64::from(SQL_DOUBLE)), cell(99)],
+            }],
+            has_more: false,
+            ..Default::default()
+        };
+
+        map_catalog_page(&env, &columns, &mut page);
+        assert_eq!(
+            catalog_cell_integer(&page.rows[0].cells[1]),
+            Some(99),
+            "ODBC 3.x passes the sidecar's COLUMN_SIZE through unchanged"
+        );
+
+        *handles::lock(&env.odbc_version) = crate::odbc::SQL_OV_ODBC2;
+        map_catalog_page(&env, &columns, &mut page);
+        assert_eq!(
+            catalog_cell_integer(&page.rows[0].cells[1]),
+            Some(53),
+            "ODBC 2.x maps SQL_DOUBLE to the binary precision"
+        );
+
+        drop(env);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id)),
+            SQL_SUCCESS
+        );
+    }
+
     #[test]
     fn a_multi_row_parameter_array_is_rejected_before_any_request() {
         let (env, dbc, stmt) = connected_statement();
         let statement = handles::get_stmt(stmt).expect("stmt");
         let connection = handles::get_dbc(dbc).expect("dbc");
+        // The gate applies only to a bound parameter; the reference ignores
+        // the parameter-set size when nothing is bound.
+        assert_eq!(
+            bind_parameter(stmt, SQL_C_SLONG, SQL_INTEGER, 10, 0),
+            SQL_SUCCESS
+        );
         statement.effective_apd().set_array_size(2);
 
         let return_code = exec_direct(&connection, &statement, stmt, "select 1".to_owned());

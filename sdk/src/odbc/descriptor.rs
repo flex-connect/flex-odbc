@@ -218,6 +218,23 @@ pub struct RecordOverrides {
     pub octet_length_ptr: Option<usize>,
 }
 
+impl RecordOverrides {
+    /// Clear the record fields an application buffer binding owns:
+    /// `SQL_DESC_CONCISE_TYPE`, `SQL_DESC_OCTET_LENGTH`,
+    /// `SQL_DESC_DATA_PTR`, `SQL_DESC_INDICATOR_PTR`, and
+    /// `SQL_DESC_OCTET_LENGTH_PTR`. Metadata overrides (precision, scale, and
+    /// the rest) stay. A `SQLBindCol` binding or a null-target unbind replaces
+    /// the whole binding, so a stale descriptor write cannot keep the record
+    /// effectively bound or override the new type and buffer.
+    fn clear_binding(&mut self) {
+        self.concise_type = None;
+        self.octet_length = None;
+        self.data_ptr = None;
+        self.indicator_ptr = None;
+        self.octet_length_ptr = None;
+    }
+}
+
 /// One descriptor record. The wire `Column` payload is the metadata source;
 /// the derived descriptor fields are computed from it on demand. A record for
 /// an application-buffer descriptor also carries the binding the application
@@ -677,6 +694,31 @@ impl DescriptorRecord {
             SQL_DESC_OCTET_LENGTH_PTR => Some(octet_length),
             _ => None,
         }
+    }
+
+    /// The pointer a descriptor field read reports, including the null default
+    /// of an application descriptor record with no stored pointer. The three
+    /// pointer record fields are valid on the ARD, APD, and an explicitly
+    /// allocated descriptor and default to null, so a released binding reads
+    /// back as a null pointer with `SQL_SUCCESS` rather than `HY091`. The IRD
+    /// and IPD carry no application buffers and report `None`.
+    pub fn pointer_attribute(
+        &self,
+        kind: Option<DescriptorKind>,
+        field: SQLUSMALLINT,
+    ) -> Option<usize> {
+        if let Some(pointer) = self.descriptor_pointer(kind, field) {
+            return Some(pointer);
+        }
+        let application_descriptor = matches!(
+            kind,
+            Some(DescriptorKind::Ard) | Some(DescriptorKind::Apd) | None
+        );
+        let pointer_field = matches!(
+            field,
+            SQL_DESC_DATA_PTR | SQL_DESC_INDICATOR_PTR | SQL_DESC_OCTET_LENGTH_PTR
+        );
+        (application_descriptor && pointer_field).then_some(0)
     }
 
     /// The effective `SQL_DESC_PRECISION` of an APD record for a
@@ -1340,6 +1382,10 @@ impl Descriptor {
             records.push(DescriptorRecord::metadata(Column::default()));
         }
         records[index].binding = Some(binding);
+        // A new binding replaces the whole application buffer binding, so a
+        // stale `SQLSetDescRec`/`SQLSetDescField` override cannot keep the old
+        // type, length, or pointers in front of it.
+        records[index].overrides.clear_binding();
         Ok(())
     }
 
@@ -1614,11 +1660,15 @@ impl Descriptor {
         };
         let mut records = lock(&self.records);
         if let Some(record) = records.get_mut(index) {
+            // Release the whole application buffer binding: a record bound
+            // through `SQLSetDescRec`/`SQLSetDescField` carries its binding in
+            // `overrides`, so clearing only `binding` would leave it effective.
             record.binding = None;
+            record.overrides.clear_binding();
         }
         while records
             .last()
-            .is_some_and(|record| record.binding.is_none())
+            .is_some_and(|record| !record.has_application_state())
         {
             records.pop();
         }

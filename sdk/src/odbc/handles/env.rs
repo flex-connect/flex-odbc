@@ -67,12 +67,18 @@ impl Environment {
         }
     }
 
+    /// Whether the application selected the ODBC 2.x environment attribute
+    /// (`SQL_OV_ODBC2`). The default is `SQL_OV_ODBC3`.
+    pub fn is_odbc2(&self) -> bool {
+        *lock(&self.odbc_version) == crate::odbc::SQL_OV_ODBC2
+    }
+
     /// The SQL type a metadata or catalog DATA_TYPE cell reports to the
     /// application under this environment's ODBC version: the ODBC 2.x concise
     /// code (9/10/11) under `SQL_OV_ODBC2`, the ODBC 3.x code (91/92/93)
     /// otherwise. Every other type is returned unchanged.
     pub fn sql_type_for_app(&self, sql_type: SQLSMALLINT) -> SQLSMALLINT {
-        if *lock(&self.odbc_version) != crate::odbc::SQL_OV_ODBC2 {
+        if !self.is_odbc2() {
             return sql_type;
         }
         use crate::odbc::convert::types::{SQL_DATE, SQL_TIME, SQL_TIMESTAMP};
