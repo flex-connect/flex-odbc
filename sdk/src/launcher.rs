@@ -302,6 +302,11 @@ impl Entry {
         if self.lock().spec.idle_timeout.is_none() {
             return;
         }
+        // The idle thread is process-lifetime, so the module must stay mapped.
+        if let Err(error) = crate::platform::pin_module(crate::platform::PinSite::Launcher) {
+            eprintln!("flex-odbc: could not pin the host module: {error}");
+            return;
+        }
         let weak = Arc::downgrade(self);
         match std::thread::Builder::new()
             .name("flex-odbc-launch-idle".to_owned())
@@ -936,6 +941,16 @@ mod tests {
     }
 
     #[test]
+    fn starting_the_idle_thread_pins_the_module_first() {
+        let entry = entry();
+        entry.start_idle_thread();
+        assert!(
+            crate::platform::pinned_sites() & (1 << crate::platform::PinSite::Launcher as u32) != 0,
+            "start_idle_thread pins the module before spawning the idle thread"
+        );
+    }
+
+    #[test]
     fn defer_stop_keeps_the_rearmed_idle_deadline() {
         let entry = entry();
         let rearmed = Instant::now() + Duration::from_secs(30);
@@ -997,6 +1012,7 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: Some(LaunchPlan {
                 key: LaunchKey {
