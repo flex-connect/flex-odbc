@@ -536,21 +536,30 @@ async fn run_call(mut client: SidecarClient<Channel>, request: Request, shared: 
 /// The cross-SDK containment message a server answers when a handler panics.
 const HANDLER_PANIC_MESSAGE: &str = "sidecar handler panicked";
 
+/// The prost/tonic error reported when a reply exceeds the configured message
+/// bound on either side of the wire. One oversized reply is a per-request
+/// failure: the channel never carried a well-formed envelope, but the session
+/// stays usable.
+const MESSAGE_LIMIT_MESSAGE: &str = "message length too large";
+
 /// Map a gRPC status onto the host's transport errors.
 ///
 /// `Cancelled` is a per-request abort and `Unavailable` means the channel is
-/// gone. `FailedPrecondition` and an `Internal` carrying the cross-SDK
-/// containment message are server-reported per-request failures that leave the
-/// channel usable; they name the request they failed so the session can route
-/// them by id. Every other status (including tonic's own decode and size
-/// failures, which also arrive as `Internal`) is a protocol error carrying the
-/// code and message.
+/// gone. `FailedPrecondition`, an `Internal` carrying the cross-SDK containment
+/// message, and a decode failure for a reply over the message bound are
+/// per-request failures that leave the channel usable; they name the request
+/// they failed so the session can route them by id. Every other status is a
+/// protocol error carrying the code and message.
 fn map_status(status: Status, request_id: u64) -> IpcError {
     match status.code() {
         Code::Cancelled => IpcError::Aborted,
         Code::Unavailable => IpcError::Closed,
         Code::Unauthenticated | Code::PermissionDenied => IpcError::Unauthenticated,
         Code::FailedPrecondition => server_failure(status, request_id),
+        // A peer that refuses one reply for exceeding a size bound has not
+        // damaged the channel; the calling operation reports the failure.
+        Code::ResourceExhausted => server_failure(status, request_id),
+        _ if status.message().contains(MESSAGE_LIMIT_MESSAGE) => server_failure(status, request_id),
         Code::Internal if status.message() == HANDLER_PANIC_MESSAGE => {
             server_failure(status, request_id)
         }
@@ -1175,6 +1184,7 @@ mod tests {
                 success: true,
                 sql_state: String::new(),
                 error_message: String::new(),
+                diagnostics: Vec::new(),
             })),
         })
     }
@@ -1600,9 +1610,18 @@ mod tests {
                 .transport_applied_fate(),
             "a server failure must not tear the session down"
         );
+        assert!(
+            map_status(
+                Status::internal(
+                    "Error, decoded message length too large: found 67108865 bytes, the limit is: 67108864 bytes"
+                ),
+                REQUEST_ID
+            )
+            .transport_applied_fate(),
+            "one oversized reply is per-request and leaves the session usable"
+        );
 
-        // Any other `Internal` (tonic's own decode failure, for example) stays a
-        // fatal protocol error.
+        // Any other `Internal` stays a fatal protocol error.
         match map_status(Status::internal("some other message"), REQUEST_ID) {
             IpcError::Protocol(message) => {
                 assert!(message.contains("Internal"), "message: {message}");

@@ -5,6 +5,7 @@ import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.CertificateAuth;
 import dev.flexconnect.odbc.proto.CertificateStore;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
+import dev.flexconnect.odbc.proto.Diagnostic;
 import dev.flexconnect.odbc.proto.FileCertificate;
 import dev.flexconnect.odbc.proto.IntegratedAuth;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
@@ -283,11 +284,18 @@ class H2WireBackendTest {
         assertEquals(2L, offset.getPage().getFirstRow());
         assertEquals(2L, offset.getPage().getRows(0).getBookmark());
 
-        // A bookmark past the snapshot is the reference's invalid bookmark.
+        // A bookmark past the snapshot is the reference's invalid bookmark, and
+        // its full record names the native error and the targeted row.
         OperationResponse past =
             fixture.backend().fetch(fixture.connectionId(), 1, 2, 0, 99, 0);
         assertFalse(past.getSuccess());
         assertEquals("HY111", past.getSqlState());
+        assertEquals(1, past.getDiagnosticsCount());
+        Diagnostic record = past.getDiagnostics(0);
+        assertEquals("HY111", record.getSqlState());
+        assertEquals(111, record.getNativeError());
+        assertEquals(99L, record.getRowNumber());
+        assertEquals(0, record.getColumnNumber());
     }
 
     private static Parameter integerParameter(long integer) {

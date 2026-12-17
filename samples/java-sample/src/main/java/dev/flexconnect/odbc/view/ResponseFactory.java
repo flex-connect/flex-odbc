@@ -5,6 +5,7 @@ import dev.flexconnect.odbc.proto.AuthConfigResponse;
 import dev.flexconnect.odbc.proto.AuthMethod;
 import dev.flexconnect.odbc.proto.CancelResponse;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
+import dev.flexconnect.odbc.proto.Diagnostic;
 import dev.flexconnect.odbc.proto.EnumerateResponse;
 import dev.flexconnect.odbc.proto.ParameterMetadata;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
@@ -98,6 +99,28 @@ public final class ResponseFactory {
             .setSqlState(sqlState)
             .setErrorMessage(message)
             .setStatus(OperationStatus.OPERATION_STATUS_ERROR)
+            .build();
+    }
+
+    /**
+     * A failure that carries one full diagnostic record, so a native error,
+     * row, and column cross the reply instead of only the legacy pair.
+     */
+    public static OperationResponse failureWithRecord(
+            String sqlState,
+            String message,
+            int nativeError,
+            long rowNumber,
+            int columnNumber,
+            String classOrigin) {
+        return failure(sqlState, message).toBuilder()
+            .addDiagnostics(Diagnostic.newBuilder()
+                .setSqlState(sqlState)
+                .setNativeError(nativeError)
+                .setMessage(message)
+                .setRowNumber(rowNumber)
+                .setColumnNumber(columnNumber)
+                .setClassOrigin(classOrigin))
             .build();
     }
 

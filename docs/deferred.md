@@ -1203,6 +1203,34 @@ driver behavior to resolve an item silently.
 - Needed: apply the edits above before `7-spec-precedence-audit` and the
   `7-spec-fix-*` tasks rely on the new rule.
 
+## Samples
+
+### 2026-12-16 — Sample cursors retain the whole result, not one page — open
+- Found by: task-coder, while phase-10 wire evolution (Part 5).
+- Observed: `samples/rust-sample/src/model/row_cursor.rs` (and the C# and Java
+  cursors) hold the full `Vec<DataRow>` the backend built and clone one page
+  out of it, so a sample's peak still includes every row of every open cursor.
+  The host-side `Cursor::finish` does release its buffered page (implemented in
+  this phase).
+- Expected: `docs/test-specs/phase-10/wire-evolution.md` Part 5 asks the
+  samples to keep at most one page (or a bounded lookahead) and re-fetch the
+  next page from the backend.
+- Needed: a backend page-provider seam per sample, so the cursor owns a query
+  handle instead of the rows. Deferred because it changes the sample backend
+  interface and its tests, and the fixture result sets are six rows; the host
+  behavior and the query-tier rows are unaffected.
+
+### 2026-12-16 — No 200 KB LONGVARCHAR query case for the Part 2 cross-impl tier — open
+- Found by: task-coder, while phase-10 wire evolution (Part 2).
+- Observed: the fixture commit `bdeb9e2a` adds no `test-data/expected`
+  query case with a large `LONGVARCHAR` value, so the Part 2 cross-impl row
+  ("three samples run the query tier with a 200 KB `LONGVARCHAR` case") cannot
+  run; the byte-bounded page and streaming behavior are proven by the perf P9
+  LOB phase and the SDK conformance tiers instead.
+- Expected: a tester-authored query case (200,000-byte `LONGVARCHAR`, streamed
+  by all three samples) added by a new fixture commit.
+- Needed: tester fixture revision; the coder does not edit the baseline.
+
 ## Data-source authentication (Phase 8)
 
 The v1 implementation landed in Phase 8 (ADR 0009; `sdk/src/odbc/auth.rs`,

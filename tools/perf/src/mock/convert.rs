@@ -234,7 +234,7 @@ pub fn run(
 mod tests {
     use super::PHASES;
 
-    const ALL: [&str; 18] = [
+    const ALL: [&str; 20] = [
         "mock.env.handshake",
         "mock.connect",
         "mock.prepare",
@@ -253,12 +253,14 @@ mod tests {
         "mock.scan.getdata.page",
         "mock.scan.bindcol.call",
         "mock.scan.bindcol.page",
+        "mock.lob.getdata.page",
+        "mock.lob.getdata.call",
     ];
 
     #[test]
     fn convert_phase_names() {
         assert_eq!(PHASES, ["mock.convert.query", "mock.convert.page"]);
-        assert_eq!(crate::mock::PHASES.len(), 18);
+        assert_eq!(crate::mock::PHASES.len(), 20);
         assert_eq!(crate::mock::PHASES, ALL);
     }
 }

@@ -3,6 +3,8 @@ syntax = "proto3";
 // Reverse-DNS package for flexconnect.dev / github.com/flex-connect/flex-odbc.
 package dev.flexconnect.odbc;
 
+import "diagnostic.proto";
+
 // Language-specific options
 option java_package = "dev.flexconnect.odbc.proto";
 option java_multiple_files = true;
@@ -123,6 +125,7 @@ message AuthConfigResponse {
     // AUTH_METHOD_UNSPECIFIED means the sidecar requires no specific family.
     AuthMethod required = 5;
     OAuth2Provider oauth2 = 6;
+    repeated Diagnostic diagnostics = 7;
 }
 
 enum AuthMethod {
@@ -183,6 +186,7 @@ message RefreshAuthResponse {
     bool success = 1;
     string sql_state = 2;
     string error_message = 3;
+    repeated Diagnostic diagnostics = 4;
 }
 
 enum OAuth2Flow {

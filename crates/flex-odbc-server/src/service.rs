@@ -166,6 +166,7 @@ impl SidecarService {
                 success,
                 sql_state,
                 error_message,
+                diagnostics: Vec::new(),
             })),
         }
     }
@@ -224,12 +225,14 @@ fn error_response(
             sql_state,
             error_message,
             value: None,
+            diagnostics: Vec::new(),
         }),
         ReplyShape::DescribeParam => response::Body::DescribeParam(DescribeParamResponse {
             success: false,
             sql_state,
             error_message,
             parameter: None,
+            diagnostics: Vec::new(),
         }),
         ReplyShape::Attribute => response::Body::Attribute(AttributeResponse {
             success: false,
@@ -237,11 +240,13 @@ fn error_response(
             error_message,
             status: OperationStatus::Error as i32,
             value: None,
+            diagnostics: Vec::new(),
         }),
         ReplyShape::RefreshAuth => response::Body::RefreshAuth(RefreshAuthResponse {
             success: false,
             sql_state,
             error_message,
+            diagnostics: Vec::new(),
         }),
         ReplyShape::Operation => response::Body::Operation(OperationResponse {
             success: false,

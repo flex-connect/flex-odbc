@@ -7,7 +7,7 @@
 use flex_odbc_proto::{OperationResponse, OperationStatus};
 
 use crate::error::IpcError;
-use crate::odbc::diag::DiagSink;
+use crate::odbc::diag::{DiagRecord, DiagSink};
 use crate::odbc::handles;
 use crate::odbc::*;
 
@@ -46,7 +46,7 @@ pub(in crate::odbc) fn handle_request_failure(
 ) -> SQLRETURN {
     let state = if matches!(error, IpcError::Timeout { .. }) {
         timeout_state
-    } else if error.is_server_failure() {
+    } else if error.is_request_failure() {
         "HY000"
     } else {
         transport_state
@@ -85,7 +85,10 @@ pub(in crate::odbc) fn handle_operation_ref(
             } else {
                 operation.sql_state.as_str()
             };
-            diags.push(state, 0, operation.error_message.clone());
+            diags.push_reply(
+                &operation.diagnostics,
+                DiagRecord::new(state, 0, operation.error_message.clone()),
+            );
             SQL_SUCCESS_WITH_INFO
         }
         OperationStatus::NoData => SQL_NO_DATA,
@@ -112,6 +115,10 @@ fn operation_error(diags: &DiagSink, operation: &OperationResponse) -> SQLRETURN
     } else {
         operation.error_message.as_str()
     };
-    diags.set(state, 0, message);
+    diags.set_reply(
+        &operation.diagnostics,
+        DiagRecord::new(state, 0, message),
+        SQL_ERROR,
+    );
     SQL_ERROR
 }

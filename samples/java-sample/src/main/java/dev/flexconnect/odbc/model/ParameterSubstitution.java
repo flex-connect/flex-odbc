@@ -169,10 +169,13 @@ public final class ParameterSubstitution {
     }
 
     private static String decimalLiteral(dev.flexconnect.odbc.proto.DecimalValue value) {
-        long unscaled = value.getUnscaled();
+        java.math.BigInteger unscaled = value.getUnscaledBe().isEmpty()
+            ? java.math.BigInteger.valueOf(value.getUnscaled())
+            : dev.flexconnect.odbc.model.DecimalValue.fromUnscaledBe(
+                value.getUnscaledBe().toByteArray());
         int scale = Math.max(value.getScale(), 0);
-        String sign = unscaled < 0 ? "-" : "";
-        String digits = Long.toString(unscaled);
+        String sign = unscaled.signum() < 0 ? "-" : "";
+        String digits = unscaled.abs().toString();
         if (digits.startsWith("-")) {
             digits = digits.substring(1);
         }

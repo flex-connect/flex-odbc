@@ -90,12 +90,12 @@ pub fn integer_to_fixed(value: i64, target: i16) -> Result<Conversion, ConvertEr
 
 /// Convert an exact decimal (`unscaled * 10^-scale`).
 pub fn decimal_to_fixed(
-    unscaled: i64,
+    unscaled: i128,
     scale: i32,
     target: i16,
 ) -> Result<Conversion, ConvertError> {
     let divisor = 10_i128.pow(scale as u32);
-    let value = i128::from(unscaled);
+    let value = unscaled;
     // Rust's integer division truncates toward zero, which is the ODBC rule.
     let whole = value / divisor;
     let fraction = value % divisor;
@@ -125,7 +125,7 @@ pub fn decimal_to_fixed(
     }
 }
 
-fn decimals_as_f64(unscaled: i64, scale: i32) -> f64 {
+fn decimals_as_f64(unscaled: i128, scale: i32) -> f64 {
     (unscaled as f64) / 10_f64.powi(scale)
 }
 
@@ -182,9 +182,9 @@ pub fn bit_to_fixed(bit: bool, target: i16) -> Result<Conversion, ConvertError> 
 
 /// SQL exact numeric to `SQL_C_BIT`, compared exactly rather than through
 /// `f64` so a value just below 2 does not round to 2.
-fn decimal_to_bit(unscaled: i64, scale: i32) -> Result<Conversion, ConvertError> {
+fn decimal_to_bit(unscaled: i128, scale: i32) -> Result<Conversion, ConvertError> {
     let divisor = 10_i128.pow(scale as u32);
-    let value = i128::from(unscaled);
+    let value = unscaled;
     if value < 0 {
         return Err(range_error(format!("{unscaled}e-{scale}")));
     }
@@ -240,7 +240,7 @@ pub fn to_numeric_struct(value: &SqlValue) -> Result<Conversion, ConvertError> {
         )),
         SqlValue::Decimal { unscaled, scale } => {
             let divisor = 10_i128.pow(*scale as u32);
-            let value = i128::from(*unscaled);
+            let value = *unscaled;
             let whole = value / divisor;
             let warning = (value % divisor != 0).then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
             Ok(numeric_struct(whole.unsigned_abs(), value < 0, warning))
@@ -341,9 +341,9 @@ enum DecimalParseError {
 }
 
 /// Parse a numeric literal into `unscaled * 10^-scale`. Fraction digits beyond
-/// 18 are truncated toward zero; an integer magnitude that does not fit `i64`
-/// is `Range`.
-fn parse_exact_decimal(text: &str) -> Result<(i64, i32), DecimalParseError> {
+/// 38 are truncated toward zero; an integer magnitude that does not fit the
+/// DECIMAL(38) domain is `Range`.
+fn parse_exact_decimal(text: &str) -> Result<(i128, i32), DecimalParseError> {
     let mut chars = text.chars().peekable();
     let negative = match chars.peek() {
         Some('-') => {
@@ -422,21 +422,21 @@ fn parse_exact_decimal(text: &str) -> Result<(i64, i32), DecimalParseError> {
     }
     let mut magnitude: i128 = significant.parse().map_err(|_| DecimalParseError::Range)?;
     let mut scale = i64::from(fraction_digits) - i64::from(exponent);
-    if scale > 18 {
+    if scale > 38 {
         let divisor = 10_i128
-            .checked_pow(u32::try_from(scale - 18).map_err(|_| DecimalParseError::Range)?)
+            .checked_pow(u32::try_from(scale - 38).map_err(|_| DecimalParseError::Range)?)
             .ok_or(DecimalParseError::Range)?;
         magnitude /= divisor;
-        scale = 18;
+        scale = 38;
     }
     while scale < 0 {
         magnitude = magnitude.checked_mul(10).ok_or(DecimalParseError::Range)?;
         scale += 1;
     }
-    if magnitude > i128::from(i64::MAX) {
+    if magnitude > super::decimal::MAX_NUMERIC_MAGNITUDE {
         return Err(DecimalParseError::Range);
     }
-    let mut unscaled = magnitude as i64;
+    let mut unscaled = magnitude;
     if negative {
         unscaled = -unscaled;
     }
@@ -444,7 +444,7 @@ fn parse_exact_decimal(text: &str) -> Result<(i64, i32), DecimalParseError> {
 }
 
 /// The largest magnitude a `SQL_NUMERIC_STRUCT` field holds: `10^38 - 1`.
-const MAX_NUMERIC_MAGNITUDE: u128 = 99_999_999_999_999_999_999_999_999_999_999_999_999;
+const MAX_NUMERIC_MAGNITUDE: u128 = super::decimal::MAX_NUMERIC_MAGNITUDE as u128;
 
 /// Parse character numeric text into a `SQL_C_NUMERIC` magnitude, sign, and
 /// whether a nonzero fraction was discarded at target scale 0. The accepted

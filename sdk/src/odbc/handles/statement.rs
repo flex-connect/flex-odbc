@@ -51,6 +51,7 @@ impl TableFilters {
         connection_id: u64,
         statement_id: u64,
         max_rows: u32,
+        max_bytes: u32,
     ) -> GetTablesRequest {
         GetTablesRequest {
             connection_id,
@@ -60,6 +61,7 @@ impl TableFilters {
             table: self.table.clone(),
             table_type: self.table_type.clone(),
             max_rows,
+            max_bytes,
         }
     }
 }
@@ -84,6 +86,7 @@ impl ColumnFilters {
         connection_id: u64,
         statement_id: u64,
         max_rows: u32,
+        max_bytes: u32,
     ) -> GetColumnsRequest {
         GetColumnsRequest {
             connection_id,
@@ -93,6 +96,7 @@ impl ColumnFilters {
             table: self.table.clone(),
             column: self.column.clone(),
             max_rows,
+            max_bytes,
         }
     }
 }
@@ -117,6 +121,7 @@ impl PrimaryKeyFilters {
         connection_id: u64,
         statement_id: u64,
         max_rows: u32,
+        max_bytes: u32,
     ) -> GetPrimaryKeysRequest {
         GetPrimaryKeysRequest {
             connection_id,
@@ -125,6 +130,7 @@ impl PrimaryKeyFilters {
             schema: self.schema.clone(),
             table: self.table.clone(),
             max_rows,
+            max_bytes,
         }
     }
 }
@@ -154,6 +160,7 @@ impl StatisticsFilters {
         connection_id: u64,
         statement_id: u64,
         max_rows: u32,
+        max_bytes: u32,
     ) -> GetStatisticsRequest {
         GetStatisticsRequest {
             connection_id,
@@ -164,6 +171,7 @@ impl StatisticsFilters {
             unique: u32::from(self.unique),
             reserved_option: u32::from(self.reserved),
             max_rows,
+            max_bytes,
         }
     }
 }
@@ -194,6 +202,7 @@ impl SpecialColumnFilters {
         connection_id: u64,
         statement_id: u64,
         max_rows: u32,
+        max_bytes: u32,
     ) -> GetSpecialColumnsRequest {
         GetSpecialColumnsRequest {
             connection_id,
@@ -205,6 +214,7 @@ impl SpecialColumnFilters {
             scope: u32::from(self.scope),
             nullable: u32::from(self.nullable),
             max_rows,
+            max_bytes,
         }
     }
 }
@@ -230,6 +240,7 @@ impl ProceduresFilters {
         connection_id: u64,
         statement_id: u64,
         max_rows: u32,
+        max_bytes: u32,
     ) -> GetProceduresRequest {
         GetProceduresRequest {
             connection_id,
@@ -238,6 +249,7 @@ impl ProceduresFilters {
             schema: self.schema.clone(),
             proc: self.proc.clone(),
             max_rows,
+            max_bytes,
         }
     }
 }
@@ -264,6 +276,7 @@ impl ProcedureColumnFilters {
         connection_id: u64,
         statement_id: u64,
         max_rows: u32,
+        max_bytes: u32,
     ) -> GetProcedureColumnsRequest {
         GetProcedureColumnsRequest {
             connection_id,
@@ -273,6 +286,7 @@ impl ProcedureColumnFilters {
             proc: self.proc.clone(),
             column: self.column.clone(),
             max_rows,
+            max_bytes,
         }
     }
 }
@@ -297,6 +311,7 @@ impl TablePrivilegeFilters {
         connection_id: u64,
         statement_id: u64,
         max_rows: u32,
+        max_bytes: u32,
     ) -> GetTablePrivilegesRequest {
         GetTablePrivilegesRequest {
             connection_id,
@@ -305,6 +320,7 @@ impl TablePrivilegeFilters {
             schema: self.schema.clone(),
             table: self.table.clone(),
             max_rows,
+            max_bytes,
         }
     }
 }
@@ -331,6 +347,7 @@ impl ColumnPrivilegeFilters {
         connection_id: u64,
         statement_id: u64,
         max_rows: u32,
+        max_bytes: u32,
     ) -> GetColumnPrivilegesRequest {
         GetColumnPrivilegesRequest {
             connection_id,
@@ -340,6 +357,7 @@ impl ColumnPrivilegeFilters {
             table: Some(self.table.clone()),
             column: self.column.clone(),
             max_rows,
+            max_bytes,
         }
     }
 }
@@ -367,6 +385,7 @@ impl ForeignKeyFilters {
         connection_id: u64,
         statement_id: u64,
         max_rows: u32,
+        max_bytes: u32,
     ) -> GetForeignKeysRequest {
         GetForeignKeysRequest {
             connection_id,
@@ -378,6 +397,7 @@ impl ForeignKeyFilters {
             fk_schema: self.fk_schema.clone(),
             fk_table: self.fk_table.clone(),
             max_rows,
+            max_bytes,
         }
     }
 }
@@ -712,6 +732,18 @@ impl Statement {
             || self.apd.clone(),
             |associated| associated.descriptor.clone(),
         )
+    }
+
+    /// The page size the host requests from the sidecar.
+    ///
+    /// It is the larger of the application's row-array size and `PAGE_SIZE`, so
+    /// a single-row fetch still buffers a full page, clamped to the protocol
+    /// maximum.
+    pub fn page_rows(&self) -> u32 {
+        let array_size = self.effective_ard().array_size();
+        let rows = u32::try_from(array_size).unwrap_or(u32::MAX);
+        rows.max(crate::odbc::PAGE_SIZE)
+            .clamp(1, flex_odbc_proto::PROTOCOL_MAX_ROWS)
     }
 
     /// Associate an explicitly allocated descriptor with one application
@@ -1178,8 +1210,10 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        Connection, CursorType, DataAtExecutionState, DataAtExecutionTarget,
-        MAX_CURSOR_NAME_LENGTH, ParamDataStep, ParameterBinding, ResultSet, Statement,
+        ColumnFilters, ColumnPrivilegeFilters, Connection, CursorType, DataAtExecutionState,
+        DataAtExecutionTarget, ForeignKeyFilters, MAX_CURSOR_NAME_LENGTH, ParamDataStep,
+        ParameterBinding, PrimaryKeyFilters, ProcedureColumnFilters, ProceduresFilters, ResultSet,
+        SpecialColumnFilters, Statement, StatisticsFilters, TableFilters, TablePrivilegeFilters,
         UNKNOWN_ROW_COUNT, lock,
     };
 
@@ -1660,5 +1694,81 @@ mod tests {
             crate::odbc::SQL_SUCCESS
         );
         assert_eq!(statement.cursor_name().as_deref(), Some("\"cursor name\""));
+    }
+
+    #[test]
+    fn page_rows_takes_the_larger_of_row_array_size_and_page_size() {
+        let statement = Statement::new(1, 2);
+        assert_eq!(statement.page_rows(), crate::odbc::PAGE_SIZE);
+
+        statement.effective_ard().set_array_size(1_000);
+        assert_eq!(statement.page_rows(), 1_000);
+
+        statement.effective_ard().set_array_size(20_000);
+        assert_eq!(statement.page_rows(), flex_odbc_proto::PROTOCOL_MAX_ROWS);
+    }
+
+    #[test]
+    fn every_catalog_request_carries_the_page_budget() {
+        let rows = 500;
+        let bytes = crate::odbc::HOST_PAGE_BYTES;
+        assert_eq!(
+            TableFilters::default().request(7, 8, rows, bytes).max_bytes,
+            bytes
+        );
+        assert_eq!(
+            ColumnFilters::default()
+                .request(7, 8, rows, bytes)
+                .max_bytes,
+            bytes
+        );
+        assert_eq!(
+            PrimaryKeyFilters::default()
+                .request(7, 8, rows, bytes)
+                .max_bytes,
+            bytes
+        );
+        assert_eq!(
+            StatisticsFilters::default()
+                .request(7, 8, rows, bytes)
+                .max_bytes,
+            bytes
+        );
+        assert_eq!(
+            SpecialColumnFilters::default()
+                .request(7, 8, rows, bytes)
+                .max_bytes,
+            bytes
+        );
+        assert_eq!(
+            ProceduresFilters::default()
+                .request(7, 8, rows, bytes)
+                .max_bytes,
+            bytes
+        );
+        assert_eq!(
+            ProcedureColumnFilters::default()
+                .request(7, 8, rows, bytes)
+                .max_bytes,
+            bytes
+        );
+        assert_eq!(
+            TablePrivilegeFilters::default()
+                .request(7, 8, rows, bytes)
+                .max_bytes,
+            bytes
+        );
+        assert_eq!(
+            ColumnPrivilegeFilters::default()
+                .request(7, 8, rows, bytes)
+                .max_bytes,
+            bytes
+        );
+        assert_eq!(
+            ForeignKeyFilters::default()
+                .request(7, 8, rows, bytes)
+                .max_bytes,
+            bytes
+        );
     }
 }

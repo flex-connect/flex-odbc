@@ -21,7 +21,7 @@ use super::types::{
 pub enum SqlValue {
     Null,
     Integer(i64),
-    Decimal { unscaled: i64, scale: i32 },
+    Decimal { unscaled: i128, scale: i32 },
     Double(f64),
     Bit(bool),
     Text(String),
@@ -73,8 +73,20 @@ impl SqlValue {
                         decimal.scale
                     )));
                 }
+                // A non-empty `unscaled_be` is authoritative and widens the
+                // value to `i128`; an empty or absent field falls back to the
+                // legacy `i64` form.
+                let unscaled = if decimal.unscaled_be.is_empty() {
+                    i128::from(decimal.unscaled)
+                } else {
+                    super::decimal::decode_unscaled_be(&decimal.unscaled_be).map_err(|_| {
+                        ConvertError::protocol(
+                            "a decimal unscaled_be value is outside the i128 range".to_owned(),
+                        )
+                    })?
+                };
                 Ok(Self::Decimal {
-                    unscaled: decimal.unscaled,
+                    unscaled,
                     scale: decimal.scale,
                 })
             }

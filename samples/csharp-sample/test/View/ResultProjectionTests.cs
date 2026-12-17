@@ -2,6 +2,7 @@ using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.View;
 using ModelDataCell = FlexOdbc.Sidecar.CSharp.Model.DataCell;
 using ModelDateValue = FlexOdbc.Sidecar.CSharp.Model.DateValue;
+using ModelDecimalValue = FlexOdbc.Sidecar.CSharp.Model.DecimalValue;
 using ModelTimeValue = FlexOdbc.Sidecar.CSharp.Model.TimeValue;
 using Xunit;
 
@@ -42,5 +43,22 @@ public class ResultProjectionTests
         Assert.Equal(
             ModelDataCell.FromTime(new ModelTimeValue(10, 30, 0, 123_456_700)),
             time);
+    }
+
+    [Fact]
+    public void AThirtyEightDigitDecimalRoundTripsThroughTheWireForm()
+    {
+        Int128 wide = Int128.Parse("99999999999999999999999999999999999999");
+        var cell = ResultProjection.ToCell(
+            ModelDataCell.FromDecimal(new ModelDecimalValue(wide, 0)));
+        Assert.Equal(Value.KindOneofCase.DecimalValue, cell.Value.KindCase);
+        Assert.False(
+            cell.Value.DecimalValue.UnscaledBe.IsEmpty,
+            "a value beyond 64 bits carries the wide unscaled_be form");
+
+        var back = ResultProjection.ToDataCell(cell);
+        Assert.Equal(
+            ModelDataCell.FromDecimal(new ModelDecimalValue(wide, 0)),
+            back);
     }
 }

@@ -22,6 +22,7 @@ flex-odbc = { path = "../../sdk", features = ["test-trust-roots"] }
 flex-odbc-proto = { path = "../../crates/flex-odbc-proto" }
 flex-odbc-server = { path = "../../crates/flex-odbc-server" }
 flex-odbc-test-support = { path = "../../crates/flex-odbc-test-support" }
+prost.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

@@ -543,14 +543,22 @@ unsafe fn get_info(
                 .set("08001", 0, "The environment is not available");
             SQL_ERROR
         }
-        Err(InfoError::Sidecar { state, message }) => {
+        Err(InfoError::Sidecar {
+            state,
+            message,
+            diagnostics,
+        }) => {
             let state = if state.is_empty() { "HY000" } else { &state };
             let message = if message.is_empty() {
                 "The sidecar rejected the information request"
             } else {
                 &message
             };
-            dbc.diags.set(state, 0, message);
+            dbc.diags.set_reply(
+                &diagnostics,
+                crate::odbc::diag::DiagRecord::new(state, 0, message),
+                SQL_ERROR,
+            );
             SQL_ERROR
         }
         Err(InfoError::Malformed) => {

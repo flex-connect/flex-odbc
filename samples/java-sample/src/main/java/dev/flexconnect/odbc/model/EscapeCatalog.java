@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.model;
 
+import java.math.BigInteger;
 import java.util.List;
 
 /**
@@ -88,6 +89,6 @@ public final class EscapeCatalog {
         return DataRow.of(
             DataCell.integer(orderId),
             DataCell.integer(customerId),
-            DataCell.decimal(new DecimalValue(revenueUnscaled, 2)));
+            DataCell.decimal(new DecimalValue(BigInteger.valueOf(revenueUnscaled), 2)));
     }
 }

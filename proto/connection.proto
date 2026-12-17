@@ -4,6 +4,7 @@ syntax = "proto3";
 package dev.flexconnect.odbc;
 
 import "auth.proto";
+import "diagnostic.proto";
 
 // Language-specific options
 option java_package = "dev.flexconnect.odbc.proto";
@@ -43,4 +44,5 @@ message GetInfoResponse {
         string text = 4;
         int64 number = 5;
     }
+    repeated Diagnostic diagnostics = 6;
 }

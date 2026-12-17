@@ -530,7 +530,10 @@ public sealed class CsvBackend : ISidecarBackend
         ulong total = (ulong)cursor.RowCount;
         if (bookmark != 0 && bookmark > total)
         {
-            return ResponseFactory.Failure("HY111", "invalid bookmark value");
+            // The native error mirrors the SQLSTATE's numeric part, and the
+            // record names the row the invalid bookmark targeted.
+            return ResponseFactory.FailureWithRecord(
+                "HY111", "invalid bookmark value", 111, (long)bookmark, 0, string.Empty);
         }
         DataPage? page;
         if (bookmark != 0)

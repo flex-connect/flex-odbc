@@ -59,7 +59,7 @@ public final class ResultProjection {
         return switch (value.getKindCase()) {
             case INTEGER -> new DataCell.IntegerCell(value.getInteger());
             case DECIMAL_VALUE -> new DataCell.DecimalCell(new DecimalValue(
-                value.getDecimalValue().getUnscaled(),
+                fromProtoDecimal(value.getDecimalValue()),
                 value.getDecimalValue().getScale()));
             case DOUBLE_VALUE -> new DataCell.DoubleCell(value.getDoubleValue());
             case BIT -> new DataCell.BitCell(value.getBit());
@@ -86,6 +86,14 @@ public final class ResultProjection {
         };
     }
 
+    /** Decode a wire decimal, preferring the wide big-endian form. */
+    private static java.math.BigInteger fromProtoDecimal(
+            dev.flexconnect.odbc.proto.DecimalValue value) {
+        return value.getUnscaledBe().isEmpty()
+            ? java.math.BigInteger.valueOf(value.getUnscaled())
+            : DecimalValue.fromUnscaledBe(value.getUnscaledBe().toByteArray());
+    }
+
     private static Value toValue(DataCell cell) {
         Value.Builder value = Value.newBuilder();
         if (cell instanceof DataCell.IntegerCell integer) {
@@ -93,11 +101,17 @@ public final class ResultProjection {
         }
         if (cell instanceof DataCell.DecimalCell decimal) {
             DecimalValue model = decimal.value();
-            return value.setDecimalValue(
+            dev.flexconnect.odbc.proto.DecimalValue.Builder builder =
                 dev.flexconnect.odbc.proto.DecimalValue.newBuilder()
-                    .setUnscaled(model.unscaled())
-                    .setScale(model.scale()))
-                .build();
+                    .setScale(model.scale());
+            if (model.unscaled().compareTo(java.math.BigInteger.valueOf(Long.MIN_VALUE)) >= 0
+                && model.unscaled().compareTo(java.math.BigInteger.valueOf(Long.MAX_VALUE)) <= 0) {
+                builder.setUnscaled(model.unscaled().longValue());
+            } else {
+                builder.setUnscaledBe(com.google.protobuf.ByteString.copyFrom(
+                    model.toUnscaledBe()));
+            }
+            return value.setDecimalValue(builder.build()).build();
         }
         if (cell instanceof DataCell.DoubleCell real) {
             return value.setDoubleValue(real.value()).build();

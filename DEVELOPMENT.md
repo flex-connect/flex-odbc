@@ -767,8 +767,9 @@ sidecar from stage 2.
   the harness. CI's `build` job runs formatting and lint, builds the release
   DLL and setup DLL, the harness CLI, the mock sidecar, and `rust-sidecar.exe`,
   and uploads all six as the `flex-odbc-binaries` artifact. Every other Rust
-  job needs `build` and downloads that artifact. `test` (Unit tests) runs the
-  host unit and proto contract tiers after `build`; `client-simulator` (E2E
+  job needs `build` and downloads that artifact. `test` (Unit tests) checks out
+  the full history, then runs the host unit and proto contract tiers and the
+  proto schema-compatibility guard after `build`; `client-simulator` (E2E
   tests) runs the client simulator crate tests and then
   `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator`
   to replay the Power BI fixture through the ODBC Driver Manager; `abi-test`
@@ -793,6 +794,15 @@ it, so a job that finishes first cannot spend minutes compressing a duplicate
 that the cache rejects. CI
 sets `CARGO_INCREMENTAL=0` so the shared `target` stays small and saves and
 restores faster.
+
+`crates/flex-odbc-proto/tests/schema_compat.rs` is the wire-compatibility
+guard: it compiles `proto/` at `git merge-base HEAD $PROTO_COMPAT_BASE` and at
+HEAD with the vendored `protoc`, decodes both `FileDescriptorSet`s, and fails on
+a removed message, field number, or enum value, a renamed or renumbered field,
+a changed type/label/`oneof` membership, or a base-reserved number reused. CI
+sets `PROTO_COMPAT_BASE=origin/main` and checks out the full history so the
+merge base resolves; locally without the variable the guard prints a skip note
+and passes.
 
 Documentation-only pull requests skip the heavy jobs. The always-running
 `changes` job diffs the base against `HEAD` on `pull_request` and `before`

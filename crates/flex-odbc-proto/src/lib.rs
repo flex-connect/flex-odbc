@@ -11,6 +11,17 @@
 
 include!(concat!(env!("OUT_DIR"), "/dev.flexconnect.odbc.rs"));
 
+/// The page size a sidecar uses when a page-carrying request leaves
+/// `max_rows = 0`.
+pub const PROTOCOL_DEFAULT_MAX_ROWS: u32 = 500;
+
+/// The largest `max_rows` a sidecar honors; a larger request value is clamped,
+/// not an error.
+pub const PROTOCOL_MAX_ROWS: u32 = 10_000;
+
+/// The default `max_bytes`: zero means no byte limit.
+pub const PROTOCOL_DEFAULT_MAX_BYTES: u32 = 0;
+
 /// The unary gRPC service binding for the same envelope (ADR 0007 section 2).
 ///
 /// Generated from `proto/service.proto` into its own `OUT_DIR` subdirectory.

@@ -835,7 +835,10 @@ abstract class WireBackend implements SessionBackend {
         } else {
             long total = cursor.rowCount();
             if (bookmark != 0 && (bookmark < 0 || bookmark > total)) {
-                return ResponseFactory.failure("HY111", "invalid bookmark value");
+                // The native error mirrors the SQLSTATE's numeric part, and the
+                // record names the row the invalid bookmark targeted.
+                return ResponseFactory.failureWithRecord(
+                    "HY111", "invalid bookmark value", 111, bookmark, 0, "");
             }
             if (bookmark != 0) {
                 long target;

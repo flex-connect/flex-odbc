@@ -1,6 +1,7 @@
 using System;
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Model;
+using ModelDecimalValue = FlexOdbc.Sidecar.CSharp.Model.DecimalValue;
 using ProtoDecimalValue = FlexConnect.Odbc.Proto.DecimalValue;
 using ProtoTimestampValue = FlexConnect.Odbc.Proto.TimestampValue;
 using ProtoDateValue = FlexConnect.Odbc.Proto.DateValue;
@@ -41,11 +42,7 @@ public static class ResultProjection
             DataCell.IntegerCell integer => NonNull(new Value { Integer = integer.Value }),
             DataCell.DecimalCell dec => NonNull(new Value
             {
-                DecimalValue = new ProtoDecimalValue
-                {
-                    Unscaled = dec.Value.Unscaled,
-                    Scale = dec.Value.Scale,
-                },
+                DecimalValue = ToProtoDecimal(dec.Value),
             }),
             DataCell.DoubleCell real => NonNull(new Value { DoubleValue = real.Value }),
             DataCell.BitCell bit => NonNull(new Value { Bit = bit.Value }),
@@ -95,6 +92,33 @@ public static class ResultProjection
         return new Cell { Null = false, Value = value };
     }
 
+    /// <summary>
+    /// Encode a decimal for the wire: a value that fits the legacy 64-bit field
+    /// keeps it, and a wider value carries the minimal big-endian form.
+    /// </summary>
+    private static ProtoDecimalValue ToProtoDecimal(ModelDecimalValue value)
+    {
+        var proto = new ProtoDecimalValue { Scale = value.Scale };
+        if (value.Unscaled >= long.MinValue && value.Unscaled <= long.MaxValue)
+        {
+            proto.Unscaled = (long)value.Unscaled;
+        }
+        else
+        {
+            proto.UnscaledBe = Google.Protobuf.ByteString.CopyFrom(value.ToUnscaledBe());
+        }
+        return proto;
+    }
+
+    /// <summary>Decode a wire decimal, preferring the wide big-endian form.</summary>
+    private static ModelDecimalValue FromProtoDecimal(ProtoDecimalValue proto)
+    {
+        Int128 unscaled = proto.UnscaledBe.Length == 0
+            ? proto.Unscaled
+            : ModelDecimalValue.FromUnscaledBe(proto.UnscaledBe.ToByteArray());
+        return new ModelDecimalValue(unscaled, proto.Scale);
+    }
+
     /// <summary>Read one application-supplied SQLSetPos update cell.</summary>
     public static DataCell ToDataCell(Cell cell)
     {
@@ -105,10 +129,8 @@ public static class ResultProjection
         return cell.Value.KindCase switch
         {
             Value.KindOneofCase.Integer => DataCell.FromInteger(cell.Value.Integer),
-            Value.KindOneofCase.DecimalValue => DataCell.FromDecimal(
-                new FlexOdbc.Sidecar.CSharp.Model.DecimalValue(
-                    cell.Value.DecimalValue.Unscaled,
-                    cell.Value.DecimalValue.Scale)),
+            Value.KindOneofCase.DecimalValue => DataCell.FromDecimal(FromProtoDecimal(
+                cell.Value.DecimalValue)),
             Value.KindOneofCase.DoubleValue => DataCell.FromDouble(cell.Value.DoubleValue),
             Value.KindOneofCase.Bit => DataCell.FromBit(cell.Value.Bit),
             Value.KindOneofCase.Text => DataCell.FromText(cell.Value.Text),

@@ -290,6 +290,7 @@ fn operation_success(request_id: u64) -> Response {
             affected_rows: None,
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
+            diagnostics: Vec::new(),
         }),
     )
 }

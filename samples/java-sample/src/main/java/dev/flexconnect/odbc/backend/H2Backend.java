@@ -48,6 +48,7 @@ import dev.flexconnect.odbc.model.TimeValue;
 import dev.flexconnect.odbc.model.TimestampValue;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.math.RoundingMode;
 import java.nio.file.Path;
 import java.sql.DriverManager;
@@ -295,7 +296,7 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
     }
 
     private static BigDecimal toBigDecimal(DecimalValue value) {
-        return BigDecimal.valueOf(value.unscaled(), value.scale());
+        return new BigDecimal(value.unscaled(), value.scale());
     }
 
     private static LocalDateTime toLocalDateTime(TimestampValue value) {
@@ -459,8 +460,14 @@ public final class H2Backend extends WireBackend implements ConnectionFactory {
                     throw new BackendException("HY000",
                         "decimal value " + decimal + " does not fit scale " + digits);
                 }
+                // The wire and the model hold DECIMAL(38); a wider value is
+                // rejected, never truncated.
+                if (normalized.precision() > 38) {
+                    throw new BackendException("22003",
+                        "decimal value " + decimal + " exceeds DECIMAL(38)");
+                }
                 return DataCell.decimal(new DecimalValue(
-                    normalized.unscaledValue().longValue(), normalized.scale()));
+                    normalized.unscaledValue(), normalized.scale()));
             case 6:
             case 7:
             case 8:

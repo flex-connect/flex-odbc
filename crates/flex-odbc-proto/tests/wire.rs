@@ -1,10 +1,11 @@
 //! Pins the live envelope encoding so a file split cannot change the wire.
 
 use flex_odbc_proto::{
-    CancelRequest, Cell, Column, ConnectRequest, DecimalValue, EnumerateRequest, EnumerateResponse,
-    EnumerateScope, ExecDirectRequest, ExecuteRequest, FreeStmtRequest, HelloRequest,
-    HelloResponse, OperationResponse, OperationStatus, Page, Parameter, Request, Response, Result,
-    Row, SetEnvAttrRequest, TimestampValue, Value, request, response, value,
+    CancelRequest, CancelResponse, Cell, Column, ConnectRequest, DecimalValue, Diagnostic,
+    EnumerateRequest, EnumerateResponse, EnumerateScope, ExecDirectRequest, ExecuteRequest,
+    FetchRequest, FreeStmtRequest, GetTablesRequest, HelloRequest, HelloResponse,
+    MoreResultsRequest, OperationResponse, OperationStatus, Page, Parameter, Request, Response,
+    Result, Row, SetEnvAttrRequest, TimestampValue, Value, request, response, value,
 };
 use prost::Message;
 
@@ -342,6 +343,7 @@ fn operation_response_result_and_page_bytes_are_pinned() {
         affected_rows: None,
         affected_rows_unavailable: None,
         output_parameters: Vec::new(),
+        diagnostics: Vec::new(),
     };
     assert_eq!(
         operation.encode_to_vec(),
@@ -565,6 +567,7 @@ fn operation_response_carries_result_and_page() {
         affected_rows: None,
         affected_rows_unavailable: None,
         output_parameters: Vec::new(),
+        diagnostics: Vec::new(),
     };
     let encoded = operation.encode_to_vec();
     let decoded = OperationResponse::decode(encoded.as_slice()).expect("decode");
@@ -791,4 +794,118 @@ fn hello_response_absent_capability_fields_decode_defaults() {
         [0x08, 0x01, 0x12, 0x01, b'x'],
         "an empty capability list must not add field 13"
     );
+}
+
+#[test]
+fn fetch_request_max_bytes_bytes_are_pinned() {
+    // max_rows = 3 (tag 0x18), max_bytes = 7 (tag 0x38). 500 = 0xF4 0x03;
+    // 4,194,304 = 0x80 0x80 0x80 0x02.
+    let request = FetchRequest {
+        max_rows: 500,
+        max_bytes: 4_194_304,
+        ..Default::default()
+    };
+    assert_eq!(
+        request.encode_to_vec(),
+        [0x18, 0xF4, 0x03, 0x38, 0x80, 0x80, 0x80, 0x02]
+    );
+
+    // A zero max_bytes is absent, so an old request encoding is unchanged.
+    let unbounded = FetchRequest {
+        max_rows: 500,
+        max_bytes: 0,
+        ..Default::default()
+    };
+    assert_eq!(unbounded.encode_to_vec(), [0x18, 0xF4, 0x03]);
+}
+
+#[test]
+fn get_tables_request_max_bytes_bytes_are_pinned() {
+    // max_rows = 7 (tag 0x38), max_bytes = 8 (tag 0x40).
+    let request = GetTablesRequest {
+        max_rows: 500,
+        max_bytes: 4_194_304,
+        ..Default::default()
+    };
+    assert_eq!(
+        request.encode_to_vec(),
+        [0x38, 0xF4, 0x03, 0x40, 0x80, 0x80, 0x80, 0x02]
+    );
+}
+
+#[test]
+fn more_results_request_max_bytes_bytes_are_pinned() {
+    // max_rows = 3 (tag 0x18), max_bytes = 4 (tag 0x20).
+    let request = MoreResultsRequest {
+        max_rows: 500,
+        max_bytes: 4_194_304,
+        ..Default::default()
+    };
+    assert_eq!(
+        request.encode_to_vec(),
+        [0x18, 0xF4, 0x03, 0x20, 0x80, 0x80, 0x80, 0x02]
+    );
+}
+
+fn pinned_diagnostic() -> Diagnostic {
+    Diagnostic {
+        sql_state: "42S02".to_owned(),
+        native_error: 208,
+        message: "bad".to_owned(),
+        row_number: 3,
+        column_number: 2,
+        class_origin: "ISO 9075".to_owned(),
+    }
+}
+
+#[test]
+fn diagnostic_bytes_are_pinned() {
+    // Tags: 1 string 0x0A, 2 varint 0x10, 3 string 0x1A, 4 varint 0x20,
+    // 5 varint 0x28, 6 string 0x32; 208 = 0xD0 0x01.
+    assert_eq!(
+        pinned_diagnostic().encode_to_vec(),
+        [
+            0x0A, 0x05, 0x34, 0x32, 0x53, 0x30, 0x32, 0x10, 0xD0, 0x01, 0x1A, 0x03, 0x62, 0x61,
+            0x64, 0x20, 0x03, 0x28, 0x02, 0x32, 0x08, 0x49, 0x53, 0x4F, 0x20, 0x39, 0x30, 0x37,
+            0x35,
+        ]
+    );
+}
+
+#[test]
+fn operation_response_diagnostics_bytes_are_pinned() {
+    let mut expected = vec![0x62, 0x1D];
+    expected.extend(pinned_diagnostic().encode_to_vec());
+    let response = OperationResponse {
+        diagnostics: vec![pinned_diagnostic()],
+        ..Default::default()
+    };
+    assert_eq!(response.encode_to_vec(), expected);
+
+    // Empty diagnostics add no bytes, and a legacy-only reply is unchanged.
+    assert_eq!(
+        OperationResponse::default().encode_to_vec(),
+        Vec::<u8>::new()
+    );
+    let legacy = OperationResponse {
+        success: false,
+        sql_state: "HY000".to_owned(),
+        error_message: "x".to_owned(),
+        ..Default::default()
+    };
+    assert_eq!(
+        legacy.encode_to_vec(),
+        [0x12, 0x05, b'H', b'Y', b'0', b'0', b'0', 0x1A, 0x01, b'x']
+    );
+}
+
+#[test]
+fn cancel_response_diagnostics_bytes_are_pinned() {
+    let mut expected = vec![0x32, 0x1D];
+    expected.extend(pinned_diagnostic().encode_to_vec());
+    let response = CancelResponse {
+        diagnostics: vec![pinned_diagnostic()],
+        ..Default::default()
+    };
+    assert_eq!(response.encode_to_vec(), expected);
 }

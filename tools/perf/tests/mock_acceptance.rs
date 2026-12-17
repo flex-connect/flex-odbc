@@ -21,7 +21,7 @@ use flex_odbc_perf::mock::client::{Dll, Linked, Transport};
 use flex_odbc_perf::mock::result::{QUERY_CONVERT, QUERY_SCAN};
 use flex_odbc_test_support::{DllTrustRootsGuard, DriverConfigFixture, GrpcCommandServer};
 
-const PHASES: [&str; 18] = [
+const PHASES: [&str; 20] = [
     "mock.env.handshake",
     "mock.connect",
     "mock.prepare",
@@ -40,6 +40,8 @@ const PHASES: [&str; 18] = [
     "mock.scan.getdata.page",
     "mock.scan.bindcol.call",
     "mock.scan.bindcol.page",
+    "mock.lob.getdata.page",
+    "mock.lob.getdata.call",
 ];
 
 fn run(args: &[&str]) -> Output {
@@ -570,7 +572,7 @@ fn convert_phase_sample_counts() {
     );
 
     let report = read_report(&out);
-    assert_eq!(phase_names(&report), PHASES, "18 phases in order");
+    assert_eq!(phase_names(&report), PHASES, "20 phases in order");
     for name in ["mock.convert.query", "mock.convert.page"] {
         let entry = phase(&report, name);
         assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
@@ -581,6 +583,8 @@ fn convert_phase_sample_counts() {
         ("mock.scan.getdata.page", 3),
         ("mock.scan.bindcol.call", 250),
         ("mock.scan.bindcol.page", 3),
+        ("mock.lob.getdata.page", 50),
+        ("mock.lob.getdata.call", 4000),
     ] {
         assert_eq!(
             phase(&report, name)["samples"].as_u64(),
@@ -766,15 +770,19 @@ fn mock_report_covers_phases() {
     assert_eq!(report["machine_tag"]["transport"], "library");
     assert_eq!(phase_names(&report), PHASES, "phase order");
 
-    let scan_names = [
+    // The scan and LOB phases have their own sample counts; every other phase
+    // runs once per iteration.
+    let fixed_count = [
         "mock.scan.getdata.call",
         "mock.scan.getdata.page",
         "mock.scan.bindcol.call",
         "mock.scan.bindcol.page",
+        "mock.lob.getdata.page",
+        "mock.lob.getdata.call",
     ];
     for name in PHASES {
         let entry = phase(&report, name);
-        if !scan_names.contains(&name) {
+        if !fixed_count.contains(&name) {
             assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
         }
         assert_metrics(entry);

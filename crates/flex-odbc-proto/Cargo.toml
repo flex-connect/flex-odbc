@@ -19,5 +19,9 @@ prost-build.workspace = true
 protoc-bin-vendored = "3"
 tonic-prost-build.workspace = true
 
+[dev-dependencies]
+prost-types = "0.14"
+protoc-bin-vendored = "3"
+
 [lints]
 workspace = true

@@ -8,6 +8,8 @@
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
 
+use flex_odbc_proto::Diagnostic;
+
 use crate::odbc::{SQL_ERROR, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLRETURN};
 
 /// Upper bound on retained records, matching the ODBC minimum guaranteed depth.
@@ -22,9 +24,43 @@ pub struct DiagRecord {
     pub sql_state: [u8; SQL_STATE_LEN],
     pub native_error: i32,
     pub message: String,
+    /// `SQL_DIAG_ROW_NUMBER`; 0 when the record is not row-associated.
+    pub row_number: i64,
+    /// `SQL_DIAG_COLUMN_NUMBER`; 0 when the record is not column-associated.
+    pub column_number: i32,
+    /// `SQL_DIAG_CLASS_ORIGIN`; `None` means the host derives it.
+    pub class_origin: Option<String>,
 }
 
 impl DiagRecord {
+    /// A record with no row, column, or class-origin association.
+    pub fn new(sql_state: &str, native_error: i32, message: impl Into<String>) -> Self {
+        Self {
+            sql_state: state_bytes(sql_state),
+            native_error,
+            message: message.into(),
+            row_number: 0,
+            column_number: 0,
+            class_origin: None,
+        }
+    }
+
+    /// Convert one reply diagnostic; an empty `class_origin` stays absent.
+    pub fn from_reply(diagnostic: &Diagnostic) -> Self {
+        Self {
+            sql_state: state_bytes(&diagnostic.sql_state),
+            native_error: diagnostic.native_error,
+            message: diagnostic.message.clone(),
+            row_number: diagnostic.row_number,
+            column_number: diagnostic.column_number,
+            class_origin: if diagnostic.class_origin.is_empty() {
+                None
+            } else {
+                Some(diagnostic.class_origin.clone())
+            },
+        }
+    }
+
     pub fn state_str(&self) -> &str {
         std::str::from_utf8(&self.sql_state)
             .unwrap_or("HY000")
@@ -69,11 +105,9 @@ impl DiagSink {
     pub fn set(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
         let mut state = self.lock();
         state.records.clear();
-        state.records.push_back(DiagRecord {
-            sql_state: state_bytes(sql_state),
-            native_error,
-            message: message.into(),
-        });
+        state
+            .records
+            .push_back(DiagRecord::new(sql_state, native_error, message));
         state.last_return_code = SQL_ERROR;
     }
 
@@ -82,26 +116,64 @@ impl DiagSink {
     pub fn set_warning(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
         let mut state = self.lock();
         state.records.clear();
-        state.records.push_back(DiagRecord {
-            sql_state: state_bytes(sql_state),
-            native_error,
-            message: message.into(),
-        });
+        state
+            .records
+            .push_back(DiagRecord::new(sql_state, native_error, message));
         state.last_return_code = SQL_SUCCESS_WITH_INFO;
     }
 
+    /// Append a reply's `diagnostics` list in order when it is non-empty,
+    /// otherwise the single `fallback` record. The operation is a warning, so
+    /// a prior `SQL_ERROR` is not downgraded.
+    pub fn push_reply(&self, diagnostics: &[Diagnostic], fallback: DiagRecord) {
+        let mut state = self.lock();
+        if diagnostics.is_empty() {
+            push_bounded(&mut state.records, fallback);
+        } else {
+            for diagnostic in diagnostics {
+                push_bounded(&mut state.records, DiagRecord::from_reply(diagnostic));
+            }
+        }
+        if state.last_return_code != SQL_ERROR {
+            state.last_return_code = SQL_SUCCESS_WITH_INFO;
+        }
+    }
+
+    /// Replace all records with a reply's `diagnostics` list in order when it
+    /// is non-empty, otherwise with the single `fallback` record. `return_code`
+    /// is the operation's outcome, so a failed reply stays `SQL_ERROR` even
+    /// when it carries warning-level records.
+    pub fn set_reply(
+        &self,
+        diagnostics: &[Diagnostic],
+        fallback: DiagRecord,
+        return_code: SQLRETURN,
+    ) {
+        let mut state = self.lock();
+        state.records.clear();
+        if diagnostics.is_empty() {
+            push_bounded(&mut state.records, fallback);
+        } else {
+            for diagnostic in diagnostics {
+                push_bounded(&mut state.records, DiagRecord::from_reply(diagnostic));
+            }
+        }
+        state.last_return_code = return_code;
+    }
+
     /// Append a record, evicting the oldest when the sink is full.
+    ///
+    /// A record appended after an operation failed does not downgrade the
+    /// operation's `SQL_ERROR` to `SQL_SUCCESS_WITH_INFO`.
     pub fn push(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
         let mut state = self.lock();
-        if state.records.len() == MAX_RECORDS {
-            state.records.pop_front();
+        push_bounded(
+            &mut state.records,
+            DiagRecord::new(sql_state, native_error, message),
+        );
+        if state.last_return_code != SQL_ERROR {
+            state.last_return_code = SQL_SUCCESS_WITH_INFO;
         }
-        state.records.push_back(DiagRecord {
-            sql_state: state_bytes(sql_state),
-            native_error,
-            message: message.into(),
-        });
-        state.last_return_code = SQL_SUCCESS_WITH_INFO;
     }
 
     /// The return code of the last `clear`, `set`, `set_warning`, `push`, or
@@ -134,6 +206,14 @@ impl Default for DiagSink {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Append one record, evicting the oldest when the list is full.
+fn push_bounded(records: &mut VecDeque<DiagRecord>, record: DiagRecord) {
+    if records.len() == MAX_RECORDS {
+        records.pop_front();
+    }
+    records.push_back(record);
 }
 
 /// Normalise a SQLSTATE to exactly five bytes, padding with NUL and truncating
@@ -215,5 +295,72 @@ mod tests {
         sink.record_return(crate::odbc::SQL_NO_DATA);
         assert_eq!(sink.last_return_code(), crate::odbc::SQL_NO_DATA);
         assert_eq!(sink.len(), 0);
+    }
+
+    #[test]
+    fn push_does_not_downgrade_an_error() {
+        let sink = DiagSink::new();
+        sink.set("HY000", 0, "failed");
+        sink.push("01000", 0, "warning");
+        assert_eq!(sink.last_return_code(), SQL_ERROR);
+        assert_eq!(sink.len(), 2);
+    }
+
+    fn reply_diagnostic(index: usize) -> Diagnostic {
+        Diagnostic {
+            sql_state: "01000".to_owned(),
+            native_error: index as i32,
+            message: format!("record {index}"),
+            row_number: index as i64,
+            column_number: index as i32,
+            class_origin: String::new(),
+        }
+    }
+
+    #[test]
+    fn set_reply_uses_the_diagnostics_in_order_and_caps_them() {
+        let sink = DiagSink::new();
+        let diagnostics: Vec<Diagnostic> = (1..=(MAX_RECORDS + 2)).map(reply_diagnostic).collect();
+        sink.set_reply(
+            &diagnostics,
+            DiagRecord::new("HY000", 0, "fallback"),
+            SQL_SUCCESS_WITH_INFO,
+        );
+        let records = sink.records();
+        assert_eq!(records.len(), MAX_RECORDS);
+        assert_eq!(records[0].message, "record 3");
+        assert_eq!(records[MAX_RECORDS - 1].message, "record 18");
+        assert_eq!(records[0].row_number, 3);
+        assert_eq!(records[0].column_number, 3);
+        assert_eq!(sink.last_return_code(), SQL_SUCCESS_WITH_INFO);
+    }
+
+    #[test]
+    fn set_reply_falls_back_when_diagnostics_are_empty() {
+        let sink = DiagSink::new();
+        sink.push("01000", 0, "old");
+        sink.set_reply(&[], DiagRecord::new("42000", 7, "fallback"), SQL_ERROR);
+        let records = sink.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state_str(), "42000");
+        assert_eq!(records[0].native_error, 7);
+        assert_eq!(records[0].message, "fallback");
+        assert_eq!(sink.last_return_code(), SQL_ERROR);
+    }
+
+    #[test]
+    fn push_reply_appends_records_without_clearing() {
+        let sink = DiagSink::new();
+        sink.push("01000", 0, "first");
+        sink.push_reply(
+            &[reply_diagnostic(2), reply_diagnostic(3)],
+            DiagRecord::new("01000", 0, "fallback"),
+        );
+        let records = sink.records();
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].message, "first");
+        assert_eq!(records[1].message, "record 2");
+        assert_eq!(records[2].message, "record 3");
+        assert_eq!(sink.last_return_code(), SQL_SUCCESS_WITH_INFO);
     }
 }

@@ -131,8 +131,38 @@ struct NumericInput {
 /// scale from the APD. The value is `unscaled / 10^scale`.
 #[derive(Clone, Copy, Debug)]
 struct DecodedNumeric {
-    unscaled: i64,
+    unscaled: i128,
     scale: i32,
+}
+
+/// One exact-decimal target value before it is widened to the wire form. The
+/// unscaled integer stays `i128` so DECIMAL(38) survives; the wire encoder
+/// chooses `unscaled_be` or the `i64` fallback from the negotiated capability.
+#[derive(Clone, Copy, Debug)]
+struct DecimalOutput {
+    unscaled: i128,
+    scale: i32,
+}
+
+impl DecimalOutput {
+    /// The proto form. A value that fits `i64` keeps the legacy `unscaled`
+    /// field and leaves `unscaled_be` empty; a wider value carries the minimal
+    /// `unscaled_be` and a zero `unscaled` placeholder, so a sidecar without the
+    /// capability sees an out-of-range value rather than a truncated one.
+    fn to_wire(self) -> DecimalValue {
+        match i64::try_from(self.unscaled) {
+            Ok(unscaled) => DecimalValue {
+                unscaled,
+                scale: self.scale,
+                unscaled_be: Vec::new(),
+            },
+            Err(_) => DecimalValue {
+                unscaled: 0,
+                scale: self.scale,
+                unscaled_be: super::decimal::encode_unscaled_be(self.unscaled),
+            },
+        }
+    }
 }
 
 /// The byte length of the C `SQL_INTERVAL_STRUCT`.
@@ -515,7 +545,27 @@ pub unsafe fn parameter_values(
     bindings: &[(usize, ParameterBinding)],
 ) -> Result<ParameterValues, ConvertError> {
     // SAFETY: forwarded from the caller.
-    unsafe { parameter_values_with_data_at_execution(bindings, None) }
+    unsafe { parameter_values_with_capabilities(bindings, false, 0) }
+}
+
+/// Materialize the APD bindings with the sidecar's negotiated wide-decimal
+/// capability. A decimal that does not fit the legacy `i64` field is emitted as
+/// `unscaled_be` when `wide_decimal` is set and is `22003` otherwise.
+///
+/// `reserve` is the encoded length of the request skeleton (envelope, query,
+/// and fixed fields) the parameters will join; the parameter bytes are capped
+/// at `MAX_MESSAGE_SIZE - reserve` so the assembled request fits the transport.
+///
+/// # Safety
+///
+/// As [`parameter_values`].
+pub unsafe fn parameter_values_with_capabilities(
+    bindings: &[(usize, ParameterBinding)],
+    wide_decimal: bool,
+    reserve: usize,
+) -> Result<ParameterValues, ConvertError> {
+    // SAFETY: forwarded from the caller.
+    unsafe { parameter_values_with_data_at_execution(bindings, None, wide_decimal, reserve) }
 }
 
 /// The 1-based numbers of the bindings whose indicator is a data-at-execution
@@ -600,9 +650,12 @@ pub unsafe fn validate_parameter_values(
 pub unsafe fn parameter_values_with_data_at_execution(
     bindings: &[(usize, ParameterBinding)],
     assembled: Option<&BTreeMap<usize, Option<Vec<u8>>>>,
+    wide_decimal: bool,
+    reserve: usize,
 ) -> Result<ParameterValues, ConvertError> {
     use prost::Message as _;
 
+    let budget = MAX_MESSAGE_SIZE.saturating_sub(reserve);
     let mut parameters = Vec::with_capacity(bindings.len());
     let mut warning = None;
     let mut total = 0usize;
@@ -646,7 +699,7 @@ pub unsafe fn parameter_values_with_data_at_execution(
             .ok_or_else(|| {
                 ConvertError::invalid_length("the bound parameters exceed the 64 MiB request limit")
             })?;
-        if element_len > MAX_MESSAGE_SIZE {
+        if element_len > budget {
             return Err(ConvertError::invalid_length(
                 "the bound parameters exceed the 64 MiB request limit",
             ));
@@ -654,10 +707,50 @@ pub unsafe fn parameter_values_with_data_at_execution(
         total = element_len;
         parameters.push(parameter);
     }
+    apply_wide_decimal(&mut parameters, wide_decimal)?;
     Ok(ParameterValues {
         parameters,
         warning,
     })
+}
+
+/// Apply the negotiated wide-decimal capability to materialized parameters.
+///
+/// With `wide_decimal` the minimal `unscaled_be` is authoritative and
+/// `unscaled` carries the value only when it fits `i64`. Without it, a value
+/// that does not fit `i64` is `22003` (never truncated) and a fitting value
+/// falls back to `unscaled`.
+pub fn apply_wide_decimal(
+    parameters: &mut [Parameter],
+    wide_decimal: bool,
+) -> Result<(), ConvertError> {
+    for parameter in parameters {
+        let Some(cell) = parameter.value.as_mut() else {
+            continue;
+        };
+        let Some(Value {
+            kind: Some(value::Kind::DecimalValue(decimal)),
+        }) = cell.value.as_mut()
+        else {
+            continue;
+        };
+        if decimal.unscaled_be.is_empty() {
+            continue;
+        }
+        let unscaled = super::decimal::decode_unscaled_be(&decimal.unscaled_be)
+            .map_err(|_| ConvertError::out_of_range("a decimal parameter is outside i128"))?;
+        if wide_decimal {
+            decimal.unscaled = i64::try_from(unscaled).unwrap_or(0);
+        } else {
+            decimal.unscaled = i64::try_from(unscaled).map_err(|_| {
+                ConvertError::out_of_range(
+                    "a decimal parameter is outside the sidecar's 64-bit decimal range",
+                )
+            })?;
+            decimal.unscaled_be.clear();
+        }
+    }
+    Ok(())
 }
 
 /// Decode the bytes a data-at-execution parameter accumulated from its
@@ -1442,7 +1535,7 @@ fn convert(
                 TargetFamily::Character => character_target(&input, binding)?,
                 TargetFamily::ExactNumeric => match binding.parameter_type {
                     SQL_NUMERIC | SQL_DECIMAL => {
-                        value::Kind::DecimalValue(decimal_target(input, binding)?)
+                        value::Kind::DecimalValue(decimal_target(input, binding)?.to_wire())
                     }
                     _ => value::Kind::Integer(integer_target(input, binding.parameter_type)?),
                 },
@@ -1516,7 +1609,9 @@ fn binary_cell(bytes: Vec<u8>, binding: &ParameterBinding) -> Result<Cell, Conve
         TargetFamily::Character => binary_text_target(&bytes, binding)?,
         TargetFamily::Binary => binary_bytes_target(&bytes, binding)?,
         TargetFamily::ExactNumeric => match binding.parameter_type {
-            SQL_NUMERIC | SQL_DECIMAL => value::Kind::DecimalValue(binary_decimal(&bytes)?),
+            SQL_NUMERIC | SQL_DECIMAL => {
+                value::Kind::DecimalValue(binary_decimal(&bytes)?.to_wire())
+            }
             _ => value::Kind::Integer(binary_integer(&bytes, binding.parameter_type)?),
         },
         TargetFamily::Approximate => {
@@ -1952,7 +2047,7 @@ fn binary_bit(bytes: &[u8]) -> Result<bool, ConvertError> {
 
 /// Decode a 19-byte `SQL_NUMERIC_STRUCT`: precision, signed scale, sign
 /// (`1` positive, `0` negative), and a 16-byte little-endian magnitude.
-fn binary_decimal(bytes: &[u8]) -> Result<DecimalValue, ConvertError> {
+fn binary_decimal(bytes: &[u8]) -> Result<DecimalOutput, ConvertError> {
     require_binary_length(bytes, SQL_NUMERIC)?;
     let scale = i32::from(bytes[1] as i8);
     if !(0..=38).contains(&scale) {
@@ -1967,20 +2062,17 @@ fn binary_decimal(bytes: &[u8]) -> Result<DecimalValue, ConvertError> {
     let magnitude = i128::try_from(magnitude)
         .map_err(|_| ConvertError::out_of_range("a binary numeric parameter is out of range"))?;
     let signed = if bytes[2] == 0 { -magnitude } else { magnitude };
-    let unscaled = i64::try_from(signed)
-        .map_err(|_| ConvertError::out_of_range("a binary numeric parameter is out of range"))?;
-    Ok(DecimalValue {
-        unscaled,
+    Ok(DecimalOutput {
+        unscaled: signed,
         scale,
-        unscaled_be: Vec::new(),
     })
 }
 
 /// Decode a 19-byte `SQL_NUMERIC_STRUCT` for input. The struct's precision and
 /// scale bytes are never used for input (the source scale comes from the APD),
 /// the sign byte is literal (0 negative, any nonzero positive), and bytes 3..19
-/// are a 16-byte little-endian unsigned magnitude. A signed magnitude that does
-/// not fit `i64` is outside the driver's representable exact-decimal domain.
+/// are a 16-byte little-endian unsigned magnitude. The magnitude stays `i128`,
+/// so DECIMAL(38) fits.
 fn decode_numeric(
     bytes: &[u8; NUMERIC_STRUCT_LEN],
     source_scale: SQLLEN,
@@ -2003,12 +2095,10 @@ fn decode_numeric(
         )
     })?;
     let signed = if bytes[2] == 0 { -magnitude } else { magnitude };
-    let unscaled = i64::try_from(signed).map_err(|_| {
-        ConvertError::out_of_range(
-            "a numeric parameter is outside the representable numeric domain",
-        )
-    })?;
-    Ok(DecodedNumeric { unscaled, scale })
+    Ok(DecodedNumeric {
+        unscaled: signed,
+        scale,
+    })
 }
 
 /// A `SQL_C_NUMERIC` value's canonical ODBC numeric text at the source scale:
@@ -2044,7 +2134,7 @@ fn render_numeric(numeric: &DecodedNumeric) -> String {
 /// A `SQL_C_NUMERIC` value's exact magnitude: the unscaled integer at the
 /// source scale.
 fn numeric_magnitude(numeric: &DecodedNumeric) -> i128 {
-    i128::from(numeric.unscaled)
+    numeric.unscaled
 }
 
 /// The power of ten a source or target scale names. The scale is bounded by
@@ -2058,12 +2148,12 @@ fn numeric_power(scale: i32) -> i128 {
 /// one drops fractional digits, warning `01S07` when any NONZERO digit is
 /// discarded.
 fn rescale_numeric(
-    unscaled: i64,
+    unscaled: i128,
     from: i32,
     to: i32,
-) -> Result<(i64, Option<&'static str>), ConvertError> {
+) -> Result<(i128, Option<&'static str>), ConvertError> {
     let exponent = i128::from(to) - i128::from(from);
-    let value = i128::from(unscaled);
+    let value = unscaled;
     if exponent >= 0 {
         let scaled = value
             .checked_mul(numeric_power(exponent as i32))
@@ -2072,41 +2162,26 @@ fn rescale_numeric(
                     "a numeric parameter is outside the representable numeric domain",
                 )
             })?;
-        let unscaled = i64::try_from(scaled).map_err(|_| {
-            ConvertError::out_of_range(
-                "a numeric parameter is outside the representable numeric domain",
-            )
-        })?;
-        return Ok((unscaled, None));
+        return Ok((scaled, None));
     }
     let factor = numeric_power((-exponent) as i32);
     let quotient = value / factor;
     let remainder = value % factor;
-    let unscaled = i64::try_from(quotient).map_err(|_| {
-        ConvertError::out_of_range(
-            "a numeric parameter is outside the representable numeric domain",
-        )
-    })?;
     let warning = (remainder != 0).then_some(super::SQL_STATE_FRACTIONAL_TRUNCATION);
-    Ok((unscaled, warning))
+    Ok((quotient, warning))
 }
 
 /// Truncate a `SQL_C_NUMERIC` value to its integer part. Any nonzero fractional
 /// digit is discarded with the `01S07` warning.
-fn numeric_integer(numeric: &DecodedNumeric) -> Result<(i64, Option<&'static str>), ConvertError> {
+fn numeric_integer(numeric: &DecodedNumeric) -> Result<(i128, Option<&'static str>), ConvertError> {
     if numeric.scale == 0 {
         return Ok((numeric.unscaled, None));
     }
     let factor = numeric_power(numeric.scale);
     let quotient = numeric_magnitude(numeric) / factor;
     let remainder = numeric_magnitude(numeric) % factor;
-    let whole = i64::try_from(quotient).map_err(|_| {
-        ConvertError::out_of_range(
-            "a numeric parameter is outside the representable numeric domain",
-        )
-    })?;
     let warning = (remainder != 0).then_some(super::SQL_STATE_FRACTIONAL_TRUNCATION);
-    Ok((whole, warning))
+    Ok((quotient, warning))
 }
 
 /// Convert a `SQL_C_NUMERIC` value to the binding's SQL target family. The
@@ -2136,16 +2211,17 @@ fn numeric_target(
                     )));
                 }
                 Ok((
-                    value::Kind::DecimalValue(DecimalValue {
-                        unscaled,
-                        scale,
-                        unscaled_be: Vec::new(),
-                    }),
+                    value::Kind::DecimalValue(DecimalOutput { unscaled, scale }.to_wire()),
                     warning,
                 ))
             }
             _ => {
                 let (whole, warning) = numeric_integer(numeric)?;
+                let whole = i64::try_from(whole).map_err(|_| {
+                    ConvertError::out_of_range(
+                        "a numeric parameter is outside the representable integer domain",
+                    )
+                })?;
                 let value = integer_in_target(whole, binding.parameter_type)?;
                 Ok((value::Kind::Integer(value), warning))
             }
@@ -2586,7 +2662,7 @@ fn numeric_bit(value: f64) -> Result<bool, ConvertError> {
 fn decimal_target(
     input: InputValue,
     binding: &ParameterBinding,
-) -> Result<DecimalValue, ConvertError> {
+) -> Result<DecimalOutput, ConvertError> {
     let scale = i32::try_from(binding.decimal_digits)
         .map_err(|_| ConvertError::out_of_range("decimal scale is outside the wire range"))?;
     if !(0..=38).contains(&scale) {
@@ -2595,10 +2671,9 @@ fn decimal_target(
         )));
     }
     let integer = match input {
-        InputValue::Integer(value) => value,
-        InputValue::Unsigned(value) => i64::try_from(value)
-            .map_err(|_| ConvertError::out_of_range("decimal parameter value is out of range"))?,
-        InputValue::Bit(bit) => i64::from(bit),
+        InputValue::Integer(value) => i128::from(value),
+        InputValue::Unsigned(value) => i128::from(value),
+        InputValue::Bit(bit) => i128::from(bit),
         InputValue::Text(text) => return decimal_text(&text, binding, scale),
         // Approximate to exact numeric truncates fractional digits without a
         // diagnostic; only a whole-digit loss or an out-of-range value is
@@ -2606,7 +2681,7 @@ fn decimal_target(
         InputValue::Double(double) => return decimal_from_double(double, binding, scale),
         // A single-field interval's leading field is the value; its sign is
         // carried separately and a `SECOND` fraction is dropped.
-        InputValue::Interval(interval) => interval_leading_integer(interval)?,
+        InputValue::Interval(interval) => i128::from(interval_leading_integer(interval)?),
         InputValue::Date(_)
         | InputValue::Time(_)
         | InputValue::Timestamp(_)
@@ -2618,26 +2693,27 @@ fn decimal_target(
             ));
         }
     };
-    let factor = 10i64.checked_pow(scale as u32).ok_or_else(|| {
+    let factor = 10i128.checked_pow(scale as u32).ok_or_else(|| {
         ConvertError::out_of_range(format!("decimal scale {scale} is out of range"))
     })?;
     let unscaled = integer
         .checked_mul(factor)
         .ok_or_else(|| ConvertError::out_of_range("decimal parameter value is out of range"))?;
+    if unscaled.unsigned_abs() > super::decimal::MAX_NUMERIC_MAGNITUDE.unsigned_abs() {
+        return Err(ConvertError::out_of_range(
+            "decimal parameter value is outside the DECIMAL(38) domain",
+        ));
+    }
     let precision = binding.column_size;
     if precision > 0 && digit_count(unscaled) > precision as usize {
         return Err(ConvertError::out_of_range(format!(
             "decimal parameter value does not fit precision {precision}"
         )));
     }
-    Ok(DecimalValue {
-        unscaled,
-        scale,
-        unscaled_be: Vec::new(),
-    })
+    Ok(DecimalOutput { unscaled, scale })
 }
 
-fn digit_count(value: i64) -> usize {
+fn digit_count(value: i128) -> usize {
     value.unsigned_abs().to_string().len()
 }
 
@@ -2650,18 +2726,14 @@ fn decimal_text(
     text: &str,
     binding: &ParameterBinding,
     scale: i32,
-) -> Result<DecimalValue, ConvertError> {
+) -> Result<DecimalOutput, ConvertError> {
     let (negative, digits, exponent) = parse_numeric_text(text)?;
     // Leading zeroes do not change the value; a literal whose digits are all
     // zero is exactly zero whatever its exponent.
     let significant = match digits.iter().position(|&digit| digit != 0) {
         Some(first) => &digits[first..],
         None => {
-            return Ok(DecimalValue {
-                unscaled: 0,
-                scale,
-                unscaled_be: Vec::new(),
-            });
+            return Ok(DecimalOutput { unscaled: 0, scale });
         }
     };
 
@@ -2671,8 +2743,8 @@ fn decimal_text(
     let total_exponent = exponent + i128::from(scale);
     let magnitude: i128 = if total_exponent >= 0 {
         let total_digits = significant.len() as i128 + total_exponent;
-        // Anything longer than `i64::MAX`'s digits cannot be represented.
-        if total_digits > 19 {
+        // Anything longer than DECIMAL(38)'s digits cannot be represented.
+        if total_digits > 38 {
             return Err(ConvertError::out_of_range(
                 "parameter text is outside the representable numeric domain",
             ));
@@ -2701,7 +2773,7 @@ fn decimal_text(
             )));
         }
         let kept = &significant[..kept];
-        if kept.len() > 19 {
+        if kept.len() > 38 {
             return Err(ConvertError::out_of_range(
                 "parameter text is outside the representable numeric domain",
             ));
@@ -2713,15 +2785,13 @@ fn decimal_text(
         value
     };
 
-    // Apply the sign in `i128` so `i64::MIN`'s magnitude is accepted; only the
-    // signed value has to fit `i64`.
     let signed = if negative { -magnitude } else { magnitude };
-    if signed < i128::from(i64::MIN) || signed > i128::from(i64::MAX) {
+    if signed.unsigned_abs() > super::decimal::MAX_NUMERIC_MAGNITUDE.unsigned_abs() {
         return Err(ConvertError::out_of_range(
             "parameter text is outside the representable numeric domain",
         ));
     }
-    let unscaled = signed as i64;
+    let unscaled = signed;
 
     let precision = binding.column_size;
     if precision > 0 && digit_count(unscaled) > precision as usize {
@@ -2729,11 +2799,7 @@ fn decimal_text(
             "parameter text loses whole digits for precision {precision}"
         )));
     }
-    Ok(DecimalValue {
-        unscaled,
-        scale,
-        unscaled_be: Vec::new(),
-    })
+    Ok(DecimalOutput { unscaled, scale })
 }
 
 /// Convert an approximate C value to an exact numeric at the binding's scale
@@ -2745,7 +2811,7 @@ fn decimal_from_double(
     double: f64,
     binding: &ParameterBinding,
     scale: i32,
-) -> Result<DecimalValue, ConvertError> {
+) -> Result<DecimalOutput, ConvertError> {
     if !double.is_finite() {
         return Err(ConvertError::out_of_range(
             "an approximate parameter is outside the decimal range",
@@ -2758,18 +2824,14 @@ fn decimal_from_double(
     let significant = match digits.iter().position(|&digit| digit != 0) {
         Some(first) => &digits[first..],
         None => {
-            return Ok(DecimalValue {
-                unscaled: 0,
-                scale,
-                unscaled_be: Vec::new(),
-            });
+            return Ok(DecimalOutput { unscaled: 0, scale });
         }
     };
 
     let total_exponent = exponent + i128::from(scale);
     let magnitude: i128 = if total_exponent >= 0 {
         let total_digits = significant.len() as i128 + total_exponent;
-        if total_digits > 19 {
+        if total_digits > 38 {
             return Err(ConvertError::out_of_range(
                 "approximate parameter is outside the representable numeric domain",
             ));
@@ -2787,7 +2849,7 @@ fn decimal_from_double(
         // the reference permits without a warning.
         let drop = usize::try_from((-total_exponent).min(i128::from(u32::MAX))).unwrap_or(0);
         let kept = significant.len().saturating_sub(drop);
-        if kept > 19 {
+        if kept > 38 {
             return Err(ConvertError::out_of_range(
                 "approximate parameter is outside the representable numeric domain",
             ));
@@ -2800,12 +2862,12 @@ fn decimal_from_double(
     };
 
     let signed = if negative { -magnitude } else { magnitude };
-    if signed < i128::from(i64::MIN) || signed > i128::from(i64::MAX) {
+    if signed.unsigned_abs() > super::decimal::MAX_NUMERIC_MAGNITUDE.unsigned_abs() {
         return Err(ConvertError::out_of_range(
             "approximate parameter is outside the representable numeric domain",
         ));
     }
-    let unscaled = signed as i64;
+    let unscaled = signed;
 
     let precision = binding.column_size;
     if precision > 0 && digit_count(unscaled) > precision as usize {
@@ -2813,11 +2875,7 @@ fn decimal_from_double(
             "approximate parameter loses whole digits for precision {precision}"
         )));
     }
-    Ok(DecimalValue {
-        unscaled,
-        scale,
-        unscaled_be: Vec::new(),
-    })
+    Ok(DecimalOutput { unscaled, scale })
 }
 fn parse_numeric_text(text: &str) -> Result<(bool, Vec<u8>, i128), ConvertError> {
     let trimmed = text.trim();
@@ -3728,10 +3786,10 @@ mod tests {
     }
 
     #[test]
-    fn numeric_struct_rejects_a_magnitude_beyond_i64() {
-        // Fits the 16-byte magnitude but not the signed unscaled domain.
-        let bytes = numeric_struct_bytes(0, 0, 1, 12_345_678_901_234_567_890);
-        let error = decode_numeric(&bytes, 0).expect_err("beyond i64");
+    fn numeric_struct_rejects_a_magnitude_beyond_i128() {
+        // Fits the 16-byte magnitude but not the signed 128-bit domain.
+        let bytes = numeric_struct_bytes(0, 0, 1, u128::MAX);
+        let error = decode_numeric(&bytes, 0).expect_err("beyond i128");
         assert_eq!(error.sql_state, "22003");
     }
 
@@ -3832,6 +3890,34 @@ mod tests {
         // SAFETY: the shared buffers above outlive the call.
         let error = unsafe { parameter_values(&bindings) }.expect_err("over the aggregate cap");
         assert_eq!(error.sql_state, "HY090");
+    }
+
+    #[test]
+    fn the_parameter_budget_subtracts_the_request_reserve() {
+        // 60 MiB of parameters fit the 64 MiB transport bound, but not once
+        // the execute skeleton reserves another 5 MiB.
+        const TEXT: usize = 1 << 20;
+
+        let mut text = vec![b'a'; TEXT];
+        let mut indicator: SQLLEN = TEXT as SQLLEN;
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.value = text.as_mut_ptr() as usize;
+        apd.buffer_length = text.len() as SQLLEN;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        let bindings: Vec<(usize, ParameterBinding)> = (1..=60).map(|n| (n, apd)).collect();
+
+        // SAFETY: the shared buffers above outlive both calls.
+        unsafe { parameter_values_with_capabilities(&bindings, false, 0) }
+            .expect("under the transport bound");
+
+        // SAFETY: as above.
+        let error = unsafe { parameter_values_with_capabilities(&bindings, false, 5 * (1 << 20)) }
+            .expect_err("the reserve leaves too little room");
+        assert_eq!(error.sql_state, "HY090");
+        assert_eq!(
+            error.message,
+            "the bound parameters exceed the 64 MiB request limit"
+        );
     }
 
     fn character_binding(
@@ -4366,6 +4452,8 @@ mod tests {
             parameter_values_with_data_at_execution(
                 &[(1, text), (2, wide), (3, null)],
                 Some(&assembled),
+                false,
+                0,
             )
         }
         .expect("materialize");
@@ -5820,9 +5908,10 @@ mod tests {
         apd.value = 0;
         apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
         // SAFETY: the assembled bytes are the 28-byte SQL_INTERVAL_STRUCT.
-        let parameters =
-            unsafe { parameter_values_with_data_at_execution(&[(1, apd)], Some(&assembled)) }
-                .expect("assembled interval");
+        let parameters = unsafe {
+            parameter_values_with_data_at_execution(&[(1, apd)], Some(&assembled), false, 0)
+        }
+        .expect("assembled interval");
         assert_eq!(kind_of(&parameters[0]), &value::Kind::Text("63".to_owned()));
 
         // An undefined pair is 07006 at the pair check before the assembled
@@ -5832,9 +5921,10 @@ mod tests {
         apd.value = 0;
         apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
         // SAFETY: the pair check rejects before the assembled bytes are decoded.
-        let error =
-            unsafe { parameter_values_with_data_at_execution(&[(1, apd)], Some(&assembled)) }
-                .expect_err("an undefined pair");
+        let error = unsafe {
+            parameter_values_with_data_at_execution(&[(1, apd)], Some(&assembled), false, 0)
+        }
+        .expect_err("an undefined pair");
         assert_eq!(error.sql_state, "07006");
     }
 

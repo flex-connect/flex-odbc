@@ -575,9 +575,12 @@ privilege requests mix literal and pattern fields as their comments describe.
 `Cell` whose variant must belong to that SQL type family. The host snapshots
 the APD at execution and omits unbound numbers. A sidecar that counts markers
 may reject a count mismatch with `07002`. `max_rows` is the page size; the host
-sends `PAGE_SIZE` (500), and `0` asks the sidecar for its default. When the
-sidecar advertised `supports_static_cursor`, execute requests may also carry
-`static_cursor` and a nonzero `row_limit` (from `SQL_ATTR_MAX_ROWS`).
+sends the effective rowset size (at least `PAGE_SIZE`, 500), and `0` asks the
+sidecar for its default. `max_bytes` is the page's encoded-size budget (4 MiB
+from the host, `0` = no limit). Every page-carrying request (execute,
+exec_direct, fetch, more_results, and the catalog requests) carries both. When
+the sidecar advertised `supports_static_cursor`, execute requests may also
+carry `static_cursor` and a nonzero `row_limit` (from `SQL_ATTR_MAX_ROWS`).
 
 # 7. Result, Page, Cell, and the type families
 
@@ -606,11 +609,18 @@ rows without resending descriptors.
 - `Cell.null` is explicit. A NULL cell carries no value. A non-NULL cell
   carries exactly one typed `Value`.
 
-The host drives paging. It sends `max_rows = PAGE_SIZE` and requests the next
-page only when the current page reports `has_more`. A sidecar must return at
-most `max_rows` rows and must set `has_more` correctly. It may return fewer
-rows than `max_rows` before the end, but an incorrect `has_more` either
-truncates the result or causes an unnecessary call.
+The host drives paging. It sends `max_rows` and `max_bytes` and requests the
+next page only when the current page reports `has_more`. `max_rows` is
+`clamp(max(SQL_ATTR_ROW_ARRAY_SIZE, PAGE_SIZE), 1, 10_000)` (`PAGE_SIZE` is
+500) and `max_bytes` is the host's 4 MiB page budget; `max_bytes = 0` means no
+byte limit. A sidecar stops at whichever bound comes first: the row count or
+the encoded `Page` length (the `prost` `encoded_len` of the `Page` message).
+It always includes at least one row when the result has one, so a row larger
+than `max_bytes` alone becomes a one-row page, and it sets `has_more` when rows
+remain. A sidecar may return fewer rows than `max_rows` before the end, but an
+incorrect `has_more` either truncates the result or causes an unnecessary
+call. A page that ignores `max_bytes` and exceeds the 64 MiB transport bound is
+a per-request `SQL_ERROR`/`HY000`; the session survives.
 
 When the sidecar advertised `supports_bookmarks`, the host may send
 `FetchRequest.bookmark` (a 1-based snapshot row) and `bookmark_offset`
@@ -627,7 +637,7 @@ A non-NULL `Value` variant must belong to the SQL type family of the column's
 | SQL type family | `Value` variant | Rule |
 |---|---|---|
 | `TINYINT`, `SMALLINT`, `INTEGER`, `BIGINT` | `integer` | Must fit the named type's range |
-| `NUMERIC`, `DECIMAL` | `decimal_value` | `scale` must equal the column's `decimal_digits`, in `0..=38` |
+| `NUMERIC`, `DECIMAL` | `decimal_value` | `scale` must equal the column's `decimal_digits`, in `0..=38`; see the wide-decimal rule below |
 | `REAL`, `FLOAT`, `DOUBLE` | `double_value` | Must be finite |
 | `BIT` | `bit` | Boolean |
 | `CHAR`, `VARCHAR`, `LONGVARCHAR`, `WCHAR`, `WVARCHAR`, `WLONGVARCHAR` | `text` | UTF-8 |
@@ -643,6 +653,17 @@ reports `HY000` when it converts the cell. An unknown or out-of-range
 `type_code` is handled the same way. The host's `SQLGetData` and binding
 conversions then proceed from the validated typed value.
 
+`DecimalValue.unscaled` is an `int64`, so a DECIMAL(38) value wider than that
+travels in `DecimalValue.unscaled_be` (field 3): the value as minimal
+two's-complement big-endian bytes. The host prefers `unscaled_be` when present,
+accepts redundant leading `0x00`/`0xFF` bytes as long as the value fits
+`i128`, and reports `HY000` for a value outside `i128`. A sidecar emits
+`unscaled_be` for a parameter or a cell only when it advertised
+`HelloResponse.supports_wide_decimal = 16`; a host that did not advertise it
+never receives field 3 and a sidecar without the capability receives only
+`unscaled`. The host never truncates: a 38-digit parameter sent to a sidecar
+without the capability is `SQL_ERROR`/`22003`.
+
 # 8. OperationResponse and SQLSTATE ownership
 
 `OperationResponse` is the common reply for most operations. Its fields are:
@@ -655,7 +676,22 @@ conversions then proceed from the validated typed value.
 - `connection_id`: set by `alloc_connect`, and it must be nonzero;
 - `affected_rows`: the row count for a searched DML, absent otherwise;
 - `affected_rows_unavailable`: set for a searched DML whose count the backend
-  cannot report; the host then caches `-1` for `SQLRowCount`.
+  cannot report; the host then caches `-1` for `SQLRowCount`;
+- `diagnostics`: an optional `repeated Diagnostic` of full records.
+
+A `Diagnostic` is `{ sql_state, native_error, message, row_number,
+column_number, class_origin }`. When `diagnostics` is non-empty it replaces the
+single `sql_state`/`error_message` record and is posted oldest first; the host
+retains at most 16 records, evicting the oldest, and answers
+`SQLGetDiagField(SQL_DIAG_NATIVE)` from `native_error`,
+`SQL_DIAG_ROW_NUMBER`/`SQL_DIAG_COLUMN_NUMBER` from the record (or -1 when 0),
+and `SQL_DIAG_CLASS_ORIGIN` from `class_origin` (or a derived `ODBC 3.0` for
+`IM`/`HY` and the ODBC subclasses `01S`, `07S`, `08S`, `21S`, `25S`, `42S`,
+else `ISO 9075`). The same field exists on `AttributeResponse`,
+`CancelResponse`, `DescribeParamResponse`, `GetInfoResponse`,
+`AuthConfigResponse`, and `RefreshAuthResponse`; the legacy
+`sql_state`/`error_message` stay the fallback. An error reply keeps
+`SQL_ERROR` even when its records are warning-class.
 
 The host resolves the outcome from `status`, falling back to `success` only
 when `status` is `OPERATION_STATUS_UNSPECIFIED`:

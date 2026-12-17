@@ -1,7 +1,8 @@
 use flex_odbc_proto::{
     AttributeResponse, AuthConfigResponse, AuthMethod, CancelResponse, DescribeParamResponse,
-    GetInfoResponse, HelloResponse, OperationResponse, OperationStatus, Page, ParameterMetadata,
-    RefreshAuthResponse, Response, Result as ResultMeta, get_info_response, response,
+    Diagnostic, GetInfoResponse, HelloResponse, OperationResponse, OperationStatus, Page,
+    ParameterMetadata, RefreshAuthResponse, Response, Result as ResultMeta, get_info_response,
+    response,
 };
 
 use crate::PROTOCOL_VERSION;
@@ -62,6 +63,7 @@ impl ResponseFactory {
             affected_rows: None,
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
+            diagnostics: Vec::new(),
         }
     }
 
@@ -78,6 +80,7 @@ impl ResponseFactory {
             affected_rows: None,
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
+            diagnostics: Vec::new(),
         }
     }
 
@@ -93,7 +96,30 @@ impl ResponseFactory {
             affected_rows: None,
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
+            diagnostics: Vec::new(),
         }
+    }
+
+    /// A failure that carries one full diagnostic record, so a native error,
+    /// row, and column cross the reply instead of only the legacy pair.
+    pub fn failure_with_record(
+        sql_state: &str,
+        message: &str,
+        native_error: i32,
+        row_number: i64,
+        column_number: i32,
+        class_origin: &str,
+    ) -> OperationResponse {
+        let mut response = Self::failure(sql_state, message);
+        response.diagnostics.push(Diagnostic {
+            sql_state: sql_state.to_owned(),
+            native_error,
+            message: message.to_owned(),
+            row_number,
+            column_number,
+            class_origin: class_origin.to_owned(),
+        });
+        response
     }
 
     /// The reply for an operation stopped by a statement cancel: no result, no
@@ -116,6 +142,7 @@ impl ResponseFactory {
             sql_state: String::new(),
             error_message: String::new(),
             value: Some(get_info_response::Value::Text(text.to_owned())),
+            diagnostics: Vec::new(),
         }
     }
 
@@ -125,6 +152,7 @@ impl ResponseFactory {
             sql_state: sql_state.to_owned(),
             error_message: message.to_owned(),
             value: None,
+            diagnostics: Vec::new(),
         }
     }
 
@@ -141,6 +169,7 @@ impl ResponseFactory {
             sql_state: sql_state.to_owned(),
             error_message: message.to_owned(),
             parameter: None,
+            diagnostics: Vec::new(),
         }
     }
 
@@ -165,6 +194,7 @@ impl ResponseFactory {
                 decimal_digits,
                 nullable,
             }),
+            diagnostics: Vec::new(),
         }
     }
 
@@ -176,6 +206,7 @@ impl ResponseFactory {
             error_message: message.to_owned(),
             status: OperationStatus::Error as i32,
             value: None,
+            diagnostics: Vec::new(),
         }
     }
 
@@ -235,6 +266,7 @@ impl ResponseFactory {
             ],
             required: AuthMethod::Unspecified as i32,
             oauth2: None,
+            diagnostics: Vec::new(),
         }
     }
 
@@ -248,6 +280,7 @@ impl ResponseFactory {
             success: true,
             sql_state: String::new(),
             error_message: String::new(),
+            diagnostics: Vec::new(),
         }
     }
 
@@ -258,6 +291,7 @@ impl ResponseFactory {
             success: false,
             sql_state: sql_state.to_owned(),
             error_message: message.to_owned(),
+            diagnostics: Vec::new(),
         }
     }
 
@@ -276,6 +310,7 @@ impl ResponseFactory {
                 success: false,
                 sql_state: "HYC00".to_owned(),
                 error_message: "the sidecar does not support cancellation".to_owned(),
+                diagnostics: Vec::new(),
             }),
         )
     }
@@ -310,5 +345,22 @@ mod tests {
             ResponseFactory::failure("HY000", "boom").status,
             OperationStatus::Error as i32
         );
+    }
+
+    #[test]
+    fn a_synthesized_failure_carries_a_full_record() {
+        let response =
+            ResponseFactory::failure_with_record("HY111", "invalid bookmark value", 111, 9, 0, "");
+        assert_eq!(response.status, OperationStatus::Error as i32);
+        assert_eq!(response.diagnostics.len(), 1);
+        let record = &response.diagnostics[0];
+        assert_eq!(record.sql_state, "HY111");
+        assert_eq!(record.native_error, 111);
+        assert_eq!(record.row_number, 9);
+        assert_eq!(record.column_number, 0);
+        assert!(record.class_origin.is_empty());
+        // The legacy pair stays the fallback for an older host.
+        assert_eq!(response.sql_state, "HY111");
+        assert_eq!(response.error_message, "invalid bookmark value");
     }
 }
