@@ -15,6 +15,30 @@ Output: write exactly one file, `docs/performance/performance-review.md`, plus
 the benchmark's own report files under `target/perf/`. Nothing else. Do not
 commit or push.
 
+## Cold read before the map
+
+Before you read the map or the prior ledger, read the hot-path code cold and
+list candidate defects from "what could go wrong", not "what does the design
+allow". Cover at least:
+
+- pathological input: unbounded sizes, per-byte or per-cell loops, quadratic
+  scans, rows or columns far larger than the benchmark's;
+- guards that cannot fail: for every measurement gate, tolerance, or tag
+  check, name an input that would make it fail and say whether a test or CI
+  job exercises it;
+- measurement gaps: phases the benchmark does not cover, a comparison that
+  cannot detect the regression it claims to gate;
+- contention and lifetime: locks held across I/O, one runtime or one slot
+  serializing unrelated environments, threads that outlive their owner;
+- spread: when a cost exists at one site, grep for the same class at every
+  other site and say which you checked.
+
+Then read the map and the prior ledger and adjudicate each candidate:
+accepted (`file:line`, with the evidence rule that applies), by-design (cite
+the ADR), already known (cite the ledger ID), or refuted (the check that killed
+it). Record the adjudicated list under **Cold-read candidates** in
+`performance-review.md`. Only accepted candidates become findings.
+
 **Narrow measurement exception.** Every other audit agent's PowerShell is
 read-only. This evaluator may run only the declared report-only benchmark:
 

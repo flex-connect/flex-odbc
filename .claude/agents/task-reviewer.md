@@ -23,6 +23,18 @@ push, or merge.
   that no fully mapped 2.x alloc/free entrypoint was added. `SQLFreeStmt`
   stays exported because only `SQL_DROP` is mapped (roadmap D10).
 - Check wire neutrality when proto files move or change.
+- Do an adversarial pass before the checklist. For every new or changed guard,
+  name an input that makes it fail and the test that exercises that failure; a
+  guard whose failure path no test reaches is a finding. For every new
+  validator, state what it does not check. For every parser, loop, or recursive
+  walk, consider recursion depth, quadratic scans, unbounded sizes, and invalid
+  encodings. For every callback, thread, or raw pointer, trace who frees it and
+  whether unload or a panic can race it. When a defect exists at one site, grep
+  the diff and the surrounding module for the same class.
+- If the diff changes an export, a proto field, or a public signature, compare
+  it against the header or proto mechanically (a test or script), not by eye,
+  and confirm the gate that would catch the same drift is not filtered to a
+  subset of the surface.
 - Read `docs/security-review.md` and apply its five-point checklist when the
   diff touches the FFI boundary, authentication, TLS, token handling,
   diagnostics, configuration or registry parsing, samples that carry

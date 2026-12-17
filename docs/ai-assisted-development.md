@@ -98,6 +98,36 @@ Two conventions make the cast work:
   `task-pr-watcher` are leaves. Fan-out beyond that is reserved for read-only
   review or genuinely independent functions on separate worktrees.
 
+### 3.1 Model presets
+
+Every agent currently runs on the same default preset. A review is only as
+good as the hypotheses it generates, and that depends more on the brief and the
+coverage than on sampling settings; the split below therefore changes reasoning
+effort and, where available, model family per role — not temperature or top-p.
+
+| Preset | Settings | Roles |
+|---|---|---|
+| `fast` | low or no reasoning, temperature 0, small output cap | cartographers, `task-pr-watcher`, `queue-proposer` |
+| `standard` | medium reasoning, temperature 0–0.2 | `task-tester`, `task-coder`, `task-reviewer`, `task-triage` |
+| `deep` | maximum reasoning effort, temperature 0–0.2, generous output cap | `task-architect`, the six `*-evaluator` agents, reconciliation |
+
+Rules:
+
+- Reasoning effort and output cap are the levers. Leave temperature at the
+  provider default for reasoning models, and leave top_p, top_k, and
+  frequency/presence penalties alone.
+- The cold-read proposer should come from a different model family than the
+  adjudicator when one is available; the same family produces correlated
+  misses. Settings on one model do not buy that diversity.
+- The operator creates the presets and sets each agent's `model:` frontmatter;
+  the runner and `claude -p` resolve only ids the harness knows.
+- Measure a preset change against the six-review ledgers before adopting it:
+  rerun one source review under the new preset and score accepted versus
+  refuted findings against the adjudicated ledger.
+
+Status: the presets are not created yet. `docs/deferred.md` tracks the
+operator action; until then every agent keeps the single default.
+
 ## 4. The pipeline
 
 ```

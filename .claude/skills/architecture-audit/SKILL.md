@@ -21,7 +21,9 @@ commit or build.
 
 ## Stage 2 — evaluator
 
-After stage 1 returns, spawn the `architecture-evaluator` agent:
+After stage 1 returns, spawn the `architecture-evaluator` agent. Before it
+opens the map, it does the cold-read pass its definition requires; the
+adjudicated candidates belong in the review.
 
 > Read `docs/architecture/code-map.md`, verify findings in code, and write
 > `docs/architecture/design-review.md`. Evaluate against the project rules

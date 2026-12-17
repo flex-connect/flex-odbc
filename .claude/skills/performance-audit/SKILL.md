@@ -36,7 +36,9 @@ not build or run the benchmark.
 
 ## Stage 2 — evaluator
 
-After stage 1 returns, spawn the `performance-evaluator` agent:
+After stage 1 returns, spawn the `performance-evaluator` agent. Before it
+opens the map, it does the cold-read pass its definition requires; the
+adjudicated candidates belong in the review.
 
 > Read `docs/performance/performance-map.md`, measure with the declared
 > report-only benchmark, verify every claim in code, and write

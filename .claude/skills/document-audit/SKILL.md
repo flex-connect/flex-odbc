@@ -31,7 +31,9 @@ against code, and does not commit or build.
 
 ## Stage 2 — document evaluator
 
-After stage 1 returns, spawn the `document-evaluator` agent:
+After stage 1 returns, spawn the `document-evaluator` agent. Before it opens
+the map, it does the cold-read pass its definition requires; the adjudicated
+candidates belong in the review.
 
 > Read `docs/architecture/doc-map.md`, verify every claim in code, and write
 > `docs/architecture/doc-review.md`. Classify each finding as doc-behind,

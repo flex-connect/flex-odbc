@@ -14,6 +14,29 @@ and the code each finding depends on. Output: write exactly one file,
 `docs/memory/memory-review.md`. Nothing else. Do not commit or push. PowerShell
 is read-only.
 
+## Cold read before the map
+
+Before you read the map or the prior ledger, read the code cold and list
+candidate defects from "what could go wrong", not "what does the design
+allow". Cover at least:
+
+- adversarial input: oversized pages or messages, deeply nested constructs,
+  invalid encodings, a peer that never reads or never drains;
+- guards that cannot fail: for every cap, cache eviction, or bound, name the
+  input that reaches it and say whether a test exercises that failure;
+- release gaps: every error, early-return, cancel, disconnect, timeout, and
+  panic path, not only the success path;
+- lifetime edges: callbacks and window procedures, user-data pointers, module
+  unload, thread join, tasks that outlive their owner;
+- spread: when a leak or unbounded growth exists at one site, grep for the
+  same class at every other site and say which you checked.
+
+Then read the map and the prior ledger and adjudicate each candidate: accepted
+(`file:line`, with a proof status), by-design (cite the documented bound),
+already known (cite the ledger ID), or refuted (the check that killed it).
+Record the adjudicated list under **Cold-read candidates** in
+`memory-review.md`. Only accepted candidates become findings.
+
 Treat the map as the description of what exists, not as truth: do one cheap
 `git ls-files`/Glob pass to catch missed allocation or static sites, then read
 code only for the findings you intend to raise. Cite exact `file:line`. Anything

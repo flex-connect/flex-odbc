@@ -56,7 +56,9 @@ test, profile, or commit.
 
 ## Stage 2 — evaluator
 
-After stage 1 returns, spawn the `memory-evaluator` agent:
+After stage 1 returns, spawn the `memory-evaluator` agent. Before it opens the
+map, it does the cold-read pass its definition requires; the adjudicated
+candidates belong in the review.
 
 > Read `docs/memory/memory-map.md`, verify every candidate in code, and write
 > `docs/memory/memory-review.md`. Assign `M` IDs, severity, category, and one

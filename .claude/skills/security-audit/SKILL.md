@@ -41,7 +41,9 @@ commit, build, or run the closure of any alert.
 
 ## Stage 2 — evaluator
 
-After stage 1 returns, spawn the `security-evaluator` agent:
+After stage 1 returns, spawn the `security-evaluator` agent. Before it opens
+the map, it does the cold-read pass its definition requires; the adjudicated
+candidates belong in the review.
 
 > Read `docs/security/security-map.md`, verify every dismissed alert and the
 > policy table in code, and write `docs/security/security-review.md`. Compare
