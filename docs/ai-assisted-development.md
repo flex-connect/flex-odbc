@@ -100,16 +100,30 @@ Two conventions make the cast work:
 
 ### 3.1 Model presets
 
-Every agent currently runs on the same default preset. A review is only as
-good as the hypotheses it generates, and that depends more on the brief and the
-coverage than on sampling settings; the split below therefore changes reasoning
-effort and, where available, model family per role — not temperature or top-p.
+A review is only as good as the hypotheses it generates, and that depends more
+on the brief and the coverage than on sampling settings; the split below
+therefore changes reasoning effort and, where available, model family per role
+— not temperature or top-p.
 
-| Preset | Settings | Roles |
-|---|---|---|
-| `fast` | low or no reasoning, temperature 0, small output cap | cartographers, `task-pr-watcher`, `queue-proposer` |
-| `standard` | medium reasoning, temperature 0–0.2 | `task-tester`, `task-coder`, `task-reviewer`, `task-triage` |
-| `deep` | maximum reasoning effort, temperature 0–0.2, generous output cap | `task-architect`, the six `*-evaluator` agents, reconciliation |
+The operator creates three OpenRouter presets — `deepseek-quick`,
+`deepseek-standard`, and `deepseek-max` — and maps them to the harness model
+aliases in the user-scope `settings.json`:
+
+| Alias | User setting | Preset | Roles |
+|---|---|---|---|
+| `haiku` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-quick` | the six `*-cartographer` agents, `task-pr-watcher`, `queue-planner` |
+| `sonnet` | `ANTHROPIC_DEFAULT_SONNET_MODEL` | `deepseek-standard` | `task-tester`, `task-coder`, `task-triage` |
+| `opus` | `ANTHROPIC_DEFAULT_OPUS_MODEL` | `deepseek-max` | `task-architect`, `task-reviewer`, the six `*-evaluator` agents, reconciliation |
+
+Each agent's `model:` frontmatter names the alias, not the preset id, so the
+mapping stays in the operator's user settings and the repository carries no
+personal preset name. `CLAUDE_CODE_SUBAGENT_MODEL` is the fallback for an agent
+with no `model:` line; every agent in `.claude/agents/` sets one.
+
+Reconciliation is not an agent: it is stage 3 of each `*-audit` skill, run by
+the main session (the scheduler), which is on the `opus` alias. It reads the
+cartographer's map and the evaluator's findings, runs at most two
+counter-rounds between them, and writes `agreed-findings.md`.
 
 Rules:
 
@@ -119,14 +133,13 @@ Rules:
 - The cold-read proposer should come from a different model family than the
   adjudicator when one is available; the same family produces correlated
   misses. Settings on one model do not buy that diversity.
-- The operator creates the presets and sets each agent's `model:` frontmatter;
-  the runner and `claude -p` resolve only ids the harness knows.
 - Measure a preset change against the six-review ledgers before adopting it:
   rerun one source review under the new preset and score accepted versus
   refuted findings against the adjudicated ledger.
 
-Status: the presets are not created yet. `docs/deferred.md` tracks the
-operator action; until then every agent keeps the single default.
+Status: the operator created the three presets and mapped the aliases; the
+agents are wired to them. The six-ledger benchmark is still pending
+(`docs/deferred.md`).
 
 ## 4. The pipeline
 
