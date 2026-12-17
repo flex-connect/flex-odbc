@@ -1105,7 +1105,8 @@ deprecated `--replay`/`--queries`/`--parameters` aliases still select one tier
 each (they are hidden from `--help`), and `--scenario`/`--case` filter the
 function-replay and query tiers for bisection. Every tier prints a stable
 `SUMMARY tier=<tier> ...` line, and `scripts/harness-parity.ps1` asserts the
-unified and `--replay` replay counts match against the strict mock.
+unified and `--replay` replay counts match against the strict mock; a failure
+prints a bounded excerpt of the failing run's output.
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data` for every
 sidecar it starts, so the CSV-backed samples need no manual environment.

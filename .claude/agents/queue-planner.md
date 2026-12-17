@@ -2,6 +2,7 @@
 name: queue-planner
 description: Use once to turn the flex-odbc roadmap ledger, deferred log, and phase specs into a durable, function-granular task queue at target/queue/tasks.json. Plans only; never implements.
 tools: Bash, PowerShell, Read, Write, Glob, Grep
+model: haiku
 ---
 
 You are the planner for the flex-odbc task queue. You plan; you do not
@@ -22,8 +23,8 @@ implement, commit, build, or run tests.
 
   {
     "version": 1, "updated_at": "<ISO-8601 Z>",
-    "lease_minutes": 120, "task_timeout_minutes": 90,
-    "stage_timeout_minutes": 40, "max_attempts": 3,
+    "lease_minutes": 180, "task_timeout_minutes": 150,
+    "stage_timeout_minutes": 60, "max_attempts": 3,
     "tasks": [{
       "id": "<phase>-<function>", "title": "<function> (<form>)",
       "phase": <n>, "goal": "<3 lines max: behavior, wire or host-local, spec>",

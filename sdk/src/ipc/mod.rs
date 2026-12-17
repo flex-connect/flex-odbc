@@ -88,7 +88,7 @@ pub trait SessionSender: Send + 'static {
     /// Send one request. The absolute `deadline` travels with it so the
     /// transport can attach the `grpc-timeout` metadata; `None` waits without
     /// a deadline.
-    fn send(&mut self, request: &Request, deadline: Option<Instant>) -> Result<(), IpcError>;
+    fn send(&mut self, request: Request, deadline: Option<Instant>) -> Result<(), IpcError>;
 }
 
 /// The receive half of a session.

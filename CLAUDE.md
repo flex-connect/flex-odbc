@@ -229,8 +229,8 @@ leaves. The architect stops at `stage: reviewed`; the runner performs the
 mechanical push, PR, checks, and squash merge, and after PR submission starts
 the architect again with the PR number to direct follow-up. Every stage
 is checkpointed to the queue, a stale claim is reclaimed after
-`lease_minutes`, a task is killed after `task_timeout_minutes` (default 90),
-a stage with no queue checkpoint for `stage_timeout_minutes` (default 40) is
+`lease_minutes`, a task is killed after `task_timeout_minutes` (default 150),
+a stage with no queue checkpoint for `stage_timeout_minutes` (default 60) is
 killed and retried, and a `blocked` task never stops the queue; resume one
 with `scripts\queue-control.ps1 -Unblock <id>` or `/queue unblock <id>`. Each
 attempt logs to `target/queue/logs/`. The per-machine, git-ignored

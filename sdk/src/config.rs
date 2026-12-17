@@ -41,6 +41,19 @@ pub const DRIVER_NAME: &str = "flex-odbc";
 /// The default host idle close, matching the server SDKs' idle timeout.
 pub const DEFAULT_TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// The default transport-liveness backstop for one call: five minutes.
+///
+/// This is not an ODBC attribute. It bounds a call whose ODBC deadline is
+/// absent or `0`, and `0` does not disable it.
+pub const DEFAULT_TRANSPORT_MAX_CALL: Duration = Duration::from_secs(300);
+
+/// The largest accepted `TransportMaxCallMs`: one hundred years.
+///
+/// A larger value is clamped here so `Instant::now() + backstop` can never
+/// overflow the platform's clock and panic a call. The clamp is far beyond any
+/// real call, so a normal positive value is used unchanged.
+pub(crate) const MAX_TRANSPORT_MAX_CALL: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
 /// The default readiness deadline for a host-launched sidecar.
 pub const DEFAULT_SIDECAR_LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -50,6 +63,7 @@ pub const DEFAULT_SIDECAR_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 pub const REGISTRY_PROTOCOL_TYPE: &str = "ProtocolType";
 pub const REGISTRY_TRANSPORT_ENDPOINT: &str = "TransportEndpoint";
 pub const REGISTRY_TRANSPORT_IDLE_TIMEOUT: &str = "TransportIdleTimeoutMs";
+pub const REGISTRY_TRANSPORT_MAX_CALL: &str = "TransportMaxCallMs";
 pub const REGISTRY_TRANSPORT_TLS_CERT: &str = "TransportTlsCert";
 pub const REGISTRY_TRANSPORT_TLS_KEY: &str = "TransportTlsKey";
 pub const REGISTRY_TRANSPORT_TLS_SERVER_NAME: &str = "TransportTlsServerName";
@@ -106,6 +120,10 @@ pub struct DriverConfig {
     /// The host idle close interval. `Some` closes an idle channel after this
     /// long; `None` (the value `0`) disables the idle close.
     pub transport_idle_timeout: Option<Duration>,
+    /// The transport-liveness backstop for one call, from
+    /// `TransportMaxCallMs`. Not an ODBC attribute: it bounds a call whose ODBC
+    /// deadline is absent or `0`, and `0` does not disable it.
+    pub transport_max_call: Duration,
     /// Raw authentication values.
     pub grpc_auth: GrpcAuthKeys,
     /// Raw `SetupSchema` value.
@@ -155,6 +173,7 @@ impl DriverConfig {
                 TransportEndpoint::parse(endpoint).expect("a valid test endpoint"),
             ),
             transport_idle_timeout: Some(DEFAULT_TRANSPORT_IDLE_TIMEOUT),
+            transport_max_call: DEFAULT_TRANSPORT_MAX_CALL,
             grpc_auth: auth,
             setup_schema: None,
             setup_provider: None,
@@ -175,6 +194,7 @@ impl DriverConfig {
             protocol_type: "protobuf".to_owned(),
             transport_endpoint: None,
             transport_idle_timeout: Some(Duration::from_secs(7)),
+            transport_max_call: DEFAULT_TRANSPORT_MAX_CALL,
             grpc_auth: auth,
             setup_schema: None,
             setup_provider: None,
@@ -394,6 +414,7 @@ struct RegistryValues {
     protocol_type: Option<String>,
     transport_endpoint: Option<String>,
     transport_idle_timeout: Option<String>,
+    transport_max_call: Option<String>,
     tls_cert: Option<String>,
     tls_key: Option<String>,
     tls_server_name: Option<String>,
@@ -493,6 +514,11 @@ impl DriverConfig {
             .map(validate_launch_path)
             .transpose()?;
 
+        // The transport-liveness backstop applies to operator-started and
+        // host-launched channels alike: it bounds a call whose ODBC deadline is
+        // absent, so it is read in both modes.
+        let transport_max_call = parse_max_call(value(&values.transport_max_call).as_deref())?;
+
         // In launch mode the host derives the endpoint and mints its own
         // material, so no transport value is parsed or validated. Outside
         // launch mode the endpoint, idle close, and credential rule apply
@@ -554,6 +580,7 @@ impl DriverConfig {
             protocol_type,
             transport_endpoint,
             transport_idle_timeout,
+            transport_max_call,
             grpc_auth,
             setup_schema: value(&values.setup_schema).map(PathBuf::from),
             setup_provider: value(&values.setup_provider),
@@ -636,6 +663,24 @@ fn parse_idle_timeout(raw: Option<&str>) -> Result<Option<Duration>, ConfigError
     Ok((millis != 0).then(|| Duration::from_millis(millis)))
 }
 
+/// Parse `TransportMaxCallMs`: decimal milliseconds.
+///
+/// Absent, empty, or `0` is [`DEFAULT_TRANSPORT_MAX_CALL`]; a positive value
+/// overrides it. Unlike the idle close, `0` does not disable the backstop.
+fn parse_max_call(raw: Option<&str>) -> Result<Duration, ConfigError> {
+    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(DEFAULT_TRANSPORT_MAX_CALL);
+    };
+    let millis: u64 = text.parse().map_err(|_| ConfigError::InvalidMaxCall {
+        value: text.to_owned(),
+    })?;
+    Ok(if millis == 0 {
+        DEFAULT_TRANSPORT_MAX_CALL
+    } else {
+        Duration::from_millis(millis).min(MAX_TRANSPORT_MAX_CALL)
+    })
+}
+
 #[cfg(windows)]
 fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigError> {
     use platform::registry::RegistryValueError;
@@ -697,6 +742,7 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         protocol_type: read(REGISTRY_PROTOCOL_TYPE)?,
         transport_endpoint,
         transport_idle_timeout,
+        transport_max_call: read(REGISTRY_TRANSPORT_MAX_CALL)?,
         tls_cert,
         tls_key,
         tls_server_name,
@@ -977,6 +1023,30 @@ mod tests {
         key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://127.0.0.1:443");
         key.set(REGISTRY_TRANSPORT_TOKEN_FILE, "token");
         key
+    }
+
+    #[test]
+    fn transport_max_call_defaults_and_overrides() {
+        for raw in [None, Some(""), Some("   "), Some("0")] {
+            assert!(
+                matches!(
+                    parse_max_call(raw),
+                    Ok(value) if value == DEFAULT_TRANSPORT_MAX_CALL
+                ),
+                "absent, empty, and 0 mean the 300 s backstop: {raw:?}"
+            );
+        }
+        assert!(
+            matches!(
+                parse_max_call(Some("250")),
+                Ok(value) if value == Duration::from_millis(250)
+            ),
+            "a positive value overrides the backstop"
+        );
+        assert!(
+            parse_max_call(Some("abc")).is_err(),
+            "an unusable value is a configuration error"
+        );
     }
 
     #[cfg(windows)]

@@ -302,6 +302,11 @@ impl Entry {
         if self.lock().spec.idle_timeout.is_none() {
             return;
         }
+        // The idle thread is process-lifetime, so the module must stay mapped.
+        if let Err(error) = crate::platform::pin_module(crate::platform::PinSite::Launcher) {
+            eprintln!("flex-odbc: could not pin the host module: {error}");
+            return;
+        }
         let weak = Arc::downgrade(self);
         match std::thread::Builder::new()
             .name("flex-odbc-launch-idle".to_owned())
@@ -936,6 +941,16 @@ mod tests {
     }
 
     #[test]
+    fn starting_the_idle_thread_pins_the_module_first() {
+        let entry = entry();
+        entry.start_idle_thread();
+        assert!(
+            crate::platform::pinned_sites() & (1 << crate::platform::PinSite::Launcher as u32) != 0,
+            "start_idle_thread pins the module before spawning the idle thread"
+        );
+    }
+
+    #[test]
     fn defer_stop_keeps_the_rearmed_idle_deadline() {
         let entry = entry();
         let rearmed = Instant::now() + Duration::from_secs(30);
@@ -997,6 +1012,7 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: Some(LaunchPlan {
                 key: LaunchKey {
@@ -1180,7 +1196,6 @@ mod tests {
         use super::*;
         use std::sync::Arc;
 
-        use rustls::client::danger::ServerCertVerifier;
         use rustls_pki_types::pem::PemObject;
         use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 
@@ -1210,15 +1225,22 @@ mod tests {
 
             // Self-signed and valid for the loopback IP: the leaf verifies as
             // its own root for 127.0.0.1, which also proves the SAN.
-            let mut roots = rustls::RootCertStore::empty();
-            roots.add(leaf.clone()).expect("the minted leaf is a root");
-            let verifier = rustls::client::WebPkiServerVerifier::builder(Arc::new(roots))
-                .build()
-                .expect("build the verifier");
+            let cert = webpki::EndEntityCert::try_from(&leaf).expect("the minted leaf parses");
+            let anchor =
+                webpki::anchor_from_trusted_cert(&leaf).expect("the minted leaf is a trust anchor");
+            cert.verify_for_usage(
+                &[webpki::ring::ECDSA_P256_SHA256],
+                &[anchor],
+                &[],
+                UnixTime::now(),
+                webpki::KeyUsage::server_auth(),
+                None,
+                None,
+            )
+            .expect("the minted leaf verifies as its own root");
             let name =
                 ServerName::IpAddress(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST).into());
-            verifier
-                .verify_server_cert(&leaf, &[], &name, &[], UnixTime::now())
+            cert.verify_is_valid_for_subject_name(&name)
                 .expect("the minted leaf is valid for IP 127.0.0.1");
 
             // The private key matches the leaf certificate.
