@@ -10,6 +10,9 @@ and no SQL Server capture (see "Fixture rules").
 Revised 2026-12-16 by `7-launch-mode-guides`: the guide now documents both the
 operator-started default and the opt-in host-launched mode (ADR 0021), so the
 fixed facts, driver-key values, and troubleshooting below distinguish them.
+Revised again 2026-12-16 by `7-launch-owned-material`: the host owns the launch
+token and certificate, so launch mode writes no material, imports no store
+root, and expands no `{cert}`/`{key}`/`{token}`.
 
 ## File ownership
 
@@ -32,12 +35,12 @@ to the sample.
 | Build commands, jar path, manifest main class, JDK 21 prerequisite | `samples/java-sample/README.md:3-25`, `samples/java-sample/pom.xml:79-80,150-151` |
 | Sidecar CLI flags, defaults, required TLS/credential, banner, backend env var | `samples/java-sample/README.md:27-56`, `samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcOptions.java:24-29,99-117,121-160,193-216` |
 | Backend selection exit 2 | `samples/java-sample/src/main/java/dev/flexconnect/odbc/Main.java:12-23` |
-| Host starts the sidecar only in opt-in launch mode; operator-started is the default | `docs/adr/0021-sidecar-launch.md:58-74,99-136`, `docs/grpc-deployment.md:147-220`, `BUILD.md:91-104,179-190`, `samples/java-sample/README.md:28-30` |
-| Driver-key values, trust from the system store, `IM002`/`IM001` | `BUILD.md:72-112`, `docs/grpc-deployment.md:37-75` |
+| Host starts the sidecar only in opt-in launch mode; operator-started is the default | `docs/adr/0021-sidecar-launch.md` decisions 1, 3, 8, 9; `docs/grpc-deployment.md` § "Host-launched sidecar"; `BUILD.md:91-104,179-190`, `samples/java-sample/README.md:28-30` |
+| Driver-key values, trust from the system store outside launch mode, launch-mode pinning, `IM002`/`IM001` | `BUILD.md:72-112`, `docs/grpc-deployment.md` § "Configuration", "Trust roots and private CAs" |
 | Manual registry fallback | `BUILD.md:123-137` |
 | `-Register` build, driver key, `ODBC Drivers`, user env, user DSN | `scripts/build-sdk.ps1:27-143,152-243` |
-| TLS minting recipe, system-store import, token rules, token RNG | `docs/grpc-deployment.md:83-104,179-242,252-263` |
-| Lifecycle and failure SQLSTATE mapping | `docs/grpc-deployment.md:306-313,373-395` |
+| TLS minting recipe, system-store import, token rules, token RNG | `docs/grpc-deployment.md` § "Provisioning authentication material" |
+| Lifecycle and failure SQLSTATE mapping | `docs/grpc-deployment.md` § "Credential lifecycle and rotation", "Failure SQLSTATEs" |
 | Fixture rows, columns, catalog/schema, H2 behavior | `test-data/customers.csv`, `test-data/orders.csv`, `samples/java-sample/README.md:76-82`, `docs/test-specs/phase-0/java-catalog-identity.md:483-537` |
 | Power BI Import and DirectQuery behavior | `docs/test-specs/phase-4/power-bi-import-trace.md:3-5`, `docs/test-specs/phase-4/power-bi-directquery-trace.md:3-8`, `docs/roadmap.md:573-584` |
 | Docs-only gate | `scripts/gate.ps1:1-6,58-70` |
@@ -111,28 +114,32 @@ Launch mode is registered instead with one command (elevated; no `-TokenFile`):
 ```powershell
 $java = (Get-Command java.exe).Source
 $jar = (Resolve-Path .\samples\java-sample\target\java-sidecar.jar).Path
-$launchArgs = "-jar `"$jar`" --tls-cert `"{cert}`" --tls-key `"{key}`" --token-file `"{token}`" --bind 127.0.0.1:{port}"
+$launchArgs = "-jar `"$jar`" --bind 127.0.0.1:{port}"
 .\scripts\build-sdk.ps1 -Register -SidecarLaunch $java -SidecarLaunchArgs $launchArgs `
   -SampleData <absolute path to test-data> -DsnName flex-odbc-java
 ```
 
-`-Register -SidecarLaunch` mints or reuses per-user material under
-`%LOCALAPPDATA%\flex-odbc\local\flex-odbc\`, imports the certificate into
-`Cert:\CurrentUser\Root`, expands `{cert}`/`{key}`/`{token}` at write time,
-leaves `{port}` for the host, and writes the launch values plus
-`TransportTokenFile`. It rejects `-TransportEndpoint`, `-Port`, and
-`-TokenFile`. It sets the user `FLEX_ODBC_SAMPLE_DATA`, which the launched JVM
-inherits from the host environment.
+`-Register -SidecarLaunch` mints no material: the host mints the token and an
+ephemeral self-signed certificate per spawn, writes them to the child's stdin,
+and pins that certificate (ADR 0021 decision 9). The script writes only
+`ProtocolType`, `SidecarLaunch`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`,
+and `SidecarIdleTimeoutMs`; it writes no `TransportEndpoint`, no
+`TransportTokenFile`, and no `TransportTls*` value, imports nothing into
+`Cert:\CurrentUser\Root`, expands no `{cert}`/`{key}`/`{token}`, and leaves
+`{port}` for the host. It rejects `-TransportEndpoint`, `-Port`, and
+`-TokenFile`, and `-NoTrustStore` has no effect in launch mode. It sets the
+user `FLEX_ODBC_SAMPLE_DATA`, which the launched JVM inherits from the host
+environment.
 
 | Driver-key value | Value |
 |---|---|
 | `Driver`, `Setup`, `SetupSchema` | Built/staged by `-Register`; the demo needs no setup dialog. |
 | `ProtocolType` | `protobuf` (case-insensitive, required) |
-| `TransportEndpoint` | `https://127.0.0.1:8443` (operator-started; ignored in launch mode) |
-| `TransportTlsServerName` | `localhost` (verification/SNI name; overrides only the name, never the connect target) |
-| `TransportTokenFile` | Absolute path to the token file (for example `$env:TEMP\flex-odbc-powerbi-demo\sidecar.token`); the first ASCII-trimmed line is the bearer token |
-| `TransportTlsCert`/`TransportTlsKey` | Not used by the token deployment |
-| `TransportTlsCa` | Removed and ignored; server trust is the Windows system store only |
+| `TransportEndpoint` | `https://127.0.0.1:8443` (operator-started; not read in launch mode) |
+| `TransportTlsServerName` | `localhost` (verification/SNI name; overrides only the name, never the connect target; not read in launch mode) |
+| `TransportTokenFile` | Absolute path to the token file (for example `$env:TEMP\flex-odbc-powerbi-demo\sidecar.token`); the first ASCII-trimmed line is the bearer token; not read in launch mode |
+| `TransportTlsCert`/`TransportTlsKey` | Not used by the token deployment; not read in launch mode |
+| `TransportTlsCa` | Removed and ignored; outside launch mode server trust is the Windows system store, and launch mode pins the child's minted certificate |
 | `SidecarLaunch`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, `SidecarIdleTimeoutMs` | Absent in the operator-started deployment; written by `-Register -SidecarLaunch` in launch mode |
 | `SidecarCommand`, `TransportType`, `IpcTimeoutMs` | Stale/unknown and ignored |
 
@@ -281,17 +288,18 @@ the sidecar process and its session live.
    expect the listening banner and leave the process running.
 6. **Launch-mode alternative** — the opt-in host-launched path after the jar
    exists: the exact `-Register -SidecarLaunch` command above (absolute
-   `java.exe`, `-jar <absolute jar>` plus `--tls-cert {cert} --tls-key {key}
-   --token-file {token} --bind 127.0.0.1:{port}`), with no `-TransportEndpoint`,
-   `-Port`, or `-TokenFile`. State that the script mints or reuses the material
-   under `%LOCALAPPDATA%\flex-odbc\local\flex-odbc\` and imports the
-   certificate into `Cert:\CurrentUser\Root`; that the host starts the JVM at
-   the first environment allocation on a host-chosen loopback port, shares it
-   across environments and connections, and stops it after
-   `SidecarIdleTimeoutMs` with no connected connection and no request in
-   flight; and that `FLEX_ODBC_SAMPLE_DATA` must be set user-wide because the
-   launched JVM inherits the host's environment, so Power BI must be restarted
-   if it was already running. Do not start the JVM by hand in this mode.
+   `java.exe`, `-jar <absolute jar> --bind 127.0.0.1:{port}`), with no
+   `-TransportEndpoint`, `-Port`, or `-TokenFile`. State that the host mints
+   the token and an ephemeral self-signed certificate per spawn, writes them to
+   the child's stdin, and pins the certificate; that the script writes no
+   material, imports nothing into `Cert:\CurrentUser\Root`, and expands no
+   `{cert}`/`{key}`/`{token}`; that the host starts the JVM at the first
+   environment allocation on a host-chosen loopback port, shares it across
+   environments and connections, and stops it after `SidecarIdleTimeoutMs`
+   with no connected connection and no request in flight; and that
+   `FLEX_ODBC_SAMPLE_DATA` must be set user-wide because the launched JVM
+   inherits the host's environment, so Power BI must be restarted if it was
+   already running. Do not start the JVM by hand in this mode.
 7. **Import walkthrough** — Get Data → ODBC → DSN → Import → Navigator →
    `customers` and `orders` → Load.
 8. **DirectQuery walkthrough** — the same path with DirectQuery, a simple table
@@ -300,12 +308,11 @@ the sidecar process and its session live.
    catalog/schema identity, and that DirectQuery sends the SQL to the sidecar.
 10. **Troubleshooting** — the matrix in this spec, symptom → cause → fix, with
     the mode distinguished where they differ.
-11. **Teardown** — operator-started: stop the sidecar; launch mode: close Power
-    BI and let the host stop it. Remove the user DSN and, if the demo minted
-    it, the demo CA root (operator-started) or the per-user launch material and
-    `Cert:\CurrentUser\Root` certificate (launch mode); delete the temp `$demo`
-    directory (token and private keys). Do not remove unrelated roots or
-    driver keys.
+11. **Teardown** — operator-started: stop the sidecar. Launch mode: close Power
+    BI and let the host stop it; nothing is on disk to remove. Remove the user
+    DSN and, if the demo minted it, the demo CA root (operator-started); delete
+    the temp `$demo` directory (token and private keys, operator-started). Do
+    not remove unrelated roots or driver keys.
 
 ### README link placement
 
@@ -322,7 +329,7 @@ Do not restructure the README or duplicate the guide's content there.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `08001` on the first connect / Test Connection | The sidecar certificate does not chain to the Windows system store | Import the demo CA root into `Cert:\LocalMachine\Root`; ensure the server presents the leaf-first chain |
+| `08001` on the first connect / Test Connection | The sidecar certificate does not chain to the Windows system store (operator-started) | Import the demo CA root into `Cert:\LocalMachine\Root`; ensure the server presents the leaf-first chain. Launch mode needs no store import: the host pins the minted certificate and fails `08001` only after the attempt cap |
 | `08001` | Server SAN/host or `TransportTlsServerName` mismatch | Mint the server cert with `DNS:localhost,IP:127.0.0.1`; use endpoint `https://127.0.0.1:8443` with `TransportTlsServerName=localhost` |
 | `08001` | Client certificate rejected, or client identity malformed | The token deployment uses only `TransportTokenFile`; do not mix a client cert pair into the key. A locally mismatched cert/key pair is `IM001` at ENV; a certificate the sidecar does not trust fails establish as `08001` |
 | `08001` | The sidecar rejects the token on the first authenticated call | The sidecar's `--token-file` first ASCII-trimmed line and the driver's `TransportTokenFile` must be the same file/value; fix the file, then reconnect |
@@ -331,9 +338,9 @@ Do not restructure the README or duplicate the guide's content there.
 | `08S01` | Token rotated or revoked under a live environment | Update the token file, restart the sidecar, and allocate a new environment (reconnect) |
 | `08S01` after an idle period | The host closed the idle channel and the sidecar is gone when it reopens (operator-started) | The idle close itself is transparent; restart the sidecar and reconnect. Lower/raise `TransportIdleTimeoutMs` only if the idle close is the issue. In launch mode the host relaunches the stopped process on the next call |
 | `IM002` at connect | Missing driver key, or a key with no connection values | Re-run registration; ensure the DSN's `Driver=` resolves the `flex-odbc` key |
-| `IM001` at connect | Present-but-unusable key: missing `ProtocolType`, missing `TransportEndpoint` outside launch mode, unreadable or empty token, malformed PEM, invalid endpoint syntax, loopback with neither token nor client cert, or a non-string registry value | Fix the named value; the environment is allocated host-only, so the error appears on the connect entrypoints |
-| `IM001` at connect (launch mode) | `SidecarLaunch` relative/missing/a directory, `SidecarLaunchArgs` absent or without `{port}`, an unparseable launch timeout, or no token/client certificate | Fix the launch values and re-register; the environment is allocated host-only, so the error appears on the connect entrypoints |
-| Unknown or removed key values (`TransportTlsCa`, `SidecarCommand`, `TransportType`, `IpcTimeoutMs`) | The host reads only the known values (`sdk/src/config.rs`); an unknown name is ignored and is not configuration | Operator-started: write `ProtocolType`, `TransportEndpoint`, and `TransportTokenFile`. Launch mode: write `ProtocolType`, `SidecarLaunch`, `SidecarLaunchArgs`, and `TransportTokenFile`; no endpoint is needed. If those unknown names are the key's only content, it has no connection values and connect is `IM002`; removing the ignored value alone does not change an `IM001`. Trust comes only from the system store, so import the CA root |
+| `IM001` at connect | Present-but-unusable key: missing `ProtocolType`, missing `TransportEndpoint` outside launch mode, unreadable or empty token, malformed PEM, invalid endpoint syntax, an endpoint with neither token nor client cert, or a non-string registry value | Fix the named value; the environment is allocated host-only, so the error appears on the connect entrypoints |
+| `IM001` at connect (launch mode) | `SidecarLaunch` relative/missing/a directory, `SidecarLaunchArgs` absent or without `{port}`, an unparseable launch timeout, or a launch-material mint/frame/stdin-write defect | Fix the launch values and re-register; the environment is allocated host-only, so the error appears on the connect entrypoints |
+| Unknown or removed key values (`TransportTlsCa`, `SidecarCommand`, `TransportType`, `IpcTimeoutMs`) | The host reads only the known values (`sdk/src/config.rs`); an unknown name is ignored and is not configuration | Operator-started: write `ProtocolType`, `TransportEndpoint`, and `TransportTokenFile`. Launch mode: write `ProtocolType`, `SidecarLaunch`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`; no endpoint or material is needed, and a present `TransportTokenFile` or `TransportTls*` value is ignored. If those unknown names are the key's only content, it has no connection values and connect is `IM002`; removing the ignored value alone does not change an `IM001`. Outside launch mode trust comes only from the system store, so import the CA root |
 | The DSN connects to another driver, or the key is not found | The DSN's `Driver=` (or the `DRIVER` keyword) names a different key | Set `Driver=flex-odbc` (or the actual `-DriverName`) and ensure one key name is used throughout |
 | Navigator shows no tables, or connect fails just after the sidecar starts | `FLEX_ODBC_SAMPLE_DATA` is unset, wrong, or a CSV is missing/malformed; the sidecar rejects the channel and logs it on stderr, and stays up | Operator-started: set the variable to the absolute `test-data` directory in the sidecar shell (or open a new shell after `-Register`), restart the sidecar, reconnect, and read its stderr. Launch mode: set it user-wide (`-Register -SampleData` does) and restart Power BI, because the launched JVM inherits the host environment |
 | Port 8443 is already in use (operator-started) | Another sidecar or process owns the port; bind fails with stderr and exit 2 | Stop the other process or pass another `--bind` and set `TransportEndpoint` to match (re-register). Launch mode uses a host-chosen free port, so this cannot happen |

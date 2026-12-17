@@ -46,13 +46,17 @@ A configuration requires:
 - `TransportEndpoint=https://host[:port]`, unless launch mode is on (the host
   derives a loopback endpoint there and never reads a configured value);
 - `ProtocolType=protobuf` (case-insensitive);
-- TLS material: a client certificate and key pair for a remote endpoint, or
-  either that pair or a `TransportTokenFile` for a loopback endpoint.
+- outside launch mode, at least one client credential: a client certificate
+  and key pair (`TransportTlsCert` + `TransportTlsKey`) or a
+  `TransportTokenFile` token, or both. Loopback and remote endpoints follow the
+  same rule. Launch mode needs no credential value: the host mints a token and
+  an ephemeral certificate and delivers them to the child it starts.
 
 Unknown values, including a stale `TransportType`, `SidecarCommand`,
 `IpcTimeoutMs`, or `TransportTlsCa`, are ignored and do not count as
 configuration. An empty value counts as absent. `TransportTlsCa` was removed:
-server trust comes from the Windows system store only (see
+outside launch mode server trust comes from the Windows system store, and in
+launch mode from a per-child certificate pin (see
 [Trust roots and private CAs](#trust-roots-and-private-cas)).
 
 ### Values
@@ -64,11 +68,11 @@ its `%VAR%` references expanded by the host.
 |---|---|---|
 | `TransportEndpoint` | outside launch mode | `https://host[:port]`, no userinfo/path/query/fragment; not read at all in launch mode |
 | `ProtocolType` | yes | `protobuf` (case-insensitive) |
-| `TransportTlsCert` | conditional | PEM file, client certificate chain, leaf first |
-| `TransportTlsKey` | conditional | unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1) |
-| `TransportTlsServerName` | no | DNS name used for verification and SNI; default `127.0.0.1` in launch mode |
-| `TransportTokenFile` | no | path; first line, ASCII-trimmed, is the token |
-| `TransportIdleTimeoutMs` | no | decimal milliseconds; absent or empty is 300000, `0` disables the host idle close |
+| `TransportTlsCert` | outside launch mode | PEM file, client certificate chain, leaf first; not read in launch mode |
+| `TransportTlsKey` | outside launch mode | unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1); not read in launch mode |
+| `TransportTlsServerName` | no | DNS name used for verification and SNI; not read in launch mode (the launch dial uses `127.0.0.1`) |
+| `TransportTokenFile` | no | path; first line, ASCII-trimmed, is the token; not read in launch mode |
+| `TransportIdleTimeoutMs` | no | decimal milliseconds; absent or empty is 300000, `0` disables the host idle close; not read in launch mode |
 | `SidecarLaunch` | no | absolute path to a sidecar executable; present and non-empty enables host launch mode |
 | `SidecarLaunchArgs` | launch mode | argument text appended to the executable verbatim (no shell, no expansion, no split); required in launch mode and must contain `{port}` |
 | `SidecarLaunchTimeoutMs` | no | decimal milliseconds; absent or empty is 10000, `0` disables the readiness deadline |
@@ -76,9 +80,15 @@ its `%VAR%` references expanded by the host.
 
 Paths are absolute, or relative to the DLL directory. The CWD is never the
 base, and there is no `~` expansion; a path value stored in a `REG_EXPAND_SZ`
-value has its `%VAR%` references expanded as stated above. `TransportTokenFile`
-is the only token source; a driver key carrying `transport.token` or
-`transport.token.env` is ignored.
+value has its `%VAR%` references expanded as stated above. Outside launch mode,
+`TransportTokenFile` is the only token source; a driver key carrying
+`transport.token` or `transport.token.env` is ignored.
+
+Launch mode reads only `ProtocolType`, `SidecarLaunch`, `SidecarLaunchArgs`,
+`SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`. A present value of any
+other transport key is ignored there, even when it is malformed, so a key
+switched to launch mode does not need its old endpoint or material values
+removed.
 
 `TransportIdleTimeoutMs` bounds the host's idle close: with no request in
 flight and no connected connection, the channel closes after that interval and
@@ -93,10 +103,11 @@ unknown and ignored. A key with no launch value behaves exactly as before.
 
 ### Trust roots and private CAs
 
-Server authentication uses the **Windows system trust store, and only that
-store**. There is no trust-root value in the driver key: `TransportTlsCa` is
-removed and is ignored as an unknown value. The driver does not read a PEM
-root bundle, does not replace the store, and does not add a root to it.
+Outside launch mode, server authentication uses the **Windows system trust
+store, and only that store**. There is no trust-root value in the driver key:
+`TransportTlsCa` is removed and is ignored as an unknown value. The driver does
+not read a PEM root bundle, does not replace the store, and does not add a root
+to it.
 
 - The sidecar's server certificate must chain to a root CA the machine store
   trusts. The sidecar presents any intermediate certificates from its
@@ -113,6 +124,12 @@ root bundle, does not replace the store, and does not add a root to it.
 - The test tiers inject a test root through a feature-gated test seam
   (ADR 0008 decision 11). That seam is absent from the release DLL and is not
   a deployment configuration; do not look for a registry or DSN equivalent.
+- Launch mode is the exception: the host authenticates the child it started
+  with a per-child SPKI pin, not the store. It mints an ephemeral self-signed
+  leaf and trusts exactly that leaf's public key for that child (ADR 0008
+  decision 12). No store import is needed, no root is read, and there is no
+  fallback to the store; a listener on the chosen port that presents another
+  certificate fails the attempt.
 
 ## Deployment shapes
 
@@ -152,30 +169,45 @@ demo needs no second shell or service manager (ADR 0021). It changes only
 process lifecycle; the wire, the handshake, and authentication are unchanged,
 and a launched sidecar is indistinguishable from an operator-started one.
 
-In launch mode the host owns the address: it chooses a free loopback port and
-dials `https://127.0.0.1:<port>`. No `TransportEndpoint` is needed, and a
-configured one is ignored.
+In launch mode the host owns the address and the authentication material: it
+chooses a free loopback port, dials `https://127.0.0.1:<port>`, and mints the
+token and server certificate itself. No `TransportEndpoint`, `TransportTls*`,
+`TransportTokenFile`, or `TransportIdleTimeoutMs` is needed, and a configured
+value is ignored.
 
 ```text
 ProtocolType            = protobuf
-TransportTokenFile      = sidecar.token
 SidecarLaunch           = C:\Program Files\flex-odbc\flex-odbc-mock-sidecar.exe
-SidecarLaunchArgs       = --tls-cert "server.pem" --tls-key "server-key.pem" --bind 127.0.0.1:{port} --token-file "sidecar.token"
+SidecarLaunchArgs       = --bind 127.0.0.1:{port}
 SidecarLaunchTimeoutMs  = 10000
 SidecarIdleTimeoutMs    = 300000
 ```
 
 - **Present but unusable is `IM001`.** `SidecarLaunch` must be an absolute,
-  existing file, `SidecarLaunchArgs` must be present and contain `{port}`, both
-  timeouts must parse, and the TLS/token material must satisfy the loopback
-  credential rule (a token file or a client certificate pair). A launch-only key
-  is *present* configuration, so its missing `ProtocolType` is `IM001`, never
-  `IM002`.
-- **Authentication still applies.** A launched sidecar is authenticated exactly
-  as a loopback server (TLS plus a token or client certificate). Launch mode
-  adds no anonymous path and puts no secret on the command line.
-  `SidecarLaunchArgs` is one verbatim string: the host never invokes a shell,
-  expands `%VAR%`, or splits it.
+  existing file, `SidecarLaunchArgs` must be present and contain `{port}`, and
+  both timeouts must parse. A launch-only key is *present* configuration, so
+  its missing `ProtocolType` is `IM001`, never `IM002`. Launch mode reads no
+  credential value, so it does not fail for a missing or malformed one.
+- **The host owns the material.** At each spawn the host mints a random
+  32-byte bearer token, an ephemeral self-signed server certificate (SAN
+  `127.0.0.1`) and its key. It appends the bare flag
+  `--launch-material-stdin` to the substituted `SidecarLaunchArgs`, writes the
+  three length-prefixed blocks (certificate PEM, key PEM, token) to the child's
+  stdin, and closes the write end. No secret is written to disk, placed on the
+  command line, or put in the environment; the material is held in zeroizing
+  buffers and the private key is dropped after the write. The launcher keeps
+  only the token and the certificate pin for that child. A relaunch mints
+  fresh material.
+- **The arguments stay verbatim.** The host appends the flag but never invokes
+  a shell, expands `%VAR%`, splits the text, or expands `{cert}`, `{key}`, or
+  `{token}`: those are not material placeholders. `SidecarLaunchArgs` carries
+  no material path. The child must accept the bare `--launch-material-stdin`
+  flag and read its stdin to EOF before it binds.
+- **Authentication is pinned to the child.** The host authenticates the server
+  certificate with an SPKI pin minted for that child, in place of the system
+  store, and presents the minted bearer token; it presents no client
+  certificate. The child validates the token from the material it read on
+  stdin. There is no anonymous path, no store fallback, and no store import.
 - **The host chooses the port.** At each spawn the host binds a loopback
   listener on port 0, reads the assigned port, releases the listener, and
   replaces every `{port}` in `SidecarLaunchArgs` with the decimal port; it then
@@ -183,22 +215,22 @@ SidecarIdleTimeoutMs    = 300000
   listener is released before the child binds, another process can take the
   port; if the child exits before it is ready the host chooses a new port and
   retries, up to 3 spawn attempts within `SidecarLaunchTimeoutMs`, and the
-  failed attempt is invisible to the application. `TransportTlsServerName`
-  still names the certificate identity, so a certificate for a DNS name works
-  without pinning the address; it defaults to `127.0.0.1`.
+  failed attempt is invisible to the application.
 - **Spawn and readiness.** The executable is quoted as the first command-line
   token and the substituted args are appended; the host environment is
-  inherited, the child's current directory is the executable's directory, no
-  stdio pipes are created, and the child joins the process-wide kill-on-close
-  Job Object so it dies with the host. A nesting refusal is reported on stderr
-  and is not fatal. The host then dials the chosen port, retrying
-  connection-level failures until `SidecarLaunchTimeoutMs` (absent/empty
-  `10000`, `0` disables); it stops retrying if the child exits. A TLS trust
-  rejection and a listener that has not finished its TLS startup both surface as
-  a closed connection, so a freshly spawned child gets a bounded 2 s readiness
-  settle: a failed handshake against an endpoint that already accepts is retried
-  only inside that window and then fails, while an authentication rejection
-  fails immediately (the settle is recorded in `docs/deferred.md`).
+  inherited, the child's current directory is the executable's directory,
+  stdin is the launch-material pipe (stdout and stderr are inherited), and the
+  child joins the process-wide kill-on-close Job Object so it dies with the
+  host. A nesting refusal is reported on stderr and is not fatal. The host
+  writes the framed payload, closes stdin, and then dials the chosen port,
+  retrying connection-level failures until `SidecarLaunchTimeoutMs`
+  (absent/empty `10000`, `0` disables); it stops retrying if the child exits.
+  A pinned-certificate mismatch is recorded explicitly and is a failed
+  attempt: the host terminates the child, draws a new port, mints fresh
+  material, and respawns, bounded by the deadline and the attempt cap. A
+  bounded 2 s readiness settle covers a listener that has not finished its TLS
+  startup; any other handshake failure is fatal. There is no system-store
+  fallback (the settle is recorded in `docs/deferred.md`).
 - **One process per driver key.** One launched process serves every environment
   of that driver key; each environment keeps its own TLS channel and
   `hello`/`alloc_env` session. Each host process has its own entry and its own
@@ -210,31 +242,37 @@ SidecarIdleTimeoutMs    = 300000
   is connected and no request is in flight for `SidecarIdleTimeoutMs`
   (absent/empty `300000`, `0` disables), the host closes every open channel
   (best effort, no `free_env`), terminates and reaps the child, and records it
-  gone. The next sidecar-backed call draws a new port, relaunches the child
-  under the same values, and dials the new endpoint; environment handles stay
-  valid. A connected-but-idle connection holds both its channel and the
-  process.
+  gone. The next sidecar-backed call draws a new port, mints fresh material,
+  relaunches the child under the same values, and dials the new endpoint;
+  environment handles stay valid. A connected-but-idle connection holds both
+  its channel and the process.
 - **Failure mapping.** A crash or early exit of a live process is `08S01` and is
   not respawned under that environment; a new environment may launch a
-  replacement. A child that exits before readiness or misses the deadline
-  fails the environment allocation, with details on stderr.
+  replacement. A child that exits before readiness, a pin mismatch that
+  exhausts the attempt cap, or a missed deadline fails the environment
+  allocation as `08001`, with details on stderr. A local material mint, frame,
+  or stdin-write defect is `IM001`.
 
-### Remote with mutual TLS
+### Remote with a client certificate or a token
 
 ```text
 TransportEndpoint      = https://sidecar.example.internal:443
 ProtocolType           = protobuf
 TransportTlsCert       = client.pem
 TransportTlsKey        = client-key.pem
-# Optional; never a substitute for the client certificate:
+# Optional second credential; either one alone satisfies the host rule:
 TransportTokenFile     = sidecar.token
 ```
 
-Remote (non-loopback) endpoints **require** `TransportTlsCert` plus
-`TransportTlsKey`; a bearer token does not replace mutual TLS. The server
-certificate must chain to the Windows system trust store; a private or
-enterprise root is distributed to the machine store by OS policy, not named in
-the driver key (see [Trust roots and private CAs](#trust-roots-and-private-cas)).
+A remote (non-loopback) endpoint always uses TLS and requires at least one
+client credential: a client certificate pair, a bearer token, or both. Neither
+alone is mandatory and neither is a substitute for TLS. The sidecar's policy
+remains the authority: a server that requires mutual TLS or a token rejects an
+unauthenticated host, which surfaces as `08001` (establish) or `08S01` (after a
+session). The server certificate must chain to the Windows system trust store;
+a private or enterprise root is distributed to the machine store by OS policy,
+not named in the driver key (see
+[Trust roots and private CAs](#trust-roots-and-private-cas)).
 
 A load balancer alias or an IP-reached endpoint whose certificate names a
 different host sets `TransportTlsServerName`:
@@ -259,7 +297,7 @@ This section applies to a configured endpoint, that is, outside launch mode.
 - A host is loopback when it is an IPv4 literal in `127.0.0.0/8`, the IPv6
   literal `::1`, or the name `localhost` that resolves **exclusively** to such
   addresses. If `localhost` resolves to any non-loopback address, the endpoint
-  is remote and requires mutual TLS.
+  is remote and requires at least one client credential.
 - Syntax is validated when the configuration is parsed (no I/O); DNS resolution
   and the loopback decision happen at `SQLAllocHandle(ENV)`. A resolution
   failure or an empty answer is `IM001`.
@@ -274,12 +312,18 @@ delivering, and rotating that material is deployment tooling; the runbook is
 [Credential lifecycle and rotation](#credential-lifecycle-and-rotation) below,
 and the contract is ADR 0008 decision 10.
 
+Launch mode provisions nothing. The host mints the token and the ephemeral
+server certificate at each spawn and delivers them over the child's stdin, so
+there is no material file, no ACL step, and no store import; the file-based
+flow below applies to operator-started sidecars (ADR 0021 decision 9).
+
 ### Certificates and keys
 
 - PEM only for configured client material. DER and PKCS#12 files, encrypted
   private keys and passphrases, and the Windows certificate store as a
-  client-identity source are not read in v1. Server trust roots come from the
-  Windows system store only; there is no PEM root-bundle value.
+  client-identity source are not read in v1. Outside launch mode, server trust
+  roots come from the Windows system store only; there is no PEM root-bundle
+  value.
 - The client certificate file is the chain, leaf first. The key must match the
   leaf. The pair is validated locally at `SQLAllocHandle(ENV)`: a mismatched
   pair is `IM001` and never reaches the TLS handshake. Paths may appear in the
@@ -354,8 +398,9 @@ Name the same file in the driver key (`TransportTokenFile`) and on the
 sidecar's command line (`--token-file`), or write one copy per account. The
 driver key is machine-scoped, so the file must be readable by every account
 that loads that key; when the token must be per-user, run the host and sidecar
-under one service account. The host does not spawn the sidecar, and v1 has no
-inherited-handle bootstrap.
+under one service account. This file-based flow is for an operator-started
+sidecar; launch mode has no token file and no ACL step because the host mints
+the token and writes it to the child's stdin (ADR 0021 decision 9).
 
 ### Rotating a token
 
@@ -417,9 +462,12 @@ the same flags; see their READMEs for the language-specific build commands.
 
 - `--bind` defaults to `127.0.0.1:8443`; `127.0.0.1:0` asks the OS for an
   ephemeral port and prints the bound address on stderr.
-- `--tls-cert`/`--tls-key` are required. At least one of `--client-ca`
+- `--tls-cert`/`--tls-key` are required, unless `--launch-material-stdin`
+  supplies the certificate and key. At least one of `--client-ca`
   (mutual TLS) or `--token-file` (bearer token) is required; there is no
-  anonymous mode.
+  anonymous mode. `--launch-material-stdin` is a bare flag that reads the
+  certificate, key, and token from stdin and cannot be combined with the
+  material flags.
 - `--tls-cert` is the server certificate chain, leaf first. The Rust, C#, and
   Java samples load every certificate in the PEM and present the intermediates
   in the handshake, so a chain whose intermediate is not in the client's trust
@@ -474,19 +522,20 @@ connection disconnects. `--idle-timeout-ms 0` disables the idle close.
 
 | Condition | SQLSTATE |
 |---|---|
-| Missing or invalid key, unreadable or malformed PEM, cert/key pair mismatch, unreadable or empty token source, invalid token value, invalid endpoint syntax, a loopback endpoint with neither a client certificate nor a token, a remote endpoint without mutual TLS | `IM001` |
-| `SidecarLaunch` relative, missing, or a directory; `SidecarLaunchArgs` absent or without `{port}`; launch mode with neither a token file nor a client certificate pair; a loopback port that cannot be chosen | `IM001` |
-| TLS handshake failure, untrusted/expired/hostname-mismatched server certificate, rejected client certificate, required token rejected on the first call, unreachable endpoint | `08001` |
+| Missing or invalid key, unreadable or malformed PEM, cert/key pair mismatch, unreadable or empty token source, invalid token value, invalid endpoint syntax, an endpoint with neither a client certificate nor a token | `IM001` |
+| `SidecarLaunch` relative, missing, or a directory; `SidecarLaunchArgs` absent or without `{port}`; a launch-material mint, frame, or stdin-write failure; a loopback port that cannot be chosen | `IM001` |
+| TLS handshake failure, untrusted/expired/hostname-mismatched server certificate, a launched child's pinned-certificate mismatch that exhausts the attempt cap, rejected client certificate, required token rejected on the first call, unreachable endpoint | `08001` |
 | A later call rejected as `UNAUTHENTICATED`/`PERMISSION_DENIED`, expired or revoked token, closed channel, transport failure mid-operation | `08S01` |
-| A chosen port taken before the launched child binds | No SQLSTATE: the host chooses another port and retries (up to 3 spawn attempts within `SidecarLaunchTimeoutMs`); exhausting them fails the allocation like a channel or handshake failure |
+| A chosen port taken before the launched child binds, or a launched child that presents a certificate the pin rejects | No SQLSTATE: the host chooses another port, mints fresh material, and retries (up to 3 spawn attempts within `SidecarLaunchTimeoutMs`); exhausting them fails the allocation as `08001` |
 
 In launch mode a configured `TransportEndpoint` is ignored, so an operator
 cannot pin a port; the host chooses it. A port lost between the host's draw and
-the child's bind is retried with a new port (up to 3 spawn attempts within
-`SidecarLaunchTimeoutMs`); the application sees only the final outcome. A lost
-port that exhausts the attempts or the deadline, and a readiness deadline that
-expires with a live child, fail the environment allocation like a channel or
-handshake failure, with details on stderr because no handle exists.
+the child's bind, and a pinned-certificate mismatch, are retried with a new
+port and fresh material (up to 3 spawn attempts within
+`SidecarLaunchTimeoutMs`); the application sees only the final outcome. An
+exhausted attempt cap or a readiness deadline that expires with a live child
+fails the environment allocation as `08001`, with details on stderr because no
+handle exists. There is never a fallback to the system store.
 
 A local configuration defect is never `08001`: the environment is allocated
 host-only with the stored `IM001`, and the connect entrypoints report it.
@@ -510,7 +559,9 @@ retry and no reconnect after any of these failures.
 - Rotating a certificate, a system-store root, or a token means allocating a
   new environment after deployment tooling updates the material; an existing
   environment keeps the material it read. Follow
-  [Rotating a token](#rotating-a-token) and the certificate steps above.
+  [Rotating a token](#rotating-a-token) and the certificate steps above. Launch
+  mode has nothing to rotate: each spawn mints a fresh token and certificate,
+  and a relaunch after an idle stop picks them up.
 
 ## Documentation follow-ups
 

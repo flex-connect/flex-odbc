@@ -94,12 +94,14 @@ A loopback deployment may use `TransportTokenFile = sidecar.token` instead of
 absolute or relative to the DLL directory.
 
 To let the driver start this server instead, set `SidecarLaunch` to the JDK's
-`java.exe` and `SidecarLaunchArgs` to `-jar <path>\java-sidecar.jar` followed by
-the server flags above, with `--bind 127.0.0.1:{port}` in place of a fixed
-address. No `TransportEndpoint` is needed and a configured one is ignored: the
-host chooses the loopback port at each spawn and replaces `{port}`, so args
-without `{port}` are `IM001`. The host then spawns the process at the first
-environment allocation, shares it across environments, and stops it after
+`java.exe` and `SidecarLaunchArgs` to `-jar <path>\java-sidecar.jar --bind
+127.0.0.1:{port}`. Do not add the material flags: in launch mode the host mints
+the token and an ephemeral certificate per spawn, appends
+`--launch-material-stdin`, and writes the payload to the JVM's stdin, which this
+sample accepts. No `TransportEndpoint` is needed and a configured one is
+ignored: the host chooses the loopback port at each spawn and replaces `{port}`,
+so args without `{port}` are `IM001`. The host then spawns the process at the
+first environment allocation, shares it across environments, and stops it after
 `SidecarIdleTimeoutMs` with no connected connection. See
 [docs/grpc-deployment.md](../../docs/grpc-deployment.md#host-launched-sidecar).
 
