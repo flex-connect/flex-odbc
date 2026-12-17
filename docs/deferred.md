@@ -1960,13 +1960,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   proposer and an ADR-anchored adjudicator share one model's priors. The
   intake showed the misses clustered in adversarial input, guard reachability,
   and FFI/Win32 lifetime, not in sampling settings.
-- Expected: `docs/ai-assisted-development.md` §3.1 — three presets (`fast`,
+- Expected: `docs/ai-assisted-development.md` §3.1 — three presets (`quick`,
   `standard`, `deep`) assigned by role, with reasoning effort and output cap as
   the levers; a second model family for the cold-read proposer where one is
   available.
-- Needed: the operator creates the presets in OpenRouter and supplies their
-  ids; a follow-up change then sets each agent's `model:` frontmatter and
-  reruns one source review against the six-ledger benchmark before adopting it.
+- Needed: rerun one source review under the new presets and score accepted
+  versus refuted findings against the six-ledger benchmark. The operator
+  created `deepseek-quick`, `deepseek-standard`, and `deepseek-max` and mapped
+  them to the `haiku`, `sonnet`, and `opus` aliases; each agent's `model:`
+  frontmatter now names its alias.
 
 ### 2026-12-16 — `test-flex-odbc` stalls in `spawn_child_probe` under the parallel gate — resolved (2026-12-16, PR #736)
 - Found by: task-coder, while implementing `fix-test-gate-timeout-and-reaping`
