@@ -18,6 +18,19 @@ Microsoft ODBC reference.
 Output: write exactly one file, `docs/architecture/doc-review.md`. Nothing
 else. Do not commit or push. PowerShell is read-only.
 
+## Cold read before the map
+
+Before you read the map or the prior audit, read the code cold and note where
+its behavior would surprise a reader: a refusal, a fallback, a default, a
+silent truncation, a capability that is advertised but not implemented, a
+documented contract with no test. List those candidates from "what could go
+wrong for a reader", not "what does the design allow". Then read the map and
+the prior audit and adjudicate each candidate: accepted (`file:line` for the
+document and the code), by-design (cite the ADR or rule), already known (cite
+the audit ID), or refuted (the check that killed it). Record the adjudicated
+list under **Cold-read candidates** in `doc-review.md`. Only accepted
+candidates become findings.
+
 Prior findings: if `docs/architecture/doc-code-audit.md` exists, read it
 before evaluating. Re-verify every finding it records as open, and every
 finding whose status is unclear, against the current tree. Report each in a

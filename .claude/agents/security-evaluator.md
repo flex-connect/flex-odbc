@@ -14,6 +14,31 @@ each verdict depends on. Output: write exactly one file,
 `docs/security/security-review.md`. Nothing else. Do not commit or push.
 PowerShell is read-only.
 
+## Cold read before the map
+
+Before you read the map, the prior ledger, or the policy, read the code cold
+and list candidate defects from "what could go wrong", not "what does the
+policy allow". Cover at least:
+
+- adversarial input: malformed or oversized wire messages, invalid encodings,
+  recursion depth, unbounded sizes, attacker-chosen endpoints or redirects;
+- guards that cannot fail: for every filter, allowlist, or surface check, name
+  an input that would make it fail and say whether a test exercises it;
+- validation gaps: for each validator, enumerate what it does not check
+  (renamed or unexpected-but-well-formed fields, semantic mismatch such as an
+  access token naming a refresh token);
+- lifetime edges: credential buffers and their zeroization, tokens in
+  arguments or environment, module unload, thread join, panic across the FFI
+  boundary;
+- spread: when a defect exists at one site, grep for the same class at every
+  other site and say which you checked.
+
+Then read the map, the policy, and the prior ledger and adjudicate each
+candidate: accepted (`file:line`), by-design (cite the ADR or rule), already
+known (cite the ledger ID), or refuted (the check that killed it). Record the
+adjudicated list under **Cold-read candidates** in `security-review.md`. Only
+accepted candidates become findings.
+
 For every dismissed CodeQL alert recorded in the map, verify all four:
 
 - It matches an approved rule/path class and its approval date in the

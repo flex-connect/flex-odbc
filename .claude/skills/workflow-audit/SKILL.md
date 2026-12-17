@@ -40,7 +40,9 @@ edit code or commit.
 
 ## Stage 2 — evaluator
 
-After stage 1 returns, spawn the `workflow-evaluator` agent:
+After stage 1 returns, spawn the `workflow-evaluator` agent. Before it opens
+the map, it does the cold-read pass its definition requires; the adjudicated
+candidates belong in the review.
 
 > Read `docs/workflow/workflow-map.md`, verify findings in code, and write
 > `docs/workflow/workflow-review.md`. Find drift in both directions, verify

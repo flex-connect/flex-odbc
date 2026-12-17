@@ -14,6 +14,30 @@ then the prior ledger `docs/workflow/agreed-findings.md` if it exists.
 Output: write exactly one file, `docs/workflow/workflow-review.md`. Nothing
 else. Do not commit or push. PowerShell is read-only.
 
+## Cold read before the map
+
+Before you read the map, the guide, or the prior ledger, read the queue code
+cold and list candidate defects from "what could go wrong", not "what does the
+design allow". Cover at least:
+
+- guards that cannot fail: for every refusal, budget, cap, fingerprint, or
+  pre-claim check, name an input that would make it fail and say whether a
+  self-test exercises it;
+- state transitions: a task killed, reclaimed, retried, or unblocked at each
+  stage, and whether every path checkpoints and releases;
+- trust boundaries: what a lane process may write, what a brief carries, what
+  a log or progress line can echo;
+- lifetime edges: runner processes, leases, worktrees, and branches that
+  outlive their owner;
+- spread: when a guard or a gap exists at one site, grep for the same class in
+  every other script and agent file and say which you checked.
+
+Then read the map, the guide, and the prior ledger and adjudicate each
+candidate: accepted (`file:line` for both sides), by-design (cite the guide
+section or ADR), already known (cite the ledger ID), or refuted (the check that
+killed it). Record the adjudicated list under **Cold-read candidates** in
+`workflow-review.md`. Only accepted candidates become findings.
+
 Treat the map as the description of what exists: do not re-derive it. But do not
 trust it blindly — a missed guard or a wrong location becomes a wrong finding.
 Do one cheap `git ls-files`/Glob inventory pass to catch omissions, then read

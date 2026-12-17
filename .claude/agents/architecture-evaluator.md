@@ -12,6 +12,28 @@ Inputs: docs/architecture/code-map.md, then the code each finding depends on.
 Output: write exactly one file, docs/architecture/design-review.md. Nothing
 else. Do not commit or push. PowerShell is read-only.
 
+## Cold read before the map
+
+Before you read the map, the prior ledger, or the ADRs, read the code cold and
+list candidate defects from "what could go wrong", not "what does the design
+allow". Cover at least:
+
+- adversarial input: recursion depth, quadratic or worse scans, unbounded
+  sizes, invalid encodings, deeply nested constructs;
+- guards that cannot fail: for every filter, allowlist, or surface check, name
+  an input that would make it fail and say whether a test exercises it;
+- validation gaps: for each validator, enumerate what it does not check;
+- lifetime edges: callbacks and window procedures, user-data pointers, class
+  registration, module unload, thread join, panic across the FFI boundary;
+- spread: when a defect exists at one site, grep for the same class at every
+  other site and say which you checked.
+
+Then read the map and the prior ledger and adjudicate each candidate: accepted
+(`file:line`), by-design (cite the ADR or rule), already known (cite the ledger
+ID), or refuted (the check that killed it). Record the adjudicated list under
+**Cold-read candidates** in `design-review.md`. Only accepted candidates become
+findings.
+
 Prior findings: if `docs/architecture/agreed-findings.md` exists, read it
 before evaluating. Re-verify every finding it records as open, and every
 finding whose status is unclear, against the current tree. Report each in a
