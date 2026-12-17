@@ -117,8 +117,9 @@ transport failure. The pipe transport, and with it the kill-and-reap response
 to a missed deadline, is removed by decision 6.
 
 The deadline is computed once at operation entry as an absolute instant and
-covers the whole operation: the wait for the round-trip slot, the channel
-reopen wait, the first request, the `refresh_auth` stage, and the retry. A
+covers the whole operation: the wait for the round-trip slot, the wait for
+another caller's channel reopen (the reopen handshake itself keeps its fixed
+30 s bound), the first request, the `refresh_auth` stage, and the retry. A
 multi-stage operation does not re-arm the attribute. The outgoing gRPC call
 carries the remaining bound as `grpc-timeout`, and the server keeps its data
 slot busy until the handler really returns, so a request sent while an

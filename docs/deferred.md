@@ -6994,3 +6994,31 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   busy until the handler returns (a concurrent data call is `HY010`).
 - Needed: an operator applies the rule edits outside the lane (a follow-up docs
   PR; the lane guard refuses `.claude/` writes).
+
+### 2026-12-16 — Need-data `HY010` gate covers the nine listed entrypoints only — open
+- Found by: reviewer, after the `10-call-lifetime` implementation.
+- Observed: the task's Part 6 lists nine entrypoints to gate while
+  `SQL_NEED_DATA` is open. The reference's `HY010` rows also cover
+  `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, `SQLNumParams`,
+  `SQLDescribeParam`, `SQLMoreResults`, `SQLFreeStmt`, and `SQLDisconnect`
+  (and the other statement/connection calls), which still succeed in this
+  slice.
+- Expected: the reference requires `HY010` from every other statement or
+  connection call during a data-at-execution sequence.
+- Needed: a follow-up extends the gate matrix to the remaining entrypoints
+  (fixture + coder), or the owner accepts the narrower matrix. This PR
+  deliberately changes no behavior outside the nine listed.
+
+### 2026-12-16 — A deferred teardown notice's failed write is not visible to the application — open
+- Found by: reviewer, after the `10-call-lifetime` implementation.
+- Observed: `Sidecar::notify` returns `Deferred` when the data slot is busy and
+  writes the frame when the slot frees. The caller has already returned, so a
+  failed write of the deferred frame cannot be reported on its handle; the
+  sidecar may retain the cursor or connection until the session ends. The
+  failure is logged to stderr.
+- Expected: Part 5's "make a failed release observable" holds for a notice sent
+  while the slot is free (`send_notice` returns `Failed` and the environment
+  records `08S01`); the deferred path is best-effort by design.
+- Needed: if a stronger guarantee is wanted, add a one-shot flush at slot
+  release that records the failure on the environment, or a session-level
+  teardown report.
