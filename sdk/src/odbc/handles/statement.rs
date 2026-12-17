@@ -15,7 +15,7 @@ use super::connection::Connection;
 use super::lock;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind, ParameterBinding};
 use crate::odbc::diag::DiagSink;
-use crate::odbc::result_set::{CursorType, ResultSet};
+use crate::odbc::result_set::{CursorType, FetchScratch, ResultSet};
 use crate::odbc::{
     SQL_ATTR_APP_PARAM_DESC, SQL_ATTR_APP_ROW_DESC, SQL_ATTR_IMP_PARAM_DESC, SQL_ATTR_IMP_ROW_DESC,
     SQL_ERROR, SQL_SUCCESS, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT,
@@ -651,6 +651,10 @@ pub struct Statement {
     /// The data-at-execution session between a `SQL_NEED_DATA` execute and the
     /// final `SQLParamData`. No request is sent while it exists.
     data_at_execution: Mutex<Option<DataAtExecutionState>>,
+    /// The per-fetch outcome and row-status buffers, reused across calls. A
+    /// fetch takes them out for its duration and returns them, so the lock is
+    /// never held across I/O.
+    fetch_scratch: Mutex<FetchScratch>,
     pub diags: DiagSink,
 }
 
@@ -677,6 +681,7 @@ impl Statement {
             cursor_name: Mutex::new(None),
             generated_cursor_name: generated_cursor_name(handle),
             data_at_execution: Mutex::new(None),
+            fetch_scratch: Mutex::new(FetchScratch::default()),
             diags: DiagSink::new(),
         }
     }
@@ -687,6 +692,38 @@ impl Statement {
         for (slot, handle) in self.descriptor_handles.iter().zip(handles) {
             slot.store(handle, Ordering::Release);
         }
+    }
+
+    /// The capacity and address of the reused per-fetch outcome and row-status
+    /// scratch buffers, as `((capacity, address), (capacity, address))`. A test
+    /// observes that a later fetch keeps both.
+    pub fn fetch_scratch_snapshot(&self) -> ((usize, usize), (usize, usize)) {
+        let scratch = lock(&self.fetch_scratch);
+        (
+            (
+                scratch.outcomes.capacity(),
+                scratch.outcomes.as_ptr() as usize,
+            ),
+            (
+                scratch.statuses.capacity(),
+                scratch.statuses.as_ptr() as usize,
+            ),
+        )
+    }
+
+    /// Take the per-fetch scratch buffers for one fetch, clearing them for
+    /// reuse. The caller returns them with [`Self::restore_fetch_scratch`].
+    pub(crate) fn take_fetch_scratch(&self) -> FetchScratch {
+        let mut scratch = lock(&self.fetch_scratch);
+        let mut taken = std::mem::take(&mut *scratch);
+        taken.outcomes.clear();
+        taken.statuses.clear();
+        taken
+    }
+
+    /// Return the scratch buffers after a fetch so a later fetch reuses them.
+    pub(crate) fn restore_fetch_scratch(&self, scratch: FetchScratch) {
+        *lock(&self.fetch_scratch) = scratch;
     }
 
     /// The implicit descriptor token for `SQL_ATTR_APP_ROW_DESC`,

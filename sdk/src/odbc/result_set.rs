@@ -40,8 +40,14 @@ pub struct ReadState {
     /// The conversion warning (`01S07`) the cached value was produced with.
     pub warning: Option<&'static str>,
     /// The `BufferLength` the whole-part conversion was validated at; a
-    /// continuation with a different length re-runs the conversion.
+    /// length-sensitive continuation with a different length re-runs the
+    /// conversion.
     pub validated_buffer_length: SQLLEN,
+    /// The cached encoding does not depend on `BufferLength`, so a continuation
+    /// at a changed length slices it without re-decoding. True for a character
+    /// source (a text or binary value rendered as text); false for the
+    /// length-sensitive whole-part categories (numeric, bit, temporal, GUID).
+    pub length_independent: bool,
     /// The cached value's unit width in bytes: 1 for ANSI, 2 for UTF-16LE.
     pub unit: usize,
 }
@@ -58,6 +64,7 @@ impl ReadState {
             encoded: None,
             warning: None,
             validated_buffer_length: 0,
+            length_independent: false,
             unit: 0,
         }
     }
@@ -485,7 +492,9 @@ impl Cursor {
             return CursorStep::NoData;
         }
         if self.next_row < self.page.rows.len() {
-            let row = self.page.rows[self.next_row].clone();
+            // A forward-only row is consumed once and never addressed again, so
+            // take it out of the page instead of cloning it.
+            let row = std::mem::take(&mut self.page.rows[self.next_row]);
             self.next_row += 1;
             self.delivered += 1;
             self.current = Some(row);
@@ -814,13 +823,11 @@ impl ResultSet {
 
         // Decide the continuation fast path before decoding the cell. A
         // continuation is the same column and target type, not yet consumed,
-        // with a cached whole-value encoding validated at the same
-        // `BufferLength`; it serves the next part from the cache without
-        // decoding or re-encoding the value. Every other call runs the full
-        // path below, which refreshes the cache on success. Reading the state
-        // here is side-effect free, and the consumed check still runs after
-        // `value_from_cell` below, so the malformed-cell error precedence is
-        // unchanged.
+        // with a cached whole-value encoding. A character source's encoding is
+        // independent of `BufferLength`, so a changed length still slices it; a
+        // length-sensitive whole-part category only continues at the same
+        // length and otherwise re-runs its validation through the full path.
+        // Reading the state here is side-effect free.
         let read_state = self.cursor.read_state.as_ref();
         let same_column = read_state.is_some_and(|state| state.column == column - 1);
         let consumed = same_column && read_state.is_some_and(|state| state.consumed);
@@ -829,7 +836,8 @@ impl ResultSet {
         let continuation = !fresh
             && !consumed
             && read_state.is_some_and(|state| {
-                state.encoded.is_some() && state.validated_buffer_length == buffer_length
+                state.encoded.is_some()
+                    && (state.length_independent || state.validated_buffer_length == buffer_length)
             });
         if continuation {
             // SAFETY: forwarded from the caller; the same character-target
@@ -846,6 +854,16 @@ impl ResultSet {
             };
         }
 
+        // A consumed column answers SQL_NO_DATA for any later read, including
+        // one with a different C target: once all data for a column has been
+        // returned, the reference says SQL_NO_DATA for all calls after the
+        // first. The check runs before the cell is decoded so a consumed column
+        // never pays a decode and never fails on a malformed cell.
+        if consumed {
+            diags.record_return(SQL_NO_DATA);
+            return SQL_NO_DATA;
+        }
+
         let value = match value_from_cell(column_metadata, cell) {
             Ok(value) => value,
             Err(error) => {
@@ -853,15 +871,6 @@ impl ResultSet {
                 return SQL_ERROR;
             }
         };
-
-        // A consumed column answers SQL_NO_DATA for any later read, including
-        // one with a different C target: once all data for a column has been
-        // returned, the reference says SQL_NO_DATA for all calls after the
-        // first. A NULL cell consumes the column on its first read.
-        if consumed {
-            diags.record_return(SQL_NO_DATA);
-            return SQL_NO_DATA;
-        }
 
         if value == SqlValue::Null {
             if length_or_indicator.is_null() {
@@ -940,6 +949,7 @@ impl ResultSet {
                     state.encoded = Some(encode_ansi(&text));
                     state.warning = conversion.warning;
                     state.validated_buffer_length = buffer_length;
+                    state.length_independent = conversion.length_independent;
                     state.unit = 1;
                 }
                 // SAFETY: the caller guarantees the character target is writable
@@ -966,6 +976,7 @@ impl ResultSet {
                     state.encoded = Some(encoded);
                     state.warning = conversion.warning;
                     state.validated_buffer_length = buffer_length;
+                    state.length_independent = conversion.length_independent;
                     state.unit = 2;
                 }
                 // SAFETY: as above, with UTF-16LE units.
@@ -1404,6 +1415,17 @@ pub(crate) enum RowOutcome {
     Error,
 }
 
+/// The reusable per-fetch outcome and row-status buffers.
+///
+/// A statement owns one so a repeated fetch reuses the allocations rather than
+/// building a fresh `Vec` per call. The read path takes the buffers out for the
+/// duration of one fetch and returns them, so no lock is held across I/O.
+#[derive(Default)]
+pub(crate) struct FetchScratch {
+    pub(crate) outcomes: Vec<RowOutcome>,
+    pub(crate) statuses: Vec<SQLUSMALLINT>,
+}
+
 /// The outcome of one row's bound-column write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoundRow {
@@ -1420,22 +1442,35 @@ pub(crate) enum BoundRow {
 /// end of the result set. The rows-fetched count is the number of real rows,
 /// which includes error rows. `SQLExtendedFetch` reports a per-row warning as
 /// `SQL_ROW_SUCCESS`, not `SQL_ROW_SUCCESS_WITH_INFO` (ADR 0010 decision 7).
+#[cfg(test)]
 pub(crate) fn rowset_statuses(
     outcomes: &[RowOutcome],
     rowset_size: usize,
     extended: bool,
 ) -> Vec<SQLUSMALLINT> {
-    let mut statuses: Vec<SQLUSMALLINT> = outcomes
-        .iter()
-        .map(|outcome| match outcome {
-            RowOutcome::Success => SQL_ROW_SUCCESS,
-            RowOutcome::SuccessWithInfo if extended => SQL_ROW_SUCCESS,
-            RowOutcome::SuccessWithInfo => SQL_ROW_SUCCESS_WITH_INFO,
-            RowOutcome::Error => SQL_ROW_ERROR,
-        })
-        .collect();
-    statuses.resize(rowset_size, SQL_ROW_NOROW);
+    let mut statuses = Vec::with_capacity(rowset_size);
+    fill_rowset_statuses(outcomes, rowset_size, extended, &mut statuses);
     statuses
+}
+
+/// Fill a reusable buffer with one fetched rowset's status array.
+///
+/// The buffer is cleared first, so a caller may pass the per-statement scratch
+/// buffer and keep its capacity across calls.
+pub(crate) fn fill_rowset_statuses(
+    outcomes: &[RowOutcome],
+    rowset_size: usize,
+    extended: bool,
+    statuses: &mut Vec<SQLUSMALLINT>,
+) {
+    statuses.clear();
+    statuses.extend(outcomes.iter().map(|outcome| match outcome {
+        RowOutcome::Success => SQL_ROW_SUCCESS,
+        RowOutcome::SuccessWithInfo if extended => SQL_ROW_SUCCESS,
+        RowOutcome::SuccessWithInfo => SQL_ROW_SUCCESS_WITH_INFO,
+        RowOutcome::Error => SQL_ROW_ERROR,
+    }));
+    statuses.resize(rowset_size, SQL_ROW_NOROW);
 }
 
 /// The return code for a fetched rowset.
@@ -1774,7 +1809,10 @@ unsafe fn write_binary(
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::{Cell, Column, Page, Result as ResultMeta, Row, TimeValue, Value, value};
+    use flex_odbc_proto::{
+        Cell, Column, DateValue, Page, Result as ResultMeta, Row, TimeValue, TimestampValue, Value,
+        value,
+    };
 
     use super::{
         BoundRow, CursorStep, CursorType, FetchOrientation, OrientationOutcome, ReadState,
@@ -1782,8 +1820,9 @@ mod tests {
         resolve_orientation, rowset_return_code, rowset_statuses,
     };
     use crate::odbc::convert::types::{
-        SQL_C_BINARY, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
-        SQL_TYPE_TIME,
+        SQL_BIT, SQL_C_BINARY, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP,
+        SQL_C_WCHAR, SQL_GUID, SQL_INTEGER, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP,
+        SQL_WVARCHAR,
     };
     use crate::odbc::descriptor::ColumnBinding;
     use crate::odbc::diag::DiagSink;
@@ -1960,6 +1999,7 @@ mod tests {
             encoded: None,
             warning: None,
             validated_buffer_length: 0,
+            length_independent: false,
             unit: 0,
         }
     }
@@ -3138,5 +3178,260 @@ mod tests {
             result_set.cursor.current_row().map(|row| row.bookmark),
             Some(2)
         );
+    }
+
+    /// Read column 1 as `SQL_C_CHAR` into a fresh buffer of `buffer_length`
+    /// bytes, returning the return code, indicator, and bytes written.
+    fn read_char(
+        result_set: &mut ResultSet,
+        diags: &DiagSink,
+        buffer_length: usize,
+    ) -> (SQLRETURN, SQLLEN, Vec<u8>) {
+        let mut data = vec![0xEEu8; buffer_length];
+        let mut indicator: SQLLEN = -1;
+        // SAFETY: the buffer holds `buffer_length` bytes and the indicator is a
+        // live SQLLEN.
+        let return_code = unsafe {
+            result_set.get_data(
+                diags,
+                1,
+                SQL_C_CHAR,
+                data.as_mut_ptr() as SQLPOINTER,
+                buffer_length as SQLLEN,
+                &mut indicator,
+            )
+        };
+        (return_code, indicator, data)
+    }
+
+    #[test]
+    fn a_changed_buffer_length_continues_a_character_column_from_the_cache() {
+        let diags = DiagSink::new();
+        let text = "x".repeat(300);
+        let mut result_set = positioned(
+            text_result(i32::from(SQL_WVARCHAR)),
+            one_cell(value::Kind::Text(text)),
+        );
+
+        let (code, indicator, data) = read_char(&mut result_set, &diags, 8);
+        assert_eq!((code, indicator), (SQL_SUCCESS_WITH_INFO, 300));
+        assert_eq!(&data[..7], b"xxxxxxx");
+        assert_eq!(data[7], 0, "the terminator fits after seven bytes");
+        assert_eq!(diags.records()[0].state_str(), "01004");
+
+        // The positioned cell becomes malformed after the first part. A
+        // continuation at a different BufferLength must serve the cached bytes
+        // rather than decode the cell again.
+        result_set.cursor.current.as_mut().expect("row").cells[0].value = None;
+
+        let (code, indicator, data) = read_char(&mut result_set, &diags, 512);
+        assert_eq!((code, indicator), (SQL_SUCCESS, 293));
+        assert!(data[..293].iter().all(|byte| *byte == b'x'));
+        assert_eq!(data[293], 0);
+
+        let (code, _, _) = read_char(&mut result_set, &diags, 512);
+        assert_eq!(code, SQL_NO_DATA);
+    }
+
+    /// A length-sensitive whole-part category rejects a buffer that cannot hold
+    /// the whole form, succeeds on a larger retry, and is consumed afterwards.
+    fn assert_length_sensitive_retry(
+        type_code: i32,
+        kind: value::Kind,
+        small: usize,
+        large: usize,
+        expected: &str,
+    ) {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(text_result(type_code), one_cell(kind));
+
+        let (code, _, _) = read_char(&mut result_set, &diags, small);
+        assert_eq!(code, SQL_ERROR, "a too-small buffer is rejected");
+        assert_eq!(diags.records()[0].state_str(), "22003");
+
+        let (code, indicator, data) = read_char(&mut result_set, &diags, large);
+        assert_eq!(code, SQL_SUCCESS);
+        assert_eq!(indicator, expected.len() as SQLLEN);
+        assert_eq!(&data[..expected.len()], expected.as_bytes());
+        assert_eq!(data[expected.len()], 0);
+
+        let (code, _, _) = read_char(&mut result_set, &diags, large);
+        assert_eq!(code, SQL_NO_DATA, "a successful read consumes the column");
+    }
+
+    #[test]
+    fn a_numeric_retry_after_a_small_buffer_revalidates_the_whole_part() {
+        assert_length_sensitive_retry(
+            i32::from(SQL_INTEGER),
+            value::Kind::Integer(12345),
+            5,
+            16,
+            "12345",
+        );
+    }
+
+    #[test]
+    fn a_bit_retry_after_a_small_buffer_revalidates_the_whole_part() {
+        assert_length_sensitive_retry(i32::from(SQL_BIT), value::Kind::Bit(true), 1, 4, "1");
+    }
+
+    #[test]
+    fn a_date_retry_after_a_small_buffer_revalidates_the_whole_part() {
+        assert_length_sensitive_retry(
+            i32::from(SQL_TYPE_DATE),
+            value::Kind::Date(DateValue {
+                year: 2023,
+                month: 1,
+                day: 15,
+            }),
+            10,
+            16,
+            "2023-01-15",
+        );
+    }
+
+    #[test]
+    fn a_time_retry_after_a_small_buffer_revalidates_the_whole_part() {
+        assert_length_sensitive_retry(
+            i32::from(SQL_TYPE_TIME),
+            value::Kind::Time(TimeValue {
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 0,
+            }),
+            8,
+            16,
+            "10:30:00",
+        );
+    }
+
+    #[test]
+    fn a_timestamp_retry_after_a_small_buffer_revalidates_the_whole_part() {
+        assert_length_sensitive_retry(
+            i32::from(SQL_TYPE_TIMESTAMP),
+            value::Kind::Timestamp(TimestampValue {
+                year: 2023,
+                month: 1,
+                day: 15,
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 0,
+            }),
+            19,
+            32,
+            "2023-01-15 10:30:00",
+        );
+    }
+
+    #[test]
+    fn a_guid_retry_after_a_small_buffer_revalidates_the_whole_part() {
+        let canonical = [
+            0x6f, 0x96, 0x19, 0xff, 0x8b, 0x86, 0xd0, 0x11, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
+            0x64, 0xff,
+        ];
+        assert_length_sensitive_retry(
+            i32::from(SQL_GUID),
+            value::Kind::Binary(canonical.to_vec()),
+            36,
+            40,
+            "6F9619FF-8B86-D011-B42D-00C04FC964FF",
+        );
+    }
+
+    #[test]
+    fn a_consumed_column_does_not_decode_the_cell_again() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(
+            text_result(i32::from(SQL_INTEGER)),
+            one_cell(value::Kind::Integer(1)),
+        );
+        let mut data = [0u8; 4];
+        let mut indicator: SQLLEN = 0;
+
+        // SAFETY: the fixed target is writable for its C type's size and the
+        // indicator is a live SQLLEN.
+        let code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_SLONG,
+                data.as_mut_ptr() as SQLPOINTER,
+                0,
+                &mut indicator,
+            )
+        };
+        assert_eq!(code, SQL_SUCCESS);
+
+        // The positioned cell becomes malformed after the column was consumed.
+        // The consumed check runs before the decode, so the answer stays
+        // SQL_NO_DATA rather than a malformed-cell HY000.
+        result_set.cursor.current.as_mut().expect("row").cells[0].value = None;
+
+        // SAFETY: as above; the consumed path returns before writing.
+        let code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_SLONG,
+                data.as_mut_ptr() as SQLPOINTER,
+                0,
+                &mut indicator,
+            )
+        };
+        assert_eq!(code, SQL_NO_DATA);
+    }
+
+    #[test]
+    fn a_consumed_null_column_does_not_decode_the_cell_again() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(
+            text_result(i32::from(SQL_INTEGER)),
+            Page {
+                rows: vec![Row {
+                    bookmark: 0,
+                    cells: vec![Cell {
+                        null: true,
+                        ..Default::default()
+                    }],
+                }],
+                has_more: false,
+                ..Default::default()
+            },
+        );
+        let mut data = [0u8; 4];
+        let mut indicator: SQLLEN = 0;
+
+        // SAFETY: the fixed target is writable for its C type's size and the
+        // indicator is a live SQLLEN.
+        let code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_SLONG,
+                data.as_mut_ptr() as SQLPOINTER,
+                0,
+                &mut indicator,
+            )
+        };
+        assert_eq!((code, indicator), (SQL_SUCCESS, SQL_NULL_DATA));
+
+        // The positioned NULL cell becomes a malformed non-NULL cell after
+        // consumption.
+        result_set.cursor.current.as_mut().expect("row").cells[0].null = false;
+
+        // SAFETY: as above; the consumed path returns before writing.
+        let code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_SLONG,
+                data.as_mut_ptr() as SQLPOINTER,
+                0,
+                &mut indicator,
+            )
+        };
+        assert_eq!(code, SQL_NO_DATA);
     }
 }

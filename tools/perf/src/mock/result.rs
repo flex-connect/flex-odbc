@@ -42,9 +42,9 @@ pub const LOB_ROW_BYTES: usize = 200_000;
 /// a byte-bounded run streams several pages.
 pub const LOB_ROWS: usize = 1_000;
 
-/// The P15 mixed-type fact query: one 500-row page of fourteen columns, each
+/// The P15 mixed-type fact query: one 500-row page of sixteen columns, each
 /// read with a non-default conversion target.
-pub const QUERY_CONVERT: &str = "select n * 1000003 + 7 as order_id, n * 7919 + 101 as invoice_id, n * 17 + 3 as quantity, mod(n - 1, 8) as warehouse_code, cast(n * 0.37 + 12.5 as decimal(12,2)) as unit_price, cast(n * 25000.19 + 0.99 as decimal(12,2)) as revenue, cast(null as integer) as promo_id, cast(date '2024-01-01' + (n - 1) * interval '1' day + (n + 510) * interval '1' minute as timestamp) as order_ts, date '2024-01-01' + n * interval '1' day as ship_date, time '06:00:00' + n * interval '1' second as delivery_time, status, country, category, notes from perf_convert";
+pub const QUERY_CONVERT: &str = "select n * 1000003 + 7 as order_id, n * 7919 + 101 as invoice_id, n * 17 + 3 as quantity, mod(n - 1, 8) as warehouse_code, cast(n * 0.37 + 12.5 as decimal(12,2)) as unit_price, cast(n * 25000.19 + 0.99 as decimal(12,2)) as revenue, cast(null as integer) as promo_id, cast(date '2024-01-01' + (n - 1) * interval '1' day + (n + 510) * interval '1' minute as timestamp) as order_ts, date '2024-01-01' + n * interval '1' day as ship_date, time '06:00:00' + n * interval '1' second as delivery_time, status, country, category, notes, cast(n as varbinary(8)) as payload, cast(n * 0.13 as decimal(12,2)) as tax from perf_convert";
 
 /// The Java/H2 sample's `QueryCatalog.Kind.CUSTOMER_IDS` query.
 pub const QUERY_CUSTOMERS_SMALL: &str = "select customer_id from customers order by customer_id";
@@ -227,6 +227,8 @@ pub fn result(query: &str) -> Option<ResultMeta> {
             column("country", SQL_VARCHAR, 2, 0),
             column("category", SQL_WVARCHAR, 16, 0),
             column("notes", SQL_VARCHAR, 64, 0),
+            column("payload", SQL_VARBINARY, 8, 0),
+            column("tax", SQL_DECIMAL, 12, 2),
         ],
         _ => return None,
     };
@@ -341,6 +343,8 @@ fn convert_row(index: u64) -> Option<Vec<Cell>> {
         text(countries[offset % countries.len()]),
         text(categories[offset % categories.len()]),
         text(&format!("note {n}")),
+        binary(&n.to_be_bytes()),
+        decimal(13 * n as i64, 2),
     ])
 }
 
@@ -832,7 +836,7 @@ mod tests {
     #[test]
     fn convert_result_shape() {
         let meta = result(QUERY_CONVERT).expect("the convert result");
-        let expected: [(&str, i32, u64, i32, bool); 14] = [
+        let expected: [(&str, i32, u64, i32, bool); 16] = [
             ("order_id", -5, 19, 0, false),
             ("invoice_id", -5, 19, 0, false),
             ("quantity", 4, 10, 0, false),
@@ -847,6 +851,8 @@ mod tests {
             ("country", 12, 2, 0, false),
             ("category", -9, 16, 0, false),
             ("notes", 12, 64, 0, false),
+            ("payload", -3, 8, 0, false),
+            ("tax", 3, 12, 2, false),
         ];
         assert_eq!(meta.columns.len(), expected.len());
         for (column, (name, type_code, column_size, decimal_digits, nullable)) in
@@ -892,7 +898,7 @@ mod tests {
 
     fn assert_convert_row(index: u64, anchors: ConvertAnchors) {
         let row = row(QUERY_CONVERT, index).expect("a convert row");
-        assert_eq!(row.cells.len(), 14, "row {index} has fourteen cells");
+        assert_eq!(row.cells.len(), 16, "row {index} has sixteen cells");
 
         for (column, expected) in anchors.integers.iter().enumerate() {
             match kind(&row, column) {

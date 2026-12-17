@@ -35,8 +35,8 @@ use crate::report::PhaseSamples;
 /// SDK's FFI module.
 const SQL_DIAG_SQLSTATE: SQLSMALLINT = 4;
 
-/// The 25 local phase names, in report order.
-pub const PHASES: [&str; 25] = [
+/// The 26 local phase names, in report order.
+pub const PHASES: [&str; 26] = [
     "local.getdata.char",
     "local.getdata.wchar",
     "local.getdata.sint8",
@@ -54,6 +54,7 @@ pub const PHASES: [&str; 25] = [
     "local.getdata.time",
     "local.getdata.timestamp",
     "local.getdata.char_parts",
+    "local.getdata.char_parts_probe",
     "local.bindcol.fetch",
     "local.descriptor.get",
     "local.descriptor.set",
@@ -189,6 +190,7 @@ impl Fixture {
             phases.push(self.phase_getdata(spec, iterations, warmup));
         }
         phases.push(self.phase_char_parts(iterations, warmup));
+        phases.push(self.phase_char_parts_probe(iterations, warmup));
         phases.push(self.phase_bindcol_fetch(iterations, warmup));
         phases.push(self.phase_descriptor_get(iterations, warmup));
         phases.push(self.phase_descriptor_set(iterations, warmup));
@@ -285,6 +287,67 @@ impl Fixture {
         );
         PhaseSamples {
             name: "local.getdata.char_parts",
+            samples,
+        }
+    }
+
+    /// Probe the 300-byte character cell with an 8-byte buffer, then continue
+    /// it once with a 512-byte buffer. The changed `BufferLength` must serve
+    /// the cached bytes rather than re-decode the cell.
+    fn phase_char_parts_probe(&self, iterations: usize, warmup: usize) -> PhaseSamples {
+        let statement = PhaseStmt::new(self);
+        let mut state = CharPartsProbeState::default();
+        let samples = measure(
+            iterations,
+            warmup,
+            &mut state,
+            |_| {
+                statement.reinstall(self);
+                for row in 0..4 {
+                    assert_eq!(fetch(statement.handle), SQL_SUCCESS, "position row {row}");
+                }
+            },
+            |state| {
+                let probe = get_data(
+                    statement.handle,
+                    1,
+                    SQL_C_CHAR,
+                    state.buffer.as_mut_ptr().cast(),
+                    8,
+                    &mut state.probe_indicator,
+                );
+                state.first_part.copy_from_slice(&state.buffer[..7]);
+                let continuation = get_data(
+                    statement.handle,
+                    1,
+                    SQL_C_CHAR,
+                    state.buffer.as_mut_ptr().cast(),
+                    512,
+                    &mut state.continuation_indicator,
+                );
+                let first_matches = state.first_part.iter().all(|byte| *byte == b'x');
+                let second_matches = state.buffer[..293].iter().all(|byte| *byte == b'x');
+                (
+                    probe,
+                    continuation,
+                    state.probe_indicator,
+                    state.continuation_indicator,
+                    first_matches && second_matches,
+                )
+            },
+            |result| {
+                assert_eq!(result.0, SQL_SUCCESS_WITH_INFO, "the probe part warns");
+                assert_eq!(result.1, SQL_SUCCESS, "the larger continuation succeeds");
+                assert_eq!(result.2, 300, "the probe indicator is the full length");
+                assert_eq!(
+                    result.3, 293,
+                    "the continuation indicator is the remaining length"
+                );
+                assert!(result.4, "the two parts reassemble the value");
+            },
+        );
+        PhaseSamples {
+            name: "local.getdata.char_parts_probe",
             samples,
         }
     }
@@ -782,6 +845,24 @@ impl GetDataState {
 struct CharPartsState {
     buffer: [u8; 8],
     indicator: SQLLEN,
+}
+
+struct CharPartsProbeState {
+    buffer: [u8; 512],
+    first_part: [u8; 7],
+    probe_indicator: SQLLEN,
+    continuation_indicator: SQLLEN,
+}
+
+impl Default for CharPartsProbeState {
+    fn default() -> Self {
+        Self {
+            buffer: [0; 512],
+            first_part: [0; 7],
+            probe_indicator: 0,
+            continuation_indicator: 0,
+        }
+    }
 }
 
 struct DescribeState {

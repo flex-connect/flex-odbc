@@ -641,7 +641,19 @@ fn driver_version() -> String {
 }
 
 /// Ask the sidecar for a backend-specific value (`DBMS name/version`).
+///
+/// The value cannot change for a connection, so the first successful reply is
+/// cached on the `Connection` and later calls reuse it without a request. A
+/// failed call caches nothing, and disconnect clears the cache.
 fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoError> {
+    let cached = match info_type {
+        SQL_DBMS_NAME => dbc.cached_dbms_name(),
+        SQL_DBMS_VER => dbc.cached_dbms_version(),
+        _ => None,
+    };
+    if let Some(text) = cached {
+        return Ok(InfoValue::Text(text));
+    }
     let env = handles::get_env(dbc.env).ok_or(InfoError::NoEnvironment)?;
     match env.request_with_refresh(
         dbc,
@@ -654,7 +666,14 @@ fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoE
         dbc.attributes.connection_timeout(),
     ) {
         Ok(response::Body::GetInfo(reply)) if reply.success => match reply.value {
-            Some(get_info_response::Value::Text(text)) => Ok(InfoValue::Text(text)),
+            Some(get_info_response::Value::Text(text)) => {
+                match info_type {
+                    SQL_DBMS_NAME => dbc.cache_dbms_name(&text),
+                    SQL_DBMS_VER => dbc.cache_dbms_version(&text),
+                    _ => {}
+                }
+                Ok(InfoValue::Text(text))
+            }
             // Both values the host forwards are character strings; a numeric
             // value is a protocol mismatch.
             Some(get_info_response::Value::Number(_)) | None => Err(InfoError::Malformed),

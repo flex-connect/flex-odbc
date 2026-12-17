@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use flex_odbc_proto::Diagnostic;
 
+use crate::error::bound_diagnostic_message;
 use crate::odbc::{SQL_ERROR, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLRETURN};
 
 /// Upper bound on retained records, matching the ODBC minimum guaranteed depth.
@@ -105,9 +106,10 @@ impl DiagSink {
     pub fn set(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
         let mut state = self.lock();
         state.records.clear();
-        state
-            .records
-            .push_back(DiagRecord::new(sql_state, native_error, message));
+        push_bounded(
+            &mut state.records,
+            DiagRecord::new(sql_state, native_error, message),
+        );
         state.last_return_code = SQL_ERROR;
     }
 
@@ -116,9 +118,10 @@ impl DiagSink {
     pub fn set_warning(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
         let mut state = self.lock();
         state.records.clear();
-        state
-            .records
-            .push_back(DiagRecord::new(sql_state, native_error, message));
+        push_bounded(
+            &mut state.records,
+            DiagRecord::new(sql_state, native_error, message),
+        );
         state.last_return_code = SQL_SUCCESS_WITH_INFO;
     }
 
@@ -190,7 +193,14 @@ impl DiagSink {
 
     /// Snapshot of the current records, oldest first.
     pub fn records(&self) -> Vec<DiagRecord> {
-        self.lock().records.iter().cloned().collect()
+        (0..self.len())
+            .filter_map(|index| self.record(index))
+            .collect()
+    }
+
+    /// Copy record `index` (0-based, oldest first) without copying the others.
+    pub fn record(&self, index: usize) -> Option<DiagRecord> {
+        self.lock().records.get(index).cloned()
     }
 
     pub fn len(&self) -> usize {
@@ -209,7 +219,11 @@ impl Default for DiagSink {
 }
 
 /// Append one record, evicting the oldest when the list is full.
-fn push_bounded(records: &mut VecDeque<DiagRecord>, record: DiagRecord) {
+///
+/// The message is bounded and sanitized here so every entry point (`set`,
+/// `set_warning`, `push`, `set_reply`, and `push_reply`) stores the same shape.
+fn push_bounded(records: &mut VecDeque<DiagRecord>, mut record: DiagRecord) {
+    record.message = bound_diagnostic_message(&record.message);
     if records.len() == MAX_RECORDS {
         records.pop_front();
     }
@@ -362,5 +376,78 @@ mod tests {
         assert_eq!(records[1].message, "record 2");
         assert_eq!(records[2].message, "record 3");
         assert_eq!(sink.last_return_code(), SQL_SUCCESS_WITH_INFO);
+    }
+
+    const MESSAGE_LIMIT: usize = 4 * 1024;
+
+    #[test]
+    fn oversized_message_is_truncated_to_4_kib() {
+        let sink = DiagSink::new();
+        sink.set("HY000", 0, "x".repeat(10_000));
+        let message = sink.records()[0].message.clone();
+        assert!(
+            message.len() <= MESSAGE_LIMIT,
+            "the diagnostic message is bounded to 4 KiB"
+        );
+        assert!(message.chars().all(|character| character == 'x'));
+    }
+
+    #[test]
+    fn truncation_keeps_a_whole_character() {
+        let sink = DiagSink::new();
+        // 4095 ASCII bytes, then a two-byte character that straddles the limit.
+        let message = format!("{}é{}", "a".repeat(4095), "b".repeat(10));
+        sink.set("HY000", 0, message);
+        let stored = sink.records()[0].message.clone();
+        assert!(stored.len() <= MESSAGE_LIMIT);
+        assert_eq!(stored, "a".repeat(4095), "the split character is dropped");
+    }
+
+    #[test]
+    fn control_characters_are_stripped_but_newline_and_tab_survive() {
+        let sink = DiagSink::new();
+        sink.set("HY000", 0, "a\u{0}b\u{1}c\rd\te\nf\u{7f}g");
+        assert_eq!(sink.records()[0].message, "abcd\te\nfg");
+    }
+
+    #[test]
+    fn a_normal_message_is_unchanged() {
+        let sink = DiagSink::new();
+        sink.set("HY000", 0, "a normal message");
+        assert_eq!(sink.records()[0].message, "a normal message");
+
+        sink.push("01004", 0, "String data, right truncated");
+        assert_eq!(sink.records()[1].message, "String data, right truncated");
+    }
+
+    #[test]
+    fn reply_diagnostics_are_bounded_and_sanitized() {
+        let sink = DiagSink::new();
+        let mut diagnostic = reply_diagnostic(1);
+        diagnostic.message = format!("{}\u{1}", "y".repeat(10_000));
+        sink.set_reply(
+            &[diagnostic.clone()],
+            DiagRecord::new("HY000", 0, "fallback"),
+            SQL_ERROR,
+        );
+        let stored = sink.records()[0].message.clone();
+        assert!(stored.len() <= MESSAGE_LIMIT);
+        assert!(stored.chars().all(|character| character == 'y'));
+
+        let sink = DiagSink::new();
+        sink.push_reply(&[diagnostic], DiagRecord::new("HY000", 0, "fallback"));
+        let stored = sink.records()[0].message.clone();
+        assert!(stored.len() <= MESSAGE_LIMIT);
+        assert!(stored.chars().all(|character| character == 'y'));
+    }
+
+    #[test]
+    fn record_returns_one_record_by_index() {
+        let sink = DiagSink::new();
+        sink.set("HY000", 1, "first");
+        sink.push("08001", 2, "second");
+        assert_eq!(sink.record(0).expect("first").state_str(), "HY000");
+        assert_eq!(sink.record(1).expect("second").message, "second");
+        assert!(sink.record(2).is_none());
     }
 }

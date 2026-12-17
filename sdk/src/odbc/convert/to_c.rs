@@ -72,6 +72,11 @@ pub struct Conversion {
     pub data: TargetData,
     /// A conversion warning (`01S07`) that accompanies `SQL_SUCCESS_WITH_INFO`.
     pub warning: Option<&'static str>,
+    /// A character conversion whose encoding does not depend on `BufferLength`,
+    /// so a part-read continuation at a changed length can slice the cached
+    /// bytes. False for every other conversion, including the length-sensitive
+    /// whole-part character categories (numeric, bit, temporal, GUID).
+    pub length_independent: bool,
 }
 
 /// Convert a decoded SQL value to the C target the application requested.
@@ -213,11 +218,13 @@ fn convert_binary(
             return Ok(Conversion {
                 data: TargetData::Binary(guid.to_vec()),
                 warning: None,
+                length_independent: false,
             });
         }
         return Ok(Conversion {
             data: TargetData::Binary(bytes.clone()),
             warning: None,
+            length_independent: false,
         });
     }
 
@@ -231,6 +238,7 @@ fn convert_binary(
         return Ok(Conversion {
             data: TargetData::Binary(bytes),
             warning: None,
+            length_independent: false,
         });
     }
 
@@ -343,6 +351,7 @@ fn bounded_binary(
     Ok(Conversion {
         data: TargetData::Binary(bytes),
         warning,
+        length_independent: false,
     })
 }
 
@@ -364,6 +373,7 @@ fn convert_guid(value: &SqlValue, column: &Column) -> Result<Conversion, Convert
     Ok(Conversion {
         data: TargetData::Fixed(guid.to_vec()),
         warning: None,
+        length_independent: false,
     })
 }
 
@@ -498,6 +508,9 @@ fn convert_character(
     Ok(Conversion {
         data,
         warning: None,
+        // Only a character source's encoding is independent of `BufferLength`;
+        // every whole-part category above validated against it.
+        length_independent: source == CharacterSource::Character,
     })
 }
 

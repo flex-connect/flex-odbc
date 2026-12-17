@@ -724,6 +724,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                     env.connection_disconnected();
                 }
                 dbc.clear_refresh_context();
+                dbc.clear_dbms_cache();
                 handles::free_statements(dbc_id);
                 handles::free_descriptors(dbc_id);
                 handle_operation_ref(&dbc.diags, &operation)
@@ -736,6 +737,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                         env.connection_disconnected();
                     }
                     dbc.clear_refresh_context();
+                    dbc.clear_dbms_cache();
                     handles::free_statements(dbc_id);
                     handles::free_descriptors(dbc_id);
                 }
@@ -781,6 +783,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                     env.connection_disconnected();
                 }
                 dbc.clear_refresh_context();
+                dbc.clear_dbms_cache();
                 handles::free_statements(dbc_id);
                 handles::free_descriptors(dbc_id);
                 SQL_ERROR

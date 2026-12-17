@@ -59,11 +59,10 @@ pub unsafe extern "system" fn SQLGetDiagRec(
     guard_with_handle(handle_type, handle, || {
         let Some(return_code) = with_diags(handle_type, handle, |object| {
             let diags = object.diags();
-            let records = diags.records();
             if rec_number < 1 {
                 return SQL_ERROR;
             }
-            let Some(record) = records.get((rec_number - 1) as usize) else {
+            let Some(record) = diags.record((rec_number - 1) as usize) else {
                 return SQL_NO_DATA;
             };
 
@@ -109,11 +108,10 @@ pub unsafe extern "system" fn SQLGetDiagRecW(
     guard_with_handle(handle_type, handle, || {
         let Some(return_code) = with_diags(handle_type, handle, |object| {
             let diags = object.diags();
-            let records = diags.records();
             if rec_number < 1 {
                 return SQL_ERROR;
             }
-            let Some(record) = records.get((rec_number - 1) as usize) else {
+            let Some(record) = diags.record((rec_number - 1) as usize) else {
                 return SQL_NO_DATA;
             };
 
@@ -155,7 +153,6 @@ pub unsafe extern "system" fn SQLGetDiagField(
     guard_with_handle(handle_type, handle, || {
         let Some(return_code) = with_diags(handle_type, handle, |object| {
             let diags = object.diags();
-            let records = diags.records();
 
             // SAFETY: `diag_info` is interpreted according to the requested
             // diagnostic field; the Driver Manager guarantees a matching type
@@ -166,7 +163,7 @@ pub unsafe extern "system" fn SQLGetDiagField(
                         let Some(count) = diag_info.cast::<SQLINTEGER>().as_mut() else {
                             return SQL_ERROR;
                         };
-                        *count = i32::try_from(records.len()).unwrap_or(i32::MAX);
+                        *count = i32::try_from(diags.len()).unwrap_or(i32::MAX);
                         SQL_SUCCESS
                     }
                     SQL_DIAG_RETURNCODE => {
@@ -190,7 +187,7 @@ pub unsafe extern "system" fn SQLGetDiagField(
                         if rec_number < 1 {
                             return SQL_ERROR;
                         }
-                        let Some(record) = records.get((rec_number - 1) as usize) else {
+                        let Some(record) = diags.record((rec_number - 1) as usize) else {
                             return SQL_NO_DATA;
                         };
                         match diag_identifier {
@@ -241,7 +238,7 @@ pub unsafe extern "system" fn SQLGetDiagField(
                                 )
                             }
                             SQL_DIAG_CLASS_ORIGIN => {
-                                let origin = encode_ansi(class_origin(record));
+                                let origin = encode_ansi(class_origin(&record));
                                 write_bytes(
                                     diag_info.cast::<SQLCHAR>(),
                                     buffer_length,
@@ -296,7 +293,6 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
     guard_with_handle(handle_type, handle, || {
         let Some(return_code) = with_diags(handle_type, handle, |object| {
             let diags = object.diags();
-            let records = diags.records();
 
             // SAFETY: `diag_info` is interpreted according to the requested
             // diagnostic field; the Driver Manager guarantees a matching type
@@ -307,7 +303,7 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
                         let Some(count) = diag_info.cast::<SQLINTEGER>().as_mut() else {
                             return SQL_ERROR;
                         };
-                        *count = i32::try_from(records.len()).unwrap_or(i32::MAX);
+                        *count = i32::try_from(diags.len()).unwrap_or(i32::MAX);
                         SQL_SUCCESS
                     }
                     SQL_DIAG_RETURNCODE => {
@@ -331,7 +327,7 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
                         if rec_number < 1 {
                             return SQL_ERROR;
                         }
-                        let Some(record) = records.get((rec_number - 1) as usize) else {
+                        let Some(record) = diags.record((rec_number - 1) as usize) else {
                             return SQL_NO_DATA;
                         };
                         match diag_identifier {
@@ -366,7 +362,7 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
                             SQL_DIAG_CLASS_ORIGIN => write_wide_output_string_bytes(
                                 diag_info.cast::<SQLWCHAR>(),
                                 buffer_length,
-                                class_origin(record),
+                                class_origin(&record),
                                 string_length,
                             ),
                             SQL_DIAG_ROW_NUMBER => {

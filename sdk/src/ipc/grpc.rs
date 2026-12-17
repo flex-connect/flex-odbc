@@ -36,7 +36,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroize;
 
-use crate::error::{ConfigError, IpcError, SidecarError};
+use crate::error::{ConfigError, IpcError, SidecarError, bound_diagnostic_message};
 use crate::ipc::{
     PROTOCOL_VERSION, SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport,
 };
@@ -563,16 +563,23 @@ fn map_status(status: Status, request_id: u64) -> IpcError {
         Code::Internal if status.message() == HANDLER_PANIC_MESSAGE => {
             server_failure(status, request_id)
         }
-        code => IpcError::Protocol(format!("gRPC {:?}: {}", code, status.message())),
+        code => IpcError::Protocol(format!(
+            "gRPC {:?}: {}",
+            code,
+            bound_diagnostic_message(status.message())
+        )),
     }
 }
 
 /// Wrap a status the peer reported for one request.
+///
+/// The peer controls the message text, so it is bounded and stripped of control
+/// characters before it reaches a diagnostic.
 fn server_failure(status: Status, request_id: u64) -> IpcError {
     IpcError::Server {
         request_id,
         code: format!("{:?}", status.code()),
-        message: status.message().to_owned(),
+        message: bound_diagnostic_message(status.message()),
     }
 }
 
@@ -1541,6 +1548,27 @@ mod tests {
             .request(2, connect_body(7), Some(WAIT))
             .expect("the next request round-trips");
         wait_for_live(&server, 1);
+    }
+
+    #[test]
+    fn server_failure_bounds_and_sanitizes_the_message() {
+        let message = format!("{}\u{1}", "z".repeat(10_000));
+        let error = server_failure(Status::internal(message), 9);
+        match error {
+            IpcError::Server {
+                request_id,
+                message,
+                ..
+            } => {
+                assert_eq!(request_id, 9);
+                assert!(
+                    message.len() <= 4 * 1024,
+                    "the server failure message is bounded to 4 KiB"
+                );
+                assert!(message.chars().all(|character| character == 'z'));
+            }
+            other => panic!("expected a server failure, got {other:?}"),
+        }
     }
 
     #[test]
