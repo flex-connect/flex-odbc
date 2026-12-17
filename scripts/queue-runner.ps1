@@ -1394,12 +1394,12 @@ function Get-MaxAttempts($queue) {
 
 function Get-TaskTimeout($queue) {
     if ($queue.PSObject.Properties['task_timeout_minutes'] -and $queue.task_timeout_minutes) { return [int]$queue.task_timeout_minutes }
-    return 90
+    return 150
 }
 
 function Get-StageTimeout($queue) {
     if ($queue.PSObject.Properties['stage_timeout_minutes'] -and $queue.stage_timeout_minutes) { return [int]$queue.stage_timeout_minutes }
-    return 40
+    return 60
 }
 
 function Get-CheckWaitMinutes($queue) {
@@ -1417,7 +1417,7 @@ function Get-ConflictRepairAttempts($queue) {
 }
 
 function Get-LeaseMinutes($queue) {
-    if ($queue.PSObject.Properties['lease_minutes'] -and $queue.lease_minutes) { [int]$queue.lease_minutes } else { 120 }
+    if ($queue.PSObject.Properties['lease_minutes'] -and $queue.lease_minutes) { [int]$queue.lease_minutes } else { 180 }
 }
 
 function ConvertTo-UtcDateTime($value) {

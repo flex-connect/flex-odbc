@@ -334,8 +334,8 @@ other lane only if the file sets are disjoint.
 
 Bounded autonomy is part of the design:
 
-- a task is killed after `task_timeout_minutes` (default 90);
-- a stage with no checkpoint for `stage_timeout_minutes` (default 40) is killed
+- a task is killed after `task_timeout_minutes` (default 150);
+- a stage with no checkpoint for `stage_timeout_minutes` (default 60) is killed
   and retried;
 - each architect runs in a Windows Job Object created with
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; closing the handle on timeout or normal
