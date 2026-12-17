@@ -136,7 +136,8 @@ a reviewed pull request, and direct commits to `main` stay forbidden.
 - Per push: `--local` and `--target mock --dll`.
 - Nightly: `--target mock --dm --dsn <name>` and `--target sidecar
   --sidecar "java -jar ..." --dm --dsn <name>`, in the non-required
-  `Performance benchmark (nightly)` job. `scripts/perf.ps1 -Dm -Provision`
+  `Performance benchmark (nightly)` job in
+  `.github/workflows/perf-benchmark.yml`. `scripts/perf.ps1 -Dm -Provision`
   provisions a throwaway driver and DSN, runs both, and removes exactly what it
   created.
 - On demand: the full matrix and comparison report.
@@ -237,10 +238,10 @@ nightly job in §5 and the "DM numbers are not gated" rule in §4.
   uniformly, leaves the ratios unchanged. Catching it needs a calibration
   phase that does not run through the driver; that is a recorded follow-up,
   and the absolute per-phase deltas stay in the report for a human to read.
-- Baselines are captured from a `workflow_dispatch` run of the same job
-  (`perf=true`, `perf_compare=false`) and committed through a reviewed pull
-  request. `perf_compare=true` runs the enforced path on demand, so a baseline
-  refresh can be validated before it lands.
+- Baselines are captured from a `workflow_dispatch` run of the same job in
+  `.github/workflows/perf-benchmark.yml` (`perf_compare=false`) and committed
+  through a reviewed pull request. `perf_compare=true` runs the enforced path
+  on demand, so a baseline refresh can be validated before it lands.
 - Failure notification needs no workflow code: GitHub sends scheduled-workflow
   notifications to the user who last modified the cron lines, at that account's
   notification email. A workflow-sent mail would need an Actions allowlist

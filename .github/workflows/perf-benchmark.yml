@@ -1,0 +1,141 @@
+name: Performance benchmark
+
+# GitHub names a run after the head commit message by default, so every
+# workflow on the same commit shows the same title in the Actions list.
+# Prefix the workflow's own name, then the branch.
+run-name: "Performance benchmark · ${{ github.ref_name }}"
+
+# The nightly performance gate (ADR 0016 §4/§5): it compares against the
+# checked-in machine-tagged baselines, normalized by each run's env.parallel
+# phase so the pool's mixed CPU models do not read as regressions, fails on a
+# regression, and fails when the runner's machine tag does not match, so a
+# stale baseline can never silently skip the comparison. Each run uses 200
+# iterations so the gated p95 rests on 190 of 200 samples rather than the
+# second-highest of 30; the scan phases ignore --iterations and keep their
+# page-level samples. A failed scheduled run notifies the user who last
+# modified the cron lines through GitHub's notification email; no mail action
+# or SMTP secret is involved.
+on:
+  schedule:
+    - cron: "47 3 * * *"
+  # On demand: run the benchmark without waiting for the nightly cron, to
+  # capture or refresh its baseline. The nightly cron enforces the checked-in
+  # baseline; a manual run enforces it only with perf_compare.
+  workflow_dispatch:
+    inputs:
+      perf_compare:
+        description: Compare against the checked-in baselines and enforce
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # A scheduled run must not be cancelled by a manual dispatch.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # CI builds are cold or cache-restored; incremental artifacts only inflate
+  # the shared Cargo cache and slow its save and restore.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  perf_dm_nightly:
+    name: Performance benchmark (nightly)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+
+      - name: Assert elevated runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+              throw "the performance benchmark job requires an elevated runner to register the driver in HKLM"
+          }
+
+      # The registered driver must carry the ADR 0008 decision 11 trust seam.
+      - name: Build test DLL
+        run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
+
+      - name: Build the performance benchmark
+        run: cargo build -p flex-odbc-perf
+
+      - name: Install Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Build the Java sidecar
+        run: mvn -B -q -f samples/java-sample/pom.xml package -DskipTests
+
+      - name: Benchmark the mock target over the Driver Manager
+        shell: pwsh
+        env:
+          # The nightly cron enforces the checked-in baseline; a manual run
+          # enforces it only with perf_compare, so the same job can capture a
+          # fresh report for a baseline refresh.
+          PERF_ENFORCE: ${{ github.event_name == 'schedule' || inputs.perf_compare }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path target\perf | Out-Null
+          $compare = @()
+          if ($env:PERF_ENFORCE -eq 'true') {
+              $compare = @('-Compare', 'tools\perf\baselines\mock-dm.json', '-Enforce', '-RequireMatch')
+          }
+          & pwsh -NoProfile -File .\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Iterations 200 -Out target\perf\mock-dm.json @compare 2>&1 |
+              Tee-Object -FilePath target\perf\mock-dm.log
+          if ($LASTEXITCODE -ne 0) {
+              $why = switch ($LASTEXITCODE) {
+                  3 { "a performance regression against tools/perf/baselines/mock-dm.json" }
+                  4 { "the runner's machine tag does not match tools/perf/baselines/mock-dm.json; refresh it" }
+                  default { "exit $LASTEXITCODE" }
+              }
+              throw "the mock performance run failed: $why"
+          }
+
+      - name: Benchmark the Java/H2 target over the Driver Manager
+        shell: pwsh
+        env:
+          PERF_ENFORCE: ${{ github.event_name == 'schedule' || inputs.perf_compare }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path target\perf | Out-Null
+          $compare = @()
+          if ($env:PERF_ENFORCE -eq 'true') {
+              $compare = @('-Compare', 'tools\perf\baselines\java-h2-dm.json', '-Enforce', '-RequireMatch')
+          }
+          & pwsh -NoProfile -File .\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup -Iterations 200 -Out target\perf\java-h2-dm.json @compare 2>&1 |
+              Tee-Object -FilePath target\perf\java-h2-dm.log
+          if ($LASTEXITCODE -ne 0) {
+              $why = switch ($LASTEXITCODE) {
+                  3 { "a performance regression against tools/perf/baselines/java-h2-dm.json" }
+                  4 { "the runner's machine tag does not match tools/perf/baselines/java-h2-dm.json; refresh it" }
+                  default { "exit $LASTEXITCODE" }
+              }
+              throw "the Java/H2 performance run failed: $why"
+          }
+
+      - name: Upload the performance reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: perf-dm-reports
+          path: |
+            target/perf/mock-dm.json
+            target/perf/java-h2-dm.json
+            target/perf/*-dm.log
+          if-no-files-found: warn
