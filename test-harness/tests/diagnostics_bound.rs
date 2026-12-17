@@ -41,9 +41,9 @@ fn diagnostics_bound() {
     assert_eq!(exec_direct(stmt, Some(fail.as_mut_slice()), NTS), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "the oversized message");
 
-    // Read the stored message with a buffer larger than the bound. Today the
-    // message is 10,000 bytes, so this truncates with 01004 and reports 10,000;
-    // after the bound it fits, returns SQL_SUCCESS, and reports 4,096.
+    // Read the stored message with a buffer larger than the bound. The stored
+    // message is bounded to 4 KiB, so this returns SQL_SUCCESS and reports
+    // 4,096.
     let mut state = [0u8; 6];
     let mut native_error: SQLINTEGER = 0;
     let mut message = vec![0u8; 8192];

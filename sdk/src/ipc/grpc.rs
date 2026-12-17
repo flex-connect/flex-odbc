@@ -563,7 +563,11 @@ fn map_status(status: Status, request_id: u64) -> IpcError {
         Code::Internal if status.message() == HANDLER_PANIC_MESSAGE => {
             server_failure(status, request_id)
         }
-        code => IpcError::Protocol(format!("gRPC {:?}: {}", code, status.message())),
+        code => IpcError::Protocol(format!(
+            "gRPC {:?}: {}",
+            code,
+            bound_diagnostic_message(status.message())
+        )),
     }
 }
 

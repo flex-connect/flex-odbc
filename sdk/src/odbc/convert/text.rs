@@ -607,8 +607,8 @@ mod tests {
 
     #[test]
     fn decimal_text_allocates_o1_per_cell() {
-        // The padded cases (`digits.len() <= scale`) are the ones that allocate
-        // several intermediates today.
+        // The padded cases (`digits.len() <= scale`) exercise the zero-fill
+        // branch.
         for (unscaled, scale) in [(5i128, 2i32), (0, 2), (-1234, 2), (12345, 0)] {
             let (text, allocations) = alloc_counter::count_allocations(|| {
                 render_decimal(unscaled, scale).expect("decimal")

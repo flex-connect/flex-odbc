@@ -3562,14 +3562,15 @@ unsafe fn fetch_static(
     contract: FetchContract,
 ) -> SQLRETURN {
     let ard = stmt.effective_ard();
-    let rowset_size = usize::try_from(ard.array_size()).unwrap_or(1).max(1);
+    let header = ard.header_snapshot();
+    let rowset_size = usize::try_from(header.array_size).unwrap_or(1).max(1);
     let status_pointer = contract.row_status_pointer(stmt);
     let rows_fetched_pointer = contract.row_count_pointer(stmt);
     let bindings = ard.bound_columns();
     // A record-0 pointer stored while bookmarks were off is not an active
     // fetch binding (ADR 0010 decision 14).
     let bookmark_binding = ard.bookmark_binding(stmt.attributes.bookmark_mode());
-    let bind_type = ard.bind_type();
+    let bind_type = header.bind_type;
     // `SQL_RD_OFF` positions without retrieving data, so no bound buffer (and
     // not even the bind-offset cell) is read or written.
     let retrieve_data = stmt.attributes.retrieve_data();
@@ -3577,7 +3578,7 @@ unsafe fn fetch_static(
         0
     } else {
         // SAFETY: in row-wise mode the application owns the offset cell.
-        unsafe { result_set::bind_offset(bind_type, ard.bind_offset_ptr()) }
+        unsafe { result_set::bind_offset(bind_type, header.bind_offset_ptr) }
     };
 
     // Resolve the new rowset start from the positioned state.
