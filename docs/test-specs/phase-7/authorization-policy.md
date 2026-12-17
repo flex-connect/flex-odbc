@@ -70,7 +70,9 @@ The policy is consulted after transport authentication and before the applicatio
 
 | Governed | Exempt (always dispatched) |
 |---|---|
-| `connect`, `prepare`, `execute`, `exec_direct`, `fetch`, `get_info`, `get_tables`, `get_columns`, `get_primary_keys`, `get_foreign_keys`, `get_statistics`, `get_procedures`, `get_procedure_columns`, `get_table_privileges`, `get_column_privileges`, `get_special_columns`, `describe_param`, `set_attribute`, `get_attribute`, `refresh_auth` | `hello`, `alloc_env`, `free_env`, `set_env_attr`, `alloc_connect`, `disconnect`, `free_connect`, `free_stmt`, `free_cursor`, `auth_config`, `cancel` |
+| `connect`, `prepare`, `execute`, `exec_direct`, `fetch`, `get_info`, `get_tables`, `get_columns`, `get_primary_keys`, `get_foreign_keys`, `get_statistics`, `get_procedures`, `get_procedure_columns`, `get_table_privileges`, `get_column_privileges`, `get_special_columns`, `describe_param`, `set_attribute`, `get_attribute`, `refresh_auth`, `set_pos`, `more_results`, `enumerate` | `hello`, `alloc_env`, `free_env`, `set_env_attr`, `alloc_connect`, `disconnect`, `free_connect`, `free_stmt`, `free_cursor`, `auth_config`, `cancel` |
+
+The classification is exhaustive: every `Request` body variant is governed or exempt, with no catch-all arm, so a new variant is a compile error until it is classified. With a policy configured, a request whose body is unset (or otherwise unclassified) is rejected with gRPC `InvalidArgument` before the handler and writes no audit line; without a policy it dispatches as before.
 
 No policy: every governed request is allowed and no audit line is written (pre-authorization behavior). `cancel` is exempt, so a deny cannot strand a session; lifecycle and teardown always run.
 
@@ -80,11 +82,12 @@ A deny is an ordinary `Response` (never a gRPC `Status`), echoes `request_id`, s
 
 | Reply family | Entries | Required body |
 |---|---|---|
-| `OperationResponse` | `connect`, `prepare`, `execute`, `exec_direct`, `fetch`, all catalog | `success=false`, `status=OPERATION_STATUS_ERROR`, `sql_state="42000"`, fixed `error_message`; no result/page/ids |
+| `OperationResponse` | `connect`, `prepare`, `execute`, `exec_direct`, `fetch`, all catalog, `set_pos`, `more_results` | `success=false`, `status=OPERATION_STATUS_ERROR`, `sql_state="42000"`, fixed `error_message`; no result/page/ids |
 | `GetInfoResponse` | `get_info` | `success=false`, `sql_state="42000"`, fixed `error_message`, no `value` |
 | `DescribeParamResponse` | `describe_param` | `success=false`, `sql_state="42000"`, fixed `error_message`, no `parameter` |
 | `AttributeResponse` | `set_attribute`, `get_attribute` | `success=false`, `status=OPERATION_STATUS_ERROR`, `sql_state="42000"`, fixed `error_message`, no `value` |
 | `RefreshAuthResponse` | `refresh_auth` | `success=false`, `sql_state="42000"`, fixed `error_message` (no `status` field) |
+| `EnumerateResponse` | `enumerate` | `supported=true`, `success=false`, `sql_state="42000"`, fixed `error_message`, no names |
 
 The session stays usable after a deny: no in-flight id is registered, no statement/cursor slot is consumed, and the next allowed governed call succeeds.
 
@@ -112,13 +115,18 @@ Rust tests live in `#[cfg(test)] mod tests` in `crates/flex-odbc-server/src/test
 | Deny `describe_param` -> `DescribeParamResponse` 42000 | `policy_deny_describe_param_returns_42000_describe_param_reply` | `PolicyDenyDescribeParamReturns42000DescribeParamReply` | `policyDenyDescribeParamReturns42000DescribeParamReply` |
 | Deny `set_attribute` -> `AttributeResponse` 42000 | `policy_deny_set_attribute_returns_42000_attribute_reply` | `PolicyDenySetAttributeReturns42000AttributeReply` | `policyDenySetAttributeReturns42000AttributeReply` |
 | Deny `refresh_auth` -> `RefreshAuthResponse` 42000 | `policy_deny_refresh_auth_returns_42000_refresh_auth_reply` | `PolicyDenyRefreshAuthReturns42000RefreshAuthReply` | `policyDenyRefreshAuthReturns42000RefreshAuthReply` |
+| Deny `set_pos` -> `OperationResponse` 42000 | `policy_denies_set_pos_with_42000` | `PolicyDeniesSetPosWith42000` | `policyDeniesSetPosWith42000` |
+| Deny `more_results` -> `OperationResponse` 42000 | `policy_denies_more_results_with_42000` | `PolicyDeniesMoreResultsWith42000` | `policyDeniesMoreResultsWith42000` |
+| Deny `enumerate` -> `EnumerateResponse` 42000 | `policy_denies_enumerate_with_42000` | `PolicyDeniesEnumerateWith42000` | `policyDeniesEnumerateWith42000` |
+| Policy configured, body unset -> `InvalidArgument` | `policy_rejects_a_none_body_with_invalid_argument` | `PolicyRejectsANoneBodyWithInvalidArgument` | `policyRejectsABodyNotSetWithInvalidArgument` |
+| New governed operations carry their context | `new_governed_operations_carry_their_context` | `NewGovernedOperationsCarryTheirContext` | `newGovernedOperationsCarryTheirContext` |
 | Deny leaves the session usable and consumes no slot | `policy_deny_leaves_the_session_usable` | `PolicyDenyLeavesTheSessionUsable` | `policyDenyLeavesTheSessionUsable` |
 | Exempt/teardown/control entries dispatch without consulting the policy | `exempt_entries_dispatch_without_policy` | `ExemptEntriesDispatchWithoutPolicy` | `exemptEntriesDispatchWithoutPolicy` |
 | No policy: governed requests allowed, no audit line | `without_policy_governed_requests_are_allowed` | `WithoutPolicyGovernedRequestsAreAllowed` | `withoutPolicyGovernedRequestsAreAllowed` |
 | Audit line: fixed order/prefix, sanitized, secrets absent | `policy_audit_line_is_fixed_and_redacts_secrets` | `PolicyAuditLineIsFixedAndRedactsSecrets` | `policyAuditLineIsFixedAndRedactsSecrets` |
 | Unauthenticated call rejected before the policy | `unauthenticated_call_never_reaches_the_policy` | `UnauthenticatedCallNeverReachesThePolicy` | `unauthenticatedCallNeverReachesThePolicy` |
 
-The allow test records contexts and asserts `method` for token-only, CA-only, and both; a custom `principal` and the `sidecar` default; the proto operation name; decimal ids or none; and `connection_string` only for `connect`. The SDK exposes an internal pure formatter (`format_audit_line` / `FormatAuditLine` / `formatAuditLine`) returning the exact line; the dispatch path writes that string to stderr. The audit test asserts the formatter output for one allow and one deny: field order, language prefix, `-` id cases, principal/reason sanitization, and that sentinel token, connection-string, and PEM bytes never appear. The unauthenticated test sends a missing or wrong token and asserts the existing `Unauthenticated`/gRPC failure with the policy unconsulted.
+The allow test records contexts and asserts `method` for token-only, CA-only, and both; a custom `principal` and the `sidecar` default; the proto operation name; decimal ids or none; and the redacted `connection_string` only for `connect`. The SDK exposes an internal pure formatter (`format_audit_line` / `FormatAuditLine` / `formatAuditLine`) returning the exact line; the dispatch path writes that string to stderr. The audit test asserts the formatter output for one allow and one deny: field order, language prefix, `-` id cases, principal/reason sanitization, and that sentinel token, connection-string, and PEM bytes never appear. The unauthenticated test sends a missing or wrong token and asserts the existing `Unauthenticated`/gRPC failure with the policy unconsulted.
 
 ## Replay plan
 
@@ -132,6 +140,6 @@ Not applicable: no ODBC entrypoint, SQL Server scenario, `PENDING_REPLAY` entry,
 
 ## Conflicts / pending
 
-- ADR 0007 §4a lists four denial reply families; `refresh_auth` is governed but replies with `RefreshAuthResponse`. By the "ordinary reply shape" rule this spec denies it with `RefreshAuthResponse` (no `status`); the coder must not answer `refresh_auth` with an `OperationResponse`.
+- ADR 0007 §4a listed four denial reply families; `refresh_auth` is governed but replies with `RefreshAuthResponse`. By the "ordinary reply shape" rule this spec denies it with `RefreshAuthResponse` (no `status`); the coder must not answer `refresh_auth` with an `OperationResponse`. Amended 2026-12-17 (`10-secrets-auth`): §4a now also names `EnumerateResponse`, the `set_pos`/`more_results`/`enumerate` governed entries, and the `body: None` `InvalidArgument` rule.
 - `free_cursor` postdates ADR §4a's exempt list; it is teardown and is exempt.
 - The `docs/deferred.md` entry "Data-source authorization policy and audit are sidecar-owned" (2026-12-07) stays open until this task lands; no host change.

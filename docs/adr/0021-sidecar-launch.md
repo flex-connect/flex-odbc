@@ -296,7 +296,17 @@ error on a statement.
 - Launch mode is loopback-only: the host derives `127.0.0.1:<port>` and never
   dials a configured remote address while launch mode is on. A remote endpoint
   keeps the operator-started contract, where the host has no authority to
-  start a remote process.
+  start a remote process. Because `SidecarLaunchArgs` can carry a bind value,
+  the launch configuration also rejects a non-loopback `--bind` token
+  (`127.0.0.1`, `::1`, and `localhost` are the only accepted hosts) instead of
+  trusting the child's default.
+- The launch executable is re-checked at every spawn, not only at
+  configuration discovery. It must be a regular file the host can open with
+  `FILE_SHARE_READ`, and its DACL may grant write only to the current user,
+  Administrators, or Local System; inherited ACEs count and a NULL DACL is
+  refused. A target writable by another principal is `IM001` before any
+  process is created. An Authenticode signature or a hash pin is not part of
+  v1; the per-child SPKI pin and token are the authentication.
 - The random port is not a secret and is not a security control. It exists to
   avoid collisions between host processes; the per-child pin and token are the
   authentication.
@@ -391,7 +401,8 @@ a literal replacement of the token, not shell or `%VAR%` expansion.
 Launch mode no longer depends on operator-provisioned files or the system
 trust store. At each spawn the host mints:
 
-- a random bearer token, printable ASCII, from the host's entropy source;
+- a random bearer token: 32 CSPRNG bytes, unpadded base64url (printable
+  ASCII, 43 characters), with the entropy buffer zeroized after encoding;
 - an ephemeral self-signed server certificate with the SAN `127.0.0.1` and its
   unencrypted private key, with `rcgen` (now a production dependency of
   `flex-odbc`, using the `ring` backend the workspace already builds).

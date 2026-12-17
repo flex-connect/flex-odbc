@@ -244,7 +244,11 @@ handshake:
 
 1. After `alloc_connect` and before `connect`, the host sends `auth_config`
    only when both `supports_auth_material` and `supports_auth_config` are true.
-   The request carries the connection id and the raw connection string.
+   The request carries the connection id and the redacted connection string:
+   `OAuth2ClientSecret`, `OAuth2RefreshToken`, `OAuth2AccessToken`, and
+   `CertificatePassword` are always removed, and `PWD`, `ApiKey`, and
+   `AccessToken` are removed when the connect carries structured auth. A
+   sidecar must never log it.
 2. `AuthConfigResponse` reports the accepted `methods`, the `required` family,
    and optional OAuth2 provider metadata. An empty `methods` list means the
    sidecar has no auth configuration; the host then uses its own inference.
@@ -382,17 +386,19 @@ subject identity is not part of v1.
 
 **Context.** The policy receives the operation name (the `driver.proto` entry
 name), `connection_id` and `statement_id` when the request carries them, and
-for `connect` only the raw connection string as the data-source context. The
-connection string may contain credentials; it is passed to the in-process
-policy and never logged.
+for `connect` only the redacted connection string as the data-source context
+(ADR 0009 decision 4 removes the secret segments before the wire). It is
+passed to the in-process policy, never logged, and its `Debug` renders
+`Some("<redacted>")`.
 
 **Governed and exempt.** The policy governs `connect`, `prepare`, `execute`,
 `exec_direct`, `fetch`, `get_info`, every catalog request, `describe_param`,
-`set_attribute`, `get_attribute`, and `refresh_auth`. Lifecycle, teardown, and
-control entries are always dispatched so a deny cannot strand a session:
-`hello`, `alloc_env`, `free_env`, `alloc_connect`, `set_env_attr`,
-`disconnect`, `free_connect`, `free_stmt`, `free_cursor`, `auth_config`, and
-`cancel`.
+`set_attribute`, `get_attribute`, `refresh_auth`, `set_pos`, `more_results`,
+and `enumerate`. Lifecycle, teardown, and control entries are always dispatched
+so a deny cannot strand a session: `hello`, `alloc_env`, `free_env`,
+`alloc_connect`, `set_env_attr`, `disconnect`, `free_connect`, `free_stmt`,
+`free_cursor`, `auth_config`, and `cancel`. With a policy configured, a
+request with no body is rejected with gRPC `InvalidArgument`.
 
 **Denial.** A deny answers the request's ordinary reply shape with
 `success = false`, `sql_state = "42000"`, and the fixed message `Request denied

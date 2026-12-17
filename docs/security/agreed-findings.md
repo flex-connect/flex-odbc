@@ -585,3 +585,15 @@ claim unimplemented scope. Both pending tasks run after the claimed ones.
 Counts: **10 accepted** (G6-2, 4, 6, 7, 10, 12, 13, 14, 18, 20), **7
 accepted-partial** (G6-1, 3, 5, 15, 16, 19, 22), **2 by-design** (G6-17, 21),
 **1 already-fixed** (G6-8), **2 already-queued** (G6-9, 11).
+
+### Implementation
+`10-secrets-auth` (branch `feat/secrets-auth`, 2026-12-17) closes G6-1, G6-2,
+G6-3, G6-4, G6-5, G6-6, G6-7, G6-20, and G6-22 to the extent frozen in
+`docs/test-specs/phase-10/secrets-auth.md`: the redacted wire string and
+`RequestContext` `Debug`, the reserved cross-name and provider-trust checks,
+the pinned redirect policy, the zeroized token paths, the unbiased launch token
+and diagnostic redaction, the launch-path and pipe DACL checks, and the
+exhaustive governed-operation classification. Accepted limitations and the
+deferred signature pin and real-TLS row are in `docs/deferred.md`
+(2026-12-17). G6-5 stays accepted-partial (the session-lifetime metadata value
+and the conditional keys).

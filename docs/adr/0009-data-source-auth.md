@@ -206,9 +206,11 @@ message OAuth2Auth {
 - **Refresh tokens, client secrets, and `code_verifier` values never cross
   the wire.** The host owns OAuth2 refresh and the token cache (decision 6).
   The sidecar receives one access token with its expiry.
-- The connection string is still forwarded unchanged (the application's
-  contract and the existing `OutConnectionString` echo, ADR 0005 §6). A
-  sidecar must not log it.
+- The connection string forwarded on the wire is the redacted form (decision
+  4, **Redacted wire connection string**): the always-secret keys, and the
+  family credential keys when structured material is sent, are removed before
+  either send site. The application's own `OutConnectionString` echo is
+  unchanged (ADR 0005 §6). A sidecar must not log the text it receives.
 
 ### 4. Auth-config exchange
 
@@ -238,9 +240,10 @@ message HelloResponse {
   sidecar with neither keeps the legacy connection-string path; an inferred
   bearer, API-key, or OAuth2 family then fails with `IM001` (the sidecar
   cannot receive it).
-- `AuthConfigRequest` carries the `connection_id` and the raw connection
-  string. The sidecar already receives that string on `connect`; it must not
-  log it. The request carries no secret field of its own.
+- `AuthConfigRequest` carries the `connection_id` and the redacted connection
+  string (see **Redacted wire connection string** below). The sidecar already
+  receives that text on `connect`; it must not log it. The request carries no
+  secret field of its own.
 
 ```proto
 message AuthConfigRequest {
@@ -334,6 +337,43 @@ space-delimited scope string; there is no repeated-scopes field in v1.
   when the explicit or sidecar endpoints already satisfy the selected flow.
 - The sidecar never supplies a client secret, refresh token, or access token.
 
+**Redacted wire connection string.** Both send sites (`AuthConfigRequest` and
+`ConnectRequest.connection_string`) carry the completed connection string with
+secret segments removed; `sdk/src/odbc/auth.rs` owns the redactor and the
+application's echo is unchanged. `OAuth2ClientSecret`, `OAuth2RefreshToken`,
+`OAuth2AccessToken`, and `CertificatePassword` are removed always. `PWD`,
+`ApiKey`, and `AccessToken` are removed when the connect carries structured
+`ConnectRequest.auth` (the sidecar advertised `supports_auth_material`); a
+family that needs them then fails `IM001` before `connect`, so they cross only
+when no material is sent and the legacy path needs them. Every occurrence of a
+removed key is removed, ASCII case-insensitively, with a brace-quoted value
+treated as one segment; the remaining text keeps its order and separators. A
+sidecar must never log the text it receives.
+
+**Sidecar provider trust.** The sidecar's provider metadata is untrusted input
+that the host validates before any network request. Endpoint fill stays:
+explicit connection-string/DSN values win and the sidecar fills only absent
+values. On top of that:
+
+- When the application supplied `OAuth2ClientSecret` or `OAuth2RefreshToken`
+  and supplied no endpoint and no discovery point, every sidecar-filled
+  endpoint or `discovery_url` is `IM001`: the host never sends an
+  application-owned secret to a host the application did not name.
+- A sidecar-filled endpoint or `discovery_url` must share the origin (scheme,
+  case-insensitive host, effective port) of an application-supplied
+  `OAuth2Issuer` or `OAuth2DiscoveryUrl`; a different origin is `IM001`.
+- A sidecar `default_scope` must be a subset of an application-supplied
+  `OAuth2Scope`; a widening or disjoint scope is `IM001` even though the merge
+  would keep the application value.
+- When a discovery document is fetched and a configured issuer is known, its
+  `issuer` must match after removing exactly one trailing `/` from each side;
+  a mismatch is `IM001`. With no configured issuer the document's issuer is
+  adopted.
+
+These checks close the SSRF, scope-widening, and secret-POST gaps while
+decision 4's fill behavior stays. Diagnostics name the failing rule and never
+a URL, scope, or supplied name value.
+
 **Sidecar-supplied token-response field names.** Some IdPs do not use the
 RFC 6749 §5.1 token-response names. `OAuth2Provider.token_response_fields`
 (field 9) is an optional map of JSON key names plus an expiry mode; both are
@@ -357,7 +397,11 @@ sidecar advertises `supports_auth_config`.
 - Validation: a non-empty name is 1 to 128 UTF-8 bytes and contains no C0
   control character (U+0000 to U+001F) or DEL (U+007F). The five effective
   names are distinct and none is `error`, which is reserved for the OAuth
-  error object. An invalid name or an unknown expiry-mode value is `IM001`
+  error object. A non-default effective name that equals the RFC default of a
+  different secret field (`access_token`, `refresh_token`, `id_token`, or
+  `error`) is `IM001`: the sidecar cannot remap one field onto another field's
+  name and make the host send a refresh token as an access token. An invalid
+  name or an unknown expiry-mode value is `IM001`
   before any token request; it is validated whenever the sidecar provider is
   consumed, even when a literal access token means no response is parsed
   (the same fail-closed rule as `discovery_url`). Diagnostics name the field
@@ -1135,8 +1179,11 @@ opt-in.
   launched. The host never writes the registry during a connect.
 - **One-shot callback without a loopback listener.** The host creates a
   one-shot named pipe `\\.\pipe\flex-odbc-oauth-<id>`, where `<id>` is a stable
-  digest of the normalized scheme, with a DACL that admits only the current
-  user. The helper receives the browser's
+  digest of the normalized scheme, with an explicit DACL
+  (`D:P(A;;GA;;;OW)(A;;GA;;;SY)`) that admits only the object owner (the
+  current user) and Local System, and opens it with
+  `PIPE_REJECT_REMOTE_CLIENTS` and `FILE_FLAG_FIRST_PIPE_INSTANCE`. The helper
+  receives the browser's
   `myapp:/callback?code=...&state=...` invocation, extracts the request,
   connects to that pipe, and forwards it. The helper keeps the URI in memory
   only for the forward and never writes, logs, or prints it, so the `code` and
@@ -1151,7 +1198,10 @@ opt-in.
   connects on different schemes are independent. A same-user process is
   already inside the trust boundary (it can read the token cache), so the DACL
   and the helper-image check, not a per-connect nonce, provide isolation; PKCE
-  S256 and the one-shot `state` check remain the interception defenses. The
+  S256 and the one-shot `state` check remain the interception defenses. A
+  same-user process can therefore pre-create the deterministic name and abort
+  the consent; that is the accepted one-shot trade-off, and
+  `FILE_FLAG_FIRST_PIPE_INSTANCE` only makes the collision explicit. The
   browser receives no HTML page on this path because the handler is a process,
   not an HTTP listener; the loopback page behavior is unchanged.
 - **Another application owns the scheme.** Setup never overwrites a foreign

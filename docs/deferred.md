@@ -7024,3 +7024,44 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: if a stronger guarantee is wanted, add a one-shot flush at slot
   release that records the failure on the environment, or a session-level
   teardown report.
+
+### 2026-12-17 — Secrets/auth hardening accepted limitations — accepted
+- Found by: security intake G6-1..G6-7, G6-20, G6-22; task `10-secrets-auth`.
+- Accepted: the custom-scheme helper receives the callback URI with `code` and
+  `state` on its command line (the browser-to-scheme-handler contract); PKCE
+  S256, the one-shot `state` check, and the one-shot pipe bound the exposure
+  (ADR 0009 decision 12). The deterministic pipe name can be pre-created by a
+  same-user process and abort consent; `FILE_FLAG_FIRST_PIPE_INSTANCE` makes
+  the collision explicit, and the same user is inside the trust boundary. The
+  session-lifetime bearer `AsciiMetadataValue` has no `Zeroize` in tonic; it is
+  marked `set_sensitive(true)` and the `String` it came from is wiped (#595).
+  `PWD`, `ApiKey`, and `AccessToken` still cross the wire when the sidecar does
+  not advertise `supports_auth_material`; those families then fail `IM001`
+  before `connect`, and the legacy path needs the keys (ADR 0009 decision 4).
+  A sidecar-filled token endpoint is allowed beside an application
+  authorization/device endpoint when the application named no token endpoint
+  and no discovery point; the fill is refused only when the application
+  supplied a client secret or refresh token and named no endpoint at all. The
+  server principal stays the fixed listener string (ADR 0007 §4a).
+
+### 2026-12-17 — Launch executable signature pin — deferred
+- Found by: security intake G6-20; task `10-secrets-auth`.
+- Observed: the spawn path now checks the launch path's owner and DACL, but it
+  does not verify an Authenticode signature or a `SidecarLaunchSha256` value.
+- Needed: a separate change adds a signature or hash pin; the per-child SPKI
+  pin and token are the current authentication (ADR 0021 §5, decision 9).
+
+### 2026-12-17 — End-to-end 30x no-resend over a real HTTPS listener — deferred
+- Found by: security intake G6-4; task `10-secrets-auth`.
+- Observed: the default gate proves the 3xx status mapping and the
+  `WINHTTP_DISABLE_REDIRECTS` option at the seam; it does not drive a real
+  HTTPS listener.
+- Needed: the GH-runner-only real-TLS tier already recorded (2026-12-07,
+  2026-12-08) adds the listener that answers 307 and asserts one request and
+  one body. Do not add a skip-verify or plaintext seam.
+
+### 2026-12-17 — `.claude/rules/wire-protocol.md` still says the raw connection string crosses the wire — open
+- Found by: architect, task `10-secrets-auth`.
+- Observed: the rule file describes the `auth_config`/`connect` connection
+  string as raw; the host now sends the redacted form (ADR 0009 decision 4).
+- Needed: the operator updates the rule text; the lane cannot write `.claude/`.
