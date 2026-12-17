@@ -2285,6 +2285,15 @@ fn stage_callback_helper() {
     }
 }
 
+/// The private-use scheme the callback tests register.
+///
+/// The callback pipe name is a stable digest of the scheme, so a fixed scheme
+/// would make two harness runs (concurrent worktrees) contend for one pipe.
+/// The process id keeps each run's pipe private.
+fn test_scheme() -> String {
+    format!("myapp-{}", std::process::id())
+}
+
 /// Stage the helper and write the driver's per-user registration for `scheme`
 /// under the test scheme root.
 fn register_scheme(scheme: &str) {
@@ -2295,15 +2304,17 @@ fn register_scheme(scheme: &str) {
 #[test]
 fn custom_scheme_connect_completes_through_the_registered_handler() {
     let _seams = begin_with_scheme_root("oauth-custom-scheme-connect");
-    register_scheme("myapp");
+    let custom_scheme = test_scheme();
+    register_scheme(&custom_scheme);
     let launcher = install_scripted_custom_scheme_launcher(ScriptedCustomSchemeLauncher::helper());
     let transport = transport();
     let sidecar = fixture("auth-record");
 
     let env = alloc_env();
     let dbc = alloc_connect(env);
+    let redirect_uri = format!("{custom_scheme}:/callback");
     let text = format!(
-        "{};OAuth2RedirectUri=myapp:/callback",
+        "{};OAuth2RedirectUri={redirect_uri}",
         authorization_code("a-custom-connect")
     );
     assert_eq!(
@@ -2320,7 +2331,7 @@ fn custom_scheme_connect_completes_through_the_registered_handler() {
     assert_eq!(requests.len(), 1);
     assert_eq!(
         requests[0].field("redirect_uri"),
-        Some("myapp:/callback"),
+        Some(redirect_uri.as_str()),
         "the authorization request carries the custom-scheme redirect"
     );
     assert!(requests[0].has_field("code_verifier"));
@@ -2331,7 +2342,8 @@ fn custom_scheme_connect_completes_through_the_registered_handler() {
 #[test]
 fn custom_scheme_state_mismatch_is_28000_end_to_end() {
     let _seams = begin_with_scheme_root("oauth-custom-scheme-state");
-    register_scheme("myapp");
+    let custom_scheme = test_scheme();
+    register_scheme(&custom_scheme);
     let _launcher = install_scripted_custom_scheme_launcher(
         ScriptedCustomSchemeLauncher::helper().with_state("not-the-state"),
     );
@@ -2341,7 +2353,7 @@ fn custom_scheme_state_mismatch_is_28000_end_to_end() {
     let env = alloc_env();
     let dbc = alloc_connect(env);
     let text = format!(
-        "{};OAuth2RedirectUri=myapp:/callback",
+        "{};OAuth2RedirectUri={custom_scheme}:/callback",
         authorization_code("a-custom-state")
     );
     assert_eq!(connect(dbc, SQL_DRIVER_COMPLETE, &text), SQL_ERROR);
@@ -2353,7 +2365,8 @@ fn custom_scheme_state_mismatch_is_28000_end_to_end() {
 #[test]
 fn custom_scheme_timeout_is_hy008_end_to_end() {
     let _seams = begin_with_scheme_root("oauth-custom-scheme-timeout");
-    register_scheme("myapp");
+    let custom_scheme = test_scheme();
+    register_scheme(&custom_scheme);
     let launcher = install_scripted_custom_scheme_launcher(ScriptedCustomSchemeLauncher::silent());
     let _transport = transport();
     let sidecar = fixture("auth-record");
@@ -2361,7 +2374,7 @@ fn custom_scheme_timeout_is_hy008_end_to_end() {
     let env = alloc_env();
     let dbc = alloc_connect(env);
     let text = format!(
-        "{};OAuth2RedirectUri=myapp:/callback",
+        "{};OAuth2RedirectUri={custom_scheme}:/callback",
         authorization_code("a-custom-timeout").replace(
             "OAuth2InteractiveTimeoutMs=2000",
             "OAuth2InteractiveTimeoutMs=200",
@@ -2387,7 +2400,8 @@ fn custom_scheme_timeout_is_hy008_end_to_end() {
 #[test]
 fn custom_scheme_one_shot_rejects_a_second_callback() {
     let _seams = begin_with_scheme_root("oauth-custom-scheme-one-shot");
-    register_scheme("myapp");
+    let custom_scheme = test_scheme();
+    register_scheme(&custom_scheme);
     let launcher = install_scripted_custom_scheme_launcher(
         ScriptedCustomSchemeLauncher::helper().second_callback(),
     );
@@ -2397,7 +2411,7 @@ fn custom_scheme_one_shot_rejects_a_second_callback() {
     let env = alloc_env();
     let dbc = alloc_connect(env);
     let text = format!(
-        "{};OAuth2RedirectUri=myapp:/callback",
+        "{};OAuth2RedirectUri={custom_scheme}:/callback",
         authorization_code("a-custom-one-shot")
     );
     assert_eq!(
@@ -2423,15 +2437,17 @@ fn custom_scheme_one_shot_rejects_a_second_callback() {
 #[test]
 fn oauth_callback_helper_forwards_the_uri_and_prints_nothing() {
     let _seams = begin_with_scheme_root("oauth-callback-helper-silent");
-    register_scheme("myapp");
+    let custom_scheme = test_scheme();
+    register_scheme(&custom_scheme);
     let launcher = install_scripted_custom_scheme_launcher(ScriptedCustomSchemeLauncher::helper());
     let transport = transport();
     let sidecar = fixture("auth-record");
 
     let env = alloc_env();
     let dbc = alloc_connect(env);
+    let redirect_uri = format!("{custom_scheme}:/callback");
     let text = format!(
-        "{};OAuth2RedirectUri=myapp:/callback",
+        "{};OAuth2RedirectUri={redirect_uri}",
         authorization_code("a-helper-silent")
     );
     assert_eq!(
@@ -2457,7 +2473,7 @@ fn oauth_callback_helper_forwards_the_uri_and_prints_nothing() {
     let requests = transport.token_requests();
     assert_eq!(
         requests[0].field("redirect_uri"),
-        Some("myapp:/callback"),
+        Some(redirect_uri.as_str()),
         "the forwarded URI reached the authorization request"
     );
     assert!(

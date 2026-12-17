@@ -737,7 +737,16 @@ mod tests {
         assert_eq!(error.sql_state, "28000");
     }
 
-    /// A throwaway HKCU-relative root with `myapp` registered to the driver.
+    /// The private-use scheme the custom-scheme tests register.
+    ///
+    /// The callback pipe name is a stable digest of the scheme, so a fixed
+    /// scheme would make two test processes (concurrent worktrees) contend for
+    /// one pipe. The process id keeps each suite's pipe private.
+    fn test_scheme() -> String {
+        format!("myapp-{}", std::process::id())
+    }
+
+    /// A throwaway HKCU-relative root with the test scheme registered.
     struct SchemeRoot(String);
 
     impl SchemeRoot {
@@ -750,7 +759,7 @@ mod tests {
             );
             // SAFETY: the crate's tests run with `--test-threads=1`.
             unsafe { std::env::set_var(registration::SCHEME_ROOT_ENV, &root) };
-            registration::register("myapp").expect("register the test scheme");
+            registration::register(&test_scheme()).expect("register the test scheme");
             Self(root)
         }
     }
@@ -784,8 +793,9 @@ mod tests {
     }
 
     fn custom_config(timeout_ms: u64) -> OAuth2Config {
-        let mut config = config("myapp:/callback", timeout_ms);
-        config.custom_scheme = Some("myapp".to_owned());
+        let custom_scheme = test_scheme();
+        let mut config = config(&format!("{custom_scheme}:/callback"), timeout_ms);
+        config.custom_scheme = Some(custom_scheme);
         config
     }
 
@@ -812,18 +822,20 @@ mod tests {
         let _bypass = Bypass::new();
         let config = custom_config(1000);
         let browser = ScriptedCustomSchemeLauncher::new();
+        let custom_scheme = test_scheme();
+        let redirect_uri = format!("{custom_scheme}:/callback");
 
         let grant = run_custom_consent(&config, &browser).expect("consent");
         assert_eq!(grant.code, "test-code");
-        assert_eq!(grant.redirect_uri, "myapp:/callback");
+        assert_eq!(grant.redirect_uri, redirect_uri);
 
         let records = browser.launched();
         assert_eq!(records.len(), 1);
         assert!(records[0].forwarded);
-        assert_eq!(records[0].redirect_uri, "myapp:/callback");
+        assert_eq!(records[0].redirect_uri, redirect_uri);
 
         // The pipe was closed and deleted: a new one can be created.
-        let pipe = scheme::CallbackPipe::create("myapp", "myapp:/callback", "state")
+        let pipe = scheme::CallbackPipe::create(&custom_scheme, &redirect_uri, "state")
             .expect("the pipe was deleted after the reply");
         drop(pipe);
     }

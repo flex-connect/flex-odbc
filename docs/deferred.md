@@ -1871,15 +1871,19 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Task queue (tooling)
 
-### 2026-12-16 — `test-flex-odbc` stalls in `spawn_child_probe` under the parallel gate — open
+### 2026-12-16 — `test-flex-odbc` stalls in `spawn_child_probe` under the parallel gate — resolved (2026-12-16, PR #736)
 - Found by: task-coder, while implementing `fix-test-gate-timeout-and-reaping`
 - Observed: the 4-way parallel `test.ps1` gate stalled in
   `platform::tests::spawn_child_probe` for `test-flex-odbc`
   (`cargo test -p flex-odbc`) until the new 900 s per-job bound killed it. The
   same suite passes isolated (29 s) and in `gate.ps1 -Sequential`. Pre-existing
   and unrelated to the timeout/reaping diff.
-- Expected: the suite completes under the parallel gate.
-- Needed: a future task should serialise or bound the probe child.
+- Cause: the probe child inherited the gate job's stdin pipe, and the probe's
+  file-identity check called `GetFileInformationByHandle` on it, which blocks
+  in `NtQueryVolumeInformationFile` for a pipe whose peer never answers.
+- Fixed: `file_identity` reports no identity for a non-disk handle, and the
+  probe wait is bounded and names the probe. The launch-mode host now also
+  gives a launched child a host-owned stdin pipe instead of inheriting one.
 
 ### 2026-12-16 — `test-flex-odbc-server` cancel-metric assertion flakes under the parallel gate — open
 - Found by: task-coder, while implementing `fix-test-gate-timeout-and-reaping`
