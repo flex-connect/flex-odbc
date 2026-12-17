@@ -165,9 +165,10 @@ cannot be configured.
 
 Launch mode is an opt-in local-process deployment: the host starts the sidecar
 itself at the first environment allocation that needs it, so a single-machine
-demo needs no second shell or service manager (ADR 0021). It changes only
-process lifecycle; the wire, the handshake, and authentication are unchanged,
-and a launched sidecar is indistinguishable from an operator-started one.
+demo needs no second shell or service manager (ADR 0021). The wire and the
+handshake are unchanged, but the host supplies the authentication: it mints a
+token and an ephemeral certificate per spawn and pins that child's leaf, so the
+store and the operator's material are not involved.
 
 In launch mode the host owns the address and the authentication material: it
 chooses a free loopback port, dials `https://127.0.0.1:<port>`, and mints the
