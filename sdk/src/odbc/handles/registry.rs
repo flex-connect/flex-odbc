@@ -1,8 +1,9 @@
 //! Registry of live handles and allocation/teardown entry points.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::odbc::descriptor::Descriptor;
 use crate::odbc::diag::DiagSink;
@@ -36,19 +37,52 @@ impl HandleObject {
     }
 }
 
-static REGISTRY: OnceLock<Mutex<HashMap<usize, HandleObject>>> = OnceLock::new();
+/// A hasher for the monotonic `usize` handle tokens. Every lookup keys on the
+/// token itself, so the identity map is the cheapest correct hash and avoids
+/// the SipHash cost the read path would otherwise pay per call.
+#[derive(Default)]
+struct TokenHasher(u64);
+
+impl Hasher for TokenHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        // `usize` keys hash through `write_usize`; this fold keeps the trait
+        // implementation total for any other caller.
+        for &byte in bytes {
+            self.0 = self.0.rotate_left(5) ^ u64::from(byte);
+        }
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.0 = value as u64;
+    }
+}
+
+type Registry = HashMap<usize, HandleObject, BuildHasherDefault<TokenHasher>>;
+
+static REGISTRY: OnceLock<RwLock<Registry>> = OnceLock::new();
 static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(1);
 
-fn registry() -> MutexGuard<'static, HashMap<usize, HandleObject>> {
+fn registry_read() -> RwLockReadGuard<'static, Registry> {
     REGISTRY
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
+        .get_or_init(|| RwLock::new(Registry::default()))
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn registry_write() -> RwLockWriteGuard<'static, Registry> {
+    REGISTRY
+        .get_or_init(|| RwLock::new(Registry::default()))
+        .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn register_with(build: impl FnOnce(usize) -> HandleObject) -> usize {
     let id = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-    registry().insert(id, build(id));
+    registry_write().insert(id, build(id));
     id
 }
 
@@ -61,7 +95,7 @@ fn register(object: HandleObject) -> usize {
 /// The registry lock is released before the caller does anything with the
 /// object, so no I/O or object lock is ever held under the registry lock.
 pub fn get(id: usize) -> Option<HandleObject> {
-    registry().get(&id).cloned()
+    registry_read().get(&id).cloned()
 }
 
 pub fn get_env(id: usize) -> Option<Arc<Environment>> {
@@ -90,11 +124,15 @@ pub fn get_stmt(id: usize) -> Option<Arc<Statement>> {
 /// The read path needs both objects; taking the lock once avoids a second
 /// acquisition per `SQLFetch`/`SQLGetData` call. The lock is released before
 /// the caller touches either object.
-#[allow(dead_code)] // the read path wires this; the fixture test calls it first.
-pub fn get_stmt_and_dbc(_id: usize) -> Option<(Arc<Statement>, Arc<Connection>)> {
-    unimplemented!(
-        "the read path resolves the statement and its connection under one registry lock"
-    )
+pub fn get_stmt_and_dbc(id: usize) -> Option<(Arc<Statement>, Arc<Connection>)> {
+    let registry = registry_read();
+    let HandleObject::Stmt(stmt) = registry.get(&id)? else {
+        return None;
+    };
+    let HandleObject::Dbc(dbc) = registry.get(&stmt.connection)? else {
+        return None;
+    };
+    Some((stmt.clone(), dbc.clone()))
 }
 
 pub fn get_desc(id: usize) -> Option<Arc<Descriptor>> {
@@ -174,7 +212,7 @@ pub fn free_statements(dbc_id: usize) {
         .flat_map(|stmt| stmt.descriptor_handles())
         .filter(|handle| *handle != 0)
         .collect();
-    let mut registry = registry();
+    let mut registry = registry_write();
     for id in ids {
         registry.remove(&id);
     }
@@ -193,7 +231,7 @@ pub fn free_descriptors(dbc_id: usize) {
         let mut descriptors = lock(&dbc.descriptors);
         descriptors.drain().collect()
     };
-    let mut registry = registry();
+    let mut registry = registry_write();
     for id in ids {
         registry.remove(&id);
     }
@@ -221,7 +259,7 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
                 );
                 return SQL_ERROR;
             }
-            registry().remove(&id);
+            registry_write().remove(&id);
             SQL_SUCCESS
         }
         (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => {
@@ -244,7 +282,7 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
             if let Some(env) = get_env(dbc.env) {
                 lock(&env.connections).remove(&id);
             }
-            registry().remove(&id);
+            registry_write().remove(&id);
             drop(dbc);
             SQL_SUCCESS
         }
@@ -254,7 +292,7 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
                 lock(&dbc.statements).remove(&id);
             }
             {
-                let mut registry = registry();
+                let mut registry = registry_write();
                 registry.remove(&id);
                 for handle in implicit {
                     if handle != 0 {
@@ -293,7 +331,7 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
             if let Some(dbc) = get_dbc(parent) {
                 lock(&dbc.descriptors).remove(&id);
             }
-            registry().remove(&id);
+            registry_write().remove(&id);
             drop(desc);
             SQL_SUCCESS
         }
@@ -304,7 +342,7 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
 
 /// Number of live handles. Used by tests.
 pub fn live_handles() -> usize {
-    registry().len()
+    registry_read().len()
 }
 
 #[cfg(test)]

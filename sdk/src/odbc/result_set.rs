@@ -40,8 +40,14 @@ pub struct ReadState {
     /// The conversion warning (`01S07`) the cached value was produced with.
     pub warning: Option<&'static str>,
     /// The `BufferLength` the whole-part conversion was validated at; a
-    /// continuation with a different length re-runs the conversion.
+    /// length-sensitive continuation with a different length re-runs the
+    /// conversion.
     pub validated_buffer_length: SQLLEN,
+    /// The cached encoding does not depend on `BufferLength`, so a continuation
+    /// at a changed length slices it without re-decoding. True for a character
+    /// source (a text or binary value rendered as text); false for the
+    /// length-sensitive whole-part categories (numeric, bit, temporal, GUID).
+    pub length_independent: bool,
     /// The cached value's unit width in bytes: 1 for ANSI, 2 for UTF-16LE.
     pub unit: usize,
 }
@@ -58,6 +64,7 @@ impl ReadState {
             encoded: None,
             warning: None,
             validated_buffer_length: 0,
+            length_independent: false,
             unit: 0,
         }
     }
@@ -485,7 +492,9 @@ impl Cursor {
             return CursorStep::NoData;
         }
         if self.next_row < self.page.rows.len() {
-            let row = self.page.rows[self.next_row].clone();
+            // A forward-only row is consumed once and never addressed again, so
+            // take it out of the page instead of cloning it.
+            let row = std::mem::take(&mut self.page.rows[self.next_row]);
             self.next_row += 1;
             self.delivered += 1;
             self.current = Some(row);
@@ -814,13 +823,11 @@ impl ResultSet {
 
         // Decide the continuation fast path before decoding the cell. A
         // continuation is the same column and target type, not yet consumed,
-        // with a cached whole-value encoding validated at the same
-        // `BufferLength`; it serves the next part from the cache without
-        // decoding or re-encoding the value. Every other call runs the full
-        // path below, which refreshes the cache on success. Reading the state
-        // here is side-effect free, and the consumed check still runs after
-        // `value_from_cell` below, so the malformed-cell error precedence is
-        // unchanged.
+        // with a cached whole-value encoding. A character source's encoding is
+        // independent of `BufferLength`, so a changed length still slices it; a
+        // length-sensitive whole-part category only continues at the same
+        // length and otherwise re-runs its validation through the full path.
+        // Reading the state here is side-effect free.
         let read_state = self.cursor.read_state.as_ref();
         let same_column = read_state.is_some_and(|state| state.column == column - 1);
         let consumed = same_column && read_state.is_some_and(|state| state.consumed);
@@ -829,7 +836,8 @@ impl ResultSet {
         let continuation = !fresh
             && !consumed
             && read_state.is_some_and(|state| {
-                state.encoded.is_some() && state.validated_buffer_length == buffer_length
+                state.encoded.is_some()
+                    && (state.length_independent || state.validated_buffer_length == buffer_length)
             });
         if continuation {
             // SAFETY: forwarded from the caller; the same character-target
@@ -846,6 +854,16 @@ impl ResultSet {
             };
         }
 
+        // A consumed column answers SQL_NO_DATA for any later read, including
+        // one with a different C target: once all data for a column has been
+        // returned, the reference says SQL_NO_DATA for all calls after the
+        // first. The check runs before the cell is decoded so a consumed column
+        // never pays a decode and never fails on a malformed cell.
+        if consumed {
+            diags.record_return(SQL_NO_DATA);
+            return SQL_NO_DATA;
+        }
+
         let value = match value_from_cell(column_metadata, cell) {
             Ok(value) => value,
             Err(error) => {
@@ -853,15 +871,6 @@ impl ResultSet {
                 return SQL_ERROR;
             }
         };
-
-        // A consumed column answers SQL_NO_DATA for any later read, including
-        // one with a different C target: once all data for a column has been
-        // returned, the reference says SQL_NO_DATA for all calls after the
-        // first. A NULL cell consumes the column on its first read.
-        if consumed {
-            diags.record_return(SQL_NO_DATA);
-            return SQL_NO_DATA;
-        }
 
         if value == SqlValue::Null {
             if length_or_indicator.is_null() {
@@ -940,6 +949,7 @@ impl ResultSet {
                     state.encoded = Some(encode_ansi(&text));
                     state.warning = conversion.warning;
                     state.validated_buffer_length = buffer_length;
+                    state.length_independent = conversion.length_independent;
                     state.unit = 1;
                 }
                 // SAFETY: the caller guarantees the character target is writable
@@ -966,6 +976,7 @@ impl ResultSet {
                     state.encoded = Some(encoded);
                     state.warning = conversion.warning;
                     state.validated_buffer_length = buffer_length;
+                    state.length_independent = conversion.length_independent;
                     state.unit = 2;
                 }
                 // SAFETY: as above, with UTF-16LE units.
@@ -1404,6 +1415,17 @@ pub(crate) enum RowOutcome {
     Error,
 }
 
+/// The reusable per-fetch outcome and row-status buffers.
+///
+/// A statement owns one so a repeated fetch reuses the allocations rather than
+/// building a fresh `Vec` per call. The read path takes the buffers out for the
+/// duration of one fetch and returns them, so no lock is held across I/O.
+#[derive(Default)]
+pub(crate) struct FetchScratch {
+    pub(crate) outcomes: Vec<RowOutcome>,
+    pub(crate) statuses: Vec<SQLUSMALLINT>,
+}
+
 /// The outcome of one row's bound-column write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoundRow {
@@ -1420,22 +1442,35 @@ pub(crate) enum BoundRow {
 /// end of the result set. The rows-fetched count is the number of real rows,
 /// which includes error rows. `SQLExtendedFetch` reports a per-row warning as
 /// `SQL_ROW_SUCCESS`, not `SQL_ROW_SUCCESS_WITH_INFO` (ADR 0010 decision 7).
+#[cfg(test)]
 pub(crate) fn rowset_statuses(
     outcomes: &[RowOutcome],
     rowset_size: usize,
     extended: bool,
 ) -> Vec<SQLUSMALLINT> {
-    let mut statuses: Vec<SQLUSMALLINT> = outcomes
-        .iter()
-        .map(|outcome| match outcome {
-            RowOutcome::Success => SQL_ROW_SUCCESS,
-            RowOutcome::SuccessWithInfo if extended => SQL_ROW_SUCCESS,
-            RowOutcome::SuccessWithInfo => SQL_ROW_SUCCESS_WITH_INFO,
-            RowOutcome::Error => SQL_ROW_ERROR,
-        })
-        .collect();
-    statuses.resize(rowset_size, SQL_ROW_NOROW);
+    let mut statuses = Vec::with_capacity(rowset_size);
+    fill_rowset_statuses(outcomes, rowset_size, extended, &mut statuses);
     statuses
+}
+
+/// Fill a reusable buffer with one fetched rowset's status array.
+///
+/// The buffer is cleared first, so a caller may pass the per-statement scratch
+/// buffer and keep its capacity across calls.
+pub(crate) fn fill_rowset_statuses(
+    outcomes: &[RowOutcome],
+    rowset_size: usize,
+    extended: bool,
+    statuses: &mut Vec<SQLUSMALLINT>,
+) {
+    statuses.clear();
+    statuses.extend(outcomes.iter().map(|outcome| match outcome {
+        RowOutcome::Success => SQL_ROW_SUCCESS,
+        RowOutcome::SuccessWithInfo if extended => SQL_ROW_SUCCESS,
+        RowOutcome::SuccessWithInfo => SQL_ROW_SUCCESS_WITH_INFO,
+        RowOutcome::Error => SQL_ROW_ERROR,
+    }));
+    statuses.resize(rowset_size, SQL_ROW_NOROW);
 }
 
 /// The return code for a fetched rowset.
@@ -1964,6 +1999,7 @@ mod tests {
             encoded: None,
             warning: None,
             validated_buffer_length: 0,
+            length_independent: false,
             unit: 0,
         }
     }

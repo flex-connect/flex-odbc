@@ -47,6 +47,7 @@ fn fixed(bytes: Vec<u8>, warning: Option<&'static str>) -> Conversion {
     Conversion {
         data: TargetData::Fixed(bytes),
         warning,
+        length_independent: false,
     }
 }
 

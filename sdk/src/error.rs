@@ -201,6 +201,28 @@ pub enum IpcError {
     Reestablish(String),
 }
 
+/// The maximum bytes of diagnostic message text the host retains.
+pub(crate) const DIAGNOSTIC_MESSAGE_LIMIT: usize = 4 * 1024;
+
+/// Bound diagnostic text to [`DIAGNOSTIC_MESSAGE_LIMIT`] bytes on a UTF-8
+/// character boundary and strip control characters other than newline and tab.
+///
+/// A hostile or buggy sidecar can return an unbounded, control-laden message;
+/// every path that stores one passes it through here first.
+pub(crate) fn bound_diagnostic_message(message: &str) -> String {
+    let mut bounded = String::with_capacity(message.len().min(DIAGNOSTIC_MESSAGE_LIMIT));
+    for character in message.chars() {
+        if character.is_control() && character != '\n' && character != '\t' {
+            continue;
+        }
+        if bounded.len() + character.len_utf8() > DIAGNOSTIC_MESSAGE_LIMIT {
+            break;
+        }
+        bounded.push(character);
+    }
+    bounded
+}
+
 impl IpcError {
     /// Whether the peer rejected the client's authentication material.
     ///

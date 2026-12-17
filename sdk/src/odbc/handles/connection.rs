@@ -42,7 +42,18 @@ pub struct Connection {
     refresh: Mutex<Option<Arc<RefreshContext>>>,
     /// The connect-in-progress window a DBC cancel observes (ADR 0009 §11).
     connect: ConnectCancel,
+    /// The per-connection cache of the two forwarded `SQLGetInfo` values that
+    /// cannot change for a connection. Each slot fills on its own first
+    /// successful reply and is cleared on disconnect and teardown.
+    dbms_cache: Mutex<DbmsCache>,
     pub diags: DiagSink,
+}
+
+/// The cached `SQL_DBMS_NAME` and `SQL_DBMS_VER` values for one connection.
+#[derive(Default)]
+struct DbmsCache {
+    name: Option<String>,
+    version: Option<String>,
 }
 
 impl Connection {
@@ -59,6 +70,7 @@ impl Connection {
             oauth2_cache_key: Mutex::new(None),
             refresh: Mutex::new(None),
             connect: ConnectCancel::new(),
+            dbms_cache: Mutex::new(DbmsCache::default()),
             diags: DiagSink::new(),
         }
     }
@@ -81,6 +93,7 @@ impl Connection {
     /// discard their replies and run under the fixed teardown deadline, not the
     /// DBC connection timeout.
     pub(crate) fn release(&self) {
+        self.clear_dbms_cache();
         if self.connection_id() == 0 {
             return;
         }
@@ -197,20 +210,69 @@ impl Connection {
         SQL_SUCCESS
     }
 
-    /// The cached `(SQL_DBMS_NAME, SQL_DBMS_VER)` pair, if a successful reply
-    /// has been recorded on this connection.
+    /// The cached `(SQL_DBMS_NAME, SQL_DBMS_VER)` pair, if both have been
+    /// recorded on this connection.
     pub fn cached_dbms(&self) -> Option<(String, String)> {
-        unimplemented!("the DBMS name/version cache is stored on the connection")
+        let cache = self
+            .dbms_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match (&cache.name, &cache.version) {
+            (Some(name), Some(version)) => Some((name.clone(), version.clone())),
+            _ => None,
+        }
     }
 
     /// Record a successful `SQL_DBMS_NAME`/`SQL_DBMS_VER` reply.
-    pub fn cache_dbms(&self, _name: &str, _ver: &str) {
-        unimplemented!("the DBMS name/version cache is stored on the connection")
+    pub fn cache_dbms(&self, name: &str, ver: &str) {
+        let mut cache = self
+            .dbms_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.name = Some(name.to_owned());
+        cache.version = Some(ver.to_owned());
+    }
+
+    /// The cached `SQL_DBMS_NAME`, if a successful reply has recorded it.
+    pub(crate) fn cached_dbms_name(&self) -> Option<String> {
+        self.dbms_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .name
+            .clone()
+    }
+
+    /// The cached `SQL_DBMS_VER`, if a successful reply has recorded it.
+    pub(crate) fn cached_dbms_version(&self) -> Option<String> {
+        self.dbms_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .version
+            .clone()
+    }
+
+    /// Record a successful `SQL_DBMS_NAME` reply.
+    pub(crate) fn cache_dbms_name(&self, name: &str) {
+        self.dbms_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .name = Some(name.to_owned());
+    }
+
+    /// Record a successful `SQL_DBMS_VER` reply.
+    pub(crate) fn cache_dbms_version(&self, version: &str) {
+        self.dbms_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .version = Some(version.to_owned());
     }
 
     /// Drop the cached DBMS name/version (disconnect and teardown).
     pub fn clear_dbms_cache(&self) {
-        unimplemented!("the DBMS name/version cache is stored on the connection")
+        *self
+            .dbms_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = DbmsCache::default();
     }
 }
 

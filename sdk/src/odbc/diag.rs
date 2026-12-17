@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use flex_odbc_proto::Diagnostic;
 
+use crate::error::bound_diagnostic_message;
 use crate::odbc::{SQL_ERROR, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLRETURN};
 
 /// Upper bound on retained records, matching the ODBC minimum guaranteed depth.
@@ -105,9 +106,10 @@ impl DiagSink {
     pub fn set(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
         let mut state = self.lock();
         state.records.clear();
-        state
-            .records
-            .push_back(DiagRecord::new(sql_state, native_error, message));
+        push_bounded(
+            &mut state.records,
+            DiagRecord::new(sql_state, native_error, message),
+        );
         state.last_return_code = SQL_ERROR;
     }
 
@@ -116,9 +118,10 @@ impl DiagSink {
     pub fn set_warning(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
         let mut state = self.lock();
         state.records.clear();
-        state
-            .records
-            .push_back(DiagRecord::new(sql_state, native_error, message));
+        push_bounded(
+            &mut state.records,
+            DiagRecord::new(sql_state, native_error, message),
+        );
         state.last_return_code = SQL_SUCCESS_WITH_INFO;
     }
 
@@ -190,12 +193,14 @@ impl DiagSink {
 
     /// Snapshot of the current records, oldest first.
     pub fn records(&self) -> Vec<DiagRecord> {
-        self.lock().records.iter().cloned().collect()
+        (0..self.len())
+            .filter_map(|index| self.record(index))
+            .collect()
     }
 
     /// Copy record `index` (0-based, oldest first) without copying the others.
-    pub fn record(&self, _index: usize) -> Option<DiagRecord> {
-        unimplemented!("diagnostics expose one record at a time")
+    pub fn record(&self, index: usize) -> Option<DiagRecord> {
+        self.lock().records.get(index).cloned()
     }
 
     pub fn len(&self) -> usize {
@@ -214,7 +219,11 @@ impl Default for DiagSink {
 }
 
 /// Append one record, evicting the oldest when the list is full.
-fn push_bounded(records: &mut VecDeque<DiagRecord>, record: DiagRecord) {
+///
+/// The message is bounded and sanitized here so every entry point (`set`,
+/// `set_warning`, `push`, `set_reply`, and `push_reply`) stores the same shape.
+fn push_bounded(records: &mut VecDeque<DiagRecord>, mut record: DiagRecord) {
+    record.message = bound_diagnostic_message(&record.message);
     if records.len() == MAX_RECORDS {
         records.pop_front();
     }

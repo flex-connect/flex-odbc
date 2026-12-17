@@ -36,7 +36,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroize;
 
-use crate::error::{ConfigError, IpcError, SidecarError};
+use crate::error::{ConfigError, IpcError, SidecarError, bound_diagnostic_message};
 use crate::ipc::{
     PROTOCOL_VERSION, SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport,
 };
@@ -568,11 +568,14 @@ fn map_status(status: Status, request_id: u64) -> IpcError {
 }
 
 /// Wrap a status the peer reported for one request.
+///
+/// The peer controls the message text, so it is bounded and stripped of control
+/// characters before it reaches a diagnostic.
 fn server_failure(status: Status, request_id: u64) -> IpcError {
     IpcError::Server {
         request_id,
         code: format!("{:?}", status.code()),
-        message: status.message().to_owned(),
+        message: bound_diagnostic_message(status.message()),
     }
 }
 

@@ -1032,7 +1032,12 @@ impl Descriptor {
     /// Read `SQL_DESC_ARRAY_SIZE`, `SQL_DESC_BIND_TYPE`, and
     /// `SQL_DESC_BIND_OFFSET_PTR` under one header lock.
     pub fn header_snapshot(&self) -> HeaderSnapshot {
-        unimplemented!("the fetch path reads the three ARD header fields under one lock")
+        let header = lock(&self.header);
+        HeaderSnapshot {
+            array_size: header.array_size,
+            bind_type: header.bind_type,
+            bind_offset_ptr: header.bind_offset_ptr,
+        }
     }
 
     /// `SQL_DESC_ARRAY_STATUS_PTR`: the application's row-status array.

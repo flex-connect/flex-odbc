@@ -19,8 +19,8 @@ pub(crate) use env::connect_plan;
 pub use env::{ConfigFailure, Environment};
 pub use registry::{
     HandleObject, alloc_dbc, alloc_desc, alloc_env, alloc_stmt, free, free_descriptors,
-    free_statements, from_handle, get, get_dbc, get_desc, get_env, get_stmt, live_handles,
-    to_handle,
+    free_statements, from_handle, get, get_dbc, get_desc, get_env, get_stmt, get_stmt_and_dbc,
+    live_handles, to_handle,
 };
 pub use statement::{
     ColumnFilters, ColumnPrivilegeFilters, DataAtExecutionState, DataAtExecutionTarget,

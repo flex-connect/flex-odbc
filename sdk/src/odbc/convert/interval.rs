@@ -105,6 +105,7 @@ pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError
     Ok(Conversion {
         data: TargetData::Fixed(parsed.to_struct()),
         warning: None,
+        length_independent: false,
     })
 }
 

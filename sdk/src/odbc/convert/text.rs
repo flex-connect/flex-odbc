@@ -156,9 +156,11 @@ pub fn render_character_text(
 
 /// Uppercase hexadecimal text, two characters per byte.
 fn render_hex(bytes: &[u8]) -> String {
+    const NIBBLES: [u8; 16] = *b"0123456789ABCDEF";
     let mut text = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
-        text.push_str(&format!("{byte:02X}"));
+        text.push(char::from(NIBBLES[usize::from(byte >> 4)]));
+        text.push(char::from(NIBBLES[usize::from(byte & 0x0F)]));
     }
     text
 }
@@ -250,14 +252,28 @@ fn render_decimal(unscaled: i128, scale: i32) -> Result<String, ConvertError> {
 
     let scale = scale as usize;
     let digits = unscaled.unsigned_abs().to_string();
-    let sign = if unscaled < 0 { "-" } else { "" };
+    let negative = unscaled < 0;
+    // One capacity-sized buffer: sign, integer digits, the point, and the
+    // fraction. A value below one keeps a single integer digit.
+    let integer_len = digits.len().max(scale + 1) - scale;
+    let mut text = String::with_capacity(usize::from(negative) + integer_len + 1 + scale);
+    if negative {
+        text.push('-');
+    }
     if digits.len() <= scale {
-        let padded = format!("{}{digits}", "0".repeat(scale + 1 - digits.len()));
-        Ok(format!("{sign}{}.{}", &padded[..1], &padded[1..]))
+        text.push('0');
+        text.push('.');
+        for _ in 0..(scale - digits.len()) {
+            text.push('0');
+        }
+        text.push_str(&digits);
     } else {
         let split = digits.len() - scale;
-        Ok(format!("{sign}{}.{}", &digits[..split], &digits[split..]))
+        text.push_str(&digits[..split]);
+        text.push('.');
+        text.push_str(&digits[split..]);
     }
+    Ok(text)
 }
 
 fn render_timestamp(timestamp: &TimestampValue) -> Result<String, ConvertError> {

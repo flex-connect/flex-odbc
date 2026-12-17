@@ -6,7 +6,7 @@
 
 use flex_odbc_proto::{OperationResponse, OperationStatus};
 
-use crate::error::IpcError;
+use crate::error::{IpcError, bound_diagnostic_message};
 use crate::odbc::diag::{DiagRecord, DiagSink};
 use crate::odbc::handles;
 use crate::odbc::*;
@@ -51,7 +51,13 @@ pub(in crate::odbc) fn handle_request_failure(
     } else {
         transport_state
     };
-    diags.set(state, 0, format!("{context}: {error}"));
+    // The formatted message includes the peer's error text; bound it before it
+    // reaches the diagnostic sink so a hostile transport error cannot grow it.
+    diags.set(
+        state,
+        0,
+        bound_diagnostic_message(&format!("{context}: {error}")),
+    );
     if !error.transport_applied_fate() {
         env.shutdown();
     }
