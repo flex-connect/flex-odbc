@@ -588,14 +588,13 @@ impl Session {
     /// absolute deadline computed once at the operation's entry; `None` waits
     /// without a deadline.
     ///
-    /// `budget` is the time left when the operation entered this wait, reported
-    /// by an expiry so the diagnostic names the configured period rather than
-    /// zero.
+    /// The timeout diagnostic reports the time left when this wait started, not
+    /// the leftover at expiry (zero) and not the budget an earlier wait in the
+    /// same operation entered with.
     pub(crate) fn wait_until(
         &self,
         receiver: &Receiver<Result<Response, IpcError>>,
         deadline: Option<Instant>,
-        budget: Duration,
     ) -> Result<Response, IpcError> {
         let Some(deadline) = deadline else {
             return receiver.recv().unwrap_or(Err(IpcError::Closed));
@@ -604,7 +603,7 @@ impl Session {
         match receiver.recv_timeout(remaining) {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => Err(IpcError::Timeout {
-                deadline_ms: u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
+                deadline_ms: u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
             }),
             Err(RecvTimeoutError::Disconnected) => Err(IpcError::Closed),
         }
@@ -1143,11 +1142,7 @@ mod tests {
 
         let started = Instant::now();
         let error = session
-            .wait_until(
-                &receiver,
-                Some(Instant::now() + Duration::from_millis(50)),
-                Duration::from_millis(50),
-            )
+            .wait_until(&receiver, Some(Instant::now() + Duration::from_millis(50)))
             .expect_err("an unanswered request must expire");
 
         match error {

@@ -368,7 +368,7 @@ impl Sidecar {
             return Err(IpcError::Closed);
         }
 
-        let response = match self.session.wait_until(&receiver, deadline, budget) {
+        let response = match self.session.wait_until(&receiver, deadline) {
             Ok(response) => response,
             Err(error) => {
                 self.session.remove_waiter(request_id);
@@ -627,10 +627,7 @@ impl Sidecar {
             self.session.remove_waiter(request_id);
             return NotifyOutcome::Failed(IpcError::Closed);
         }
-        let budget = deadline
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-            .unwrap_or_default();
-        let response = match self.session.wait_until(&receiver, deadline, budget) {
+        let response = match self.session.wait_until(&receiver, deadline) {
             Ok(response) => response,
             Err(error) => {
                 self.session.remove_waiter(request_id);
