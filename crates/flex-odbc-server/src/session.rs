@@ -247,7 +247,13 @@ pub(crate) struct CancelSignal {
 
 impl CancelSignal {
     pub(crate) async fn cancelled(self) {
-        let _ = self.receiver.await;
+        // A `cancel` sends on the channel; the normal completion path only
+        // drops the sender (after releasing the data slot). A dropped sender
+        // means the handler finished, not that the call was cancelled, so stay
+        // pending and let the result branch win.
+        if self.receiver.await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
 }
 
@@ -263,7 +269,12 @@ pub(crate) struct InFlightGuard {
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        lock(&self.slot.in_flight).remove(&self.request_id);
+        // Remove the entry under the lock, then drop it after the lock is
+        // released: dropping it drops the call's signal sender, which wakes the
+        // service's `select!`. That wakeup must not run with the in-flight lock
+        // held.
+        let removed = lock(&self.slot.in_flight).remove(&self.request_id);
+        drop(removed);
     }
 }
 
