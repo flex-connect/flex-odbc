@@ -3071,6 +3071,18 @@ mod tests {
         assert_eq!(ard.record_count(), 2);
         ard.unbind_column(2);
         assert_eq!(ard.record_count(), 0);
+
+        // A below-count unbind does not trim trailing metadata-only records:
+        // the count record (3) carries no binding, but column 1 is not it.
+        ard.bind_column(1, bound).expect("bind column 1");
+        ard.set_field(2, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        ard.set_field(3, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        assert_eq!(ard.record_count(), 3);
+        ard.unbind_column(1);
+        assert_eq!(ard.record_count(), 3);
+        assert!(ard.bound_columns().is_empty());
     }
 
     #[test]
