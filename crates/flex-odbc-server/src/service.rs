@@ -1,6 +1,7 @@
 //! The generated `Sidecar` implementation: auth, cancel, and dispatch.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use flex_odbc_proto::grpc::sidecar_server::Sidecar;
 use flex_odbc_proto::tonic::codegen::async_trait;
@@ -22,6 +23,15 @@ const PROTOCOL_VERSION: u32 = 1;
 
 /// The fixed message a policy denial returns on the wire.
 const DENIED_MESSAGE: &str = "Request denied by the server authorization policy";
+
+/// Parse a gRPC `grpc-timeout` metadata value: `<digits><unit>`, where the
+/// unit is one of `H`, `M`, `S`, `m`, `u`, or `n` and the value has at most
+/// eight digits. Returns `None` for an invalid value.
+#[allow(dead_code)]
+pub(crate) fn parse_grpc_timeout(value: &str) -> Option<Duration> {
+    let _ = value;
+    unimplemented!("parse_grpc_timeout is implemented by the server deadline slice")
+}
 
 /// One channel's generated service. The slot holds exactly one session.
 pub(crate) struct SidecarService {

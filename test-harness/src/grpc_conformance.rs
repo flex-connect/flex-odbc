@@ -28,8 +28,12 @@ use flex_odbc_proto::{
 };
 use flex_odbc_rust_sample::{Backend, CancelFlag, CsvBackend, RequestRouter};
 use flex_odbc_server::{
-    AuthToken, BoundServer, CancelToken, MAX_MESSAGE_SIZE, ServerConfig, ServerError,
-    SessionFactory, SessionHandler, SessionReply, TlsIdentity, bind,
+    AuthToken, BoundServer, CancelToken, DEFAULT_CALL_TIMEOUT,
+    DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION, DEFAULT_CONNECTED_IDLE_TIMEOUT,
+    DEFAULT_HTTP2_KEEPALIVE_INTERVAL, DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
+    DEFAULT_MAX_CONCURRENT_STREAMS, DEFAULT_MAX_CONNECTIONS, DEFAULT_TCP_KEEPALIVE,
+    MAX_MESSAGE_SIZE, ServerConfig, ServerError, SessionFactory, SessionHandler, SessionReply,
+    TlsIdentity, bind,
 };
 use flex_odbc_test_support::{
     DllTrustRootsGuard, DriverConfigFixture, EnvGuard, GrpcCommandServer,
@@ -276,6 +280,14 @@ pub fn server_config(pki: &Pki, token: Option<&str>, client_ca_pem: Option<&str>
         principal: "sidecar".to_owned(),
         policy: None,
         advertise_cancel: true,
+        max_connections: DEFAULT_MAX_CONNECTIONS,
+        max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,
+        concurrency_limit_per_connection: DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+        tcp_keepalive: DEFAULT_TCP_KEEPALIVE,
+        http2_keepalive_interval: DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+        http2_keepalive_timeout: DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
+        connected_idle_timeout: DEFAULT_CONNECTED_IDLE_TIMEOUT,
+        call_timeout: DEFAULT_CALL_TIMEOUT,
     }
 }
 
@@ -314,6 +326,10 @@ impl CsvSession {
 impl SessionHandler for CsvSession {
     fn call(&mut self, request: Request, token: CancelToken) -> SessionReply {
         self.route(request, CancelFlag::new(Arc::new(token)))
+    }
+
+    fn connected_count(&self) -> usize {
+        self.backend.connected_count()
     }
 
     fn close(&mut self) {
