@@ -296,6 +296,13 @@ both versions; only the concise type is version-mapped.
 | 2.10 | ODBC2 `SQLGetTypeInfo` REAL / DOUBLE COLUMN_SIZE | **24** / **53**, `NUM_PREC_RADIX` 2 |
 | 2.11 | ODBC2 `SQLDescribeParam` of a datetime wire type | **11** — not reachable through the mock (it reports VARCHAR); coder unit test in `sdk/` |
 | 2.12 | ODBC2 `SQLProcedureColumns` / `SQLSpecialColumns` approximate-numeric COLUMN_SIZE | binary precision — not reachable through the mock (its rows are INTEGER); coder unit test in `sdk/` |
+| 2.13 | ODBC3 `SQLColumns` approximate-numeric COLUMN_SIZE | the sidecar's value **passes through unchanged** (the binary mapping is ODBC2-only) — not reachable through the mock (its DOUBLE `COLUMN_SIZE` is already 53, so pass-through and mapping agree); coder unit test in `sdk/` |
+
+The approximate-numeric `COLUMN_SIZE` mapping is a catalog-install step under
+`SQL_OV_ODBC2` only: an ODBC 3.x application receives the sidecar's
+`COLUMN_SIZE` byte for byte. The mock's DOUBLE column reports 53, so a
+distinguishing ODBC3 case is a coder unit test (`map_catalog_page` with an
+ODBC3 environment and a non-53 DOUBLE size stays that value).
 
 `SQLStatistics` has no DATA_TYPE/COLUMN_SIZE column in its 13-column result,
 so no change is testable there; the mapping is applied at catalog install for
@@ -368,6 +375,16 @@ expect this mock change as part of the slice.
 | 4.7 | Explicit APD with `SQL_DESC_ARRAY_SIZE` = 2, one bound parameter, `SQLExecDirect` | `SQL_ERROR`/`HYC00` **before any request**; `config.reported()` unchanged |
 | 4.8 | Same with `SQLExecute` on a prepared statement | `SQL_ERROR`/`HYC00` before any request |
 | 4.9 | APD `SQL_DESC_ARRAY_SIZE` = 1 or 0 | unchanged: one row executes |
+| 4.10 | APD `SQL_DESC_ARRAY_SIZE` = 10 with **no bound parameter**, `SQLExecDirect`/`SQLPrepare`+`SQLExecute` a statement with no markers | `SQL_SUCCESS`: the reference says the attribute is ignored when there is no bound parameter |
+| 4.11 | Descriptor-bound column 1 (`SQLSetDescRec`/`SQLSetDescField(SQL_DESC_DATA_PTR)`), column 2 bound with `SQLBindCol` so record 1 is not trimmed, then `SQLBindCol(column 1, NULL)` | unbind succeeds; the next fetch leaves column 1's buffer and indicator untouched and reads `SQL_DESC_DATA_PTR` back as null |
+| 4.12 | Descriptor-bound column 1 with one C type, then `SQLBindCol` the same column with a different C type | the fetch uses the `SQLBindCol` C type and buffer; the stale descriptor override does not win |
+
+4.10 pins the reference's "ignored when there is no bound parameter" rule: the
+gate rejects an effective APD array size above one only when at least one
+parameter is bound. 4.11/4.12 pin that a null-target `SQLBindCol` releases the
+whole record binding (a direct `SQL_DESC_DATA_PTR` write included) and that a
+later `SQLBindCol` replaces the record's type and pointers instead of the stale
+descriptor override winning.
 
 Chosen disposition for 4.7/4.8: reject with `HYC00` before the round trip. No
 processed-count or status array is written because no set is processed. The
@@ -452,6 +469,10 @@ the coder:
 - `type_info.rs`: the 18-row table above, version-independent; ODBC2 catalog
   install maps DATA_TYPE 91/92/93 → 9/10/11 and approximate-numeric
   COLUMN_SIZE to binary precision.
+- `ffi/statement.rs` `map_catalog_page`: the approximate-numeric COLUMN_SIZE
+  binary mapping (SQL_REAL 24, SQL_FLOAT/SQL_DOUBLE 53) applies under
+  `SQL_OV_ODBC2` only; under `SQL_OV_ODBC3` the sidecar's COLUMN_SIZE passes
+  through unchanged (scenario 2.13; not reachable through the mock).
 - `sdk/abi-tests/tests/connect.rs`: the `SqlGetInfo.<Name>` override reaches a
   defaulted InfoType (`SQL_AGGREGATE_FUNCTIONS`) and a YesNo InfoType
   (`SQL_MULT_RESULT_SETS`).
@@ -467,9 +488,9 @@ that a Driver Manager or another server cannot reproduce. No scenario is
 
 | Test binary | Scenarios |
 | --- | --- |
-| `statement_get_data` | 1.1–1.3, 1.7–1.9, 1.11, 5.2–5.4 |
-| `statement_bind_col` | 1.4–1.6, 1.10, 4.1–4.5 |
-| `statement_attributes` | 4.7–4.9 |
+| `statement_get_data` | 1.1–1.3, 1.7–1.9, 1.11, 5.1–5.4 |
+| `statement_bind_col` | 1.4–1.6, 1.10, 4.1–4.5, 4.11–4.12 |
+| `statement_attributes` | 4.7–4.10 |
 | `statement_bookmarks` (existing) | 4.6; its catalog bookmark rows move with the 18-row table |
 | `statement_static_cursor` (existing) | catalog positions move with the 18-row table (3.1 fallout) |
 | `statement_describe_col` | 2.1–2.2 |
@@ -479,7 +500,7 @@ that a Driver Manager or another server cannot reproduce. No scenario is
 | `statement_catalog_type_names` | 3.10 |
 | `connection_get_info` | 3.11–3.17, 3.19 |
 | `statement_bind_parameter` | 5.5–5.6 |
-| coder unit tests (`sdk/`) | 2.11, 2.12, 3.18, 3.20–3.22, 5.1; bookmark-on gate (4/5/-6) |
+| coder unit tests (`sdk/`) | 2.11–2.13, 3.18, 3.20–3.22; bookmark-on gate (4/5/-6) |
 
 Verification while iterating:
 
@@ -512,5 +533,9 @@ transport error — stays deferred in `docs/deferred.md`.
   approximate-numeric ODBC2 behavior is not reachable through the mock
   (VARCHAR and INTEGER metadata only) and is covered by coder unit tests.
 - The approximate-numeric `COLUMN_SIZE` pinned here is the binary form (24/53,
-  `NUM_PREC_RADIX` 2) in both ODBC versions. The ODBC 2.x rule requires the
-  binary form; the radix declares it for 3.x.
+  `NUM_PREC_RADIX` 2) under `SQL_OV_ODBC2`; that is what the 2.x rule requires.
+  `SQLGetTypeInfo` declares the binary form in both versions through
+  `NUM_PREC_RADIX` 2. A sidecar catalog `COLUMN_SIZE` is mapped to the binary
+  form only under `SQL_OV_ODBC2` and passes through unchanged under
+  `SQL_OV_ODBC3`; the mock's DOUBLE `COLUMN_SIZE` is already 53, so the ODBC3
+  pass-through is a coder unit test (scenario 2.13).

@@ -568,6 +568,23 @@ fn statement_get_data_ard_type_and_apd_type() {
     assert_eq!((return_code, indicator), (SQL_SUCCESS, 4));
     assert_eq!(bytes, 1_i32.to_le_bytes());
 
+    // SQL_ARD_TYPE also resolves a character concise type: the integer cell is
+    // converted to its text form and the indicator is the converted length.
+    assert_eq!(
+        set_desc_field_numeric(
+            ard,
+            1,
+            SQL_DESC_CONCISE_TYPE as SQLSMALLINT,
+            SQL_C_CHAR as SQLLEN,
+            0,
+        ),
+        SQL_SUCCESS
+    );
+    positioned(stmt, CUSTOMER_QUERY);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_ARD_TYPE, 64);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, Some(1)));
+    assert_eq!(text.as_deref(), Some("1"));
+
     // SQL_ARD_TYPE with the default concise type (SQL_C_DEFAULT) is HY003.
     assert_eq!(
         set_desc_field_numeric(ard, 1, SQL_DESC_CONCISE_TYPE as SQLSMALLINT, 0, 0),

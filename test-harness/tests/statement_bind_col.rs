@@ -963,6 +963,163 @@ fn bind_col_fetches_an_ard_record_bound_through_set_desc_rec() {
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
 
+/// A null-target `SQLBindCol` releases a binding written through the descriptor
+/// (`SQLSetDescRec`/`SQLSetDescField`): the next fetch must not write the
+/// application's buffer or indicator.
+#[test]
+fn bind_col_unbind_releases_a_descriptor_record_binding() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS);
+    let (return_code, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "read the implicit ARD");
+
+    reexecute(stmt, TWO_COLUMN_QUERY);
+    let mut descriptor_buffer = [0xAAu8; 64];
+    let mut descriptor_indicator: SQLLEN = 77;
+    assert_eq!(
+        set_desc_rec(
+            ard,
+            1,
+            SQL_C_CHAR,
+            0,
+            64,
+            0,
+            0,
+            Some(descriptor_buffer.as_mut_ptr().cast()),
+            None,
+            Some((&mut descriptor_indicator as *mut SQLLEN).cast()),
+        ),
+        SQL_SUCCESS,
+        "SQLSetDescRec on ARD record 1"
+    );
+    // Bind a later column so record 1 is not the trailing record and the
+    // unbind cannot simply trim it away.
+    let mut second_buffer = [0u8; 64];
+    let mut second_indicator: SQLLEN = 0;
+    assert_eq!(
+        bind(
+            stmt,
+            2,
+            SQL_C_CHAR,
+            second_buffer.as_mut_ptr().cast(),
+            second_buffer.len() as SQLLEN,
+            &mut second_indicator,
+        ),
+        SQL_SUCCESS
+    );
+
+    // A null target unbinds the descriptor-bound column.
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            64,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS
+    );
+
+    descriptor_buffer = [0xAAu8; 64];
+    descriptor_indicator = 77;
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(&second_buffer[..6], b"Alice\0");
+    assert_eq!(second_indicator, 5);
+    assert_eq!(
+        descriptor_buffer, [0xAAu8; 64],
+        "the unbound column 1 buffer must not be written"
+    );
+    assert_eq!(
+        descriptor_indicator, 77,
+        "the unbound column 1 indicator must not be written"
+    );
+    assert_eq!(
+        get_desc_field_pointer(ard, 1, SQL_DESC_DATA_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false),
+        "the descriptor binding is gone after the unbind"
+    );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// A later `SQLBindCol` on a descriptor-bound column replaces the record's
+/// binding: the fetch uses the `SQLBindCol` C type and buffer, not the stale
+/// descriptor override.
+#[test]
+fn bind_col_rebind_replaces_a_descriptor_record_binding() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS);
+    let (return_code, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "read the implicit ARD");
+
+    reexecute(stmt, CUSTOMER_QUERY);
+    let mut descriptor_buffer = [0xAAu8; 4];
+    let mut descriptor_indicator: SQLLEN = 77;
+    assert_eq!(
+        set_desc_rec(
+            ard,
+            1,
+            SQL_C_SLONG,
+            0,
+            4,
+            0,
+            0,
+            Some(descriptor_buffer.as_mut_ptr().cast()),
+            None,
+            Some((&mut descriptor_indicator as *mut SQLLEN).cast()),
+        ),
+        SQL_SUCCESS,
+        "SQLSetDescRec on ARD record 1"
+    );
+
+    // The later SQLBindCol wins: its C type (character) and buffer are used.
+    let mut bound_buffer = [0xAAu8; 64];
+    let mut bound_indicator: SQLLEN = 77;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            bound_buffer.as_mut_ptr().cast(),
+            bound_buffer.len() as SQLLEN,
+            &mut bound_indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(
+        &bound_buffer[..2],
+        b"1\0",
+        "the fetch uses the SQLBindCol character buffer"
+    );
+    assert_eq!(bound_indicator, 1);
+    assert_eq!(
+        descriptor_buffer, [0xAAu8; 4],
+        "the stale descriptor buffer must not be written"
+    );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
 #[test]
 fn bind_col_rejects_a_column_number_above_the_host_cap() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
