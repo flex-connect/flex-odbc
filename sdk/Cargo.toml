@@ -67,6 +67,9 @@ windows-sys = { workspace = true, features = [
 # The frozen three-block stdin parser, so the launch framing test proves the
 # host produces exactly the payload the server SDK accepts.
 flex-odbc-server = { path = "../crates/flex-odbc-server" }
+# The launch-material test verifies the minted leaf directly, without a
+# process-global rustls crypto provider.
+rustls-webpki = { version = "0.103", features = ["ring"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = [
     "macros",

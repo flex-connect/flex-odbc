@@ -1196,7 +1196,6 @@ mod tests {
         use super::*;
         use std::sync::Arc;
 
-        use rustls::client::danger::ServerCertVerifier;
         use rustls_pki_types::pem::PemObject;
         use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 
@@ -1226,15 +1225,22 @@ mod tests {
 
             // Self-signed and valid for the loopback IP: the leaf verifies as
             // its own root for 127.0.0.1, which also proves the SAN.
-            let mut roots = rustls::RootCertStore::empty();
-            roots.add(leaf.clone()).expect("the minted leaf is a root");
-            let verifier = rustls::client::WebPkiServerVerifier::builder(Arc::new(roots))
-                .build()
-                .expect("build the verifier");
+            let cert = webpki::EndEntityCert::try_from(&leaf).expect("the minted leaf parses");
+            let anchor =
+                webpki::anchor_from_trusted_cert(&leaf).expect("the minted leaf is a trust anchor");
+            cert.verify_for_usage(
+                &[webpki::ring::ECDSA_P256_SHA256],
+                &[anchor],
+                &[],
+                UnixTime::now(),
+                webpki::KeyUsage::server_auth(),
+                None,
+                None,
+            )
+            .expect("the minted leaf verifies as its own root");
             let name =
                 ServerName::IpAddress(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST).into());
-            verifier
-                .verify_server_cert(&leaf, &[], &name, &[], UnixTime::now())
+            cert.verify_is_valid_for_subject_name(&name)
                 .expect("the minted leaf is valid for IP 127.0.0.1");
 
             // The private key matches the leaf certificate.
