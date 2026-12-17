@@ -194,7 +194,8 @@ lane-worktree self-tests against a throwaway repo under `%TEMP%`,
 `-SelfTestRepair` runs the repair-replay and delivery-push self-tests against a
 throwaway repo under `%TEMP%`, including a remote-only commit ahead of the
 local branch, an amended reviewed tip, a genuine divergence, and a stale lease,
-`-SelfTestTooling` covers the diagram, attempt-summary, delivery-checks
+`-SelfTestTooling` covers the diagram, attempt-summary, claude usage parsing
+and accumulation, delivery-checks
 classification, CodeQL test-alert dismissal, delivery follow-up repair routing
 (`Invoke-ArchitectRepairRoute`, the parser's `substantive` flag, and the
 brief's repair route), the path-scoped triage gate (`Get-TriageGatePlan`), the
@@ -573,6 +574,9 @@ function Start-TaskLog([string]$TaskId, [int]$Attempt) {
     $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
     $safeId = Get-SafeTaskLogId $TaskId
     $script:LogPath = Join-Path (Get-LogDirectory) ("{0}-attempt{1}-{2}.log" -f $safeId, $Attempt, $stamp)
+    # Per-attempt token and cost totals, accumulated from every claude -p
+    # invocation this attempt makes and written as one usage-total line.
+    $script:UsageTotals = $null
     $line = Format-LogLine 'runner' 'start' ("task {0} attempt {1}" -f $TaskId, $Attempt)
     Add-Content -LiteralPath $script:LogPath -Value $line -Encoding utf8
 }
@@ -1586,11 +1590,82 @@ function Invoke-LanePreflightSweep([string]$LaneRoot) {
     return $stopped
 }
 
-function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0, [string]$PermissionMode = 'acceptEdits', [string[]]$DisallowedTools = @(), [string]$Agent = '') {
+function ConvertFrom-ClaudeOutput([string]$Text) {
+    # `claude -p --output-format json` prints one result object. Unwrap its
+    # `result` text so callers that read the agent's message keep working, and
+    # carry the usage fields for the task log. A killed process can leave
+    # partial JSON; then the raw text is the result and usage is absent.
+    $parsed = $null
+    if ($Text) {
+        try { $parsed = $Text | ConvertFrom-Json -ErrorAction Stop } catch { }
+    }
+    $isResult = $parsed -and $parsed.PSObject.Properties['type'] -and ([string]$parsed.type -eq 'result')
+    if (-not $isResult) {
+        return [pscustomobject]@{ Text = $Text; Usage = $null; CostUsd = $null; ModelUsage = $null }
+    }
+    $text = ''
+    if ($parsed.PSObject.Properties['result'] -and $null -ne $parsed.result) { $text = [string]$parsed.result }
+    [pscustomobject]@{
+        Text       = $text
+        Usage      = $parsed.usage
+        CostUsd    = $parsed.total_cost_usd
+        ModelUsage = $parsed.modelUsage
+    }
+}
+
+function Get-UsageNumber($Usage, [string]$Name) {
+    if (-not $Usage -or -not $Usage.PSObject.Properties[$Name]) { return [long]0 }
+    $value = $Usage.$Name
+    if ($null -eq $value) { return [long]0 }
+    try { return [long]$value } catch { return [long]0 }
+}
+
+function Add-ClaudeUsage($Parsed, [string]$Label) {
+    # One `usage` line per invocation, and a running per-attempt total that
+    # Start-TaskLog resets. Token counts are what OpenRouter bills; the CLI's
+    # own cost estimate is logged separately because a preset can carry a
+    # provider price the first-party table does not know.
+    if (-not $Parsed -or -not $Parsed.Usage) { return }
+    $usage = $Parsed.Usage
+    $input = Get-UsageNumber $usage 'input_tokens'
+    $cacheRead = Get-UsageNumber $usage 'cache_read_input_tokens'
+    $cacheWrite = Get-UsageNumber $usage 'cache_creation_input_tokens'
+    $output = Get-UsageNumber $usage 'output_tokens'
+    $thinking = 0
+    if ($usage.PSObject.Properties['output_tokens_details'] -and $usage.output_tokens_details) {
+        $thinking = Get-UsageNumber $usage.output_tokens_details 'thinking_tokens'
+    }
+    $cost = 0.0
+    if ($null -ne $Parsed.CostUsd) { try { $cost = [double]$Parsed.CostUsd } catch { } }
+    if (-not $script:UsageTotals) {
+        $script:UsageTotals = [ordered]@{
+            calls = 0; input = [long]0; cache_read = [long]0; cache_write = [long]0
+            output = [long]0; thinking = [long]0; cost = 0.0
+        }
+    }
+    $script:UsageTotals.calls = $script:UsageTotals.calls + 1
+    $script:UsageTotals.input = $script:UsageTotals.input + $input
+    $script:UsageTotals.cache_read = $script:UsageTotals.cache_read + $cacheRead
+    $script:UsageTotals.cache_write = $script:UsageTotals.cache_write + $cacheWrite
+    $script:UsageTotals.output = $script:UsageTotals.output + $output
+    $script:UsageTotals.thinking = $script:UsageTotals.thinking + $thinking
+    $script:UsageTotals.cost = $script:UsageTotals.cost + $cost
+    Write-RunnerLog ("usage {0}: in={1} cache_read={2} cache_write={3} out={4} thinking={5} cli_cost_usd={6:N6}" -f
+        $Label, $input, $cacheRead, $cacheWrite, $output, $thinking, $cost) 'runner' 'usage'
+}
+
+function Format-UsageTotal($Totals) {
+    if (-not $Totals -or $Totals.calls -le 0) { return '' }
+    "usage total: calls={0} in={1} cache_read={2} cache_write={3} out={4} thinking={5} cli_cost_usd={6:N6}" -f
+        $Totals.calls, $Totals.input, $Totals.cache_read, $Totals.cache_write,
+        $Totals.output, $Totals.thinking, $Totals.cost
+}
+
+function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0, [string]$PermissionMode = 'acceptEdits', [string[]]$DisallowedTools = @(), [string]$Agent = '', [string]$Label = 'architect') {
     if (-not $script:ClaudePath) { $script:ClaudePath = Get-ClaudePath }
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $script:ClaudePath
-    foreach ($arg in @('-p', $Brief, '--permission-mode', $PermissionMode)) {
+    foreach ($arg in @('-p', $Brief, '--output-format', 'json', '--permission-mode', $PermissionMode)) {
         $psi.ArgumentList.Add($arg)
     }
     if ($Agent) {
@@ -1704,13 +1779,18 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
         # holds cannot hang the lane; the partial text is kept.
         $stdoutText = Get-BoundedReadResult $stdout $proc.StandardOutput 10
         $stderrText = Get-BoundedReadResult $stderr $proc.StandardError 10
+        $parsed = ConvertFrom-ClaudeOutput $stdoutText
+        Add-ClaudeUsage $parsed $Label
 
         return [pscustomobject]@{
-            TimedOut = $timedOut
-            Reason   = $reason
-            ExitCode = $proc.ExitCode
-            Stdout   = $stdoutText
-            Stderr   = $stderrText
+            TimedOut   = $timedOut
+            Reason     = $reason
+            ExitCode   = $proc.ExitCode
+            Stdout     = $parsed.Text
+            Stderr     = $stderrText
+            Usage      = $parsed.Usage
+            CostUsd    = $parsed.CostUsd
+            ModelUsage = $parsed.ModelUsage
         }
     } finally {
         # Closing the last job handle kills any descendant still in the job.
@@ -3009,7 +3089,7 @@ function Invoke-TriageTask([string]$TaskId) {
         'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
         'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
     )
-    $result = Invoke-Claude $brief $timeout '' 0 'acceptEdits' $denied 'task-architect'
+    $result = Invoke-Claude $brief $timeout '' 0 'acceptEdits' $denied 'task-architect' 'triage'
     Add-TriageOutputToLog $logPath $result
     if ($result.TimedOut) {
         Register-InvalidTriageVerdict $TaskId ('triage timed out after {0} minutes' -f $timeout) $logPath
@@ -3851,7 +3931,7 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
         return [pscustomobject]@{ Ok = $false; Reason = 'conflict-repair brief is not the task-architect delivery-repair brief' }
     }
     $denied = @(Get-ConflictRepairDeniedTools)
-    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-architect'
+    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-architect' 'repair'
     Write-ProcessOutput $result
     Write-Tail $result.Stdout
     if ($result.TimedOut) {
@@ -4388,7 +4468,7 @@ function Invoke-ArchitectPrFollowUp([string]$TaskId, [string]$PrNumber) {
     $timeout = [Math]::Min((Get-StageTimeout $queue), 10)
     $brief = Build-ArchitectPrFollowUpBrief $task $PrNumber
     $denied = @(Get-PrFollowUpDeniedTools)
-    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-architect'
+    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-architect' 'pr-followup'
     Write-ProcessOutput $result
     Write-Tail $result.Stdout
     if ($result.TimedOut) {
@@ -5202,6 +5282,8 @@ function Write-CompletionSummary([string]$TaskId, $StartedAt) {
                 try { $runtimeSpan = [DateTime]::UtcNow - (Get-ProgressTime $entries[$claimedIndex]) } catch { }
             }
         }
+        $usageTotal = Format-UsageTotal $script:UsageTotals
+        if ($usageTotal) { Write-RunnerLog $usageTotal 'runner' 'usage-total' }
         Write-RunnerLog $summary.Text 'runner' 'summary'
         Write-RunnerLog ('total elapsed {0}' -f (Format-TimeSpan $runtimeSpan)) 'runner' 'total'
         $prNumber = if ($task.pr) { ([string]$task.pr -replace '^.*/', '').Trim() } else { '' }
@@ -6672,6 +6754,33 @@ function Invoke-ToolingSelfTests {
     $empty = Get-AttemptSummary @()
     Assert-TlEqual $empty.Text 'setup - | fixture - | coder - | review - | delivery - | coder-events 0/7' 'attempt-summary' 'an empty attempt prints dashes'
     Write-Host 'PASS attempt-summary'
+
+    # --- claude-output ------------------------------------------------------
+    $parsed = ConvertFrom-ClaudeOutput '{"type":"result","subtype":"success","result":"hello","usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":5,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}},"total_cost_usd":0.25}'
+    Assert-TlEqual $parsed.Text 'hello' 'claude-output' 'the result text is unwrapped'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage 'input_tokens') 10 'claude-output' 'input tokens are read'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage 'cache_read_input_tokens') 5 'claude-output' 'cache reads are read'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage 'cache_creation_input_tokens') 2 'claude-output' 'cache writes are read'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage 'output_tokens') 3 'claude-output' 'output tokens are read'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage.output_tokens_details 'thinking_tokens') 1 'claude-output' 'thinking tokens are read'
+    Assert-TlTrue ([Math]::Abs([double]$parsed.CostUsd - 0.25) -lt 1e-9) 'claude-output' 'the CLI cost estimate is carried'
+    $plain = ConvertFrom-ClaudeOutput 'plain agent text'
+    Assert-TlEqual $plain.Text 'plain agent text' 'claude-output' 'non-JSON stdout is the text'
+    Assert-TlTrue ($null -eq $plain.Usage) 'claude-output' 'non-JSON stdout has no usage'
+    $partial = ConvertFrom-ClaudeOutput '{"type":"result","result":"cut'
+    Assert-TlEqual $partial.Text '{"type":"result","result":"cut' 'claude-output' 'partial JSON falls back to raw text'
+    Assert-TlTrue ($null -eq $partial.Usage) 'claude-output' 'partial JSON has no usage'
+    $script:UsageTotals = $null
+    Add-ClaudeUsage $parsed 'test'
+    Add-ClaudeUsage $parsed 'test'
+    Assert-TlEqual $script:UsageTotals.calls 2 'claude-usage' 'both invocations are counted'
+    Assert-TlEqual $script:UsageTotals.input 20 'claude-usage' 'input tokens accumulate'
+    Assert-TlEqual $script:UsageTotals.output 6 'claude-usage' 'output tokens accumulate'
+    Assert-TlEqual $script:UsageTotals.thinking 2 'claude-usage' 'thinking tokens accumulate'
+    Assert-TlTrue ((Format-UsageTotal $script:UsageTotals) -like 'usage total: calls=2*') 'claude-usage' 'the total line is formatted'
+    $script:UsageTotals = $null
+    Assert-TlEqual (Format-UsageTotal $script:UsageTotals) '' 'claude-usage' 'no invocations emit no total'
+    Write-Host 'PASS claude-usage'
 
     # --- task-boundary ------------------------------------------------------
     $begin = Format-TaskBoundary 'begin' '0-perf-mock' 1 'delivery, stage pr_open'

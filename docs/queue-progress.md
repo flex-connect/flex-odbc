@@ -64,6 +64,23 @@ is claimed, so a delivery-only attempt resumed at `reviewed` or `pr_open` still
 opens with a visible task line; the end line follows `runner: total` and is the
 last line of the attempt.
 
+The runner also records model usage. Every `claude -p` invocation runs with
+`--output-format json`; the runner unwraps the agent's `result` text for the
+log and the tails, and writes one `usage` line per invocation and one
+`usage-total` line per attempt:
+
+```
+14:05:12 runner   : usage       - usage architect: in=4120 cache_read=182000 cache_write=900 out=640 thinking=210 cli_cost_usd=0.041000
+14:21:40 runner   : usage       - usage pr-followup: in=900 cache_read=41000 cache_write=0 out=180 thinking=0 cli_cost_usd=0.009000
+14:37:30 runner   : usage-total - usage total: calls=2 in=5020 cache_read=223000 cache_write=900 out=820 thinking=210 cli_cost_usd=0.050000
+```
+
+Token counts (`in`, `cache_read`, `cache_write`, `out`, `thinking`) are the
+provider's counts. `cli_cost_usd` is the CLI's own estimate and can differ from
+the provider invoice when a preset carries a custom price, so compare token
+counts against the billing dashboard rather than trusting the estimate alone.
+Usage lines are diagnostic and never affect routing, the gate, or delivery.
+
 | Event | Written by | When |
 |---|---|---|
 | `claimed` | runner | the runnable task is claimed for an attempt |
