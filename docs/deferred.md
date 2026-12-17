@@ -28,6 +28,23 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-16 — `SQL_DIAG_CLASS_ORIGIN` for the ODBC-defined `HY` class is ambiguous in the reference — open
+- Found by: reviewer, while reviewing phase-10 wire evolution.
+- Observed: the SQLGetDiagField reference defines `"ODBC 3.0"` as the class
+  origin for "ODBC-specific SQLSTATEs (all those whose SQLSTATE class is 'IM')"
+  and `"ISO 9075"` for SQLSTATEs defined by Open Group/ISO, so the ODBC-defined
+  class `HY` (including `HYT00`/`HYT01`) falls in neither stated category. The
+  host derives `"ODBC 3.0"` for class `HY`; see
+  `docs/test-specs/phase-10/wire-evolution.md` Part 3.
+- Expected:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagfield-function?view=sql-server-ver17
+  `SQL_DIAG_CLASS_ORIGIN` row. The reference is silent for class `HY`, so the
+  driver keeps `"ODBC 3.0"` because the class is ODBC-defined.
+- Needed: an owner decision on the intended `HY`/`HYT` class origin; until then
+  the host keeps `"ODBC 3.0"`, pinned by the unit test in
+  `sdk/src/odbc/ffi/diagnostics.rs` and the mock's
+  `MOCK_SIDECAR_DIAGNOSTIC_MULTI` records.
+
 ### 2026-12-16 — `.claude/rules/wire-protocol.md` omits the phase-10 additive wire surface — open
 - Found by: tester, while phase-10 wire evolution.
 - Observed: the path-scoped wire rule still describes the version-1 envelope

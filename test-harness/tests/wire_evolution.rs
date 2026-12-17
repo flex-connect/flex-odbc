@@ -227,7 +227,7 @@ fn a_warning_reply_posts_its_diagnostics_in_order() {
     let expected = [
         ("01004", 1, 2, "ISO 9075", "String data, right truncated"),
         ("01S07", 2, 1, "ISO 9075", "Fractional truncation"),
-        ("01S02", 3, -1, "ODBC 3.0", "Option value changed"),
+        ("01S02", 3, -1, "ISO 9075", "Option value changed"),
     ];
     for (index, (state, row, column, origin, message)) in expected.iter().enumerate() {
         let rec = index as SQLSMALLINT + 1;

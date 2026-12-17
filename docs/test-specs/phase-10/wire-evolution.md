@@ -454,9 +454,20 @@ Pinned bytes (`wire.rs`; coder adds):
   - `SQL_DIAG_COLUMN_NUMBER` (-1247) → `column_number` when non-zero, else
     `SQL_NO_COLUMN_NUMBER` (-1).
   - `SQL_DIAG_CLASS_ORIGIN` (8) → the record's value when present; otherwise
-    `"ODBC 3.0"` for SQLSTATE classes `IM`, `HY`, `HYT` and the ODBC subclasses
-    `01S`, `07S`, `08S`, `21S`, `25S`, `42S`, and `"ISO 9075"` otherwise. The
-    wide form counts bytes (existing rule).
+    derive it from the SQLSTATE's class (its first two characters), matching the
+    reference digest: `"ODBC 3.0"` for class `IM` only, and `"ISO 9075"` for
+    every other class. The ODBC-specific subclasses `01S`, `07S`, `08S`, `21S`,
+    `25S`, and `42S` therefore derive `"ISO 9075"`: their class portion (`01`,
+    `07`, `08`, `21`, `25`, `42`) is an Open Group/ISO class, and the digest
+    scopes `"ODBC 3.0"` to class `IM`. The reference's broader ODBC-specific
+    list (`01S00`, `07S01`, `HYT00`, ...) is its `SQL_DIAG_SUBCLASS_ORIGIN`
+    row and does not govern the class origin. Class `HY` (which covers the
+    `HYTxx` subclasses) stays `"ODBC 3.0"`: the digest's first sentence covers
+    only Open Group/ISO SQLSTATEs and its second names only class `IM` as
+    ODBC-specific, so the ODBC-defined `HY` class falls in neither and the
+    reference is genuinely ambiguous; the retained value is recorded as a
+    documented deviation in `docs/deferred.md`. The wide form counts bytes
+    (existing rule).
   - Existing `NUMBER`, `RETURNCODE`, `SQLSTATE`, `MESSAGE_TEXT`, and
     `CURSOR_ROW_COUNT` behavior is unchanged; unknown identifiers stay
     `SQL_ERROR`; past the end stays `SQL_NO_DATA`.
@@ -471,8 +482,8 @@ Pinned bytes (`wire.rs`; coder adds):
 | unit | `push` after `set(error)` keeps `SQL_ERROR` | last return code unchanged |
 | unit | multi-record order oldest-first; 17th evicts the oldest | order, length 16 |
 | unit | `SQL_DIAG_ROW_NUMBER`/`COLUMN_NUMBER` zero → -1 | -1 |
-| unit | class origin derivation `HY000`→`ODBC 3.0`, `22003`→`ISO 9075`, explicit passthrough | exact strings |
-| SDK conformance | `MOCK_SIDECAR_DIAGNOSTIC_MULTI=1`: warning reply with three records | `SQLGetDiagRec` 1..=3 in order; native/row/column/class via `SQLGetDiagField` |
+| unit | class origin derivation `IM001`→`ODBC 3.0`; `HY000`/`HYT00`→`ODBC 3.0` (documented deviation); `01S02`/`42S02`/`22003`→`ISO 9075`; explicit passthrough | exact strings |
+| SDK conformance | `MOCK_SIDECAR_DIAGNOSTIC_MULTI=1`: warning reply with `01004`, `01S07`, `01S02` | `SQLGetDiagRec` 1..=3 in order; native/row/column via `SQLGetDiagField`; class origin `ISO 9075` for all three (class `01`) |
 | SDK conformance | `MOCK_SIDECAR_DIAGNOSTIC_ERROR_WITH_WARNING=1` | `SQL_ERROR`; records preserved |
 | SDK conformance | `SQLGetDiagField` record 0 / unknown field / past end | `SQL_ERROR` / `SQL_ERROR` / `SQL_NO_DATA` |
 | cross-impl | a sample-synthesized error carries native/row/column | values survive the reply |
