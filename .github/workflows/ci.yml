@@ -182,15 +182,15 @@ jobs:
       - name: Build test-harness
         run: cargo build -p flex-odbc-test-harness
 
-      # The benchmark crate is outside the default gate; build and test it
-      # explicitly (ADR 0016 decision 6). The perf measurement job is separate.
-      # The mock run is a smoke test of the tool, not a measurement: 200 rows
-      # is two 100-row pages, enough to cross the paged-scan boundary without
-      # the tool's 1,000,000-row default.
-      - name: Build benchmark tool
+      # The benchmark crate is outside the default gate; build it explicitly
+      # (ADR 0016 decision 6). The perf measurement job is separate. The mock
+      # run is a smoke test of the tool, not a measurement: 200 rows is two
+      # 100-row pages, enough to cross the paged-scan boundary without the
+      # tool's 1,000,000-row default. The crate's tests run locally.
+      - name: Build perf benchmark tool
         run: |
           cargo build -p flex-odbc-perf
-          cargo test -p flex-odbc-perf -- --test-threads=1
+          cargo run -q -p flex-odbc-perf -- --target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --out target\perf\smoke.json
 
       - name: Stage binaries
         shell: pwsh

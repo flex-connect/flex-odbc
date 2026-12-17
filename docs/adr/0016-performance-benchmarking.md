@@ -37,7 +37,8 @@ SDK crate for the in-process mode and loads the built DLL with
 `cargo run -p flex-odbc-perf` works from the repository root, but it stays out
 of the default gates: `scripts/gate.ps1`, both `cargo test --workspace`
 invocations in `scripts/test.ps1`, and the CI `rust` job's clippy pass pass
-`--exclude flex-odbc-perf`, and CI builds and tests the crate explicitly.
+`--exclude flex-odbc-perf`, and CI builds the crate and runs a bounded mock
+smoke run explicitly.
 
 Targets and transports are orthogonal:
 
@@ -161,7 +162,8 @@ SDK, `libloading`, and `odbc32`. The mock bench mode is test-only.
 `tools/perf` is a workspace member, but the default clippy and test gates do
 not build it: `scripts/gate.ps1`, both `cargo test --workspace` invocations in
 `scripts/test.ps1`, and the CI `rust` job's clippy pass exclude it. CI builds
-and tests it explicitly.
+it and runs a bounded mock smoke run explicitly; the crate's tests run
+locally.
 
 ### 7. Driver Manager provisioning
 
