@@ -648,12 +648,20 @@ fetches and classifies the divergence:
   amended commit. The runner replays the local commits onto `origin/main`,
   verifies every reviewed subject survives, and force-pushes with the fetched
   remote tip as an explicit lease;
-- any remote-only commit without that counterpart: the runner never forces and
-  the delivery fails naming the commit it would drop.
+- replayed tip: a conflict-repair replay changes every parent, so the amend
+  signature cannot match. Every remote-only commit must instead have a
+  local-only counterpart with the same subject (the identity the replay
+  verification uses) or a patch that already landed on `origin/main` (an empty
+  pick the replay drops). The runner confirms the replay still carries every
+  reviewed subject and force-pushes it with the fetched remote tip as an
+  explicit lease;
+- any remote-only commit without either counterpart: the runner never forces
+  and the delivery fails naming the commit it would drop.
 
-The signature recognizes a tip amend. A rebase that rewrites several commits'
-parents, or a `gh pr update-branch` merge commit, has no local counterpart and
-is classified as a divergence, which fails safe rather than forcing.
+The signatures recognize a tip amend and a cherry-pick replay. A
+`gh pr update-branch` merge commit has neither a same-parents nor a
+same-subject local counterpart and is classified as a divergence, which fails
+safe rather than forcing.
 
 A replay that conflicts with `origin/main` is aborted and the amended tip is
 force-pushed unchanged, so the task-coder delivery-repair path above integrates main.

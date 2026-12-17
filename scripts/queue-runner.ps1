@@ -3970,6 +3970,29 @@ function Get-CommitRewriteKey([string]$Commit) {
     ([string]$line).Trim()
 }
 
+# The subject a commit keeps across a cherry-pick replay. A replay rewrites the
+# parent set, so the amend key cannot match; the runner's replay verification
+# compares subjects, so a local-only commit with the same subject is the
+# replayed counterpart of a remote-only one.
+function Get-CommitSubject([string]$Commit) {
+    if (-not $Commit) { return '' }
+    $line = @(& git -C $script:RepoRoot show -s --format='%s' $Commit 2>$null | Select-Object -First 1)
+    ([string]$line).Trim()
+}
+
+# Remote commits whose patch already landed on origin/main. A replay
+# cherry-picks such a commit empty and drops it, so it is upstream work, not
+# work the local branch would drop. `git cherry` prints '-' for an
+# upstream-equivalent commit and '+' otherwise.
+function Get-UpstreamEquivalentCommits([string]$Tip) {
+    if (-not $Tip) { return @() }
+    $output = @(& git -C $script:RepoRoot cherry origin/main $Tip 2>$null)
+    @($output | ForEach-Object {
+        $line = ([string]$_).Trim()
+        if ($line -match '^- ([0-9a-f]{7,64})$') { $Matches[1] }
+    })
+}
+
 # Classify a rejected delivery push against the fetched origin/<branch>.
 # `amended` means every remote-only commit has a local counterpart with the
 # same parents and subject (the signature of a reviewed tip rewritten after the
@@ -4003,9 +4026,25 @@ function Get-DeliveryPushState([string]$Branch) {
     # An unreadable signature is not a match: fail closed.
     $unmatched = @($remoteKeys | Where-Object { -not $_ -or ($localKeys -notcontains $_) })
     $kind = if ($remoteOnly.Count -gt 0 -and $unmatched.Count -eq 0) { 'amended' } else { 'diverged' }
+    $unreplayed = @()
+    if ($kind -eq 'diverged' -and $remoteOnly.Count -gt 0 -and $localOnly.Count -gt 0) {
+        # A cherry-pick replay changes every parent, so the amend key cannot
+        # match. Account for each remote-only commit by subject (the identity
+        # the replay verification uses) or as an upstream-equivalent patch the
+        # replay drops as an empty pick.
+        $localSubjects = @($localOnly | ForEach-Object { Get-CommitSubject ([string]$_) } | Where-Object { $_ })
+        $upstream = @(Get-UpstreamEquivalentCommits $remoteTip)
+        $unreplayed = @($remoteOnly | Where-Object {
+            $sha = [string]$_
+            $subject = Get-CommitSubject $sha
+            (-not $subject -or ($localSubjects -notcontains $subject)) -and ($upstream -notcontains $sha)
+        })
+        if ($unreplayed.Count -eq 0) { $kind = 'replayed' }
+    }
     [pscustomobject]@{
         Kind = $kind; LocalTip = $localTip; RemoteTip = $remoteTip
         LocalOnly = $localOnly; RemoteOnly = $remoteOnly; Unmatched = $unmatched
+        Unreplayed = $unreplayed
     }
 }
 
@@ -4140,6 +4179,31 @@ function Sync-DeliveryBranch([string]$Branch) {
             $replay = Invoke-AmendedTipReplay $Branch $state
             if ($replay.Ok) { return [pscustomobject]@{ Ok = $true; Detail = $replay.Detail } }
             return [pscustomobject]@{ Ok = $false; Message = $replay.Message }
+        }
+        'replayed' {
+            # The local tip is a replay of the remote tip: its reviewed
+            # commits already carry every remote-only subject. Re-replaying
+            # would duplicate the conflict resolution, so replace the remote
+            # tip with the replay under an explicit lease after confirming the
+            # replay still carries the reviewed subjects.
+            $commits = @(& git -C $script:RepoRoot rev-list "origin/main..$($state.LocalTip)" 2>$null | Where-Object { $_ })
+            if ($commits.Count -eq 0) {
+                return [pscustomobject]@{ Ok = $false; Message = ("the replayed tip {0} has no commits over origin/main" -f $state.LocalTip) }
+            }
+            $reviewedSubjects = @(Get-BranchCommitSubjects ([string]$state.RemoteTip))
+            $replayedSubjects = @(Get-BranchCommitSubjects ([string]$state.LocalTip))
+            $missing = @(Get-MissingReplaySubjects -Reviewed $reviewedSubjects -Replayed $replayedSubjects)
+            if ($missing.Count -gt 0) {
+                return [pscustomobject]@{ Ok = $false; Message = ('the replayed tip drops reviewed commits: {0}' -f ($missing -join '; ')) }
+            }
+            $push = Push-BranchWithLease $Branch ([string]$state.RemoteTip)
+            if (-not $push.Ok) {
+                return [pscustomobject]@{ Ok = $false; Message = ('push failed (lease {0}): {1}' -f $state.RemoteTip, $push.Error) }
+            }
+            return [pscustomobject]@{
+                Ok = $true
+                Detail = ("pushed the replayed reviewed commits and replaced the remote tip {0}" -f $state.RemoteTip.Substring(0, [Math]::Min(12, $state.RemoteTip.Length)))
+            }
         }
         default {
             $remote = @($state.RemoteOnly | ForEach-Object { ([string]$_).Substring(0, [Math]::Min(12, ([string]$_).Length)) })
@@ -6239,6 +6303,50 @@ function Invoke-RepairSelfTests {
         Assert-RpEqual $behindLocal $aheadTip 'delivery-behind' 'the local branch matches the remote tip'
         Write-Host 'PASS delivery-behind'
 
+        # A conflict-repair replay rewrites every parent, so the amend key
+        # cannot match. The delivery recognizes the replayed reviewed commits
+        # and replaces the remote tip under a lease instead of refusing as a
+        # divergence. A reviewed commit whose patch already landed upstream is
+        # an empty pick the replay drops, so it is not work the replay lost.
+        & git -C $repo checkout -q -B fix/replay origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'git checkout -B fix/replay failed'
+        New-RpCommit $repo 'replay-fixture.txt' 'fixture' 'replay fixture change'
+        New-RpCommit $repo 'replay-impl.txt' 'impl' 'replay implementation change'
+        New-RpCommit $repo 'replay-equiv.txt' 'shared' 'replay equivalent change'
+        & git -C $repo push --quiet -u origin fix/replay
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'git push fix/replay failed'
+        $replayPushedTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+
+        # Advance main and land the equivalent patch there under another subject.
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B main origin/main
+        New-RpCommit $other 'main-replay.txt' 'main' 'replay main advance'
+        New-RpCommit $other 'replay-equiv.txt' 'shared' 'upstream equivalent replay (#10)'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'git push main failed'
+        & git -C $repo fetch --quiet origin
+
+        # Replay the unique reviewed commits onto the advanced main; the
+        # equivalent commit is an empty pick and is dropped, as the conflict
+        # repair does.
+        & git -C $repo checkout -q -B fix/replay origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'git checkout -B fix/replay origin/main failed'
+        & git -C $repo -c user.name=test -c user.email=test@example.com cherry-pick "$replayPushedTip~2" "$replayPushedTip~1" 2>&1 | Out-Null
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'the unique reviewed commits replay'
+        $replayTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpTrue ($replayTip -ne $replayPushedTip) 'delivery-replay' 'the replay changes the tip'
+
+        $replayState = Get-DeliveryPushState 'fix/replay'
+        Assert-RpEqual $replayState.Kind 'replayed' 'delivery-replay' 'the replayed reviewed commits are not a divergence'
+        Assert-RpEqual $replayState.RemoteTip $replayPushedTip 'delivery-replay' 'the lease is the fetched remote tip'
+        $replaySync = Sync-DeliveryBranch 'fix/replay'
+        Assert-RpTrue ([bool]$replaySync.Ok) 'delivery-replay' ("the replayed tip is delivered (reason: {0})" -f $replaySync.Message)
+        $replayRemote = ((& git -C $repo rev-parse origin/fix/replay) | Select-Object -First 1).Trim()
+        Assert-RpEqual $replayRemote $replayTip 'delivery-replay' 'the replayed tip replaces the remote tip'
+        $replayContent = @(& git -C $repo show 'origin/fix/replay:replay-impl.txt' 2>$null)
+        Assert-RpTrue (($replayContent -join "`n") -match 'impl') 'delivery-replay' 'the replayed implementation content survives'
+        Write-Host 'PASS delivery-replay'
+
         # A reviewed commit whose patch already landed upstream is not a
         # reviewed subject: the replay cherry-picks it empty and drops it, so
         # listing subjects by ancestry alone reports it missing after a
@@ -7585,7 +7693,7 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ([string]$substantiveRoute.Refusal -like 'substantive*') 'followup-repair-route' 'the substantive refusal is returned'
 
     $parsedSub = ConvertFrom-PrFollowUpVerdict '{"action":"repair","reason":"r","substantive":false}'
-    Assert-TlTrue ($parsedSub.PSObject.Properties['Substantive']) 'followup-repair-route' 'the follow-up verdict carries the substantive member'
+    Assert-TlTrue ($null -ne $parsedSub.PSObject.Properties['Substantive']) 'followup-repair-route' 'the follow-up verdict carries the substantive member'
     Assert-TlTrue ($false -eq [bool]$parsedSub.Substantive) 'followup-repair-route' 'a JSON false substantive parses'
     $parsedYes = ConvertFrom-PrFollowUpVerdict '{"action":"repair","reason":"r","substantive":"yes"}'
     Assert-TlTrue ([bool]$parsedYes.Substantive) 'followup-repair-route' 'the yes spelling parses true'
