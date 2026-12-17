@@ -801,6 +801,7 @@ mod tests {
             value::Kind::DecimalValue(flex_odbc_proto::DecimalValue {
                 unscaled: 500_000,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })
         );
         assert_eq!(cell_kind(&row[5]), value::Kind::Bit(true));
@@ -833,6 +834,7 @@ mod tests {
             value::Kind::DecimalValue(flex_odbc_proto::DecimalValue {
                 unscaled: 0,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })
         );
         assert_eq!(cell_kind(&row[5]), value::Kind::Bit(false));

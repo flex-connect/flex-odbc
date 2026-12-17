@@ -41,6 +41,7 @@ impl ResultProjection {
             DataCell::Decimal(decimal) => value::Kind::DecimalValue(DecimalValue {
                 unscaled: decimal.unscaled,
                 scale: decimal.scale,
+                unscaled_be: Vec::new(),
             }),
             DataCell::Double(double) => value::Kind::DoubleValue(*double),
             DataCell::Bit(bit) => value::Kind::Bit(*bit),

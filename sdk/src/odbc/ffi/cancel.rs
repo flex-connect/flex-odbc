@@ -428,6 +428,7 @@ mod tests {
                     supports_bookmarks: false,
                     supports_set_pos: false,
                     supports_enumeration: false,
+                    supports_wide_decimal: false,
                     unimplemented_functions: Vec::new(),
                 }),
                 Some(request::Body::AllocConnect(_)) => {

@@ -477,6 +477,7 @@ mod tests {
                 kind: Some(value::Kind::DecimalValue(DecimalValue {
                     unscaled: 500_000,
                     scale: 2,
+                    unscaled_be: Vec::new(),
                 })),
             }),
         };

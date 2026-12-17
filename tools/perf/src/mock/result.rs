@@ -62,7 +62,11 @@ fn decimal(unscaled: i64, scale: i32) -> Cell {
     Cell {
         null: false,
         value: Some(Value {
-            kind: Some(value::Kind::DecimalValue(DecimalValue { unscaled, scale })),
+            kind: Some(value::Kind::DecimalValue(DecimalValue {
+                unscaled,
+                scale,
+                unscaled_be: Vec::new(),
+            })),
         }),
     }
 }

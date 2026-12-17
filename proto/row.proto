@@ -37,6 +37,12 @@ message Value {
 message DecimalValue {
     sint64 unscaled = 1;
     sint32 scale = 2;
+    // The same unscaled value as a signed two's-complement big-endian integer,
+    // minimal length: no redundant leading 0x00 for a non-negative value and no
+    // redundant leading 0xFF for a negative value; zero encodes as length 0.
+    // When non-empty this field is authoritative; when empty or absent the
+    // reader falls back to `unscaled`.
+    bytes unscaled_be = 3;
 }
 
 // Date and time components. SQL_TYPE_TIMESTAMP has no time zone on the wire.

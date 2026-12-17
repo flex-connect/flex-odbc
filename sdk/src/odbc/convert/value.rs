@@ -300,6 +300,7 @@ mod tests {
             &cell(value::Kind::DecimalValue(DecimalValue {
                 unscaled: 500_000,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })),
         );
         assert_eq!(
@@ -319,6 +320,7 @@ mod tests {
                 &cell(value::Kind::DecimalValue(DecimalValue {
                     unscaled: 1,
                     scale: 3,
+                    unscaled_be: Vec::new(),
                 })),
             )
             .is_err()
@@ -329,6 +331,7 @@ mod tests {
                 &cell(value::Kind::DecimalValue(DecimalValue {
                     unscaled: 1,
                     scale: -1,
+                    unscaled_be: Vec::new(),
                 })),
             )
             .is_err()
@@ -339,6 +342,7 @@ mod tests {
                 &cell(value::Kind::DecimalValue(DecimalValue {
                     unscaled: 1,
                     scale: 0,
+                    unscaled_be: Vec::new(),
                 })),
             )
             .is_err()

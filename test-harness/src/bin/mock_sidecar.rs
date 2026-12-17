@@ -3810,6 +3810,7 @@ fn typed_cell(type_code: i32, decimal_digits: i32, text: &str) -> Cell {
         SQL_DECIMAL => value::Kind::DecimalValue(DecimalValue {
             unscaled: parse_decimal_unscaled(text, decimal_digits),
             scale: decimal_digits,
+            unscaled_be: Vec::new(),
         }),
         SQL_FLOAT | SQL_DOUBLE => value::Kind::DoubleValue(
             text.parse()
@@ -4869,6 +4870,7 @@ fn output_cell(sql_type: i32, number: u32) -> Option<Cell> {
                 kind: Some(value::Kind::DecimalValue(DecimalValue {
                     unscaled: 125,
                     scale: 1,
+                    unscaled_be: Vec::new(),
                 })),
             }),
         },
@@ -6541,6 +6543,7 @@ impl MockState {
                         supports_set_pos: mode == "set-pos",
                         // Advertised only when a fixture variable opts in.
                         supports_enumeration: enumeration_advertised(),
+                        supports_wide_decimal: false,
                         // Advertised only when a test opts in (ADR 0015).
                         unimplemented_functions: env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS"),
                     }),
@@ -8677,6 +8680,7 @@ mod tests {
             value::Kind::DecimalValue(DecimalValue {
                 unscaled: 500_000,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })
         );
         assert_eq!(

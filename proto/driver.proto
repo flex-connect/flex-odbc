@@ -126,6 +126,7 @@ message HelloResponse {
     repeated string unimplemented_functions = 13; // ODBC functions the sidecar does not implement (ADR 0015)
     bool supports_certificate_auth = 14; // the sidecar can load a certificate
     bool supports_enumeration = 15; // the sidecar can answer EnumerateRequest
+    bool supports_wide_decimal = 16; // the sidecar reads/writes DecimalValue.unscaled_be
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).

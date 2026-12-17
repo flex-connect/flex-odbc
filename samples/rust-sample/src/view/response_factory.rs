@@ -211,6 +211,8 @@ impl ResponseFactory {
             supports_set_pos: true,
             // The sample does not serve schema enumeration (ADR 0019).
             supports_enumeration: false,
+            // The CSV sample carries decimal values in the i64 fallback only.
+            supports_wide_decimal: false,
             unimplemented_functions: UNIMPLEMENTED_FUNCTIONS
                 .iter()
                 .map(|function| (*function).to_owned())

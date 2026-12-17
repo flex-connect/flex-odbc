@@ -205,6 +205,7 @@ fn every_value_variant_round_trips() {
             kind: Some(value::Kind::DecimalValue(DecimalValue {
                 unscaled: 500_000,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })),
         },
         Value {
@@ -243,6 +244,7 @@ fn decimal_and_timestamp_messages_round_trip() {
     let decimal = DecimalValue {
         unscaled: -12_345,
         scale: 3,
+        unscaled_be: Vec::new(),
     };
     assert_eq!(
         DecimalValue::decode(decimal.encode_to_vec().as_slice()).expect("decode"),
@@ -676,6 +678,96 @@ fn hello_response_capability_bytes_are_pinned() {
             b'S', b'Q', b'L', b'G', b'e', b't', b'D', b'a', b't', b'a',
         ]
     );
+}
+
+#[test]
+fn decimal_value_unscaled_be_bytes_are_pinned() {
+    // Field 1 `unscaled` is sint64: tag 0x08, zigzag. Field 2 `scale` is
+    // sint32: tag 0x10, zigzag, omitted at 0. Field 3 `unscaled_be` is bytes:
+    // tag (3 << 3) | 2 = 0x1A. The bytes are the minimal two's-complement
+    // big-endian integer.
+    let positive = DecimalValue {
+        unscaled: 1,
+        scale: 0,
+        unscaled_be: vec![0x01],
+    };
+    assert_eq!(positive.encode_to_vec(), [0x08, 0x02, 0x1A, 0x01, 0x01]);
+
+    let negative = DecimalValue {
+        unscaled: -1,
+        scale: 0,
+        unscaled_be: vec![0xFF],
+    };
+    assert_eq!(negative.encode_to_vec(), [0x08, 0x01, 0x1A, 0x01, 0xFF]);
+
+    // 10^38 - 1 is 16 big-endian bytes; the leading 0x4B keeps it minimal.
+    let wide = DecimalValue {
+        unscaled: 0,
+        scale: 0,
+        unscaled_be: vec![
+            0x4B, 0x3B, 0x4C, 0xA8, 0x5A, 0x86, 0xC4, 0x7A, 0x09, 0x8A, 0x22, 0x3F, 0xFF, 0xFF,
+            0xFF, 0xFF,
+        ],
+    };
+    assert_eq!(
+        wide.encode_to_vec(),
+        [
+            0x1A, 0x10, 0x4B, 0x3B, 0x4C, 0xA8, 0x5A, 0x86, 0xC4, 0x7A, 0x09, 0x8A, 0x22, 0x3F,
+            0xFF, 0xFF, 0xFF, 0xFF,
+        ]
+    );
+
+    // Zero encodes as an empty byte string, so field 3 is absent.
+    let zero = DecimalValue::default();
+    assert_eq!(zero.encode_to_vec(), Vec::<u8>::new());
+
+    // Field 1 alone still round-trips: the i64 fallback is unchanged.
+    let fallback = DecimalValue {
+        unscaled: -12_345,
+        scale: 3,
+        unscaled_be: Vec::new(),
+    };
+    let encoded = fallback.encode_to_vec();
+    assert_eq!(
+        DecimalValue::decode(encoded.as_slice()).expect("decode"),
+        fallback
+    );
+    assert!(
+        !encoded.contains(&0x1A),
+        "an empty unscaled_be adds no field 3"
+    );
+
+    // A non-empty unscaled_be decodes.
+    let decoded = DecimalValue::decode(wide.encode_to_vec().as_slice()).expect("decode");
+    assert_eq!(decoded.unscaled_be, wide.unscaled_be);
+}
+
+#[test]
+fn hello_response_supports_wide_decimal_bytes_are_pinned() {
+    // Field 16, varint: tag = (16 << 3) | 0 = 128 -> varint 0x80 0x01.
+    let response = HelloResponse {
+        supports_wide_decimal: true,
+        ..Default::default()
+    };
+    let encoded = response.encode_to_vec();
+    assert_eq!(encoded, [0x80, 0x01, 0x01]);
+    assert!(!encoded.contains(&0x60), "field 12 stays reserved");
+    assert!(
+        !encoded.contains(&0x70),
+        "field 14 stays the certificate-auth bit"
+    );
+    assert!(!encoded.contains(&0x78), "field 15 stays enumeration");
+    assert!(
+        HelloResponse::decode(encoded.as_slice())
+            .expect("decode")
+            .supports_wide_decimal
+    );
+
+    // An absent field 16 decodes false, and a default reply adds no bytes.
+    let decoded = HelloResponse::decode(&[0x08u8, 0x01][..]).expect("decode");
+    assert_eq!(decoded.version, 1);
+    assert!(!decoded.supports_wide_decimal);
+    assert_eq!(HelloResponse::default().encode_to_vec(), Vec::<u8>::new());
 }
 
 #[test]

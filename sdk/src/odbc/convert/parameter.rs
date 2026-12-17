@@ -1969,7 +1969,11 @@ fn binary_decimal(bytes: &[u8]) -> Result<DecimalValue, ConvertError> {
     let signed = if bytes[2] == 0 { -magnitude } else { magnitude };
     let unscaled = i64::try_from(signed)
         .map_err(|_| ConvertError::out_of_range("a binary numeric parameter is out of range"))?;
-    Ok(DecimalValue { unscaled, scale })
+    Ok(DecimalValue {
+        unscaled,
+        scale,
+        unscaled_be: Vec::new(),
+    })
 }
 
 /// Decode a 19-byte `SQL_NUMERIC_STRUCT` for input. The struct's precision and
@@ -2132,7 +2136,11 @@ fn numeric_target(
                     )));
                 }
                 Ok((
-                    value::Kind::DecimalValue(DecimalValue { unscaled, scale }),
+                    value::Kind::DecimalValue(DecimalValue {
+                        unscaled,
+                        scale,
+                        unscaled_be: Vec::new(),
+                    }),
                     warning,
                 ))
             }
@@ -2622,7 +2630,11 @@ fn decimal_target(
             "decimal parameter value does not fit precision {precision}"
         )));
     }
-    Ok(DecimalValue { unscaled, scale })
+    Ok(DecimalValue {
+        unscaled,
+        scale,
+        unscaled_be: Vec::new(),
+    })
 }
 
 fn digit_count(value: i64) -> usize {
@@ -2645,7 +2657,11 @@ fn decimal_text(
     let significant = match digits.iter().position(|&digit| digit != 0) {
         Some(first) => &digits[first..],
         None => {
-            return Ok(DecimalValue { unscaled: 0, scale });
+            return Ok(DecimalValue {
+                unscaled: 0,
+                scale,
+                unscaled_be: Vec::new(),
+            });
         }
     };
 
@@ -2713,7 +2729,11 @@ fn decimal_text(
             "parameter text loses whole digits for precision {precision}"
         )));
     }
-    Ok(DecimalValue { unscaled, scale })
+    Ok(DecimalValue {
+        unscaled,
+        scale,
+        unscaled_be: Vec::new(),
+    })
 }
 
 /// Convert an approximate C value to an exact numeric at the binding's scale
@@ -2737,7 +2757,13 @@ fn decimal_from_double(
     let (negative, digits, exponent) = parse_numeric_text(&text)?;
     let significant = match digits.iter().position(|&digit| digit != 0) {
         Some(first) => &digits[first..],
-        None => return Ok(DecimalValue { unscaled: 0, scale }),
+        None => {
+            return Ok(DecimalValue {
+                unscaled: 0,
+                scale,
+                unscaled_be: Vec::new(),
+            });
+        }
     };
 
     let total_exponent = exponent + i128::from(scale);
@@ -2787,7 +2813,11 @@ fn decimal_from_double(
             "approximate parameter loses whole digits for precision {precision}"
         )));
     }
-    Ok(DecimalValue { unscaled, scale })
+    Ok(DecimalValue {
+        unscaled,
+        scale,
+        unscaled_be: Vec::new(),
+    })
 }
 fn parse_numeric_text(text: &str) -> Result<(bool, Vec<u8>, i128), ConvertError> {
     let trimmed = text.trim();
@@ -3676,6 +3706,7 @@ mod tests {
             value::Kind::DecimalValue(DecimalValue {
                 unscaled: 12_345,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })
         );
     }
@@ -3723,6 +3754,7 @@ mod tests {
             value::Kind::DecimalValue(DecimalValue {
                 unscaled: 12_345,
                 scale: 0,
+                unscaled_be: Vec::new(),
             })
         );
     }
@@ -3761,6 +3793,7 @@ mod tests {
             &value::Kind::DecimalValue(DecimalValue {
                 unscaled: 12_300,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })
         );
     }
@@ -3856,7 +3889,7 @@ mod tests {
         // SAFETY: the buffers above outlive the call.
         let parameters = unsafe { parameter_values(&[(1, apd)]) }?;
         match kind_of(&parameters[0]) {
-            value::Kind::DecimalValue(decimal) => Ok(*decimal),
+            value::Kind::DecimalValue(decimal) => Ok(decimal.clone()),
             other => panic!("expected a decimal, got {other:?}"),
         }
     }
@@ -3891,6 +3924,7 @@ mod tests {
             DecimalValue {
                 unscaled: 123_456,
                 scale: 2,
+                unscaled_be: Vec::new(),
             }
         );
         assert_eq!(
@@ -3898,6 +3932,7 @@ mod tests {
             DecimalValue {
                 unscaled: -123_456,
                 scale: 2,
+                unscaled_be: Vec::new(),
             }
         );
         assert_eq!(
@@ -3905,6 +3940,7 @@ mod tests {
             DecimalValue {
                 unscaled: 300,
                 scale: 2,
+                unscaled_be: Vec::new(),
             }
         );
         assert_eq!(
@@ -3912,6 +3948,7 @@ mod tests {
             DecimalValue {
                 unscaled: 1_500,
                 scale: 1,
+                unscaled_be: Vec::new(),
             }
         );
         for (text, column_size, decimal_digits, expected) in [
@@ -3922,6 +3959,7 @@ mod tests {
                 DecimalValue {
                     unscaled: 3,
                     scale: 0,
+                    unscaled_be: Vec::new(),
                 },
             ),
             (
@@ -3931,6 +3969,7 @@ mod tests {
                 DecimalValue {
                     unscaled: 3,
                     scale: 0,
+                    unscaled_be: Vec::new(),
                 },
             ),
             (
@@ -3940,6 +3979,7 @@ mod tests {
                 DecimalValue {
                     unscaled: -3,
                     scale: 0,
+                    unscaled_be: Vec::new(),
                 },
             ),
             (
@@ -3949,6 +3989,7 @@ mod tests {
                 DecimalValue {
                     unscaled: 5,
                     scale: 1,
+                    unscaled_be: Vec::new(),
                 },
             ),
             (
@@ -3958,6 +3999,7 @@ mod tests {
                 DecimalValue {
                     unscaled: 5,
                     scale: 0,
+                    unscaled_be: Vec::new(),
                 },
             ),
             (
@@ -3967,6 +4009,7 @@ mod tests {
                 DecimalValue {
                     unscaled: 35,
                     scale: 1,
+                    unscaled_be: Vec::new(),
                 },
             ),
         ] {
@@ -4034,6 +4077,7 @@ mod tests {
             DecimalValue {
                 unscaled: i64::MIN,
                 scale: 0,
+                unscaled_be: Vec::new(),
             }
         );
         assert_eq!(
@@ -4647,6 +4691,7 @@ mod tests {
             value::Kind::DecimalValue(DecimalValue {
                 unscaled: 12_345,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })
         );
 
@@ -4658,6 +4703,7 @@ mod tests {
             value::Kind::DecimalValue(DecimalValue {
                 unscaled: -12_345,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })
         );
     }
@@ -4934,6 +4980,7 @@ mod tests {
             value::Kind::DecimalValue(DecimalValue {
                 unscaled: 123_456,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })
         );
 
@@ -4949,6 +4996,7 @@ mod tests {
             value::Kind::DecimalValue(DecimalValue {
                 unscaled: 350,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })
         );
 
@@ -5520,6 +5568,7 @@ mod tests {
             value::Kind::DecimalValue(DecimalValue {
                 unscaled: 63,
                 scale: 0,
+                unscaled_be: Vec::new(),
             })
         );
     }
@@ -6124,6 +6173,7 @@ mod tests {
             value::Kind::DecimalValue(DecimalValue {
                 unscaled: 4200,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })
         );
 
