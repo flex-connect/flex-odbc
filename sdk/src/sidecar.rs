@@ -8,11 +8,12 @@
 //! The environment clones this handle so the registry lock is never held across
 //! a round trip (ADR 0002 decision 3).
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{
     AllocEnvRequest, CancelRequest, Diagnostic, GetInfoResponse, HelloRequest, OAuth2Auth,
@@ -65,6 +66,34 @@ pub struct Sidecar {
     supports_wide_decimal: AtomicBool,
     /// ODBC functions the sidecar advertised as unimplemented (ADR 0015).
     unimplemented_functions: Mutex<Vec<String>>,
+    /// Teardown notices deferred while another request held the round-trip
+    /// slot. They are written when the slot is next free, in order.
+    deferred: Mutex<VecDeque<Request>>,
+}
+
+/// The disposition of a notification-only teardown frame.
+#[derive(Debug)]
+pub enum NotifyOutcome {
+    /// The frame was written and its reply observed under the teardown
+    /// deadline.
+    Sent,
+    /// The round-trip slot was busy; the frame was queued and is written when
+    /// the slot is next free.
+    Deferred,
+    /// The frame could not be written. The server-side cursor or connection is
+    /// leaked until the session ends, so the caller records the failure.
+    Failed(IpcError),
+}
+
+impl PartialEq for NotifyOutcome {
+    fn eq(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Sent, Self::Sent)
+                | (Self::Deferred, Self::Deferred)
+                | (Self::Failed(_), Self::Failed(_))
+        )
+    }
 }
 
 impl Sidecar {
@@ -100,6 +129,7 @@ impl Sidecar {
             supports_enumeration: AtomicBool::new(false),
             supports_wide_decimal: AtomicBool::new(false),
             unimplemented_functions: Mutex::new(Vec::new()),
+            deferred: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -234,12 +264,26 @@ impl Sidecar {
     /// Send one versioned request and decode the enveloped response.
     ///
     /// `deadline` is the ODBC attribute's deadline for this operation; `None`
-    /// waits without a deadline.
+    /// waits without a deadline. It is converted to one absolute instant at
+    /// this entry so the slot wait, the response wait, and any refresh stage
+    /// consume the same bound.
     pub fn request(
         &self,
         request_id: u64,
         body: request::Body,
         deadline: Option<Duration>,
+    ) -> Result<response::Body, IpcError> {
+        let deadline = deadline.map(|duration| Instant::now() + duration);
+        self.request_until(request_id, body, deadline)
+    }
+
+    /// Send one request under an absolute deadline computed once at the
+    /// operation's entry.
+    pub(crate) fn request_until(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: Option<Instant>,
     ) -> Result<response::Body, IpcError> {
         let in_flight = InFlight::from_body(request_id, &body, deadline);
         self.request_as(request_id, body, deadline, in_flight)
@@ -254,11 +298,36 @@ impl Sidecar {
         &self,
         request_id: u64,
         body: request::Body,
-        deadline: Option<Duration>,
+        deadline: Option<Instant>,
         in_flight: InFlight,
     ) -> Result<response::Body, IpcError> {
-        // Hold the round-trip slot, never the environment's sidecar lock.
-        let _slot = self.session.request_slot();
+        // Register the queued marker before the slot wait, so a cancel that
+        // targets this request trips it and the frame is never written.
+        let queued = in_flight
+            .target()
+            .map(|target| self.session.enqueue(target));
+
+        // Hold the round-trip slot, never the environment's sidecar lock. A
+        // deadline bounds the wait, so a call queued behind another request's
+        // round trip cannot outlive the operation's own timeout. The budget is
+        // the time left at this entry, so a timeout diagnostic names a
+        // meaningful period instead of zero.
+        let budget = deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_default();
+        let _slot = match deadline {
+            Some(deadline) => self.session.acquire_until(deadline, budget)?,
+            None => self.session.request_slot(),
+        };
+        // The slot is ours: the request is no longer queued for cancellation.
+        if queued.as_ref().is_some_and(|queued| queued.is_cancelled()) {
+            return Ok(failure_body(&body, "HY008", "Operation canceled"));
+        }
+        drop(queued);
+
+        // A deferred teardown notice goes out before this request, so it keeps
+        // its place in the frame order.
+        self.flush_deferred();
 
         if self.session.is_dead() {
             return Err(IpcError::Closed);
@@ -289,7 +358,9 @@ impl Sidecar {
         // its request cannot be written before the request it targets.
         let sent = self
             .transport
-            .write_after(request, || self.session.publish_in_flight(in_flight))
+            .write_after(request, deadline, || {
+                self.session.publish_in_flight(in_flight)
+            })
             .is_ok();
         if !sent {
             self.session.remove_waiter(request_id);
@@ -297,7 +368,7 @@ impl Sidecar {
             return Err(IpcError::Closed);
         }
 
-        let response = match self.session.wait(&receiver, deadline) {
+        let response = match self.session.wait_until(&receiver, deadline) {
             Ok(response) => response,
             Err(error) => {
                 self.session.remove_waiter(request_id);
@@ -342,6 +413,8 @@ impl Sidecar {
     /// connection, so a connection cancel targets them. The reply is
     /// synthesized in the original operation's shape, so a caller maps it with
     /// its existing operation handler.
+    /// The duration-based test entry to the refresh path.
+    #[cfg(test)]
     pub(crate) fn request_with_refresh(
         &self,
         next_request_id: &AtomicU64,
@@ -350,8 +423,27 @@ impl Sidecar {
         deadline: Option<Duration>,
         refresh: Option<&RefreshContext>,
     ) -> Result<response::Body, IpcError> {
+        let deadline = deadline.map(|duration| Instant::now() + duration);
+        self.request_with_refresh_until(next_request_id, connection_id, body, deadline, refresh)
+    }
+
+    /// Send one data request under an absolute deadline computed once at the
+    /// operation's entry.
+    ///
+    /// Unlike [`Sidecar::request_with_refresh`], which receives a duration per
+    /// call, `deadline` is fixed when the operation starts: the first request,
+    /// the `refresh_auth` stage, and the retry all consume the same instant, so
+    /// a multi-stage operation cannot multiply the ODBC attribute.
+    pub(crate) fn request_with_refresh_until(
+        &self,
+        next_request_id: &AtomicU64,
+        connection_id: u64,
+        body: request::Body,
+        deadline: Option<Instant>,
+        refresh: Option<&RefreshContext>,
+    ) -> Result<response::Body, IpcError> {
         let request_id = next_request_id.fetch_add(1, Ordering::Relaxed);
-        let first = self.request(request_id, body.clone(), deadline)?;
+        let first = self.request_until(request_id, body.clone(), deadline)?;
         let Some(context) = refresh else {
             return Ok(first);
         };
@@ -464,12 +556,117 @@ impl Sidecar {
         }
     }
 
+    /// Send one notification-only teardown frame without blocking behind an
+    /// in-flight query.
+    ///
+    /// The frame uses a non-blocking slot acquisition. When another request
+    /// holds the round-trip slot the frame is queued and the caller returns
+    /// immediately; the queued frame is written when the slot is next free.
+    pub(crate) fn notify(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: Option<Instant>,
+    ) -> NotifyOutcome {
+        let Some(_slot) = self.session.try_acquire() else {
+            lock(&self.deferred).push_back(Request {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            });
+            return NotifyOutcome::Deferred;
+        };
+        // A deferred notice goes out first, in order, before this one.
+        self.flush_deferred();
+        self.send_notice(request_id, body, deadline)
+    }
+
+    /// Write every deferred teardown notice, in order.
+    ///
+    /// Called while the caller holds the round-trip slot, so the notices keep
+    /// their place ahead of the caller's own frame. A failed write drops the
+    /// notice: its caller already returned `NotifyOutcome::Deferred` and the
+    /// application cannot see the failure, so it is logged to stderr (recorded
+    /// in `docs/deferred.md`).
+    fn flush_deferred(&self) {
+        loop {
+            let Some(notice) = lock(&self.deferred).pop_front() else {
+                return;
+            };
+            let request_id = notice.request_id;
+            if let Err(error) = self.transport.write(notice, None) {
+                eprintln!(
+                    "flex-odbc: the deferred teardown notice for request {request_id} failed: {error}"
+                );
+                return;
+            }
+        }
+    }
+
+    /// Write one teardown frame and observe its reply under `deadline`.
+    fn send_notice(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: Option<Instant>,
+    ) -> NotifyOutcome {
+        if self.session.is_dead() {
+            return NotifyOutcome::Failed(IpcError::Closed);
+        }
+        let request = Request {
+            protocol_version: PROTOCOL_VERSION,
+            request_id,
+            body: Some(body),
+        };
+        let receiver = self.session.register(request_id);
+        if self.session.is_dead() {
+            self.session.remove_waiter(request_id);
+            return NotifyOutcome::Failed(IpcError::Closed);
+        }
+        if self.transport.write(request, deadline).is_err() {
+            self.session.remove_waiter(request_id);
+            return NotifyOutcome::Failed(IpcError::Closed);
+        }
+        let response = match self.session.wait_until(&receiver, deadline) {
+            Ok(response) => response,
+            Err(error) => {
+                self.session.remove_waiter(request_id);
+                return NotifyOutcome::Failed(error);
+            }
+        };
+        if response.protocol_version != PROTOCOL_VERSION || response.request_id != request_id {
+            return NotifyOutcome::Failed(IpcError::Protocol(format!(
+                "sidecar replied to a teardown notice with an unexpected envelope (request {})",
+                response.request_id
+            )));
+        }
+        match response.body {
+            Some(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+                NotifyOutcome::Sent
+            }
+            Some(response::Body::Operation(operation)) => NotifyOutcome::Failed(IpcError::Server {
+                request_id,
+                code: if operation.sql_state.is_empty() {
+                    "HY000".to_owned()
+                } else {
+                    operation.sql_state
+                },
+                message: operation.error_message,
+            }),
+            _ => NotifyOutcome::Failed(IpcError::Protocol(
+                "the sidecar returned an unexpected response to a teardown notice".to_owned(),
+            )),
+        }
+    }
+
     /// Cancel the in-flight request `target` names, without taking the
     /// round-trip slot (ADR 0002 decision 4).
     ///
     /// The request goes out only when the sidecar advertised support and the
-    /// target matches the in-flight record.
+    /// target matches the in-flight record. A request still queued for the slot
+    /// is tripped in place, so it returns `HY008` without writing its frame.
     pub fn cancel(&self, request_id: u64, target: CancelTarget) -> CancelOutcome {
+        let _queued = self.session.cancel_queued(target);
         match self.session.plan_cancel(target) {
             session::CancelPlan::NoOperation => CancelOutcome::NoOperation,
             session::CancelPlan::Unsupported => CancelOutcome::Unsupported,
@@ -490,11 +687,15 @@ impl Sidecar {
 
     /// Write one `CancelRequest` and wait for its acknowledgement under the
     /// deadline of the operation it targets.
+    ///
+    /// `deadline` is the target operation's absolute instant; the remaining
+    /// duration for the acknowledgement is computed here, when the cancel
+    /// runs, so a cancel issued late in the target's life cannot outlive it.
     fn send_cancel(
         &self,
         request_id: u64,
         target_request_id: u64,
-        deadline: Option<Duration>,
+        deadline: Option<Instant>,
     ) -> CancelOutcome {
         if self.session.is_dead() {
             return CancelOutcome::Transport;
@@ -511,12 +712,13 @@ impl Sidecar {
             self.session.remove_waiter(request_id);
             return CancelOutcome::Transport;
         }
-        if self.transport.write(request).is_err() {
+        let remaining = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        if self.transport.write(request, deadline).is_err() {
             self.session.remove_waiter(request_id);
             return CancelOutcome::Transport;
         }
 
-        let result = self.session.wait(&receiver, deadline);
+        let result = self.session.wait(&receiver, remaining);
         if result.is_err() {
             self.session.remove_waiter(request_id);
             if matches!(result, Err(IpcError::Timeout { .. } | IpcError::Closed)) {
@@ -714,7 +916,7 @@ fn operation_succeeded(operation: &OperationResponse) -> bool {
 
 /// The in-flight record for an internal refresh or retry frame: a connection
 /// cancel still targets it, but a statement cancel stays advisory.
-fn internal_in_flight(request_id: u64, connection_id: u64, deadline: Option<Duration>) -> InFlight {
+fn internal_in_flight(request_id: u64, connection_id: u64, deadline: Option<Instant>) -> InFlight {
     InFlight {
         request_id,
         connection_id: Some(connection_id),
@@ -830,9 +1032,32 @@ struct TransportRuntime {
     abort: Box<dyn SessionAbort>,
     /// Requests queued for the writer thread. Only this thread touches the
     /// transport, so messages stay atomic and FIFO.
-    writer: Mutex<Option<Sender<Request>>>,
+    writer: Mutex<Option<Writer>>,
     reader: Mutex<Option<JoinHandle<()>>>,
     writer_thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// The writer channel of a transport.
+///
+/// The live channel carries the request's absolute deadline so the gRPC call
+/// sends it as `grpc-timeout`; the in-process test channel records the request
+/// alone.
+enum Writer {
+    Live(Sender<(Request, Option<Instant>)>),
+    #[cfg(test)]
+    Test(Sender<Request>),
+}
+
+impl Writer {
+    fn send(&self, request: Request, deadline: Option<Instant>) -> Result<(), IpcError> {
+        match self {
+            Self::Live(sender) => sender
+                .send((request, deadline))
+                .map_err(|_| IpcError::Closed),
+            #[cfg(test)]
+            Self::Test(sender) => sender.send(request).map_err(|_| IpcError::Closed),
+        }
+    }
 }
 
 impl TransportRuntime {
@@ -868,7 +1093,7 @@ impl TransportRuntime {
         // The writer thread is the only writer, so messages stay atomic and
         // FIFO. Enqueueing is non-blocking even when the peer has stopped
         // reading.
-        let (request_sender, request_receiver) = mpsc::channel::<Request>();
+        let (request_sender, request_receiver) = mpsc::channel::<(Request, Option<Instant>)>();
         let writer_session = Arc::clone(&session);
         let writer_thread = match std::thread::Builder::new()
             .name("flex-odbc-sidecar-writer".to_owned())
@@ -899,31 +1124,37 @@ impl TransportRuntime {
 
         Ok(Self {
             abort,
-            writer: Mutex::new(Some(request_sender)),
+            writer: Mutex::new(Some(Writer::Live(request_sender))),
             reader: Mutex::new(Some(reader_handle)),
             writer_thread: Mutex::new(Some(writer_thread)),
         })
     }
 
-    /// Enqueue one request for the writer thread.
+    /// Enqueue one request for the writer thread under `deadline`.
     ///
     /// The short writer mutex serializes enqueueing with the request path, so
     /// a cancel request cannot overtake the data request it targets. Enqueueing
     /// is non-blocking and the writer thread keeps messages whole.
-    fn write(&self, request: Request) -> Result<(), IpcError> {
-        self.write_after(request, || {})
+    fn write(&self, request: Request, deadline: Option<Instant>) -> Result<(), IpcError> {
+        self.write_after(request, deadline, || {})
     }
 
     /// Enqueue one request, running `publish` under the same short writer lock.
     ///
     /// This keeps the in-flight record visible before the writer can take the
     /// request, so a concurrent cancel cannot be written before the request it
-    /// targets. `publish` runs only when a writer is still attached.
-    fn write_after(&self, request: Request, publish: impl FnOnce()) -> Result<(), IpcError> {
+    /// targets. `publish` runs only when a writer is still attached. The
+    /// deadline travels with the request so the gRPC call carries it.
+    fn write_after(
+        &self,
+        request: Request,
+        deadline: Option<Instant>,
+        publish: impl FnOnce(),
+    ) -> Result<(), IpcError> {
         let sender = lock(&self.writer);
         let sender = sender.as_ref().ok_or(IpcError::Closed)?;
         publish();
-        sender.send(request).map_err(|_| IpcError::Closed)
+        sender.send(request, deadline)
     }
 
     /// Stop queueing requests by dropping the writer channel's sender.
@@ -971,7 +1202,7 @@ impl TransportRuntime {
     fn from_parts(abort: Box<dyn SessionAbort>, writer: Sender<Request>) -> Self {
         Self {
             abort,
-            writer: Mutex::new(Some(writer)),
+            writer: Mutex::new(Some(Writer::Test(writer))),
             reader: Mutex::new(Some(std::thread::spawn(|| {}))),
             writer_thread: Mutex::new(Some(std::thread::spawn(|| {}))),
         }
@@ -1002,11 +1233,11 @@ fn check_request_size(request: &Request) -> Result<(), IpcError> {
 /// drops the sender.
 fn write_loop(
     mut sender: Box<dyn SessionSender>,
-    receiver: Receiver<Request>,
+    receiver: Receiver<(Request, Option<Instant>)>,
     session: Arc<Session>,
 ) {
-    while let Ok(request) = receiver.recv() {
-        if sender.send(&request).is_err() {
+    while let Ok((request, deadline)) = receiver.recv() {
+        if sender.send(&request, deadline).is_err() {
             break;
         }
     }
@@ -1086,6 +1317,7 @@ mod tests {
             supports_enumeration: std::sync::atomic::AtomicBool::new(false),
             supports_wide_decimal: std::sync::atomic::AtomicBool::new(false),
             unimplemented_functions: Mutex::new(Vec::new()),
+            deferred: Mutex::new(VecDeque::new()),
         };
         (sidecar, requests)
     }
@@ -1223,7 +1455,7 @@ mod tests {
             request_id: 1,
             connection_id: Some(7),
             statement_id: None,
-            deadline: Some(Duration::from_millis(20)),
+            deadline: Some(Instant::now() + Duration::from_millis(20)),
         });
 
         let outcome = sidecar.cancel(2, CancelTarget::Connection(7));
@@ -1251,7 +1483,7 @@ mod tests {
             request_id: 41,
             connection_id: Some(7),
             statement_id: Some(9),
-            deadline: Some(Duration::from_millis(20)),
+            deadline: Some(Instant::now() + Duration::from_millis(20)),
         });
 
         let outcome = sidecar.cancel(
@@ -1293,7 +1525,7 @@ mod tests {
             request_id: 41,
             connection_id: Some(7),
             statement_id: Some(9),
-            deadline: Some(Duration::from_millis(20)),
+            deadline: Some(Instant::now() + Duration::from_millis(20)),
         });
 
         let _slot = sidecar
@@ -1368,6 +1600,13 @@ mod tests {
             statement_id: 9,
             query: "SELECT 1".to_owned(),
             ..Default::default()
+        })
+    }
+
+    fn free_stmt_body() -> request::Body {
+        request::Body::FreeStmt(flex_odbc_proto::FreeStmtRequest {
+            connection_id: 7,
+            statement_id: 9,
         })
     }
 
@@ -1527,6 +1766,131 @@ mod tests {
                 )
                 .expect("retry succeeds");
         });
+    }
+
+    /// One `Instant` computed at entry covers the first request and the
+    /// `refresh_auth` stage. A per-stage re-arm would spend the attribute
+    /// twice and take roughly twice as long.
+    #[test]
+    fn one_absolute_deadline_covers_the_first_request_and_the_refresh_stage() {
+        let _guard = scripted(TokenMode::Success);
+        let context = refresh_context("single-deadline", "sd-access", Some("sd-refresh"));
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let (result, elapsed) = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            scope.spawn(move || {
+                // Bounded receives keep a red run terminating: if the seam
+                // panics before the first frame, the responder returns.
+                let Ok(first) = requests.recv_timeout(Duration::from_secs(2)) else {
+                    return;
+                };
+                // Spend 300 ms of the 400 ms entry deadline on the first
+                // request, then withhold the refresh reply.
+                std::thread::sleep(Duration::from_millis(300));
+                session.dispatch(operation_reply(first.request_id, false, "28000"));
+                let _ = requests.recv_timeout(Duration::from_secs(2));
+            });
+            let started = Instant::now();
+            let result = sidecar.request_with_refresh_until(
+                &next,
+                7,
+                exec_body(),
+                Some(Instant::now() + Duration::from_millis(400)),
+                Some(&context),
+            );
+            (result, started.elapsed())
+        });
+        assert!(
+            elapsed < Duration::from_millis(550),
+            "a multi-stage operation must consume one deadline; took {elapsed:?}"
+        );
+        match result {
+            Err(IpcError::Timeout { .. }) => {}
+            Ok(body) => assert_eq!(
+                operation_state(&body),
+                "08S01",
+                "the refresh-stage mapping is unchanged"
+            ),
+            Err(other) => panic!("unexpected error: {other}"),
+        }
+    }
+
+    /// A notification-only teardown frame never waits for the slot: it is
+    /// deferred while another request holds it and written when the slot frees.
+    #[test]
+    fn a_teardown_notice_is_deferred_while_the_slot_is_busy_and_delivered_after_release() {
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        let held = sidecar.session.request_slot();
+
+        let started = Instant::now();
+        let outcome = sidecar.notify(
+            1,
+            free_stmt_body(),
+            Some(Instant::now() + Duration::from_secs(1)),
+        );
+        assert_eq!(
+            outcome,
+            NotifyOutcome::Deferred,
+            "a busy slot defers the notice instead of waiting"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the deferred notice took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            requests.try_recv().is_err(),
+            "a deferred notice writes nothing while the slot is busy"
+        );
+        drop(held);
+
+        std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            scope.spawn(move || {
+                let deferred = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("the deferred free_stmt is written first");
+                assert!(
+                    matches!(deferred.body, Some(request::Body::FreeStmt(_))),
+                    "the deferred notice precedes the next request"
+                );
+                let exec = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("the next request reaches the writer");
+                session.dispatch(ok_operation(exec.request_id));
+            });
+            sidecar
+                .request(2, exec_body(), Some(Duration::from_secs(2)))
+                .expect("the next request completes");
+        });
+    }
+
+    /// A failed teardown send is a value, not a silently discarded result: the
+    /// writer is closed, so `notify` reports `Failed` and the caller can record
+    /// the leaked server state.
+    #[test]
+    fn a_failed_teardown_send_reports_failed() {
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        // Closing the writer receiver makes every subsequent frame fail.
+        drop(requests);
+
+        let started = Instant::now();
+        let outcome = sidecar.notify(
+            1,
+            free_stmt_body(),
+            Some(Instant::now() + Duration::from_secs(1)),
+        );
+        assert!(
+            matches!(outcome, NotifyOutcome::Failed(_)),
+            "a closed writer must report a failed teardown send, got {outcome:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the failed send took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

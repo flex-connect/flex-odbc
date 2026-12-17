@@ -145,7 +145,21 @@ pub unsafe extern "system" fn SQLFreeHandle(
                     env.dissolve(env_handshake_deadline());
                 }
             }
-            SQL_HANDLE_STMT => notify_free_stmt(id),
+            SQL_HANDLE_STMT => {
+                // A statement in `SQL_NEED_DATA` cannot be freed; the handle
+                // stays valid so the sequence can continue or be cancelled.
+                if let Some(stmt) = handles::get_stmt(id)
+                    && stmt.has_data_at_execution()
+                {
+                    stmt.diags.set(
+                        "HY010",
+                        0,
+                        "Function sequence error: the statement is in SQL_NEED_DATA",
+                    );
+                    return SQL_ERROR;
+                }
+                notify_free_stmt(id);
+            }
             _ => {}
         }
 
@@ -297,6 +311,58 @@ mod tests {
 
         assert_eq!(
             unsafe { SQLFreeHandle(SQL_HANDLE_ENV, env_handle) },
+            SQL_SUCCESS
+        );
+    }
+
+    /// Freeing a statement in `SQL_NEED_DATA` is `HY010`, and the reference's
+    /// "if SQLFreeHandle returns SQL_ERROR, the handle is still valid" rule
+    /// leaves the handle and its sequence intact.
+    #[test]
+    fn free_handle_stmt_is_hy010_during_need_data_and_keeps_the_handle() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        statement.begin_data_at_execution(handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Prepared,
+            Vec::new(),
+            vec![1],
+        ));
+
+        let handle = handles::to_handle(stmt);
+        // SAFETY: the statement handle is live.
+        assert_eq!(
+            unsafe { SQLFreeHandle(SQL_HANDLE_STMT, handle) },
+            SQL_ERROR,
+            "freeing a statement in need-data is a sequence error"
+        );
+        let statement = handles::get_stmt(stmt).expect("the handle stays valid");
+        assert_eq!(
+            statement
+                .diags
+                .records()
+                .first()
+                .map(|record| record.state_str()),
+            Some("HY010")
+        );
+
+        // The sequence can still finish; with need-data cleared the free
+        // succeeds and the token is invalid.
+        statement.clear_data_at_execution();
+        // SAFETY: the statement handle is still live.
+        assert_eq!(
+            unsafe { SQLFreeHandle(SQL_HANDLE_STMT, handle) },
+            SQL_SUCCESS
+        );
+        assert!(handles::get_stmt(stmt).is_none());
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
             SQL_SUCCESS
         );
     }

@@ -15,6 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::error::IpcError;
 use crate::launcher::{self, LaunchKey};
 use crate::sidecar::Sidecar;
 use crate::transport::GrpcClientPlan;
@@ -29,6 +30,17 @@ pub(super) enum Reopen {
     Plan(Box<GrpcClientPlan>),
     /// No reopen is possible: host-only, dead, or the environment is stopping.
     Closed,
+}
+
+/// The slot a notification-only request reserved on the channel.
+pub(super) enum Reservation {
+    /// The channel is open and the in-flight slot is held.
+    Acquired(Arc<Sidecar>),
+    /// No session exists: host-only, or idle-closed after its server session
+    /// ended with the channel.
+    NoSession,
+    /// A transport failure, free, or shutdown terminated the channel.
+    Dead,
 }
 
 /// A reserved in-flight slot on the channel.
@@ -129,6 +141,27 @@ impl Channel {
         self.ensure_thread();
     }
 
+    /// Reserve an in-flight slot for a notification-only teardown frame.
+    ///
+    /// Unlike [`Channel::reserve`], this reports why no slot was available, so
+    /// the caller can tell a channel with no session (nothing to notify) from
+    /// one a transport failure or shutdown ended (a real failure).
+    pub(super) fn reserve_notice(&self) -> Reservation {
+        let mut data = self.data();
+        let sidecar = match &data.state {
+            ChannelState::Open(sidecar) => Some(Arc::clone(sidecar)),
+            _ => None,
+        };
+        if let Some(sidecar) = sidecar {
+            data.in_flight += 1;
+            return Reservation::Acquired(sidecar);
+        }
+        match &data.state {
+            ChannelState::Dead => Reservation::Dead,
+            _ => Reservation::NoSession,
+        }
+    }
+
     /// Reserve an in-flight slot on the open channel, without reopening.
     pub(super) fn reserve(&self) -> Option<Arc<Sidecar>> {
         let mut data = self.data();
@@ -145,7 +178,9 @@ impl Channel {
     /// Reserve a slot on the open channel, or claim the reopen.
     ///
     /// While another caller reopens, this waits on the condition variable
-    /// without holding the state lock; it never waits behind an RPC.
+    /// without holding the state lock; it never waits behind an RPC. Production
+    /// callers use [`Channel::begin_reopen_until`], which bounds that wait.
+    #[cfg(test)]
     pub(super) fn begin_reopen(&self) -> Reopen {
         let mut data = self.data();
         loop {
@@ -183,6 +218,74 @@ impl Channel {
             }
             return Reopen::Closed;
         }
+    }
+
+    /// Reserve a slot on the open channel, or claim the reopen, waiting no
+    /// later than `deadline`.
+    ///
+    /// The reopen and stop-claim waits are bounded by the operation's absolute
+    /// deadline, so a call queued behind another caller's reopen cannot wait
+    /// without limit. Expiry reports [`IpcError::Timeout`].
+    pub(super) fn begin_reopen_until(&self, deadline: Option<Instant>) -> Result<Reopen, IpcError> {
+        let mut data = self.data();
+        loop {
+            if data.stopping {
+                return Ok(Reopen::Closed);
+            }
+            if data.stop_claim {
+                // A process idle stop reserved this idle channel; wait for it
+                // to take the channel (IdleClosed, then reopen) or release it
+                // (another channel was busy).
+                data = self.wait_for_change(data, deadline)?;
+                continue;
+            }
+            if let ChannelState::Open(sidecar) = &data.state {
+                let sidecar = Arc::clone(sidecar);
+                data.in_flight += 1;
+                return Ok(Reopen::Acquired(sidecar));
+            }
+            if matches!(&data.state, ChannelState::IdleClosed) {
+                if data.reopening {
+                    data = self.wait_for_change(data, deadline)?;
+                    continue;
+                }
+                let Some(plan) = data.plan.clone() else {
+                    return Ok(Reopen::Closed);
+                };
+                data.reopening = true;
+                return Ok(Reopen::Plan(Box::new(plan)));
+            }
+            return Ok(Reopen::Closed);
+        }
+    }
+
+    /// Wait on the channel condition variable no later than `deadline`.
+    ///
+    /// `None` waits without a bound. An expired wait reports
+    /// [`IpcError::Timeout`]; a spurious wakeup with time left returns to the
+    /// caller's loop.
+    fn wait_for_change<'a>(
+        &'a self,
+        data: MutexGuard<'a, ChannelData>,
+        deadline: Option<Instant>,
+    ) -> Result<MutexGuard<'a, ChannelData>, IpcError> {
+        let Some(deadline) = deadline else {
+            return Ok(self
+                .changed
+                .wait(data)
+                .unwrap_or_else(|poisoned| poisoned.into_inner()));
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (data, timeout) = self
+            .changed
+            .wait_timeout(data, remaining)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if timeout.timed_out() {
+            return Err(IpcError::Timeout {
+                deadline_ms: u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+            });
+        }
+        Ok(data)
     }
 
     /// Install the reopened channel and reserve the caller's request slot.
@@ -540,5 +643,27 @@ mod tests {
     fn disabled_idle_close_has_no_deadline() {
         let last = Instant::now();
         assert_eq!(idle_deadline(true, 0, 0, None, last), None);
+    }
+
+    #[test]
+    fn begin_reopen_until_expires_while_another_caller_reopens() {
+        let channel = idle_closed(Some(Duration::from_millis(25)));
+        // The first caller claims the reopen; the channel stays idle-closed
+        // with `reopening` set until `finish_reopen` or `reopen_failed`.
+        assert!(matches!(channel.begin_reopen(), Reopen::Plan(_)));
+
+        let started = Instant::now();
+        let error =
+            match channel.begin_reopen_until(Some(Instant::now() + Duration::from_millis(50))) {
+                Ok(_) => panic!("a concurrent reopen must expire the caller's deadline"),
+                Err(error) => error,
+            };
+
+        assert!(matches!(error, IpcError::Timeout { .. }));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the bounded reopen wait took {:?}",
+            started.elapsed()
+        );
     }
 }

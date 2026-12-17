@@ -180,7 +180,7 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
     let Some(env) = handles::get_env(dbc.env) else {
         return;
     };
-    let _ = env.notify(
+    let outcome = env.notify(
         &dbc,
         |connection_id| {
             request::Body::FreeStmt(FreeStmtRequest {
@@ -190,6 +190,37 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
         },
         Some(TEARDOWN_TIMEOUT),
     );
+    env.record_teardown_failure("free_stmt", &outcome);
+}
+
+/// Whether a failed `free_cursor` keeps the buffered result set for a retry.
+///
+/// The page is retained only when the transport already applied the error's
+/// fate (`Timeout`, `Aborted`, `Server`, `Reestablish`). Every other failure is
+/// fatal and drops the page, so a page of up to 64 MiB is not held until the
+/// statement is freed, disconnected, or re-executed. `is_server_failure` is the
+/// wrong predicate: it is also true for the retryable variants.
+fn retains_result_after_release_failure(error: &crate::error::IpcError) -> bool {
+    error.transport_applied_fate()
+}
+
+/// The `SQL_NEED_DATA` gate for an entrypoint that cannot run while a
+/// data-at-execution sequence is open.
+///
+/// Returns `Some(SQL_ERROR)` and posts `HY010` when the statement is in
+/// `SQL_NEED_DATA`, so the caller returns before any request or state change.
+/// It runs after the handle and connection gates and the diagnostics clear.
+fn need_data_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
+    if stmt.has_data_at_execution() {
+        stmt.diags.set(
+            "HY010",
+            0,
+            "Function sequence error: the statement is in SQL_NEED_DATA",
+        );
+        Some(SQL_ERROR)
+    } else {
+        None
+    }
 }
 
 /// Release the sidecar cursor state for a statement whose buffered cursor is
@@ -235,14 +266,22 @@ fn release_cursor(
             );
             SQL_ERROR
         }
-        Err(error) => handle_request_failure(
-            &stmt.diags,
-            env,
-            &error,
-            "HYT00",
-            "08S01",
-            "Sidecar communication failed",
-        ),
+        Err(error) => {
+            // A fatal failure shuts the sidecar down, so the buffered page can
+            // never be released; drop it instead of holding up to 64 MiB until
+            // the statement is freed, disconnected, or re-executed.
+            if !retains_result_after_release_failure(&error) {
+                let _ = handles::lock(&stmt.result).take();
+            }
+            handle_request_failure(
+                &stmt.diags,
+                env,
+                &error,
+                "HYT00",
+                "08S01",
+                "Sidecar communication failed",
+            )
+        }
     }
 }
 
@@ -281,7 +320,21 @@ fn install_result(
     row_limit: usize,
     cursor_type: CursorType,
 ) -> SQLRETURN {
-    if !stmt.ird.materialize(&result.columns) {
+    // Build the result set first: a malformed static page must install neither
+    // a cursor nor IRD records, leaving the statement's prepare-time IRD in
+    // place.
+    let result_set = match ResultSet::with_cursor(result, page, row_limit, cursor_type) {
+        Ok(result_set) => result_set,
+        Err(error) => {
+            stmt.diags.set(
+                "HY000",
+                0,
+                format!("Malformed static cursor page: {}", error.message),
+            );
+            return SQL_ERROR;
+        }
+    };
+    if !stmt.ird.materialize(&result_set.result.columns) {
         stmt.diags.set(
             "HY000",
             0,
@@ -289,25 +342,13 @@ fn install_result(
         );
         return SQL_ERROR;
     }
-    match ResultSet::with_cursor(result, page, row_limit, cursor_type) {
-        Ok(result_set) => {
-            stmt.attributes.substitute_for_open_cursor_with_capability(
-                cursor_type == CursorType::Static && stmt.supports_set_pos(),
-            );
-            let mut result_set = result_set;
-            result_set.bookmark_mode = stmt.attributes.bookmark_mode();
-            *handles::lock(&stmt.result) = Some(result_set);
-            SQL_SUCCESS
-        }
-        Err(error) => {
-            stmt.diags.set(
-                "HY000",
-                0,
-                format!("Malformed static cursor page: {}", error.message),
-            );
-            SQL_ERROR
-        }
-    }
+    stmt.attributes.substitute_for_open_cursor_with_capability(
+        cursor_type == CursorType::Static && stmt.supports_set_pos(),
+    );
+    let mut result_set = result_set;
+    result_set.bookmark_mode = stmt.attributes.bookmark_mode();
+    *handles::lock(&stmt.result) = Some(result_set);
+    SQL_SUCCESS
 }
 
 /// Resolve the row count an execute reply caches. A searched-DML
@@ -633,6 +674,9 @@ pub unsafe extern "system" fn SQLExecDirect(
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if statement_text.is_null() {
             stmt.diags.set("HY009", 0, "Invalid use of null pointer");
@@ -696,6 +740,9 @@ pub unsafe extern "system" fn SQLExecDirectW(
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if statement_text.is_null() {
             stmt.diags.set("HY009", 0, "Invalid use of null pointer");
@@ -843,6 +890,9 @@ pub unsafe extern "system" fn SQLPrepare(
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if statement_text.is_null() {
             stmt.diags.set("HY009", 0, "Invalid use of null pointer");
@@ -919,6 +969,9 @@ pub unsafe extern "system" fn SQLPrepareW(
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if statement_text.is_null() {
             stmt.diags.set("HY009", 0, "Invalid use of null pointer");
@@ -1025,6 +1078,9 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         // The reference requires a successful prepare; the check comes before
         // the cursor check so a directly executed SELECT (which has an open
@@ -1870,6 +1926,9 @@ pub unsafe extern "system" fn SQLBindParameter(
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         // Parameter numbers are 1-based; less than 1 is an invalid descriptor
         // index. The APD and IPD `SQL_DESC_COUNT` headers are a `SQLSMALLINT`,
@@ -3511,6 +3570,9 @@ unsafe fn fetch_rowset(
         return SQL_INVALID_HANDLE;
     }
     stmt.diags.clear();
+    if let Some(return_code) = need_data_gate(&stmt) {
+        return return_code;
+    }
 
     // A statement that has not executed is HY010. An executed statement
     // without a result set (a successful non-query) is 24000, per the
@@ -4048,6 +4110,9 @@ pub unsafe extern "system" fn SQLGetData(
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         let mut result_set = handles::lock(&stmt.result);
         let Some(result_set) = result_set.as_mut() else {
@@ -7591,6 +7656,9 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if handles::lock(&stmt.result).is_none() {
             stmt.diags.set(
@@ -7872,6 +7940,9 @@ unsafe fn set_stmt_attr(
         return SQL_INVALID_HANDLE;
     }
     stmt.diags.clear();
+    if let Some(return_code) = need_data_gate(&stmt) {
+        return return_code;
+    }
 
     // The implementation descriptors are read-only: they are allocated and
     // owned by the statement, so binding one is invalid use of an
@@ -9911,6 +9982,235 @@ mod tests {
             "the row-status buffer is reused"
         );
 
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn a_release_failure_keeps_the_page_only_when_the_transport_applied_fate() {
+        use crate::error::IpcError;
+
+        for error in [
+            IpcError::Timeout { deadline_ms: 1 },
+            IpcError::Aborted,
+            IpcError::Server {
+                request_id: 1,
+                code: "HY000".to_owned(),
+                message: String::new(),
+            },
+            IpcError::Reestablish("retry".to_owned()),
+        ] {
+            assert!(
+                retains_result_after_release_failure(&error),
+                "{error} is retryable, so the page is kept for a retry"
+            );
+        }
+
+        for error in [
+            IpcError::Closed,
+            IpcError::Protocol("bad reply".to_owned()),
+            IpcError::Unauthenticated,
+        ] {
+            assert!(
+                !retains_result_after_release_failure(&error),
+                "{error} is fatal, so the page is dropped"
+            );
+        }
+    }
+
+    /// A rejected static page must not leave its columns in the IRD: the
+    /// prepare-time metadata stays, so `SQLNumResultCols` reports the prepared
+    /// count rather than the rejected result's.
+    #[test]
+    fn install_result_leaves_no_ird_records_for_a_rejected_static_page() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let stmt_id = handles::alloc_stmt(dbc).expect("stmt");
+        let stmt = handles::get_stmt(stmt_id).expect("stmt");
+
+        let prepared = [Column {
+            name: "prepared".to_owned(),
+            ..Default::default()
+        }];
+        assert!(stmt.ird.materialize(&prepared), "prepare-time IRD");
+
+        // A rejected static page whose reply names two columns. The host must
+        // not install them: the execute failed, so the statement stays
+        // prepared with its prepare-time metadata.
+        let rejected = flex_odbc_proto::Result {
+            columns: vec![
+                Column {
+                    name: "prepared".to_owned(),
+                    ..Default::default()
+                },
+                Column {
+                    name: "rejected".to_owned(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let malformed_page = Page {
+            rows: vec![Row::default()],
+            has_more: false,
+            first_row: 0,
+            row_count: 1,
+        };
+        let return_code = install_result(&stmt, rejected, malformed_page, 0, CursorType::Static);
+
+        assert_eq!(return_code, SQL_ERROR, "the malformed page is rejected");
+        assert_eq!(
+            stmt.ird.records().len(),
+            1,
+            "the rejected result must not reach the IRD"
+        );
+        assert!(
+            handles::lock(&stmt.result).is_none(),
+            "a rejected page installs no cursor"
+        );
+        assert_eq!(
+            stmt.diags
+                .records()
+                .first()
+                .map(|record| record.state_str()),
+            Some("HY000")
+        );
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt_id)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            SQL_SUCCESS
+        );
+    }
+
+    /// While a statement is in `SQL_NEED_DATA`, every entrypoint that would
+    /// start a new operation or change state is `HY010`. The prepared query and
+    /// installed result set make each call otherwise succeed, so the assertion
+    /// pins the gate and not an incidental sequence error.
+    #[test]
+    fn need_data_blocks_the_statement_entrypoints() {
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        statement.mark_prepared(
+            "insert into customers (customer_id) values (?)".to_owned(),
+            Vec::new(),
+        );
+        let enter_need_data = || {
+            statement.begin_data_at_execution(handles::DataAtExecutionState::new(
+                handles::DataAtExecutionTarget::Prepared,
+                Vec::new(),
+                vec![1],
+            ));
+        };
+        let assert_gate = |what: &str, return_code: SQLRETURN| {
+            assert_eq!(return_code, SQL_ERROR, "{what} must fail in need-data");
+            assert_eq!(
+                first_sql_state(stmt),
+                "HY010",
+                "{what} must post HY010 in need-data"
+            );
+        };
+
+        // SAFETY: the statement token is live and the text buffers outlive the
+        // calls. Each call is gated before it reads the buffer.
+        unsafe {
+            enter_need_data();
+            let mut direct = b"select 1\0".to_vec();
+            assert_gate(
+                "SQLExecDirect",
+                SQLExecDirect(
+                    handles::to_handle(stmt),
+                    direct.as_mut_ptr(),
+                    SQL_NTS as SQLINTEGER,
+                ),
+            );
+
+            enter_need_data();
+            let mut prepare = b"select 2\0".to_vec();
+            assert_gate(
+                "SQLPrepare",
+                SQLPrepare(
+                    handles::to_handle(stmt),
+                    prepare.as_mut_ptr(),
+                    SQL_NTS as SQLINTEGER,
+                ),
+            );
+
+            enter_need_data();
+            assert_gate("SQLExecute", SQLExecute(handles::to_handle(stmt)));
+
+            enter_need_data();
+            assert_gate(
+                "SQLBindParameter",
+                bind_parameter(stmt, SQL_C_LONG, SQL_INTEGER, 0, 0),
+            );
+
+            enter_need_data();
+            assert_gate(
+                "SQLSetStmtAttr",
+                SQLSetStmtAttr(
+                    handles::to_handle(stmt),
+                    SQL_ATTR_QUERY_TIMEOUT,
+                    1 as SQLPOINTER,
+                    0,
+                ),
+            );
+        }
+
+        // A result set makes the remaining calls succeed without the gate.
+        let result = flex_odbc_proto::Result {
+            columns: vec![Column {
+                name: "value".to_owned(),
+                ..Default::default()
+            }],
+        };
+        let page = Page {
+            rows: vec![Row::default()],
+            has_more: false,
+            first_row: 0,
+            row_count: 1,
+        };
+        assert_eq!(
+            install_result(&statement, result, page, 0, CursorType::ForwardOnly),
+            SQL_SUCCESS
+        );
+        {
+            let mut guard = handles::lock(&statement.result);
+            let result_set = guard.as_mut().expect("result set");
+            let _ = result_set.cursor.advance();
+        }
+
+        // SAFETY: the statement token is live; the output buffers are valid.
+        unsafe {
+            enter_need_data();
+            assert_gate("SQLFetch", SQLFetch(handles::to_handle(stmt)));
+
+            enter_need_data();
+            let mut value: i32 = 0;
+            let mut indicator: SQLLEN = 0;
+            assert_gate(
+                "SQLGetData",
+                SQLGetData(
+                    handles::to_handle(stmt),
+                    1,
+                    SQL_C_LONG,
+                    std::ptr::addr_of_mut!(value).cast(),
+                    std::mem::size_of::<i32>() as SQLLEN,
+                    std::ptr::addr_of_mut!(indicator),
+                ),
+            );
+
+            enter_need_data();
+            assert_gate("SQLCloseCursor", SQLCloseCursor(handles::to_handle(stmt)));
+        }
+
+        // The need-data state is still active; the registry free does not gate
+        // it (the FFI `SQLFreeHandle` gate is tested in `allocation.rs`).
         free_connected_statement(env, dbc, stmt);
     }
 }

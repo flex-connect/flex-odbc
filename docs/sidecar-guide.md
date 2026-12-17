@@ -106,6 +106,18 @@ process is already running in the operator-started mode.
   any transport error are ignored because the environment is going away.
   Freeing a parent with live children is `HY010` and sends nothing.
 
+The teardown notices are notification-only. The host does not wait for the
+data round-trip slot: a notice sent while the slot is busy is deferred and
+written when the slot frees. The sidecar must release the server-side cursor
+on `free_stmt` and the server-side connection and its statements on
+`disconnect`/`free_connect`; a notice the sidecar never receives leaves that
+state until the session ends. A failed notice (transport, timeout, or a
+failure reply) is recorded as `08S01` on the environment, and the host still
+frees its local handle. `SQLDisconnect` posts `01002` with
+`SQL_SUCCESS_WITH_INFO` after the local teardown when the notice fails; a
+`SQL_ATTR_CONNECTION_TIMEOUT` expiry stays `HYT01` and leaves the connection
+active.
+
 The server side creates one application session per accepted channel. There is
 no pooling and no session reuse across channels. The session ends exactly
 once, on whichever event arrives first:
@@ -525,7 +537,7 @@ error. Every operation below is sent by the current host.
 | `exec_direct` | `ExecDirectRequest` | `OperationResponse` | Statement; result and first bounded page |
 | `fetch` | `FetchRequest` | `OperationResponse` | Statement; next page, or an absolute page |
 | `free_cursor` | `FreeCursorRequest` | `OperationResponse` | Statement; release the cursor, active-statement slot, pending page, and static snapshot but keep the prepared text and attributes; idempotent |
-| `free_stmt` | `FreeStmtRequest` | `OperationResponse` | Statement; best effort on free |
+| `free_stmt` | `FreeStmtRequest` | `OperationResponse` | Statement; notification-only, release the server-side cursor and statement state |
 | `describe_param` | `DescribeParamRequest` | `DescribeParamResponse` | Statement; one 1-based parameter |
 | `get_tables` | `GetTablesRequest` | `OperationResponse` | Statement; catalog result and first page |
 | `get_columns` | `GetColumnsRequest` | `OperationResponse` | Statement; catalog result and first page |
@@ -539,6 +551,12 @@ error. Every operation below is sent by the current host.
 | `get_special_columns` | `GetSpecialColumnsRequest` | `OperationResponse` | Statement; identifier, scope, nullability |
 | `enumerate` | `EnumerateRequest` | `EnumerateResponse` | Connection; setup-only probe, sent only when the sidecar advertised `supports_enumeration` (§5) |
 | `cancel` | `CancelRequest` | `CancelResponse` | Targets an in-flight `request_id`; no handle |
+
+The handshake and the notification-only lifecycle frames (`hello`,
+`free_stmt`, `disconnect`, `free_connect`, `free_env`) are not data requests.
+The server admits them while a data call is in flight; its handler mutex
+serializes them after that call returns. A data request sent while an abandoned
+handler still runs is `HY010` until the handler really returns.
 
 Field-level definitions:
 
@@ -762,11 +780,12 @@ The fixed constant applies because no DBC attribute exists before a connection
 is allocated. A missed `hello` or `alloc_env` deadline leaves a host-only
 environment whose connect entrypoints report the stored `08001`; a transport
 failure on `set_env_attr` or `alloc_connect` also reports `08001`.
-`SQLDisconnect` maps a sidecar reply through its `OperationResponse` status (a
-`08003` reply also marks the connection closed), maps a connection-timeout
-expiry to `HYT01` and leaves the connection active, and reports `08S01` only
-for a non-server transport failure. Teardown notifications
-(`Connection::release`, `notify_free_stmt`) discard their errors.
+`SQLDisconnect` tears the connection down locally and treats the `disconnect`
+notice as notification-only: a transport or sidecar failure posts `01002` with
+`SQL_SUCCESS_WITH_INFO` (the disconnect still succeeded locally), while a
+connection-timeout expiry posts `HYT01` and leaves the connection active.
+Teardown notifications (`Connection::release`, `notify_free_stmt`) record a
+failed notice as `08S01` on the environment and still free the local handle.
 `SQLFreeHandle(ENV)` drops a `free_env` error and succeeds.
 
 Cancellation is capability-negotiated, not a protocol version bump:
@@ -1094,10 +1113,10 @@ optional `AuthToken`, idle timeout), `TlsIdentity` (certificate chain,
 unencrypted key, optional client CA), `AuthToken`, `SessionFactory` and
 `SessionHandler` (per-channel application state, `SessionReply`, and the
 cloneable `CancelToken`), `bind`, `BoundServer`, and `serve_blocking`.
-`SessionHandler::call_with_cancel(request, token)` is a defaulted method that
-falls back to `call(request)`, so a handler that ignores cancellation is
-unchanged; a handler that overrides it observes the token and can stop its own
-work when a statement cancel trips it. `SessionReply.close` marks the reply to
+`SessionHandler::call(request, token)` is the single required method: a handler
+that ignores cancellation ignores the token, and a handler that scans rows
+clones the token into its work and checks `CancelToken::is_cancelled` between
+rows so a statement cancel stops it. There is no default `call_with_cancel`. `SessionReply.close` marks the reply to
 a `free_env`; the SDK then runs `SessionHandler::close` exactly once.
 
 The C# sample uses Kestrel and ASP.NET Core gRPC; `Backend/ISidecarBackend.cs`

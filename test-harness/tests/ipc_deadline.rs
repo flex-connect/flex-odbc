@@ -32,6 +32,57 @@ fn allocate_stmt(dbc: SQLHDBC) -> SQLHSTMT {
     stmt
 }
 
+fn connect(dbc: SQLHDBC) {
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(
+        connected,
+        SQL_SUCCESS,
+        "connect: {}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+}
+
+/// Poll the mock's report until `count` lines contain `needle`.
+fn wait_for_report(config: &SidecarConfig, needle: &str, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let seen = config
+            .reported()
+            .lines()
+            .filter(|line| line.contains(needle))
+            .count();
+        if seen >= count {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {count} report lines containing {needle:?}");
+}
+
+fn report_count(config: &SidecarConfig, needle: &str) -> usize {
+    config
+        .reported()
+        .lines()
+        .filter(|line| line.contains(needle))
+        .count()
+}
+
+/// Join a worker under a deadline, so a regression reports a failure instead
+/// of wedging the test binary.
+fn join_bounded<T>(handle: std::thread::JoinHandle<T>, what: &str) -> T {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !handle.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "{what} did not finish within 10 s"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    handle.join().expect(what)
+}
+
 #[test]
 fn slow_reply_within_the_deadline_succeeds() {
     // The mock delays every reply by 100 ms; a two-second login deadline leaves
@@ -225,5 +276,277 @@ fn connection_timeout_info_reports_hyt01_on_the_connection() {
         "SQLGetInfo connection deadline",
     );
 
+    config.clear_mode();
+}
+
+/// A query queued behind another connection's long query consumes the
+/// attribute from its own entry: it times out with `HYT00` and is never sent.
+#[test]
+fn a_query_queued_behind_a_long_query_times_out_with_hyt00() {
+    let config = SidecarConfig::new(mock());
+    config.set_mode("hang-exec-direct");
+
+    let env = alloc_env();
+    let first_dbc = alloc_connect(env);
+    connect(first_dbc);
+    let second_dbc = alloc_connect(env);
+    connect(second_dbc);
+
+    let first_stmt = allocate_stmt(first_dbc);
+    assert_eq!(
+        set_stmt_attribute(first_stmt, SQL_ATTR_QUERY_TIMEOUT, 0),
+        SQL_SUCCESS
+    );
+    let second_stmt = allocate_stmt(second_dbc);
+    assert_eq!(
+        set_stmt_attribute(second_stmt, SQL_ATTR_QUERY_TIMEOUT, 1),
+        SQL_SUCCESS
+    );
+
+    // The mock holds every exec_direct for two seconds, so the first request
+    // keeps the environment's round-trip slot busy.
+    let first_handle = first_stmt as usize;
+    let first = std::thread::spawn(move || {
+        let mut sql = b"select 1\0".to_vec();
+        exec_direct(
+            first_handle as SQLHSTMT,
+            Some(sql.as_mut_slice()),
+            SQL_NTS.into(),
+        )
+    });
+    wait_for_report(&config, "request exec_direct", 1);
+
+    let started = Instant::now();
+    let mut sql = b"select 2\0".to_vec();
+    let return_code = exec_direct(second_stmt, Some(sql.as_mut_slice()), SQL_NTS.into());
+    let elapsed = started.elapsed();
+    // Join before asserting so a red run leaves no FFI call in flight.
+    let first_return = join_bounded(first, "the first exec_direct");
+
+    assert_eq!(
+        return_code, SQL_ERROR,
+        "a queued query must expire the caller's deadline"
+    );
+    assert!(
+        elapsed < Duration::from_millis(1800),
+        "the queued query waited {:?}; the deadline must cover the slot wait",
+        elapsed
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        second_stmt,
+        "HYT00",
+        "queued query deadline",
+    );
+    assert_eq!(
+        first_return, SQL_SUCCESS,
+        "the first query completes after the mock's hold"
+    );
+    assert_eq!(
+        report_count(&config, "request exec_direct"),
+        1,
+        "the expired queued query must not be sent"
+    );
+
+    expect_success(
+        free_handle(SQL_HANDLE_STMT, second_stmt),
+        "free second stmt",
+    );
+    expect_success(free_handle(SQL_HANDLE_STMT, first_stmt), "free first stmt");
+    expect_success(free_handle(SQL_HANDLE_DBC, second_dbc), "free second dbc");
+    expect_success(free_handle(SQL_HANDLE_DBC, first_dbc), "free first dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+    config.clear_mode();
+}
+
+/// Freeing a statement is notification-only teardown: it must return promptly
+/// while another connection's long query holds the round-trip slot.
+#[test]
+fn free_handle_stmt_returns_promptly_during_a_long_query() {
+    let config = SidecarConfig::new(mock());
+    config.set_mode("hang-exec-direct");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = allocate_stmt(dbc);
+    let spare = allocate_stmt(dbc);
+
+    let stmt_handle = stmt as usize;
+    let worker = std::thread::spawn(move || {
+        let mut sql = b"select 1\0".to_vec();
+        exec_direct(
+            stmt_handle as SQLHSTMT,
+            Some(sql.as_mut_slice()),
+            SQL_NTS.into(),
+        )
+    });
+    wait_for_report(&config, "request exec_direct", 1);
+
+    let started = Instant::now();
+    let return_code = free_handle(SQL_HANDLE_STMT, spare);
+    let elapsed = started.elapsed();
+    // Join before asserting so a red run leaves no FFI call in flight.
+    let stmt_return = join_bounded(worker, "the long exec_direct");
+
+    assert_eq!(return_code, SQL_SUCCESS, "freeing a statement succeeds");
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "SQLFreeHandle(STMT) waited {:?} behind the query",
+        elapsed
+    );
+    assert_eq!(stmt_return, SQL_SUCCESS, "the long query completes");
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free stmt");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+    config.clear_mode();
+}
+
+/// The server keeps the data slot until the timed-out handler returns, so the
+/// next request is rejected with `HY010` instead of queueing on the handler.
+#[test]
+fn a_second_request_gets_hy010_until_the_timed_out_handler_returns() {
+    let config = SidecarConfig::new(mock());
+    config.set_mode("hang-exec-direct");
+
+    let env = alloc_env();
+    let first_dbc = alloc_connect(env);
+    connect(first_dbc);
+    let second_dbc = alloc_connect(env);
+    connect(second_dbc);
+
+    let first_stmt = allocate_stmt(first_dbc);
+    assert_eq!(
+        set_stmt_attribute(first_stmt, SQL_ATTR_QUERY_TIMEOUT, 1),
+        SQL_SUCCESS
+    );
+    let second_stmt = allocate_stmt(second_dbc);
+    assert_eq!(
+        set_stmt_attribute(second_stmt, SQL_ATTR_QUERY_TIMEOUT, 0),
+        SQL_SUCCESS
+    );
+
+    let mut sql = b"select 1\0".to_vec();
+    let started = Instant::now();
+    let first_return = exec_direct(first_stmt, Some(sql.as_mut_slice()), SQL_NTS.into());
+    assert_eq!(first_return, SQL_ERROR, "the first query times out");
+    assert!(
+        started.elapsed() < Duration::from_millis(1800),
+        "the first query took {:?}",
+        started.elapsed()
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, first_stmt, "HYT00", "first query deadline");
+
+    // The mock's handler keeps running for two seconds after the host's one
+    // second deadline. A second request must be rejected while it does.
+    let second_handle = second_stmt as usize;
+    let second = std::thread::spawn(move || {
+        let started = Instant::now();
+        let mut sql = b"select 2\0".to_vec();
+        let return_code = exec_direct(
+            second_handle as SQLHSTMT,
+            Some(sql.as_mut_slice()),
+            SQL_NTS.into(),
+        );
+        (return_code, started.elapsed())
+    });
+    let (second_return, second_elapsed) = join_bounded(second, "the second exec_direct");
+
+    assert_eq!(
+        second_return, SQL_ERROR,
+        "a request sent while the abandoned handler still runs is rejected"
+    );
+    assert!(
+        second_elapsed < Duration::from_millis(600),
+        "the second request waited {:?}; the server must answer HY010 promptly",
+        second_elapsed
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        second_stmt,
+        "HY010",
+        "second request while busy",
+    );
+
+    expect_success(
+        free_handle(SQL_HANDLE_STMT, second_stmt),
+        "free second stmt",
+    );
+    expect_success(free_handle(SQL_HANDLE_STMT, first_stmt), "free first stmt");
+    expect_success(free_handle(SQL_HANDLE_DBC, second_dbc), "free second dbc");
+    expect_success(free_handle(SQL_HANDLE_DBC, first_dbc), "free first dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+    config.clear_mode();
+}
+
+/// A cancel reaches a statement queued for the round-trip slot: the queued
+/// call returns `HY008` without ever writing its frame.
+#[test]
+fn cancel_reaches_a_queued_statement_without_sending_it() {
+    let config = SidecarConfig::new(mock());
+    config.set_mode("hang-exec-direct");
+
+    let env = alloc_env();
+    let first_dbc = alloc_connect(env);
+    connect(first_dbc);
+    let second_dbc = alloc_connect(env);
+    connect(second_dbc);
+
+    let first_stmt = allocate_stmt(first_dbc);
+    let second_stmt = allocate_stmt(second_dbc);
+
+    let first_handle = first_stmt as usize;
+    let first = std::thread::spawn(move || {
+        let mut sql = b"select 1\0".to_vec();
+        exec_direct(
+            first_handle as SQLHSTMT,
+            Some(sql.as_mut_slice()),
+            SQL_NTS.into(),
+        )
+    });
+    wait_for_report(&config, "request exec_direct", 1);
+
+    // The second query has no deadline, so without the cancel it would run
+    // after the first and succeed.
+    let second_handle = second_stmt as usize;
+    let second = std::thread::spawn(move || {
+        let mut sql = b"select 2\0".to_vec();
+        exec_direct(
+            second_handle as SQLHSTMT,
+            Some(sql.as_mut_slice()),
+            SQL_NTS.into(),
+        )
+    });
+    std::thread::sleep(Duration::from_millis(200));
+
+    assert_eq!(
+        cancel(second_stmt),
+        SQL_SUCCESS,
+        "cancelling a queued statement reports success"
+    );
+    let second_return = join_bounded(second, "the queued exec_direct");
+    assert_eq!(
+        second_return, SQL_ERROR,
+        "a cancelled queued call reports the cancel"
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, second_stmt, "HY008", "queued cancel");
+
+    let first_return = join_bounded(first, "the first exec_direct");
+    assert_eq!(first_return, SQL_SUCCESS, "the first query completes");
+    assert_eq!(
+        report_count(&config, "request exec_direct"),
+        1,
+        "the cancelled queued call must not be sent"
+    );
+
+    expect_success(
+        free_handle(SQL_HANDLE_STMT, second_stmt),
+        "free second stmt",
+    );
+    expect_success(free_handle(SQL_HANDLE_STMT, first_stmt), "free first stmt");
+    expect_success(free_handle(SQL_HANDLE_DBC, second_dbc), "free second dbc");
+    expect_success(free_handle(SQL_HANDLE_DBC, first_dbc), "free first dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
     config.clear_mode();
 }

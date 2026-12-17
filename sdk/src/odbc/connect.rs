@@ -385,7 +385,7 @@ fn connect_forwarded_with_deadline(
     // An idle-closed channel is reopened before its capability bits are read
     // and before the connect frames are sent. A failed reopen is the
     // establish-time classification on this entrypoint.
-    if let Err(error) = env.ensure_sidecar() {
+    if let Err(error) = env.ensure_sidecar(login_deadline) {
         // A relaunch that failed because its launch configuration is unusable
         // (the executable vanished or is no longer startable) is the stored
         // decision-4 `IM001`, never the transport `08001`. A genuine transport

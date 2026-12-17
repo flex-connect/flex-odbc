@@ -21,11 +21,10 @@
 //! [`SessionHandler`], [`SessionFactory`], [`SessionReply`], [`CancelToken`],
 //! [`bind`], [`BoundServer`], and [`serve_blocking`].
 //!
-//! A handler that implements only [`SessionHandler::call`] keeps today's
-//! behavior: [`SessionHandler::call_with_cancel`] defaults to it and the
+//! A handler receives the call's [`CancelToken`] and can stop scanning when it
+//! is tripped. A handler that cannot interrupt ignores the token: the
 //! transport still answers a cancelled call with `HY008` and discards the late
-//! reply. A handler that overrides `call_with_cancel` receives the call's
-//! [`CancelToken`] and can stop scanning when it is tripped.
+//! reply.
 
 mod authorization;
 mod config;

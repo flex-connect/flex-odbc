@@ -103,17 +103,19 @@ impl Connection {
         let teardown_deadline = Some(super::TEARDOWN_TIMEOUT);
         if self.connected.swap(false, Ordering::AcqRel) {
             env.connection_disconnected();
-            let _ = env.notify(
+            let outcome = env.notify(
                 self,
                 |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
                 teardown_deadline,
             );
+            env.record_teardown_failure("disconnect", &outcome);
         }
-        let _ = env.notify(
+        let outcome = env.notify(
             self,
             |connection_id| request::Body::FreeConnect(FreeConnectRequest { connection_id }),
             teardown_deadline,
         );
+        env.record_teardown_failure("free_connect", &outcome);
     }
 
     /// Enter the connect window for this DBC.

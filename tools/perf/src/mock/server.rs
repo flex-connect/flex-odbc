@@ -23,7 +23,7 @@ use flex_odbc_proto::{
     PrepareRequest, Request, Response, SetEnvAttrRequest, request, response,
 };
 use flex_odbc_server::{
-    AuthToken, ServerConfig, SessionFactory, SessionHandler, SessionReply, TlsIdentity,
+    AuthToken, CancelToken, ServerConfig, SessionFactory, SessionHandler, SessionReply, TlsIdentity,
 };
 
 use super::result::{self, PAGE_SIZE, SCAN_ROWS};
@@ -310,7 +310,7 @@ impl PerfSession {
 }
 
 impl SessionHandler for PerfSession {
-    fn call(&mut self, request: Request) -> SessionReply {
+    fn call(&mut self, request: Request, _token: CancelToken) -> SessionReply {
         let Request {
             protocol_version,
             request_id,
@@ -701,6 +701,18 @@ mod tests {
         }
     }
 
+    /// Call the handler with an untripped token, for a test that does not
+    /// exercise cancellation.
+    trait CallWithToken {
+        fn call_with_token(&mut self, request: Request) -> SessionReply;
+    }
+
+    impl CallWithToken for PerfSession {
+        fn call_with_token(&mut self, request: Request) -> SessionReply {
+            SessionHandler::call(self, request, CancelToken::default())
+        }
+    }
+
     fn operation(reply: &SessionReply) -> &OperationResponse {
         match reply.response.body.as_ref().expect("a body") {
             response::Body::Operation(operation) => operation,
@@ -709,12 +721,12 @@ mod tests {
     }
 
     fn connect(session: &mut PerfSession) -> u64 {
-        let reply = session.call(request(
+        let reply = session.call_with_token(request(
             1,
             request::Body::AllocConnect(AllocConnectRequest {}),
         ));
         let connection_id = operation(&reply).connection_id;
-        let reply = session.call(request(
+        let reply = session.call_with_token(request(
             2,
             request::Body::Connect(ConnectRequest {
                 connection_string: "DSN=mock;".to_owned(),
@@ -730,7 +742,7 @@ mod tests {
     fn server_page_boundaries() {
         let mut session = PerfSession::new(1250);
         let connection_id = connect(&mut session);
-        let reply = session.call(request(
+        let reply = session.call_with_token(request(
             3,
             request::Body::ExecDirect(ExecDirectRequest {
                 connection_id,
@@ -746,7 +758,7 @@ mod tests {
             (1, 500, true)
         );
 
-        let reply = session.call(request(
+        let reply = session.call_with_token(request(
             4,
             request::Body::Fetch(FetchRequest {
                 connection_id,
@@ -761,7 +773,7 @@ mod tests {
             (501, 500, true)
         );
 
-        let reply = session.call(request(
+        let reply = session.call_with_token(request(
             5,
             request::Body::Fetch(FetchRequest {
                 connection_id,
@@ -841,7 +853,7 @@ mod tests {
 
         for (index, body) in cases.into_iter().enumerate() {
             let request_id = 100 + index as u64;
-            let reply = session.call(request(request_id, body));
+            let reply = session.call_with_token(request(request_id, body));
             assert_eq!(reply.response.request_id, request_id);
             assert_eq!(reply.response.protocol_version, 1);
         }
@@ -860,7 +872,7 @@ mod tests {
         query: &str,
         request_id: u64,
     ) -> SessionReply {
-        session.call(request(
+        session.call_with_token(request(
             request_id,
             request::Body::ExecDirect(ExecDirectRequest {
                 connection_id,
@@ -878,7 +890,7 @@ mod tests {
         statement_id: u64,
         request_id: u64,
     ) -> SessionReply {
-        session.call(request(
+        session.call_with_token(request(
             request_id,
             request::Body::Fetch(FetchRequest {
                 connection_id,
@@ -964,7 +976,7 @@ mod tests {
         assert!(empty.result.is_none(), "floor exec_direct result");
         assert!(empty.page.is_none(), "floor exec_direct page");
 
-        let reply = session.call(request(
+        let reply = session.call_with_token(request(
             11,
             request::Body::Prepare(PrepareRequest {
                 connection_id,
@@ -973,7 +985,7 @@ mod tests {
             }),
         ));
         assert!(operation(&reply).result.is_none(), "floor prepare result");
-        let reply = session.call(request(
+        let reply = session.call_with_token(request(
             12,
             request::Body::Execute(ExecuteRequest {
                 connection_id,
@@ -987,7 +999,7 @@ mod tests {
         assert!(empty.result.is_none(), "floor execute result");
         assert!(empty.page.is_none(), "floor execute page");
 
-        let reply = session.call(request(
+        let reply = session.call_with_token(request(
             13,
             request::Body::GetTables(GetTablesRequest {
                 connection_id,
@@ -1001,7 +1013,7 @@ mod tests {
         assert!(catalog.result.is_some(), "catalog result");
         assert!(catalog.page.is_some(), "catalog page");
 
-        let reply = session.call(request(
+        let reply = session.call_with_token(request(
             14,
             request::Body::GetInfo(GetInfoRequest {
                 connection_id,
@@ -1086,7 +1098,7 @@ mod tests {
             (501, 500, true)
         );
 
-        let reply = session.call(request(
+        let reply = session.call_with_token(request(
             12,
             request::Body::GetTables(GetTablesRequest {
                 connection_id,
@@ -1096,7 +1108,7 @@ mod tests {
             }),
         ));
         assert!(operation(&reply).result.is_some());
-        let reply = session.call(request(
+        let reply = session.call_with_token(request(
             13,
             request::Body::GetInfo(GetInfoRequest {
                 connection_id,

@@ -40,15 +40,12 @@ impl CancelToken {
 
 /// The application's per-channel state.
 pub trait SessionHandler: Send + 'static {
-    /// Route one envelope. Must echo the request id.
-    fn call(&mut self, request: Request) -> SessionReply;
-
-    /// Route one envelope with its call's cancellation token. The default drops
-    /// the token and delegates to [`SessionHandler::call`], so a handler that
-    /// cannot interrupt keeps its behavior.
-    fn call_with_cancel(&mut self, request: Request, _token: CancelToken) -> SessionReply {
-        self.call(request)
-    }
+    /// Route one envelope with its call's cancellation token. Must echo the
+    /// request id. A handler that scans rows clones the token into its work and
+    /// checks [`CancelToken::is_cancelled`] between rows; one that cannot
+    /// interrupt ignores it and the transport still answers the original call
+    /// with `HY008`.
+    fn call(&mut self, request: Request, token: CancelToken) -> SessionReply;
 
     /// Connections under this session that are currently connected. The idle
     /// watcher treats a nonzero count as activity. The default reports none.
@@ -92,10 +89,13 @@ pub(crate) struct SessionSlot {
 /// One dispatched call's cancellation handles: the async signal the service
 /// races against the blocking call and the token the handler observes.
 struct InFlightCall {
-    signal: tokio::sync::oneshot::Sender<()>,
+    /// The signal to the service's `select!`. Taken by a cancel; the entry
+    /// itself stays until the handler returns so the data slot stays busy.
+    signal: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     token: CancelToken,
     /// Whether this call counts toward the one-data-request-in-flight rule.
-    /// A hello is a handshake, not a data operation, so it is exempt.
+    /// A hello is a handshake and the teardown notices are not data requests
+    /// (ADR 0002 decision 4), so those are exempt.
     data: bool,
 }
 
@@ -145,10 +145,10 @@ impl SessionSlot {
     /// in-flight id is rejected instead of overwriting the earlier entry, and a
     /// second data request is rejected while another data request is in flight.
     pub(crate) fn begin_call(
-        &self,
+        self: &Arc<Self>,
         request_id: u64,
         data: bool,
-    ) -> Result<(InFlightGuard<'_>, CancelSignal, CancelToken), BeginCallError> {
+    ) -> Result<(InFlightGuard, CancelSignal, CancelToken), BeginCallError> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let token = CancelToken::default();
         let mut in_flight = lock(&self.in_flight);
@@ -161,14 +161,14 @@ impl SessionSlot {
         in_flight.insert(
             request_id,
             InFlightCall {
-                signal: sender,
+                signal: Mutex::new(Some(sender)),
                 token: token.clone(),
                 data,
             },
         );
         Ok((
             InFlightGuard {
-                slot: self,
+                slot: Arc::clone(self),
                 request_id,
             },
             CancelSignal { receiver },
@@ -178,15 +178,20 @@ impl SessionSlot {
 
     /// Trip the in-flight target's cancellation token and fire its signal.
     /// Returns whether the target was still in flight.
+    ///
+    /// The entry stays registered until the handler really returns, so a data
+    /// request sent while the abandoned handler still runs is rejected rather
+    /// than queueing on the handler mutex.
     pub(crate) fn cancel(&self, target_request_id: u64) -> bool {
-        match lock(&self.in_flight).remove(&target_request_id) {
-            Some(call) => {
-                call.token.cancel();
-                let _ = call.signal.send(());
-                true
-            }
-            None => false,
+        let in_flight = lock(&self.in_flight);
+        let Some(call) = in_flight.get(&target_request_id) else {
+            return false;
+        };
+        call.token.cancel();
+        if let Some(sender) = lock(&call.signal).take() {
+            let _ = sender.send(());
         }
+        true
     }
 
     /// Run one handler call on the blocking thread. A panic is contained and
@@ -204,9 +209,7 @@ impl SessionSlot {
             return CallOutcome::Closed;
         };
 
-        match catch_unwind(AssertUnwindSafe(|| {
-            session.call_with_cancel(request, token)
-        })) {
+        match catch_unwind(AssertUnwindSafe(|| session.call(request, token))) {
             Ok(reply) => {
                 self.connected
                     .store(session.connected_count(), Ordering::Release);
@@ -249,12 +252,16 @@ impl CancelSignal {
 }
 
 /// Removes a call's in-flight entry on drop, including a dropped RPC.
-pub(crate) struct InFlightGuard<'a> {
-    slot: &'a SessionSlot,
+///
+/// Owned so it can move into the blocking handler task: the entry (and the
+/// busy data slot) lives until the handler really returns, even after the
+/// transport already answered the client `HY008`.
+pub(crate) struct InFlightGuard {
+    slot: Arc<SessionSlot>,
     request_id: u64,
 }
 
-impl Drop for InFlightGuard<'_> {
+impl Drop for InFlightGuard {
     fn drop(&mut self) {
         lock(&self.slot.in_flight).remove(&self.request_id);
     }

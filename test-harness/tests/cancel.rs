@@ -64,6 +64,25 @@ fn exec(driver: &dyn DriverApi, stmt: SQLHSTMT, sql: &str) -> SQLRETURN {
     driver.exec_direct(stmt, Some(text.as_mut_slice()), NTS)
 }
 
+/// Re-run `select 1` after a cancel. The server keeps the data slot busy until
+/// the cancelled handler really returns, so the first attempt may answer
+/// `HY010`; retry within a bounded window and return the first other result.
+fn exec_after_cancel(driver: &dyn DriverApi, stmt: SQLHSTMT) -> SQLRETURN {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let returned = exec(driver, stmt, "select 1");
+        if returned != SQL_ERROR
+            || !driver
+                .diagnostics(SQL_HANDLE_STMT, stmt)
+                .starts_with("HY010")
+            || Instant::now() >= deadline
+        {
+            return returned;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn prepare(driver: &dyn DriverApi, stmt: SQLHSTMT, sql: &str) -> SQLRETURN {
     let mut text = sql.as_bytes().to_vec();
     text.push(0);
@@ -114,7 +133,7 @@ fn cancelled_exec_direct(config: &SidecarConfig, use_cancel_handle: bool) {
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY008", "cancelled exec_direct");
 
     assert_eq!(
-        exec(&driver, stmt, "select 1"),
+        exec_after_cancel(&driver, stmt),
         SQL_SUCCESS,
         "the session survives: {}",
         driver.diagnostics(SQL_HANDLE_STMT, stmt)
@@ -162,7 +181,7 @@ fn cancel_during_execute() {
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY008", "cancelled execute");
 
     assert_eq!(
-        exec(&driver, stmt, "select 1"),
+        exec_after_cancel(&driver, stmt),
         SQL_SUCCESS,
         "the session survives: {}",
         driver.diagnostics(SQL_HANDLE_STMT, stmt)
@@ -211,7 +230,7 @@ fn cancel_during_fetch() {
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY008", "cancelled fetch");
 
     assert_eq!(
-        exec(&driver, stmt, "select 1"),
+        exec_after_cancel(&driver, stmt),
         SQL_SUCCESS,
         "the session survives: {}",
         driver.diagnostics(SQL_HANDLE_STMT, stmt)
@@ -293,7 +312,7 @@ fn the_original_call_reports_hy008_and_the_statement_diagnostics_carry_it() {
         "the statement carries HY008: {diagnostic}"
     );
     assert_eq!(
-        exec(&driver, stmt, "select 1"),
+        exec_after_cancel(&driver, stmt),
         SQL_SUCCESS,
         "the connection and statement remain usable"
     );

@@ -302,9 +302,10 @@ run does not re-chase them.
   host frees the memory: `free_statements` drains the statement set and removes
   the statement plus its four implicit descriptor tokens, and `free_descriptors`
   drains the explicit set (`sdk/src/odbc/handles/registry.rs:151-188`), called
-  from the successful, `08003`, and transport-failure disconnect branches
-  (`sdk/src/odbc/ffi/connection.rs:714-778`). The server side is out of scope;
-  the `disconnect` envelope body is sent before the local free (`:709-713`).
+  after the notification-only `disconnect` notice in every disconnect arm
+  (`sdk/src/odbc/ffi/connection.rs`). The notice is deferred behind a busy data
+  slot, and a failed notice is recorded as `08S01` on the environment; the
+  sidecar's release obligation is documented in `docs/sidecar-guide.md`.
 - **Idle-close skips `free_env`** (map item 11). Intentional: an idle-closed
   channel has no server session (`sdk/src/odbc/handles/env.rs:524-527`,
   `channel.rs:232-243`).
@@ -320,7 +321,9 @@ run does not re-chase them.
   at `SQL_NO_DATA`, the row limit, or the page end with `has_more = false`)
   releases the page rows and `read_state` (including the encoded cell) while
   keeping the exhausted flag, counters, and page metadata, so a fetch after the
-  end stays `SQL_NO_DATA` (`result_set.rs`).
+  end stays `SQL_NO_DATA` (`result_set.rs`). A failed `free_cursor` retains the
+  page only when the transport applied the error's fate; a fatal failure drops
+  it (`sdk/src/odbc/ffi/statement.rs`).
 - **Diagnostics ring.** 16 records (`sdk/src/odbc/diag.rs:14`), replaced by `set`
   per operation; messages are host-formatted or one server message per reply, so
   the retained size is bounded by the reply cap.

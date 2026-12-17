@@ -29,11 +29,11 @@
 //! missed deadline cancels only that request and keeps the session usable
 //! (ADR 0007 §3).
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{Diagnostic, Response, request, response};
 
@@ -52,9 +52,10 @@ pub(crate) struct InFlight {
     pub(crate) request_id: u64,
     pub(crate) connection_id: Option<u64>,
     pub(crate) statement_id: Option<u64>,
-    /// The deadline this request waits under. A cancel acknowledgement of this
-    /// request waits under the same deadline.
-    pub(crate) deadline: Option<Duration>,
+    /// The absolute instant this request waits under. A cancel acknowledgement
+    /// of this request waits under the same instant, so its remaining duration
+    /// is computed when the cancel runs, not when the request was queued.
+    pub(crate) deadline: Option<Instant>,
 }
 
 impl InFlight {
@@ -62,7 +63,7 @@ impl InFlight {
     pub(crate) fn from_body(
         request_id: u64,
         body: &request::Body,
-        deadline: Option<Duration>,
+        deadline: Option<Instant>,
     ) -> Self {
         let (connection_id, statement_id) = match body {
             request::Body::Connect(request) => (Some(request.connection_id), None),
@@ -163,6 +164,49 @@ impl InFlight {
             }
         }
     }
+
+    /// The handle a cancel would target for this request, if it names one.
+    pub(crate) fn target(self) -> Option<CancelTarget> {
+        match (self.connection_id, self.statement_id) {
+            (Some(connection_id), Some(statement_id)) => Some(CancelTarget::Statement {
+                connection_id,
+                statement_id,
+            }),
+            (Some(connection_id), None) => Some(CancelTarget::Connection(connection_id)),
+            (None, _) => None,
+        }
+    }
+}
+
+/// A data request queued for the environment's round-trip slot.
+///
+/// Cancellation can trip this marker before the request runs, so a queued call
+/// returns `HY008` without writing its frame. The marker is registered before
+/// the slot wait and dropped once the request holds the slot.
+pub(crate) struct QueuedRequest<'a> {
+    session: &'a Session,
+    id: u64,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl QueuedRequest<'_> {
+    /// Whether a cancel already targeted this queued request.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for QueuedRequest<'_> {
+    fn drop(&mut self) {
+        self.session.dequeue(self.id);
+    }
+}
+
+/// One entry in the session's queued-request table.
+struct QueuedEntry {
+    id: u64,
+    target: CancelTarget,
+    cancelled: Arc<AtomicBool>,
 }
 
 /// The handle cancellation is aimed at.
@@ -224,7 +268,7 @@ pub(crate) enum CancelPlan {
     /// Write a `CancelRequest` for this request id under its deadline.
     Send {
         target_request_id: u64,
-        deadline: Option<Duration>,
+        deadline: Option<Instant>,
     },
 }
 
@@ -250,13 +294,153 @@ pub(crate) fn plan_cancel(
     }
 }
 
+/// The environment's one data round-trip slot.
+///
+/// Waiters take a ticket and are served in order, so a bounded wait is fair: a
+/// caller that arrives later cannot steal the slot from an earlier waiter.
+struct Slot {
+    state: Mutex<SlotState>,
+    available: Condvar,
+}
+
+struct SlotState {
+    busy: bool,
+    next_ticket: u64,
+    waiters: VecDeque<u64>,
+}
+
+impl Slot {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(SlotState {
+                busy: false,
+                next_ticket: 0,
+                waiters: VecDeque::new(),
+            }),
+            available: Condvar::new(),
+        }
+    }
+
+    /// Wait in ticket order until the slot is free.
+    fn acquire(&self) -> SlotGuard<'_> {
+        let mut state = lock(&self.state);
+        let ticket = self.push_ticket(&mut state);
+        loop {
+            if self.claim(&mut state, ticket) {
+                return SlotGuard { slot: self };
+            }
+            state = self
+                .available
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    /// Wait in ticket order until the slot is free or `deadline` passes.
+    ///
+    /// `budget` is the time left when this bounded wait starts, reported in the
+    /// expiry's timeout diagnostic. It is not recomputed at expiry, so the
+    /// message names the wait the caller entered rather than the leftover.
+    fn acquire_until(
+        &self,
+        deadline: Instant,
+        budget: Duration,
+    ) -> Result<SlotGuard<'_>, IpcError> {
+        let mut state = lock(&self.state);
+        let ticket = self.push_ticket(&mut state);
+        loop {
+            if self.claim(&mut state, ticket) {
+                return Ok(SlotGuard { slot: self });
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(self.abandon(&mut state, ticket, budget));
+            }
+            let (next, timed_out) = self
+                .available
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = next;
+            if timed_out.timed_out() {
+                if self.claim(&mut state, ticket) {
+                    return Ok(SlotGuard { slot: self });
+                }
+                return Err(self.abandon(&mut state, ticket, budget));
+            }
+        }
+    }
+
+    /// Take the slot only when it is free and no ticket waiter is queued.
+    fn try_acquire(&self) -> Option<SlotGuard<'_>> {
+        let mut state = lock(&self.state);
+        if state.busy || !state.waiters.is_empty() {
+            return None;
+        }
+        state.busy = true;
+        Some(SlotGuard { slot: self })
+    }
+
+    fn push_ticket(&self, state: &mut SlotState) -> u64 {
+        let ticket = state.next_ticket;
+        state.next_ticket += 1;
+        state.waiters.push_back(ticket);
+        ticket
+    }
+
+    /// Whether `ticket` is at the head of the queue and the slot is free. On
+    /// success the ticket leaves the queue and the slot is marked busy.
+    fn claim(&self, state: &mut SlotState, ticket: u64) -> bool {
+        if state.busy || state.waiters.front() != Some(&ticket) {
+            return false;
+        }
+        state.waiters.pop_front();
+        state.busy = true;
+        true
+    }
+
+    /// Drop `ticket` from the queue and report the expired deadline.
+    ///
+    /// `budget` is the time left when the bounded wait started, so the timeout
+    /// diagnostic reports a meaningful period instead of zero.
+    fn abandon(&self, state: &mut SlotState, ticket: u64, budget: Duration) -> IpcError {
+        state.waiters.retain(|waiting| *waiting != ticket);
+        self.available.notify_all();
+        IpcError::Timeout {
+            deadline_ms: u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+}
+
+/// Holds the data round-trip slot until dropped.
+pub(crate) struct SlotGuard<'a> {
+    slot: &'a Slot,
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.slot.state);
+        state.busy = false;
+        self.slot.available.notify_all();
+    }
+}
+
+impl std::fmt::Debug for SlotGuard<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SlotGuard")
+    }
+}
+
 /// The protocol state of one sidecar connection.
 pub(crate) struct Session {
     pending: Pending,
     /// Set when the transport stops.
     dead: AtomicBool,
     /// One data request in flight per environment (ADR 0002 decision 1).
-    slot: Mutex<()>,
+    slot: Slot,
+    /// Data requests waiting for `slot`, so a cancel can trip a queued one
+    /// before it writes its frame.
+    queued: Mutex<Vec<QueuedEntry>>,
+    next_queued: AtomicU64,
     /// The request currently occupying `slot`, readable by cancel without the
     /// slot (ADR 0002 decision 3). The reader clears it as soon as the response
     /// arrives.
@@ -278,7 +462,9 @@ impl Session {
         Self {
             pending: Mutex::new(HashMap::new()),
             dead: AtomicBool::new(false),
-            slot: Mutex::new(()),
+            slot: Slot::new(),
+            queued: Mutex::new(Vec::new()),
+            next_queued: AtomicU64::new(0),
             in_flight: Mutex::new(None),
             cancel_slot: Mutex::new(()),
             supports_cancel: AtomicBool::new(false),
@@ -287,8 +473,75 @@ impl Session {
     }
 
     /// Hold the data round-trip slot for the duration of a request.
-    pub(crate) fn request_slot(&self) -> MutexGuard<'_, ()> {
-        lock(&self.slot)
+    pub(crate) fn request_slot(&self) -> SlotGuard<'_> {
+        self.slot.acquire()
+    }
+
+    /// Take the data round-trip slot, waiting no later than `deadline`.
+    ///
+    /// `deadline` is the absolute instant computed once at the operation's
+    /// entry, so a call queued behind another request's round trip cannot wait
+    /// past the operation's own timeout. `budget` is the time left when the
+    /// operation entered this wait, reported by an expiry so the diagnostic
+    /// names the configured period rather than zero. Expiry reports
+    /// `IpcError::Timeout` so the entrypoint maps it to the operation's timeout
+    /// SQLSTATE.
+    pub(crate) fn acquire_until(
+        &self,
+        deadline: Instant,
+        budget: Duration,
+    ) -> Result<SlotGuard<'_>, IpcError> {
+        self.slot.acquire_until(deadline, budget)
+    }
+
+    /// Take the data round-trip slot without waiting.
+    ///
+    /// `None` means another request holds the slot. Notification-only teardown
+    /// uses this and defers its frame rather than waiting behind a query.
+    pub(crate) fn try_acquire(&self) -> Option<SlotGuard<'_>> {
+        self.slot.try_acquire()
+    }
+
+    /// Register a data request that is waiting for the round-trip slot.
+    ///
+    /// The returned marker is tripped by [`Session::cancel_queued`] when a
+    /// cancel targets the same handle before the request acquires the slot, so
+    /// a queued call returns `HY008` without sending its frame (ADR 0002
+    /// decision 5).
+    pub(crate) fn enqueue(&self, target: CancelTarget) -> QueuedRequest<'_> {
+        let id = self.next_queued.fetch_add(1, Ordering::Relaxed);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        lock(&self.queued).push(QueuedEntry {
+            id,
+            target,
+            cancelled: Arc::clone(&cancelled),
+        });
+        QueuedRequest {
+            session: self,
+            id,
+            cancelled,
+        }
+    }
+
+    /// Trip the queued request `target` names, if one is still waiting.
+    ///
+    /// Returns whether a queued request matched. A request that already holds
+    /// the slot is targeted through the in-flight record instead.
+    pub(crate) fn cancel_queued(&self, target: CancelTarget) -> bool {
+        let entries = lock(&self.queued);
+        let mut matched = false;
+        for entry in entries.iter() {
+            if entry.target == target {
+                entry.cancelled.store(true, Ordering::Release);
+                matched = true;
+            }
+        }
+        matched
+    }
+
+    /// Remove a queued request's marker once it holds the slot or gave up.
+    fn dequeue(&self, id: u64) {
+        lock(&self.queued).retain(|entry| entry.id != id);
     }
 
     pub(crate) fn is_dead(&self) -> bool {
@@ -329,6 +582,31 @@ impl Session {
         deadline: Option<Duration>,
     ) -> Result<Response, IpcError> {
         wait_for(receiver, deadline)
+    }
+
+    /// Wait for the reader thread to route this request's response under an
+    /// absolute deadline computed once at the operation's entry; `None` waits
+    /// without a deadline.
+    ///
+    /// The timeout diagnostic reports the time left when this wait started, not
+    /// the leftover at expiry (zero) and not the budget an earlier wait in the
+    /// same operation entered with.
+    pub(crate) fn wait_until(
+        &self,
+        receiver: &Receiver<Result<Response, IpcError>>,
+        deadline: Option<Instant>,
+    ) -> Result<Response, IpcError> {
+        let Some(deadline) = deadline else {
+            return receiver.recv().unwrap_or(Err(IpcError::Closed));
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(remaining) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err(IpcError::Timeout {
+                deadline_ms: u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+            }),
+            Err(RecvTimeoutError::Disconnected) => Err(IpcError::Closed),
+        }
     }
 
     /// Record the capability the handshake reply advertised.
@@ -812,6 +1090,113 @@ mod tests {
         assert_eq!(
             cancel_outcome(Ok(cancel_response(3, 1, true)), 2, 1),
             malformed_cancel()
+        );
+    }
+
+    #[test]
+    fn acquire_until_expires_while_another_request_holds_the_slot() {
+        let session = Session::new();
+        let _held = session.request_slot();
+
+        let started = Instant::now();
+        let error = session
+            .acquire_until(
+                Instant::now() + Duration::from_millis(50),
+                Duration::from_millis(50),
+            )
+            .expect_err("a held slot must expire the caller's deadline");
+
+        match error {
+            IpcError::Timeout { deadline_ms } => assert!(
+                (49..=50).contains(&deadline_ms),
+                "the timeout reports the wait's budget, not zero: {deadline_ms}"
+            ),
+            other => panic!("expected a timeout, got {other:?}"),
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the bounded slot wait took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn try_acquire_returns_none_while_another_request_holds_the_slot() {
+        let session = Session::new();
+        assert!(
+            session.try_acquire().is_some(),
+            "a free slot is acquired without waiting"
+        );
+
+        let _held = session.request_slot();
+        assert!(
+            session.try_acquire().is_none(),
+            "a held slot is not acquired and the call does not wait"
+        );
+    }
+
+    #[test]
+    fn wait_until_expires_at_the_absolute_instant() {
+        let session = Session::new();
+        let (_sender, receiver) = mpsc::channel();
+
+        let started = Instant::now();
+        let error = session
+            .wait_until(&receiver, Some(Instant::now() + Duration::from_millis(50)))
+            .expect_err("an unanswered request must expire");
+
+        match error {
+            IpcError::Timeout { deadline_ms } => assert!(
+                (49..=50).contains(&deadline_ms),
+                "the timeout reports the wait's budget, not zero: {deadline_ms}"
+            ),
+            other => panic!("expected a timeout, got {other:?}"),
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the bounded response wait took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_queued_request_is_tripped_by_its_target_cancel() {
+        let session = Session::new();
+        let target = CancelTarget::Statement {
+            connection_id: 7,
+            statement_id: 9,
+        };
+        let queued = session.enqueue(target);
+        assert!(!queued.is_cancelled(), "a fresh marker is not cancelled");
+
+        assert!(
+            session.cancel_queued(target),
+            "the cancel must find the queued request"
+        );
+        assert!(
+            queued.is_cancelled(),
+            "a queued call observes the cancel before it sends"
+        );
+    }
+
+    #[test]
+    fn a_queued_request_for_another_target_is_not_tripped() {
+        let session = Session::new();
+        let queued = session.enqueue(CancelTarget::Statement {
+            connection_id: 7,
+            statement_id: 9,
+        });
+
+        assert!(
+            !session.cancel_queued(CancelTarget::Statement {
+                connection_id: 7,
+                statement_id: 10,
+            }),
+            "a cancel for another statement must not match"
+        );
+        assert!(
+            !queued.is_cancelled(),
+            "another statement's cancel leaves the queued request waiting"
         );
     }
 }

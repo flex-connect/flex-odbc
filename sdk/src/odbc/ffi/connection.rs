@@ -4,9 +4,10 @@ use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
     AttributeScope, DisconnectRequest, GetAttributeRequest, SetAttributeRequest,
-    attribute_response, request, response, set_attribute_request,
+    attribute_response, request, set_attribute_request,
 };
 
+use crate::error::IpcError;
 use crate::odbc::attributes::AttributeValue;
 use crate::odbc::auth;
 use crate::odbc::connect::{
@@ -16,10 +17,11 @@ use crate::odbc::handles::{self, Connection};
 use crate::odbc::info::{self, InfoError, InfoValue};
 use crate::odbc::sql_normalize::mappings;
 use crate::odbc::*;
+use crate::sidecar::NotifyOutcome;
 
 use super::common::{
-    guard, guard_with_handle, handle_attribute_reply, handle_operation, handle_operation_ref,
-    handle_request_failure, operation_succeeded, request_attribute, write_attribute_output,
+    guard, guard_with_handle, handle_attribute_reply, handle_request_failure, request_attribute,
+    write_attribute_output,
 };
 use super::strings::{
     quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
@@ -714,79 +716,53 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
             return SQL_ERROR;
         };
 
+        // Tear the connection down locally; the sidecar notice is
+        // notification-only and never decides the host state.
+        let teardown = || {
+            if dbc.connected.swap(false, Ordering::AcqRel) {
+                env.connection_disconnected();
+            }
+            dbc.clear_refresh_context();
+            dbc.clear_dbms_cache();
+            handles::free_statements(dbc_id);
+            handles::free_descriptors(dbc_id);
+        };
+
         match env.notify(
             &dbc,
             |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
             dbc.attributes.connection_timeout(),
         ) {
-            Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-                if dbc.connected.swap(false, Ordering::AcqRel) {
-                    env.connection_disconnected();
-                }
-                dbc.clear_refresh_context();
-                dbc.clear_dbms_cache();
-                handles::free_statements(dbc_id);
-                handles::free_descriptors(dbc_id);
-                handle_operation_ref(&dbc.diags, &operation)
+            NotifyOutcome::Sent | NotifyOutcome::Deferred => {
+                teardown();
+                SQL_SUCCESS
             }
-            Ok(response::Body::Operation(operation)) => {
-                // A sidecar reporting 08003 has no session for this connection;
-                // keep the host state in sync so a later connect is not 08002.
-                if operation.sql_state == "08003" {
-                    if dbc.connected.swap(false, Ordering::AcqRel) {
-                        env.connection_disconnected();
-                    }
-                    dbc.clear_refresh_context();
-                    dbc.clear_dbms_cache();
-                    handles::free_statements(dbc_id);
-                    handles::free_descriptors(dbc_id);
-                }
-                handle_operation(&dbc.diags, operation)
+            NotifyOutcome::Failed(error @ IpcError::Timeout { .. }) => {
+                // The reference's HYT01 row: the connection is still active.
+                // Keep the DBC connected and its children for a retry.
+                handle_request_failure(
+                    &dbc.diags,
+                    &env,
+                    &error,
+                    "HYT01",
+                    "08S01",
+                    "Sidecar communication failed during disconnect",
+                )
             }
-            Ok(_) => {
-                dbc.diags.set(
-                    "HY000",
-                    0,
-                    "The sidecar returned an unexpected response to disconnect",
-                );
-                SQL_ERROR
-            }
-            Err(error) => {
-                // A connection-timeout expiry posts the reference's `HYT01`
-                // and leaves the connection active, so the host keeps the DBC
-                // connected, the refresh context, and the statements and
-                // descriptors for a later retry. The transport already applied
-                // the timeout's fate.
-                if matches!(error, crate::error::IpcError::Timeout { .. }) {
-                    return handle_request_failure(
-                        &dbc.diags,
-                        &env,
-                        &error,
-                        "HYT01",
-                        "08S01",
-                        "Sidecar communication failed during disconnect",
-                    );
-                }
-                dbc.diags.set(
-                    if error.is_server_failure() {
-                        "HY000"
-                    } else {
-                        "08S01"
-                    },
-                    0,
-                    format!("Sidecar communication failed during disconnect: {error}"),
-                );
+            NotifyOutcome::Failed(error) => {
+                // The reference's `01002` row: an error occurred during the
+                // disconnect, but the disconnect succeeded locally. The
+                // sidecar's own SQLSTATE is superseded by the warning.
                 if !error.transport_applied_fate() {
                     env.shutdown();
                 }
-                if dbc.connected.swap(false, Ordering::AcqRel) {
-                    env.connection_disconnected();
-                }
-                dbc.clear_refresh_context();
-                dbc.clear_dbms_cache();
-                handles::free_statements(dbc_id);
-                handles::free_descriptors(dbc_id);
-                SQL_ERROR
+                teardown();
+                dbc.diags.set(
+                    "01002",
+                    0,
+                    format!("An error occurred during the disconnect, but the disconnect succeeded: {error}"),
+                );
+                SQL_SUCCESS_WITH_INFO
             }
         }
     })

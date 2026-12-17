@@ -6880,7 +6880,6 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   is emitted (only a value with scale above 38 stays a sample error). See
   `docs/test-specs/phase-0/java-power-bi-gaps.md`.
 
-
 ## Type, binding, and capability conformance (Phase 10)
 
 ### 2026-12-17 — `SQLGetTypeInfo` is host-only; a backend's own types cannot be reported — open
@@ -6951,3 +6950,75 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   minus headroom (or drop the cap when `TextLength` is explicit), and report
   `HY000`/`42000` for valid-but-too-long text. The cap also governs other input
   strings, but only statement text has the `SQL_MAX_STATEMENT_LEN` mismatch.
+
+## Call lifetime (Phase 10)
+
+### 2026-12-16 — Part 5 page retention has no SDK-conformance observation point — open
+- Found by: tester, while writing `docs/test-specs/phase-10/call-lifetime.md`
+  (task `10-call-lifetime`, Part 5).
+- Observed: the Part 5 decision is that a failed `free_cursor` retains the
+  buffered page only when the transport applied the error's fate
+  (`transport_applied_fate`), never merely because the error is not a server
+  failure. Every error that drops the page (`Closed`, `Protocol`,
+  `Unauthenticated`) is fatal and shuts the sidecar down, and every error that
+  keeps the session (`Timeout`, `Aborted`, `Server`, `Reestablish`) retains the
+  page by design. No non-fatal drop case exists, so the SDK conformance tier
+  cannot observe a retained-versus-dropped page.
+- Expected: the ODBC reference is silent on a driver's internal buffer
+  lifetime; the host's fate predicate governs it.
+- Needed: keep the page-retention truth table as the unit test in
+  `sdk/src/odbc/ffi/statement.rs`
+  (`a_release_failure_keeps_the_page_only_when_the_transport_applied_fate`).
+  The Part 5 conformance tests observe the *teardown* release instead
+  (`free_stmt`/`free_connect` failure: the local handle is freed, `08S01` is
+  recorded on the environment, and a second connection is unaffected). If a
+  non-fatal page-dropping error is ever added to the transport, add the SDK
+  conformance case then; the architect decides whether to file this as an
+  issue.
+
+### 2026-12-16 — `.claude/rules` call-lifetime statements are stale — open (operator)
+- Found by: architect, after the `10-call-lifetime` implementation.
+- Observed: the lane cannot write under `.claude/`, so two path-scoped rules
+  still describe the pre-change behavior.
+- `odbc-behavior.md`: (a) the `SQLFreeHandle(SQL_HANDLE_STMT)` bullet says the
+  `free_stmt` reply and any IPC error are ignored; a failed notice now records
+  `08S01` on the environment, and a statement in `SQL_NEED_DATA` is `HY010`
+  with the handle valid. (b) The `SQLCancel`/`SQLCancelHandle` bullet lacks the
+  queued-request `HY008` (no frame sent), the need-data sequence end, the
+  diagnostics preservation, and the finished-first `SQL_SUCCESS`. (c) The
+  `SQLDisconnect` bullet lacks the `01002`/`SQL_SUCCESS_WITH_INFO` result for a
+  failed notice. (d) The need-data `HY010` gate matrix for the nine entrypoints
+  is not stated.
+- `wire-protocol.md`: the dispatch bullet should say the host attaches the
+  remaining ODBC deadline as `grpc-timeout`, and the server keeps its data slot
+  busy until the handler returns (a concurrent data call is `HY010`).
+- Needed: an operator applies the rule edits outside the lane (a follow-up docs
+  PR; the lane guard refuses `.claude/` writes).
+
+### 2026-12-16 — Need-data `HY010` gate covers the nine listed entrypoints only — open
+- Found by: reviewer, after the `10-call-lifetime` implementation.
+- Observed: the task's Part 6 lists nine entrypoints to gate while
+  `SQL_NEED_DATA` is open. The reference's `HY010` rows also cover
+  `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, `SQLNumParams`,
+  `SQLDescribeParam`, `SQLMoreResults`, `SQLFreeStmt`, and `SQLDisconnect`
+  (and the other statement/connection calls), which still succeed in this
+  slice.
+- Expected: the reference requires `HY010` from every other statement or
+  connection call during a data-at-execution sequence.
+- Needed: a follow-up extends the gate matrix to the remaining entrypoints
+  (fixture + coder), or the owner accepts the narrower matrix. This PR
+  deliberately changes no behavior outside the nine listed.
+
+### 2026-12-16 — A deferred teardown notice's failed write is not visible to the application — open
+- Found by: reviewer, after the `10-call-lifetime` implementation.
+- Observed: `Sidecar::notify` returns `Deferred` when the data slot is busy and
+  writes the frame when the slot frees. The caller has already returned, so a
+  failed write of the deferred frame cannot be reported on its handle; the
+  sidecar may retain the cursor or connection until the session ends. The
+  failure is logged to stderr.
+- Expected: Part 5's "make a failed release observable" holds for a notice sent
+  while the slot is free (`send_notice` returns `Failed` and the environment
+  records `08S01`); the deferred path is best-effort by design.
+- Needed: if a stronger guarantee is wanted, add a one-shot flush at slot
+  release that records the failure on the environment, or a session-level
+  teardown report.

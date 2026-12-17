@@ -238,6 +238,12 @@ driver-defined.
   bindings as today; when any bound input parameter carries the
   `SQL_DATA_AT_EXEC` (-2) or `SQL_LEN_DATA_AT_EXEC(length)` (-100 - length)
   indicator, the call returns `SQL_NEED_DATA` (99) without sending a request.
+- **Gated entrypoints.** While the sequence is open, `SQLExecDirect`,
+  `SQLExecute`, `SQLPrepare`, `SQLFetch`, `SQLGetData`, `SQLBindParameter`,
+  `SQLSetStmtAttr`, `SQLCloseCursor`, and `SQLFreeHandle(SQL_HANDLE_STMT)` are
+  `SQL_ERROR`/`HY010`; the free leaves the handle valid so the sequence can
+  continue or be cancelled. `SQLParamData`, `SQLPutData`, and `SQLCancel`
+  remain available. The phase-10 call-lifetime spec freezes the matrix.
 - **Token order.** `SQLParamData` reports, in the *ValuePtrPtr* output, the
   bound `ParameterValuePtr` token for each data-at-execution parameter in
   ascending parameter-number order.
