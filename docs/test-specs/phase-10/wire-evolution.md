@@ -449,11 +449,11 @@ Pinned bytes (`wire.rs`; coder adds):
   `SQL_SUCCESS_WITH_INFO`.
 - `ffi/diagnostics.rs` answers:
   - `SQL_DIAG_NATIVE` (5) → `native_error`.
-  - `SQL_DIAG_ROW_NUMBER` (45) → `row_number` when non-zero, else
+  - `SQL_DIAG_ROW_NUMBER` (-1248) → `row_number` when non-zero, else
     `SQL_NO_ROW_NUMBER` (-1).
-  - `SQL_DIAG_COLUMN_NUMBER` (44) → `column_number` when non-zero, else
+  - `SQL_DIAG_COLUMN_NUMBER` (-1247) → `column_number` when non-zero, else
     `SQL_NO_COLUMN_NUMBER` (-1).
-  - `SQL_DIAG_CLASS_ORIGIN` (7) → the record's value when present; otherwise
+  - `SQL_DIAG_CLASS_ORIGIN` (8) → the record's value when present; otherwise
     `"ODBC 3.0"` for SQLSTATE classes `IM`, `HY`, `HYT` and the ODBC subclasses
     `01S`, `07S`, `08S`, `21S`, `25S`, `42S`, and `"ISO 9075"` otherwise. The
     wide form counts bytes (existing rule).

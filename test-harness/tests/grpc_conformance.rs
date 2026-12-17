@@ -532,7 +532,7 @@ fn malformed_reply_is_a_transport_failure_and_kills_the_session() {
 }
 
 #[test]
-fn oversize_reply_is_rejected_without_allocation_panic() {
+fn oversize_reply_is_a_per_request_hy000_and_keeps_the_session() {
     let pki = Pki::generate();
     let stub = StubFactory::oversize_reply(StubCall::ExecDirect);
     let server = flex_odbc_test_harness::grpc_conformance::GrpcServer::start(
@@ -545,17 +545,14 @@ fn oversize_reply_is_rejected_without_allocation_panic() {
     let (env, dbc) = allocate_and_connect(&driver);
     let stmt = allocate_stmt(&driver, dbc);
     assert_eq!(exec_query(&driver, stmt, "select 1"), SQL_ERROR);
-    flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_STMT, stmt, "08S01", "oversize reply");
+    flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "oversize reply");
 
-    let started = Instant::now();
-    assert_eq!(exec_query(&driver, stmt, "select 1"), SQL_ERROR);
-    flex_odbc_test_harness::expect_sqlstate(
-        SQL_HANDLE_STMT,
-        stmt,
-        "08S01",
-        "call after the oversize reply",
+    assert_eq!(
+        exec_query(&driver, stmt, "select 1"),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
     );
-    assert!(started.elapsed() < WAIT, "the dead session fails fast");
 
     free_quietly(&driver, SQL_HANDLE_STMT, stmt);
     free_quietly(&driver, SQL_HANDLE_DBC, dbc);

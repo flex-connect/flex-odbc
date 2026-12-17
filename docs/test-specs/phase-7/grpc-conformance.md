@@ -291,7 +291,7 @@ stays usable, so it is not torn down. The rest of this section is unchanged.
 - `missing_credential_is_im001` - loopback grpc config with neither token nor mTLS: host-only ENV, connect entrypoint `SQL_ERROR`/`IM001`.
 - `mutual_tls_requires_a_client_certificate` - server with a client CA: without a client certificate `SQLDriverConnect` `SQL_ERROR`/`08001`; with it, success.
 - `malformed_reply_is_a_transport_failure_and_kills_the_session` - stub returns an echo-mismatched response to exec_direct: `SQL_ERROR`/`08S01`, session dead, next call fails fast with `08S01`, no panic.
-- `oversize_reply_is_rejected_without_allocation_panic` - stub returns a >64 MiB response: `SQL_ERROR`/`08S01`, session dead, process survives.
+- `oversize_reply_is_a_per_request_hy000_and_keeps_the_session` - stub returns a >64 MiB response: `SQL_ERROR`/`HY000`, session stays usable (the next `exec_direct` succeeds), process survives. Phase-10 Part 2 supersedes the phase-7 fatal-oversize rule.
 - `per_request_timeout_keeps_the_session_alive` - `ipc.timeout.ms` ~200, stub delays the first exec_direct ~600 ms: that call is `SQL_ERROR`/`08S01`; after the handler returns a later exec_direct succeeds; `live_connections()` stays 1 (no channel teardown).
 - `connection_cancel_reports_hy008_and_the_session_survives` - stub blocks `connect` until released; `SQLDriverConnect` on a thread; `SQLCancelHandle(DBC)` returns `SQL_SUCCESS`; the in-flight connect returns `SQL_ERROR`/`HY008`; a later call succeeds and the session stays live.
 - `server_shutdown_is_08s01_and_never_reconnects` - after a live session, stop the server; exec_direct is `SQL_ERROR`/`08S01` within the bound and a second call fails fast with `08S01`.
@@ -479,7 +479,7 @@ process-global environment variables.
 | `missing_credential_is_im001` | Loopback endpoint, no token file, no mTLS. `alloc_handle(ENV)` `SQL_SUCCESS`; `driver_connect` `SQL_ERROR`/`IM001` (the stored local configuration defect); no channel. |
 | `mutual_tls_requires_a_client_certificate` | Server `client_ca_pem` = the minted client leaf. Client without cert/key: `driver_connect` `SQL_ERROR`/`08001`. Client with the minted cert/key and the server CA trusted: `driver_connect` `SQL_SUCCESS`; the session is live. |
 | `malformed_reply_is_a_transport_failure_and_kills_the_session` | Stub echoes a different `request_id` for `exec_direct`. `exec_direct` `SQL_ERROR`/`08S01` (the host's `IpcError::Protocol` is fatal); the next `exec_direct` is `SQL_ERROR`/`08S01` promptly; the process does not panic. |
-| `oversize_reply_is_rejected_without_allocation_panic` | Stub returns an `OperationResponse` whose encoded size exceeds 64 MiB. The generated server's encoding bound rejects it; `exec_direct` is `SQL_ERROR`/`08S01`; the next call is `SQL_ERROR`/`08S01`; the process survives. |
+| `oversize_reply_is_a_per_request_hy000_and_keeps_the_session` | Stub returns an `OperationResponse` whose encoded size exceeds 64 MiB. The generated server's encoding bound rejects it; `exec_direct` is `SQL_ERROR`/`HY000` (phase-10 Part 2: an over-limit decode is a non-fatal per-request failure); the next call is `SQL_SUCCESS` (session usable); the process survives. |
 | `per_request_timeout_keeps_the_session_alive` | Requires the Required host change above. `ipc.timeout.ms=200`; the stub delays the first `exec_direct` by ~600 ms. The first call is `SQL_ERROR`/`08S01`. Wait (bounded) for the stub's completion signal, then a second `exec_direct` is `SQL_SUCCESS`; `live_connections()` stays 1 throughout (no channel teardown). |
 | `connection_cancel_reports_hy008_and_the_session_survives` | Stub blocks `connect` until released. `driver_connect` on a thread; `cancel_handle(SQL_HANDLE_DBC, dbc)` is `SQL_SUCCESS`; the in-flight `driver_connect` returns `SQL_ERROR`/`HY008`; release the handler, retry `driver_connect` `SQL_SUCCESS`; `live_connections()` stays 1. |
 | `server_shutdown_is_08s01_and_never_reconnects` | Establish a live session, then stop the serve thread. `exec_direct` is `SQL_ERROR`/`08S01` within 2 s; a second `exec_direct` is `SQL_ERROR`/`08S01` promptly and no new channel appears. |
@@ -762,10 +762,15 @@ test in `sdk/src/ipc/grpc.rs`.
   That call is `SQL_ERROR`/`HY000` on the statement (not `08S01`); a second
   `exec_direct` succeeds; `live_connections()` stays 1 (no channel teardown).
 - The existing `malformed_reply_is_a_transport_failure_and_kills_the_session`
-  and `oversize_reply_is_rejected_without_allocation_panic` stay as they are:
-  an in-band echo mismatch and an oversize reply are still fatal `Protocol` ->
+  stays as it is: an in-band echo mismatch is still fatal `Protocol` ->
   `08S01` with a dead session. Only the pinned handler-containment status and
   `FailedPrecondition` become the non-fatal `HY000` case.
+- Phase-10 Part 2 (`docs/test-specs/phase-10/wire-evolution.md`) supersedes the
+  phase-7 fatal-oversize rule: an over-limit reply decode is now a per-request
+  `SQL_ERROR`/`HY000` and the session stays usable, proven by
+  `oversize_reply_is_a_per_request_hy000_and_keeps_the_session`. A malformed
+  reply other than the size limit (the echo mismatch above) stays fatal
+  `08S01`.
 
 | Call | Return | SQLSTATE | Session / channel |
 |---|---|---|---|
