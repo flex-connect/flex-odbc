@@ -285,6 +285,9 @@ One host mapping `sql_type_for_app(env, t)`: 91→9, 92→10, 93→11 under
 | 2.2 | ODBC3 `SQLDescribeCol` of the same column | data type **93** (unchanged) |
 | 2.3 | ODBC2 `SQLColAttribute(SQL_DESC_CONCISE_TYPE)` of `created_at` | **11** |
 | 2.4 | ODBC3 `SQLColAttribute(SQL_DESC_CONCISE_TYPE)` | **93** (unchanged) |
+
+`SQL_DESC_TYPE_NAME` remains the data-source name `datetime` (length 8) in
+both versions; only the concise type is version-mapped.
 | 2.5 | ODBC2 `SQLColumns` `created_at` / `order_ts` DATA_TYPE | **11**; SQL_DATA_TYPE stays **9**; SQL_DATETIME_SUB stays **3** |
 | 2.6 | ODBC3 `SQLColumns` DATA_TYPE | **93** (unchanged) |
 | 2.7 | `SQLGetTypeInfo(SQL_ALL_TYPES)` under ODBC2 and ODBC3 | 18 rows including **9, 10, 11** and **91, 92, 93** |
@@ -314,7 +317,7 @@ The host fallback table is 18 rows in `DATA_TYPE` order:
 | 3.7 | `SQL_REAL` / `SQL_DOUBLE` rows | size 24 / 53, `NUM_PREC_RADIX` 2, `UNSIGNED_ATTRIBUTE` and `AUTO_UNIQUE_VALUE` NULL (see 3.23) |
 | 3.8 | `SQL_TYPE_DATE` / `SQL_TIME` / `SQL_TIMESTAMP` rows | SQL_DATA_TYPE 9 with SQL_DATETIME_SUB 1 / 2 / 3 |
 | 3.9 | `SQL_DATE` / `SQL_TIME` / `SQL_TIMESTAMP` rows | identical to 3.8 but DATA_TYPE 9 / 10 / 11 |
-| 3.10 | `SQLColumns` TYPE_NAME set equals the `SQLGetTypeInfo` name set | equal; the mock's data-source WVARCHAR name must also become **wvarchar** (`test-harness/src/bin/mock_sidecar.rs`, `type_name(SQL_WVARCHAR)`); the SQLColumns golden scenarios match only `return`, not `result`, so the golden suite is unaffected |
+| 3.10 | Every `SQLColumns` TYPE_NAME resolves to a `SQLGetTypeInfo` name | the sample's name set is a **subset** of the host catalog (14 sample columns, 7 distinct names; the host catalog has 15 distinct names), not equality; the mock's data-source WVARCHAR name must also become **wvarchar** (`test-harness/src/bin/mock_sidecar.rs`, `type_name(SQL_WVARCHAR)`); the SQLColumns golden scenarios match only `return`, not `result`, so the golden suite is unaffected |
 | 3.11 | `SQLGetInfo(SQL_AGGREGATE_FUNCTIONS)` | 4 bytes, **127** (`SQL_AF_ALL`: AVG 1, COUNT 2, MAX 4, MIN 8, SUM 16, DISTINCT 32, ALL 64 = `0x7F`; a SQL-92 Entry driver supports all listed options) |
 | 3.12 | `SQLGetInfo(SQL_CORRELATION_NAME)` | 2 bytes, **2** (`SQL_CN_ANY`) |
 | 3.13 | `SQLGetInfo(SQL_IDENTIFIER_CASE)` | 2 bytes, **4** (`SQL_IC_MIXED`) |
@@ -376,7 +379,7 @@ forwarded `SQL_ATTR_PARAM*` group keeps its existing `HYC00` behavior.
 | --- | --- | --- |
 | 5.1 | ARD record 1 concise type `SQL_C_CHAR`, `SQLGetData(1, SQL_ARD_TYPE -99)` | `SQL_SUCCESS`; text `1` |
 | 5.2 | ARD record 1 concise type `SQL_C_LONG` (4), `SQLGetData(1, -99)` | `SQL_SUCCESS`; 4-byte LE `1` (the 2.x identifier keeps its value in the descriptor and resolves to the `SQL_C_SLONG` layout) |
-| 5.3 | `SQLGetData(1, -99)` with the default concise type `SQL_C_DEFAULT` (0) | `SQL_ERROR`/`HY003` |
+| 5.3 | `SQLGetData(1, -99)` with an unset concise type (0) | `SQL_ERROR`/`HY003` |
 | 5.4 | `SQLGetData(1, SQL_APD_TYPE -100)` on column data | `SQL_ERROR`/`HY003` (APD_TYPE is parameter-data only) |
 | 5.5 | APD record 1 concise type `SQL_C_SLONG`, `SQLBindParameter(1, SQL_PARAM_INPUT, SQL_APD_TYPE -100, SQL_INTEGER, 10, 0, &value, 4, &ind)` then execute | `SQL_SUCCESS`; the parameter converts and the lookup returns `Carol` |
 | 5.6 | `SQLBindParameter` with `SQL_APD_TYPE` and no APD concise type set | `SQL_ERROR`/`HY003` |
@@ -429,10 +432,12 @@ the coder:
 - `convert/types.rs`: `4 → SQL_C_SLONG`, `5 → SQL_C_SSHORT`, `-6 →
   SQL_C_STINYINT` normalization used by every output gate; `is_known_c_type`
   accepts all three; the input gate is unchanged.
-- Bookmark gate: `SQLBindCol(0)` and `SQLGetData(0)` with bookmarks enabled
-  must accept 4/5/-6 and normalize them like any other output target. The
-  harness cannot enable bookmarks, so this is a unit test; scenario 1.10 keeps
-  the bookmarks-off `07009` case.
+- Column-0 gate: `SQLBindCol(0)` must not answer `HY003` for a valid C
+  identifier; with bookmarks off the bookmark-mode `07009` check is the
+  observable (scenario 1.10), and with bookmarks on the reference's bookmark C
+  types remain `SQL_C_BOOKMARK`/`SQL_C_VARBOOKMARK`. No 4/5/-6 acceptance is
+  required on column 0 (the `SQLGetData` HY003 digest requires a bookmark C
+  type for column 0).
 - `descriptor.rs`: the ARD concise-type setter accepts 4/5/-6 and stores the
   original value; `bound_columns()` synthesizes a binding from a per-record
   `DATA_PTR`/`INDICATOR_PTR`/`OCTET_LENGTH_PTR`; `ColumnBinding` gains a

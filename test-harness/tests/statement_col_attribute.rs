@@ -403,10 +403,11 @@ fn col_attribute_under_odbc2_reports_datetime_codes() {
     assert_eq!((return_code, value), (SQL_SUCCESS, 11));
     // The type name is the data-source name and does not change with the
     // application's ODBC version.
-    let (return_code, name, length) = col_attribute_character(stmt, 1, SQL_DESC_TYPE_NAME, 64, false);
+    let (return_code, name, length) =
+        col_attribute_character(stmt, 1, SQL_DESC_TYPE_NAME, 64, false);
     assert_eq!(
         (return_code, name.as_deref(), length),
-        (SQL_SUCCESS, Some("timestamp"), 9)
+        (SQL_SUCCESS, Some("datetime"), 8)
     );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
