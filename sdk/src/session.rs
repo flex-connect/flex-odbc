@@ -32,8 +32,8 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{Diagnostic, Response, request, response};
 
@@ -165,6 +165,24 @@ impl InFlight {
     }
 }
 
+/// A data request queued for the environment's round-trip slot.
+///
+/// Cancellation can trip this marker before the request runs, so a queued call
+/// returns `HY008` without writing its frame. The marker is registered before
+/// the slot wait and dropped once the request holds the slot.
+#[allow(dead_code)]
+pub(crate) struct QueuedRequest {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl QueuedRequest {
+    /// Whether a cancel already targeted this queued request.
+    #[allow(dead_code)]
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
 /// The handle cancellation is aimed at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelTarget {
@@ -291,6 +309,49 @@ impl Session {
         lock(&self.slot)
     }
 
+    /// Take the data round-trip slot, waiting no later than `deadline`.
+    ///
+    /// `deadline` is the absolute instant computed once at the operation's
+    /// entry, so a call queued behind another request's round trip cannot wait
+    /// past the operation's own timeout. Expiry reports `IpcError::Timeout` so
+    /// the entrypoint maps it to the operation's timeout SQLSTATE.
+    #[allow(dead_code)]
+    pub(crate) fn acquire_until(&self, deadline: Instant) -> Result<MutexGuard<'_, ()>, IpcError> {
+        let _ = deadline;
+        unimplemented!("test seam: bounded round-trip slot acquisition")
+    }
+
+    /// Take the data round-trip slot without waiting.
+    ///
+    /// `None` means another request holds the slot. Notification-only teardown
+    /// uses this and defers its frame rather than waiting behind a query.
+    #[allow(dead_code)]
+    pub(crate) fn try_acquire(&self) -> Option<MutexGuard<'_, ()>> {
+        unimplemented!("test seam: non-blocking round-trip slot acquisition")
+    }
+
+    /// Register a data request that is waiting for the round-trip slot.
+    ///
+    /// The returned marker is tripped by [`Session::cancel_queued`] when a
+    /// cancel targets the same handle before the request acquires the slot, so
+    /// a queued call returns `HY008` without sending its frame (ADR 0002
+    /// decision 5).
+    #[allow(dead_code)]
+    pub(crate) fn enqueue(&self, target: CancelTarget) -> QueuedRequest {
+        let _ = target;
+        unimplemented!("test seam: register a request queued for the round-trip slot")
+    }
+
+    /// Trip the queued request `target` names, if one is still waiting.
+    ///
+    /// Returns whether a queued request matched. A request that already holds
+    /// the slot is targeted through the in-flight record instead.
+    #[allow(dead_code)]
+    pub(crate) fn cancel_queued(&self, target: CancelTarget) -> bool {
+        let _ = target;
+        unimplemented!("test seam: trip a queued request's cancellation marker")
+    }
+
     pub(crate) fn is_dead(&self) -> bool {
         self.dead.load(Ordering::SeqCst)
     }
@@ -329,6 +390,19 @@ impl Session {
         deadline: Option<Duration>,
     ) -> Result<Response, IpcError> {
         wait_for(receiver, deadline)
+    }
+
+    /// Wait for the reader thread to route this request's response under an
+    /// absolute deadline computed once at the operation's entry; `None` waits
+    /// without a deadline.
+    #[allow(dead_code)]
+    pub(crate) fn wait_until(
+        &self,
+        receiver: &Receiver<Result<Response, IpcError>>,
+        deadline: Option<Instant>,
+    ) -> Result<Response, IpcError> {
+        let _ = (receiver, deadline);
+        unimplemented!("test seam: absolute-deadline response wait")
     }
 
     /// Record the capability the handshake reply advertised.
@@ -812,6 +886,98 @@ mod tests {
         assert_eq!(
             cancel_outcome(Ok(cancel_response(3, 1, true)), 2, 1),
             malformed_cancel()
+        );
+    }
+
+    #[test]
+    fn acquire_until_expires_while_another_request_holds_the_slot() {
+        let session = Session::new();
+        let _held = session.request_slot();
+
+        let started = Instant::now();
+        let error = session
+            .acquire_until(Instant::now() + Duration::from_millis(50))
+            .expect_err("a held slot must expire the caller's deadline");
+
+        assert!(matches!(error, IpcError::Timeout { .. }));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the bounded slot wait took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn try_acquire_returns_none_while_another_request_holds_the_slot() {
+        let session = Session::new();
+        assert!(
+            session.try_acquire().is_some(),
+            "a free slot is acquired without waiting"
+        );
+
+        let _held = session.request_slot();
+        assert!(
+            session.try_acquire().is_none(),
+            "a held slot is not acquired and the call does not wait"
+        );
+    }
+
+    #[test]
+    fn wait_until_expires_at_the_absolute_instant() {
+        let session = Session::new();
+        let (_sender, receiver) = mpsc::channel();
+
+        let started = Instant::now();
+        let error = session
+            .wait_until(&receiver, Some(Instant::now() + Duration::from_millis(50)))
+            .expect_err("an unanswered request must expire");
+
+        assert!(matches!(error, IpcError::Timeout { .. }));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the bounded response wait took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_queued_request_is_tripped_by_its_target_cancel() {
+        let session = Session::new();
+        let target = CancelTarget::Statement {
+            connection_id: 7,
+            statement_id: 9,
+        };
+        let queued = session.enqueue(target);
+        assert!(!queued.is_cancelled(), "a fresh marker is not cancelled");
+
+        assert!(
+            session.cancel_queued(target),
+            "the cancel must find the queued request"
+        );
+        assert!(
+            queued.is_cancelled(),
+            "a queued call observes the cancel before it sends"
+        );
+    }
+
+    #[test]
+    fn a_queued_request_for_another_target_is_not_tripped() {
+        let session = Session::new();
+        let queued = session.enqueue(CancelTarget::Statement {
+            connection_id: 7,
+            statement_id: 9,
+        });
+
+        assert!(
+            !session.cancel_queued(CancelTarget::Statement {
+                connection_id: 7,
+                statement_id: 10,
+            }),
+            "a cancel for another statement must not match"
+        );
+        assert!(
+            !queued.is_cancelled(),
+            "another statement's cancel leaves the queued request waiting"
         );
     }
 }

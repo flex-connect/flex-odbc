@@ -932,4 +932,82 @@ mod tests {
         free_pair(env, dbc);
         free_pair(env2, dbc2);
     }
+
+    /// A host-only environment with one statement, so cancellation reads a
+    /// live handle without a sidecar.
+    fn host_only_statement() -> (SQLHANDLE, SQLHANDLE, SQLHANDLE) {
+        let (env, dbc) = allocate();
+        let dbc_id = handles::from_handle(dbc).expect("dbc handle");
+        let stmt_id = handles::alloc_stmt(dbc_id).expect("statement");
+        (env, dbc, handles::to_handle(stmt_id))
+    }
+
+    #[test]
+    fn cancel_handle_stmt_ends_a_need_data_sequence() {
+        let (env, dbc, statement_handle) = host_only_statement();
+        let stmt_id = handles::from_handle(statement_handle).expect("statement handle");
+        let stmt = handles::get_stmt(stmt_id).expect("statement");
+        stmt.begin_data_at_execution(handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Prepared,
+            Vec::new(),
+            vec![1],
+        ));
+        assert!(
+            stmt.has_data_at_execution(),
+            "the statement is in need-data"
+        );
+
+        // SAFETY: the statement handle is live and the type matches.
+        let return_code = unsafe { SQLCancelHandle(SQL_HANDLE_STMT, statement_handle) };
+        assert_eq!(return_code, SQL_SUCCESS, "cancelling need-data succeeds");
+        assert!(
+            !stmt.has_data_at_execution(),
+            "a statement cancel ends the data-at-execution sequence"
+        );
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, statement_handle),
+            SQL_SUCCESS
+        );
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn cancel_leaves_the_original_operation_diagnostics_in_place() {
+        // Both the statement and the connection branch must leave the record
+        // the original operation owns untouched.
+        let (env, dbc, statement_handle) = host_only_statement();
+        let stmt_id = handles::from_handle(statement_handle).expect("statement handle");
+        let stmt = handles::get_stmt(stmt_id).expect("statement");
+        stmt.diags.set("HY008", 0, "Operation canceled");
+        let dbc_object = dbc_object(dbc);
+        dbc_object.diags.set("HY008", 0, "Operation canceled");
+
+        // SAFETY: both handles are live and their types match.
+        unsafe {
+            assert_eq!(
+                SQLCancelHandle(SQL_HANDLE_STMT, statement_handle),
+                SQL_SUCCESS
+            );
+            assert_eq!(SQLCancelHandle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        }
+
+        for (what, records) in [
+            ("statement", stmt.diags.records()),
+            ("connection", dbc_object.diags.records()),
+        ] {
+            assert_eq!(
+                records.len(),
+                1,
+                "the {what} cancel must not clear the original operation's record"
+            );
+            assert_eq!(records[0].state_str(), "HY008", "{what} record");
+        }
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, statement_handle),
+            SQL_SUCCESS
+        );
+        free_pair(env, dbc);
+    }
 }

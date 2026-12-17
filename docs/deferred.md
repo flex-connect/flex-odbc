@@ -6880,7 +6880,6 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   is emitted (only a value with scale above 38 stays a sample error). See
   `docs/test-specs/phase-0/java-power-bi-gaps.md`.
 
-
 ## Type, binding, and capability conformance (Phase 10)
 
 ### 2026-12-17 — `SQLGetTypeInfo` is host-only; a backend's own types cannot be reported — open
@@ -6951,3 +6950,28 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   minus headroom (or drop the cap when `TextLength` is explicit), and report
   `HY000`/`42000` for valid-but-too-long text. The cap also governs other input
   strings, but only statement text has the `SQL_MAX_STATEMENT_LEN` mismatch.
+
+## Call lifetime (Phase 10)
+
+### 2026-12-16 — Part 5 page retention has no SDK-conformance observation point — open
+- Found by: tester, while writing `docs/test-specs/phase-10/call-lifetime.md`
+  (task `10-call-lifetime`, Part 5).
+- Observed: the Part 5 decision is that a failed `free_cursor` retains the
+  buffered page only when the transport applied the error's fate
+  (`transport_applied_fate`), never merely because the error is not a server
+  failure. Every error that drops the page (`Closed`, `Protocol`,
+  `Unauthenticated`) is fatal and shuts the sidecar down, and every error that
+  keeps the session (`Timeout`, `Aborted`, `Server`, `Reestablish`) retains the
+  page by design. No non-fatal drop case exists, so the SDK conformance tier
+  cannot observe a retained-versus-dropped page.
+- Expected: the ODBC reference is silent on a driver's internal buffer
+  lifetime; the host's fate predicate governs it.
+- Needed: keep the page-retention truth table as the unit test in
+  `sdk/src/odbc/ffi/statement.rs`
+  (`a_release_failure_keeps_the_page_only_when_the_transport_applied_fate`).
+  The Part 5 conformance tests observe the *teardown* release instead
+  (`free_stmt`/`free_connect` failure: the local handle is freed, `08S01` is
+  recorded on the environment, and a second connection is unaffected). If a
+  non-fatal page-dropping error is ever added to the transport, add the SDK
+  conformance case then; the architect decides whether to file this as an
+  issue.

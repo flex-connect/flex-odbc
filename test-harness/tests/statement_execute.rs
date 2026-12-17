@@ -250,3 +250,60 @@ fn statement_execute() {
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC after 08S01");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV after 08S01");
 }
+
+fn set_attribute(stmt: SQLHSTMT, attribute: SQLINTEGER, value: isize) -> SQLRETURN {
+    // SAFETY: the statement handle is live and integer attributes pass the
+    // value in ValuePtr.
+    unsafe { SQLSetStmtAttr(stmt, attribute, value as SQLPOINTER, 0) }
+}
+
+/// A rejected static page must not install its columns: the statement stays
+/// prepared, so `SQLNumResultCols` reports the prepare-time count.
+#[test]
+fn a_rejected_static_page_leaves_the_prepared_ird_in_place() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode("execute-malformed-static-page");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    // The cursor type is set before the prepare: on a prepared statement it is
+    // HY011.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+    assert_eq!(prepare_text(stmt, TWO_COLUMN_QUERY), SQL_SUCCESS);
+    let (prepared_return, prepared_count) = num_result_cols(stmt);
+    assert_eq!(
+        (prepared_return, prepared_count),
+        (SQL_SUCCESS, 2),
+        "the prepare-time IRD count"
+    );
+
+    assert_eq!(
+        execute(stmt),
+        SQL_ERROR,
+        "the malformed static page is rejected"
+    );
+    expect_sqlstate(stmt, "HY000", "malformed static page");
+
+    let (count_return, count) = num_result_cols(stmt);
+    assert!(
+        (count_return == SQL_SUCCESS && count == prepared_count) || count_return == SQL_ERROR,
+        "a failed execute must not leave the rejected result's columns in the IRD: got ({count_return}, {count})"
+    );
+    if count_return == SQL_ERROR {
+        expect_sqlstate(stmt, "HY010", "num result cols after a failed execute");
+    }
+
+    config.clear_mode();
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}

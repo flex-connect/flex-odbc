@@ -2,7 +2,23 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use common::*;
+
+/// Join a worker under a deadline, so a regression reports a failure instead
+/// of wedging the test binary.
+fn join_bounded<T>(handle: std::thread::JoinHandle<T>, what: &str) -> T {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !handle.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "{what} did not finish within 10 s"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    handle.join().expect(what)
+}
 
 /// `SQLExecDirect` expiry under `SQL_ATTR_QUERY_TIMEOUT` through the real DLL:
 /// the statement reports `HYT00`.
@@ -264,6 +280,105 @@ fn connection_timeout_info_reports_hyt01_through_the_dll() {
             diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
             *b"HYT01"
         );
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+/// Freeing a statement is notification-only teardown through the real DLL: it
+/// returns promptly while another connection's long query holds the slot.
+#[test]
+fn free_handle_stmt_is_prompt_during_a_long_query_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_MODE", "hang-exec-direct");
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut spare: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut spare), SQL_SUCCESS);
+    }
+
+    let exec = *exec_direct;
+    let stmt_token = stmt as usize;
+    let worker = std::thread::spawn(move || {
+        let mut sql = b"select 1\0".to_vec();
+        // SAFETY: the statement token is live until the worker is joined and
+        // the text is NUL-terminated.
+        unsafe { exec(stmt_token as SqlHandle, sql.as_mut_ptr(), -3) }
+    });
+    // Let the request reach the mock, which holds it for two seconds.
+    std::thread::sleep(Duration::from_millis(300));
+
+    let started = Instant::now();
+    // SAFETY: the spare statement handle is live and owned by this test.
+    let return_code = unsafe { free(SQL_HANDLE_STMT, spare) };
+    let elapsed = started.elapsed();
+    // Join before asserting so a red run leaves no FFI call in flight.
+    let stmt_return = join_bounded(worker, "the long exec_direct");
+
+    assert_eq!(return_code, SQL_SUCCESS, "freeing a statement succeeds");
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "SQLFreeHandle(STMT) waited {:?} behind the query",
+        elapsed
+    );
+    assert_eq!(stmt_return, SQL_SUCCESS, "the long query completes");
+
+    // SAFETY: every handle is live and freed once.
+    unsafe {
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }

@@ -17,7 +17,7 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
 use flex_odbc_proto::tonic::metadata::AsciiMetadataValue;
@@ -478,6 +478,20 @@ async fn dispatch_loop(
     while let Some(request) = requests.recv().await {
         tokio::spawn(run_call(client.clone(), request, Arc::clone(&shared)));
     }
+}
+
+/// Attach the operation's absolute deadline to an outgoing call as the gRPC
+/// request timeout, so the server observes the same bound the host enforces.
+///
+/// `None` sends no timeout. A deadline already in the past is clamped to zero
+/// rather than underflowing.
+#[allow(dead_code)]
+pub(crate) fn with_deadline(
+    request: flex_odbc_proto::tonic::Request<Request>,
+    deadline: Option<Instant>,
+) -> flex_odbc_proto::tonic::Request<Request> {
+    let _ = (request, deadline);
+    unimplemented!("test seam: carry the ODBC deadline as the gRPC request timeout")
 }
 
 /// Run one unary call, register its cancellation token, and queue the result.
@@ -1723,6 +1737,31 @@ mod tests {
         assert!(
             pin.recorded_mismatch(),
             "the verifier's clone shares the mismatch record"
+        );
+    }
+
+    #[test]
+    fn an_absolute_deadline_becomes_the_grpc_request_timeout() {
+        let request = flex_odbc_proto::tonic::Request::new(Request::default());
+        let bounded = with_deadline(request, Some(Instant::now() + Duration::from_millis(400)));
+        let timeout = bounded
+            .metadata()
+            .get("grpc-timeout")
+            .expect("a bounded call carries grpc-timeout")
+            .to_str()
+            .expect("an ASCII timeout value");
+        assert!(
+            timeout.ends_with('m'),
+            "a sub-second deadline is sent in milliseconds, got {timeout}"
+        );
+
+        let unbounded = with_deadline(
+            flex_odbc_proto::tonic::Request::new(Request::default()),
+            None,
+        );
+        assert!(
+            unbounded.metadata().get("grpc-timeout").is_none(),
+            "an unbounded call sends no timeout"
         );
     }
 }

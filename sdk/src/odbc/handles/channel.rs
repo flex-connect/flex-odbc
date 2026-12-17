@@ -15,6 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::error::IpcError;
 use crate::launcher::{self, LaunchKey};
 use crate::sidecar::Sidecar;
 use crate::transport::GrpcClientPlan;
@@ -183,6 +184,18 @@ impl Channel {
             }
             return Reopen::Closed;
         }
+    }
+
+    /// Reserve a slot on the open channel, or claim the reopen, waiting no
+    /// later than `deadline`.
+    ///
+    /// The reopen and stop-claim waits are bounded by the operation's absolute
+    /// deadline, so a call queued behind another caller's reopen cannot wait
+    /// without limit. Expiry reports [`IpcError::Timeout`].
+    #[allow(dead_code)]
+    pub(super) fn begin_reopen_until(&self, deadline: Option<Instant>) -> Result<Reopen, IpcError> {
+        let _ = deadline;
+        unimplemented!("test seam: bounded reopen/stop-claim wait")
     }
 
     /// Install the reopened channel and reserve the caller's request slot.
@@ -540,5 +553,27 @@ mod tests {
     fn disabled_idle_close_has_no_deadline() {
         let last = Instant::now();
         assert_eq!(idle_deadline(true, 0, 0, None, last), None);
+    }
+
+    #[test]
+    fn begin_reopen_until_expires_while_another_caller_reopens() {
+        let channel = idle_closed(Some(Duration::from_millis(25)));
+        // The first caller claims the reopen; the channel stays idle-closed
+        // with `reopening` set until `finish_reopen` or `reopen_failed`.
+        assert!(matches!(channel.begin_reopen(), Reopen::Plan(_)));
+
+        let started = Instant::now();
+        let error =
+            match channel.begin_reopen_until(Some(Instant::now() + Duration::from_millis(50))) {
+                Ok(_) => panic!("a concurrent reopen must expire the caller's deadline"),
+                Err(error) => error,
+            };
+
+        assert!(matches!(error, IpcError::Timeout { .. }));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the bounded reopen wait took {:?}",
+            started.elapsed()
+        );
     }
 }

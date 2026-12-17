@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{
     AllocEnvRequest, CancelRequest, Diagnostic, GetInfoResponse, HelloRequest, OAuth2Auth,
@@ -65,6 +65,32 @@ pub struct Sidecar {
     supports_wide_decimal: AtomicBool,
     /// ODBC functions the sidecar advertised as unimplemented (ADR 0015).
     unimplemented_functions: Mutex<Vec<String>>,
+}
+
+/// The disposition of a notification-only teardown frame.
+#[allow(dead_code)]
+#[derive(Debug)]
+pub(crate) enum NotifyOutcome {
+    /// The frame was written and its reply observed under the teardown
+    /// deadline.
+    Sent,
+    /// The round-trip slot was busy; the frame was queued and is written when
+    /// the slot is next free.
+    Deferred,
+    /// The frame could not be written. The server-side cursor or connection is
+    /// leaked until the session ends, so the caller records the failure.
+    Failed(IpcError),
+}
+
+impl PartialEq for NotifyOutcome {
+    fn eq(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Sent, Self::Sent)
+                | (Self::Deferred, Self::Deferred)
+                | (Self::Failed(_), Self::Failed(_))
+        )
+    }
 }
 
 impl Sidecar {
@@ -462,6 +488,43 @@ impl Sidecar {
             )),
             RefreshReply::Cancelled => Ok(failure_body(&body, "HY008", "Operation canceled")),
         }
+    }
+
+    /// Send one data request under an absolute deadline computed once at the
+    /// operation's entry.
+    ///
+    /// Unlike [`Sidecar::request_with_refresh`], which receives a duration per
+    /// call, `deadline` is fixed when the operation starts: the first request,
+    /// the `refresh_auth` stage, and the retry all consume the same instant, so
+    /// a multi-stage operation cannot multiply the ODBC attribute.
+    #[allow(dead_code)]
+    pub(crate) fn request_with_refresh_until(
+        &self,
+        next_request_id: &AtomicU64,
+        connection_id: u64,
+        body: request::Body,
+        deadline: Option<Instant>,
+        refresh: Option<&RefreshContext>,
+    ) -> Result<response::Body, IpcError> {
+        let _ = (next_request_id, connection_id, body, deadline, refresh);
+        unimplemented!("test seam: one absolute deadline across request stages")
+    }
+
+    /// Send one notification-only teardown frame without blocking behind an
+    /// in-flight query.
+    ///
+    /// The frame uses a non-blocking slot acquisition. When another request
+    /// holds the round-trip slot the frame is queued and the caller returns
+    /// immediately; the queued frame is written when the slot is next free.
+    #[allow(dead_code)]
+    pub(crate) fn notify(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: Option<Instant>,
+    ) -> NotifyOutcome {
+        let _ = (request_id, body, deadline);
+        unimplemented!("test seam: non-blocking deferred teardown")
     }
 
     /// Cancel the in-flight request `target` names, without taking the
@@ -1371,6 +1434,13 @@ mod tests {
         })
     }
 
+    fn free_stmt_body() -> request::Body {
+        request::Body::FreeStmt(flex_odbc_proto::FreeStmtRequest {
+            connection_id: 7,
+            statement_id: 9,
+        })
+    }
+
     fn refresh_context(unique: &str, access: &str, refresh: Option<&str>) -> Arc<RefreshContext> {
         let text = format!(
             "OAuth2AccessToken={access};OAuth2ClientId=client-{unique};\
@@ -1527,6 +1597,131 @@ mod tests {
                 )
                 .expect("retry succeeds");
         });
+    }
+
+    /// One `Instant` computed at entry covers the first request and the
+    /// `refresh_auth` stage. A per-stage re-arm would spend the attribute
+    /// twice and take roughly twice as long.
+    #[test]
+    fn one_absolute_deadline_covers_the_first_request_and_the_refresh_stage() {
+        let _guard = scripted(TokenMode::Success);
+        let context = refresh_context("single-deadline", "sd-access", Some("sd-refresh"));
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let (result, elapsed) = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            scope.spawn(move || {
+                // Bounded receives keep a red run terminating: if the seam
+                // panics before the first frame, the responder returns.
+                let Ok(first) = requests.recv_timeout(Duration::from_secs(2)) else {
+                    return;
+                };
+                // Spend 300 ms of the 400 ms entry deadline on the first
+                // request, then withhold the refresh reply.
+                std::thread::sleep(Duration::from_millis(300));
+                session.dispatch(operation_reply(first.request_id, false, "28000"));
+                let _ = requests.recv_timeout(Duration::from_secs(2));
+            });
+            let started = Instant::now();
+            let result = sidecar.request_with_refresh_until(
+                &next,
+                7,
+                exec_body(),
+                Some(Instant::now() + Duration::from_millis(400)),
+                Some(&context),
+            );
+            (result, started.elapsed())
+        });
+        assert!(
+            elapsed < Duration::from_millis(550),
+            "a multi-stage operation must consume one deadline; took {elapsed:?}"
+        );
+        match result {
+            Err(IpcError::Timeout { .. }) => {}
+            Ok(body) => assert_eq!(
+                operation_state(&body),
+                "08S01",
+                "the refresh-stage mapping is unchanged"
+            ),
+            Err(other) => panic!("unexpected error: {other}"),
+        }
+    }
+
+    /// A notification-only teardown frame never waits for the slot: it is
+    /// deferred while another request holds it and written when the slot frees.
+    #[test]
+    fn a_teardown_notice_is_deferred_while_the_slot_is_busy_and_delivered_after_release() {
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        let held = sidecar.session.request_slot();
+
+        let started = Instant::now();
+        let outcome = sidecar.notify(
+            1,
+            free_stmt_body(),
+            Some(Instant::now() + Duration::from_secs(1)),
+        );
+        assert_eq!(
+            outcome,
+            NotifyOutcome::Deferred,
+            "a busy slot defers the notice instead of waiting"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the deferred notice took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            requests.try_recv().is_err(),
+            "a deferred notice writes nothing while the slot is busy"
+        );
+        drop(held);
+
+        std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            scope.spawn(move || {
+                let deferred = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("the deferred free_stmt is written first");
+                assert!(
+                    matches!(deferred.body, Some(request::Body::FreeStmt(_))),
+                    "the deferred notice precedes the next request"
+                );
+                let exec = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("the next request reaches the writer");
+                session.dispatch(ok_operation(exec.request_id));
+            });
+            sidecar
+                .request(2, exec_body(), Some(Duration::from_secs(2)))
+                .expect("the next request completes");
+        });
+    }
+
+    /// A failed teardown send is a value, not a silently discarded result: the
+    /// writer is closed, so `notify` reports `Failed` and the caller can record
+    /// the leaked server state.
+    #[test]
+    fn a_failed_teardown_send_reports_failed() {
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        // Closing the writer receiver makes every subsequent frame fail.
+        drop(requests);
+
+        let started = Instant::now();
+        let outcome = sidecar.notify(
+            1,
+            free_stmt_body(),
+            Some(Instant::now() + Duration::from_secs(1)),
+        );
+        assert!(
+            matches!(outcome, NotifyOutcome::Failed(_)),
+            "a closed writer must report a failed teardown send, got {outcome:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the failed send took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

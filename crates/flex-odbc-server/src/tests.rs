@@ -592,7 +592,21 @@ fn cancel_wins_and_the_original_call_reports_hy008() {
             assert!(!original_operation.success);
             assert_eq!(original_operation.sql_state, "HY008");
 
+            // The data slot stays busy until the cancelled handler really
+            // returns, so a second data request is rejected rather than
+            // queueing on the handler mutex. Release the gate before asserting
+            // so a red run cannot leave the handler blocked at shutdown.
+            let while_gated = tokio::time::timeout(
+                WAIT,
+                call(&mut client, prepare_request(5, 1, 1), Some(TOKEN)),
+            )
+            .await;
             gate.release();
+            let while_gated = while_gated
+                .expect("a second data request must answer while the handler runs")
+                .expect("the second data request answers");
+            assert_eq!(operation(&while_gated).sql_state, "HY010");
+
             let later = call(&mut client, alloc_env(4), Some(TOKEN))
                 .await
                 .expect("the session stays usable");
@@ -605,7 +619,7 @@ fn cancel_wins_and_the_original_call_reports_hy008() {
 }
 
 #[test]
-fn cancel_for_a_completed_request_is_hy008_not_accepted() {
+fn cancel_for_a_completed_request_reports_success() {
     let pki = TestPki::generate();
     let metrics = Arc::new(Metrics::default());
     let bound = bind(
@@ -621,13 +635,22 @@ fn cancel_for_a_completed_request_is_hy008_not_accepted() {
                 .await
                 .expect("alloc_env");
 
+            // The reference: a cancel with no operation in progress "has no
+            // effect", so a target that already finished is a successful,
+            // accepted cancel (ADR 0002 decision 5).
             let cancelled = call(&mut client, cancel(2, 1), Some(TOKEN))
                 .await
                 .expect("cancel reply");
             let cancel = cancel_response(&cancelled);
             assert!(cancel.accepted);
-            assert!(!cancel.success);
-            assert_eq!(cancel.sql_state, "HY008");
+            assert!(
+                cancel.success,
+                "a cancel for a finished operation must report success"
+            );
+            assert!(
+                cancel.sql_state.is_empty(),
+                "a successful cancel posts no SQLSTATE"
+            );
 
             let later = call(&mut client, alloc_env(3), Some(TOKEN))
                 .await
@@ -873,7 +896,7 @@ fn second_data_request_while_one_is_in_flight_is_hy010() {
 }
 
 #[test]
-fn client_cancellation_removes_the_in_flight_entry() {
+fn client_cancellation_keeps_the_data_slot_until_the_handler_returns() {
     let pki = TestPki::generate();
     let metrics = Arc::new(Metrics::default());
     let gate = Gate::new();
@@ -890,13 +913,14 @@ fn client_cancellation_removes_the_in_flight_entry() {
                 .await
                 .expect("hello");
 
+            // A client deadline drops the call while the handler keeps running.
             let (started_tx, started_rx) = std::sync::mpsc::channel();
             gate.watch(started_tx);
             let mut dropped = client.clone();
             let task = tokio::spawn(async move {
                 tokio::time::timeout(
                     Duration::from_millis(50),
-                    call(&mut dropped, alloc_env(2), Some(TOKEN)),
+                    call(&mut dropped, prepare_request(2, 1, 1), Some(TOKEN)),
                 )
                 .await
             });
@@ -906,23 +930,23 @@ fn client_cancellation_removes_the_in_flight_entry() {
             let dropped = task.await.expect("the dropped call task");
             assert!(dropped.is_err(), "the client deadline should drop the call");
 
-            let mut cancelled = false;
-            for request_id in 10..200 {
-                let reply = call(&mut client, cancel(request_id, 2), Some(TOKEN))
-                    .await
-                    .expect("cancel reply");
-                let cancel = cancel_response(&reply);
-                if !cancel.success {
-                    assert_eq!(cancel.sql_state, "HY008");
-                    cancelled = true;
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            assert!(cancelled, "the dropped call must leave the in-flight map");
-
+            // The data slot stays busy until the handler really returns, so a
+            // second data request is rejected instead of queueing on the
+            // handler mutex.
+            let second = tokio::time::timeout(
+                WAIT,
+                call(&mut client, prepare_request(3, 1, 1), Some(TOKEN)),
+            )
+            .await;
             gate.release();
-            let later = call(&mut client, alloc_env(300), Some(TOKEN))
+            let second = second
+                .expect("a second data request must answer instead of queueing behind the handler")
+                .expect("the second data request answers");
+            let second = operation(&second);
+            assert!(!second.success);
+            assert_eq!(second.sql_state, "HY010");
+
+            let later = call(&mut client, prepare_request(4, 1, 1), Some(TOKEN))
                 .await
                 .expect("the session stays usable");
             assert!(operation(&later).success);

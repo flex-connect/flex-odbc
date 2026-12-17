@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|execute-malformed-static-page|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|free-connect-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|disconnect-fail|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The default is `ok`. `bench` clones a prebuilt `Result` and first `Page`
 //! (and the multi-page remainder) from a process cache keyed by the exact raw
@@ -5353,7 +5353,19 @@ fn execute_prepared(
     if modeled_query(query) {
         session.activate(connection_id, statement_id);
         if static_cursor {
-            let (snapshot, page) = static_snapshot(query, row_limit, max_rows, max_bytes);
+            let (snapshot, mut page) = static_snapshot(query, row_limit, max_rows, max_bytes);
+            if mode == "execute-malformed-static-page" {
+                // A rejected static page whose reply also names an extra
+                // column. The host must not install the rejected result's
+                // metadata on the statement.
+                let mut result = demo_result(query);
+                result.columns.push(Column {
+                    name: "rejected".to_owned(),
+                    ..Default::default()
+                });
+                page.first_row = 0;
+                return result_operation(request_id, connection_id, result, page);
+            }
             report_line(&format!(
                 "static_snapshot {connection_id} {statement_id} row_count={}",
                 snapshot.rows.len()
@@ -7284,6 +7296,17 @@ impl MockState {
             request::Body::Disconnect(disconnect) => {
                 if mode == "disconnect-wrong-body" {
                     unexpected_body(request_id)
+                } else if mode == "disconnect-fail" {
+                    // A sidecar failure reply: the host still tears the
+                    // connection down locally and reports 01002.
+                    operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "mock disconnect failure",
+                        disconnect.connection_id,
+                        None,
+                    )
                 } else {
                     match session.connections.get_mut(&disconnect.connection_id) {
                         Some(connected) => {
@@ -7321,7 +7344,20 @@ impl MockState {
                 session.clear_active_connection(free.connection_id);
                 session.clear_statement_attributes_connection(free.connection_id);
                 session.clear_connection_attributes(free.connection_id);
-                operation(request_id, true, "", "", free.connection_id, None)
+                if mode == "free-connect-fail" {
+                    // A failed notification-only release: the host frees the
+                    // DBC locally and leaves the environment usable.
+                    operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "mock free_connect failure",
+                        free.connection_id,
+                        None,
+                    )
+                } else {
+                    operation(request_id, true, "", "", free.connection_id, None)
+                }
             }
             request::Body::GetInfo(get_info) => {
                 match session.connections.get(&get_info.connection_id) {

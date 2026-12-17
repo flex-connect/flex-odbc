@@ -224,13 +224,13 @@ fn transport_failures() {
     );
     assert_eq!(
         disconnect(dbc),
-        SQL_ERROR,
-        "disconnect should fail after the sidecar exits"
+        SQL_SUCCESS_WITH_INFO,
+        "a failed disconnect notice still disconnects locally (01002)"
     );
     expect_sqlstate(
         SQL_HANDLE_DBC,
         dbc,
-        "08S01",
+        "01002",
         "disconnect after sidecar exit",
     );
     expect_success(
@@ -243,8 +243,8 @@ fn transport_failures() {
     );
     config.clear_mode();
 
-    // An unexpected well-formed reply to disconnect is a protocol error,
-    // `HY000`, not an establishing failure.
+    // An unexpected well-formed reply to disconnect is a disconnect error after
+    // the local teardown: `01002`/SQL_SUCCESS_WITH_INFO, not `HY000`.
     config.set_mode("disconnect-wrong-body");
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -254,13 +254,13 @@ fn transport_failures() {
     assert_eq!(connected, SQL_SUCCESS);
     assert_eq!(
         disconnect(dbc),
-        SQL_ERROR,
-        "disconnect should fail on a wrong-body reply"
+        SQL_SUCCESS_WITH_INFO,
+        "a wrong-body reply still disconnects locally"
     );
     expect_sqlstate(
         SQL_HANDLE_DBC,
         dbc,
-        "HY000",
+        "01002",
         "disconnect with a wrong-body reply",
     );
     config.clear_mode();
@@ -271,5 +271,46 @@ fn transport_failures() {
     expect_success(
         free_handle(SQL_HANDLE_ENV, env),
         "free env after wrong-body disconnect",
+    );
+
+    // A sidecar failure reply is the same case: the host tears the connection
+    // down locally and reports 01002. A later disconnect is 08003.
+    config.set_mode("disconnect-fail");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(connected, SQL_SUCCESS);
+    assert_eq!(
+        disconnect(dbc),
+        SQL_SUCCESS_WITH_INFO,
+        "a sidecar failure still disconnects locally"
+    );
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "01002",
+        "disconnect with a sidecar failure",
+    );
+    assert_eq!(
+        disconnect(dbc),
+        SQL_ERROR,
+        "a second disconnect on a closed connection is an error"
+    );
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "second disconnect on a closed connection",
+    );
+    config.clear_mode();
+    expect_success(
+        free_handle(SQL_HANDLE_DBC, dbc),
+        "free dbc after failed disconnect",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_ENV, env),
+        "free env after failed disconnect",
     );
 }
