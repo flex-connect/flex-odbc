@@ -134,6 +134,11 @@ through the normal roles.
   **open**.
 - Queued as `sec-s3-bearer-token-zeroize`, branch
   `feat/bearer-token-zeroize`, lane 1.
+- **Status update (2026-12-16): closed by #595; task merged.** `token_metadata`
+  now zeroizes the intermediate bearer `String` immediately after parsing
+  (`sdk/src/ipc/grpc.rs:274-289`). The session-lifetime `AsciiMetadataValue`
+  remains the documented accepted limitation; `set_sensitive(true)` on it and
+  the other residue sites are folded into G6-5 of the Grok intake below.
 
 ### S4 — low — Rust shared server bearer compare is not constant-time
 
@@ -153,6 +158,12 @@ through the normal roles.
   **open**.
 - Queued as `sec-s4-constant-time-bearer-compare`, branch
   `feat/constant-time-bearer-compare`, lane 1.
+- **Status update (2026-12-16): closed by #604; task merged.**
+  `constant_time_eq` folds every byte of an equal-length pair into one
+  accumulator and tests once at the end (`crates/flex-odbc-server/src/config.rs:129-151`).
+  The length early-return that remains is deliberate and documented in the doc
+  comment; minted tokens are fixed 32 characters, so the review's 1.6 length
+  item is Info, not a finding (G6-8).
 
 ### S5 — low — policy prose versus CI `cargo deny` scope
 
@@ -262,3 +273,315 @@ never drops, renumbers, or reuses an ID. After writing, run
 `.\scripts\check-audit-deliverable.ps1 -Deliverable docs/security/agreed-findings.md -Prefix S`.
 The audit never edits source, tests, specs, baselines, configuration, or policy,
 and never dismisses or un-dismisses a CodeQL alert.
+
+## Grok review intake (2026-12-16)
+
+- **Provenance.** `target/grok-reviews/06-security-resilience-review.md` is a
+  third-party Grok pass read 2026-12-16 against `9c9444dd` (its own HEAD
+  `446b28e`), reconciled at `81f8b949` in worktree `.worktrees/grok-findings`
+  (branch `feat/grok-review-findings`); `9c9444dd..81f8b949` is #740–#743.
+  Verifiers: `target/grok-reviews/verified/06-a.md` (1.1–1.6, 2.1–2.2),
+  `06-b.md` (2.3–2.5, 3.1–3.4), `06-c.md` (4.1–4.5 and the ranking).
+- **Method.** ACCEPTED only when the verifier's `file:line` evidence was
+  reopened here. ADRs 0001/0002/0007/0009/0017/0021 decide design; the Microsoft
+  ODBC reference decides ODBC behavior; Microsoft's WinHTTP option-flags page
+  decides the redirect default. No source, test, spec, baseline, or
+  configuration changed. `G6-*` is intake-scoped; the S-series rule still
+  governs S1–S5.
+- **Dedupe and counts.** `docs/deferred.md` (grepped), the four other ledgers,
+  and the pending `10-*` tasks; topic 05's FFI/ABI/panic items are not absorbed.
+  22 findings: 10 accepted, 7 accepted-partial, 2 by-design, 1 already-fixed,
+  2 already-queued; two new lane-2 tasks plus four extensions. Line numbers are
+  current `81f8b949`.
+
+### G6-1 — accepted-partial — High — raw connection string crosses the wire twice
+- **Evidence.** `auth_config_request` copies the string
+  (`sdk/src/odbc/auth.rs:904-908`); `connect.rs:440` sends it before the family
+  is chosen and `:597` again; `forwarded` is DSN-completed
+  (`connect.rs:242-244`); only the echo is redacted (`auth.rs:1226`).
+- **Correction.** `:206-208` forbids secrets on the wire, but `:209-211` and
+  decision 4 (`:245-248`) require the raw string, so the ADR contradicts itself
+  and the code follows decision 4. High stands for a logging sidecar.
+- **Disposition.** `10-secrets-auth` Part 1: `wire_connection_string()` at
+  `connect.rs:440,597`; ADR 0009 amendment; sentinel ABI test.
+
+### G6-2 — accepted — High — sidecar can remap token-response field names
+- **Evidence.** `from_provider` adopts the sidecar's names
+  (`sdk/src/oauth/config.rs:82-115`); `validate` (`:117-143`) rejects only
+  empty, >128 bytes, control characters, `"error"`, and duplicates, so
+  `access_token = "refresh_token"` passes and `token.rs:219-234` sends the IdP
+  refresh token as `OAuth2Auth.access_token`.
+- **Correction.** None material; the review is correct.
+- **Disposition.** `10-secrets-auth` Part 2: reserved cross-name check in
+  `validate`; unit matrix.
+
+### G6-3 — accepted-partial — Medium — sidecar-chosen endpoints, scope, and discovery URL (SSRF)
+- **Evidence.** `merge_provider_defaults` fills endpoints, client id,
+  `OAuth2Scope` (`sdk/src/odbc/auth.rs:1009-1050,1030`), and `discovery_url`
+  (`:1041-1044`) when the app omitted them; the only check is `require_https`
+  (`sdk/src/oauth/config.rs:479-484`). `discovery.rs:288-306` fetches a sidecar
+  URL verbatim and `:501-507` adopts its issuer with no match.
+- **Correction.** ADR 0009 decision 4 (`:304-309`) and `:324-336` bless
+  sidecar-filled endpoints when the app leaves them absent, so endpoint fill is
+  by design. The unrecorded gaps are SSRF (the host GETs/POSTs to a
+  sidecar-chosen host from inside the BI process), scope widening, and POSTing
+  an app client secret to a sidecar-chosen URL. Medium; the review's High
+  over-rates a recorded decision.
+- **Disposition.** `10-secrets-auth` Part 2: reject sidecar endpoints beside an
+  app secret; same-origin/issuer checks; scope-widening rejection; ADR 0009
+  amendment.
+
+### G6-4 — accepted — Medium — WinHTTP redirect policy is not pinned
+- **Evidence.** `sdk/src/platform/winhttp.rs:126-136` sets only
+  `WINHTTP_OPTION_PROXY`; the file has no `WINHTTP_OPTION_REDIRECT_POLICY` or
+  `WINHTTP_OPTION_DISABLE_FEATURE`, and `WinHttpReceiveResponse` (`:215`)
+  follows redirects before `query_status` (`:379`). Microsoft documents
+  `DISALLOW_HTTPS_TO_HTTP` as the default, so https→https is followed and a
+  307/308 can re-POST the form body.
+- **Correction.** The default is correctly flagged; the 307 body-resend is
+  unverified without a test (the review says so). Medium because with G6-2/G6-3
+  it is an exfiltration chain.
+- **Disposition.** `10-secrets-auth` Part 3:
+  `WINHTTP_OPTION_DISABLE_FEATURE` + `WINHTTP_DISABLE_REDIRECTS` after
+  `WinHttpOpenRequest` (`:157`); 3xx is `AuthError::protocol`; 307 test.
+
+### G6-5 — accepted-partial — Low — secrets in non-zeroized buffers
+- **Evidence.** `grpc.rs:377` clones the whole `Request`; the bearer
+  `AsciiMetadataValue` lives for the session with no `set_sensitive`
+  (`:330-339`); `read_material`/`read_token_file` return plain buffers
+  (`transport.rs:614-618,701-716`); the WinHTTP body holds the token JSON
+  (`winhttp.rs:400-426`); prost auth messages derive `Debug` with no
+  `skip_debug` (`crates/flex-odbc-proto/build.rs:43-46`). The unlisted fifth
+  site is the OAuth form (`token.rs:79,139`; `oauth/http.rs:134-140`).
+- **Correction.** Two of the review's four items are already fixed: the bearer
+  `String` is zeroized (`grpc.rs:274-289`, #595/S3) and the token file is
+  `Secret`-wrapped (`transport.rs:701-716`, #740). Medium over-rates the rest;
+  S3 rated it low.
+- **Disposition.** `10-secrets-auth` Part 4: send by value, `set_sensitive`,
+  `Zeroizing` buffers, `skip_debug` plus redacting `Debug`, zeroize form fields.
+
+### G6-6 — accepted — Low–Medium — `RequestContext` Debug carries the raw connection string
+- **Evidence.** `#[derive(Debug, Clone, Copy)]` with
+  `pub connection_string: Option<&'a str>`
+  (`crates/flex-odbc-server/src/authorization.rs:34-44`), filled at `:136-141`;
+  `format_audit_line` (`:231-248`) omits it, but a policy can still log Debug.
+- **Correction.** No policy ships and the samples install `None`, so this is
+  third-party-policy risk only. Low–Medium, not Medium.
+- **Disposition.** `10-secrets-auth` Part 1: hand-written `Debug` printing
+  `Some("<redacted>")`; one redactor serves G6-1 and G6-6.
+
+### G6-7 — accepted (mint, echo) / by-design (argv) — Low — launch token and launch-arg diagnostics
+- **Evidence.** `TOKEN_FIRST + byte % 94` (`sdk/src/launcher.rs:63-64,84-88`) is
+  a real bias (256 mod 94 = 68) and `token_bytes` is never wiped;
+  `InvalidLaunchArgs`/`InvalidLaunchPath` render the full registry text
+  (`sdk/src/error.rs:49,57`); the helper receives the callback URI with
+  `code`/`state` on argv (`crates/flex-odbc-oauth-callback/src/main.rs:18-28`).
+- **Correction.** Entropy is ~209 bits, so the bias is not a practical break.
+  Argv is the OS scheme-handler contract and PKCE bounds it, so it is a
+  documented limitation, not a code fix.
+- **Disposition.** `10-secrets-auth` Part 5: rejection sampling or base64url,
+  `token_bytes.zeroize()`, echo only the reason or redact `=`-values; record
+  argv as accepted.
+
+### G6-8 — already-fixed / by-design — Info — constant-time length and `PWD` echo
+- **Evidence.** `constant_time_eq` folds every byte with one final test
+  (`crates/flex-odbc-server/src/config.rs:129-151`, #604/S4); the length
+  early-return is deliberate and documented, and tokens are fixed 32 chars.
+  `echo_connection_string` (`sdk/src/odbc/auth.rs:1212-1260`) echoes `PWD` by
+  ADR 0009 decision 9 and ADR 0011 decision 9; OAuth keys are masked.
+- **Correction.** The review rates both Low; the length leak is Info and the
+  echo is documented. S4's status is updated in place above.
+- **Disposition.** No task.
+
+### G6-9 — already-queued — Medium — auth after a 64 MiB decode, no connection cap, session before TLS
+- **Evidence.** `service.rs:176-180` authorizes after decode; `server.rs:174-176`
+  sets `max_decoding_message_size`; `server.rs:85-97` creates a session on
+  accept and only increments `live`; `server.rs:192-201` sets only `tls_config`;
+  `idle_watch` (`:298-316`) never fires while connected.
+- **Correction.** Medium, not High: nothing deploys a network-exposed sidecar
+  and the default bind is loopback. Already queued verbatim.
+- **Disposition.** `10-server-resource-bounds` (no new task).
+
+### G6-10 — accepted — Medium — no h2/TCP keepalive; `None` deadlines wait forever (host)
+- **Evidence.** `tls_endpoint` sets only `.connect_timeout(CONNECT_TIMEOUT)`
+  (`sdk/src/ipc/grpc.rs:133-146`; plaintext `:80-82`); no
+  `http2_keep_alive_*`/`tcp_keepalive`. `sidecar.rs:218-232` documents "`None`
+  waits without a deadline" and `session.rs:417-431` calls `recv()` with no
+  bound. `SQL_ATTR_QUERY_TIMEOUT = 0` maps to `None`
+  (`sdk/src/odbc/attributes.rs:250,313-315`); `login_deadline` is also `None` by
+  default.
+- **Correction.** The review is right; the server half is already in
+  `10-server-resource-bounds`, the host half is unrecorded. Medium
+  (availability).
+- **Disposition.** `10-transport-runtime` (extend): host keepalive plus a
+  transport backstop deadline.
+
+### G6-11 — already-queued — Medium — hello/cancel bypass the busy rule; cancelled work keeps running
+- **Evidence.** `service.rs:80,91` `begin_call(id, !is_hello)`; `:111-113`
+  `spawn_blocking`; `:121` drops the guard; `session.rs:158` skips `Busy` for a
+  non-data call; `session.rs:194-225` holds `lock(&self.handler)` for the call.
+- **Correction.** Already queued twice (`10-server-resource-bounds` hello;
+  `10-call-lifetime` Part 2/3 slot). The review missed the RPC-drop path: the
+  guard is a local of `dispatch`, so it drops when the RPC future is dropped
+  with no `CancelRequest`; `Cancel` also runs before the policy (`:75-77`).
+  Medium, not High.
+- **Disposition.** Extend `10-server-resource-bounds` (hello cap) and
+  `10-call-lifetime` Part 3 (RPC-drop path, per-call deadline). No new task.
+
+### G6-12 — accepted — Low — server does not check `Request.protocol_version`
+- **Evidence.** `service.rs:70-147` never reads `request.protocol_version`; the
+  only uses write the constant into replies (`:161,255`). The host checks at
+  `grpc.rs:516` and `sidecar.rs:299`; ADR 0001 §3 requires a protocol error.
+- **Correction.** None; the review is right.
+- **Disposition.** `10-server-resource-bounds` (extend): one check at the top of
+  `dispatch`, a sidecar-guide bullet, and a server unit test.
+
+### G6-13 — accepted — Low–Medium — diagnostic text has no length bound
+- **Evidence.** `DiagSink::set`/`push` store `message.into()` with no cap
+  (`sdk/src/odbc/diag.rs:69-105`; `MAX_RECORDS = 16` bounds count only).
+  `response.rs:51` formats a second `String`; `diag.rs:120-122` clones every
+  message per `SQLGetDiagRec` (`ffi/diagnostics.rs:32,82,128,238`);
+  `grpc.rs:562-568` copies `status.message()`.
+- **Correction.** Worse than the review states: a 64 MiB message is held twice
+  per failed call and copied per diagnostic call.
+- **Disposition.** `10-wire-evolution` (extend): 4 KiB truncation on a char
+  boundary, control-character stripping except `\n`/`\t`, and a borrow/copy of
+  only the requested record.
+
+### G6-14 — accepted — High — unbounded normalizer recursion and quadratic rescans
+- **Evidence.** Five recursion sites: `mappings.rs:256` (`rewrite_count_big`),
+  `:365`, `:374`, `:396`, `:414`; `map_escape` rescans at `:320`; `escape_span`
+  (`:286-315`) and `find_matching_paren` (`:454-477`) walk to the end on no
+  match. Six entrypoints: `statement.rs:551,614,772,848` and
+  `connection.rs:1263,1365`; no depth cap and no fuzz target.
+- **Correction.** The review's scale is wrong in both directions: measured
+  overflow at ~3,000 nested `{fn` levels (~24 KB, 8 units per level), not tens
+  of thousands; it omits `SQLNativeSql[W]` and the unterminated-`COUNT_BIG(`
+  quadratic trigger. High stands and is more exploitable.
+- **Disposition.** `10-sql-rewrite-safety` Part 2: `MAX_ESCAPE_DEPTH` with
+  pass-through, an O(n) brace/paren match table, a fuzz target, and a
+  10k-nesting regression.
+
+### G6-15 — accepted-partial — Medium — bracket subscript corruption; dialect gaps by design
+- **Evidence.** `engine.rs:64-109,78-81` starts a `BracketIdentifier` at any
+  `[`; `mappings.rs:188-192` rewrites every terminated bracket, so
+  `ARRAY[1,2]` → `ARRAY"1,2"` and `m['k']` → `m"'k'"`. `skip_quoted`
+  (`:130-144`) has no backslash escape; `$tag$` and MySQL `#` are unknown.
+- **Correction.** The review misquotes ADR 0017: §2 passes only unrecognized
+  text through and §3 maps `[identifier]` → `"identifier"`; the defect is a
+  subscript wrongly recognized as an identifier. The dollar-quote/backslash gaps
+  need a PG/MySQL backend, excluded by the ODBC-only corpus
+  (`docs/deferred.md:477-478`); a framework limitation, not a corpus defect.
+- **Disposition.** `10-sql-rewrite-safety` Part 1 (absorbs the held
+  `10-normalizer-bracket-context`): context-aware bracket recognition, goldens,
+  and an ADR 0017 §3 plus sidecar-guide amendment. No dialect opt-in (reverses
+  ADR 0017 §7).
+
+### G6-16 — accepted-partial — Low — ANSI double decode and lone-surrogate loss
+- **Evidence.** `mappings.rs:74-80` decodes, normalizes, converts with
+  `String::from_utf16_lossy`, and re-encodes; `statement.rs:551-552` decodes
+  again. `platform.rs:1353-1386` uses flags 0; `:1398-1445` encodes with
+  best-fit. The wide path runs `from_utf16_lossy` at `statement.rs:615`.
+- **Correction.** The second decode cannot lose bytes (it decodes valid ACP
+  output); the first round trip loses only invalid CP_ACP input. The reachable
+  loss the review missed is the wide path: a lone surrogate becomes U+FFFD,
+  contradicting ADR 0017 §2 and `docs/deferred.md:431`.
+- **Disposition.** `10-sql-rewrite-safety` Part 3: normalize once;
+  `MB_ERR_INVALID_CHARS` + `22018`; correct ADR 0017 §2 and the deferred text.
+
+### G6-17 — by-design — Low — `{fn <any>(…)}` drops braces with no allowlist
+- **Evidence.** `mappings.rs:392-397` drops the braces, but ADR 0017 §3 line 93
+  mandates it and `mappings.rs:819-832` pins `{fn UCASE([a])}` → `UCASE("a")`.
+  Braces are validated by `escape_span`; only the name has no allowlist, which
+  is the ADR's "any other function" rule.
+- **Correction.** The review frames a documented decision as a defect. An ODBC
+  scalar map (`UCASE→UPPER`, `IFNULL→COALESCE`) is a new ADR decision.
+- **Disposition.** No task.
+
+### G6-18 — accepted — Medium — TOP rewrite duplicates OFFSET/FETCH/LIMIT
+- **Evidence.** `top_rewrite` calls `has_top_level_disqualifier`
+  (`mappings.rs:152-156`), which checks only `;`, `UNION`/`EXCEPT`/`INTERSECT`,
+  `OPTION`, `FOR` (`:509-539`) and a trailing line comment; it does not
+  disqualify an existing `OFFSET`/`FETCH`/`LIMIT` or a second `TOP`. `SELECT TOP
+  5 … OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY` becomes invalid SQL with two FETCH
+  clauses.
+- **Correction.** The review missed this; a correctness bug (invalid SQL).
+- **Disposition.** `10-sql-rewrite-safety` Part 4: disqualify on a top-level
+  `OFFSET`/`FETCH`/`LIMIT`/second `TOP`; golden.
+
+### G6-19 — accepted-partial — Low — env-var seams compiled into release
+- **Evidence.** Four path-moving variables, not two: `FLEX_ODBC_ODBCINST_ROOT`
+  (`sdk/src/config.rs:35,275-283`), `FLEX_ODBC_OAUTH_CACHE_ROOT`
+  (`sdk/src/platform.rs:49,139-156`), `FLEX_ODBC_SCHEME_ROOT`
+  (`sdk/src/setup_engine/scheme.rs:26,54-59`), and `FLEX_ODBC_ODBCINI_ROOT`
+  (`sdk/src/setup_engine/registry.rs:23,92-95`).
+- **Correction.** The code matches the documented deployment/test seam
+  (ADR 0007:141, ADR 0021:86, CLAUDE.md; ADR 0005:234 and ADR 0009:752 call the
+  other two test-only). The cache-swap detail is refuted: DPAPI user-scope blobs
+  cannot be decrypted by another user; only deletion/DoS is possible.
+- **Disposition.** No task (documented seam). Ledger note: `SCHEME_ROOT` and
+  `ODBCINI_ROOT` are broader than their ADRs; a future consistency change.
+
+### G6-20 — accepted — Low–Medium — launch and pipe trust hardening
+- **Evidence.** `validate_launch_path` checks absolute/exists/is_file only
+  (`sdk/src/config.rs:570-587`); the spawn path (`launcher.rs:666-704` →
+  `platform.rs:1595-1621`) does no owner/DACL/signature check.
+  `validate_launch_args` checks only for `{port}` (`config.rs:589-604`), so
+  `--bind 0.0.0.0:{port}` passes. The OAuth pipe passes null
+  `SECURITY_ATTRIBUTES` and omits `PIPE_REJECT_REMOTE_CLIENTS`/
+  `FILE_FLAG_FIRST_PIPE_INSTANCE` (`platform/oauth_pipe.rs:84-98`); the pipe
+  name is deterministic (`oauth/scheme.rs:31-38`).
+- **Correction.** The review's "default DACL gives Everyone read" is false: the
+  default admits the token user, SYSTEM, and Administrators, and a remote client
+  has no local PID. But ADR 0009 decision 12 (`:1136-1155`) requires an explicit
+  per-user DACL, so null is a real deviation. The deterministic name lets a
+  local user pre-create the pipe and abort consent; `FIRST_PIPE_INSTANCE` does
+  not fix that.
+- **Disposition.** `10-secrets-auth` Part 6: explicit SDDL DACL plus both flags;
+  spawn-time owner/DACL check rechecked on relaunch; reject a non-loopback
+  `--bind`; ADR/spec wording for SYSTEM/Administrators.
+
+### G6-21 — by-design — Low — loopback listener first-connection-wins
+- **Evidence.** `serve_one` accepts one socket and drops the listener
+  (`sdk/src/oauth/interactive.rs:216-248`); `handle_callback` (`:250-294`)
+  validates path/state and errors on mismatch.
+- **Correction.** ADR 0009:879-881 and the phase-8 spec `:326-327` freeze the
+  one-shot listener; "keep listening" reverses a recorded decision. Low DoS.
+- **Disposition.** No task.
+
+### G6-22 — accepted-partial — Medium — authorization policy fails open on ungoverned operations
+- **Evidence.** `governed_operation` ends `_ => return None`
+  (`crates/flex-odbc-server/src/authorization.rs:103-127`); `dispatch` runs the
+  policy only `if let (Some(operation), Some(policy))` (`service.rs:82-89`);
+  `Cancel` returns before the gate (`:75-77`); `body: None`/unknown reaches the
+  handler. The same `_ => null` list is in C# `GrpcService.cs:244-270` and Java
+  `GrpcService.java:224-269`.
+- **Correction.** `free_cursor`, `auth_config`, and the fixed principal are
+  recorded exemptions (ADR 0007 §4a `:320-326`; phase-7 spec `:73,136`), not
+  fail-open defects. Genuine gaps: `set_pos` (a positioned UPDATE/DELETE
+  bypasses a write-deny policy), `more_results`, `enumerate`, and `body:
+  None`/unknown (no policy and no audit). Medium for `set_pos`/`enumerate`/
+  unknown, Low otherwise; the mTLS-principal change needs an ADR amendment.
+- **Disposition.** `10-secrets-auth` Part 7: add the three operations in Rust,
+  C#, and Java; make the match exhaustive; reject `body: None` when a policy is
+  configured; amend ADR 0007 §4a and the phase-7 spec first.
+
+### Queue mapping
+| G6 | Task |
+|---|---|
+| G6-1, G6-2, G6-3, G6-4, G6-5, G6-6, G6-7, G6-20, G6-22 | `10-secrets-auth` (new, lane 2) |
+| G6-14, G6-15, G6-16, G6-18 | `10-sql-rewrite-safety` (new, lane 2; absorbs the held `10-normalizer-bracket-context`) |
+| G6-9, G6-11, G6-12 | `10-server-resource-bounds` (extend: hello repeat, RPC-drop guard, per-call deadline, envelope version) |
+| G6-10 | `10-transport-runtime` (extend) and `10-server-resource-bounds` (server half) |
+| G6-13 | `10-read-path-cost` (extend Part 6) |
+
+The RPC-drop and diagnostic-cap extensions were placed on pending tasks
+(`10-server-resource-bounds`, `10-read-path-cost`) instead of the already
+claimed `10-call-lifetime` and `10-wire-evolution`, because the runner builds
+the PR body from the goal it read at claim time; an in-flight goal edit would
+claim unimplemented scope. Both pending tasks run after the claimed ones.
+| G6-8, G6-17, G6-19, G6-21 | No task (ledger only: fixed/by-design/documented seam) |
+
+Counts: **10 accepted** (G6-2, 4, 6, 7, 10, 12, 13, 14, 18, 20), **7
+accepted-partial** (G6-1, 3, 5, 15, 16, 19, 22), **2 by-design** (G6-17, 21),
+**1 already-fixed** (G6-8), **2 already-queued** (G6-9, 11).
