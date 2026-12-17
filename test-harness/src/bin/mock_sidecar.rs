@@ -39,9 +39,9 @@
 //! gRPC server SDK intercepts a matching cancel and answers the held call with
 //! `HY008`, so the mock only has to keep the operation in flight; a
 //! non-matching cancel is rejected in the mock's own handler.
-//! `cancel-scan` advertises `supports_cancel` and, through
-//! `call_with_cancel`, holds the fixture customer-id scan while observing the
-//! per-call token once per 1 ms step. It appends `cancel-scan started` and
+//! `cancel-scan` advertises `supports_cancel` and, through the per-call
+//! `CancelToken`, holds the fixture customer-id scan while observing the
+//! token once per 1 ms step. It appends `cancel-scan started` and
 //! `cancel-scan stopped` to the report and touches no session state, so a
 //! follow-up `select 1` succeeds.
 //!   (default `ok`); `exec-fail` rejects every `exec_direct`,
@@ -9002,7 +9002,15 @@ mod grpc_mode {
     }
 
     impl SessionHandler for MockSession {
-        fn call(&mut self, request: Request) -> SessionReply {
+        fn call(&mut self, request: Request, token: CancelToken) -> SessionReply {
+            if self.state.mode == "cancel-scan" {
+                if let Some(request::Body::ExecDirect(exec)) = &request.body {
+                    if exec.query.contains(CANCEL_SCAN_QUERY) {
+                        let connection_id = exec.connection_id;
+                        return Self::cancel_scan(&request, &token, connection_id);
+                    }
+                }
+            }
             // A `die-after-*` reply is already on its way; the next request
             // finds a dead transport.
             if self.die_after {
@@ -9026,18 +9034,6 @@ mod grpc_mode {
                 response: dispatch.reply,
                 close: false,
             }
-        }
-
-        fn call_with_cancel(&mut self, request: Request, token: CancelToken) -> SessionReply {
-            if self.state.mode == "cancel-scan" {
-                if let Some(request::Body::ExecDirect(exec)) = &request.body {
-                    if exec.query.contains(CANCEL_SCAN_QUERY) {
-                        let connection_id = exec.connection_id;
-                        return Self::cancel_scan(&request, &token, connection_id);
-                    }
-                }
-            }
-            self.call(request)
         }
     }
 }

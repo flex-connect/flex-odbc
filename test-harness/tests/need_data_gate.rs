@@ -94,27 +94,21 @@ fn need_data_blocks_the_statement_entrypoints_through_the_dll() {
     expect_gate(stmt, "SQLBindParameter", bind_return);
 
     // SAFETY: the handle and value are valid for the call.
-    expect_gate(
-        stmt,
-        "SQLSetStmtAttr",
-        unsafe { SQLSetStmtAttr(stmt, SQL_ATTR_QUERY_TIMEOUT, 0 as SQLPOINTER, 0) },
-    );
+    expect_gate(stmt, "SQLSetStmtAttr", unsafe {
+        SQLSetStmtAttr(stmt, SQL_ATTR_QUERY_TIMEOUT, 0 as SQLPOINTER, 0)
+    });
 
     let mut direct = b"select 1\0".to_vec();
     // SAFETY: the text buffer outlives the call.
-    expect_gate(
-        stmt,
-        "SQLExecDirect",
-        unsafe { SQLExecDirect(stmt, direct.as_mut_ptr(), NTS) },
-    );
+    expect_gate(stmt, "SQLExecDirect", unsafe {
+        SQLExecDirect(stmt, direct.as_mut_ptr(), NTS)
+    });
 
     let mut prepare_text = b"select 2\0".to_vec();
     // SAFETY: the text buffer outlives the call.
-    expect_gate(
-        stmt,
-        "SQLPrepare",
-        unsafe { SQLPrepare(stmt, prepare_text.as_mut_ptr(), NTS) },
-    );
+    expect_gate(stmt, "SQLPrepare", unsafe {
+        SQLPrepare(stmt, prepare_text.as_mut_ptr(), NTS)
+    });
 
     expect_gate(stmt, "SQLExecute", execute(stmt));
 
@@ -128,20 +122,16 @@ fn need_data_blocks_the_statement_entrypoints_through_the_dll() {
     let mut value: i32 = 0;
     let mut length: SQLLEN = 0;
     // SAFETY: the output buffers outlive the call.
-    expect_gate(
-        stmt,
-        "SQLGetData",
-        unsafe {
-            SQLGetData(
-                stmt,
-                1,
-                SQL_C_LONG,
-                std::ptr::addr_of_mut!(value).cast(),
-                std::mem::size_of::<i32>() as SQLLEN,
-                std::ptr::addr_of_mut!(length),
-            )
-        },
-    );
+    expect_gate(stmt, "SQLGetData", unsafe {
+        SQLGetData(
+            stmt,
+            1,
+            SQL_C_LONG,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<i32>() as SQLLEN,
+            std::ptr::addr_of_mut!(length),
+        )
+    });
 
     // SAFETY: the statement handle is live.
     expect_gate(stmt, "SQLCloseCursor", unsafe { SQLCloseCursor(stmt) });

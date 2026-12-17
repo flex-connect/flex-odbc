@@ -6975,3 +6975,22 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   non-fatal page-dropping error is ever added to the transport, add the SDK
   conformance case then; the architect decides whether to file this as an
   issue.
+
+### 2026-12-16 — `.claude/rules` call-lifetime statements are stale — open (operator)
+- Found by: architect, after the `10-call-lifetime` implementation.
+- Observed: the lane cannot write under `.claude/`, so two path-scoped rules
+  still describe the pre-change behavior.
+- `odbc-behavior.md`: (a) the `SQLFreeHandle(SQL_HANDLE_STMT)` bullet says the
+  `free_stmt` reply and any IPC error are ignored; a failed notice now records
+  `08S01` on the environment, and a statement in `SQL_NEED_DATA` is `HY010`
+  with the handle valid. (b) The `SQLCancel`/`SQLCancelHandle` bullet lacks the
+  queued-request `HY008` (no frame sent), the need-data sequence end, the
+  diagnostics preservation, and the finished-first `SQL_SUCCESS`. (c) The
+  `SQLDisconnect` bullet lacks the `01002`/`SQL_SUCCESS_WITH_INFO` result for a
+  failed notice. (d) The need-data `HY010` gate matrix for the nine entrypoints
+  is not stated.
+- `wire-protocol.md`: the dispatch bullet should say the host attaches the
+  remaining ODBC deadline as `grpc-timeout`, and the server keeps its data slot
+  busy until the handler returns (a concurrent data call is `HY010`).
+- Needed: an operator applies the rule edits outside the lane (a follow-up docs
+  PR; the lane guard refuses `.claude/` writes).

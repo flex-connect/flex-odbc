@@ -312,11 +312,7 @@ impl CsvSession {
 }
 
 impl SessionHandler for CsvSession {
-    fn call(&mut self, request: Request) -> SessionReply {
-        self.route(request, CancelFlag::default())
-    }
-
-    fn call_with_cancel(&mut self, request: Request, token: CancelToken) -> SessionReply {
+    fn call(&mut self, request: Request, token: CancelToken) -> SessionReply {
         self.route(request, CancelFlag::new(Arc::new(token)))
     }
 
@@ -572,7 +568,7 @@ pub struct StubSession {
 }
 
 impl SessionHandler for StubSession {
-    fn call(&mut self, request: Request) -> SessionReply {
+    fn call(&mut self, request: Request, _token: CancelToken) -> SessionReply {
         let call = StubCall::of(&request.body);
         let action = call.and_then(|call| self.state.take(call));
 

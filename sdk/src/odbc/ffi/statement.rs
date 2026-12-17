@@ -180,7 +180,7 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
     let Some(env) = handles::get_env(dbc.env) else {
         return;
     };
-    let _ = env.notify(
+    let outcome = env.notify(
         &dbc,
         |connection_id| {
             request::Body::FreeStmt(FreeStmtRequest {
@@ -190,6 +190,7 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
         },
         Some(TEARDOWN_TIMEOUT),
     );
+    env.record_teardown_failure("free_stmt", &outcome);
 }
 
 /// Whether a failed `free_cursor` keeps the buffered result set for a retry.
@@ -201,8 +202,26 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
 /// wrong predicate: it is also true for the retryable variants.
 #[allow(dead_code)]
 fn retains_result_after_release_failure(error: &crate::error::IpcError) -> bool {
-    let _ = error;
-    unimplemented!("test seam: page retention after a failed free_cursor")
+    error.transport_applied_fate()
+}
+
+/// The `SQL_NEED_DATA` gate for an entrypoint that cannot run while a
+/// data-at-execution sequence is open.
+///
+/// Returns `Some(SQL_ERROR)` and posts `HY010` when the statement is in
+/// `SQL_NEED_DATA`, so the caller returns before any request or state change.
+/// It runs after the handle and connection gates and the diagnostics clear.
+fn need_data_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
+    if stmt.has_data_at_execution() {
+        stmt.diags.set(
+            "HY010",
+            0,
+            "Function sequence error: the statement is in SQL_NEED_DATA",
+        );
+        Some(SQL_ERROR)
+    } else {
+        None
+    }
 }
 
 /// Release the sidecar cursor state for a statement whose buffered cursor is
@@ -248,14 +267,22 @@ fn release_cursor(
             );
             SQL_ERROR
         }
-        Err(error) => handle_request_failure(
-            &stmt.diags,
-            env,
-            &error,
-            "HYT00",
-            "08S01",
-            "Sidecar communication failed",
-        ),
+        Err(error) => {
+            // A fatal failure shuts the sidecar down, so the buffered page can
+            // never be released; drop it instead of holding up to 64 MiB until
+            // the statement is freed, disconnected, or re-executed.
+            if !retains_result_after_release_failure(&error) {
+                let _ = handles::lock(&stmt.result).take();
+            }
+            handle_request_failure(
+                &stmt.diags,
+                env,
+                &error,
+                "HYT00",
+                "08S01",
+                "Sidecar communication failed",
+            )
+        }
     }
 }
 
@@ -294,7 +321,21 @@ fn install_result(
     row_limit: usize,
     cursor_type: CursorType,
 ) -> SQLRETURN {
-    if !stmt.ird.materialize(&result.columns) {
+    // Build the result set first: a malformed static page must install neither
+    // a cursor nor IRD records, leaving the statement's prepare-time IRD in
+    // place.
+    let result_set = match ResultSet::with_cursor(result, page, row_limit, cursor_type) {
+        Ok(result_set) => result_set,
+        Err(error) => {
+            stmt.diags.set(
+                "HY000",
+                0,
+                format!("Malformed static cursor page: {}", error.message),
+            );
+            return SQL_ERROR;
+        }
+    };
+    if !stmt.ird.materialize(&result_set.result.columns) {
         stmt.diags.set(
             "HY000",
             0,
@@ -302,25 +343,13 @@ fn install_result(
         );
         return SQL_ERROR;
     }
-    match ResultSet::with_cursor(result, page, row_limit, cursor_type) {
-        Ok(result_set) => {
-            stmt.attributes.substitute_for_open_cursor_with_capability(
-                cursor_type == CursorType::Static && stmt.supports_set_pos(),
-            );
-            let mut result_set = result_set;
-            result_set.bookmark_mode = stmt.attributes.bookmark_mode();
-            *handles::lock(&stmt.result) = Some(result_set);
-            SQL_SUCCESS
-        }
-        Err(error) => {
-            stmt.diags.set(
-                "HY000",
-                0,
-                format!("Malformed static cursor page: {}", error.message),
-            );
-            SQL_ERROR
-        }
-    }
+    stmt.attributes.substitute_for_open_cursor_with_capability(
+        cursor_type == CursorType::Static && stmt.supports_set_pos(),
+    );
+    let mut result_set = result_set;
+    result_set.bookmark_mode = stmt.attributes.bookmark_mode();
+    *handles::lock(&stmt.result) = Some(result_set);
+    SQL_SUCCESS
 }
 
 /// Resolve the row count an execute reply caches. A searched-DML
@@ -646,6 +675,9 @@ pub unsafe extern "system" fn SQLExecDirect(
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if statement_text.is_null() {
             stmt.diags.set("HY009", 0, "Invalid use of null pointer");
@@ -709,6 +741,9 @@ pub unsafe extern "system" fn SQLExecDirectW(
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if statement_text.is_null() {
             stmt.diags.set("HY009", 0, "Invalid use of null pointer");
@@ -856,6 +891,9 @@ pub unsafe extern "system" fn SQLPrepare(
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if statement_text.is_null() {
             stmt.diags.set("HY009", 0, "Invalid use of null pointer");
@@ -932,6 +970,9 @@ pub unsafe extern "system" fn SQLPrepareW(
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if statement_text.is_null() {
             stmt.diags.set("HY009", 0, "Invalid use of null pointer");
@@ -1038,6 +1079,9 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         // The reference requires a successful prepare; the check comes before
         // the cursor check so a directly executed SELECT (which has an open
@@ -1883,6 +1927,9 @@ pub unsafe extern "system" fn SQLBindParameter(
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         // Parameter numbers are 1-based; less than 1 is an invalid descriptor
         // index. The APD and IPD `SQL_DESC_COUNT` headers are a `SQLSMALLINT`,
@@ -3524,6 +3571,9 @@ unsafe fn fetch_rowset(
         return SQL_INVALID_HANDLE;
     }
     stmt.diags.clear();
+    if let Some(return_code) = need_data_gate(&stmt) {
+        return return_code;
+    }
 
     // A statement that has not executed is HY010. An executed statement
     // without a result set (a successful non-query) is 24000, per the
@@ -4061,6 +4111,9 @@ pub unsafe extern "system" fn SQLGetData(
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         let mut result_set = handles::lock(&stmt.result);
         let Some(result_set) = result_set.as_mut() else {
@@ -7604,6 +7657,9 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
             return SQL_INVALID_HANDLE;
         }
         stmt.diags.clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if handles::lock(&stmt.result).is_none() {
             stmt.diags.set(
@@ -7885,6 +7941,9 @@ unsafe fn set_stmt_attr(
         return SQL_INVALID_HANDLE;
     }
     stmt.diags.clear();
+    if let Some(return_code) = need_data_gate(&stmt) {
+        return return_code;
+    }
 
     // The implementation descriptors are read-only: they are allocated and
     // owned by the statement, so binding one is invalid use of an
@@ -10148,10 +10207,7 @@ mod tests {
             );
 
             enter_need_data();
-            assert_gate(
-                "SQLCloseCursor",
-                SQLCloseCursor(handles::to_handle(stmt)),
-            );
+            assert_gate("SQLCloseCursor", SQLCloseCursor(handles::to_handle(stmt)));
         }
 
         // The need-data state is still active; the registry free does not gate

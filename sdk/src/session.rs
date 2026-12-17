@@ -29,10 +29,10 @@
 //! missed deadline cancels only that request and keeps the session usable
 //! (ADR 0007 §3).
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{Diagnostic, Response, request, response};
@@ -163,6 +163,18 @@ impl InFlight {
             }
         }
     }
+
+    /// The handle a cancel would target for this request, if it names one.
+    pub(crate) fn target(self) -> Option<CancelTarget> {
+        match (self.connection_id, self.statement_id) {
+            (Some(connection_id), Some(statement_id)) => Some(CancelTarget::Statement {
+                connection_id,
+                statement_id,
+            }),
+            (Some(connection_id), None) => Some(CancelTarget::Connection(connection_id)),
+            (None, _) => None,
+        }
+    }
 }
 
 /// A data request queued for the environment's round-trip slot.
@@ -170,17 +182,30 @@ impl InFlight {
 /// Cancellation can trip this marker before the request runs, so a queued call
 /// returns `HY008` without writing its frame. The marker is registered before
 /// the slot wait and dropped once the request holds the slot.
-#[allow(dead_code)]
-pub(crate) struct QueuedRequest {
+pub(crate) struct QueuedRequest<'a> {
+    session: &'a Session,
+    id: u64,
     cancelled: Arc<AtomicBool>,
 }
 
-impl QueuedRequest {
+impl QueuedRequest<'_> {
     /// Whether a cancel already targeted this queued request.
-    #[allow(dead_code)]
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }
+}
+
+impl Drop for QueuedRequest<'_> {
+    fn drop(&mut self) {
+        self.session.dequeue(self.id);
+    }
+}
+
+/// One entry in the session's queued-request table.
+struct QueuedEntry {
+    id: u64,
+    target: CancelTarget,
+    cancelled: Arc<AtomicBool>,
 }
 
 /// The handle cancellation is aimed at.
@@ -268,13 +293,140 @@ pub(crate) fn plan_cancel(
     }
 }
 
+/// The environment's one data round-trip slot.
+///
+/// Waiters take a ticket and are served in order, so a bounded wait is fair: a
+/// caller that arrives later cannot steal the slot from an earlier waiter.
+struct Slot {
+    state: Mutex<SlotState>,
+    available: Condvar,
+}
+
+struct SlotState {
+    busy: bool,
+    next_ticket: u64,
+    waiters: VecDeque<u64>,
+}
+
+impl Slot {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(SlotState {
+                busy: false,
+                next_ticket: 0,
+                waiters: VecDeque::new(),
+            }),
+            available: Condvar::new(),
+        }
+    }
+
+    /// Wait in ticket order until the slot is free.
+    fn acquire(&self) -> SlotGuard<'_> {
+        let mut state = lock(&self.state);
+        let ticket = self.push_ticket(&mut state);
+        loop {
+            if self.claim(&mut state, ticket) {
+                return SlotGuard { slot: self };
+            }
+            state = self
+                .available
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    /// Wait in ticket order until the slot is free or `deadline` passes.
+    fn acquire_until(&self, deadline: Instant) -> Result<SlotGuard<'_>, IpcError> {
+        let mut state = lock(&self.state);
+        let ticket = self.push_ticket(&mut state);
+        loop {
+            if self.claim(&mut state, ticket) {
+                return Ok(SlotGuard { slot: self });
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(self.abandon(&mut state, ticket));
+            }
+            let (next, timed_out) = self
+                .available
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = next;
+            if timed_out.timed_out() {
+                if self.claim(&mut state, ticket) {
+                    return Ok(SlotGuard { slot: self });
+                }
+                return Err(self.abandon(&mut state, ticket));
+            }
+        }
+    }
+
+    /// Take the slot only when it is free and no ticket waiter is queued.
+    fn try_acquire(&self) -> Option<SlotGuard<'_>> {
+        let mut state = lock(&self.state);
+        if state.busy || !state.waiters.is_empty() {
+            return None;
+        }
+        state.busy = true;
+        Some(SlotGuard { slot: self })
+    }
+
+    fn push_ticket(&self, state: &mut SlotState) -> u64 {
+        let ticket = state.next_ticket;
+        state.next_ticket += 1;
+        state.waiters.push_back(ticket);
+        ticket
+    }
+
+    /// Whether `ticket` is at the head of the queue and the slot is free. On
+    /// success the ticket leaves the queue and the slot is marked busy.
+    fn claim(&self, state: &mut SlotState, ticket: u64) -> bool {
+        if state.busy || state.waiters.front() != Some(&ticket) {
+            return false;
+        }
+        state.waiters.pop_front();
+        state.busy = true;
+        true
+    }
+
+    /// Drop `ticket` from the queue and report the expired deadline.
+    fn abandon(&self, state: &mut SlotState, ticket: u64) -> IpcError {
+        state.waiters.retain(|waiting| *waiting != ticket);
+        self.available.notify_all();
+        IpcError::Timeout { deadline_ms: 0 }
+    }
+}
+
+/// Holds the data round-trip slot until dropped.
+pub(crate) struct SlotGuard<'a> {
+    slot: &'a Slot,
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.slot.state);
+        state.busy = false;
+        self.slot.available.notify_all();
+    }
+}
+
+impl std::fmt::Debug for SlotGuard<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SlotGuard")
+    }
+}
+
 /// The protocol state of one sidecar connection.
 pub(crate) struct Session {
     pending: Pending,
     /// Set when the transport stops.
     dead: AtomicBool,
     /// One data request in flight per environment (ADR 0002 decision 1).
-    slot: Mutex<()>,
+    slot: Slot,
+    /// Data requests waiting for `slot`, so a cancel can trip a queued one
+    /// before it writes its frame.
+    queued: Mutex<Vec<QueuedEntry>>,
+    next_queued: AtomicU64,
     /// The request currently occupying `slot`, readable by cancel without the
     /// slot (ADR 0002 decision 3). The reader clears it as soon as the response
     /// arrives.
@@ -296,7 +448,9 @@ impl Session {
         Self {
             pending: Mutex::new(HashMap::new()),
             dead: AtomicBool::new(false),
-            slot: Mutex::new(()),
+            slot: Slot::new(),
+            queued: Mutex::new(Vec::new()),
+            next_queued: AtomicU64::new(0),
             in_flight: Mutex::new(None),
             cancel_slot: Mutex::new(()),
             supports_cancel: AtomicBool::new(false),
@@ -305,8 +459,8 @@ impl Session {
     }
 
     /// Hold the data round-trip slot for the duration of a request.
-    pub(crate) fn request_slot(&self) -> MutexGuard<'_, ()> {
-        lock(&self.slot)
+    pub(crate) fn request_slot(&self) -> SlotGuard<'_> {
+        self.slot.acquire()
     }
 
     /// Take the data round-trip slot, waiting no later than `deadline`.
@@ -315,19 +469,16 @@ impl Session {
     /// entry, so a call queued behind another request's round trip cannot wait
     /// past the operation's own timeout. Expiry reports `IpcError::Timeout` so
     /// the entrypoint maps it to the operation's timeout SQLSTATE.
-    #[allow(dead_code)]
-    pub(crate) fn acquire_until(&self, deadline: Instant) -> Result<MutexGuard<'_, ()>, IpcError> {
-        let _ = deadline;
-        unimplemented!("test seam: bounded round-trip slot acquisition")
+    pub(crate) fn acquire_until(&self, deadline: Instant) -> Result<SlotGuard<'_>, IpcError> {
+        self.slot.acquire_until(deadline)
     }
 
     /// Take the data round-trip slot without waiting.
     ///
     /// `None` means another request holds the slot. Notification-only teardown
     /// uses this and defers its frame rather than waiting behind a query.
-    #[allow(dead_code)]
-    pub(crate) fn try_acquire(&self) -> Option<MutexGuard<'_, ()>> {
-        unimplemented!("test seam: non-blocking round-trip slot acquisition")
+    pub(crate) fn try_acquire(&self) -> Option<SlotGuard<'_>> {
+        self.slot.try_acquire()
     }
 
     /// Register a data request that is waiting for the round-trip slot.
@@ -336,20 +487,40 @@ impl Session {
     /// cancel targets the same handle before the request acquires the slot, so
     /// a queued call returns `HY008` without sending its frame (ADR 0002
     /// decision 5).
-    #[allow(dead_code)]
-    pub(crate) fn enqueue(&self, target: CancelTarget) -> QueuedRequest {
-        let _ = target;
-        unimplemented!("test seam: register a request queued for the round-trip slot")
+    pub(crate) fn enqueue(&self, target: CancelTarget) -> QueuedRequest<'_> {
+        let id = self.next_queued.fetch_add(1, Ordering::Relaxed);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        lock(&self.queued).push(QueuedEntry {
+            id,
+            target,
+            cancelled: Arc::clone(&cancelled),
+        });
+        QueuedRequest {
+            session: self,
+            id,
+            cancelled,
+        }
     }
 
     /// Trip the queued request `target` names, if one is still waiting.
     ///
     /// Returns whether a queued request matched. A request that already holds
     /// the slot is targeted through the in-flight record instead.
-    #[allow(dead_code)]
     pub(crate) fn cancel_queued(&self, target: CancelTarget) -> bool {
-        let _ = target;
-        unimplemented!("test seam: trip a queued request's cancellation marker")
+        let entries = lock(&self.queued);
+        let mut matched = false;
+        for entry in entries.iter() {
+            if entry.target == target {
+                entry.cancelled.store(true, Ordering::Release);
+                matched = true;
+            }
+        }
+        matched
+    }
+
+    /// Remove a queued request's marker once it holds the slot or gave up.
+    fn dequeue(&self, id: u64) {
+        lock(&self.queued).retain(|entry| entry.id != id);
     }
 
     pub(crate) fn is_dead(&self) -> bool {
@@ -395,14 +566,22 @@ impl Session {
     /// Wait for the reader thread to route this request's response under an
     /// absolute deadline computed once at the operation's entry; `None` waits
     /// without a deadline.
-    #[allow(dead_code)]
     pub(crate) fn wait_until(
         &self,
         receiver: &Receiver<Result<Response, IpcError>>,
         deadline: Option<Instant>,
     ) -> Result<Response, IpcError> {
-        let _ = (receiver, deadline);
-        unimplemented!("test seam: absolute-deadline response wait")
+        let Some(deadline) = deadline else {
+            return receiver.recv().unwrap_or(Err(IpcError::Closed));
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(remaining) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err(IpcError::Timeout {
+                deadline_ms: u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+            }),
+            Err(RecvTimeoutError::Disconnected) => Err(IpcError::Closed),
+        }
     }
 
     /// Record the capability the handshake reply advertised.

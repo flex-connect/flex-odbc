@@ -57,6 +57,8 @@ pub mod grpc;
 #[cfg(any(test, feature = "test-trust-roots"))]
 pub mod trust_roots;
 
+use std::time::Instant;
+
 use flex_odbc_proto::{Request, Response};
 
 use crate::error::IpcError;
@@ -83,7 +85,10 @@ pub struct SessionParts {
 
 /// The send half of a session.
 pub trait SessionSender: Send + 'static {
-    fn send(&mut self, request: &Request) -> Result<(), IpcError>;
+    /// Send one request. The absolute `deadline` travels with it so the
+    /// transport can attach the `grpc-timeout` metadata; `None` waits without
+    /// a deadline.
+    fn send(&mut self, request: &Request, deadline: Option<Instant>) -> Result<(), IpcError>;
 }
 
 /// The receive half of a session.

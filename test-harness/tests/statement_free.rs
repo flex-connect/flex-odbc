@@ -146,12 +146,7 @@ fn a_failed_statement_release_frees_locally_and_leaves_another_connection_usable
         "the failed release send must reach the sidecar: {reported:?}"
     );
     // The failure is observable on the surviving environment handle.
-    expect_sqlstate(
-        SQL_HANDLE_ENV,
-        env,
-        "08S01",
-        "failed statement release",
-    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "08S01", "failed statement release");
 
     // The failure is per-connection: a second connection still executes.
     let second_stmt = {
@@ -161,14 +156,21 @@ fn a_failed_statement_release_frees_locally_and_leaves_another_connection_usable
     };
     let mut second_query = b"select 1\0".to_vec();
     assert_eq!(
-        exec_direct(second_stmt, Some(second_query.as_mut_slice()), SQL_NTS.into()),
+        exec_direct(
+            second_stmt,
+            Some(second_query.as_mut_slice()),
+            SQL_NTS.into()
+        ),
         SQL_SUCCESS,
         "a second connection is unaffected by the failed release: {}",
         diagnostics(SQL_HANDLE_STMT, second_stmt)
     );
 
     config.clear_mode();
-    expect_success(free_handle(SQL_HANDLE_STMT, second_stmt), "free second STMT");
+    expect_success(
+        free_handle(SQL_HANDLE_STMT, second_stmt),
+        "free second STMT",
+    );
     expect_success(free_handle(SQL_HANDLE_DBC, second_dbc), "free second DBC");
     expect_success(free_handle(SQL_HANDLE_DBC, first_dbc), "free first DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");

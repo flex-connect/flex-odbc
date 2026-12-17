@@ -141,7 +141,8 @@ struct TestSession {
 }
 
 impl SessionHandler for TestSession {
-    fn call(&mut self, request: Request) -> SessionReply {
+    fn call(&mut self, request: Request, token: CancelToken) -> SessionReply {
+        self.pending_token = Some(token);
         self.metrics.calls.fetch_add(1, Ordering::SeqCst);
         let request_id = request.request_id;
 
@@ -221,54 +222,12 @@ impl SessionHandler for TestSession {
         }
     }
 
-    fn call_with_cancel(&mut self, request: Request, token: CancelToken) -> SessionReply {
-        self.pending_token = Some(token);
-        self.call(request)
-    }
-
     fn connected_count(&self) -> usize {
         self.connected
     }
 
     fn close(&mut self) {
         self.metrics.closes.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-/// A handler that implements only `SessionHandler::call`, exercising the
-/// defaulted `call_with_cancel`.
-struct BareSession;
-
-impl SessionHandler for BareSession {
-    fn call(&mut self, request: Request) -> SessionReply {
-        let request_id = request.request_id;
-        if matches!(request.body, Some(request::Body::Hello(_))) {
-            return SessionReply {
-                response: reply(
-                    request_id,
-                    response::Body::Hello(HelloResponse {
-                        version: 1,
-                        implementation: "bare-session".to_owned(),
-                        ..HelloResponse::default()
-                    }),
-                ),
-                close: false,
-            };
-        }
-        SessionReply {
-            response: operation_success(request_id),
-            close: false,
-        }
-    }
-}
-
-struct BareFactory;
-
-impl SessionFactory for BareFactory {
-    type Session = BareSession;
-
-    fn create(&self) -> Result<BareSession, String> {
-        Ok(BareSession)
     }
 }
 
@@ -723,33 +682,6 @@ fn cancel_trips_the_handler_token_and_a_later_call_is_untripped() {
             assert!(
                 !metrics.token_cancelled.load(Ordering::SeqCst),
                 "a new call has an untripped token"
-            );
-
-            drop(client);
-            wait_live(&bound, 0).await;
-        });
-    });
-}
-
-#[test]
-fn handler_without_call_with_cancel_serves_requests() {
-    let pki = TestPki::generate();
-    let bound = bind(config(&pki, Some(TOKEN), Duration::ZERO), BareFactory).expect("bind");
-
-    with_server(&bound, |addr| {
-        client_runtime().block_on(async {
-            let mut client = connect(addr, &pki, false).await;
-            let hello = call(&mut client, hello(1), Some(TOKEN))
-                .await
-                .expect("hello");
-            assert_eq!(hello_response(&hello).implementation, "bare-session");
-
-            let alloc = call(&mut client, alloc_env(2), Some(TOKEN))
-                .await
-                .expect("alloc_env");
-            assert!(
-                operation(&alloc).success,
-                "the default call_with_cancel delegates to call"
             );
 
             drop(client);

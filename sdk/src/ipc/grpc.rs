@@ -311,7 +311,7 @@ impl SessionTransport for GrpcTransport {
 /// down while a split half still exists. When no close ran, dropping the last
 /// part drops it normally.
 struct TransportState {
-    request_tx: tokio_mpsc::UnboundedSender<Request>,
+    request_tx: tokio_mpsc::UnboundedSender<(Request, Option<Instant>)>,
     results_rx: Mutex<Receiver<Result<Response, IpcError>>>,
     shared: Arc<Shared>,
     /// The channel's runtime. The terminal close takes and shuts it down so
@@ -356,7 +356,7 @@ struct GrpcSender {
 }
 
 impl SessionSender for GrpcSender {
-    fn send(&mut self, request: &Request) -> Result<(), IpcError> {
+    fn send(&mut self, request: &Request, deadline: Option<Instant>) -> Result<(), IpcError> {
         let shared = &self.state.shared;
         if shared.dead.load(Ordering::Acquire) {
             return Err(IpcError::Closed);
@@ -374,7 +374,12 @@ impl SessionSender for GrpcSender {
         // usable for the next operation (ADR 0007 section 3).
         shared.abort_sent.store(false, Ordering::Release);
 
-        if self.state.request_tx.send(request.clone()).is_err() {
+        if self
+            .state
+            .request_tx
+            .send((request.clone(), deadline))
+            .is_err()
+        {
             shared.dead.store(true, Ordering::Release);
             let _ = shared.results_tx.send(Err(IpcError::Closed));
             return Err(IpcError::Closed);
@@ -471,12 +476,17 @@ fn cancel_in_flight(shared: &Shared) {
 
 /// Receive requests and spawn exactly one unary call task per request.
 async fn dispatch_loop(
-    mut requests: tokio_mpsc::UnboundedReceiver<Request>,
+    mut requests: tokio_mpsc::UnboundedReceiver<(Request, Option<Instant>)>,
     client: SidecarClient<Channel>,
     shared: Arc<Shared>,
 ) {
-    while let Some(request) = requests.recv().await {
-        tokio::spawn(run_call(client.clone(), request, Arc::clone(&shared)));
+    while let Some((request, deadline)) = requests.recv().await {
+        tokio::spawn(run_call(
+            client.clone(),
+            request,
+            deadline,
+            Arc::clone(&shared),
+        ));
     }
 }
 
@@ -485,20 +495,35 @@ async fn dispatch_loop(
 ///
 /// `None` sends no timeout. A deadline already in the past is clamped to zero
 /// rather than underflowing.
-#[allow(dead_code)]
 pub(crate) fn with_deadline(
-    request: flex_odbc_proto::tonic::Request<Request>,
+    mut request: flex_odbc_proto::tonic::Request<Request>,
     deadline: Option<Instant>,
 ) -> flex_odbc_proto::tonic::Request<Request> {
-    let _ = (request, deadline);
-    unimplemented!("test seam: carry the ODBC deadline as the gRPC request timeout")
+    if let Some(deadline) = deadline {
+        // The gRPC `grpc-timeout` value is up to eight ASCII digits and a unit.
+        // A whole-millisecond value keeps sub-second deadlines precise; an
+        // already-expired deadline still expires promptly instead of reading as
+        // "no timeout".
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let millis = remaining.as_millis().clamp(1, 99_999_999);
+        let value = format!("{millis}m");
+        if let Ok(value) = value.parse() {
+            request.metadata_mut().insert("grpc-timeout", value);
+        }
+    }
+    request
 }
 
 /// Run one unary call, register its cancellation token, and queue the result.
 ///
 /// The result is keyed by `request_id` that the task read from the request;
 /// responses may reach `recv` in any order and the session routes by id.
-async fn run_call(mut client: SidecarClient<Channel>, request: Request, shared: Arc<Shared>) {
+async fn run_call(
+    mut client: SidecarClient<Channel>,
+    request: Request,
+    deadline: Option<Instant>,
+    shared: Arc<Shared>,
+) {
     let request_id = request.request_id;
     let token = CancellationToken::new();
     lock(&shared.in_flight).insert(request_id, token.clone());
@@ -513,6 +538,7 @@ async fn run_call(mut client: SidecarClient<Channel>, request: Request, shared: 
     if let Some(value) = shared.token.clone() {
         tonic_request.metadata_mut().insert("authorization", value);
     }
+    let tonic_request = with_deadline(tonic_request, deadline);
 
     let outcome = tokio::select! {
         biased;
@@ -966,7 +992,7 @@ mod tests {
         let server = TestServer::start(Echo);
         let (mut sender, mut receiver, _abort) = connect(server.endpoint());
 
-        sender.send(&request(7)).expect("send");
+        sender.send(&request(7), None).expect("send");
         let response = recv_bounded(receiver.as_mut(), WAIT).expect("recv");
 
         assert_eq!(response.request_id, 7);
@@ -978,8 +1004,8 @@ mod tests {
         let server = TestServer::start(Echo);
         let (mut sender, mut receiver, _abort) = connect(server.endpoint());
 
-        sender.send(&request(11)).expect("send first");
-        sender.send(&request(22)).expect("send second");
+        sender.send(&request(11), None).expect("send first");
+        sender.send(&request(22), None).expect("send second");
 
         let mut ids = vec![
             recv_bounded(receiver.as_mut(), WAIT)
@@ -1003,7 +1029,7 @@ mod tests {
         });
         let (mut sender, mut receiver, abort) = connect(server.endpoint());
 
-        sender.send(&request(5)).expect("send");
+        sender.send(&request(5), None).expect("send");
         started_rx
             .recv_timeout(WAIT)
             .expect("handler did not start");
@@ -1055,7 +1081,7 @@ mod tests {
         assert!(oversize.encoded_len() > MAX_MESSAGE_SIZE);
 
         let error = sender
-            .send(&oversize)
+            .send(&oversize, None)
             .expect_err("oversize send should fail");
         assert!(matches!(error, IpcError::Protocol(_)), "got {error:?}");
         assert_eq!(calls.load(Ordering::SeqCst), 0, "the handler must not run");
@@ -1066,12 +1092,14 @@ mod tests {
         let server = TestServer::start(WrongVersion);
         let (mut sender, mut receiver, _abort) = connect(server.endpoint());
 
-        sender.send(&request(3)).expect("send");
+        sender.send(&request(3), None).expect("send");
         let error = recv_bounded(receiver.as_mut(), WAIT).expect_err("recv should fail");
         assert!(matches!(error, IpcError::Protocol(_)), "got {error:?}");
 
         // A protocol error is unrecoverable: a later send fails fast.
-        let error = sender.send(&request(4)).expect_err("send should fail fast");
+        let error = sender
+            .send(&request(4), None)
+            .expect_err("send should fail fast");
         assert!(matches!(error, IpcError::Closed), "got {error:?}");
     }
 
@@ -1103,7 +1131,9 @@ mod tests {
         let mut server = TestServer::start(Echo);
         let (mut sender, mut receiver, _abort) = connect(server.endpoint());
 
-        sender.send(&request(1)).expect("send before shutdown");
+        sender
+            .send(&request(1), None)
+            .expect("send before shutdown");
         let response = recv_bounded(receiver.as_mut(), WAIT).expect("recv before shutdown");
         assert_eq!(response.request_id, 1);
 
@@ -1119,7 +1149,9 @@ mod tests {
         // asserted outcome is that `Closed`.
         let started = Instant::now();
         let error = loop {
-            sender.send(&request(2)).expect("enqueue after shutdown");
+            sender
+                .send(&request(2), None)
+                .expect("enqueue after shutdown");
             match recv_bounded(receiver.as_mut(), WAIT).expect_err("recv after shutdown") {
                 IpcError::Closed => break IpcError::Closed,
                 IpcError::Aborted if started.elapsed() < WAIT => {}
@@ -1130,7 +1162,7 @@ mod tests {
 
         let started = Instant::now();
         let error = sender
-            .send(&request(3))
+            .send(&request(3), None)
             .expect_err("later send should fail");
         assert!(matches!(error, IpcError::Closed), "got {error:?}");
         assert!(
@@ -1361,7 +1393,7 @@ mod tests {
             mut receiver,
             abort: _abort,
         } = transport.into_split();
-        sender.send(&request(21)).expect("send");
+        sender.send(&request(21), None).expect("send");
         let response = recv_bounded(receiver.as_mut(), WAIT).expect("recv");
         assert_eq!(response.request_id, 21);
     }
@@ -1445,7 +1477,7 @@ mod tests {
             Err(SidecarError::Connect(_)) => {}
             Ok(transport) => {
                 let mut parts = Box::new(transport).into_split();
-                parts.sender.send(&request(1)).expect("enqueue");
+                parts.sender.send(&request(1), None).expect("enqueue");
                 let error = recv_bounded(parts.receiver.as_mut(), WAIT)
                     .expect_err("the call must fail without a client certificate");
                 assert!(

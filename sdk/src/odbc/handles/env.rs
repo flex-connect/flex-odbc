@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, request, response};
 
@@ -17,7 +17,7 @@ use crate::odbc::{
     SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLINTEGER, SQLRETURN, SQLSMALLINT,
     SQLUSMALLINT,
 };
-use crate::sidecar::{self, CancelOutcome, CancelTarget, EstablishFailure, Sidecar};
+use crate::sidecar::{self, CancelOutcome, CancelTarget, EstablishFailure, NotifyOutcome, Sidecar};
 use crate::transport::GrpcClientPlan;
 
 use super::channel::{Active, Channel, Reopen};
@@ -313,15 +313,18 @@ impl Environment {
         self.next_request_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Acquire the channel for one request.
+    /// Acquire the channel for one request under the operation's absolute
+    /// deadline.
     ///
     /// An open channel reserves the request slot immediately. An idle-closed
     /// channel is reopened here with the retained plan, rerunning `hello` and
     /// `alloc_env` and re-allocating the server-side connection for every live
     /// (disconnected) DBC handle before the caller's request is sent. A
-    /// terminal or host-only channel fails fast with `IpcError::Closed`.
-    fn acquire(&self) -> Result<Active, IpcError> {
-        match self.channel.begin_reopen() {
+    /// terminal or host-only channel fails fast with `IpcError::Closed`. The
+    /// wait for another caller's reopen is bounded by `deadline`; `None` waits
+    /// without a deadline.
+    fn acquire(&self, deadline: Option<Instant>) -> Result<Active, IpcError> {
+        match self.channel.begin_reopen_until(deadline)? {
             Reopen::Acquired(sidecar) => Ok(self.channel.finish_acquired(sidecar)),
             Reopen::Closed => Err(IpcError::Closed),
             Reopen::Plan(plan) => self.reopen(&plan),
@@ -329,9 +332,11 @@ impl Environment {
     }
 
     /// Ensure the channel is open before a caller reads its capability bits or
-    /// sends the first frame of an entrypoint.
-    pub fn ensure_sidecar(&self) -> Result<(), IpcError> {
-        let _active = self.acquire()?;
+    /// sends the first frame of an entrypoint, bounded by the operation's
+    /// deadline.
+    pub fn ensure_sidecar(&self, deadline: Option<Duration>) -> Result<(), IpcError> {
+        let deadline = deadline.map(|duration| Instant::now() + duration);
+        let _active = self.acquire(deadline)?;
         Ok(())
     }
 
@@ -446,9 +451,10 @@ impl Environment {
         body: request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
-        let active = self.acquire()?;
+        let deadline = deadline.map(|duration| Instant::now() + duration);
+        let active = self.acquire(deadline)?;
         let request_id = self.next_request_id();
-        active.sidecar.request(request_id, body, deadline)
+        active.sidecar.request_until(request_id, body, deadline)
     }
 
     /// Send one request whose body embeds a connection id.
@@ -481,14 +487,32 @@ impl Environment {
         deadline: Option<Duration>,
         then: impl FnOnce(&response::Body),
     ) -> Result<response::Body, IpcError> {
-        let active = self.acquire()?;
+        let deadline = deadline.map(|duration| Instant::now() + duration);
+        let active = self.acquire(deadline)?;
         let body = build(dbc.connection_id());
         let request_id = self.next_request_id();
-        let reply = active.sidecar.request(request_id, body, deadline);
+        let reply = active.sidecar.request_until(request_id, body, deadline);
         if let Ok(reply) = &reply {
             then(reply);
         }
         reply
+    }
+
+    /// Record a failed notification-only teardown on the surviving environment
+    /// handle.
+    ///
+    /// The local handle is freed regardless; the failure means the sidecar may
+    /// still hold the server-side cursor or connection, so the environment
+    /// reports `08S01` and the detail goes to stderr.
+    pub fn record_teardown_failure(&self, frame: &str, outcome: &NotifyOutcome) {
+        if let NotifyOutcome::Failed(error) = outcome {
+            self.diags.set(
+                "08S01",
+                0,
+                format!("The {frame} teardown notice failed: {error}"),
+            );
+            eprintln!("flex-odbc: the {frame} teardown notice failed: {error}");
+        }
     }
 
     /// Send a teardown notification without reopening an idle-closed channel.
@@ -497,21 +521,23 @@ impl Environment {
     /// [`Connection::connection_id`](Connection::connection_id), so a body that
     /// embeds a connection id observes the id of the open channel and never a
     /// stale one. A host-only, idle-closed, or dead environment has no session
-    /// to notify, so the call fails fast with [`IpcError::Closed`] without
-    /// invoking `build`, and the caller treats it as a local no-op.
+    /// to notify, so the call reports
+    /// [`NotifyOutcome::Failed`]`(`[`IpcError::Closed`]`)` without invoking
+    /// `build`; the caller frees locally and records the leak.
     pub fn notify(
         &self,
         dbc: &Connection,
         build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
-    ) -> Result<response::Body, IpcError> {
+    ) -> NotifyOutcome {
+        let deadline = deadline.map(|duration| Instant::now() + duration);
         let Some(sidecar) = self.channel.reserve() else {
-            return Err(IpcError::Closed);
+            return NotifyOutcome::Failed(IpcError::Closed);
         };
         let active = self.channel.finish_acquired(sidecar);
         let body = build(dbc.connection_id());
         let request_id = self.next_request_id();
-        active.sidecar.request(request_id, body, deadline)
+        active.sidecar.notify(request_id, body, deadline)
     }
 
     /// Send one data request, refreshing and retrying once on a `28000` when
@@ -529,10 +555,11 @@ impl Environment {
         build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
-        let active = self.acquire()?;
+        let deadline = deadline.map(|duration| Instant::now() + duration);
+        let active = self.acquire(deadline)?;
         let connection_id = dbc.connection_id();
         let refresh = dbc.refresh_context();
-        active.sidecar.request_with_refresh(
+        active.sidecar.request_with_refresh_until(
             &self.next_request_id,
             connection_id,
             build(connection_id),

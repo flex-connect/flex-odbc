@@ -107,7 +107,6 @@ pub unsafe extern "system" fn SQLCancelHandle(
                 {
                     return SQL_SUCCESS;
                 }
-                dbc.diags.clear();
                 finish(outcome, &dbc.diags)
             }
         }
@@ -121,7 +120,6 @@ pub unsafe extern "system" fn SQLCancelHandle(
             let Some(dbc) = handles::get_dbc(stmt.connection) else {
                 return SQL_INVALID_HANDLE;
             };
-            stmt.diags.clear();
             let Some(env) = handles::get_env(dbc.env) else {
                 stmt.diags
                     .set("08001", 0, "The environment is not available");
@@ -131,6 +129,12 @@ pub unsafe extern "system" fn SQLCancelHandle(
                 connection_id: dbc.connection_id(),
                 statement_id: id as u64,
             });
+            // A `SQL_NEED_DATA` sequence has no request in flight, so a
+            // statement cancel ends it in the host; the original operation owns
+            // any diagnostic record.
+            if matches!(outcome, CancelOutcome::NoOperation) {
+                stmt.clear_data_at_execution();
+            }
             finish(outcome, &stmt.diags)
         }
         // The reference reports `HY092` for a valid handle whose type

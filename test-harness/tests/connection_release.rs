@@ -55,12 +55,7 @@ fn a_failed_connection_release_leaves_another_connection_usable() {
         "the release order is disconnect then free_connect: {reported:?}"
     );
     // The failure is observable on the surviving environment handle.
-    expect_sqlstate(
-        SQL_HANDLE_ENV,
-        env,
-        "08S01",
-        "failed connection release",
-    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "08S01", "failed connection release");
 
     // The failure is per-connection: a second connection still executes.
     let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, second_dbc);

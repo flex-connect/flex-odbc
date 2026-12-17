@@ -145,7 +145,21 @@ pub unsafe extern "system" fn SQLFreeHandle(
                     env.dissolve(env_handshake_deadline());
                 }
             }
-            SQL_HANDLE_STMT => notify_free_stmt(id),
+            SQL_HANDLE_STMT => {
+                // A statement in `SQL_NEED_DATA` cannot be freed; the handle
+                // stays valid so the sequence can continue or be cancelled.
+                if let Some(stmt) = handles::get_stmt(id)
+                    && stmt.has_data_at_execution()
+                {
+                    stmt.diags.set(
+                        "HY010",
+                        0,
+                        "Function sequence error: the statement is in SQL_NEED_DATA",
+                    );
+                    return SQL_ERROR;
+                }
+                notify_free_stmt(id);
+            }
             _ => {}
         }
 

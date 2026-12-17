@@ -68,6 +68,14 @@ slot for data operations. This is a deliberate v1 simplification that avoids
 general multiplexing; it is not a Driver Manager rule. General per-connection
 concurrency remains out of scope.
 
+The slot is a fair ticket queue. A caller with an operation deadline waits no
+later than that deadline and reports the operation's timeout SQLSTATE on
+expiry, so a call queued behind another request's round trip cannot wait
+without limit. Notification-only teardown (`free_stmt`, `disconnect`,
+`free_connect`) is not a data request: it uses a non-blocking acquisition and
+defers its frame when the slot is busy; the deferred frame is written when the
+slot next frees.
+
 ### 2. Per-request deadline
 
 Add the `IpcTimeoutMs` value to the `ODBCINST.INI` driver key (formerly the
@@ -107,6 +115,15 @@ request's deadline comes from the ODBC timeout attribute
 deadline maps to the reference SQLSTATE (`HYT00`/`HYT01`) instead of a generic
 transport failure. The pipe transport, and with it the kill-and-reap response
 to a missed deadline, is removed by decision 6.
+
+The deadline is computed once at operation entry as an absolute instant and
+covers the whole operation: the wait for the round-trip slot, the channel
+reopen wait, the first request, the `refresh_auth` stage, and the retry. A
+multi-stage operation does not re-arm the attribute. The outgoing gRPC call
+carries the remaining bound as `grpc-timeout`, and the server keeps its data
+slot busy until the handler really returns, so a request sent while an
+abandoned handler still runs is `HY010` rather than queueing on the handler
+mutex.
 
 ### 3. Reader/dispatcher and writer separation
 
@@ -180,7 +197,7 @@ Semantics:
 | Situation | Original call | Cancel call |
 |---|---|---|
 | Cancelled | `SQL_ERROR`/`HY008` | `SQL_SUCCESS` |
-| Finished first | normal result | `SQL_SUCCESS` (advisory) |
+| Finished first | normal result | `SQL_SUCCESS` |
 | Idle or wrong handle | unchanged | `SQL_SUCCESS`, no frame written |
 | Sidecar lacks support, operation in flight | unchanged until deadline | `SQL_ERROR`/`HYC00` |
 | Cancel ack timeout or transport failure | not cancelled; reports its own deadline or transport SQLSTATE (the transport abandons the in-flight calls and the session stays usable) | `SQL_ERROR`/`08001` |
@@ -199,9 +216,18 @@ delegates to the statement form. When the target matches the in-flight record
 and the sidecar advertised `supports_cancel`, the statement form sends the same
 `CancelRequest` as the connection form; the sidecar worker interrupts the
 operation (or the server SDK intercepts the cancel) and the original call
-reports `SQL_ERROR`/`HY008` when the cancel wins. A matching in-flight request
-on a sidecar that did not advertise support is `SQL_ERROR`/`HYC00`, with no
-frame. A statement cancel is no longer an advisory no-op.
+reports `SQL_ERROR`/`HY008` when the cancel wins. A statement cancel also
+reaches a request queued for the round-trip slot: the host trips its queued
+marker, so the queued call returns `HY008` without writing its frame. When the
+statement is in `SQL_NEED_DATA` there is no request in flight, so the cancel
+ends the sequence host-side. A matching in-flight request on a sidecar that did
+not advertise support is `SQL_ERROR`/`HYC00`, with no frame. A statement cancel
+is no longer an advisory no-op.
+
+The server answers a cancel for a target that already finished with
+`success = true` and no SQLSTATE: with no operation in progress the cancel
+"has no effect" (the reference), so the host reports `SQL_SUCCESS` and the
+original call keeps its result.
 
 The cancel ack uses the same per-request deadline (`ipc.timeout.ms`). On a
 missed acknowledgement the host reports `SQL_ERROR`/`08001`; the gRPC transport
@@ -220,8 +246,14 @@ deadline or transport SQLSTATE.
   reply `CancelResponse` promptly, and let the original operation finish with
   `HY008`.
 - Synchronize response writes between the read loop and the worker.
-- Cancellation is advisory. If the backend cannot interrupt, the original
-  returns whatever it produced, and the host deadline remains the backstop.
+- Keep the data slot busy until the handler really returns, even after a cancel
+  or a dropped client RPC. The handshake and the notification-only lifecycle
+  frames (`hello`, `free_stmt`, `disconnect`, `free_connect`, `free_env`) are
+  not data requests and are admitted while a data call is in flight; the
+  handler mutex still serializes them after it.
+- A backend that cannot interrupt keeps running; its late result is discarded
+  and the original call still reports `HY008` once the cancel is accepted. The
+  host deadline remains the backstop.
 
 Backend hooks are sidecar-specific: `OdbcCommand.Cancel()` in C#, `Statement.cancel()`
 or `Connection.abort(executor)` in Java, and the underlying ODBC cancel or a
@@ -330,6 +362,12 @@ in #22. The Windows Job Object
   server also holds one data request in flight per session: a second one is
   answered `HY010` in its own reply shape without closing the session or
   interrupting the first.
+- Call lifetime (Phase 10): one absolute deadline covers the slot wait, the
+  channel reopen, the first request, `refresh_auth`, and the retry; a cancel
+  reaches a queued request and ends a `SQL_NEED_DATA` sequence; the server
+  holds its data slot until the handler returns and honours the `grpc-timeout`;
+  notification-only teardown defers behind a busy slot and records a failed
+  notice as `08S01`.
 - Sidecar reuse and idle shutdown: **obsolete** (the pipe process was removed
   by ADR 0007 decision 6; #22 is closed as option C).
 - ODBC asynchronous execution: not scheduled; out of scope in #1.

@@ -78,6 +78,19 @@ impl SidecarService {
 
         let request_id = request.request_id;
         let is_hello = matches!(request.body, Some(request::Body::Hello(_)));
+        // A handshake and the notification-only lifecycle frames are not data
+        // requests (ADR 0002 decision 4), so they must not queue behind the
+        // one-data-request rule; the handler mutex still serializes them.
+        let is_data = !matches!(
+            request.body,
+            Some(
+                request::Body::Hello(_)
+                    | request::Body::FreeStmt(_)
+                    | request::Body::Disconnect(_)
+                    | request::Body::FreeConnect(_)
+                    | request::Body::FreeEnv(_)
+            )
+        );
         let shape = reply_shape(&request);
         if let (Some(operation), Some(policy)) = (governed_operation(&request), &self.policy) {
             let context = request_context(self.method, &self.principal, operation, &request);
@@ -88,7 +101,7 @@ impl SidecarService {
             }
         }
 
-        let (guard, signal, token) = match self.slot.begin_call(request_id, !is_hello) {
+        let (guard, signal, token) = match self.slot.begin_call(request_id, is_data) {
             Ok(call) => call,
             Err(BeginCallError::DuplicateId) => {
                 return Err(Status::failed_precondition(
@@ -108,17 +121,24 @@ impl SidecarService {
 
         let slot = Arc::clone(&self.slot);
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+        // The guard moves into the blocking task so the data slot stays busy
+        // until the handler really returns, even after a cancel or a dropped
+        // client RPC answers the caller early.
         tokio::task::spawn_blocking(move || {
             let _ = result_tx.send(slot.run_call(request, token));
+            drop(guard);
         });
 
+        // Prefer the handler's own reply when both are ready: the handler
+        // finishing drops the signal sender, which must not be read as a
+        // cancellation. A genuine cancel fires the signal while the handler is
+        // still running, so the result branch is pending.
         let outcome = tokio::select! {
             biased;
-            _ = signal.cancelled() => None,
             result = result_rx => Some(result),
+            _ = signal.cancelled() => None,
         };
 
-        drop(guard);
         self.slot.touch();
 
         match outcome {
@@ -147,25 +167,19 @@ impl SidecarService {
     }
 
     fn cancel(&self, request_id: u64, target_request_id: u64) -> Response {
-        let cancelled = self.slot.cancel(target_request_id);
-        let (success, sql_state, error_message) = if cancelled {
-            (true, String::new(), String::new())
-        } else {
-            (
-                false,
-                "HY008".to_owned(),
-                "the operation completed before the cancel arrived".to_owned(),
-            )
-        };
+        // A cancel always reports success: with nothing in flight it "has no
+        // effect" (ADR 0002 decision 5), including a target that already
+        // finished. The slot records the trip when the target is still live.
+        self.slot.cancel(target_request_id);
         Response {
             protocol_version: PROTOCOL_VERSION,
             request_id,
             body: Some(response::Body::Cancel(CancelResponse {
                 target_request_id,
                 accepted: true,
-                success,
-                sql_state,
-                error_message,
+                success: true,
+                sql_state: String::new(),
+                error_message: String::new(),
                 diagnostics: Vec::new(),
             })),
         }

@@ -227,11 +227,7 @@ impl CsvSession {
 }
 
 impl SessionHandler for CsvSession {
-    fn call(&mut self, request: Request) -> SessionReply {
-        self.route(request, CancelFlag::default())
-    }
-
-    fn call_with_cancel(&mut self, request: Request, token: CancelToken) -> SessionReply {
+    fn call(&mut self, request: Request, token: CancelToken) -> SessionReply {
         self.route(request, CancelFlag::new(std::sync::Arc::new(token)))
     }
 
@@ -290,7 +286,8 @@ mod tests {
     use flex_odbc_proto::tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
     use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response, request, response};
     use flex_odbc_server::{
-        AuthToken, BoundServer, ServerConfig, SessionFactory, SessionHandler, TlsIdentity, bind,
+        AuthToken, BoundServer, CancelToken, ServerConfig, SessionFactory, SessionHandler,
+        TlsIdentity, bind,
     };
 
     use super::{CsvSessionFactory, Options, parse_args};
@@ -334,7 +331,10 @@ mod tests {
     fn grpc_session_routes_hello_alloc_env_and_free_env() {
         let mut session = session();
 
-        let hello = session.call(request(1, request::Body::Hello(Default::default())));
+        let hello = session.call(
+            request(1, request::Body::Hello(Default::default())),
+            CancelToken::default(),
+        );
         assert!(!hello.close);
         assert_eq!(hello.response.request_id, 1);
         let hello = hello_response(&hello.response);
@@ -344,26 +344,37 @@ mod tests {
             "the backend observes the per-call token"
         );
 
-        let alloc_env = session.call(request(2, request::Body::AllocEnv(Default::default())));
+        let alloc_env = session.call(
+            request(2, request::Body::AllocEnv(Default::default())),
+            CancelToken::default(),
+        );
         assert!(operation(&alloc_env.response).success);
 
-        let alloc_connect =
-            session.call(request(3, request::Body::AllocConnect(Default::default())));
+        let alloc_connect = session.call(
+            request(3, request::Body::AllocConnect(Default::default())),
+            CancelToken::default(),
+        );
         let connection_id = operation(&alloc_connect.response).connection_id;
         assert!(operation(&alloc_connect.response).success);
         assert_ne!(connection_id, 0);
 
-        let connect = session.call(request(
-            4,
-            request::Body::Connect(flex_odbc_proto::ConnectRequest {
-                connection_string: "DSN=mock".to_owned(),
-                connection_id,
-                auth: None,
-            }),
-        ));
+        let connect = session.call(
+            request(
+                4,
+                request::Body::Connect(flex_odbc_proto::ConnectRequest {
+                    connection_string: "DSN=mock".to_owned(),
+                    connection_id,
+                    auth: None,
+                }),
+            ),
+            CancelToken::default(),
+        );
         assert!(operation(&connect.response).success);
 
-        let free_env = session.call(request(5, request::Body::FreeEnv(Default::default())));
+        let free_env = session.call(
+            request(5, request::Body::FreeEnv(Default::default())),
+            CancelToken::default(),
+        );
         assert!(free_env.close, "free_env ends the session");
         assert!(operation(&free_env.response).success);
 
