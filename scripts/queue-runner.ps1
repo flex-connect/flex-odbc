@@ -194,7 +194,8 @@ lane-worktree self-tests against a throwaway repo under `%TEMP%`,
 `-SelfTestRepair` runs the repair-replay and delivery-push self-tests against a
 throwaway repo under `%TEMP%`, including a remote-only commit ahead of the
 local branch, an amended reviewed tip, a genuine divergence, and a stale lease,
-`-SelfTestTooling` covers the diagram, attempt-summary, delivery-checks
+`-SelfTestTooling` covers the diagram, attempt-summary, claude usage parsing
+and accumulation, delivery-checks
 classification, CodeQL test-alert dismissal, delivery follow-up repair routing
 (`Invoke-ArchitectRepairRoute`, the parser's `substantive` flag, and the
 brief's repair route), the path-scoped triage gate (`Get-TriageGatePlan`), the
@@ -573,6 +574,9 @@ function Start-TaskLog([string]$TaskId, [int]$Attempt) {
     $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
     $safeId = Get-SafeTaskLogId $TaskId
     $script:LogPath = Join-Path (Get-LogDirectory) ("{0}-attempt{1}-{2}.log" -f $safeId, $Attempt, $stamp)
+    # Per-attempt token and cost totals, accumulated from every claude -p
+    # invocation this attempt makes and written as one usage-total line.
+    $script:UsageTotals = $null
     $line = Format-LogLine 'runner' 'start' ("task {0} attempt {1}" -f $TaskId, $Attempt)
     Add-Content -LiteralPath $script:LogPath -Value $line -Encoding utf8
 }
@@ -1586,11 +1590,86 @@ function Invoke-LanePreflightSweep([string]$LaneRoot) {
     return $stopped
 }
 
-function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0, [string]$PermissionMode = 'acceptEdits', [string[]]$DisallowedTools = @(), [string]$Agent = '') {
+function ConvertFrom-ClaudeOutput([string]$Text) {
+    # `claude -p --output-format json` prints one result object. Unwrap its
+    # `result` text so callers that read the agent's message keep working, and
+    # carry the usage fields for the task log. A killed process can leave
+    # partial JSON; then the raw text is the result and usage is absent.
+    $parsed = $null
+    if ($Text) {
+        try { $parsed = $Text | ConvertFrom-Json -ErrorAction Stop } catch { }
+    }
+    $isResult = $parsed -and $parsed.PSObject.Properties['type'] -and ([string]$parsed.type -eq 'result')
+    if (-not $isResult) {
+        return [pscustomobject]@{ Text = $Text; Usage = $null; CostUsd = $null; ModelUsage = $null }
+    }
+    $text = ''
+    if ($parsed.PSObject.Properties['result'] -and $null -ne $parsed.result) { $text = [string]$parsed.result }
+    [pscustomobject]@{
+        Text       = $text
+        Usage      = $parsed.usage
+        CostUsd    = $parsed.total_cost_usd
+        ModelUsage = $parsed.modelUsage
+    }
+}
+
+function Get-UsageNumber($Usage, [string]$Name) {
+    if (-not $Usage -or -not $Usage.PSObject.Properties[$Name]) { return [long]0 }
+    $value = $Usage.$Name
+    if ($null -eq $value) { return [long]0 }
+    try { return [long]$value } catch { return [long]0 }
+}
+
+function Add-ClaudeUsage($Parsed, [string]$Label) {
+    # One `usage` line per invocation, and a running per-attempt total that
+    # Start-TaskLog resets. Token counts are what OpenRouter bills; the CLI's
+    # own cost estimate is logged separately because a preset can carry a
+    # provider price the first-party table does not know.
+    if (-not $Parsed -or -not $Parsed.Usage) { return }
+    $usage = $Parsed.Usage
+    $input = Get-UsageNumber $usage 'input_tokens'
+    $cacheRead = Get-UsageNumber $usage 'cache_read_input_tokens'
+    $cacheWrite = Get-UsageNumber $usage 'cache_creation_input_tokens'
+    $output = Get-UsageNumber $usage 'output_tokens'
+    $thinking = 0
+    if ($usage.PSObject.Properties['output_tokens_details'] -and $usage.output_tokens_details) {
+        $thinking = Get-UsageNumber $usage.output_tokens_details 'thinking_tokens'
+    }
+    $cost = 0.0
+    if ($null -ne $Parsed.CostUsd) { try { $cost = [double]$Parsed.CostUsd } catch { } }
+    if (-not $script:UsageTotals) {
+        $script:UsageTotals = [ordered]@{
+            calls = 0; input = [long]0; cache_read = [long]0; cache_write = [long]0
+            output = [long]0; thinking = [long]0; cost = 0.0
+        }
+    }
+    $script:UsageTotals.calls = $script:UsageTotals.calls + 1
+    $script:UsageTotals.input = $script:UsageTotals.input + $input
+    $script:UsageTotals.cache_read = $script:UsageTotals.cache_read + $cacheRead
+    $script:UsageTotals.cache_write = $script:UsageTotals.cache_write + $cacheWrite
+    $script:UsageTotals.output = $script:UsageTotals.output + $output
+    $script:UsageTotals.thinking = $script:UsageTotals.thinking + $thinking
+    $script:UsageTotals.cost = $script:UsageTotals.cost + $cost
+    # Invariant culture keeps the decimal point a dot, so queue-usage.ps1 can
+    # parse the line on any machine culture.
+    Write-RunnerLog ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture,
+            "usage {0}: in={1} cache_read={2} cache_write={3} out={4} thinking={5} cli_cost_usd={6:F6}",
+            $Label, $input, $cacheRead, $cacheWrite, $output, $thinking, $cost)) 'runner' 'usage'
+}
+
+function Format-UsageTotal($Totals) {
+    if (-not $Totals -or $Totals.calls -le 0) { return '' }
+    [string]::Format([System.Globalization.CultureInfo]::InvariantCulture,
+        "usage total: calls={0} in={1} cache_read={2} cache_write={3} out={4} thinking={5} cli_cost_usd={6:F6}",
+        $Totals.calls, $Totals.input, $Totals.cache_read, $Totals.cache_write,
+        $Totals.output, $Totals.thinking, $Totals.cost)
+}
+
+function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0, [string]$PermissionMode = 'acceptEdits', [string[]]$DisallowedTools = @(), [string]$Agent = '', [string]$Label = 'architect') {
     if (-not $script:ClaudePath) { $script:ClaudePath = Get-ClaudePath }
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $script:ClaudePath
-    foreach ($arg in @('-p', $Brief, '--permission-mode', $PermissionMode)) {
+    foreach ($arg in @('-p', $Brief, '--output-format', 'json', '--permission-mode', $PermissionMode)) {
         $psi.ArgumentList.Add($arg)
     }
     if ($Agent) {
@@ -1704,13 +1783,18 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
         # holds cannot hang the lane; the partial text is kept.
         $stdoutText = Get-BoundedReadResult $stdout $proc.StandardOutput 10
         $stderrText = Get-BoundedReadResult $stderr $proc.StandardError 10
+        $parsed = ConvertFrom-ClaudeOutput $stdoutText
+        Add-ClaudeUsage $parsed $Label
 
         return [pscustomobject]@{
-            TimedOut = $timedOut
-            Reason   = $reason
-            ExitCode = $proc.ExitCode
-            Stdout   = $stdoutText
-            Stderr   = $stderrText
+            TimedOut   = $timedOut
+            Reason     = $reason
+            ExitCode   = $proc.ExitCode
+            Stdout     = $parsed.Text
+            Stderr     = $stderrText
+            Usage      = $parsed.Usage
+            CostUsd    = $parsed.CostUsd
+            ModelUsage = $parsed.ModelUsage
         }
     } finally {
         # Closing the last job handle kills any descendant still in the job.
@@ -3009,7 +3093,7 @@ function Invoke-TriageTask([string]$TaskId) {
         'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
         'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
     )
-    $result = Invoke-Claude $brief $timeout '' 0 'acceptEdits' $denied 'task-architect'
+    $result = Invoke-Claude $brief $timeout '' 0 'acceptEdits' $denied 'task-architect' 'triage'
     Add-TriageOutputToLog $logPath $result
     if ($result.TimedOut) {
         Register-InvalidTriageVerdict $TaskId ('triage timed out after {0} minutes' -f $timeout) $logPath
@@ -3851,7 +3935,7 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
         return [pscustomobject]@{ Ok = $false; Reason = 'conflict-repair brief is not the task-architect delivery-repair brief' }
     }
     $denied = @(Get-ConflictRepairDeniedTools)
-    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-architect'
+    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-architect' 'repair'
     Write-ProcessOutput $result
     Write-Tail $result.Stdout
     if ($result.TimedOut) {
@@ -3970,6 +4054,29 @@ function Get-CommitRewriteKey([string]$Commit) {
     ([string]$line).Trim()
 }
 
+# The subject a commit keeps across a cherry-pick replay. A replay rewrites the
+# parent set, so the amend key cannot match; the runner's replay verification
+# compares subjects, so a local-only commit with the same subject is the
+# replayed counterpart of a remote-only one.
+function Get-CommitSubject([string]$Commit) {
+    if (-not $Commit) { return '' }
+    $line = @(& git -C $script:RepoRoot show -s --format='%s' $Commit 2>$null | Select-Object -First 1)
+    ([string]$line).Trim()
+}
+
+# Remote commits whose patch already landed on origin/main. A replay
+# cherry-picks such a commit empty and drops it, so it is upstream work, not
+# work the local branch would drop. `git cherry` prints '-' for an
+# upstream-equivalent commit and '+' otherwise.
+function Get-UpstreamEquivalentCommits([string]$Tip) {
+    if (-not $Tip) { return @() }
+    $output = @(& git -C $script:RepoRoot cherry origin/main $Tip 2>$null)
+    @($output | ForEach-Object {
+        $line = ([string]$_).Trim()
+        if ($line -match '^- ([0-9a-f]{7,64})$') { $Matches[1] }
+    })
+}
+
 # Classify a rejected delivery push against the fetched origin/<branch>.
 # `amended` means every remote-only commit has a local counterpart with the
 # same parents and subject (the signature of a reviewed tip rewritten after the
@@ -4003,9 +4110,25 @@ function Get-DeliveryPushState([string]$Branch) {
     # An unreadable signature is not a match: fail closed.
     $unmatched = @($remoteKeys | Where-Object { -not $_ -or ($localKeys -notcontains $_) })
     $kind = if ($remoteOnly.Count -gt 0 -and $unmatched.Count -eq 0) { 'amended' } else { 'diverged' }
+    $unreplayed = @()
+    if ($kind -eq 'diverged' -and $remoteOnly.Count -gt 0 -and $localOnly.Count -gt 0) {
+        # A cherry-pick replay changes every parent, so the amend key cannot
+        # match. Account for each remote-only commit by subject (the identity
+        # the replay verification uses) or as an upstream-equivalent patch the
+        # replay drops as an empty pick.
+        $localSubjects = @($localOnly | ForEach-Object { Get-CommitSubject ([string]$_) } | Where-Object { $_ })
+        $upstream = @(Get-UpstreamEquivalentCommits $remoteTip)
+        $unreplayed = @($remoteOnly | Where-Object {
+            $sha = [string]$_
+            $subject = Get-CommitSubject $sha
+            (-not $subject -or ($localSubjects -notcontains $subject)) -and ($upstream -notcontains $sha)
+        })
+        if ($unreplayed.Count -eq 0) { $kind = 'replayed' }
+    }
     [pscustomobject]@{
         Kind = $kind; LocalTip = $localTip; RemoteTip = $remoteTip
         LocalOnly = $localOnly; RemoteOnly = $remoteOnly; Unmatched = $unmatched
+        Unreplayed = $unreplayed
     }
 }
 
@@ -4140,6 +4263,31 @@ function Sync-DeliveryBranch([string]$Branch) {
             $replay = Invoke-AmendedTipReplay $Branch $state
             if ($replay.Ok) { return [pscustomobject]@{ Ok = $true; Detail = $replay.Detail } }
             return [pscustomobject]@{ Ok = $false; Message = $replay.Message }
+        }
+        'replayed' {
+            # The local tip is a replay of the remote tip: its reviewed
+            # commits already carry every remote-only subject. Re-replaying
+            # would duplicate the conflict resolution, so replace the remote
+            # tip with the replay under an explicit lease after confirming the
+            # replay still carries the reviewed subjects.
+            $commits = @(& git -C $script:RepoRoot rev-list "origin/main..$($state.LocalTip)" 2>$null | Where-Object { $_ })
+            if ($commits.Count -eq 0) {
+                return [pscustomobject]@{ Ok = $false; Message = ("the replayed tip {0} has no commits over origin/main" -f $state.LocalTip) }
+            }
+            $reviewedSubjects = @(Get-BranchCommitSubjects ([string]$state.RemoteTip))
+            $replayedSubjects = @(Get-BranchCommitSubjects ([string]$state.LocalTip))
+            $missing = @(Get-MissingReplaySubjects -Reviewed $reviewedSubjects -Replayed $replayedSubjects)
+            if ($missing.Count -gt 0) {
+                return [pscustomobject]@{ Ok = $false; Message = ('the replayed tip drops reviewed commits: {0}' -f ($missing -join '; ')) }
+            }
+            $push = Push-BranchWithLease $Branch ([string]$state.RemoteTip)
+            if (-not $push.Ok) {
+                return [pscustomobject]@{ Ok = $false; Message = ('push failed (lease {0}): {1}' -f $state.RemoteTip, $push.Error) }
+            }
+            return [pscustomobject]@{
+                Ok = $true
+                Detail = ("pushed the replayed reviewed commits and replaced the remote tip {0}" -f $state.RemoteTip.Substring(0, [Math]::Min(12, $state.RemoteTip.Length)))
+            }
         }
         default {
             $remote = @($state.RemoteOnly | ForEach-Object { ([string]$_).Substring(0, [Math]::Min(12, ([string]$_).Length)) })
@@ -4324,7 +4472,7 @@ function Invoke-ArchitectPrFollowUp([string]$TaskId, [string]$PrNumber) {
     $timeout = [Math]::Min((Get-StageTimeout $queue), 10)
     $brief = Build-ArchitectPrFollowUpBrief $task $PrNumber
     $denied = @(Get-PrFollowUpDeniedTools)
-    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-architect'
+    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-architect' 'pr-followup'
     Write-ProcessOutput $result
     Write-Tail $result.Stdout
     if ($result.TimedOut) {
@@ -5138,6 +5286,8 @@ function Write-CompletionSummary([string]$TaskId, $StartedAt) {
                 try { $runtimeSpan = [DateTime]::UtcNow - (Get-ProgressTime $entries[$claimedIndex]) } catch { }
             }
         }
+        $usageTotal = Format-UsageTotal $script:UsageTotals
+        if ($usageTotal) { Write-RunnerLog $usageTotal 'runner' 'usage-total' }
         Write-RunnerLog $summary.Text 'runner' 'summary'
         Write-RunnerLog ('total elapsed {0}' -f (Format-TimeSpan $runtimeSpan)) 'runner' 'total'
         $prNumber = if ($task.pr) { ([string]$task.pr -replace '^.*/', '').Trim() } else { '' }
@@ -6239,6 +6389,50 @@ function Invoke-RepairSelfTests {
         Assert-RpEqual $behindLocal $aheadTip 'delivery-behind' 'the local branch matches the remote tip'
         Write-Host 'PASS delivery-behind'
 
+        # A conflict-repair replay rewrites every parent, so the amend key
+        # cannot match. The delivery recognizes the replayed reviewed commits
+        # and replaces the remote tip under a lease instead of refusing as a
+        # divergence. A reviewed commit whose patch already landed upstream is
+        # an empty pick the replay drops, so it is not work the replay lost.
+        & git -C $repo checkout -q -B fix/replay origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'git checkout -B fix/replay failed'
+        New-RpCommit $repo 'replay-fixture.txt' 'fixture' 'replay fixture change'
+        New-RpCommit $repo 'replay-impl.txt' 'impl' 'replay implementation change'
+        New-RpCommit $repo 'replay-equiv.txt' 'shared' 'replay equivalent change'
+        & git -C $repo push --quiet -u origin fix/replay
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'git push fix/replay failed'
+        $replayPushedTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+
+        # Advance main and land the equivalent patch there under another subject.
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B main origin/main
+        New-RpCommit $other 'main-replay.txt' 'main' 'replay main advance'
+        New-RpCommit $other 'replay-equiv.txt' 'shared' 'upstream equivalent replay (#10)'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'git push main failed'
+        & git -C $repo fetch --quiet origin
+
+        # Replay the unique reviewed commits onto the advanced main; the
+        # equivalent commit is an empty pick and is dropped, as the conflict
+        # repair does.
+        & git -C $repo checkout -q -B fix/replay origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'git checkout -B fix/replay origin/main failed'
+        & git -C $repo -c user.name=test -c user.email=test@example.com cherry-pick "$replayPushedTip~2" "$replayPushedTip~1" 2>&1 | Out-Null
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'the unique reviewed commits replay'
+        $replayTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpTrue ($replayTip -ne $replayPushedTip) 'delivery-replay' 'the replay changes the tip'
+
+        $replayState = Get-DeliveryPushState 'fix/replay'
+        Assert-RpEqual $replayState.Kind 'replayed' 'delivery-replay' 'the replayed reviewed commits are not a divergence'
+        Assert-RpEqual $replayState.RemoteTip $replayPushedTip 'delivery-replay' 'the lease is the fetched remote tip'
+        $replaySync = Sync-DeliveryBranch 'fix/replay'
+        Assert-RpTrue ([bool]$replaySync.Ok) 'delivery-replay' ("the replayed tip is delivered (reason: {0})" -f $replaySync.Message)
+        $replayRemote = ((& git -C $repo rev-parse origin/fix/replay) | Select-Object -First 1).Trim()
+        Assert-RpEqual $replayRemote $replayTip 'delivery-replay' 'the replayed tip replaces the remote tip'
+        $replayContent = @(& git -C $repo show 'origin/fix/replay:replay-impl.txt' 2>$null)
+        Assert-RpTrue (($replayContent -join "`n") -match 'impl') 'delivery-replay' 'the replayed implementation content survives'
+        Write-Host 'PASS delivery-replay'
+
         # A reviewed commit whose patch already landed upstream is not a
         # reviewed subject: the replay cherry-picks it empty and drops it, so
         # listing subjects by ancestry alone reports it missing after a
@@ -6564,6 +6758,33 @@ function Invoke-ToolingSelfTests {
     $empty = Get-AttemptSummary @()
     Assert-TlEqual $empty.Text 'setup - | fixture - | coder - | review - | delivery - | coder-events 0/7' 'attempt-summary' 'an empty attempt prints dashes'
     Write-Host 'PASS attempt-summary'
+
+    # --- claude-output ------------------------------------------------------
+    $parsed = ConvertFrom-ClaudeOutput '{"type":"result","subtype":"success","result":"hello","usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":5,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}},"total_cost_usd":0.25}'
+    Assert-TlEqual $parsed.Text 'hello' 'claude-output' 'the result text is unwrapped'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage 'input_tokens') 10 'claude-output' 'input tokens are read'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage 'cache_read_input_tokens') 5 'claude-output' 'cache reads are read'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage 'cache_creation_input_tokens') 2 'claude-output' 'cache writes are read'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage 'output_tokens') 3 'claude-output' 'output tokens are read'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage.output_tokens_details 'thinking_tokens') 1 'claude-output' 'thinking tokens are read'
+    Assert-TlTrue ([Math]::Abs([double]$parsed.CostUsd - 0.25) -lt 1e-9) 'claude-output' 'the CLI cost estimate is carried'
+    $plain = ConvertFrom-ClaudeOutput 'plain agent text'
+    Assert-TlEqual $plain.Text 'plain agent text' 'claude-output' 'non-JSON stdout is the text'
+    Assert-TlTrue ($null -eq $plain.Usage) 'claude-output' 'non-JSON stdout has no usage'
+    $partial = ConvertFrom-ClaudeOutput '{"type":"result","result":"cut'
+    Assert-TlEqual $partial.Text '{"type":"result","result":"cut' 'claude-output' 'partial JSON falls back to raw text'
+    Assert-TlTrue ($null -eq $partial.Usage) 'claude-output' 'partial JSON has no usage'
+    $script:UsageTotals = $null
+    Add-ClaudeUsage $parsed 'test'
+    Add-ClaudeUsage $parsed 'test'
+    Assert-TlEqual $script:UsageTotals.calls 2 'claude-usage' 'both invocations are counted'
+    Assert-TlEqual $script:UsageTotals.input 20 'claude-usage' 'input tokens accumulate'
+    Assert-TlEqual $script:UsageTotals.output 6 'claude-usage' 'output tokens accumulate'
+    Assert-TlEqual $script:UsageTotals.thinking 2 'claude-usage' 'thinking tokens accumulate'
+    Assert-TlTrue ((Format-UsageTotal $script:UsageTotals) -like 'usage total: calls=2*') 'claude-usage' 'the total line is formatted'
+    $script:UsageTotals = $null
+    Assert-TlEqual (Format-UsageTotal $script:UsageTotals) '' 'claude-usage' 'no invocations emit no total'
+    Write-Host 'PASS claude-usage'
 
     # --- task-boundary ------------------------------------------------------
     $begin = Format-TaskBoundary 'begin' '0-perf-mock' 1 'delivery, stage pr_open'
@@ -7585,7 +7806,7 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ([string]$substantiveRoute.Refusal -like 'substantive*') 'followup-repair-route' 'the substantive refusal is returned'
 
     $parsedSub = ConvertFrom-PrFollowUpVerdict '{"action":"repair","reason":"r","substantive":false}'
-    Assert-TlTrue ($parsedSub.PSObject.Properties['Substantive']) 'followup-repair-route' 'the follow-up verdict carries the substantive member'
+    Assert-TlTrue ($null -ne $parsedSub.PSObject.Properties['Substantive']) 'followup-repair-route' 'the follow-up verdict carries the substantive member'
     Assert-TlTrue ($false -eq [bool]$parsedSub.Substantive) 'followup-repair-route' 'a JSON false substantive parses'
     $parsedYes = ConvertFrom-PrFollowUpVerdict '{"action":"repair","reason":"r","substantive":"yes"}'
     Assert-TlTrue ([bool]$parsedYes.Substantive) 'followup-repair-route' 'the yes spelling parses true'
