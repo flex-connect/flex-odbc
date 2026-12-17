@@ -316,7 +316,11 @@ run does not re-chase them.
   total size is bounded by the 64 MiB gRPC decode limit
   (`sdk/src/ipc/grpc.rs:45,92-94`), which also bounds a sidecar that ignores
   `max_rows`; `validate_static_page` checks row/first-row/has_more consistency,
-  not a row count (`result_set.rs:575-611`).
+  not a row count (`result_set.rs:575-611`). A finished cursor (`Cursor::finish`
+  at `SQL_NO_DATA`, the row limit, or the page end with `has_more = false`)
+  releases the page rows and `read_state` (including the encoded cell) while
+  keeping the exhausted flag, counters, and page metadata, so a fetch after the
+  end stays `SQL_NO_DATA` (`result_set.rs`).
 - **Diagnostics ring.** 16 records (`sdk/src/odbc/diag.rs:14`), replaced by `set`
   per operation; messages are host-formatted or one server message per reply, so
   the retained size is bounded by the reply cap.

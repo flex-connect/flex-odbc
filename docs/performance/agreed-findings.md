@@ -308,6 +308,13 @@ scope, and the governing ADR/contract constraint.
 - **Constraint:** ADR 0002 (bounded IPC); the message stays under
   `MAX_MESSAGE_SIZE` (`sdk/src/ipc/grpc.rs:45`). A wide-table page (P9) must
   confirm the byte bound before a byte budget is added.
+- **Resolved (2026-12-17, `10-wire-evolution`):** the P9 LOB/wide phase
+  (200 KB `LONGVARCHAR` rows, at least 600 rows) confirms a 500-row page
+  exceeds the 64 MiB decode bound. Every page-carrying request now carries
+  `max_bytes` (the host sends a 4 MiB budget), and the sidecar stops at the
+  row or byte bound and always returns at least one row. The measured run is
+  `target/perf/g2-page-bytes-after.json`: `mock.lob.getdata.page` streams, and
+  every pre-existing `mock.scan.*` p95 stays within the 50 % tolerance.
 
 ### P7 — The scan phases are not iteration samples and mix two statistics (medium)
 
