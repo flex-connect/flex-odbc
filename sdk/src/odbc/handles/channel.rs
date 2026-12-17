@@ -32,6 +32,17 @@ pub(super) enum Reopen {
     Closed,
 }
 
+/// The slot a notification-only request reserved on the channel.
+pub(super) enum Reservation {
+    /// The channel is open and the in-flight slot is held.
+    Acquired(Arc<Sidecar>),
+    /// No session exists: host-only, or idle-closed after its server session
+    /// ended with the channel.
+    NoSession,
+    /// A transport failure, free, or shutdown terminated the channel.
+    Dead,
+}
+
 /// A reserved in-flight slot on the channel.
 ///
 /// Dropping it records the request's completion so the idle clock restarts and
@@ -128,6 +139,27 @@ impl Channel {
             self.changed.notify_all();
         }
         self.ensure_thread();
+    }
+
+    /// Reserve an in-flight slot for a notification-only teardown frame.
+    ///
+    /// Unlike [`Channel::reserve`], this reports why no slot was available, so
+    /// the caller can tell a channel with no session (nothing to notify) from
+    /// one a transport failure or shutdown ended (a real failure).
+    pub(super) fn reserve_notice(&self) -> Reservation {
+        let mut data = self.data();
+        let sidecar = match &data.state {
+            ChannelState::Open(sidecar) => Some(Arc::clone(sidecar)),
+            _ => None,
+        };
+        if let Some(sidecar) = sidecar {
+            data.in_flight += 1;
+            return Reservation::Acquired(sidecar);
+        }
+        match &data.state {
+            ChannelState::Dead => Reservation::Dead,
+            _ => Reservation::NoSession,
+        }
     }
 
     /// Reserve an in-flight slot on the open channel, without reopening.

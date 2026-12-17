@@ -200,7 +200,6 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
 /// fatal and drops the page, so a page of up to 64 MiB is not held until the
 /// statement is freed, disconnected, or re-executed. `is_server_failure` is the
 /// wrong predicate: it is also true for the retryable variants.
-#[allow(dead_code)]
 fn retains_result_after_release_failure(error: &crate::error::IpcError) -> bool {
     error.transport_applied_fate()
 }

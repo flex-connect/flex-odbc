@@ -285,7 +285,7 @@ impl Sidecar {
         body: request::Body,
         deadline: Option<Instant>,
     ) -> Result<response::Body, IpcError> {
-        let in_flight = InFlight::from_body(request_id, &body, remaining(deadline));
+        let in_flight = InFlight::from_body(request_id, &body, deadline);
         self.request_as(request_id, body, deadline, in_flight)
     }
 
@@ -309,9 +309,14 @@ impl Sidecar {
 
         // Hold the round-trip slot, never the environment's sidecar lock. A
         // deadline bounds the wait, so a call queued behind another request's
-        // round trip cannot outlive the operation's own timeout.
+        // round trip cannot outlive the operation's own timeout. The budget is
+        // the time left at this entry, so a timeout diagnostic names a
+        // meaningful period instead of zero.
+        let budget = deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_default();
         let _slot = match deadline {
-            Some(deadline) => self.session.acquire_until(deadline)?,
+            Some(deadline) => self.session.acquire_until(deadline, budget)?,
             None => self.session.request_slot(),
         };
         // The slot is ours: the request is no longer queued for cancellation.
@@ -363,7 +368,7 @@ impl Sidecar {
             return Err(IpcError::Closed);
         }
 
-        let response = match self.session.wait_until(&receiver, deadline) {
+        let response = match self.session.wait_until(&receiver, deadline, budget) {
             Ok(response) => response,
             Err(error) => {
                 self.session.remove_waiter(request_id);
@@ -493,7 +498,7 @@ impl Sidecar {
             refresh_id,
             refresh_body,
             deadline,
-            internal_in_flight(refresh_id, connection_id, remaining(deadline)),
+            internal_in_flight(refresh_id, connection_id, deadline),
         ) {
             Ok(reply) => classify_refresh_reply(reply),
             Err(error) => {
@@ -522,7 +527,7 @@ impl Sidecar {
                     retry_id,
                     body.clone(),
                     deadline,
-                    internal_in_flight(retry_id, connection_id, remaining(deadline)),
+                    internal_in_flight(retry_id, connection_id, deadline),
                 ) {
                     Ok(reply) => Ok(reply),
                     Err(error) => {
@@ -580,13 +585,19 @@ impl Sidecar {
     ///
     /// Called while the caller holds the round-trip slot, so the notices keep
     /// their place ahead of the caller's own frame. A failed write drops the
-    /// notice: its caller already returned `NotifyOutcome::Deferred`.
+    /// notice: its caller already returned `NotifyOutcome::Deferred` and the
+    /// application cannot see the failure, so it is logged to stderr (recorded
+    /// in `docs/deferred.md`).
     fn flush_deferred(&self) {
         loop {
             let Some(notice) = lock(&self.deferred).pop_front() else {
                 return;
             };
-            if self.transport.write(notice, None).is_err() {
+            let request_id = notice.request_id;
+            if let Err(error) = self.transport.write(notice, None) {
+                eprintln!(
+                    "flex-odbc: the deferred teardown notice for request {request_id} failed: {error}"
+                );
                 return;
             }
         }
@@ -616,7 +627,10 @@ impl Sidecar {
             self.session.remove_waiter(request_id);
             return NotifyOutcome::Failed(IpcError::Closed);
         }
-        let response = match self.session.wait_until(&receiver, deadline) {
+        let budget = deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_default();
+        let response = match self.session.wait_until(&receiver, deadline, budget) {
             Ok(response) => response,
             Err(error) => {
                 self.session.remove_waiter(request_id);
@@ -676,11 +690,15 @@ impl Sidecar {
 
     /// Write one `CancelRequest` and wait for its acknowledgement under the
     /// deadline of the operation it targets.
+    ///
+    /// `deadline` is the target operation's absolute instant; the remaining
+    /// duration for the acknowledgement is computed here, when the cancel
+    /// runs, so a cancel issued late in the target's life cannot outlive it.
     fn send_cancel(
         &self,
         request_id: u64,
         target_request_id: u64,
-        deadline: Option<Duration>,
+        deadline: Option<Instant>,
     ) -> CancelOutcome {
         if self.session.is_dead() {
             return CancelOutcome::Transport;
@@ -697,13 +715,13 @@ impl Sidecar {
             self.session.remove_waiter(request_id);
             return CancelOutcome::Transport;
         }
-        let absolute = deadline.map(|duration| Instant::now() + duration);
-        if self.transport.write(request, absolute).is_err() {
+        let remaining = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        if self.transport.write(request, deadline).is_err() {
             self.session.remove_waiter(request_id);
             return CancelOutcome::Transport;
         }
 
-        let result = self.session.wait(&receiver, deadline);
+        let result = self.session.wait(&receiver, remaining);
         if result.is_err() {
             self.session.remove_waiter(request_id);
             if matches!(result, Err(IpcError::Timeout { .. } | IpcError::Closed)) {
@@ -899,14 +917,9 @@ fn operation_succeeded(operation: &OperationResponse) -> bool {
     ) || (operation.status == 0 && operation.success)
 }
 
-/// The time left before `deadline`, or `None` for no deadline.
-fn remaining(deadline: Option<Instant>) -> Option<Duration> {
-    deadline.map(|instant| instant.saturating_duration_since(Instant::now()))
-}
-
 /// The in-flight record for an internal refresh or retry frame: a connection
 /// cancel still targets it, but a statement cancel stays advisory.
-fn internal_in_flight(request_id: u64, connection_id: u64, deadline: Option<Duration>) -> InFlight {
+fn internal_in_flight(request_id: u64, connection_id: u64, deadline: Option<Instant>) -> InFlight {
     InFlight {
         request_id,
         connection_id: Some(connection_id),
@@ -1445,7 +1458,7 @@ mod tests {
             request_id: 1,
             connection_id: Some(7),
             statement_id: None,
-            deadline: Some(Duration::from_millis(20)),
+            deadline: Some(Instant::now() + Duration::from_millis(20)),
         });
 
         let outcome = sidecar.cancel(2, CancelTarget::Connection(7));
@@ -1473,7 +1486,7 @@ mod tests {
             request_id: 41,
             connection_id: Some(7),
             statement_id: Some(9),
-            deadline: Some(Duration::from_millis(20)),
+            deadline: Some(Instant::now() + Duration::from_millis(20)),
         });
 
         let outcome = sidecar.cancel(
@@ -1515,7 +1528,7 @@ mod tests {
             request_id: 41,
             connection_id: Some(7),
             statement_id: Some(9),
-            deadline: Some(Duration::from_millis(20)),
+            deadline: Some(Instant::now() + Duration::from_millis(20)),
         });
 
         let _slot = sidecar

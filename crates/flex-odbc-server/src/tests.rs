@@ -566,9 +566,25 @@ fn cancel_wins_and_the_original_call_reports_hy008() {
                 .expect("the second data request answers");
             assert_eq!(operation(&while_gated).sql_state, "HY010");
 
-            let later = call(&mut client, alloc_env(4), Some(TOKEN))
-                .await
-                .expect("the session stays usable");
+            // Releasing the gate only lets the blocked handler resume; its
+            // data-slot guard drops a moment later. Poll a bounded data request
+            // until the slot is free instead of racing the guard drop, which
+            // can answer HY010 under load.
+            let later = tokio::time::timeout(WAIT, async {
+                let mut request_id = 4;
+                loop {
+                    let reply = call(&mut client, alloc_env(request_id), Some(TOKEN))
+                        .await
+                        .expect("alloc_env answers");
+                    if operation(&reply).success {
+                        break reply;
+                    }
+                    request_id += 1;
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the session stays usable");
             assert!(operation(&later).success);
 
             drop(client);

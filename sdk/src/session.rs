@@ -52,9 +52,10 @@ pub(crate) struct InFlight {
     pub(crate) request_id: u64,
     pub(crate) connection_id: Option<u64>,
     pub(crate) statement_id: Option<u64>,
-    /// The deadline this request waits under. A cancel acknowledgement of this
-    /// request waits under the same deadline.
-    pub(crate) deadline: Option<Duration>,
+    /// The absolute instant this request waits under. A cancel acknowledgement
+    /// of this request waits under the same instant, so its remaining duration
+    /// is computed when the cancel runs, not when the request was queued.
+    pub(crate) deadline: Option<Instant>,
 }
 
 impl InFlight {
@@ -62,7 +63,7 @@ impl InFlight {
     pub(crate) fn from_body(
         request_id: u64,
         body: &request::Body,
-        deadline: Option<Duration>,
+        deadline: Option<Instant>,
     ) -> Self {
         let (connection_id, statement_id) = match body {
             request::Body::Connect(request) => (Some(request.connection_id), None),
@@ -267,7 +268,7 @@ pub(crate) enum CancelPlan {
     /// Write a `CancelRequest` for this request id under its deadline.
     Send {
         target_request_id: u64,
-        deadline: Option<Duration>,
+        deadline: Option<Instant>,
     },
 }
 
@@ -336,7 +337,15 @@ impl Slot {
     }
 
     /// Wait in ticket order until the slot is free or `deadline` passes.
-    fn acquire_until(&self, deadline: Instant) -> Result<SlotGuard<'_>, IpcError> {
+    ///
+    /// `budget` is the time left when this bounded wait starts, reported in the
+    /// expiry's timeout diagnostic. It is not recomputed at expiry, so the
+    /// message names the wait the caller entered rather than the leftover.
+    fn acquire_until(
+        &self,
+        deadline: Instant,
+        budget: Duration,
+    ) -> Result<SlotGuard<'_>, IpcError> {
         let mut state = lock(&self.state);
         let ticket = self.push_ticket(&mut state);
         loop {
@@ -345,7 +354,7 @@ impl Slot {
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(self.abandon(&mut state, ticket));
+                return Err(self.abandon(&mut state, ticket, budget));
             }
             let (next, timed_out) = self
                 .available
@@ -356,7 +365,7 @@ impl Slot {
                 if self.claim(&mut state, ticket) {
                     return Ok(SlotGuard { slot: self });
                 }
-                return Err(self.abandon(&mut state, ticket));
+                return Err(self.abandon(&mut state, ticket, budget));
             }
         }
     }
@@ -390,10 +399,15 @@ impl Slot {
     }
 
     /// Drop `ticket` from the queue and report the expired deadline.
-    fn abandon(&self, state: &mut SlotState, ticket: u64) -> IpcError {
+    ///
+    /// `budget` is the time left when the bounded wait started, so the timeout
+    /// diagnostic reports a meaningful period instead of zero.
+    fn abandon(&self, state: &mut SlotState, ticket: u64, budget: Duration) -> IpcError {
         state.waiters.retain(|waiting| *waiting != ticket);
         self.available.notify_all();
-        IpcError::Timeout { deadline_ms: 0 }
+        IpcError::Timeout {
+            deadline_ms: u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
+        }
     }
 }
 
@@ -467,10 +481,17 @@ impl Session {
     ///
     /// `deadline` is the absolute instant computed once at the operation's
     /// entry, so a call queued behind another request's round trip cannot wait
-    /// past the operation's own timeout. Expiry reports `IpcError::Timeout` so
-    /// the entrypoint maps it to the operation's timeout SQLSTATE.
-    pub(crate) fn acquire_until(&self, deadline: Instant) -> Result<SlotGuard<'_>, IpcError> {
-        self.slot.acquire_until(deadline)
+    /// past the operation's own timeout. `budget` is the time left when the
+    /// operation entered this wait, reported by an expiry so the diagnostic
+    /// names the configured period rather than zero. Expiry reports
+    /// `IpcError::Timeout` so the entrypoint maps it to the operation's timeout
+    /// SQLSTATE.
+    pub(crate) fn acquire_until(
+        &self,
+        deadline: Instant,
+        budget: Duration,
+    ) -> Result<SlotGuard<'_>, IpcError> {
+        self.slot.acquire_until(deadline, budget)
     }
 
     /// Take the data round-trip slot without waiting.
@@ -566,10 +587,15 @@ impl Session {
     /// Wait for the reader thread to route this request's response under an
     /// absolute deadline computed once at the operation's entry; `None` waits
     /// without a deadline.
+    ///
+    /// `budget` is the time left when the operation entered this wait, reported
+    /// by an expiry so the diagnostic names the configured period rather than
+    /// zero.
     pub(crate) fn wait_until(
         &self,
         receiver: &Receiver<Result<Response, IpcError>>,
         deadline: Option<Instant>,
+        budget: Duration,
     ) -> Result<Response, IpcError> {
         let Some(deadline) = deadline else {
             return receiver.recv().unwrap_or(Err(IpcError::Closed));
@@ -578,7 +604,7 @@ impl Session {
         match receiver.recv_timeout(remaining) {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => Err(IpcError::Timeout {
-                deadline_ms: u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+                deadline_ms: u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
             }),
             Err(RecvTimeoutError::Disconnected) => Err(IpcError::Closed),
         }
@@ -1075,10 +1101,19 @@ mod tests {
 
         let started = Instant::now();
         let error = session
-            .acquire_until(Instant::now() + Duration::from_millis(50))
+            .acquire_until(
+                Instant::now() + Duration::from_millis(50),
+                Duration::from_millis(50),
+            )
             .expect_err("a held slot must expire the caller's deadline");
 
-        assert!(matches!(error, IpcError::Timeout { .. }));
+        match error {
+            IpcError::Timeout { deadline_ms } => assert!(
+                (49..=50).contains(&deadline_ms),
+                "the timeout reports the wait's budget, not zero: {deadline_ms}"
+            ),
+            other => panic!("expected a timeout, got {other:?}"),
+        }
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "the bounded slot wait took {:?}",
@@ -1108,10 +1143,20 @@ mod tests {
 
         let started = Instant::now();
         let error = session
-            .wait_until(&receiver, Some(Instant::now() + Duration::from_millis(50)))
+            .wait_until(
+                &receiver,
+                Some(Instant::now() + Duration::from_millis(50)),
+                Duration::from_millis(50),
+            )
             .expect_err("an unanswered request must expire");
 
-        assert!(matches!(error, IpcError::Timeout { .. }));
+        match error {
+            IpcError::Timeout { deadline_ms } => assert!(
+                (49..=50).contains(&deadline_ms),
+                "the timeout reports the wait's budget, not zero: {deadline_ms}"
+            ),
+            other => panic!("expected a timeout, got {other:?}"),
+        }
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "the bounded response wait took {:?}",
