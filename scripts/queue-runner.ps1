@@ -3625,13 +3625,15 @@ function Get-ConflictingPaths([string]$Branch) {
     } catch { @() }
 }
 
-# Commit subjects on the branch that origin/main does not have. A repair replay
-# preserves subjects (cherry-pick keeps the message), so these identify the
-# reviewed commits before and after a force-push.
+# Commit subjects on the branch that origin/main does not already carry, by
+# patch. A repair replay preserves subjects (cherry-pick keeps the message), so
+# these identify the reviewed commits before and after a force-push. A commit
+# whose patch already landed upstream is excluded: its replay is an empty pick
+# that drops it, so it is not a reviewed subject to preserve.
 function Get-BranchCommitSubjects([string]$Branch) {
     if (-not $Branch) { return @() }
     try {
-        $output = @(& git -C $script:RepoRoot rev-list --format=%s origin/main..$Branch 2>$null)
+        $output = @(& git -C $script:RepoRoot rev-list --cherry-pick --right-only --format=%s "origin/main...$Branch" 2>$null)
         if ($LASTEXITCODE -ne 0) { return @() }
         @($output | ForEach-Object { ([string]$_).Trim() } |
             Where-Object { $_ -and $_ -notmatch '^commit [0-9a-f]{7,64}$' })
@@ -6236,6 +6238,38 @@ function Invoke-RepairSelfTests {
         $behindLocal = ((& git -C $repo rev-parse fix/behind) | Select-Object -First 1).Trim()
         Assert-RpEqual $behindLocal $aheadTip 'delivery-behind' 'the local branch matches the remote tip'
         Write-Host 'PASS delivery-behind'
+
+        # A reviewed commit whose patch already landed upstream is not a
+        # reviewed subject: the replay cherry-picks it empty and drops it, so
+        # listing subjects by ancestry alone reports it missing after a
+        # successful replay (#743 landed upstream of the call-lifetime branch).
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/equiv origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-equivalent' 'git checkout -B fix/equiv failed'
+        New-RpCommit $repo 'equiv.txt' 'shared' 'branch equivalent change'
+        New-RpCommit $repo 'unique.txt' 'unique' 'reviewed unique change'
+        $equivTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        # Land the same patch on main as a distinct commit with a distinct subject.
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B main origin/main
+        New-RpCommit $other 'equiv.txt' 'shared' 'upstream equivalent change (#9)'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-equivalent' 'git push main failed'
+        & git -C $repo fetch --quiet origin
+
+        $equivSubjects = @(Get-BranchCommitSubjects $equivTip)
+        Assert-RpTrue ($equivSubjects -contains 'reviewed unique change') 'repair-equivalent' 'the unique reviewed subject is recorded'
+        Assert-RpTrue (-not ($equivSubjects -contains 'branch equivalent change')) 'repair-equivalent' 'an upstream-equivalent patch is not a reviewed subject'
+
+        # Replay onto origin/main keeps only the unique commit; the equivalent
+        # patch is already present, so a replay of it is an empty pick.
+        & git -C $repo checkout -q -B fix/equiv origin/main
+        & git -C $repo -c user.name=test -c user.email=test@example.com cherry-pick $equivTip 2>&1 | Out-Null
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-equivalent' 'the unique reviewed commit replays'
+        $equivReplayed = @(Get-BranchCommitSubjects 'fix/equiv')
+        $equivMissing = @(Get-MissingReplaySubjects -Reviewed $equivSubjects -Replayed $equivReplayed)
+        Assert-RpEqual $equivMissing.Count 0 'repair-equivalent' 'the upstream-equivalent patch is not reported missing'
+        Write-Host 'PASS repair-equivalent'
     } finally {
         $script:RepoRoot = $savedRoot
         if (Test-Path -LiteralPath $temp) {

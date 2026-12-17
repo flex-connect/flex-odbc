@@ -608,10 +608,13 @@ like this:
   code. A substantive conflict (spec, baseline, or protocol change) is reported
   instead of resolved;
 - the runner verifies the replay before it pushes: the range
-  `git rev-list origin/main..<branch>` must be non-empty and contain every
-  recorded subject (cherry-pick preserves subjects). A zero agent exit whose
-  branch lost a reviewed commit is treated as a failed repair, "reviewed
-  commits missing after replay";
+  `git rev-list --cherry-pick --right-only origin/main...<branch>` must be
+  non-empty and contain every recorded subject (cherry-pick preserves
+  subjects). The same patch-equivalent range records the subjects before the
+  repair, so a reviewed commit whose patch already landed upstream is not
+  required: its replay is an empty pick that drops it. A zero agent exit whose
+  branch lost a reviewed commit that is not already upstream is treated as a
+  failed repair, "reviewed commits missing after replay";
 - when the task also carries a known deterministic `checks-failed` fingerprint
   and a bounded failed-CI excerpt, and the evidence is not substantive, the
   same architect/coder pass fixes that failure: it adds exactly one fix
