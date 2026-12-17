@@ -9,13 +9,18 @@
 
 use flex_odbc::odbc::convert::types::{
     SQL_C_BINARY, SQL_C_BIT, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID,
-    SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT,
-    SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG,
-    SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR,
+    SQL_C_INTERVAL_YEAR, SQL_C_LONG, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SHORT, SQL_C_SLONG,
+    SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME,
+    SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR,
 };
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
+
+/// The descriptor-driven pseudo C types (`sql.h`); the SDK does not export
+/// them yet.
+const SQL_ARD_TYPE: SQLSMALLINT = -99;
+const SQL_APD_TYPE: SQLSMALLINT = -100;
 
 const CUSTOMER_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const NAME_QUERY: &[u8] = b"select name from customers order by customer_id\0";
@@ -102,7 +107,7 @@ fn statement_get_data() {
     // An unknown C identifier is HY003. Every reference-defined target converts,
     // so the HYC00 path is reachable only through an unknown SQL_C_DEFAULT
     // column type.
-    assert_eq!(get_data(stmt, 1, 4, 64).0, SQL_ERROR);
+    assert_eq!(get_data(stmt, 1, 9999, 64).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY003", "unknown target");
 
     // A negative buffer length is a length error, not truncation.
@@ -169,9 +174,14 @@ fn statement_get_data() {
 
     for (target, expected) in [
         (SQL_C_UTINYINT, vec![1u8]),
+        // The ODBC 2.x signed identifiers share the 3.x signed layouts
+        // (Appendix D footnote [j]).
+        (SQL_C_TINYINT, vec![1u8]),
         (SQL_C_SSHORT, 1_i16.to_le_bytes().to_vec()),
+        (SQL_C_SHORT, 1_i16.to_le_bytes().to_vec()),
         (SQL_C_USHORT, 1_u16.to_le_bytes().to_vec()),
         (SQL_C_SLONG, 1_i32.to_le_bytes().to_vec()),
+        (SQL_C_LONG, 1_i32.to_le_bytes().to_vec()),
         (SQL_C_ULONG, 1_u32.to_le_bytes().to_vec()),
         (SQL_C_SBIGINT, 1_i64.to_le_bytes().to_vec()),
         (SQL_C_UBIGINT, 1_u64.to_le_bytes().to_vec()),
@@ -500,6 +510,81 @@ fn statement_get_data() {
         free_handle(SQL_HANDLE_ENV, env),
         "free ENV after disconnect",
     );
+}
+
+/// `SQLGetData` resolves the descriptor pseudo C types: `SQL_ARD_TYPE` reads the
+/// column's ARD concise type, while `SQL_APD_TYPE` is parameter-only.
+#[test]
+fn statement_get_data_ard_type_and_apd_type() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    // SQL_ARD_TYPE resolves the column's ARD concise type; the descriptor keeps
+    // the application's original identifier (4) while the layout is SQL_C_SLONG.
+    let (return_code, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "read the implicit ARD");
+
+    // The ARD concise-type setter accepts the ODBC 2.x identifiers and stores
+    // the application's original value.
+    for target_type in [SQL_C_LONG, SQL_C_SHORT, SQL_C_TINYINT] {
+        assert_eq!(
+            set_desc_field_numeric(
+                ard,
+                1,
+                SQL_DESC_CONCISE_TYPE as SQLSMALLINT,
+                target_type as SQLLEN,
+                0,
+            ),
+            SQL_SUCCESS,
+            "set concise type {target_type}"
+        );
+        let (return_code, value) =
+            get_desc_field_numeric(ard, 1, SQL_DESC_CONCISE_TYPE as SQLSMALLINT);
+        assert_eq!(
+            (return_code, value),
+            (SQL_SUCCESS, target_type as SQLLEN),
+            "concise-type round-trip for {target_type}"
+        );
+    }
+    assert_eq!(
+        set_desc_field_numeric(
+            ard,
+            1,
+            SQL_DESC_CONCISE_TYPE as SQLSMALLINT,
+            SQL_C_LONG as SQLLEN,
+            0,
+        ),
+        SQL_SUCCESS
+    );
+    positioned(stmt, CUSTOMER_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_ARD_TYPE, 0);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 4));
+    assert_eq!(bytes, 1_i32.to_le_bytes());
+
+    // SQL_ARD_TYPE with the default concise type (SQL_C_DEFAULT) is HY003.
+    assert_eq!(
+        set_desc_field_numeric(ard, 1, SQL_DESC_CONCISE_TYPE as SQLSMALLINT, 0, 0),
+        SQL_SUCCESS
+    );
+    positioned(stmt, CUSTOMER_QUERY);
+    assert_eq!(get_data(stmt, 1, SQL_ARD_TYPE, 64).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY003", "ARD_TYPE with no concise type");
+
+    // SQL_APD_TYPE is defined for parameter data only.
+    positioned(stmt, CUSTOMER_QUERY);
+    assert_eq!(get_data(stmt, 1, SQL_APD_TYPE, 64).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY003", "APD_TYPE on column data");
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
 
 /// Execute a query through the wide entrypoint so a non-BMP literal survives;

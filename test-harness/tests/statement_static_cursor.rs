@@ -582,19 +582,20 @@ fn static_host_catalog_is_served_locally() {
     clear_report(&config);
     assert_eq!(get_type_info(stmt, SQL_ALL_TYPES), SQL_SUCCESS);
 
-    // `SQL_ALL_TYPES` orders the seven basic types starting with nvarchar.
+    // `SQL_ALL_TYPES` orders the eighteen basic types in DATA_TYPE order,
+    // starting with wvarchar.
     assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_FIRST), SQL_SUCCESS);
     let (return_code, name, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
     assert_eq!(
         (return_code, name.as_deref()),
-        (SQL_SUCCESS, Some("nvarchar"))
+        (SQL_SUCCESS, Some("wvarchar"))
     );
 
     assert_eq!(fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 4), SQL_SUCCESS);
     let (return_code, name, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
     assert_eq!(
         (return_code, name.as_deref()),
-        (SQL_SUCCESS, Some("integer"))
+        (SQL_SUCCESS, Some("bigint"))
     );
 
     assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_LAST), SQL_SUCCESS);
@@ -605,7 +606,7 @@ fn static_host_catalog_is_served_locally() {
     );
 
     // Past the end is SQL_NO_DATA, and FIRST recovers.
-    assert_eq!(fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 8), SQL_NO_DATA);
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 19), SQL_NO_DATA);
     assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_FIRST), SQL_SUCCESS);
 
     let reported = config.reported();

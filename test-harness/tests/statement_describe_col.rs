@@ -278,3 +278,59 @@ fn statement_describe_col() {
         "free ENV after disconnect",
     );
 }
+
+const CREATED_AT_QUERY: &[u8] = b"select created_at from customers order by customer_id\0";
+
+/// Under `SQL_OV_ODBC2` the datetime concise types are 9/10/11; the wire value
+/// 93 is mapped to 11 for the application.
+#[test]
+fn describe_col_under_odbc2_reports_datetime_codes() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC2 as SQLLEN),
+        SQL_SUCCESS
+    );
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    execute(stmt, CREATED_AT_QUERY);
+    let (code, name, name_length, data_type, column_size, decimal_digits, nullable) =
+        describe_col(stmt, 1, 64, false);
+    assert_eq!(
+        (code, name.as_deref(), name_length, data_type, column_size, decimal_digits, nullable),
+        (
+            SQL_SUCCESS,
+            Some("created_at"),
+            10,
+            11,
+            23,
+            3,
+            0,
+        )
+    );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(disconnect(dbc), "SQLDisconnect");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+
+    // The default SQL_OV_ODBC3 environment reports the 3.x code unchanged.
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+    execute(stmt, CREATED_AT_QUERY);
+    let (code, _, _, data_type, _, _, _) = describe_col(stmt, 1, 64, false);
+    assert_eq!((code, data_type), (SQL_SUCCESS, 93));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}

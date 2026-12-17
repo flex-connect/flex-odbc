@@ -429,7 +429,7 @@ fn host_local_catalog_pages_carry_bookmarks() {
     assert_eq!(u32::from_le_bytes(bookmark), 1);
     let (return_code, text, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(text.as_deref(), Some("nvarchar"));
+    assert_eq!(text.as_deref(), Some("wvarchar"));
 
     // SQL_FETCH_BOOKMARK positions at row 3 from the buffered page.
     let mut bookmark_cell = fixed_bookmark_cell(3);
@@ -450,7 +450,7 @@ fn host_local_catalog_pages_carry_bookmarks() {
     assert_eq!(u32::from_le_bytes(bookmark), 3);
     let (return_code, text, _) = get_data(stmt, 1, SQL_C_CHAR, 32);
     assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(text.as_deref(), Some("decimal"));
+    assert_eq!(text.as_deref(), Some("bit"));
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
