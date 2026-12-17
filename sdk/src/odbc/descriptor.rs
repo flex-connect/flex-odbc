@@ -1652,8 +1652,11 @@ impl Descriptor {
     }
 
     /// Release one column's binding. Unbinding a column that was not bound is
-    /// a no-op. `SQL_DESC_COUNT` is the highest bound column, so unbinding the
-    /// highest bound column drops the count to the highest remaining binding.
+    /// a no-op. Only unbinding the count record (the column whose number equals
+    /// `SQL_DESC_COUNT`) drops the count: the trailing records that are not
+    /// effectively bound are removed, so `SQL_DESC_COUNT` becomes the highest
+    /// remaining bound column. A metadata-only record does not keep the count.
+    /// Unbinding a column below the count record leaves the count unchanged.
     pub fn unbind_column(&self, column_number: SQLUSMALLINT) {
         let Some(index) = usize::from(column_number).checked_sub(1) else {
             return;
@@ -1666,11 +1669,13 @@ impl Descriptor {
             record.binding = None;
             record.overrides.clear_binding();
         }
-        while records
-            .last()
-            .is_some_and(|record| !record.has_application_state())
-        {
-            records.pop();
+        if usize::from(column_number) == records.len() {
+            while records
+                .last()
+                .is_some_and(|record| record.effective_column_binding().is_none())
+            {
+                records.pop();
+            }
         }
     }
 
@@ -3023,6 +3028,48 @@ mod tests {
         assert_eq!(ard.record_count(), 2);
         ard.clear_bindings();
         assert!(ard.bound_columns().is_empty());
+        assert_eq!(ard.record_count(), 0);
+    }
+
+    #[test]
+    fn unbind_column_resets_the_count_only_for_the_count_record() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 4);
+        let bound = super::ColumnBinding {
+            target_type: SQL_C_CHAR,
+            target_value: 0x1000,
+            buffer_length: 64,
+            indicator: 0x2000,
+            octet_length: 0x2000,
+        };
+
+        // A metadata-only override on the count record does not keep the
+        // count when that column is unbound.
+        ard.bind_column(1, bound).expect("bind column 1");
+        ard.set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        ard.unbind_column(1);
+        assert_eq!(ard.record_count(), 0);
+
+        // Unbinding a column below the count record leaves the count and its
+        // metadata-only count record alone.
+        ard.bind_column(1, bound).expect("bind column 1");
+        ard.bind_column(2, bound).expect("bind column 2");
+        ard.set_field(2, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        ard.unbind_column(1);
+        assert_eq!(ard.record_count(), 2);
+        assert_eq!(ard.bound_columns(), vec![(2, bound)]);
+        ard.unbind_column(2);
+        assert_eq!(ard.record_count(), 0);
+
+        // A record bound through SQL_DESC_DATA_PTR drops the count when it is
+        // the highest record, and metadata-only records below it go too.
+        ard.set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        ard.set_field(2, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x5000))
+            .expect("data pointer");
+        assert_eq!(ard.record_count(), 2);
+        ard.unbind_column(2);
         assert_eq!(ard.record_count(), 0);
     }
 
