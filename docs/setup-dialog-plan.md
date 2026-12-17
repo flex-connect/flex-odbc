@@ -205,7 +205,9 @@ ODBCINST.INI driver key (HKLM, 64-bit view):
   values `ProtocolType`, the transport values (`TransportEndpoint` outside
   launch mode, `TransportTls*`, `TransportTokenFile`), and the launch values
   (`SidecarLaunch`, `SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`,
-  `SidecarIdleTimeoutMs`).
+  `SidecarIdleTimeoutMs`). Launch mode reads only `ProtocolType` and the four
+  launch values: the host mints its own token and certificate, so a present
+  transport value is ignored.
 - `SetupSchema` (absolute JSON path) and `SetupProvider` (absolute command
   line) are setup-only. There is no property-file equivalent.
 - Launch values are driver-key (administrator) configuration only. A DSN never

@@ -12,6 +12,7 @@
 //! outside async context.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -26,6 +27,10 @@ use flex_odbc_proto::tonic::transport::{
 use flex_odbc_proto::tonic::{Code, Status};
 use flex_odbc_proto::{Request, Response};
 use prost::Message;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::WebPkiSupportedAlgorithms;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{CertificateError, DigitallySignedStruct, Error as RustlsError, SignatureScheme};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_util::sync::CancellationToken;
@@ -35,7 +40,7 @@ use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::ipc::{
     PROTOCOL_VERSION, SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport,
 };
-use crate::transport::GrpcClientPlan;
+use crate::transport::{GrpcClientPlan, LaunchPin};
 
 /// The maximum encoded message size accepted in either direction: 64 MiB.
 ///
@@ -138,12 +143,93 @@ fn tls_endpoint(plan: &GrpcClientPlan) -> Result<Endpoint, SidecarError> {
             )))
         })?
         .connect_timeout(CONNECT_TIMEOUT);
+    if let Some(pin) = plan.pin.as_ref() {
+        // A launch dial trusts exactly the child the host started: the pin
+        // replaces the system store, with no fallback (ADR 0008 decision 12).
+        let verifier: Arc<dyn ServerCertVerifier> =
+            Arc::new(PinnedServerVerifier::new(pin.clone()));
+        return endpoint
+            .tls_config_with_verifier(ClientTlsConfig::new(), verifier)
+            .map_err(|error| {
+                SidecarError::Connect(IpcError::Protocol(format!(
+                    "invalid gRPC TLS configuration: {error}"
+                )))
+            });
+    }
     let tls = tls_config(plan)?;
     endpoint.tls_config(tls).map_err(|error| {
         SidecarError::Connect(IpcError::Protocol(format!(
             "invalid gRPC TLS configuration: {error}"
         )))
     })
+}
+
+/// A server-certificate verifier that accepts exactly the leaf whose SPKI
+/// SHA-256 equals the minted pin. It consults no root store, presents no client
+/// identity, and records a mismatch on the pin for the launcher.
+struct PinnedServerVerifier {
+    pin: LaunchPin,
+    algorithms: WebPkiSupportedAlgorithms,
+}
+
+impl PinnedServerVerifier {
+    // The ring provider's verification algorithms are the set the pinned leaf's
+    // handshake signature must verify against; the provider factory is the only
+    // way to reach them without installing a process-global default.
+    #[allow(deprecated)]
+    fn new(pin: LaunchPin) -> Self {
+        Self {
+            pin,
+            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        }
+    }
+}
+
+impl fmt::Debug for PinnedServerVerifier {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PinnedServerVerifier")
+    }
+}
+
+impl ServerCertVerifier for PinnedServerVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, RustlsError> {
+        if self.pin.accepts_leaf(end_entity) {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(RustlsError::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure,
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
 }
 
 /// The injected test roots, when the seam is compiled in.
@@ -1531,5 +1617,64 @@ mod tests {
             }
             other => panic!("expected a protocol error, got {other:?}"),
         }
+    }
+
+    /// A launch dial builds a pinned TLS client config with no root store.
+    #[test]
+    fn launch_plan_builds_a_pinned_client_config() {
+        let plan = DriverConfig::test_launch(
+            std::path::PathBuf::from(r"C:\sidecar.exe"),
+            GrpcAuthKeys::default(),
+        )
+        .grpc_client_plan(Path::new(""))
+        .expect("launch plan");
+        assert!(plan.pin.is_none(), "the base launch plan carries no pin");
+        assert!(plan.cert_pem.is_none() && plan.key_pem.is_none());
+
+        let dial = plan.for_launch_dial(
+            4321,
+            crate::secret::Secret::new("minted-token".to_owned()),
+            crate::transport::LaunchPin::new([3_u8; 32]),
+        );
+        assert!(dial.pin.is_some(), "a launch dial carries the pin");
+        assert!(
+            tls_endpoint(&dial).is_ok(),
+            "a launch dial builds a pinned TLS endpoint"
+        );
+    }
+
+    /// The pinned verifier accepts the minted leaf, rejects another child's,
+    /// and records the mismatch on the shared pin the launcher holds.
+    #[test]
+    fn pinned_verifier_accepts_the_minted_leaf_and_records_a_mismatch() {
+        use rustls::pki_types::pem::PemObject;
+
+        let first = crate::launcher::LaunchMaterial::mint().expect("first mint");
+        let second = crate::launcher::LaunchMaterial::mint().expect("second mint");
+        let pin = first.pin();
+        let verifier = PinnedServerVerifier::new(pin.clone());
+
+        let first_leaf = CertificateDer::from_pem_slice(first.cert_pem().expose())
+            .expect("the minted certificate is PEM");
+        let second_leaf = CertificateDer::from_pem_slice(second.cert_pem().expose())
+            .expect("the second certificate is PEM");
+        let name =
+            ServerName::IpAddress(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST).into());
+
+        verifier
+            .verify_server_cert(&first_leaf, &[], &name, &[], UnixTime::now())
+            .expect("the pin accepts the minted leaf");
+        assert!(
+            !pin.recorded_mismatch(),
+            "a matching leaf records no mismatch"
+        );
+
+        verifier
+            .verify_server_cert(&second_leaf, &[], &name, &[], UnixTime::now())
+            .expect_err("the pin rejects another child's leaf");
+        assert!(
+            pin.recorded_mismatch(),
+            "the verifier's clone shares the mismatch record"
+        );
     }
 }

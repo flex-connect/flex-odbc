@@ -23,6 +23,7 @@ base64.workspace = true
 flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
 getrandom.workspace = true
 prost.workspace = true
+rcgen = "0.14"
 sha2.workspace = true
 rustls.workspace = true
 rustls-native-certs = "0.8"
@@ -63,7 +64,9 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-rcgen = "0.14"
+# The frozen three-block stdin parser, so the launch framing test proves the
+# host produces exactly the payload the server SDK accepts.
+flex-odbc-server = { path = "../crates/flex-odbc-server" }
 tempfile.workspace = true
 tokio = { workspace = true, features = [
     "macros",

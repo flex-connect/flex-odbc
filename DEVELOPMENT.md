@@ -69,14 +69,16 @@ no property-file parser.
 
 The values are strings: `REG_SZ`, or `REG_EXPAND_SZ` with `%VAR%` references
 expanded by the host: `ProtocolType`, `TransportEndpoint`, the `TransportTls*`
-material paths, `TransportTokenFile`, and the setup-only
-`SetupSchema`/`SetupProvider`. An empty value (including one that expands to
-empty) counts as absent, and any other registry type is present-but-unusable
-(`IM001`). The optional setup-only values never satisfy the connection
-configuration; a key with no connection values is `IM002`. Material paths
-resolve against the DLL directory. Unknown values, including a stale
+material paths, `TransportTokenFile`, the `SidecarLaunch*` values, and the
+setup-only `SetupSchema`/`SetupProvider`. An empty value (including one that
+expands to empty) counts as absent, and any other registry type is
+present-but-unusable (`IM001`). The optional setup-only values never satisfy the
+connection configuration; a key with no connection values is `IM002`. Material
+paths resolve against the DLL directory. Unknown values, including a stale
 `TransportType`, `SidecarCommand`, or `IpcTimeoutMs`, are ignored and do not
-count.
+count. In launch mode only `ProtocolType`, `SidecarLaunch`,
+`SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs` are
+read; the endpoint, material, and transport idle values are ignored.
 
 The loader reads the production `HKLM` base. `FLEX_ODBC_ODBCINST_ROOT` is a
 test/deployment override naming a registry path relative to `HKCU`, mirroring
@@ -112,10 +114,12 @@ unconditionally; there is no feature gate. Configuration requires
 `ProtocolType=protobuf` and `TransportEndpoint=https://host[:port]`, with
 optional TLS client material (`TransportTlsCert`/`TransportTlsKey`/
 `TransportTlsServerName`) and `TransportTokenFile`. Server trust comes from
-the Windows system store only; a stale `TransportTlsCa` is unknown and
-ignored. A loopback endpoint needs a client certificate and key
-pair or a token file; a remote (non-loopback) endpoint requires the certificate
-and key pair, so a token alone is not enough. The host opens the TLS channel at
+the Windows system store outside launch mode; a stale `TransportTlsCa` is
+unknown and ignored. Every endpoint needs at least one client credential: a
+client certificate and key pair or a token file, or both, for loopback and
+remote alike. Launch mode is the exception: the host mints the token and an
+ephemeral certificate per spawn, writes them to the child's stdin, and pins the
+certificate instead of reading the store. The host opens the TLS channel at
 environment allocation, authenticates before `hello`/`alloc_env`, maps local
 material defects to host-only `IM001`, establish-time auth failures to `08001`,
 and mid-session failures to `08S01`. Per-request deadlines come from the ODBC

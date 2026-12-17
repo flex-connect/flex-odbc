@@ -7,8 +7,70 @@
 
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rustls_pki_types::CertificateDer;
+use sha2::{Digest, Sha256};
 
 use crate::error::ConfigError;
+
+/// A per-child server-certificate pin: SHA-256 of the leaf SPKI, plus the
+/// verifier's mismatch record. `Clone` shares the record.
+///
+/// The launch TLS plan accepts a handshake only when the presented leaf's SPKI
+/// hash equals the pin (ADR 0021 decision 9). A different leaf records a
+/// mismatch on every clone, so the launcher can treat it as a failed attempt.
+#[derive(Clone, Debug)]
+pub(crate) struct LaunchPin {
+    spki_sha256: [u8; 32],
+    mismatch: Arc<AtomicBool>,
+}
+
+impl LaunchPin {
+    pub(crate) fn new(spki_sha256: [u8; 32]) -> Self {
+        Self {
+            spki_sha256,
+            mismatch: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub(crate) fn spki_sha256(&self) -> [u8; 32] {
+        self.spki_sha256
+    }
+
+    /// Whether the presented leaf's SPKI SHA-256 equals the pin. A different
+    /// leaf records a mismatch.
+    pub(crate) fn accepts_leaf(&self, leaf: &CertificateDer<'_>) -> bool {
+        let matches = leaf_spki_sha256(leaf) == Some(self.spki_sha256());
+        if !matches {
+            self.mismatch.store(true, Ordering::SeqCst);
+        }
+        matches
+    }
+
+    /// Whether any presented leaf has failed the pin since the mint.
+    pub(crate) fn recorded_mismatch(&self) -> bool {
+        self.mismatch.load(Ordering::SeqCst)
+    }
+}
+
+impl PartialEq for LaunchPin {
+    fn eq(&self, other: &Self) -> bool {
+        self.spki_sha256 == other.spki_sha256
+    }
+}
+
+impl Eq for LaunchPin {}
+
+/// SHA-256 over a certificate's DER SubjectPublicKeyInfo.
+fn leaf_spki_sha256(leaf: &CertificateDer<'_>) -> Option<[u8; 32]> {
+    let parsed = rustls::server::ParsedCertificate::try_from(leaf).ok()?;
+    let digest = Sha256::digest(parsed.subject_public_key_info());
+    let mut pin = [0_u8; 32];
+    pin.copy_from_slice(&digest);
+    Some(pin)
+}
 
 /// A parsed `transport.endpoint`: `https://host[:port]` with a mandatory
 /// scheme, no userinfo, path, query, or fragment.
@@ -240,11 +302,14 @@ pub use plan::{GrpcClientPlan, build_grpc_client_plan};
 
 /// Validate the mandatory-TLS credential rule without reading any material.
 ///
-/// A loopback endpoint needs a token or a client identity; a remote endpoint
-/// needs a client identity. A half identity and a bad server name are defects
-/// too. `SQLAllocHandle(ENV)` repeats the checks while resolving the material.
+/// Every endpoint, remote or loopback, accepts a client certificate pair, a
+/// bearer token, or both, and requires at least one. A half identity and a bad
+/// server name are defects too. `configured` is the endpoint text as the
+/// application wrote it, so the diagnostic echoes it unchanged.
+/// `SQLAllocHandle(ENV)` repeats the checks while resolving the material.
 pub(crate) fn validate_credentials(
     endpoint: &TransportEndpoint,
+    configured: &str,
     auth: &crate::config::GrpcAuthKeys,
 ) -> Result<(), ConfigError> {
     if auth.cert.is_some() != auth.key.is_some() {
@@ -253,39 +318,11 @@ pub(crate) fn validate_credentials(
     if let Some(name) = auth.server_name.as_deref() {
         plan::validate_server_name(name)?;
     }
-    let (classification, _) = plan::classify_endpoint(endpoint)?;
-    let has_mtls = auth.cert.is_some() && auth.key.is_some();
-    if classification.loopback {
-        if !has_mtls && auth.token_file.is_none() {
-            return Err(ConfigError::LoopbackCredentialRequired {
-                endpoint: endpoint.to_string(),
-            });
-        }
-    } else if !has_mtls {
-        return Err(ConfigError::RemoteMutualTlsRequired {
-            endpoint: endpoint.to_string(),
-        });
-    }
-    Ok(())
-}
-
-/// Validate the TLS/token credential rule for a host-launched loopback
-/// sidecar. The endpoint is not known yet (the host chooses the port), so the
-/// rule is always the loopback one: a token file or a full client certificate
-/// pair, with a valid server-name override.
-pub(crate) fn validate_loopback_credentials(
-    auth: &crate::config::GrpcAuthKeys,
-) -> Result<(), ConfigError> {
-    if auth.cert.is_some() != auth.key.is_some() {
-        return Err(ConfigError::IncompleteTlsIdentity);
-    }
-    if let Some(name) = auth.server_name.as_deref() {
-        plan::validate_server_name(name)?;
-    }
+    plan::classify_endpoint(endpoint)?;
     let has_mtls = auth.cert.is_some() && auth.key.is_some();
     if !has_mtls && auth.token_file.is_none() {
-        return Err(ConfigError::LoopbackCredentialRequired {
-            endpoint: "127.0.0.1".to_owned(),
+        return Err(ConfigError::CredentialRequired {
+            endpoint: configured.to_owned(),
         });
     }
     Ok(())
@@ -306,7 +343,7 @@ mod plan {
     use crate::secret::Secret;
     use std::time::Duration;
 
-    use super::{EndpointHost, TransportEndpoint, classify};
+    use super::{EndpointHost, LaunchPin, TransportEndpoint, classify};
 
     /// The resolved client material for one gRPC environment.
     ///
@@ -332,18 +369,28 @@ mod plan {
         pub(crate) token_property: Option<&'static str>,
         /// The host idle close interval; `None` disables it.
         pub(crate) idle_timeout: Option<std::time::Duration>,
+        /// The launch child's server-certificate pin; `None` outside a launch
+        /// dial.
+        pub(crate) pin: Option<LaunchPin>,
         /// Host-launched process values; `None` is operator-started mode.
         pub(crate) launch: Option<LaunchPlan>,
     }
 
     impl GrpcClientPlan {
         /// The base launch plan carries the placeholder loopback address
-        /// (`127.0.0.1:0`); the launcher clones it per dial with the port it
-        /// chose for the live child. Every other field is unchanged.
-        pub(crate) fn for_launch_dial(&self, port: u16) -> GrpcClientPlan {
+        /// (`127.0.0.1:0`) and no dial credential; the launcher clones it per
+        /// dial with the port it chose and the material minted for that child.
+        pub(crate) fn for_launch_dial(
+            &self,
+            port: u16,
+            token: Secret<String>,
+            pin: LaunchPin,
+        ) -> GrpcClientPlan {
             let mut plan = self.clone();
             plan.uri_host = "127.0.0.1".to_owned();
             plan.port = port;
+            plan.token = Some(token);
+            plan.pin = Some(pin);
             plan
         }
     }
@@ -366,8 +413,9 @@ mod plan {
     /// Resolve the endpoint classification, credentials, and material.
     ///
     /// Launch mode branches before the endpoint is classified: the host
-    /// derives `127.0.0.1:<chosen port>`, so the configured endpoint is never
-    /// touched and the credential rule is always the loopback one.
+    /// derives `127.0.0.1:<chosen port>` and mints its own material, so the
+    /// configured transport values are never touched and no operator
+    /// credential is validated.
     pub fn build_grpc_client_plan(
         config: &DriverConfig,
         base: &Path,
@@ -375,25 +423,17 @@ mod plan {
         let auth = &config.grpc_auth;
 
         if let Some(executable) = config.sidecar_launch.as_ref() {
-            super::validate_loopback_credentials(auth)?;
-            let server_name = match auth.server_name.as_deref() {
-                Some(name) => {
-                    validate_server_name(name)?;
-                    name.to_owned()
-                }
-                None => "127.0.0.1".to_owned(),
-            };
-            let material = read_client_material(auth, base)?;
             return Ok(GrpcClientPlan {
                 uri_host: "127.0.0.1".to_owned(),
                 port: 0,
-                server_name,
+                server_name: "127.0.0.1".to_owned(),
                 loopback: true,
-                cert_pem: material.cert_pem,
-                key_pem: material.key_pem,
-                token: material.token,
-                token_property: material.token_property,
-                idle_timeout: config.transport_idle_timeout,
+                cert_pem: None,
+                key_pem: None,
+                token: None,
+                token_property: None,
+                idle_timeout: None,
+                pin: None,
                 launch: Some(LaunchPlan {
                     key: LaunchKey {
                         driver: config.driver_key.clone(),
@@ -432,20 +472,14 @@ mod plan {
             None => default_server_name,
         };
 
-        let has_mtls = auth.cert.is_some() && auth.key.is_some();
         if auth.cert.is_some() != auth.key.is_some() {
             return Err(ConfigError::IncompleteTlsIdentity);
         }
-
-        if classification.loopback {
-            // The file is the only token source, and it is acceptable here.
-            if !has_mtls && auth.token_file.is_none() {
-                return Err(ConfigError::LoopbackCredentialRequired {
-                    endpoint: endpoint.to_string(),
-                });
-            }
-        } else if !has_mtls {
-            return Err(ConfigError::RemoteMutualTlsRequired {
+        let has_mtls = auth.cert.is_some() && auth.key.is_some();
+        // Every endpoint, remote or loopback, accepts a client certificate
+        // pair, a bearer token, or both, and requires at least one.
+        if !has_mtls && auth.token_file.is_none() {
+            return Err(ConfigError::CredentialRequired {
                 endpoint: endpoint.to_string(),
             });
         }
@@ -461,6 +495,7 @@ mod plan {
             token: material.token,
             token_property: material.token_property,
             idle_timeout: config.transport_idle_timeout,
+            pin: None,
             launch: None,
         })
     }
@@ -473,8 +508,9 @@ mod plan {
         token_property: Option<&'static str>,
     }
 
-    /// Read the PEM/token material and validate a client certificate pair.
-    /// Shared by the launch and operator-started branches.
+    /// Read the operator-started PEM/token material and validate a client
+    /// certificate pair. Launch mode mints its own material and reads nothing
+    /// here.
     fn read_client_material(
         auth: &GrpcAuthKeys,
         base: &Path,
@@ -861,41 +897,138 @@ mod tests {
             let error = config
                 .grpc_client_plan(temp.path())
                 .expect_err("anonymous loopback");
-            assert!(matches!(
-                error,
-                ConfigError::LoopbackCredentialRequired { .. }
-            ));
+            assert!(matches!(error, ConfigError::CredentialRequired { .. }));
+            let message = error.to_string();
+            assert!(
+                message
+                    .starts_with("the endpoint https://127.0.0.1:9 requires a client certificate"),
+                "{message}"
+            );
+            assert!(message.contains("TransportTokenFile"), "{message}");
             assert_im001(error);
         }
 
         #[test]
-        fn remote_requires_mutual_tls_and_accepts_the_file_token() {
+        fn remote_accepts_a_token_only() {
             let temp = tempfile::tempdir().expect("tempdir");
-            let error = grpc_config("https://example.com", GrpcAuthKeys::default())
-                .grpc_client_plan(temp.path())
-                .expect_err("remote without mTLS");
-            assert!(matches!(error, ConfigError::RemoteMutualTlsRequired { .. }));
-            assert_im001(error);
-
-            let identity = TlsIdentity::generate();
-            write_identity(temp.path(), &identity);
             let token = write(temp.path(), "token", b"remote-token\n");
             let config = grpc_config(
                 "https://example.com",
                 GrpcAuthKeys {
-                    cert: Some(temp.path().join("client.pem")),
-                    key: Some(temp.path().join("client.key")),
                     token_file: Some(token),
                     ..GrpcAuthKeys::default()
                 },
             );
             let plan = config
                 .grpc_client_plan(temp.path())
-                .expect("remote with mTLS");
+                .expect("a remote token is one accepted credential");
             assert_eq!(
                 plan.token.as_ref().expect("token").expose().as_str(),
                 "remote-token"
             );
+            assert!(plan.cert_pem.is_none());
+            assert!(plan.key_pem.is_none());
+            assert!(plan.pin.is_none());
+        }
+
+        #[test]
+        fn remote_accepts_a_certificate_only() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let identity = TlsIdentity::generate();
+            write_identity(temp.path(), &identity);
+            let config = identity_config(
+                temp.path().join("client.pem"),
+                temp.path().join("client.key"),
+            );
+            let plan = config
+                .grpc_client_plan(temp.path())
+                .expect("a remote certificate pair is one accepted credential");
+            assert!(plan.cert_pem.is_some());
+            assert!(plan.key_pem.is_some());
+            assert!(plan.token.is_none());
+        }
+
+        #[test]
+        fn remote_requires_at_least_one_credential() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let error = grpc_config("https://example.com", GrpcAuthKeys::default())
+                .grpc_client_plan(temp.path())
+                .expect_err("remote without a credential");
+            assert!(matches!(error, ConfigError::CredentialRequired { .. }));
+            assert_im001(error);
+        }
+
+        #[test]
+        fn launch_plan_has_no_client_identity_or_transport_idle_timeout() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            // Every value names a path that does not exist: launch mode never
+            // reads them.
+            let config = DriverConfig::test_launch(
+                temp.path().join("sidecar.exe"),
+                GrpcAuthKeys {
+                    cert: Some(temp.path().join("missing.pem")),
+                    key: Some(temp.path().join("missing.key")),
+                    server_name: Some("not a valid name!".to_owned()),
+                    token_file: Some(temp.path().join("missing-token")),
+                },
+            );
+            let plan = config
+                .grpc_client_plan(temp.path())
+                .expect("the launch plan reads no transport material");
+            assert!(plan.launch.is_some());
+            assert!(plan.cert_pem.is_none());
+            assert!(plan.key_pem.is_none());
+            assert!(plan.token.is_none());
+            assert!(plan.pin.is_none(), "the pin exists only on a dial");
+            assert!(
+                plan.idle_timeout.is_none(),
+                "the transport idle close is unread in launch mode"
+            );
+            assert_eq!(plan.server_name, "127.0.0.1");
+        }
+
+        #[test]
+        fn launch_dial_plan_carries_the_token_and_pin() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let config =
+                DriverConfig::test_launch(temp.path().join("sidecar.exe"), GrpcAuthKeys::default());
+            let plan = config
+                .grpc_client_plan(temp.path())
+                .expect("the launch plan");
+            let pin = LaunchPin::new([3_u8; 32]);
+            let dial = plan.for_launch_dial(
+                4321,
+                crate::secret::Secret::new("dial-token".to_owned()),
+                pin.clone(),
+            );
+            assert_eq!(dial.uri_host, "127.0.0.1");
+            assert_eq!(dial.port, 4321);
+            assert_eq!(
+                dial.token.as_ref().expect("token").expose().as_str(),
+                "dial-token"
+            );
+            assert_eq!(dial.pin, Some(pin));
+            assert!(dial.cert_pem.is_none());
+            assert!(dial.key_pem.is_none());
+            assert!(dial.idle_timeout.is_none());
+        }
+
+        #[test]
+        fn operator_plan_has_no_launch_pin() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let token = write(temp.path(), "token", b"operator-token\n");
+            let config = grpc_config(
+                "https://127.0.0.1:9",
+                GrpcAuthKeys {
+                    token_file: Some(token),
+                    ..GrpcAuthKeys::default()
+                },
+            );
+            let plan = config
+                .grpc_client_plan(temp.path())
+                .expect("operator-started plan");
+            assert!(plan.launch.is_none());
+            assert!(plan.pin.is_none());
         }
 
         #[test]

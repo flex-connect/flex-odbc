@@ -72,8 +72,9 @@ deployment mode (ADR 0021):
   connected session holds it, `SQLFreeHandle(SQL_HANDLE_ENV)` does not stop it,
   and the next sidecar-backed call relaunches it on a new port.
 
-The wire below is identical in both modes; a launched sidecar is
-indistinguishable from an operator-started one.
+The wire below is identical in both modes; a launched sidecar speaks the same
+protocol, though the host authenticates it with a per-child certificate pin and
+delivers its material over stdin.
 
 ```text
 SQLAllocHandle(ENV)
@@ -122,19 +123,20 @@ not in process-global mutable state, so a closed channel releases it.
 The idle close defaults to 300 seconds without activity and never fires while
 a call is in flight. Setting the idle timeout to zero disables it.
 
-The host applies a matching policy from its side. `TransportIdleTimeoutMs` is
-a driver-key `REG_SZ` decimal millisecond count read once at
-`SQLAllocHandle(SQL_HANDLE_ENV)`: absent or empty is 300000, `0` disables the
-host close, and an unusable value leaves the environment present-but-unusable
-so a connect entrypoint reports `IM001`. With no request in flight and no
-connected connection, the host closes the channel without sending `free_env`;
-the next sidecar-backed call reopens it, reruns `hello`/`alloc_env`, and
-re-allocates each disconnected connection, so environment and connection
-handles stay valid. In launch mode the process outlives an idle channel close:
-the reopen re-dials the same child while it is alive, and a relaunch after an
-idle stop chooses a new port. A channel closed by the server or lost to a
-transport failure is not reopened: later calls fail fast and the application
-must allocate a new environment (ADR 0007 §5).
+The host applies a matching policy from its side. Outside launch mode,
+`TransportIdleTimeoutMs` is a driver-key `REG_SZ` decimal millisecond count read
+once at `SQLAllocHandle(SQL_HANDLE_ENV)`: absent or empty is 300000, `0`
+disables the host close, and an unusable value leaves the environment
+present-but-unusable so a connect entrypoint reports `IM001`. With no request in
+flight and no connected connection, the host closes the channel without sending
+`free_env`; the next sidecar-backed call reopens it, reruns `hello`/`alloc_env`,
+and re-allocates each disconnected connection, so environment and connection
+handles stay valid. Launch mode does not read `TransportIdleTimeoutMs`; the
+child's `SidecarIdleTimeoutMs` stop governs the process, and the next
+sidecar-backed call relaunches it on a new port with fresh material. A channel
+closed by the server or lost to a transport failure is not reopened: later
+calls fail fast and the application must allocate a new environment (ADR 0007
+§5).
 
 # 4. The gRPC transport and the v1 envelope
 
@@ -771,11 +773,13 @@ ProtocolType      = protobuf
 ```
 
 `TransportEndpoint` must be `https://host[:port]` with no userinfo, path,
-query, or fragment. `ProtocolType` is case-insensitive. TLS material is
-required in both modes: a client certificate and key for a remote endpoint or
-mutual TLS, or either that pair or a token file for a loopback endpoint. Server
-trust comes from the Windows system trust store only; the sidecar's
-certificate must chain to a CA the machine store trusts (ADR 0008 decision 2).
+query, or fragment. `ProtocolType` is case-insensitive. Outside launch mode
+every endpoint requires at least one client credential: a client certificate
+and key pair, a token file, or both, for loopback and remote alike. Server
+trust comes from the Windows system trust store outside launch mode; the
+sidecar's certificate must chain to a CA the machine store trusts (ADR 0008
+decision 2). Launch mode trusts a per-child pin instead and reads no material
+value.
 
 In launch mode (ADR 0021) the host owns the address, so no endpoint is
 configured:
@@ -783,7 +787,7 @@ configured:
 ```text
 ProtocolType      = protobuf
 SidecarLaunch     = C:\Program Files\flex-odbc\flex-odbc-mock-sidecar.exe
-SidecarLaunchArgs = --tls-cert "{cert}" --tls-key "{key}" --token-file "{token}" --bind 127.0.0.1:{port}
+SidecarLaunchArgs = --bind 127.0.0.1:{port}
 ```
 
 - `SidecarLaunch` is an absolute path to an existing file. Present and
@@ -792,41 +796,53 @@ SidecarLaunchArgs = --tls-cert "{cert}" --tls-key "{key}" --token-file "{token}"
 - `SidecarLaunchArgs` is required in launch mode and must contain the literal
   `{port}` token. The host substitutes the decimal port it chose for every
   occurrence and passes the rest verbatim: no shell, no `%VAR%` expansion, and
-  no split by the host.
+  no split by the host. It carries no material path.
+- The host owns the material: at each spawn it mints a random bearer token and
+  an ephemeral self-signed server certificate (SAN `127.0.0.1`) with its key,
+  appends the bare `--launch-material-stdin` flag to the substituted args,
+  writes the three-block payload to the child's stdin, and closes it. No secret
+  is written to disk, argv, or the environment, and the buffers are zeroized.
+  The host pins that child's certificate and presents the minted token; it
+  presents no client certificate and never falls back to the system store.
 - In launch mode `TransportEndpoint` is optional and unread: the host chooses a
-  free loopback port at each spawn and dials `https://127.0.0.1:<port>`.
-  Authentication is unchanged; the loopback credential rule still applies (a
-  token file or a client certificate pair).
+  free loopback port at each spawn and dials `https://127.0.0.1:<port>`. The
+  other transport keys, including `TransportTlsCert`, `TransportTlsKey`,
+  `TransportTlsServerName`, `TransportTokenFile`, and `TransportIdleTimeoutMs`,
+  are unread too; a present value is ignored even when malformed. Launch mode
+  reads only `ProtocolType`, `SidecarLaunch`, `SidecarLaunchArgs`,
+  `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`.
 - A launch-only key is *present* configuration, so a missing `ProtocolType` or
   other unusable launch value is `IM001` at the connect entrypoints, never
   `IM002`.
 
-A sidecar may also accept a bare `--launch-material-stdin` instead of the
-three material file flags. With it, the server reads its certificate chain
-PEM (leaf first), unencrypted private-key PEM (PKCS#8, PKCS#1, or SEC1), and
-bearer token from its inherited stdin before it binds. The payload is exactly
-three blocks, each a 4-byte little-endian length followed by that many bytes,
-capped at 1 MiB. The token is ASCII-trimmed and must then be non-empty
-printable ASCII, and the key must match the leaf certificate. The flag cannot
-be combined with `--tls-cert`, `--tls-key`, `--token-file`, or `--client-ca`;
-a malformed or mismatched payload is a stderr startup error that opens no
-listener and contains no secret. The host still passes the file flags in
-`SidecarLaunchArgs`; the host-owned stdin channel is `7-launch-owned-material`.
+A sidecar may accept a bare `--launch-material-stdin` instead of the three
+material file flags. With it, the server reads its certificate chain PEM (leaf
+first), unencrypted private-key PEM (PKCS#8, PKCS#1, or SEC1), and bearer token
+from its inherited stdin before it binds. The payload is exactly three blocks,
+each a 4-byte little-endian length followed by that many bytes, capped at
+1 MiB. The token is ASCII-trimmed and must then be non-empty printable ASCII,
+and the key must match the leaf certificate. The flag cannot be combined with
+`--tls-cert`, `--tls-key`, `--token-file`, or `--client-ca`; a malformed or
+mismatched payload is a stderr startup error that opens no listener and
+contains no secret. The host appends this flag itself in launch mode and writes
+the payload; a sample or sidecar started by the harness still gets the file
+flags.
 
 ```text
 TransportIdleTimeoutMs  = 300000
 SidecarLaunchTimeoutMs  = 10000
 SidecarIdleTimeoutMs    = 300000
-TransportTlsCert        = client.pem
-TransportTlsKey         = client-key.pem
-TransportTlsServerName  = sidecar.example.internal
-TransportTokenFile      = sidecar.token
+TransportTlsCert        = client.pem          # not read in launch mode
+TransportTlsKey         = client-key.pem      # not read in launch mode
+TransportTlsServerName  = sidecar.example.internal  # not read in launch mode
+TransportTokenFile      = sidecar.token       # not read in launch mode
 ```
 
 `TransportIdleTimeoutMs` is the host's idle close, in decimal milliseconds;
-absent or empty is 300000 and `0` disables it. A negative, non-numeric, or
-overflowing value is present-but-unusable configuration (`IM001` at a connect
-entrypoint).
+absent or empty is 300000 and `0` disables it. It is not read in launch mode,
+where `SidecarIdleTimeoutMs` bounds the child instead. A negative, non-numeric,
+or overflowing value is present-but-unusable configuration (`IM001` at a
+connect entrypoint).
 
 `SidecarLaunchTimeoutMs` is the readiness deadline for a spawned child, in
 decimal milliseconds; absent or empty is 10000 and `0` disables the deadline.
@@ -835,24 +851,26 @@ or empty is 300000 and `0` disables the idle stop. It is read only in launch
 mode; without `SidecarLaunch` it has no effect. A negative or non-numeric value
 for either timeout is present-but-unusable configuration.
 
-There is no `TransportTlsCa` value; a stale one is ignored. A private or
-enterprise root is distributed to the machine store by OS policy, not named in
-the driver key.
+There is no `TransportTlsCa` value; a stale one is ignored. Outside launch
+mode, a private or enterprise root is distributed to the machine store by OS
+policy, not named in the driver key. Launch mode reads no root: the host pins
+the certificate it minted for that child (ADR 0008 decision 12).
 
 Paths are absolute or relative to the DLL directory; there is no `~`
 expansion, and environment variables are expanded only when the registry
 value is `REG_EXPAND_SZ`. The token is the first line of the file with
-ASCII whitespace trimmed. Material is read once at
+ASCII whitespace trimmed. Outside launch mode, material is read once at
 `SQLAllocHandle(SQL_HANDLE_ENV)`; an idle reopen reuses the retained plan, so
 there is no reload or rotation, and a changed certificate or token requires a
-new environment.
+new environment. Launch mode mints fresh material at each spawn, so a relaunch
+after an idle stop picks up a new token and certificate.
 
 The values `TransportType`, `SidecarCommand`, and `IpcTimeoutMs` are ignored.
 The `SidecarLaunch*` values are not aliases for the retired `SidecarCommand`
 (a full command line): a stale `SidecarCommand` stays unknown and cannot start
-a process. A driver key carrying `transport.token` or `transport.token.env` is
-ignored; `TransportTokenFile` is the only token source. An empty value counts
-as absent.
+a process. Outside launch mode, a driver key carrying `transport.token` or
+`transport.token.env` is ignored; `TransportTokenFile` is the only token
+source. An empty value counts as absent.
 
 A minimal registration for an operator-started local sidecar:
 
@@ -876,15 +894,16 @@ Launch mode is registered with the same script:
 ```powershell
 .\scripts\build-sdk.ps1 -Register `
   -SidecarLaunch "$PWD\target\debug\rust-sidecar.exe" `
-  -SidecarLaunchArgs '--tls-cert "{cert}" --tls-key "{key}" --token-file "{token}" --bind 127.0.0.1:{port}'
+  -SidecarLaunchArgs '--bind 127.0.0.1:{port}'
 ```
 
-`-Register -SidecarLaunch` provisions the per-user TLS material under
-`%LOCALAPPDATA%\flex-odbc\local\<DriverName>\`, imports the certificate into
-`Cert:\CurrentUser\Root`, expands the `{cert}`, `{key}`, and `{token}` tokens
-at write time, leaves `{port}` for the host, and writes the launch values plus
-`TransportTokenFile`; it removes a stale `TransportEndpoint`. It rejects
-`-TransportEndpoint`, `-Port`, and `-TokenFile` in launch mode.
+`-Register -SidecarLaunch` writes only `ProtocolType`, `SidecarLaunch`,
+`SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`. It
+mints no certificate, key, or token file, imports nothing into
+`Cert:\CurrentUser\Root`, and expands no `{cert}`, `{key}`, or `{token}`; it
+leaves `{port}` for the host and removes a stale `TransportEndpoint`. It
+rejects `-TransportEndpoint`, `-Port`, and `-TokenFile` in launch mode, and
+`-NoTrustStore` has no effect there.
 
 `scripts\build-sdk.ps1 -Register` without launch values takes the endpoint and
 credential without `-TlsCa`; the driver reads no `TransportTlsCa` value (server
@@ -919,7 +938,7 @@ flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries]
   three-block payload from the child's stdin instead of the material files.
   The harness appends the file flags, so the two cannot be combined; use the
   stdin flag only with a supervisor that writes the payload itself. The host
-  does not use it yet (`7-launch-owned-material`).
+  appends it in launch mode (ADR 0021 decision 9).
 - If no `--sidecar` is given, the harness reads newline-separated commands from
   `FLEX_ODBC_CONFORMANCE_SIDECARS`; with neither, it runs an in-process TLS
   CSV server.
@@ -1126,7 +1145,9 @@ points for a Rust server.
   all do this. A server may instead accept a bare `--launch-material-stdin`
   and read the same certificate chain, private key, and token from its
   inherited stdin before binding; the payload framing, the 1 MiB cap, the
-  token legality, and the leaf key match are in section 10.
+  token legality, and the leaf key match are in section 10. A launch-mode host
+  presents the minted token and no client certificate, so a launched child
+  must accept that token; a server that also requires a client CA rejects it.
 - Decide each governed request after authentication through the server SDK's
   authorization hook (section 5a). Deny with `42000` in the ordinary reply
   shape, keep lifecycle, teardown, and cancel exempt, and audit the decision

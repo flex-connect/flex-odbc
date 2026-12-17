@@ -10,10 +10,11 @@
 # the Windows system store only (ADR 0008 decisions 1-2). Passing
 # -SidecarLaunch with -SidecarLaunchArgs registers launch mode: the host starts
 # the sidecar at the first environment allocation on a host-chosen loopback
-# port, and the script resolves the {token}, {cert}, and {key} argument tokens
-# at write time. Use -DriverName to change the registered name. -SelfTest runs
-# an unprivileged self-test of the provisioning helpers and exits before any
-# build or registration.
+# port and mints the token and server certificate itself (ADR 0021 decision 9),
+# so the script writes no material and expands no argument token. Use
+# -DriverName to change the registered name. -SelfTest runs an unprivileged
+# self-test of the provisioning helpers and exits before any build or
+# registration.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     # Register the built 64-bit driver and setup DLL locally (prompts for
@@ -22,10 +23,6 @@ param(
     [switch]$Register,
     # Internal: the elevated registration half of -Register; skips the build.
     [switch]$RegisterOnly,
-    # Internal: the elevated launch-mode half of -Register. The caller already
-    # provisioned the TLS material, so this names its token file and suppresses
-    # provisioning in the elevated process.
-    [string]$LaunchTokenFile = '',
     [string]$DriverName = 'flex-odbc',
     [string]$DriverDll = '',
     [string]$SetupDll = '',
@@ -37,7 +34,8 @@ param(
     # demand. Present and non-empty selects launch mode.
     [string]$SidecarLaunch = '',
     # Launch mode: one verbatim argument template; it must contain {port}. The
-    # script substitutes {token}, {cert}, and {key} before the value is written.
+    # host substitutes {port} and appends --launch-material-stdin; the script
+    # writes the text unchanged.
     [string]$SidecarLaunchArgs = '',
     # Launch mode: decimal readiness deadline in ms; empty is 10000, 0 disables.
     [string]$SidecarLaunchTimeoutMs = '10000',
@@ -48,7 +46,7 @@ param(
     # Loopback port used only when -TransportEndpoint is not supplied.
     [int]$Port = 8443,
     # Local mode only: skip the Cert:\CurrentUser\Root import and print the
-    # manual command instead.
+    # manual command instead. Launch mode has no effect.
     [switch]$NoTrustStore,
     # Run the unprivileged in-file self-test and exit before build/register.
     [switch]$SelfTest
@@ -215,7 +213,7 @@ function Resolve-RegistrationMode {
             throw "-Port is not used in launch mode; the host chooses a free loopback port."
         }
         if (-not [string]::IsNullOrEmpty($TokenFile)) {
-            throw "-TokenFile is not accepted in launch mode; the token is minted under %LOCALAPPDATA%\flex-odbc\local\$DriverName."
+            throw "-TokenFile is not accepted in launch mode; the host mints the token at each spawn."
         }
         return [pscustomobject]@{ Mode = 'launch' }
     }
@@ -275,18 +273,6 @@ function ConvertTo-LaunchTimeoutMilliseconds {
         throw "-$Property '$trimmed' is not a decimal millisecond count (0 disables it)."
     }
     return $millis
-}
-
-# Replace the three material tokens in the argument template. The replacement
-# is ordinal and case-sensitive, and {port} is left for the host to substitute.
-function Expand-LaunchArguments {
-    param(
-        [string]$Arguments,
-        [string]$TokenPath,
-        [string]$CertPath,
-        [string]$KeyPath
-    )
-    return $Arguments.Replace('{cert}', $CertPath).Replace('{key}', $KeyPath).Replace('{token}', $TokenPath)
 }
 
 # Compose the launch checks in order and return the normalized configuration.
@@ -502,52 +488,10 @@ function Initialize-LocalDeployment {
     }
 }
 
-# Provision the same per-user material local mode uses, then expand the launch
-# argument template against it. The host derives the endpoint and the port.
-function Initialize-LaunchDeployment {
-    param(
-        [string]$DriverName,
-        [string]$SidecarLaunchArgs,
-        [switch]$NoTrustStore
-    )
-    $stateDirectory = Get-LocalStateDirectory -DriverName $DriverName
-    $material = Initialize-LocalMaterial -StateDirectory $stateDirectory
-    Write-Host "Launch TLS material: $stateDirectory" -ForegroundColor Cyan
-    if ($material.CertMinted) {
-        Write-Host "  Minted a new self-signed server certificate (thumbprint $($material.Thumbprint))."
-    }
-    else {
-        Write-Host "  Reused the existing server certificate (thumbprint $($material.Thumbprint))."
-    }
-    if ($material.TokenMinted) {
-        Write-Host "  Minted a new bearer token."
-    }
-    else {
-        Write-Host "  Reused the existing bearer token."
-    }
-    if ($NoTrustStore) {
-        Write-Warning "The sidecar will not be trusted until the certificate is imported into Cert:\CurrentUser\Root."
-        Write-Host "  Import it manually with:"
-        Write-Host "    Import-Certificate -FilePath '$($material.CertPath)' -CertStoreLocation 'Cert:\CurrentUser\Root'"
-    }
-    else {
-        Add-LocalTrustedCertificate -CertificatePath $material.CertPath -Thumbprint $material.Thumbprint
-    }
-    return [pscustomobject]@{
-        StateDirectory = $stateDirectory
-        CertPath       = $material.CertPath
-        KeyPath        = $material.KeyPath
-        TokenPath      = $material.TokenPath
-        Args           = Expand-LaunchArguments -Arguments $SidecarLaunchArgs -TokenPath $material.TokenPath `
-            -CertPath $material.CertPath -KeyPath $material.KeyPath
-        TlsServerName  = 'localhost'
-    }
-}
-
 # Resolve the endpoint, server name, token file, and sample-data path that the
-# registration writes. Launch and local modes provision material; the elevated
-# launch half instead receives the caller's token and expanded arguments.
-# Explicit mode passes the supplied values through unchanged.
+# registration writes. Launch mode writes no material: the host mints the token
+# and server certificate at each spawn (ADR 0021 decision 9). Local mode
+# provisions material; explicit mode passes the supplied values through.
 function Resolve-Registration {
     param(
         [switch]$LocalMode,
@@ -563,23 +507,9 @@ function Resolve-Registration {
         [string]$SidecarLaunch,
         [string]$SidecarLaunchArgs,
         [uint64]$SidecarLaunchTimeoutMs,
-        [uint64]$SidecarIdleTimeoutMs,
-        [string]$LaunchTokenFile = ''
+        [uint64]$SidecarIdleTimeoutMs
     )
     if ($LaunchMode) {
-        if ($LaunchTokenFile) {
-            # The elevated half of -Register: the caller minted or reused the
-            # material under its own account, so write its token and args as-is.
-            Write-Host "Launch TLS material was provisioned by the caller: $LaunchTokenFile" -ForegroundColor Cyan
-            $tokenPath = $LaunchTokenFile
-            $launchArgs = $SidecarLaunchArgs
-        }
-        else {
-            $deployment = Initialize-LaunchDeployment -DriverName $DriverName `
-                -SidecarLaunchArgs $SidecarLaunchArgs -NoTrustStore:$NoTrustStore
-            $tokenPath = $deployment.TokenPath
-            $launchArgs = $deployment.Args
-        }
         if ($SampleData) {
             if (-not (Test-Path -LiteralPath $SampleData)) {
                 throw "-SampleData was not found: $SampleData"
@@ -593,16 +523,16 @@ function Resolve-Registration {
         Write-Host ""
         Write-Host "Launch mode: the host starts the sidecar at the first environment allocation." -ForegroundColor Cyan
         Write-Host "  Sidecar: $SidecarLaunch"
-        Write-Host "  Launch args: $launchArgs"
+        Write-Host "  Launch args: $SidecarLaunchArgs"
         Write-Host "  Readiness timeout: $SidecarLaunchTimeoutMs ms; idle stop: $SidecarIdleTimeoutMs ms"
 
         return [pscustomobject]@{
             TransportEndpoint      = ''
-            TlsServerName          = $TlsServerName
-            TokenFile              = $tokenPath
+            TlsServerName          = ''
+            TokenFile              = ''
             SampleData             = $sample
             SidecarLaunch          = $SidecarLaunch
-            SidecarLaunchArgs      = $launchArgs
+            SidecarLaunchArgs      = $SidecarLaunchArgs
             SidecarLaunchTimeoutMs = $SidecarLaunchTimeoutMs
             SidecarIdleTimeoutMs   = $SidecarIdleTimeoutMs
         }
@@ -646,8 +576,9 @@ function Resolve-Registration {
 }
 
 # Build the driver-key values for one registration mode. Launch mode writes the
-# four Sidecar* values and no TransportEndpoint; non-launch mode does the
-# reverse. Pure: it reads no registry, file, or store.
+# four Sidecar* values and ProtocolType, and no transport value or token file
+# because the host owns that material (ADR 0021 decision 9); non-launch mode
+# writes the transport values. Pure: it reads no registry, file, or store.
 function New-DriverValueMap {
     param(
         [string]$DriverDll,
@@ -671,8 +602,6 @@ function New-DriverValueMap {
         SQLLevel               = '0'
         SetupSchema            = $SetupSchema
         ProtocolType           = 'protobuf'
-        TransportTlsServerName = $TlsServerName
-        TransportTokenFile     = $TokenFile
     }
     if (-not [string]::IsNullOrWhiteSpace($SidecarLaunch)) {
         $values['SidecarLaunch'] = $SidecarLaunch
@@ -681,19 +610,21 @@ function New-DriverValueMap {
         $values['SidecarIdleTimeoutMs'] = [string]$SidecarIdleTimeoutMs
     }
     else {
+        $values['TransportTlsServerName'] = $TlsServerName
+        $values['TransportTokenFile'] = $TokenFile
         $values['TransportEndpoint'] = $TransportEndpoint
     }
     return $values
 }
 
-# The stale names a registration removes. Launch mode also drops a stale
-# TransportEndpoint so the key states exactly one mode; the other modes drop a
-# stale launch configuration.
+# The stale names a registration removes. Launch mode also drops the transport
+# values so the key states exactly one mode; the other modes drop a stale launch
+# configuration.
 function Get-DriverValueRemovals {
     param([switch]$LaunchMode)
     $common = @('SidecarCommand', 'TransportType', 'IpcTimeoutMs', 'TransportTlsCa')
     if ($LaunchMode) {
-        return @($common + @('TransportEndpoint'))
+        return @($common + @('TransportEndpoint', 'TransportTlsServerName', 'TransportTokenFile'))
     }
     return @($common + @('SidecarLaunch', 'SidecarLaunchArgs', 'SidecarLaunchTimeoutMs', 'SidecarIdleTimeoutMs'))
 }
@@ -1088,42 +1019,30 @@ function Invoke-BuildSdkSelfTest {
 
         try {
             $detail = $null
-            $launchMaterial = Initialize-LocalMaterial -StateDirectory (Join-Path $tempRoot 'launch')
             $template = '--tls-cert "{cert}" --tls-key "{key}" --token-file "{token}" --bind 127.0.0.1:{port}'
-            $expanded = Expand-LaunchArguments -Arguments $template -TokenPath $launchMaterial.TokenPath `
-                -CertPath $launchMaterial.CertPath -KeyPath $launchMaterial.KeyPath
-            $expected = '--tls-cert "' + $launchMaterial.CertPath + '" --tls-key "' + $launchMaterial.KeyPath +
-                '" --token-file "' + $launchMaterial.TokenPath + '" --bind 127.0.0.1:{port}'
-            if ($expanded -ne $expected) {
-                $detail = "substitution produced '$expanded'"
+            $registration = Resolve-Registration -LaunchMode -DriverName 'selftest' -Port 0 `
+                -RepoRoot $tempRoot -SampleData $tempRoot -SidecarLaunch 'C:\sidecar.exe' `
+                -SidecarLaunchArgs $template -SidecarLaunchTimeoutMs ([uint64]10000) `
+                -SidecarIdleTimeoutMs ([uint64]300000) -NoTrustStore
+            if ($registration.SidecarLaunchArgs -ne $template) {
+                $detail = "the template changed to '$($registration.SidecarLaunchArgs)'"
             }
-            elseif (-not $expanded.Contains('{port}')) {
-                $detail = 'the {port} token was substituted'
+            elseif (-not $registration.SidecarLaunchArgs.Contains('{port}')) {
+                $detail = 'the verbatim template lost {port}'
             }
-            elseif ($expanded.Contains('{cert}') -or $expanded.Contains('{key}') -or $expanded.Contains('{token}')) {
-                $detail = 'a material token survived the substitution'
-            }
-            if (-not $detail) {
-                $plain = '--bind 127.0.0.1:{port}'
-                $unchanged = Expand-LaunchArguments -Arguments $plain -TokenPath $launchMaterial.TokenPath `
-                    -CertPath $launchMaterial.CertPath -KeyPath $launchMaterial.KeyPath
-                if ($unchanged -ne $plain) { $detail = 'a template without material tokens changed' }
-            }
-            if (-not $detail) {
-                $upper = '--tls-cert "{CERT}" --bind 127.0.0.1:{port}'
-                $unchanged = Expand-LaunchArguments -Arguments $upper -TokenPath $launchMaterial.TokenPath `
-                    -CertPath $launchMaterial.CertPath -KeyPath $launchMaterial.KeyPath
-                if ($unchanged -ne $upper) { $detail = 'the substitution is not case-sensitive' }
+            elseif ($registration.TransportEndpoint -ne '' -or $registration.TokenFile -ne '' -or
+                $registration.TlsServerName -ne '') {
+                $detail = 'launch mode returned transport values'
             }
             if ($detail) {
-                Add-SelfTestResult -Results $results -Name 'launch-arg-substitution' -Pass $false -Detail $detail
+                Add-SelfTestResult -Results $results -Name 'launch-args-are-verbatim' -Pass $false -Detail $detail
             }
             else {
-                Add-SelfTestResult -Results $results -Name 'launch-arg-substitution' -Pass $true
+                Add-SelfTestResult -Results $results -Name 'launch-args-are-verbatim' -Pass $true
             }
         }
         catch {
-            Add-SelfTestResult -Results $results -Name 'launch-arg-substitution' -Pass $false -Detail $_.Exception.Message
+            Add-SelfTestResult -Results $results -Name 'launch-args-are-verbatim' -Pass $false -Detail $_.Exception.Message
         }
 
         try {
@@ -1140,6 +1059,12 @@ function Invoke-BuildSdkSelfTest {
             if (-not $detail -and -not $plainMap.Contains('TransportEndpoint')) {
                 $detail = 'the non-launch map lacks TransportEndpoint'
             }
+            if (-not $detail -and $plainMap['TransportTokenFile'] -ne 'C:\token.txt') {
+                $detail = 'the non-launch map lacks TransportTokenFile'
+            }
+            if (-not $detail -and $plainMap['TransportTlsServerName'] -ne 'localhost') {
+                $detail = 'the non-launch map lacks TransportTlsServerName'
+            }
             if (-not $detail) {
                 $removals = @(Get-DriverValueRemovals -LaunchMode:$false)
                 foreach ($name in $launchNames) {
@@ -1154,12 +1079,13 @@ function Invoke-BuildSdkSelfTest {
                     -SidecarLaunchArgs '--bind 127.0.0.1:{port}' `
                     -SidecarLaunchTimeoutMs ([uint64]0) -SidecarIdleTimeoutMs ([uint64]300000)
                 if ($launchMap.Contains('TransportEndpoint')) { $detail = 'the launch map contains TransportEndpoint' }
+                elseif ($launchMap.Contains('TransportTokenFile')) { $detail = 'the launch map contains TransportTokenFile' }
+                elseif ($launchMap.Contains('TransportTlsServerName')) { $detail = 'the launch map contains TransportTlsServerName' }
                 elseif ($launchMap['ProtocolType'] -ne 'protobuf') { $detail = 'the launch map lacks ProtocolType=protobuf' }
                 elseif ($launchMap['SidecarLaunch'] -ne 'C:\sidecar.exe') { $detail = 'the launch map lacks SidecarLaunch' }
                 elseif ($launchMap['SidecarLaunchArgs'] -ne '--bind 127.0.0.1:{port}') { $detail = 'the launch map lacks SidecarLaunchArgs' }
                 elseif ($launchMap['SidecarLaunchTimeoutMs'] -ne '0') { $detail = 'the launch timeout is not the decimal text 0' }
                 elseif ($launchMap['SidecarIdleTimeoutMs'] -ne '300000') { $detail = 'the idle timeout is not the decimal text 300000' }
-                elseif ($launchMap['TransportTokenFile'] -ne 'C:\token.txt') { $detail = 'the launch map lacks TransportTokenFile' }
             }
             if (-not $detail) {
                 $launchRemovals = @(Get-DriverValueRemovals -LaunchMode:$true)
@@ -1169,6 +1095,9 @@ function Invoke-BuildSdkSelfTest {
                 }
                 if (-not $detail -and $launchRemovals -notcontains 'TransportEndpoint') {
                     $detail = 'launch mode does not remove a stale TransportEndpoint'
+                }
+                if (-not $detail -and $launchRemovals -notcontains 'TransportTokenFile') {
+                    $detail = 'launch mode does not remove a stale TransportTokenFile'
                 }
             }
             if ($detail) {
@@ -1263,17 +1192,22 @@ function Register-Driver {
         if ($endpointReason) {
             throw "-TransportEndpoint '$TransportEndpoint' is invalid: $endpointReason."
         }
-    }
-    if ([string]::IsNullOrEmpty($TokenFile)) {
-        throw "-Register requires -TokenFile <PATH>; the sidecar needs a bearer token or client certificate."
-    }
-    if (-not (Test-Path -LiteralPath $TokenFile -PathType Leaf)) {
-        throw "the token file was not found: $TokenFile"
+        if ([string]::IsNullOrEmpty($TokenFile)) {
+            throw "-Register requires -TokenFile <PATH>; the sidecar needs a bearer token or client certificate."
+        }
+        if (-not (Test-Path -LiteralPath $TokenFile -PathType Leaf)) {
+            throw "the token file was not found: $TokenFile"
+        }
     }
     $DriverDll = (Resolve-Path -LiteralPath $DriverDll).Path
     $SetupDll = (Resolve-Path -LiteralPath $SetupDll).Path
     $SetupSchema = (Resolve-Path -LiteralPath $SetupSchema).Path
-    $TokenFile = (Resolve-Path -LiteralPath $TokenFile).Path
+    if (-not $launchMode) {
+        $TokenFile = (Resolve-Path -LiteralPath $TokenFile).Path
+    }
+    else {
+        $TokenFile = ''
+    }
     $launchExecutable = if ($launchMode) { Assert-LaunchExecutable -Path $SidecarLaunch } else { '' }
 
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -1289,15 +1223,14 @@ function Register-Driver {
             '-TlsServerName', $TlsServerName
         )
         if ($launchMode) {
-            # The elevated half receives the resolved executable, the expanded
-            # argument string, the normalized timeouts, and the caller's token
-            # path; it writes the caller-provisioned material without minting.
+            # The elevated half receives the resolved executable, the verbatim
+            # argument string, and the normalized timeouts. The host mints the
+            # token and server certificate, so no material path crosses over.
             $arguments += @(
                 '-SidecarLaunch', $launchExecutable,
                 '-SidecarLaunchArgs', $SidecarLaunchArgs,
                 '-SidecarLaunchTimeoutMs', [string]$SidecarLaunchTimeoutMs,
-                '-SidecarIdleTimeoutMs', [string]$SidecarIdleTimeoutMs,
-                '-LaunchTokenFile', $TokenFile
+                '-SidecarIdleTimeoutMs', [string]$SidecarIdleTimeoutMs
             )
         }
         else {
@@ -1305,7 +1238,7 @@ function Register-Driver {
         }
         if ($SampleData) { $arguments += @('-SampleData', $SampleData) }
         if ($DsnName) { $arguments += @('-DsnName', $DsnName) }
-        if ($NoTrustStore) { $arguments += '-NoTrustStore' }
+        if ($NoTrustStore -and -not $launchMode) { $arguments += '-NoTrustStore' }
         $quoted = $arguments | ForEach-Object {
             if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
         }
@@ -1460,7 +1393,6 @@ $registrationArguments = @{
     TokenFile         = $TokenFile
     RepoRoot          = $RepoRoot
     SampleData        = $SampleData
-    LaunchTokenFile   = $LaunchTokenFile
 }
 if ($launchMode) {
     $registrationArguments.SidecarLaunch = $SidecarLaunch
@@ -1586,9 +1518,8 @@ if ($Register) {
         NoTrustStore      = $NoTrustStore
     }
     if ($launchMode) {
-        # Resolve-Registration already expanded the template against the material
-        # this run provisioned; the elevated half receives the expanded string
-        # and this token path, so it writes the same value without minting.
+        # The launch key carries the verbatim template and the normalized
+        # timeouts; the host owns the token and certificate material.
         $registerArguments.SidecarLaunch = $registration.SidecarLaunch
         $registerArguments.SidecarLaunchArgs = $registration.SidecarLaunchArgs
         $registerArguments.SidecarLaunchTimeoutMs = $launchConfiguration.LaunchTimeoutMs

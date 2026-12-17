@@ -8,10 +8,11 @@ RPC.
 The gRPC transport is built unconditionally; there is no feature gate.
 Configuration comes only from the `ODBCINST.INI` driver key and requires
 `ProtocolType=protobuf` and, outside launch mode,
-`TransportEndpoint=https://host[:port]`, plus TLS
-material or a bearer-token file (ADR 0007, ADR 0008). In launch mode the host
-starts the sidecar itself and chooses its loopback port, so no endpoint is
-configured. Request deadlines come
+`TransportEndpoint=https://host[:port]`, plus at least one client credential: a
+client certificate pair or a bearer-token file (ADR 0007, ADR 0008). In launch
+mode the host starts the sidecar itself, chooses its loopback port, and mints
+the token and an ephemeral certificate per spawn, so no endpoint or material
+value is configured. Request deadlines come
 from the ODBC attributes rather than a transport setting:
 `SQL_ATTR_LOGIN_TIMEOUT` for connect and authentication,
 `SQL_ATTR_QUERY_TIMEOUT` for query operations, and `SQL_ATTR_CONNECTION_TIMEOUT`
@@ -89,40 +90,40 @@ A client certificate pair is configured by writing `TransportTlsCert` and
 `TransportTlsKey` into the driver key directly.
 
 To register **launch mode**, pass `-SidecarLaunch` (an absolute path to the
-sidecar executable) and `-SidecarLaunchArgs`. The script provisions the same
-per-user TLS material as the local mode under
-`%LOCALAPPDATA%\flex-odbc\local\<DriverName>\`, imports the certificate
-(`-NoTrustStore` skips it), and writes `SidecarLaunch`, the expanded
-`SidecarLaunchArgs`, both timeouts, `TransportTlsServerName`, and
-`TransportTokenFile`. It writes no `TransportEndpoint` and removes a stale one.
-The host starts the sidecar at the first environment allocation and chooses a
-free loopback port at each spawn.
+sidecar executable) and `-SidecarLaunchArgs`. The host mints the token and an
+ephemeral self-signed certificate per spawn, writes them to the child's stdin,
+and pins the certificate, so the script mints no material, imports no
+certificate into `Cert:\CurrentUser\Root`, and expands no argument token. It
+writes `ProtocolType`, `SidecarLaunch`, `SidecarLaunchArgs`, both timeouts, and
+no `TransportEndpoint`, no `TransportTokenFile`, and no `TransportTls*` value;
+it removes a stale `TransportEndpoint`. `-NoTrustStore` has no effect in launch
+mode. The host starts the sidecar at the first environment allocation and
+chooses a free loopback port at each spawn.
 
 ```powershell
 .\scripts\build-sdk.ps1 -Register -SidecarLaunch "$PWD\target\debug\rust-sidecar.exe" `
-    -SidecarLaunchArgs '--tls-cert "{cert}" --tls-key "{key}" --token-file "{token}" --bind 127.0.0.1:{port}'
+    -SidecarLaunchArgs '--bind 127.0.0.1:{port}'
 ```
 
-The argument string is one verbatim template. The script resolves three tokens
-at write time and leaves the fourth for the host:
+The argument string is one verbatim template. The host appends the bare
+`--launch-material-stdin` flag and resolves the one token it owns:
 
 | Token | Resolved by | Value |
 |---|---|---|
-| `{token}` | the script | the minted/reused `token.txt` path |
-| `{cert}` | the script | the minted/reused `server-cert.pem` path |
-| `{key}` | the script | the minted/reused `server-key.pem` path |
 | `{port}` | the host | the free loopback port chosen for each spawn |
 
-The launch values are driver-key only: they are read from
+`{cert}`, `{key}`, and `{token}` are not placeholders: a literal one survives
+unchanged. The launch values are driver-key only: they are read from
 `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` and never from a DSN, a connection
 string, or an environment variable.
 
-Registration requires elevation; the mint and CurrentUser trust import happen
-unprivileged before the elevated registry write, so run the
-script from an elevated shell to avoid the prompt. `.\scripts\build-sdk.ps1
--SelfTest` runs an unprivileged self-test of the mint, reuse, endpoint,
-driver-name, launch-input, launch-mode-conflict, launch-timeout,
-launch-argument, launch-value-map, and trust-isolation helpers. The default
+Registration requires elevation; the mint and CurrentUser trust import for the
+local (non-launch) mode happen unprivileged before the elevated registry write,
+so run the script from an elevated shell to avoid the prompt.
+`.\scripts\build-sdk.ps1 -SelfTest` runs an unprivileged self-test of the mint,
+reuse, endpoint, driver-name, launch-input, launch-mode-conflict,
+launch-timeout, launch-args-are-verbatim, launch-value-map, and
+trust-isolation helpers. The default
 build does not register; the Driver Manager steps at the end of CI's `abi` job
 run `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`, which
 provisions the driver itself. The required `dm-tier` check name is a gate that
@@ -151,24 +152,26 @@ present-but-unusable (`IM001`):
 | Value | Meaning |
 |---|---|
 | `ProtocolType` | Required; `protobuf`, case-insensitive. |
-| `TransportEndpoint` | Required outside launch mode; `https://host[:port]`. Ignored in launch mode. |
-| `TransportTlsCert`, `TransportTlsKey`, `TransportTlsServerName` | TLS client identity and verification name; paths are absolute or relative to the DLL directory. |
-| `TransportTokenFile` | Bearer token file; the only token source. |
+| `TransportEndpoint` | Required outside launch mode; `https://host[:port]`. Not read in launch mode. |
+| `TransportTlsCert`, `TransportTlsKey`, `TransportTlsServerName` | TLS client identity and verification name; paths are absolute or relative to the DLL directory. Not read in launch mode. |
+| `TransportTokenFile` | Bearer token file; the only token source outside launch mode. Not read in launch mode. |
 | `SidecarLaunch` | Optional; absolute path to a sidecar executable the host starts on demand (launch mode). |
-| `SidecarLaunchArgs` | Required in launch mode; one verbatim argument string appended after the executable, containing `{port}`. |
+| `SidecarLaunchArgs` | Required in launch mode; one verbatim argument string appended after the executable, containing `{port}`. It carries no material path; the host appends `--launch-material-stdin`. |
 | `SidecarLaunchTimeoutMs` | Optional; readiness deadline in ms (default 10000, `0` disables). |
 | `SidecarIdleTimeoutMs` | Optional; idle-stop grace in ms (default 300000, `0` disables); read only in launch mode. |
 | `SetupSchema`, `SetupProvider` | Setup-only; never satisfy the connection configuration. |
 
-Server trust roots come from the Windows system trust store only; there is no
-`TransportTlsCa` or other trust-root value. A stale `TransportTlsCa` is an
-unknown value and is ignored; a server certificate that does not chain to the
-system store fails establish with `08001` (ADR 0008 decisions 1-2).
+Server trust roots come from the Windows system trust store outside launch
+mode; there is no `TransportTlsCa` or other trust-root value. A stale
+`TransportTlsCa` is an unknown value and is ignored; a server certificate that
+does not chain to the system store fails establish with `08001` (ADR 0008
+decisions 1-2). Launch mode authenticates the child with a per-child
+certificate pin and reads no store root (ADR 0008 decision 12).
 
-Outside launch mode `ProtocolType` and `TransportEndpoint` are both required. A
-loopback endpoint needs a client certificate and key pair or a
-`TransportTokenFile`; a remote (non-loopback) endpoint requires a client
-certificate and key pair, so a token alone is not enough. A missing driver key
+Outside launch mode `ProtocolType` and `TransportEndpoint` are both required,
+and every endpoint needs at least one client credential: a client certificate
+and key pair or a `TransportTokenFile`, or both, for loopback and remote alike.
+A missing driver key
 or a key with no connection values is `IM002`; a present-but-unusable key
 (missing or invalid values, unusable credentials, or an invalid endpoint) is
 host-only `IM001` at environment allocation. Unknown values, including a stale
@@ -177,12 +180,14 @@ count as configuration. TLS and token material paths resolve against the DLL
 directory. The process CWD is never used.
 
 To enable **launch mode**, add `SidecarLaunch` (an absolute, existing
-executable) and `SidecarLaunchArgs` with its TLS/token material. The host then
+executable) and `SidecarLaunchArgs` containing `{port}`. The host then
 starts the sidecar at the first environment allocation instead of requiring an
 operator-started server; `SidecarLaunchArgs` carries the server flags verbatim,
 and `SidecarLaunchTimeoutMs`/`SidecarIdleTimeoutMs` bound startup and the idle
-stop. Launch mode is loopback-only and keeps the same authentication, and no
-`TransportEndpoint` is needed: the host chooses a free loopback port at each
+stop. Launch mode is loopback-only and provisions no credential: the host mints
+the token and an ephemeral certificate per spawn, writes them to the child's
+stdin, and pins the certificate. No `TransportEndpoint` is needed: the host
+chooses a free loopback port at each
 spawn, replaces every `{port}` in `SidecarLaunchArgs` with it, and dials
 `https://127.0.0.1:<port>`; a configured `TransportEndpoint` is ignored, so an
 operator cannot pin a port. A relative/missing executable, args absent or

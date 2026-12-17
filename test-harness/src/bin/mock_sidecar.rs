@@ -6300,7 +6300,9 @@ fn redact_segment(segment: &str) -> String {
 const GRPC_USAGE: &str = "\
 usage: flex-odbc-mock-sidecar --tls-cert <PEM> --tls-key <PEM>
            [--bind <ADDR>] (--token-file <PATH> | --client-ca <PEM>)
-           [--idle-timeout-ms <N>] [--bind-port-file <PATH>] [--exit-on-free-env]";
+           [--idle-timeout-ms <N>] [--bind-port-file <PATH>] [--exit-on-free-env]
+       flex-odbc-mock-sidecar --launch-material-stdin
+           [--bind <ADDR>] [--idle-timeout-ms <N>] [--bind-port-file <PATH>] [--exit-on-free-env]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -8167,59 +8169,103 @@ mod grpc_mode {
         if let Some(pidfile) = env_var("MOCK_SIDECAR_PIDFILE") {
             let _ = std::fs::write(pidfile, std::process::id().to_string());
         }
+
+        // The host writes the launch material to the child's stdin and closes
+        // it; read it before the mode handling so the write completes even for
+        // a child that exits before binding.
+        let launch = if options.launch_material_stdin {
+            match flex_odbc_server::LaunchMaterial::read_stdin() {
+                Ok(material) => Some(material),
+                Err(error) => {
+                    eprintln!("mock-sidecar: launch material: {error}");
+                    std::process::exit(2);
+                }
+            }
+        } else {
+            None
+        };
+
         let mode = env_var("MOCK_SIDECAR_MODE").unwrap_or_else(|| "ok".to_owned());
         if mode == "close" {
             return;
         }
 
-        let cert_pem = match std::fs::read(&options.tls_cert) {
-            Ok(pem) => pem,
-            Err(error) => usage_error(&format!(
-                "could not read --tls-cert {}: {error}",
-                options.tls_cert.display()
-            )),
-        };
-        let key_pem = match std::fs::read(&options.tls_key) {
-            Ok(pem) => pem,
-            Err(error) => usage_error(&format!(
-                "could not read --tls-key {}: {error}",
-                options.tls_key.display()
-            )),
-        };
-        let token = match &options.token_file {
-            Some(path) => {
-                let bytes = match std::fs::read(path) {
-                    Ok(bytes) => bytes,
-                    Err(error) => usage_error(&format!(
-                        "could not read --token-file {}: {error}",
-                        path.display()
-                    )),
+        let (tls, token) = match launch {
+            Some(material) => {
+                // The host's token is always required. The impostor mode keeps
+                // it but serves a freshly minted certificate, so the host's pin
+                // rejects the handshake.
+                let token = Some(material.token);
+                let tls = if env_flag("MOCK_SIDECAR_IGNORE_LAUNCH_MATERIAL") {
+                    impostor_identity()
+                } else {
+                    material.tls
                 };
-                match AuthToken::from_first_line(&bytes) {
-                    Ok(token) => Some(token),
-                    Err(error) => usage_error(&format!("--token-file {}: {error}", path.display())),
-                }
+                (tls, token)
             }
-            None => None,
-        };
-        let client_ca_pem = match &options.client_ca {
-            Some(path) => match std::fs::read(path) {
-                Ok(pem) => Some(pem),
-                Err(error) => usage_error(&format!(
-                    "could not read --client-ca {}: {error}",
-                    path.display()
-                )),
-            },
-            None => None,
+            None => {
+                let cert_pem = match &options.tls_cert {
+                    Some(path) => match std::fs::read(path) {
+                        Ok(pem) => pem,
+                        Err(error) => usage_error(&format!(
+                            "could not read --tls-cert {}: {error}",
+                            path.display()
+                        )),
+                    },
+                    None => unreachable!("a file-mode listener requires --tls-cert"),
+                };
+                let key_pem = match &options.tls_key {
+                    Some(path) => match std::fs::read(path) {
+                        Ok(pem) => pem,
+                        Err(error) => usage_error(&format!(
+                            "could not read --tls-key {}: {error}",
+                            path.display()
+                        )),
+                    },
+                    None => unreachable!("a file-mode listener requires --tls-key"),
+                };
+                let token = match &options.token_file {
+                    Some(path) => {
+                        let bytes = match std::fs::read(path) {
+                            Ok(bytes) => bytes,
+                            Err(error) => usage_error(&format!(
+                                "could not read --token-file {}: {error}",
+                                path.display()
+                            )),
+                        };
+                        match AuthToken::from_first_line(&bytes) {
+                            Ok(token) => Some(token),
+                            Err(error) => {
+                                usage_error(&format!("--token-file {}: {error}", path.display()))
+                            }
+                        }
+                    }
+                    None => None,
+                };
+                let client_ca_pem = match &options.client_ca {
+                    Some(path) => match std::fs::read(path) {
+                        Ok(pem) => Some(pem),
+                        Err(error) => usage_error(&format!(
+                            "could not read --client-ca {}: {error}",
+                            path.display()
+                        )),
+                    },
+                    None => None,
+                };
+                (
+                    TlsIdentity {
+                        cert_pem,
+                        key_pem,
+                        client_ca_pem,
+                    },
+                    token,
+                )
+            }
         };
 
         let config = ServerConfig {
             bind: options.bind,
-            tls: TlsIdentity {
-                cert_pem,
-                key_pem,
-                client_ca_pem,
-            },
+            tls,
             token,
             idle_timeout: options.idle_timeout,
             principal: "sidecar".to_owned(),
@@ -8274,16 +8320,38 @@ mod grpc_mode {
         std::process::exit(2);
     }
 
+    /// A freshly minted self-signed identity for the impostor listener. The
+    /// host's pin rejects it; the payload token still guards the calls.
+    fn impostor_identity() -> TlsIdentity {
+        use std::net::{IpAddr, Ipv4Addr};
+
+        let mut params = rcgen::CertificateParams::new(Vec::new())
+            .expect("prepare the impostor certificate parameters");
+        params
+            .subject_alt_names
+            .push(rcgen::SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        let signing_key = rcgen::KeyPair::generate().expect("generate an impostor key");
+        let cert = params
+            .self_signed(&signing_key)
+            .expect("generate an impostor certificate");
+        TlsIdentity {
+            cert_pem: cert.pem().into_bytes(),
+            key_pem: signing_key.serialize_pem().into_bytes(),
+            client_ca_pem: None,
+        }
+    }
+
     /// The parsed server arguments.
     struct Options {
-        tls_cert: PathBuf,
-        tls_key: PathBuf,
+        tls_cert: Option<PathBuf>,
+        tls_key: Option<PathBuf>,
         bind: SocketAddr,
         token_file: Option<PathBuf>,
         client_ca: Option<PathBuf>,
         idle_timeout: Duration,
         bind_port_file: Option<PathBuf>,
         exit_on_free_env: bool,
+        launch_material_stdin: bool,
     }
 
     impl Options {
@@ -8296,12 +8364,18 @@ mod grpc_mode {
             let mut idle_timeout = DEFAULT_IDLE_TIMEOUT;
             let mut bind_port_file = None;
             let mut exit_on_free_env = false;
+            let mut launch_material_stdin = false;
 
             let mut index = 0;
             while index < args.len() {
                 let flag = args[index].as_str();
                 if flag == "--exit-on-free-env" {
                     exit_on_free_env = true;
+                    index += 1;
+                    continue;
+                }
+                if flag == "--launch-material-stdin" {
+                    launch_material_stdin = true;
                     index += 1;
                     continue;
                 }
@@ -8344,12 +8418,30 @@ mod grpc_mode {
                 }
             }
 
-            let tls_cert = tls_cert.ok_or_else(|| "--tls-cert <PEM> is required".to_owned())?;
-            let tls_key = tls_key.ok_or_else(|| "--tls-key <PEM> is required".to_owned())?;
-            if token_file.is_none() && client_ca.is_none() {
-                return Err(
-                    "a credential is required: --token-file <PATH> or --client-ca <PEM>".to_owned(),
-                );
+            if launch_material_stdin {
+                if tls_cert.is_some()
+                    || tls_key.is_some()
+                    || token_file.is_some()
+                    || client_ca.is_some()
+                {
+                    return Err(
+                        "--launch-material-stdin cannot be combined with --tls-cert, --tls-key, --token-file, or --client-ca"
+                            .to_owned(),
+                    );
+                }
+            } else {
+                if tls_cert.is_none() {
+                    return Err("--tls-cert <PEM> is required".to_owned());
+                }
+                if tls_key.is_none() {
+                    return Err("--tls-key <PEM> is required".to_owned());
+                }
+                if token_file.is_none() && client_ca.is_none() {
+                    return Err(
+                        "a credential is required: --token-file <PATH> or --client-ca <PEM>"
+                            .to_owned(),
+                    );
+                }
             }
             Ok(Self {
                 tls_cert,
@@ -8360,6 +8452,7 @@ mod grpc_mode {
                 idle_timeout,
                 bind_port_file,
                 exit_on_free_env,
+                launch_material_stdin,
             })
         }
     }

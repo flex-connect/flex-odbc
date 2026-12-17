@@ -5,7 +5,10 @@
   lifecycle, decision 7, and the host-chosen loopback port in decision 8;
   accepted and implemented 2026-12-16 by the server idle policy (#722), the
   host launcher with the idle stop (#723), the host-chosen random port (#728),
-  and the `build-sdk.ps1 -Register` launch mode (#729)). The decisions below
+  and the `build-sdk.ps1 -Register` launch mode (#729); amended 2026-12-16 by
+  `7-launch-owned-material`, which moves the authentication material into the
+  host and supersedes the file provisioning of `-Register -SidecarLaunch`
+  (decision 9)). The decisions below
   are the architect's recommended resolution, and the code, configuration, and
   documentation changes landed with those tasks.
 - **Date:** 2026-12-15
@@ -107,15 +110,21 @@ remain the transport contract and are neither renamed nor replaced;
 | Value | Meaning |
 |---|---|
 | `SidecarLaunch` | Absolute path to the sidecar executable. Present and non-empty enables launch mode. |
-| `SidecarLaunchArgs` | Argument text appended after the executable. Must contain `{port}` in launch mode; the host substitutes the decimal port it chose. Otherwise passed verbatim; no shell, no variable expansion, no split by the host. |
+| `SidecarLaunchArgs` | Argument text appended after the executable. Must contain `{port}` in launch mode; the host substitutes the decimal port it chose and appends `--launch-material-stdin`. Otherwise passed verbatim; no shell, no variable expansion, no split by the host. It carries no material path (decision 9). |
 | `SidecarLaunchTimeoutMs` | Optional readiness deadline in milliseconds. Absent or empty is `10000`; `0` disables the deadline; a negative or non-numeric value is unusable. |
 | `SidecarIdleTimeoutMs` | Optional idle-stop grace in milliseconds. Absent or empty is `300000`; `0` disables the idle stop; a negative or non-numeric value is unusable. It does not enable launch mode by itself. |
 
 `TransportEndpoint` is required only when launch mode is off. In launch mode
 the host derives the endpoint: it chooses a free loopback port and dials
 `https://127.0.0.1:<port>`, so a configured `TransportEndpoint` is not read
-(decision 8). `ProtocolType` is still required and the TLS/token material is
-unchanged: launch mode removes the address, not the authentication. A key with
+(decision 8). Launch mode reads only `ProtocolType`, `SidecarLaunch`,
+`SidecarLaunchArgs`, `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`:
+`TransportEndpoint`, `TransportTlsCert`, `TransportTlsKey`,
+`TransportTlsServerName`, `TransportTokenFile`, and `TransportIdleTimeoutMs`
+are not read, and a present value is ignored like `TransportEndpoint` today.
+The host mints the bearer token and the server certificate itself and delivers
+them over the child's stdin (decision 9), so there is no material file to name
+and no loopback credential rule to satisfy. A key with
 no launch values behaves exactly as today (operator-started or remote). A key
 with `SidecarLaunch` present must satisfy all of the following or it is
 present-but-unusable (`IM001` on the connect entrypoints, host-only
@@ -124,13 +133,12 @@ environment):
 - `SidecarLaunch` is absolute, exists, and is a file;
 - `SidecarLaunchArgs` is present and contains `{port}`;
 - `SidecarLaunchTimeoutMs` parses if present;
-- `SidecarIdleTimeoutMs` parses if present;
-- the TLS/token material satisfies the loopback credential rule (a token file
-  or a client certificate pair; a loopback endpoint with neither is `IM001`).
+- `SidecarIdleTimeoutMs` parses if present.
 
 `SidecarIdleTimeoutMs` is read only in launch mode; without `SidecarLaunch` it
-has no effect. `TransportIdleTimeoutMs` is read in both modes: it bounds the
-channel close, not the process (decision 3).
+has no effect. `TransportIdleTimeoutMs` is read only outside launch mode: in
+launch mode the process idle stop bounds the child and closes its channels, so
+a configured value is not read and is ignored.
 
 `SidecarCommand`, `TransportType`, and `IpcTimeoutMs` are not aliases and are
 not read. The new `SidecarLaunch*` names share the `Sidecar` prefix but are
@@ -173,9 +181,10 @@ At the first `SQLAllocHandle(SQL_HANDLE_ENV)` that needs the launched server:
    in `SidecarLaunchArgs`, and create the child with the executable quoted as
    the first command-line token, the substituted args appended verbatim, the
    host environment inherited, and the child's current directory set to the
-   executable's directory. The host creates no stdin/stdout/stderr pipes; the
-   child inherits the host's standard handles, so sidecar stderr stays visible
-   and a full pipe buffer cannot deadlock it.
+   executable's directory. The host creates one stdin pipe for the launch
+   material (decision 9) and closes its write end after the framed payload;
+   stdout and stderr stay inherited, so sidecar logs remain visible and a full
+   output pipe buffer cannot deadlock it.
 3. Assign the child to the process-wide kill-on-close Job Object
    (`platform::keep_child_on_host_exit`, the helper the setup provider already
    uses). A nesting refusal is reported and is not fatal, matching the setup
@@ -192,9 +201,13 @@ At the first `SQLAllocHandle(SQL_HANDLE_ENV)` that needs the launched server:
    constant (ADR 0007 decision 7).
 
 The chosen port is released before the child binds, so another process can
-take it. If the child exits before readiness, the host chooses a new port and
-retries, bounded by `SidecarLaunchTimeoutMs` and a small attempt cap; the
-failed attempt is invisible to the application.
+take it. If the child exits before readiness, or the TLS handshake presents a
+certificate whose pinned key does not match the one the host minted for that
+child, the host chooses a new port, mints fresh material, and retries, bounded
+by `SidecarLaunchTimeoutMs` and a small attempt cap; the failed attempt is
+invisible to the application. A pin mismatch never falls back to the system
+store; exhausting the attempts fails the allocation as an establish-time
+transport failure (`08001`).
 
 A successful launch proceeds to the existing channel and session setup. The
 host never waits on the child's stdout for a readiness record: the endpoint is
@@ -237,7 +250,9 @@ today; a new environment may launch a replacement.
 | Condition | Result |
 |---|---|
 | No launch values | Operator-started behavior, unchanged. |
-| Launch values present but unusable (relative/missing executable, args without `{port}`, unparseable timeout, no token or client certificate) | Host-only environment; `IM001` on the connect entrypoints. |
+| Launch values present but unusable (relative/missing executable, args without `{port}`, unparseable timeout) | Host-only environment; `IM001` on the connect entrypoints. |
+| Minting the launch material fails (certificate generation, framing) or writing it to the child's stdin fails | Host-only environment; `IM001` on the connect entrypoints; no secret appears in the diagnostic. |
+| The launched listener presents a certificate whose pinned key does not match the minted one | The host draws a new port, mints fresh material, and respawns within `SidecarLaunchTimeoutMs` and the attempt cap; the failed attempt is invisible. Exhausting the attempts fails the allocation as `08001`, never via the system store. |
 | The chosen port is taken before the child binds | The host chooses another port and retries within the readiness deadline; the failed attempt is invisible to the application. |
 | Spawn fails (access denied, not executable) | Host-only environment; `IM001` on the connect entrypoints, with the OS error on stderr. |
 | Child exits before readiness, or the readiness deadline expires | Environment allocation fails, like today's channel or handshake failure; details on stderr because no handle exists. |
@@ -260,10 +275,16 @@ error on a statement.
   passing; there is no shell, no `cmd /c`, and no environment expansion from
   the driver key. Relative paths are rejected, and the working directory is
   the executable's directory.
-- No secret is placed on the command line: `TransportTokenFile` and the TLS
-  material remain files read by the child, with the restricted ACL of ADR 0008
-  decision 10. `SidecarLaunchArgs` is configuration, not a credential
-  channel.
+- No secret is placed on the command line, in the environment, or on disk in
+  launch mode: the host mints the token, certificate, and key per spawn, holds
+  them in redacted, zeroizing buffers, writes the framed payload to the
+  child's inherited stdin pipe, and zeroizes the buffers after the write
+  (decision 9). `SidecarLaunchArgs` is configuration, not a credential
+  channel, and carries no material path.
+- The launched child's server certificate is authenticated by an SPKI pin the
+  host minted for that child, not by the system store, so a listener that
+  answers the chosen port with another certificate fails the attempt. The pin
+  is per child and per spawn and is never a driver-key value.
 - The process tree is bounded: the Job Object's
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` kills the sidecar and its descendants
   when the host exits, and the idle stop terminates it explicitly.
@@ -277,7 +298,8 @@ error on a statement.
   keeps the operator-started contract, where the host has no authority to
   start a remote process.
 - The random port is not a secret and is not a security control. It exists to
-  avoid collisions between host processes; authentication is unchanged.
+  avoid collisions between host processes; the per-child pin and token are the
+  authentication.
 
 ### 6. Implementation boundaries and tests
 
@@ -286,35 +308,46 @@ set, or a sample's server code; decision 7 is the separate server-side
 deliverable.
 
 - `sdk/src/config.rs`: the launch values, `SidecarIdleTimeoutMs`, and the
-  `{port}` rule; `TransportEndpoint` is optional and unread in launch mode;
-  the credential rule is evaluated as loopback; the retired names remain
-  unread.
+  `{port}` rule; launch mode reads only `ProtocolType` and the `Sidecar*`
+  values, so the endpoint and the transport material and idle keys are
+  unread; the retired names remain unread.
 - `sdk/src/platform.rs`: spawn, Job Object assignment, terminate, and wait;
-  the existing helper is reused.
-- A host-owned launcher registry keyed by the driver key; it owns the chosen
-  port, the child, the idle timer, and the relaunch path.
-  `sdk/src/odbc/handles/env.rs` acquires on allocation and releases on free,
-  and the connection path cancels and re-arms the idle timer. The channel open
-  path retries connection-level failures under the launch deadline.
+  the existing helper is reused, extended to hand the child an inherited stdin
+  pipe and return its write end.
+- `sdk/src/launcher.rs`: the host-owned registry keyed by the driver key; it
+  owns the chosen port, the child, the idle timer, the relaunch path, and the
+  per-child launch material. Each spawn mints a random bearer token and an
+  ephemeral self-signed certificate and key with `rcgen` (a production
+  dependency of `flex-odbc`), frames the three blocks, writes them to the
+  child's stdin, and keeps only the token and the leaf's SPKI SHA-256 for that
+  child. A relaunch mints fresh material.
+- `sdk/src/transport.rs` and `sdk/src/ipc/`: the client plan carries the
+  per-child pin and token for a launch dial; the TLS configuration for a
+  launch plan uses a pinning server-certificate verifier in place of the
+  system store and presents no client identity. `ConfigError` drops the remote
+  mutual-TLS variant; every endpoint requires at least one client credential.
 - Tests: config unit tests for every accept/reject shape, both timeouts, the
-  `{port}` rule, the ignored `TransportEndpoint`, and the retired names
-  staying inert; a platform test for spawn/job/terminate; launcher tests for
-  port selection, substitution, and the lost-port retry; ABI tests that point
-  a test driver key at a launched sidecar (the existing mock and test trust
-  seam), covering success, missing executable, readiness timeout, early exit,
-  shared-process reuse by two environments, the idle stop, relaunch after an
-  idle stop, and a connected-but-idle DBC holding both the channel and the
-  process. The harness is unchanged: it already starts sidecars itself and is
-  not a launch-mode client.
+  `{port}` rule, the ignored transport material and idle keys in launch mode,
+  and the retired names staying inert; unit tests for minting and framing, a
+  pin match and a pin mismatch, and a relaunch minting fresh material; a
+  platform test for spawn/job/terminate and the stdin pipe; ABI tests that
+  point a test driver key at a launched sidecar, covering success with no
+  material file on disk, missing executable, readiness timeout, early exit,
+  an impostor listener with a different certificate, shared-process reuse by
+  two environments, the idle stop, relaunch after an idle stop, and a
+  connected-but-idle DBC holding both the channel and the process. The
+  conformance fixture gains the bare `--launch-material-stdin` flag on the
+  mock so the ABI tier can exercise the launched path; the harness's own
+  sidecar spawning is unchanged.
 - Server idle policy (decision 7): `crates/flex-odbc-server` and the C# and
   Java sample servers treat a connected session as active, with a server-suite
   test in each language. This is a separate deliverable from the host
   launcher, and it also fixes operator-started deployments.
 - Docs after implementation: `docs/grpc-deployment.md` (the key table with
-  `TransportEndpoint` optional in launch mode, `{port}`, a host-launched
-  section, and the connected-session idle rule), `BUILD.md`, and the sample
-  READMEs. The Java Power BI guide may then offer launch mode as an
-  alternative to its manual sidecar shell.
+  the launch read set, `{port}`, a host-launched section, the host-owned
+  material, and the connected-session idle rule), `docs/sidecar-guide.md`,
+  `BUILD.md`, and the sample READMEs. The Java Power BI guide may then offer
+  launch mode as an alternative to its manual sidecar shell.
 
 ### 7. A connected session counts as server activity
 
@@ -353,6 +386,54 @@ may already be in use. In launch mode the host therefore owns the address:
 the address, so the key is present-but-unusable (`IM001`). The substitution is
 a literal replacement of the token, not shell or `%VAR%` expansion.
 
+### 9. The host owns the launch material
+
+Launch mode no longer depends on operator-provisioned files or the system
+trust store. At each spawn the host mints:
+
+- a random bearer token, printable ASCII, from the host's entropy source;
+- an ephemeral self-signed server certificate with the SAN `127.0.0.1` and its
+  unencrypted private key, with `rcgen` (now a production dependency of
+  `flex-odbc`, using the `ring` backend the workspace already builds).
+
+It appends the bare flag `--launch-material-stdin` to the substituted
+`SidecarLaunchArgs`, writes exactly three length-prefixed blocks to the
+child's stdin — the certificate PEM (leaf first), the private-key PEM, and the
+token, each a 4-byte little-endian length followed by that many bytes — and
+then closes the write end. The framing is the sidecar contract frozen in
+`docs/test-specs/phase-7/launch-material-channel.md`; the payload is a few
+KiB, below the pipe buffer, so the write does not wait on the child reading.
+The child reads stdin to EOF before it binds.
+
+The material is held in redacted, zeroizing `Secret` buffers and is zeroized
+after the write. No secret is written to disk, placed on the command line, or
+put in the environment. The host keeps only the token it must present as
+`authorization: Bearer` metadata and the leaf's SPKI SHA-256 pin for that
+child, in the launcher's per-child state; the private key is dropped after the
+write.
+
+The host pins the minted leaf's SPKI SHA-256 for that child and verifies it on
+the handshake in place of the system store: the launch TLS plan uses a
+`rustls` `ServerCertVerifier` (through tonic's `Endpoint::tls_config_with_verifier`)
+that accepts only a presented leaf whose SPKI hash equals the pin and whose
+handshake signature verifies. It consults no root store and presents no client
+identity, and it never falls back to the system store. The pin is per child
+and per spawn; it is not a driver-key value and has no configuration surface.
+
+A pin mismatch is a failed attempt, like a lost port: the host draws a new
+port, mints fresh material, and respawns, bounded by `SidecarLaunchTimeoutMs`
+and the attempt cap. Exhausting the attempts fails the allocation as an
+establish-time transport failure (`08001`); it never degrades to a store-trust
+handshake. Minting, framing, or stdin-write failures are local defects
+(`IM001`). A relaunch after an idle stop, and a replacement launched by a new
+environment after a crash, mint fresh material; an established environment
+keeps the token and pin of the child it established against.
+
+The child must accept the bare flag. The Rust server SDK and the Rust, C#, and
+Java samples do; the mock sidecar gains it for the ABI tier. A sidecar that
+does not accept the flag exits at argument parsing, which surfaces as an early
+exit and a failed allocation, exactly like any other unusable executable.
+
 ## Consequences
 
 **Positive.** A single-machine demo becomes turnkey: allocate an environment
@@ -363,6 +444,9 @@ are absent. A quiet application does not keep a process alive indefinitely:
 after the grace period with no connection the host stops it, and a connected
 but idle application keeps it. Two host processes using the same driver key no
 longer collide on a fixed port; each gets its own sidecar on its own port.
+Launch mode is self-contained: it provisions no file, imports no root into the
+system store, and needs no ACL work, and the per-child pin trusts exactly the
+process the host started.
 
 **Negative and risks.**
 
@@ -375,8 +459,9 @@ longer collide on a fixed port; each gets its own sidecar on its own port.
 - Readiness adds startup latency (up to the configured deadline) to the first
   environment allocation. The deadline is deliberately separate from
   `IpcTimeoutMs`, which stays retired.
-- The child inherits the host's standard handles. A host that redirects stderr
-  owns the sidecar's log destination; the driver adds no log file.
+- The child inherits the host's stdout and stderr; stdin is the launch-material
+  pipe. A host that redirects stderr owns the sidecar's log destination; the
+  driver adds no log file.
 - The host does not respawn a crashed process under a live environment, so an
   application that keeps one environment open still needs its normal
   reconnect path after a crash. An idle stop is different: the host performed
@@ -389,9 +474,16 @@ longer collide on a fixed port; each gets its own sidecar on its own port.
 - The host can lose the port race between choosing it and the child's bind; it
   retries, so a launch can take slightly longer.
 - A configured `TransportEndpoint` is ignored while launch mode is on, so an
-  operator cannot pin a local port.
+  operator cannot pin a local port. The other transport keys, including
+  `TransportTlsServerName` and `TransportIdleTimeoutMs`, are likewise unread
+  in launch mode; the process idle stop replaces the channel idle close.
 - Cross-process sharing of one sidecar is not supported: each host process
   runs its own.
+- `rcgen` and its `ring` backend become production dependencies of the host
+  DLL, and every launch pays certificate generation.
+- A launched sidecar must accept the bare `--launch-material-stdin` flag and
+  the three-block payload. An older sidecar exits at argument parsing and the
+  allocation fails; there is no file-based fallback.
 - Windows-only, like the host itself; Unix is #4.
 
 ## Alternatives considered
@@ -403,7 +495,19 @@ longer collide on a fixed port; each gets its own sidecar on its own port.
   pipe-era semantics (full command line, pipe mode, per-request timeout)
   differ from a launched gRPC server. Reusing them would silently change the
   meaning of stale keys.
-- **A service manager or a wrapper script.** A Windows service or Task
+- **Keep operator-provisioned files and the system store for launch mode.**
+  Rejected by the project owner (2026-12-16): a turnkey launch must not need a
+  material directory, a root-store import, or an ACL step, and the host that
+  starts the child is the one party that can hand it a per-child credential.
+- **Pass the material on the command line or in the environment.** Rejected:
+  argv and the environment are readable by same-user processes, and both are
+  exactly the channels ADR 0008 decision 4 rejects for a secret.
+- **Let the child write the material to a temporary file.** Rejected: it puts
+  the private key on disk, which is the property this decision removes.
+- **Pin the certificate by DER instead of SPKI.** Rejected: the SPKI hash is
+  the same security property without depending on the certificate encoding,
+  and rustls exposes the SPKI directly.
+- **Keep a service manager or a wrapper script.** A Windows service or Task
   Scheduler entry is the right production answer for a long-lived shared
   server. This ADR covers the desktop/demo case where the host's lifetime is
   the deployment's lifetime; it does not replace a service manager.
@@ -444,6 +548,11 @@ longer collide on a fixed port; each gets its own sidecar on its own port.
 - `docs/grpc-deployment.md` — the operator-started contract this ADR leaves
   intact.
 - `sdk/src/config.rs` — the registry value table and the stale-value rule.
+- `sdk/src/launcher.rs`, `sdk/src/transport.rs`, and `sdk/src/ipc/` — the
+  per-child minting, the stdin delivery, and the pinning verifier.
+- `docs/test-specs/phase-7/launch-material-channel.md` — the frozen
+  three-block stdin contract the host writes.
+- `rcgen` — the certificate generation the host uses for the ephemeral leaf.
 - `sdk/src/platform.rs` — `keep_child_on_host_exit` and the setup-provider Job
   Object precedent.
 - `crates/flex-odbc-server/src/server.rs` — the server idle watch that decision

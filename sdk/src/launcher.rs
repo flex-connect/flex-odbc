@@ -10,18 +10,24 @@
 //! per-entry state lock is never held across them either.
 
 use std::collections::HashMap;
-use std::net::ToSocketAddrs;
+use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::Child;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
+use sha2::{Digest, Sha256};
+
 use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::odbc::handles::Channel;
 use crate::platform;
+use crate::secret::Secret;
 use crate::sidecar::Sidecar;
-use crate::transport::{GrpcClientPlan, LaunchPlan};
+use crate::transport::{GrpcClientPlan, LaunchPin, LaunchPlan};
 
 /// The process-wide launcher key: the driver key only. Each host process has
 /// its own entry and its own chosen port, so two applications do not collide.
@@ -48,6 +54,137 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(100);
 /// the endpoint accepts; after it, an accepting endpoint with a failed TLS
 /// handshake is a trust or TLS rejection and fails immediately.
 const READINESS_SETTLE: Duration = Duration::from_secs(2);
+
+/// The bare flag the host appends to the substituted launch arguments so the
+/// child reads its authentication material from stdin (ADR 0021 decision 9).
+const LAUNCH_MATERIAL_FLAG: &str = "--launch-material-stdin";
+
+/// The printable-ASCII range a minted token byte maps into: `!` through `~`.
+const TOKEN_FIRST: u8 = b'!';
+const TOKEN_LAST: u8 = b'~';
+
+/// Host-minted launch material: a fresh token, a self-signed loopback leaf, and
+/// its PKCS#8 key (ADR 0021 decision 9). The private key is dropped after the
+/// stdin write; the token and pin live in the launcher state for the child.
+pub(crate) struct LaunchMaterial {
+    cert_pem: Secret<Vec<u8>>,
+    /// The private key; `None` after the launcher has written it and dropped it.
+    key_pem: Option<Secret<Vec<u8>>>,
+    token: Secret<String>,
+    spki_sha256: [u8; 32],
+}
+
+impl LaunchMaterial {
+    /// Mint a fresh token, self-signed leaf (SAN IP:127.0.0.1), and PKCS#8 key.
+    pub(crate) fn mint() -> Result<Self, SidecarError> {
+        let mut token_bytes = [0_u8; 32];
+        getrandom::fill(&mut token_bytes).map_err(|error| {
+            launch_material_error(format!("the token could not be minted: {error}"))
+        })?;
+        let span = u16::from(TOKEN_LAST - TOKEN_FIRST + 1);
+        let token: String = token_bytes
+            .iter()
+            .map(|byte| char::from(TOKEN_FIRST + (u16::from(*byte) % span) as u8))
+            .collect();
+
+        let mut params = rcgen::CertificateParams::new(Vec::new()).map_err(|error| {
+            launch_material_error(format!(
+                "the server certificate parameters could not be prepared: {error}"
+            ))
+        })?;
+        params
+            .subject_alt_names
+            .push(rcgen::SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        let signing_key = rcgen::KeyPair::generate().map_err(|error| {
+            launch_material_error(format!(
+                "the server certificate key could not be generated: {error}"
+            ))
+        })?;
+        let cert = params.self_signed(&signing_key).map_err(|error| {
+            launch_material_error(format!(
+                "the server certificate could not be generated: {error}"
+            ))
+        })?;
+        let cert_pem = cert.pem().into_bytes();
+        let key_pem = signing_key.serialize_pem().into_bytes();
+        let spki_sha256 = spki_sha256_of(&cert_pem)?;
+
+        Ok(Self {
+            cert_pem: Secret::new(cert_pem),
+            key_pem: Some(Secret::new(key_pem)),
+            token: Secret::new(token),
+            spki_sha256,
+        })
+    }
+
+    pub(crate) fn token(&self) -> &Secret<String> {
+        &self.token
+    }
+
+    /// SHA-256 over the leaf's DER SubjectPublicKeyInfo.
+    pub(crate) fn spki_sha256(&self) -> [u8; 32] {
+        self.spki_sha256
+    }
+
+    pub(crate) fn pin(&self) -> LaunchPin {
+        LaunchPin::new(self.spki_sha256())
+    }
+
+    /// Three 4-byte little-endian length-prefixed blocks: cert, key, token.
+    pub(crate) fn frame(&self) -> Secret<Vec<u8>> {
+        let key = self
+            .key_pem
+            .as_ref()
+            .expect("a material that has not been written still holds its key");
+        let blocks: [&[u8]; 3] = [
+            self.cert_pem.expose().as_slice(),
+            key.expose().as_slice(),
+            self.token.expose().as_bytes(),
+        ];
+        let mut framed = Vec::new();
+        for block in blocks {
+            framed.extend_from_slice(&(block.len() as u32).to_le_bytes());
+            framed.extend_from_slice(block);
+        }
+        Secret::new(framed)
+    }
+
+    /// Zeroize and drop the private key once it has been written to the child.
+    pub(crate) fn discard_key(&mut self) {
+        self.key_pem = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cert_pem(&self) -> &Secret<Vec<u8>> {
+        &self.cert_pem
+    }
+
+    #[cfg(test)]
+    pub(crate) fn key_pem(&self) -> &Secret<Vec<u8>> {
+        self.key_pem
+            .as_ref()
+            .expect("a freshly minted material keeps its key")
+    }
+}
+
+fn launch_material_error(reason: String) -> SidecarError {
+    SidecarError::Config(ConfigError::LaunchMaterial { reason })
+}
+
+/// SHA-256 over the leaf's DER SubjectPublicKeyInfo.
+fn spki_sha256_of(cert_pem: &[u8]) -> Result<[u8; 32], SidecarError> {
+    let leaf = CertificateDer::pem_slice_iter(cert_pem)
+        .next()
+        .and_then(Result::ok)
+        .ok_or_else(|| launch_material_error("the minted certificate is not PEM".to_owned()))?;
+    let parsed = rustls::server::ParsedCertificate::try_from(&leaf).map_err(|_| {
+        launch_material_error("the minted certificate could not be parsed".to_owned())
+    })?;
+    let digest = Sha256::digest(parsed.subject_public_key_info());
+    let mut pin = [0_u8; 32];
+    pin.copy_from_slice(&digest);
+    Ok(pin)
+}
 
 /// The fixed values of one launched entry; they never change for a key.
 #[derive(Clone)]
@@ -85,6 +222,8 @@ struct EntryState {
     spec: LaunchSpec,
     /// The port the live child was told to bind.
     port: Option<u16>,
+    /// The material minted for the live child; `None` when no child is running.
+    material: Option<Arc<LaunchMaterial>>,
     /// The most recently stopped child's port; a new spawn never reuses it.
     last_port: Option<u16>,
     /// Every channel installed for this key, for the process idle stop.
@@ -117,6 +256,7 @@ impl Entry {
                 child: None,
                 spec,
                 port: None,
+                material: None,
                 last_port: None,
                 channels: Vec::new(),
                 connected: 0,
@@ -192,6 +332,9 @@ enum DialFailure {
     ChildExited,
     /// The readiness deadline expired with a live child; no new port is drawn.
     Deadline,
+    /// The presented leaf did not match the minted pin. The child is the wrong
+    /// process, so a fresh spawn is attempted within the cap.
+    PinMismatch,
     /// A local defect, a TLS trust or authentication rejection, or a thread
     /// failure. Never retried.
     Fatal(SidecarError),
@@ -204,6 +347,9 @@ impl DialFailure {
                 "the launched sidecar exited before it became ready".to_owned(),
             ),
             Self::Deadline => launch_timeout_error(launch_timeout),
+            Self::PinMismatch => SidecarError::Launch(
+                "the launched sidecar did not present the minted certificate".to_owned(),
+            ),
             Self::Fatal(error) => error,
         }
     }
@@ -255,19 +401,20 @@ pub fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarError> {
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return Err(launch_timeout_error(launch_timeout));
         }
-        let (ensured, port) = entry.ensure_running(&tried)?;
+        let (ensured, port, material) = entry.ensure_running(&tried)?;
         tried.push(port);
         let spawned = matches!(&ensured, Ensured::Spawned);
-        match entry.dial(&plan.for_launch_dial(port), ensured, deadline) {
+        let dial = plan.for_launch_dial(port, material.token().clone(), material.pin());
+        match entry.dial(&dial, ensured, deadline) {
             Ok(sidecar) => return Ok(sidecar),
-            Err(DialFailure::ChildExited) if spawned => {
+            Err(DialFailure::ChildExited | DialFailure::PinMismatch) if spawned => {
                 attempts += 1;
-                // Terminate and reap the exited child, record its port, and
-                // draw a new one for the next attempt.
+                // Terminate and reap the failed child, record its port, and
+                // draw a new one (with fresh material) for the next attempt.
                 entry.fail_launch();
                 if attempts >= MAX_LAUNCH_ATTEMPTS {
                     return Err(SidecarError::Launch(format!(
-                        "the launched sidecar exited before it became ready after {attempts} attempts"
+                        "the launched sidecar did not become ready after {attempts} attempts"
                     )));
                 }
             }
@@ -328,7 +475,10 @@ impl Entry {
     /// `exclude` names the ports this acquire already tried; the draw also
     /// excludes the most recently stopped child's port, so a relaunch never
     /// reuses it.
-    fn ensure_running(self: &Arc<Self>, exclude: &[u16]) -> Result<(Ensured, u16), SidecarError> {
+    fn ensure_running(
+        self: &Arc<Self>,
+        exclude: &[u16],
+    ) -> Result<(Ensured, u16, Arc<LaunchMaterial>), SidecarError> {
         loop {
             let (spec, excluded) = {
                 let mut state = self.lock();
@@ -343,12 +493,17 @@ impl Entry {
                         }
                         if !state.child.as_mut().is_some_and(platform::child_exited) {
                             let port = state.port.expect("a running child was told its port");
-                            return Ok((Ensured::AlreadyRunning, port));
+                            let material = state
+                                .material
+                                .clone()
+                                .expect("a running child has its minted material");
+                            return Ok((Ensured::AlreadyRunning, port, material));
                         }
                         // A crashed shared process: record its port and launch
                         // a replacement for this environment.
                         state.run = RunState::Gone;
                         state.last_port = state.port.take();
+                        state.material = None;
                         state.idle_deadline = None;
                     }
                     RunState::Spawning => {
@@ -375,17 +530,19 @@ impl Entry {
             let spawned = spawn(&spec, port);
             let mut state = self.lock();
             match spawned {
-                Ok(child) => {
+                Ok((child, material)) => {
                     state.child = Some(child);
                     state.run = RunState::Running;
                     state.port = Some(port);
+                    state.material = Some(Arc::clone(&material));
                     state.started_at = Some(Instant::now());
                     state.idle_deadline = spec.idle_timeout.map(|timeout| Instant::now() + timeout);
                     self.changed.notify_all();
-                    return Ok((Ensured::Spawned, port));
+                    return Ok((Ensured::Spawned, port, material));
                 }
                 Err(error) => {
                     state.run = RunState::Gone;
+                    state.material = None;
                     state.started_at = None;
                     state.idle_deadline = None;
                     self.changed.notify_all();
@@ -403,6 +560,7 @@ impl Entry {
             let child = state.child.take();
             if child.is_some() {
                 state.last_port = state.port.take().or(state.last_port);
+                state.material = None;
             }
             child
         };
@@ -427,6 +585,12 @@ impl Entry {
             match Sidecar::connect_grpc(plan) {
                 Ok(sidecar) => return Ok(Arc::new(sidecar)),
                 Err(error) => {
+                    // A leaf that did not match the minted pin means the child
+                    // is the wrong process: a failed attempt, never a
+                    // system-store fallback.
+                    if plan.pin.as_ref().is_some_and(LaunchPin::recorded_mismatch) {
+                        return Err(DialFailure::PinMismatch);
+                    }
                     // Only a failed channel/TLS handshake is retryable; a local
                     // defect, an authentication rejection, or a thread failure
                     // is final.
@@ -472,6 +636,7 @@ impl Entry {
             let child = state.child.take();
             state.run = RunState::Gone;
             state.last_port = state.port.take();
+            state.material = None;
             state.started_at = None;
             state.idle_deadline = None;
             self.changed.notify_all();
@@ -493,24 +658,49 @@ impl Entry {
     }
 }
 
-/// Spawn the child with `port` substituted into its argument text, and assign
-/// it to the host-exit job. A nesting refusal is reported and is not fatal.
-fn spawn(spec: &LaunchSpec, port: u16) -> Result<Child, SidecarError> {
-    let args = spec.args.as_deref().map(|args| substitute_port(args, port));
-    let child = platform::spawn_child(&spec.executable, args.as_deref()).map_err(|error| {
-        eprintln!(
-            "flex-odbc: could not start the launched sidecar {}: {error}",
-            spec.executable.display()
-        );
-        SidecarError::Config(ConfigError::InvalidLaunchPath {
-            value: spec.executable.display().to_string(),
-            reason: "the sidecar process could not be started",
-        })
-    })?;
+/// Spawn the child with `port` substituted into its argument text, append the
+/// bare launch-material flag, write the minted material to the child's stdin,
+/// and assign it to the host-exit job. The private key is dropped after the
+/// write; only the token and pin remain in the returned material. A nesting
+/// refusal is reported and is not fatal.
+fn spawn(spec: &LaunchSpec, port: u16) -> Result<(Child, Arc<LaunchMaterial>), SidecarError> {
+    let mut args = spec
+        .args
+        .as_deref()
+        .map(|args| substitute_port(args, port))
+        .unwrap_or_default();
+    if !args.is_empty() {
+        args.push(' ');
+    }
+    args.push_str(LAUNCH_MATERIAL_FLAG);
+
+    let mut material = LaunchMaterial::mint()?;
+    let framed = material.frame();
+    let (mut child, mut stdin) =
+        platform::spawn_child(&spec.executable, Some(&args)).map_err(|error| {
+            eprintln!(
+                "flex-odbc: could not start the launched sidecar {}: {error}",
+                spec.executable.display()
+            );
+            SidecarError::Config(ConfigError::InvalidLaunchPath {
+                value: spec.executable.display().to_string(),
+                reason: "the sidecar process could not be started",
+            })
+        })?;
+    if let Err(error) = stdin.write_all(framed.expose()) {
+        platform::terminate_child(&mut child);
+        return Err(launch_material_error(format!(
+            "the launch material could not be written to the sidecar's stdin: {error}"
+        )));
+    }
+    drop(stdin);
+    drop(framed);
+    material.discard_key();
+
     if let Err(error) = platform::keep_child_on_host_exit(&child) {
         eprintln!("flex-odbc: could not keep the launched sidecar in the host job: {error}");
     }
-    Ok(child)
+    Ok((child, Arc::new(material)))
 }
 
 /// The decimal port substituted for every `{port}` token in the launch
@@ -713,6 +903,7 @@ fn idle_loop(entry: Weak<Entry>) {
                 .channels
                 .retain(|registered| registered.strong_count() > 0);
             state.last_port = state.port.take();
+            state.material = None;
             state.child.take()
         };
         for channel in &claimed {
@@ -806,6 +997,7 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout: None,
+            pin: None,
             launch: Some(LaunchPlan {
                 key: LaunchKey {
                     driver: driver.to_owned(),
@@ -868,11 +1060,16 @@ mod tests {
         let _roots = test_roots();
         let temp = tempfile::tempdir().expect("tempdir");
         let log = temp.path().join("ports.txt");
-        let args = format!("/c echo {{port}} >> \"{}\"", log.display());
+        // The child lives past the stdin write and then exits, so every attempt
+        // fails as an early exit rather than as a stdin-write defect.
+        let args = format!(
+            "/c echo {{port}} >> \"{}\" & ping -n 2 127.0.0.1 >nul",
+            log.display()
+        );
         let plan = plan(
             "lost_port_retries_three_distinct_ports_then_fails",
             args,
-            Some(Duration::from_secs(5)),
+            Some(Duration::from_secs(10)),
         );
         let error = match acquire(&plan) {
             Ok(_) => panic!("every child exits before it is ready"),
@@ -945,12 +1142,12 @@ mod tests {
             idle_timeout: None,
         }));
 
-        let (ensured, first) = entry.ensure_running(&[]).expect("the first spawn");
+        let (ensured, first, _material) = entry.ensure_running(&[]).expect("the first spawn");
         assert!(matches!(ensured, Ensured::Spawned));
         wait_for_lines(&log, 1, Duration::from_secs(5));
 
         entry.fail_launch();
-        let (ensured, second) = entry.ensure_running(&[]).expect("the relaunch");
+        let (ensured, second, _material) = entry.ensure_running(&[]).expect("the relaunch");
         assert!(matches!(ensured, Ensured::Spawned));
         let lines = wait_for_lines(&log, 2, Duration::from_secs(5));
         assert_eq!(lines.len(), 2);
@@ -965,12 +1162,198 @@ mod tests {
         let port = listener.local_addr().expect("local address").port();
         let base = plan("endpoint_accepts_uses_the_dial_port", String::new(), None);
         assert_eq!(base.port, 0);
-        let dial = base.for_launch_dial(port);
+        let dial = base.for_launch_dial(
+            port,
+            crate::secret::Secret::new("dial-token".to_owned()),
+            crate::transport::LaunchPin::new([1_u8; 32]),
+        );
         assert!(endpoint_accepts(&dial), "the dial clone names the listener");
         assert!(
             !endpoint_accepts(&base),
             "the placeholder port is not dialed"
         );
         drop(listener);
+    }
+
+    /// Host-minted launch material (ADR 0021 decision 9).
+    mod owned_material {
+        use super::*;
+        use std::sync::Arc;
+
+        use rustls::client::danger::ServerCertVerifier;
+        use rustls_pki_types::pem::PemObject;
+        use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+
+        fn leaf(material: &LaunchMaterial) -> CertificateDer<'static> {
+            CertificateDer::from_pem_slice(material.cert_pem().expose())
+                .expect("the minted certificate is PEM")
+        }
+
+        /// A child that stays alive past the material write without reading it.
+        fn lingering_args() -> String {
+            "/c ping -n 30 127.0.0.1 >nul".to_owned()
+        }
+
+        fn entry() -> Arc<Entry> {
+            Arc::new(Entry::new(LaunchSpec {
+                executable: cmd(),
+                args: Some(lingering_args()),
+                launch_timeout: None,
+                idle_timeout: None,
+            }))
+        }
+
+        #[test]
+        fn mint_produces_a_self_signed_loopback_leaf() {
+            let material = LaunchMaterial::mint().expect("mint the launch material");
+            let leaf = leaf(&material);
+
+            // Self-signed and valid for the loopback IP: the leaf verifies as
+            // its own root for 127.0.0.1, which also proves the SAN.
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(leaf.clone()).expect("the minted leaf is a root");
+            let verifier = rustls::client::WebPkiServerVerifier::builder(Arc::new(roots))
+                .build()
+                .expect("build the verifier");
+            let name =
+                ServerName::IpAddress(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST).into());
+            verifier
+                .verify_server_cert(&leaf, &[], &name, &[], UnixTime::now())
+                .expect("the minted leaf is valid for IP 127.0.0.1");
+
+            // The private key matches the leaf certificate.
+            let parsed =
+                rustls::server::ParsedCertificate::try_from(&leaf).expect("the minted leaf parses");
+            let key = PrivateKeyDer::from_pem_slice(material.key_pem().expose())
+                .expect("the minted key is unencrypted PEM");
+            let signing = rustls::crypto::ring::sign::any_supported_type(&key)
+                .expect("a supported signing key");
+            let public = signing.public_key().expect("the key has a public key");
+            assert_eq!(
+                parsed.subject_public_key_info().as_ref(),
+                public.as_ref(),
+                "the private key matches the leaf certificate"
+            );
+        }
+
+        #[test]
+        fn frame_is_three_length_prefixed_blocks_in_order() {
+            let material = LaunchMaterial::mint().expect("mint the launch material");
+            let framed = material.frame();
+            let bytes = framed.expose();
+
+            let mut offset = 0;
+            let mut blocks: Vec<&[u8]> = Vec::new();
+            for _ in 0..3 {
+                assert!(
+                    bytes.len() >= offset + 4,
+                    "a 4-byte length prefix is present"
+                );
+                let len = u32::from_le_bytes(
+                    bytes[offset..offset + 4]
+                        .try_into()
+                        .expect("a 4-byte little-endian prefix"),
+                ) as usize;
+                assert!(len > 0, "no block is empty");
+                offset += 4;
+                assert!(bytes.len() >= offset + len, "the block body is present");
+                blocks.push(&bytes[offset..offset + len]);
+                offset += len;
+            }
+            assert_eq!(offset, bytes.len(), "no trailing bytes");
+
+            assert!(
+                blocks[0].starts_with(b"-----BEGIN CERTIFICATE-----"),
+                "the first block is the certificate PEM"
+            );
+            assert!(
+                blocks[1].starts_with(b"-----BEGIN PRIVATE KEY-----"),
+                "the second block is the PKCS#8 key PEM"
+            );
+            assert_eq!(
+                blocks[2],
+                material.token().expose().as_bytes(),
+                "the third block is the token"
+            );
+
+            // The frozen sidecar parser accepts exactly this payload.
+            let parsed = flex_odbc_server::LaunchMaterial::parse(bytes)
+                .expect("the frozen parser accepts the host payload");
+            assert_eq!(
+                parsed.token.expose(),
+                material.token().expose().as_str(),
+                "the parsed token is the minted token"
+            );
+        }
+
+        #[test]
+        fn spki_pin_is_32_bytes_and_differs_between_mints() {
+            let first = LaunchMaterial::mint().expect("first mint");
+            let second = LaunchMaterial::mint().expect("second mint");
+            assert_eq!(first.spki_sha256().len(), 32);
+            assert_eq!(second.spki_sha256().len(), 32);
+            assert_ne!(
+                first.spki_sha256(),
+                second.spki_sha256(),
+                "every mint has its own key"
+            );
+            assert_ne!(
+                first.token().expose(),
+                second.token().expose(),
+                "every mint has its own token"
+            );
+        }
+
+        #[test]
+        fn relaunch_mints_fresh_material() {
+            let entry = entry();
+            let (_, first_port, first) = entry.ensure_running(&[]).expect("the first spawn");
+            entry.fail_launch();
+            let (_, second_port, second) = entry.ensure_running(&[]).expect("the relaunch");
+            entry.fail_launch();
+
+            assert_ne!(first_port, second_port, "a relaunch draws a new port");
+            assert_ne!(
+                first.token().expose(),
+                second.token().expose(),
+                "a relaunch mints a fresh token"
+            );
+            assert_ne!(
+                first.spki_sha256(),
+                second.spki_sha256(),
+                "a relaunch mints a fresh certificate"
+            );
+        }
+
+        #[test]
+        fn pin_accepts_the_matching_leaf_and_rejects_another() {
+            let first = LaunchMaterial::mint().expect("first mint");
+            let second = LaunchMaterial::mint().expect("second mint");
+            let pin = first.pin();
+            assert!(
+                pin.accepts_leaf(&leaf(&first)),
+                "the pin accepts the leaf it was minted from"
+            );
+            assert!(
+                !pin.accepts_leaf(&leaf(&second)),
+                "the pin rejects another child's leaf"
+            );
+            assert_eq!(pin.spki_sha256(), first.spki_sha256());
+        }
+
+        #[test]
+        fn pin_records_a_mismatch() {
+            let first = LaunchMaterial::mint().expect("first mint");
+            let second = LaunchMaterial::mint().expect("second mint");
+            let pin = first.pin();
+            assert!(!pin.recorded_mismatch());
+            assert!(pin.accepts_leaf(&leaf(&first)));
+            assert!(!pin.recorded_mismatch(), "a match records nothing");
+            assert!(!pin.accepts_leaf(&leaf(&second)));
+            assert!(
+                pin.recorded_mismatch(),
+                "the verifier's clone shares the record, so the launcher can respawn"
+            );
+        }
     }
 }

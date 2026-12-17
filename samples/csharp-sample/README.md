@@ -86,12 +86,14 @@ A loopback deployment may use `TransportTokenFile = sidecar.token` instead of
 absolute or relative to the DLL directory.
 
 To let the driver start this server instead, add `SidecarLaunch` (the absolute
-path to the built `CSharpSidecar` executable) and `SidecarLaunchArgs` (the
-server flags above, with `--bind 127.0.0.1:{port}` in place of a fixed address)
-to the key. No `TransportEndpoint` is needed and a configured one is ignored:
-the host chooses the loopback port at each spawn and replaces `{port}`, so args
-without `{port}` are `IM001`. The host then spawns the process at the first
-environment allocation, shares it across environments, and stops it after
+path to the built `CSharpSidecar` executable) and `SidecarLaunchArgs` (just
+`--bind 127.0.0.1:{port}`; do not add the material flags) to the key. In launch
+mode the host mints the token and an ephemeral certificate per spawn, appends
+`--launch-material-stdin`, and writes the payload to the server's stdin. No
+`TransportEndpoint` is needed and a configured one is ignored: the host chooses
+the loopback port at each spawn and replaces `{port}`, so args without `{port}`
+are `IM001`. The host then spawns the process at the first environment
+allocation, shares it across environments, and stops it after
 `SidecarIdleTimeoutMs` with no connected connection. See
 [docs/grpc-deployment.md](../../docs/grpc-deployment.md#host-launched-sidecar).
 
