@@ -88,10 +88,11 @@ Summarize them per task and lane with:
 ```
 
 `-Lane 1|2` filters to one lane, `-Task <id>` to one task (an exact id or a
-unique prefix), and `-Json` emits the rows for further analysis. The script only
-reads the logs, so it adds no work to a lane. An attempt killed before it wrote
-its `usage-total` line is summed from its `usage` lines instead; an attempt from
-a runner that predates the capture contributes no row.
+unique prefix), and `-Json` emits the per-task rows for further analysis. The
+table output prints one table per task, one per lane, and a total. The script
+only reads the logs, so it adds no work to a lane. An attempt killed before it
+wrote its `usage-total` line is summed from its `usage` lines instead; an
+attempt from a runner that predates the capture contributes no row.
 
 | Event | Written by | When |
 |---|---|---|

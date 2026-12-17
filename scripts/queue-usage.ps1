@@ -215,6 +215,17 @@ foreach ($log in $logs) {
     $byTask[$taskId].Task = $taskId
 }
 
+function Add-UsageTo([object]$Total, [object]$Row) {
+    $Total.Attempts += $Row.Attempts
+    $Total.Calls += $Row.Calls
+    $Total.Input += $Row.Input
+    $Total.CacheRead += $Row.CacheRead
+    $Total.CacheWrite += $Row.CacheWrite
+    $Total.Output += $Row.Output
+    $Total.Thinking += $Row.Thinking
+    $Total.CliCost += $Row.CliCost
+}
+
 $rows = @($byTask.Values | Sort-Object Lane, Task)
 if ($Json) {
     $rows | ConvertTo-Json -Depth 4
@@ -226,18 +237,21 @@ if ($rows.Count -eq 0) {
     exit 0
 }
 
+Write-Host 'Per task:'
 $rows | Format-Table Task, Lane, Attempts, Calls, Input, CacheRead, CacheWrite, Output, Thinking, CliCost -AutoSize
 
+Write-Host 'Per lane:'
+$laneRows = @($rows | Group-Object Lane | Sort-Object { [int]$_.Name } | ForEach-Object {
+        $label = if ([int]$_.Name -gt 0) { '(lane {0})' -f $_.Name } else { '(no lane)' }
+        $sum = New-UsageRow -Task $label -Lane ([int]$_.Name) -Attempts 0 -Calls 0 -InputTokens 0 -CacheRead 0 -CacheWrite 0 -Output 0 -Thinking 0 -Cost 0
+        foreach ($row in $_.Group) { Add-UsageTo $sum $row }
+        $sum.CliCost = [Math]::Round($sum.CliCost, 6)
+        $sum
+    })
+$laneRows | Format-Table Task, Attempts, Calls, Input, CacheRead, CacheWrite, Output, Thinking, CliCost -AutoSize
+
+Write-Host 'Total:'
 $total = New-UsageRow -Task '(total)' -Lane 0 -Attempts 0 -Calls 0 -InputTokens 0 -CacheRead 0 -CacheWrite 0 -Output 0 -Thinking 0 -Cost 0
-foreach ($row in $rows) {
-    $total.Attempts += $row.Attempts
-    $total.Calls += $row.Calls
-    $total.Input += $row.Input
-    $total.CacheRead += $row.CacheRead
-    $total.CacheWrite += $row.CacheWrite
-    $total.Output += $row.Output
-    $total.Thinking += $row.Thinking
-    $total.CliCost += $row.CliCost
-}
+foreach ($row in $rows) { Add-UsageTo $total $row }
 $total.CliCost = [Math]::Round($total.CliCost, 6)
 $total | Format-Table Task, Attempts, Calls, Input, CacheRead, CacheWrite, Output, Thinking, CliCost -AutoSize
