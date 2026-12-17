@@ -131,9 +131,9 @@ function New-QueueSkeleton {
     [pscustomobject]@{
         version                  = 1
         updated_at               = (Get-UtcNow)
-        lease_minutes            = 120
-        task_timeout_minutes     = 90
-        stage_timeout_minutes    = 40
+        lease_minutes            = 180
+        task_timeout_minutes     = 150
+        stage_timeout_minutes    = 60
         check_wait_minutes       = 15
         conflict_repair_attempts = 1
         max_attempts             = 3
@@ -432,9 +432,9 @@ function Invoke-QueueControlSelfTests {
         Assert-QcTrue (Test-Path -LiteralPath $testQueue) 'add' '-AddTask creates the queue skeleton'
         $queue = Read-QcQueue $testQueue
         Assert-QcEqual $queue.version 1 'add' 'the skeleton carries version 1'
-        Assert-QcEqual $queue.lease_minutes 120 'add' 'the skeleton carries lease_minutes'
-        Assert-QcEqual $queue.task_timeout_minutes 90 'add' 'the skeleton carries task_timeout_minutes'
-        Assert-QcEqual $queue.stage_timeout_minutes 40 'add' 'the skeleton carries stage_timeout_minutes'
+        Assert-QcEqual $queue.lease_minutes 180 'add' 'the skeleton carries lease_minutes'
+        Assert-QcEqual $queue.task_timeout_minutes 150 'add' 'the skeleton carries task_timeout_minutes'
+        Assert-QcEqual $queue.stage_timeout_minutes 60 'add' 'the skeleton carries stage_timeout_minutes'
         Assert-QcEqual $queue.check_wait_minutes 15 'add' 'the skeleton carries check_wait_minutes'
         Assert-QcEqual $queue.conflict_repair_attempts 1 'add' 'the skeleton carries conflict_repair_attempts'
         Assert-QcEqual $queue.max_attempts 3 'add' 'the skeleton carries max_attempts'
