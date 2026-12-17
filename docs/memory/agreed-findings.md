@@ -378,3 +378,427 @@ run does not re-chase them.
    one-call record amplification.
 5. **M5** — a metadata size check before the token-store read; lowest impact
    because the file is written by the host in the user's own profile.
+
+## Grok review intake (2026-12-16)
+
+**Provenance.** Third-party (Grok) memory/lifetime review at
+`target/grok-reviews/03-memory-review.md`, written against `main` `9c9444dd`.
+Every claim below was re-verified on `de3260f6`, the tree this intake was
+reconciled on. Three independent verifier reports —
+`target/grok-reviews/verified/03-a.md` (1.1–1.3, 2.1–2.3), `03-b.md`
+(2.4–2.5, 3.1–3.5), `03-c.md` (§4, §5, §6) — checked the review against code;
+this section adjudicates their disagreements. Reconciliation date: 2026-12-16.
+Line numbers are current-tree. This section only appends; the M1–M5 sections
+above are untouched (see Ledger staleness).
+
+### Verdict table
+
+| Grok | Verdict | Covered by |
+|------|---------|-----------|
+| 1.1 | ACCEPT (partial) — retained page after `SQL_NO_DATA` is real; the byte budget is already scoped | both → `10-wire-evolution` (extend) |
+| 1.2 | BY-DESIGN — bounded per handle by one reply | "Diagnostics ring" (lines 320–322) |
+| 1.3 | CONFIRMED sound | — |
+| 2.1 | CONFIRMED sound | — |
+| 2.2 | ACCEPT (medium) — reply-retention/spike sub-claim refuted | `10-call-lifetime` (already Part 2) |
+| 2.3 | ACCEPT (medium) — fix condition corrected | `10-call-lifetime` (extend) |
+| 2.4 | REFUTED as a leak — bounded by `Channel::stop` join | — |
+| 2.5 | ACCEPT (low, reference guidance) — sample servers are out of ledger scope | `10-wire-evolution` (optional extend; it already edits the sample cursors) |
+| 3.1 | CONFIRMED sound | — |
+| 3.2 | ACCEPT (medium-high) — failure mode 2 refuted | `10-call-lifetime` (extend) |
+| 3.3 | ACCEPT (low) — sidecar contract gap | `10-call-lifetime` (extend) |
+| 3.4 | CONFIRMED sound | — |
+| 3.5 | ALREADY-TRACKED — instrumentation gap; the proposed design is rejected | lines 344–349; `docs/agent-changes/memory-audit-tool.md:157-184` |
+| 4.1 | ACCEPT (medium-high) — copy count corrected, OOM number refuted | safe subset → `10-read-path-cost` (extend); borrowed/UTF-16 → Measurement gap |
+| 4.2 | ACCEPT (partial) — `body.clone` already covered; residual low | `10-transport-runtime` (partial) |
+| 4.3 | ALREADY-TRACKED — one process-wide runtime | `10-transport-runtime` |
+| 4.4 | ACCEPT (medium) | `10-server-resource-bounds` (new) |
+| 4.5 | REFUTED — fix #1 is already implemented | — |
+
+### G3-1 — medium — `Cursor` keeps its page and encoded cell after `SQL_NO_DATA`
+
+**Defect.** `Cursor::finish` sets `exhausted`/`current = None` but leaves
+`self.page` (≤64 MiB) and `self.cursor.read_state.encoded` (≤2× one cell)
+resident until the next `install_*`, cursor close, re-execute, or statement
+free.
+
+**Evidence.** `sdk/src/odbc/result_set.rs:468-471` (`finish` clears only
+`current`); `:532`/`:555` (`install_page`/`install_static_page` overwrite
+`page`); `:946-964` (`Wchar` caches the whole UTF-16 value in
+`read_state.encoded`); release on close/free `sdk/src/odbc/ffi/statement.rs:160-162`,
+`:1041`; `sdk/src/odbc/handles/statement.rs:901`.
+
+**Scope expansion.** Same retained-after-end class: `read_state.encoded`
+(verifier A cross-cutting 1). Bounded: one page per open statement, hard-capped
+by the 64 MiB decode limit (`sdk/src/ipc/grpc.rs:50,98-99`), released on
+close/free/re-execute; a peak-residency issue, not unbounded growth.
+
+**Correction to the review.** Severity is medium, not high (verifier A): the
+app controls statement count and each page is ≤64 MiB. The "3× page during
+fetch" is bounded (~192 MB), not GB. The retained page is already an
+"Accepted by design / One page per cursor" entry (lines 311–319); what is not
+recorded is that `finish()` keeps it after the result set ends.
+
+**Fix shape.** In `finish()`, drop `page` and `read_state` for forward-only
+cursors (a forward-only cursor never reads rows behind it); for static cursors
+confirm every scroll-back path reloads through `load_page_at` before dropping,
+or leave the page. Before a forward-only page request, clear the consumed rows
+so the old page and the decode buffer never coexist. Host-only; no wire change.
+
+### G3-2 — medium — `release_cursor` keeps the dead cursor's page after a fatal transport failure
+
+**Defect.** On the `Err` arm of `release_cursor`, the statement's buffered page
+(≤64 MiB) is never taken; on a fatal transport failure the channel is already
+dead, so a retry can never release it, yet the page survives until
+`SQLFreeHandle(STMT)`, `SQLDisconnect`, or a re-execute.
+
+**Evidence.** `sdk/src/odbc/ffi/statement.rs:160-162` (success arm takes
+`stmt.result`); `:174-181` (`Err` arm routes to `handle_request_failure`, never
+takes it); `sdk/src/odbc/response.rs:39-59` (fatal arm calls `env.shutdown()`);
+`sdk/src/error.rs:234-245` (`transport_applied_fate`).
+
+**Scope expansion.** Only the fatal-transport arm is defective;
+`Timeout`/`Aborted`/`Reestablish`/`Server` keep the session, so "retain for
+retry" is correct there (`ffi/connection.rs:709-779` uses the same pattern
+correctly). No deferred or ledger entry.
+
+**Correction to the review.** The review's proposed test
+`!error.is_server_failure()` is wrong: it is also true for retryable
+`Timeout`/`Aborted`/`Reestablish`, which must keep the page. The correct fatal
+test is `!error.transport_applied_fate()` (verifier A).
+
+**Fix shape.** In the `Err` arm, when `!error.transport_applied_fate()`, take
+`stmt.result` and `close_cursor()` before returning the diagnostic. One arm,
+one file; a dead-channel unit test pins it.
+
+### G3-3 — medium-high — `SQLFreeHandle(STMT)` teardown is fire-and-forget, so server cursors leak
+
+**Defect.** `notify_free_stmt` sends `FreeStmt` under a fixed 1 s deadline and
+discards the reply/error; the host then removes the token unconditionally.
+Nothing retries; the server keeps the cursor (a sample-style sidecar keeps the
+whole result) until disconnect/session close.
+
+**Evidence.** `sdk/src/odbc/ffi/statement.rs:109-129` (`notify_free_stmt`,
+`let _`); `sdk/src/odbc/handles/mod.rs:41` (`TEARDOWN_TIMEOUT = 1 s`);
+`sdk/src/odbc/ffi/allocation.rs:148-152` (token removed regardless);
+`sdk/src/odbc/ffi/statement.rs:7325-7329` (`SQLFreeStmt(SQL_DROP)` takes the
+same path).
+
+**Scope expansion.** `Connection::release` (G3-X1) is the same class and
+larger. Host memory is clean; the leak is server-side and ends at channel
+close.
+
+**Correction to the review.** Failure mode 2 (server answers
+`HY010 "another data request is in flight"`) is refuted (verifier B):
+`SessionSlot::cancel` removes the in-flight entry
+(`crates/flex-odbc-server/src/session.rs:181-190`) and the host serializes data
+calls through one slot (`sdk/src/sidecar.rs:244`), so a cancelled call cannot
+cause `Busy`; the real failure is the handler-lock wait
+(`session.rs:194-205`). Mode 1 (handler-lock timeout) and mode 3 (aborted
+before delivery) hold. Severity medium-high, not high.
+
+**Fix shape.** Record failed statement frees on `Connection` and resend them
+before the connection's next request (or ride them on the next envelope); make
+`SQLDisconnect`/`FreeConnect` explicitly drop all statements (G3-4). Files:
+`sdk/src/odbc/handles/connection.rs`, `ffi/statement.rs`, `handles/env.rs`.
+
+### G3-4 — low — the "disconnect frees all statements" sidecar contract is implicit and untested
+
+**Defect.** The host drops statements and descriptors locally on disconnect and
+sends no per-statement `FreeStmt`; a third-party sidecar that frees statements
+only on `FreeStmt` leaks every statement open at disconnect. The obligation is
+not stated in the proto and is only implied in the guide.
+
+**Evidence.** `proto/connection.proto:23-26` (`DisconnectRequest` has no
+contract comment); the `docs/sidecar-guide.md` disconnect row says only "the
+session stays open"; host free `sdk/src/odbc/handles/registry.rs:151-188`,
+`sdk/src/odbc/ffi/connection.rs:709-779`.
+
+**Scope expansion.** The host cannot repair a non-conforming sidecar because
+the tokens are already removed, so only a conformance case can detect it
+(verifier B cross-cutting 3). Low, third-party sidecar authors only.
+
+**Fix shape.** Document the obligation in `proto/connection.proto` and
+`docs/sidecar-guide.md`; add a conformance case (open N statements, disconnect,
+assert the sidecar's statement count is 0 via a test-only counter).
+
+### G3-5 — medium-high — the read path holds several copies of a text/LOB cell and decodes a consumed column
+
+**Defect.** One wide cell read through `SQLGetData(SQL_C_WCHAR)` is alive as
+page + `current` clone + `SqlValue::Text` clone + character-form clone + full
+UTF-16 `read_state.encoded`, and `get_data` decodes a cell even when the column
+is already consumed (to return `SQL_NO_DATA`).
+
+**Evidence.** `sdk/src/odbc/result_set.rs:483` (`advance` row clone),
+`:458-460` (`take_positioned_row` double clone), `:844` (decode) vs `:856`
+(consumed check), `:946-964` (UTF-16 cache), `:1351,1365` (bound-row path);
+`sdk/src/odbc/convert/value.rs:90` (`Text` clone);
+`sdk/src/odbc/convert/text.rs:135` (character-form clone);
+`sdk/src/odbc/ffi/statement.rs:3003-3005` (`first_row` clone);
+`sdk/src/platform.rs:1398-1422` (`encode_ansi` builds a UTF-16 `Vec` and an
+ANSI `Vec`).
+
+**Scope expansion.** Verifier C counts ~5–6 copies (not 4–6): ANSI targets pay
+6, and the bound-row path repeats the chain per cell; `encode_ansi` doubles
+every character conversion. `prepared_query()` clones ≤1 MiB per read
+(`handles/statement.rs:1013-1014`), bounded.
+
+**Correction to the review.** The 2.5 GB-per-connection OOM number is
+impossible under the 64 MiB decode bound: a page is ≤64 MiB, so a fetch holds
+~3 × 64 MiB ≈ 192 MB, not GB. Fix #4 (`prost Config::bytes` for `Value`) is
+invalid for `text`, a proto `string`; only `binary` could become `Bytes`.
+
+**Fix shape (safe subset).** `mem::take` the delivered row in `advance`/
+`first_row` for forward-only cursors; move the consumed check before
+`value_from_cell` so a consumed column allocates nothing. The
+borrowed-`SqlValue`/`Cow` refactor and replacing the whole-value UTF-16 cache
+are a measurement task, not this intake (see Measurement gap).
+
+### G3-6 — medium — the server has no connection/stream cap, no keepalive, and never reaps a connected session
+
+**Defect.** Any TCP+TLS peer gets a session, each HTTP/2 stream can buffer a
+64 MiB message before the bearer token is checked, and a connected session
+whose peer vanished (laptop sleep, partition) is never closed because
+`idle_watch` skips the close while `connected_count() > 0`; there is no
+keepalive to detect the dead peer.
+
+**Evidence.** `crates/flex-odbc-server/src/server.rs:88,97` (accept loop
+creates a session and increments `live`, no cap), `:192-201`
+(`Server::builder().tls_config(tls)` only — no
+`concurrency_limit_per_connection`, `max_concurrent_streams`,
+`http2_keepalive_*`, `tcp_keepalive`), `:307` (`idle_watch` skips while
+connected), `:174-176` (64 MiB decode); `service.rs:180` (auth after decode);
+`config.rs:230-242` (`validate` checks credentials only, no `max_connections`).
+
+**Scope expansion.** `hello` bypasses the one-data-call gate (G3-X2); the
+session is created on TCP accept before TLS/auth and `config.clone()`
+duplicates the cert chain, key, CA, and token per connection (G3-X3);
+`idle_watch` busy-polls every 10 ms per connected session (CPU, not memory).
+
+**Severity.** Medium for a local sidecar; high for a remote deployment exposed
+to untrusted peers. The half-open scenario is in scope because ADR 0007
+supports remote endpoints (a crashed local peer sends FIN/RST and self-heals).
+
+**Fix shape.** Add `tcp_keepalive`, `http2_keepalive_interval`/`timeout`,
+`concurrency_limit_per_connection`, and `max_concurrent_streams` to the tonic
+builder; add a `ServerConfig::max_connections` checked before `create_session`;
+add a connected-session reaper bounded by a hard idle cap even when connected;
+gate `hello` behind the same one-call rule.
+
+### G3-7 — low — the Rust sample cursor materializes the whole result and never releases consumed rows
+
+**Defect.** `RowCursor { rows: Vec<DataRow>, next }` holds the whole result and
+`try_take_page` deep-clones each row into the page, so a sent page exists twice
+and consumed rows are never freed until the cursor closes.
+
+**Evidence.** `samples/rust-sample/src/model/row_cursor.rs:5-8,18-27` (clone at
+`:26`); cleanup only on `free_cursor`/`free_stmt`/`disconnect`/`free_connect`
+(`samples/rust-sample/src/backend/csv_backend.rs:634-645,327-352`). The C# and
+Java samples retain the full list too (reference copies, not deep clones).
+
+**Scope.** Sample servers are out of this ledger's scope (lines 31–34); in-repo
+impact is nil (fixtures are small). Medium as reference-code guidance for
+sidecar authors. No task here; the fix (a `VecDeque` + `drain` for forward-only,
+plus a "stream, do not materialize" sidecar-guide note) belongs with sample
+work.
+
+### G3-X1 — medium-high — `Connection::release` is a second fire-and-forget teardown that leaks a whole server connection
+
+**Defect.** `Connection::release` sends `Disconnect` and `FreeConnect` under the
+same fixed 1 s deadline and ignores both; the token is then freed. A lost pair
+leaks the whole server connection and every statement under it until the
+channel closes.
+
+**Evidence.** `sdk/src/odbc/handles/connection.rs:83-104` (both sends `let _`,
+`teardown_deadline`); called from `sdk/src/odbc/ffi/allocation.rs:129`. Same
+class as G3-3 and arguably worse; the review missed it (verifier B
+cross-cutting 1).
+
+**Fix shape.** Same orphan list/resend as G3-3; `Disconnect` frees all
+statements server-side (G3-4). Files: `handles/connection.rs`,
+`handles/env.rs`.
+
+### G3-X2 — medium — the server `hello` call bypasses the one-data-call gate
+
+**Defect.** `begin_call(request_id, !is_hello)` marks only non-`hello` calls as
+data, and the `Busy` check applies only to data calls, so an authenticated
+client can issue unlimited concurrent `hello` RPCs; each holds a decoded
+`Request` and queues on the handler mutex.
+
+**Evidence.** `crates/flex-odbc-server/src/service.rs:91`
+(`begin_call(id, !is_hello)`); `crates/flex-odbc-server/src/session.rs:158`
+(`data && ... Busy`). No hung backend is required (verifier C cross-cutting 1).
+
+**Fix shape.** Bound `hello` the same way (one in flight, or a small separate
+limit); fold into the G3-6 server-bounds change.
+
+### G3-X3 — medium — the server creates a session on TCP accept, before TLS and auth, and clones the config per connection
+
+**Defect.** The accept loop creates a session and increments `live` before the
+TLS handshake and the bearer check, so a connection flood (including failed TLS
+handshakes) allocates unbounded sessions; `config.clone()` duplicates the cert
+chain, key, CA, and token per live connection.
+
+**Evidence.** `crates/flex-odbc-server/src/server.rs:88` (session created on
+accept), `:102` (`config.clone()`), `:192-201` (TLS handshake in
+`serve_connection`); `service.rs:180` (auth after decode). Verifier C
+cross-cutting 2 and 3.
+
+**Fix shape.** Gate session creation behind the TLS handshake and the bearer
+check (or cap concurrent sessions); share the TLS/config by `Arc` instead of
+cloning. Fold into G3-6.
+
+### Accepted by design
+
+- **1.2 — diagnostics message length is bounded by the reply cap.** 16 records
+  per handle (`sdk/src/odbc/diag.rs:14`), one server message per reply, so the
+  retained size is one reply's message per handle (ledger "Diagnostics ring",
+  lines 320–322). Same class and bound: `Sidecar.unimplemented_functions`
+  (`sdk/src/sidecar.rs:63,175-181`) and `Column.name` in the IRD +
+  `prepared_columns` (`handles/statement.rs:601,876`) — bounded by the reply
+  cap, no task.
+
+### Already tracked
+
+- **1.1 (byte budget)** — `10-wire-evolution` Part 1 adds `max_bytes` to every
+  page-carrying request and bounds the aggregate request.
+- **2.2** — `10-call-lifetime` Part 2 keeps the data slot until the blocking
+  handler returns (move the guard into the closure); Part 1 covers the cancel
+  path.
+- **3.5** — the instrumentation gap is already recorded (lines 344–349); the
+  `dhat` + 10,000-cycle soak it proposes is an explicitly rejected design
+  (`docs/agent-changes/memory-audit-tool.md:157-184`).
+- **4.2 (partial)** — `body.clone` at `sdk/src/sidecar.rs:332` is covered by
+  `10-transport-runtime` (clone only when a refresh retry is possible). The
+  residual `request.clone()` (`sdk/src/ipc/grpc.rs:377`) and
+  `assembled_values` clone (`handles/statement.rs:563-569`) are bounded
+  transient copies in the same files `10-transport-runtime` restructures; no
+  new task.
+- **4.3** — `10-transport-runtime` introduces one process-wide runtime and
+  carries the ADR 0007 amendment.
+- **Doc drift** — `.claude/rules/wire-protocol.md` and `docs/deferred.md:3992`
+  say `PAGE_SIZE` is 100; the code is 500 (`sdk/src/odbc/mod.rs:329`).
+  Operator-applied doc edit (the lane cannot write `.claude/`), not a queue
+  task.
+
+### Refuted / withdrawn
+
+- **2.4** — the idle thread's strong `Arc<Channel>` across an unbounded wait is
+  not a leak: every free/drop path calls `Channel::stop`, which joins the
+  thread, and the unbounded wait only occurs while an owner exists
+  (`sdk/src/odbc/handles/channel.rs:366-378,406-417`;
+  `env.rs:542-546,600-608`). The "defeats the Weak" framing is wrong: the
+  `Weak` avoids a self-referential `Arc`, not orphan collection.
+- **4.5** — fix #1 is already implemented: `direct_executed_query` is cleared
+  by `reset_execution`, called from `close_cursor`
+  (`sdk/src/odbc/handles/statement.rs:769,901`). `prepared_query` retention is
+  required for re-execute and bounded at 1 MiB; the per-read clone is low and
+  bounded. Normalization copies are bounded by the 1 MiB string cap.
+- **2.2 (sub-claim)** — abandoned calls do not retain "their full reply too":
+  the oneshot receiver is dropped when the dispatch future ends, so
+  `result_tx.send` returns `Err(CallOutcome)` and the reply is dropped
+  (`service.rs:112`); queued calls run serially under the handler mutex, so the
+  "480 × 64 MiB spike" cannot occur.
+- **3.2 (failure mode 2)** — refuted, see G3-3.
+- **4.1 (OOM number) and 4.2 (BLOB scenario)** — a 2.5 GB page and a 50 MB
+  parameter are impossible: pages are capped by the 64 MiB decode limit and
+  every parameter input by `MAX_PARAMETER_BYTES = 1 MiB`
+  (`sdk/src/odbc/convert/parameter.rs:54`).
+
+### Measurement gap
+
+- **4.1 borrowed/UTF-16 refactor.** The borrowed-`SqlValue`/`Cow` refactor and
+  the incremental-UTF-16 `SQLGetData` path (replacing the whole-value
+  `read_state.encoded` cache) reverse a deliberate cache landed in PR #720
+  (`379d6e15`); they need before/after measurement the tooling lacks. The perf
+  crate reports p50/p95/p99 and throughput only; `ram_bytes` is machine RAM,
+  not process RSS (`tools/perf/src/report.rs:37-40`;
+  `tools/perf/src/machine.rs:128-142`), and the instrumentation gap (lines
+  344–349) stands. The safe subset (`mem::take`, skip-consumed decode) needs no
+  measurement and is added to `10-read-path-cost` as an extend.
+- **3.5 soak/leak job.** A measurement design the project rejected
+  (`docs/agent-changes/memory-audit-tool.md:157-184`); re-proposing it would
+  need an owner decision, not this intake.
+
+### Needs an ADR
+
+- None new. The one wire change in this set (1.1 `max_bytes`) is already scoped
+  by `10-wire-evolution`; the shared-runtime fix (4.3) reverses ADR 0007's
+  landed transport-owned runtime and is already scoped by
+  `10-transport-runtime`, which carries the ADR 0007 amendment.
+
+### Ledger staleness
+
+The header says "5 findings (M1–M5), all low, all open," but verifier B found
+M1–M5 all fixed on current `main`: M1 (data-at-exec 64 MiB total, #711), M2
+(`MAX_ROW_ARRAY_SIZE = 65535`), M3 (#719), M4 (`impl Drop for Presenter`), M5
+(`metadata().len()` check). The M1–M5 sections are not rewritten here (this
+intake only appends); an operator should refresh their status. Any duplicate
+check must read code, not the header.
+
+### Queue mapping
+
+The queue was consolidated on 2026-12-16 (fewer, larger PRs). The final pending
+tasks are `10-call-lifetime` (lane 1), `10-transport-runtime` (lane 1, depends
+on `10-call-lifetime`), `10-wire-evolution` (lane 2), and `10-read-path-cost`
+(lane 1, depends on `10-wire-evolution`). One finding gets a new task; the rest
+extend those four.
+
+**New task (proposal `target/queue/proposals/grok-03.json`).**
+
+- `10-server-resource-bounds` (lane 1, depends on `10-call-lifetime`) → 4.4,
+  G3-X2 (`hello` bypass), G3-X3 (session before TLS, config clone). It is kept
+  separate because it changes `crates/flex-odbc-server`, which
+  `10-transport-runtime` does not touch (that task is host transport only); if
+  the owner prefers to fold it into `10-transport-runtime`, add the same goal
+  text and touches there instead.
+
+**Extend list (existing pending tasks; add the text and touches below).**
+
+- `10-call-lifetime` → 2.2 (already Part 2), 2.3, 3.2, 3.3, G3-X1
+  (`Connection::release`), the `SQLFreeStmt(SQL_DROP)` scope. Extra goal text:
+  "Also stop losing teardown. `notify_free_stmt`
+  (`sdk/src/odbc/ffi/statement.rs:109-129`) and `Connection::release`
+  (`sdk/src/odbc/handles/connection.rs:83-104`) send `FreeStmt`,
+  `Disconnect`, and `FreeConnect` under the fixed 1 s `TEARDOWN_TIMEOUT`
+  (`sdk/src/odbc/handles/mod.rs:41`) and discard the reply, so a timed-out or
+  aborted notice leaks a server cursor, or a whole server connection and its
+  statements, until the channel closes. Record failed frees on `Connection`
+  and resend them before the connection's next request; do the same for a lost
+  `FreeConnect`; document in `proto/connection.proto:23-26` and
+  `docs/sidecar-guide.md` that `Disconnect` must drop every statement under the
+  connection; expose a test-only statement count for a conformance case. In
+  `release_cursor`'s `Err` arm
+  (`sdk/src/odbc/ffi/statement.rs:174-181`), take `stmt.result` and call
+  `close_cursor()` when `!error.transport_applied_fate()` (not
+  `!error.is_server_failure()`, which is also true for retryable
+  `Timeout`/`Aborted`/`Reestablish`), so a dead channel does not keep the page
+  until `SQLFreeHandle(STMT)`. Do not change the 1 s bound or make teardown
+  block a query." Extra touches: `sdk/src/odbc/handles/connection.rs`,
+  `sdk/src/odbc/handles/env.rs`, `proto/connection.proto`,
+  `docs/sidecar-guide.md`.
+- `10-wire-evolution` → 1.1 (byte budget already Part 1; retained page after
+  `SQL_NO_DATA`) and 2.5 (optional). Extra goal text: "Also release the result
+  set after its cursor ends: `Cursor::finish`
+  (`sdk/src/odbc/result_set.rs:468-471`) leaves `self.page` and
+  `read_state.encoded` resident until the next page install, cursor close,
+  re-execute, or statement free. In `finish()`, for a forward-only cursor,
+  drop `page` and `read_state`, and clear the consumed rows before a
+  forward-only page request so the old page and the decode buffer never
+  coexist; for a static cursor keep the page and verify every scroll-back path
+  reloads through `load_page_at` first. For the sample cursors this PR already
+  edits, store forward-only rows in a `VecDeque` and build pages with
+  `drain(..)` instead of cloning
+  (`samples/rust-sample/src/model/row_cursor.rs:18-27`), and add a 'stream, do
+  not materialize' line to `docs/sidecar-guide.md`." Extra touches:
+  `sdk/src/odbc/result_set.rs`.
+- `10-read-path-cost` → 4.1 (safe subset) and G3-5 (decode-before-consumed).
+  Extra goal text: "In `get_data` move the consumed check before
+  `value_from_cell` (`sdk/src/odbc/result_set.rs:844` vs `:856`) so a consumed
+  column returns `SQL_NO_DATA` without decoding, and use `std::mem::take` for
+  the forward-only delivered row (`:483`) and the block fetch `first_row`
+  (`sdk/src/odbc/ffi/statement.rs:3004`), keeping the clone for static
+  cursors. Do not change the wire or the shape of `read_state.encoded`." Extra
+  touches: none beyond the task's existing `sdk/src/odbc/result_set.rs` and
+  `sdk/src/odbc/ffi/statement.rs`.
+- `10-transport-runtime` → 4.2 (`body.clone`, already covered) and 4.3
+  (already covered); no text change needed.

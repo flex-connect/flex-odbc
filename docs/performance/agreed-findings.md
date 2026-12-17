@@ -702,3 +702,346 @@ up.
 - **U-8. `SQLSetPos` and the static/scroll cursor paths.** Not measurable in the
   mock, which advertises neither capability; needs a sidecar that advertises
   them.
+
+## Grok review intake (2026-12-16)
+
+- **Provenance.** `target/grok-reviews/02-performance-review.md` is a third-party
+  Grok pass, read 2026-12-16 against tree `9c9444dd`. It was reconciled against
+  the verified tree `de3260f6` in worktree `.worktrees/grok-findings` (branch
+  `feat/grok-review-findings`) using three independent verifier reports:
+  `target/grok-reviews/verified/02-a.md` (sections 1, 2.1–2.3),
+  `02-b.md` (2.4–2.6, 3.1–3.4), and `02-c.md` (section 4 and 5). Line numbers
+  below are the current tree `de3260f6`; `sdk/src/ipc/grpc.rs` moved in
+  #739/#740. Reconciliation date 2026-12-16.
+- **Method.** The review ran no benchmark; every "expected gain" is an
+  estimate. A finding is accepted only when a verifier's `file:line` evidence
+  was re-opened and the central claim confirmed here. It is tasked only when a
+  measurement path exists (or the task adds one) and it is not by-design,
+  already tracked, or an ADR reversal. `G2-*` IDs are new and reuse no
+  `P`/`A`/`R`/`U` ID.
+
+| Grok ID | Verdict | Task |
+|---|---|---|
+| 1.1 | Accepted, unmeasurable (microseconds, below the gate floor) | — |
+| 1.2 | Accepted, no action (the review recommends none) | — |
+| 1.3 | Accepted, unmeasurable (no large-payload phase) | — |
+| 2.1 | Accepted; partially tracked by P6, uncovered scope tasked | `10-wire-evolution` |
+| 2.2 | Needs an ADR (prefetch reverses ADR 0002 §6 / R-1 / A-2) | — |
+| 2.3 | Already tracked (R-6); title corrected | — |
+| 2.4 | Unmeasurable today (missing write-path feature) | — |
+| 2.5 | Accepted | `10-read-path-cost` |
+| 2.6 | Already tracked (U-6); mechanism corrected | — |
+| 3.1 | Already tracked (P13); severity corrected | — |
+| 3.2 | Already tracked (P13/P5); buffer size corrected | — |
+| 3.3 | Accepted; uncovered (non-P13) scope tasked | `10-read-path-cost` |
+| 3.4 | Accepted | `10-read-path-cost` |
+| 4.1 | By design (A-1/R-2); its reversal needs an ADR | — |
+| 4.2 | Needs an ADR (reverses ADR 0002 §3) | — |
+| 4.3 | Unmeasurable today | — |
+| 4.4 | Already tracked (A-4); covered by `10-read-path-cost` | — |
+| X1 | Accepted (stale page-size rule) | `10-wire-evolution` |
+| X2 | Accepted (per-byte / per-cell render allocations) | `10-read-path-cost` |
+| X3 | Accepted (uncached immutable forwarded reads), not tasked | — |
+| X4 | Accepted (environment-teardown stall), not tasked | — |
+
+### G2-1 — high for LOB/wide, medium otherwise — Byte-budgeted pages and a non-fatal oversized-reply path
+
+- **Defect.** The host asks for `PAGE_SIZE = 500` rows with no byte budget
+  (`sdk/src/odbc/mod.rs:329`). A page of wide or LOB rows can exceed
+  `MAX_MESSAGE_SIZE` (64 MiB, `sdk/src/ipc/grpc.rs:50`, enforced on decode at
+  `:98-99`). tonic fails the decode with `Internal`/`ResourceExhausted`;
+  `map_status` (`:548`) falls through to `IpcError::Protocol`, `is_fatal`
+  (`:572`) is true, `Shared::record` marks the transport dead, and the
+  supervisor shuts the sidecar down — every connection on the environment
+  fails, not just the one statement. The request side already has a clean
+  guard (`sdk/src/odbc/convert/parameter.rs:643-652`,
+  `sdk/src/odbc/ffi/statement.rs:1377-1387`); the response side has none.
+- **Verified evidence.** `PAGE_SIZE` `sdk/src/odbc/mod.rs:329`; the host
+  `max_rows = PAGE_SIZE` call sites in `sdk/src/odbc/ffi/statement.rs` start at
+  `:396`; `MAX_MESSAGE_SIZE` `sdk/src/ipc/grpc.rs:50`; `map_status` `:548`;
+  `is_fatal` `:572`; no `max_bytes` anywhere (grep clean).
+- **Scope expansion (all sites of this class).** `proto/statement.proto` has
+  **14** `max_rows` fields (lines 70–307), not the four the review names: the
+  ten catalog requests (`GetTablesRequest` … `GetSpecialColumnsRequest`) also
+  return an `OperationResponse.page`, so a wide `SQLColumns`/`SQLStatistics`
+  reply can kill the channel the same way. The mock duplicates the row-count
+  rule (`test-harness/src/bin/mock_sidecar.rs:324` `DEFAULT_PAGE_ROWS`), the
+  perf mock duplicates the constant (`tools/perf/src/mock/result.rs:18`), and
+  all three sample cursors page by `max_rows` only
+  (`samples/rust-sample/src/model/row_cursor.rs`,
+  `samples/csharp-sample/src/Model/RowCursor.cs`,
+  `samples/java-sample/src/main/java/dev/flexconnect/odbc/model/RowCursor.java`).
+- **Correction to the review.** The review's fix list (four messages, "0 = no
+  limit, so old sidecars are unaffected") leaves the fatal path open for every
+  current sidecar, because a sidecar that ignores `max_bytes` still returns an
+  oversized page. The fix must cover all 14 page-carrying requests **and** make
+  an oversized-reply decode non-fatal on the host, so only the one request
+  fails and the session stays usable for other connections.
+- **Tracked overlap.** P6's constraint already deferred the byte budget until a
+  wide-table page confirms it (`agreed-findings.md:308-310`), and P9 (the
+  wide/LOB phase) is unqueued. The new scope is the fatal-channel consequence,
+  the host-side guard, and the ten catalog requests; the task covers only that
+  uncovered part plus the P9 phase it needs.
+- **Fix shape.** Add `uint32 max_bytes` (0 = no limit) to every page-carrying
+  request; the sidecar stops at whichever of `max_rows`/`max_bytes` comes
+  first, always returns at least one row, and sets `has_more`. The host sends a
+  default of about 4 MiB. Add a host-side guard: a size-exceeded decode maps to
+  a distinct non-fatal `IpcError` and an operation-level SQLSTATE, without
+  marking the transport dead. Document the rule in
+  `.claude/rules/wire-protocol.md` beside the page-size rule (and correct the
+  stale "100 rows" there, see G2-X1).
+- **Measurement.** Add the P9 LOB/wide phase to `tools/perf` (rows of about
+  200 KB `LONGVARCHAR`): before the change it reproduces the transport failure;
+  after, it streams. Run
+  `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/g2-page-bytes-after.json`;
+  acceptance is the new phase completing with no transport error and every
+  pre-existing `mock.scan.*` p95 within the 50 % tolerance. The failure is
+  pinned by a harness fault-injection test (an oversized reply is a clean
+  per-request error and a second connection on the environment still works).
+
+### G2-2 — low — Cache `SQL_DBMS_NAME` and `SQL_DBMS_VER` per connection
+
+- **Defect.** Every call to either InfoType forwards a `get_info` round trip
+  and takes the environment data slot; every other InfoType is host-local.
+  There is no per-connection cache, so a tool that re-reads them at connect and
+  again per metadata pass pays a round trip each time and blocks other
+  connections' data requests behind the slot.
+- **Verified evidence.** `sdk/src/odbc/info.rs:113` forwards only
+  `SQL_DBMS_NAME | SQL_DBMS_VER`; `forward` builds `request::Body::GetInfo`
+  (`:645`) through `env.request_with_refresh`, which takes the slot
+  (`sdk/src/sidecar.rs:244`) and clones the body (`:332`);
+  `sdk/src/odbc/handles/connection.rs` holds no cache.
+- **Scope expansion.** The same class, more frequent, is the forwarded
+  `SQLGetStmtAttr`/`SQLGetConnectAttr` read-back and `SQLDescribeParam`; that is
+  recorded separately as G2-X3 because attribute read-back is by design
+  (ADR 0012) and needs an invalidation design.
+- **Correction to the review.** The "BI calls these per query" premise is
+  unverified (verifier B); treat the frequency as connect plus occasional
+  metadata passes, which is still one RTT saved per repeat and frees the slot.
+- **Fix shape.** Two `OnceLock`/`Mutex<Option<…>>` slots on `Connection`, set
+  from the first successful reply and cleared on disconnect, consulted in
+  `info::forward`. Files: `sdk/src/odbc/info.rs`,
+  `sdk/src/odbc/handles/connection.rs`, `sdk/src/odbc/ffi/connection.rs`.
+- **Measurement.** `mock.info.dbms` exists (`tools/perf/src/mock/workload.rs`);
+  p50 shows the round-trip drop, p95 is far below the 100 µs gate floor, so the
+  comparison is report-only. Tests: a unit test that the cache is set and
+  cleared on disconnect, and a harness test that two `SQLGetInfo` calls issue
+  one `get_info` request (the mock can count requests).
+
+### G2-3 — low–medium — Cut the fixed per-call cost of `SQLFetch` / `SQLGetData`
+
+- **Defect.** Each `SQLGetData` takes the one process-wide registry mutex twice
+  (with an `Arc` clone each), clears the diagnostic sink, locks
+  `app_row_desc`, locks the ARD header for `array_size`, then locks
+  `stmt.result`. `fetch_forward_only` adds `bound_columns()` (a fresh `Vec`),
+  `bookmark_binding`/`bind_type`/`bind_offset_ptr` header locks, and a second
+  `stmt.result` lock. Individually cheap; paid rows × columns times.
+- **Verified evidence.** `sdk/src/odbc/handles/registry.rs:39,63`;
+  `SQLGetData` lookups `sdk/src/odbc/ffi/statement.rs:3788-3791`, fetch
+  `:2896,2899`; `effective_ard` `sdk/src/odbc/handles/statement.rs:701`;
+  `array_size`/`bind_type`/`bind_offset_ptr` `sdk/src/odbc/descriptor.rs:1014,
+  :990, :1002`; `bound_columns` `:1570`; per-fetch `outcomes` Vec
+  `sdk/src/odbc/ffi/statement.rs:2944`; `rowset_statuses`
+  `sdk/src/odbc/result_set.rs:1418`.
+- **Tracked overlap.** 4.4 (A-4) records that the registry lock is released
+  before object work and that the whole guard-and-lookup path is bounded by
+  ≤ 600 ns (`local.descriptor.set`). P13 names `bound_columns()` and the row
+  clone. The uncovered part is the `RwLock`/sharded registry, a single
+  `get_stmt_and_dbc` lookup, one header snapshot, and reuse of the per-fetch
+  `Vec`s; the task covers only that and leaves the P13 row clone and
+  `bound_columns` cache out.
+- **Correction to the review.** Medium overstates a measured ≤ 600 ns
+  single-threaded path. The real value is multi-thread scaling, which no phase
+  measures today (`mock.env.parallel` varies environments, not connections).
+  Severity is low–medium; the gain is report-only.
+- **Fix shape.** `RwLock<HashMap<…>>` with a cheap `usize` hasher (or a small
+  sharded map); `get_stmt_and_dbc(id)` taking the lock once and returning both
+  `Arc`s; one `header_snapshot()` reading `array_size`/`bind_type`/
+  `bind_offset_ptr`; reuse the `outcomes`/`rowset_statuses` buffers. The
+  "registry lock is released before the caller does anything with the object"
+  invariant must stay true.
+- **Measurement.** `mock.scan.getdata.call` p50 (single-threaded) and
+  `local.bindcol.fetch` p50, report-only against the 50 % tolerance, plus a
+  unit test for the one-lookup and one-snapshot paths. Run
+  `cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/g2-fetch-call-after.json`.
+
+### G2-4 — low — Keep the `SQLGetData` part-read cache when `BufferLength` changes
+
+- **Defect.** The continuation fast path requires
+  `state.validated_buffer_length == buffer_length`. An application that probes
+  with a small buffer and then reads with a large one falls back to the full
+  decode and re-encode on every part. For `CharacterSource::Character` the
+  buffer length does not change the encoded bytes at all.
+- **Verified evidence.** `sdk/src/odbc/result_set.rs:826-828` (the
+  `continuation` check), `:937,963` (`validated_buffer_length` writes),
+  `ReadState` `:26-47`, `reset_read_position` `:407`.
+- **Tracked overlap.** P5 fixed the fixed-length cache (the review confirms it
+  landed); the changed-length fallback is the new content. This is P5 residue,
+  not a new P item.
+- **Fix shape.** Keep `state.encoded`; re-run only the whole-part validation
+  when `buffer_length` changes and the source category is length-sensitive
+  (`Numeric`, `Bit`, temporal, GUID); slice the cached bytes for character
+  sources.
+- **Measurement.** `local.getdata.char_parts` uses a fixed 8-byte buffer
+  (`tools/perf/src/local.rs:271,783`), so the changed-length path has no phase.
+  Add a probe-then-large-buffer variant to `local.rs`; acceptance is its p95 at
+  most the fixed-buffer phase's p95 within the 50 % tolerance, with the
+  indicator and `01004` warning unchanged. Run
+  `cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/g2-getdata-parts-after.json`.
+
+### G2-X1 — low — `wire-protocol.md` still documents the page size as 100 rows
+
+- **Evidence.** `.claude/rules/wire-protocol.md:87` says "`PAGE_SIZE`, 100
+  rows"; `sdk/src/odbc/mod.rs:329` is 500 since P6. The review's 2.1 fix says to
+  document the byte rule beside the P6 page-size rule without noticing the rule
+  is stale.
+- **Fix and measurement.** Correct the sentence to 500 and add the `max_bytes`
+  rule; folded into the G2-1 PR (same file). Docs-only acceptance (the gate
+  skips the Rust tier).
+
+### G2-X2 — low–medium — `render_hex` allocates a `String` per input byte; `render_decimal` allocates per cell
+
+- **Evidence.** `sdk/src/odbc/convert/text.rs:158-164` builds
+  `format!("{byte:02X}")` per byte, so a binary column read as `SQL_C_CHAR`
+  costs one heap allocation per input byte — worse than the 3–4 copies of 3.2.
+  `render_decimal` (`:241-261`) adds 2–4 allocations per decimal cell.
+- **Scope.** Not covered by P13, which is the bound-path row/cell clone; this
+  is the conversion renderer on the `SQLGetData`/bound character path.
+- **Fix shape.** Write hex from a nibble table into a pre-sized `String`;
+  render decimals into a reusable buffer.
+- **Measurement.** The P15 `mock.convert.*` phases exist (merged as
+  `perf-p15-datatype-conversion`); add a binary→`SQL_C_CHAR` target and a
+  decimal→char target, then run
+  `cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/g2-render-after.json`.
+  Acceptance is `mock.convert.page`/`query` p95 within the 50 % tolerance and
+  allocations per cell down to O(1), proven by a unit allocation-count test.
+
+### G2-X3 — low — Immutable forwarded metadata is re-fetched on every call
+
+- **Evidence.** `SQLGetStmtAttr`/`SQLGetConnectAttr` forward every non-host
+  identifier (`sdk/src/odbc/ffi/statement.rs:7483-7510`,
+  `sdk/src/odbc/ffi/connection.rs:1156`), and `SQLDescribeParam` re-asks per
+  call (`sdk/src/odbc/ffi/statement.rs:1966-2045`) even though the prepared
+  statement's parameter metadata is fixed after `SQLPrepare`. Each is a full
+  round trip with no cache.
+- **Disposition.** Recorded, not tasked. Attribute read-back is by design
+  (ADR 0012), and most attributes are mutable, so caching needs an
+  invalidation-on-set design; `SQLDescribeParam` caching is safe but has no
+  phase. Revisit with a phase and an invalidation design, not on a claimed gain.
+
+### G2-X4 — low — `SQLFreeHandle(ENV)` can block the caller for up to 100 ms
+
+- **Evidence.** `sdk/src/ipc/grpc.rs:458-460` calls
+  `runtime.shutdown_timeout` with a 100 ms budget when the environment is freed.
+- **Disposition.** Recorded, not tasked. It is a cold, one-time teardown stall,
+  no phase measures it, and shortening the timeout risks leaving tasks running
+  in the host process. Revisit only with a measured teardown path.
+
+### Accepted by design
+
+- **4.1. One data request in flight per environment.** ADR 0002 §1
+  (`docs/adr/0002-ipc-concurrency-cancellation.md:64-69`), ledger A-1 and R-2,
+  `sdk/src/session.rs:255,286`, `docs/deferred.md:5678`. The review labels it
+  intentional but still ranks it #2; that ranking and the capability-bit
+  proposal reverse §1 and are listed under Needs an ADR.
+
+### Already tracked
+
+- **2.3. Row-oriented wire shape.** R-6 rejects a columnar or zero-copy `bytes`
+  change as a finding (a protocol change is an ADR; `Cell` field 3 is reserved,
+  `.claude/rules/wire-protocol.md`). The shape is documented. Correction: the
+  title "one allocation per cell" is wrong — fixed-width cells (`integer`,
+  `double`, `bit`, date/time/timestamp) are inline in the `oneof` and allocate
+  nothing; only text and binary cells allocate (the body says this correctly).
+- **2.6. HTTP/2 flow-control settings.** U-6 records that no TLS, HTTP/2
+  window, or channel cost is attributed to the SDK. Correction: the review's
+  "extra flow-control round trips" mechanism is wrong — `WINDOW_UPDATE` frames
+  are asynchronous, so the effect is a bandwidth-delay-product cap, near zero
+  on localhost.
+- **3.1. Row deep-clone on fetch.** P13 (`agreed-findings.md:479-509`) already
+  records the double clone (`sdk/src/odbc/result_set.rs:458-460,483`;
+  `sdk/src/odbc/ffi/statement.rs:3004,3149`; `install_rowset_current`). The
+  review's High/#1 ranking is unproven: P13 records 5–15 % in debug and "small
+  in release", and P10 says no release baseline exists. Kept at P13's
+  low / operator-run.
+- **3.2. Per-cell copies.** P13 names the per-cell clones
+  (`sdk/src/odbc/convert/value.rs:90,115`; `text.rs:135`; `to_c.rs:219,289-306`)
+  and P5 covers the chunked re-encode (fixed). Correction: the inline fixed
+  buffer must be at least 28 bytes, not 16 — `SQL_C_NUMERIC` is 19 and every
+  `SQL_C_INTERVAL_*` is 28 (`sdk/src/odbc/convert/types.rs:222-235`).
+- **4.4. Process-wide registry mutex.** A-4 records that the lock is released
+  before object work and the whole lookup path is bounded by ≤ 600 ns. The
+  `RwLock`/sharding optimization is covered by `10-read-path-cost`
+  (G2-3).
+
+### Refuted / withdrawn
+
+- **2.6 mechanism.** "A large page needs extra flow-control round trips" —
+  refuted; `WINDOW_UPDATE` is asynchronous (BDP cap, not RTTs). Finding remains
+  U-6.
+- **2.3 title.** "One allocation per cell" — refuted; fixed-width cells are
+  inline in the `oneof` and allocate nothing.
+- **4.1 claim.** "The gRPC transport under the slot can already run calls in
+  parallel" — false end-to-end: the shipped server SDK rejects a second data
+  call with `HY010` and holds one handler mutex for the whole call
+  (`crates/flex-odbc-server/src/session.rs:147-160,194-209`;
+  `service.rs:80,91`).
+- **1.1 counts.** "About 8 full passes and 7 heap buffers" — understated; it is
+  about 12 passes and 10 buffers (verifier A). The defect verdict is unchanged.
+- **3.2 buffer size.** `[u8; 16]` "largest fixed C type" — refuted; the max is
+  28 bytes.
+
+### Unmeasurable today
+
+- **1.1. ANSI triple conversion.** Confirmed (`mappings.rs:74-80`;
+  `ffi/statement.rs:551,772`; `ffi/connection.rs:1263`; `platform.rs:1353,1398`)
+  but microseconds per statement, below the 100 µs gate floor, with no phase
+  that isolates normalization. Not tasked.
+- **1.2. `SELECT TOP` / nested-escape rescans.** Confirmed but the review
+  itself recommends no change; below noise.
+- **1.3. Request-body deep clones.** Confirmed (`sidecar.rs:332` clones before
+  the refresh check; `grpc.rs:365,377` `encoded_len` plus `request.clone()`;
+  `ffi/statement.rs:654` clones the prepared text). No large-payload phase
+  exists, so removing two copies is not provable today; not tasked.
+- **2.4. Parameter arrays.** Confirmed absent (`proto/statement.proto:71,83`;
+  `sdk/src/odbc/mod.rs:104`; `attributes.rs:1076`; the mock answers `HYC00`).
+  This is a missing write-path feature gated on write-back scope, not a defect
+  on a measured read path; severity Low, not Medium. No write phase exists, so
+  no gain is provable.
+- **4.3. Multi-thread tokio runtime.** Confirmed (`sdk/src/ipc/grpc.rs:87-91`,
+  no `worker_threads`), but no bench measures thread or stack count. A one-line
+  `.worker_threads(2)` can ride with a 4.2 ADR if one is ever accepted.
+
+### Needs an ADR
+
+- **2.2. Prefetch the next page.** Reverses ADR 0002 §6 ("Fetch stays
+  pull/unary; no prefetch, no server-initiated streaming",
+  `docs/adr/0002-ipc-concurrency-cancellation.md:234-240`) and ledger R-1/A-2.
+  The page-boundary stall cost is already P6's; the prefetch gain also needs
+  reply-latency injection, which `tools/perf` does not have. Not tasked.
+- **4.2. Drive gRPC calls from the caller thread (remove writer/reader
+  threads).** Reverses ADR 0002 §3 (writer/reader separation and the
+  cancel-cannot-overtake-its-target ordering,
+  `docs/adr/0002-ipc-concurrency-cancellation.md:111-132`;
+  `sdk/src/sidecar.rs:866-884`). Hop count is confirmed, but no bench attributes
+  hop cost (U-6). Not tasked.
+- **4.1. Per-connection concurrency behind a Hello capability bit.** Reverses
+  ADR 0002 §1 and ledger A-1/R-2. It also needs the server SDK's `begin_call`
+  `HY010` and handler-lock rework (the review misses this), and
+  `mock.env.parallel` varies environments, not connections, so it cannot
+  validate the claim. Not tasked.
+
+### Queue mapping
+
+- `10-wire-evolution` → G2-1, G2-X1 (plus the catalog-request and
+  host-guard scope folded into G2-1).
+- `10-read-path-cost` → G2-2.
+- `10-read-path-cost` → G2-3, 4.4.
+- `10-read-path-cost` → G2-4.
+- `10-read-path-cost` → G2-X2.
+
+Merge note (scheduler, 2026-12-16): the page/request byte budget was proposed twice, once from the architecture intake and once here; it is one task, `10-wire-evolution`, and this ledger's references were remapped to it. Its dependents in this intake remain `10-read-path-cost` and `10-read-path-cost`.
+
+Consolidation note (scheduler, 2026-12-16): after the owner asked for fewer gate/CI runs, the four read-path tasks were merged into `10-read-path-cost` and the page-byte task into `10-wire-evolution`; the merge note above is superseded by this mapping.
+
+

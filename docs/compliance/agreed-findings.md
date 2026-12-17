@@ -1,0 +1,733 @@
+# Agreed compliance findings
+
+Current state (2026-12-16): the ODBC 3.5 compliance intake adjudicates the
+third-party Grok pass `target/grok-reviews/04-odbc-compliance-review.md`. It
+adds one new ledger; the architecture, memory, performance, and security
+ledgers keep their own Grok intakes. Every accepted finding was reopened in
+code at `de3260f6` (the tree this intake reconciled on); the review read
+`9c9444dd`, and the delta to `de3260f6` touches only tests and docs. No source,
+test, spec, baseline, or configuration changed in this intake.
+
+- Counts: **14 accepted and tasked**, **1 accepted but needs an ADR** (H2),
+  **4 accepted by design** (H3, H6, F4, F7), **3 already tracked** (H4, D7,
+  B2), **2 refuted** (B3, F3), and **4 sub-claims corrected** (the
+  `SQL_TXN_CAPABLE` width, the F2 shipped-sidecar mitigation, the F6 "all
+  capability values are zero" premise, and the F7 return contract).
+- Intake: the 24 review findings are grouped into the two existing phase-10
+  subsystem PRs (`10-call-lifetime`, `10-wire-evolution`) plus one new task,
+  `10-type-binding-conformance`. The owner asked for few gate/CI runs, so no
+  finding gets its own PR when a subsystem task exists. See "Queue mapping".
+- Provenance and method: see the intake section below. Line numbers are
+  current-tree `de3260f6`.
+- This is a findings ledger, not a rewrite plan. Each accepted finding maps to
+  one reviewable change through the normal tester → coder → reviewer roles.
+
+## Grok review intake (2026-12-16)
+
+- **Provenance.** `target/grok-reviews/04-odbc-compliance-review.md` is a
+  third-party Grok pass read 2026-12-16 against tree `9c9444dd`. It was
+  reconciled against `de3260f6` in worktree `.worktrees/grok-findings` (branch
+  `feat/grok-review-findings`) using three independent verifier reports:
+  `target/grok-reviews/verified/04-a.md` (H1–H6, D1–D3),
+  `04-b.md` (D4–D7, B1–B4), and `04-c.md` (F1–F7 and the Top-5 ranking).
+  Reconciliation date 2026-12-16.
+- **Method.** A finding is ACCEPTED only when a verifier's `file:line` evidence
+  was reopened here and the central claim confirmed. The Microsoft ODBC
+  Programmer's Reference decides behavior and SQLSTATEs; a capture is the
+  oracle only where the reference is silent or explicitly driver-defined.
+  Severity is likelihood of breaking a real client (Power BI, Excel, Tableau,
+  ADO.NET, SSIS, pyodbc). `C4-*` IDs are new and reuse no other ledger's IDs.
+- **Dedupe sources.** `docs/deferred.md` (grepped), `docs/odbc-support.md`,
+  `docs/conformance-matrix.md`, `docs/conversion-matrix.md`,
+  `docs/spec-precedence-audit.md`, the frozen phase-5/phase-9 specs, and the
+  pending `10-*` tasks in `target/queue/tasks.json`.
+- **Authority pages used.** SQLDisconnect, SQLFreeHandle, SQLAllocHandle,
+  SQLGetDiagRec, SQLGetDiagField, SQLGetInfo, SQLSetConnectAttr, Auto-Commit
+  Mode, SQLCancelHandle, SQLFetch, SQLGetData, SQLBindCol, SQLSetDescField,
+  SQLGetTypeInfo, SQLCloseCursor, and Appendix D "C Data Types" and "Datetime
+  Data Type Changes" (all `?view=sql-server-ver17`).
+
+| Grok | Severity (adjudicated) | Verdict | Task |
+|---|---|---|---|
+| H1 | High | ACCEPT — disconnect teardown-then-error | `10-call-lifetime` (extend) |
+| H2 | High | ACCEPT — policy contradiction | Needs an ADR (no task) |
+| H3 | Low | BY-DESIGN — reference prescribes DM `IM004` | — |
+| H4 | Low | ALREADY TRACKED — `docs/deferred.md:2765-2788` | — |
+| H5 | Low | ACCEPT — need-data gates | `10-call-lifetime` (extend) |
+| H6 | Low | BY-DESIGN — DM-scoped and documented | — |
+| D1 | Low–Medium | ACCEPT — fidelity gap | `10-wire-evolution` (already Part 3) |
+| D2 | Medium | ACCEPT — SQLSTATE validation | `10-wire-evolution` (extend) |
+| D3 | Medium | ACCEPT — missing diag fields | `10-wire-evolution` (extend) |
+| D4 | Medium | ACCEPT — record rank/eviction | `10-wire-evolution` (extend) |
+| D5 | Low | ACCEPT (partial) — wrong 08001 class | `10-wire-evolution` (extend) |
+| D6 | Medium | ACCEPT — diagnostic prefix | `10-wire-evolution` (extend) |
+| D7 | Low | BY-DESIGN / RECORDED — `docs/deferred.md:3662-3682` | — |
+| B1 | Medium | ACCEPT — cap vs `SQL_MAX_STATEMENT_LEN` | `10-wire-evolution` (extend) |
+| B2 | Low | ALREADY TRACKED — `docs/deferred.md:4223-4238` | — |
+| B3 | — | REFUTED — code follows the reference table | — |
+| B4 | Medium | ACCEPT — ARD record N>0 binding | `10-type-binding-conformance` (new) |
+| F1 | Critical | ACCEPT — 2.x output C identifiers | `10-type-binding-conformance` (new) |
+| F2 | Medium | ACCEPT (partial) — APD array-size silent path | `10-type-binding-conformance` (new); full arrays need an ADR |
+| F3 | — | REFUTED — returns `24000`, tested since #360 | — |
+| F4 | Low | BY-DESIGN — pinned and documented | — |
+| F5 | Medium | ACCEPT — ODBC 2.x SQL type codes | `10-type-binding-conformance` (new) |
+| F6 | Medium | ACCEPT (partial) — invalid enums, type names | `10-type-binding-conformance` (new) |
+| F7 | Low | BY-DESIGN — reference leaves buffers undefined | — |
+
+### C4-1 — H1 — High — SQLDisconnect tears down locally, then returns SQL_ERROR
+
+- **Defect.** On a non-timeout transport failure, `SQLDisconnect` posts
+  `08S01`/`HY000`, shuts the channel down, clears `connected`, frees the
+  statements and descriptors, and still returns `SQL_ERROR`
+  (`sdk/src/odbc/ffi/connection.rs:744-779`). The sidecar-reported `08003` arm
+  tears down identically and returns the reply's `SQL_ERROR` (`:723-735`). A
+  retried disconnect then hits the closed-state gate and returns `08003`
+  (`:698-701`).
+- **Impact.** The Windows DM keeps a DBC whose `SQLDisconnect` failed in the
+  connected state, so `SQLFreeHandle(DBC)` gets DM `HY010` and the application
+  can never free the handle. `env.shutdown()` also makes the channel
+  permanently `Dead` (`handles/channel.rs:149-186`), so every later request on
+  every DBC under that HENV fails until the ENV is freed and reallocated; the
+  docs do not say that. Power BI gateway / pooled ADO.NET leak one DBC per
+  broken connection.
+- **Authority.** SQLDisconnect's SQLSTATE table has no `08S01`; it has
+  `01002 Disconnect error — ... the disconnect succeeded (SQL_SUCCESS_WITH_INFO)`.
+  Only `25000`/`HYT01` describe an error with the connection still open.
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldisconnect-function?view=sql-server-ver17
+- **Fix shape.** After local teardown in both the transport and
+  sidecar-`08003`/server-error arms, post `01002` and return
+  `SQL_SUCCESS_WITH_INFO`. Keep `SQL_ERROR`/`HYT01` only for the timeout arm,
+  which really leaves the connection open. The current behavior is pinned by
+  `test-harness/tests/transport_failures.rs:225-239`, `docs/odbc-support.md:39`,
+  and `docs/conformance-matrix.md:42`; the fix changes the fixture and docs.
+  The DM-level free assertion needs `scripts/test-dm.ps1` (operator-run).
+- **Status.** ACCEPT (High). Tasked as an extension of `10-call-lifetime`.
+
+### C4-2 — H2 — High — autocommit, SQLEndTran, and SQL_TXN_CAPABLE disagree
+
+- **Defect.** Every connect attribute except `SQL_ATTR_CURRENT_CATALOG` is
+  forwarded as a raw integer (`sdk/src/odbc/ffi/connection.rs:1017,1025-1048`);
+  `SQLGetConnectAttr` forwards too (`:1139-1170`). `SQLEndTran` is a host no-op
+  (`sdk/src/odbc/handles/connection.rs:183-198`,
+  `handles/env.rs:586-597`). `SQL_TXN_CAPABLE` (46) has no host value, so it
+  returns `SQL_TC_NONE` (`sdk/src/odbc/info.rs:243,612`). The shipped Rust and
+  C# backends reject every connect attribute with `HYC00`
+  (`samples/rust-sample/src/backend/csv_backend.rs:672-692`,
+  `samples/csharp-sample/src/Backend/CsvBackend.cs:382-403`).
+- **Impact.** pyodbc defaults to `autocommit=False`; its connect calls
+  `SQLSetConnectAttr(AUTOCOMMIT, OFF)` and raises on failure, so a default
+  `pyodbc.connect(dsn)` fails with `HYC00` against every sample sidecar. With
+  a permissive sidecar, `commit()`/`rollback()` reach a host no-op, so a
+  rollback silently does nothing and the getter can report OFF while no
+  transaction exists.
+- **Authority.** Auto-Commit Mode ("In databases without transaction support,
+  auto-commit mode is the only supported mode"),
+  https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/auto-commit-mode?view=sql-server-ver17;
+  SQLSetConnectAttr permits a `01S02` substitution, and SQLGetConnectAttr is
+  the read-back,
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetconnectattr-function?view=sql-server-ver17;
+  SQLGetInfo says a SQL-92 conformant driver never returns `SQL_TC_NONE`, while
+  the host advertises `SQL_SQL_CONFORMANCE = SQL_SC_SQL92_ENTRY`
+  (`info.rs:612`). The repo's own spec already says the host accepts only ON
+  (`docs/test-specs/phase-5/sql-end-tran.md:8`).
+- **Correction.** The review's "SQL_TXN_CAPABLE (46)" is the right id; verifier
+  A's "id 26" is wrong (26 is `SQL_DEFAULT_TXN_ISOLATION`). The width is
+  correct at 2 bytes (see Cross-cutting X1).
+- **Disposition.** Needs an ADR. Two designs: (1) autocommit-only host gate —
+  store ON, answer `01S02` and keep ON for OFF, answer the getter locally, do
+  not forward 102; or (2) real transactions — add an `EndTran` RPC and a
+  `supports_transactions` capability, forward 102/SQLEndTran, and report
+  `SQL_TXN_CAPABLE` from the capability. Both reverse ADR 0012 decision 3
+  (forwarded attributes, sidecar-owned policy). No task until the ADR decides.
+  The `SQL_SQL_CONFORMANCE`/`SQL_TXN_CAPABLE` contradiction is part of the same
+  decision.
+
+### C4-3 — H3 — Low — ENV allocation failure has no diagnostic
+
+- **Defect (fact).** `SQLAllocHandle(ENV)` runs `env.establish_sidecar()`,
+  writes to stderr, frees the env, and returns `SQL_ERROR`
+  (`sdk/src/odbc/ffi/allocation.rs:34-49`).
+- **Adjudication.** By design. The SQLAllocHandle reference says a
+  driver-level ENV allocation failure surfaces as the DM's `IM004` on a
+  connection handle, and "There is no handle with which to associate
+  additional diagnostic information"; the host's stderr detail matches that
+  contract. The review's expected `08001` from the first connect is not what
+  the reference prescribes. Residual: the cause never reaches a GUI host,
+  which is a supportability gap, not a spec violation.
+- **Status.** Accepted by design (Low). No task.
+
+### C4-4 — H4 — Low — SQLFreeHandle(DBC) does not check `connected`
+
+- **Defect (fact).** The DBC arm checks only live statements and descriptors,
+  then releases (`sdk/src/odbc/ffi/allocation.rs:110-131`;
+  `handles/registry.rs:215-238`).
+- **Adjudication.** Already recorded. The reference marks the
+  before-`SQLDisconnect` `HY010` row `(DM)`, and `docs/deferred.md:2765-2788`
+  records the accepted divergence: the direct host frees a childless connected
+  DBC, the DM tier pins the DM's `HY010` with a `NOTE`, and "the host behavior
+  stays as is".
+- **Status.** Already tracked (Low). No task.
+
+### C4-5 — H5 — Low — no SQL_NEED_DATA gate; SQLCancel does not leave need-data
+
+- **Defect.** `reset_execution` clears `data_at_execution`
+  (`sdk/src/odbc/handles/statement.rs:765-772`), and the execute paths call it,
+  so `SQLExecDirect`/`SQLExecute` during a data-at-execution sequence silently
+  drop the sequence instead of returning `HY010`. Only `SQLParamData` checks
+  the state (`sdk/src/odbc/ffi/statement.rs:1184`); `SQLExecDirect(W)`,
+  `SQLExecute`, `SQLPrepare(W)`, `SQLFetch*`, `SQLGetData`, `SQLBindParameter`,
+  `SQLSetStmtAttr`, and `SQLCloseCursor` have no `in_need_data()` guard.
+  `SQLCancelHandle(STMT)` never clears `data_at_execution`
+  (`sdk/src/odbc/ffi/cancel.rs:114-135`). `SQLFreeHandle(STMT)` sends and frees
+  unconditionally (`ffi/statement.rs:109-129`), although the reference's
+  `HY010` row covers a statement still in need-data.
+- **Authority.** SQLCancel: after `SQLExecute`/`SQLExecDirect` returns
+  `SQL_NEED_DATA`, `SQLCancel` returns the statement to the pre-execute state;
+  other functions in that state are `HY010`.
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancel-function?view=sql-server-ver17
+- **Status.** ACCEPT (Low). `10-call-lifetime` Part 2 already clears
+  `data_at_execution` on cancel; extend it with the `HY010` gates on the other
+  entrypoints and the `SQLFreeHandle(STMT)` need-data gate.
+
+### C4-6 — H6 — Low — smaller allocation and version gaps
+
+- **Facts.** A null `OutputHandlePtr` returns `SQL_INVALID_HANDLE` for every
+  type (`sdk/src/odbc/ffi/allocation.rs:27-29`); `Environment::new` presets
+  `odbc_version = SQL_OV_ODBC3` (`handles/env.rs:59`); `SQL_OV_ODBC3_80` is
+  `HY024` (`ffi/env.rs:50-61`).
+- **Adjudication.** By design. The `HY009` and before-version `HY010` rows are
+  `(DM)`-scoped; the preset ODBC 3 version is documented design and direct-FFI
+  callers (ABI/harness) rely on it; `HY024` is a defensible response for a
+  value outside a 3.5 driver's supported set (the DM's 3.8 pass-through is not
+  established by the review). No host defect.
+- **Status.** Accepted by design (Low). No task.
+
+### C4-7 — D1 — Low–Medium — one diagnostic per reply, native error always 0
+
+- **Facts.** `OperationResponse`/`AttributeResponse` carry one
+  `sql_state`/`error_message` (`proto/driver.proto:198-210,174-185`), and
+  `response.rs` hard-codes native 0 (`sdk/src/odbc/response.rs:88,115`).
+- **Adjudication.** The reference permits native 0 when there is no native code
+  and "zero or more" records, so this is a fidelity/supportability gap, not the
+  High compliance bug the review claims. It is already queued as Part 3 of
+  `10-wire-evolution` (multi-record `Diagnostic` with native, row, column, and
+  class origin across every sql_state-bearing reply).
+- **Status.** ACCEPT (Low–Medium); already Part 3. No extra scope beyond D3/D4
+  below.
+
+### C4-8 — D2 — Medium — sidecar SQLSTATEs are not validated
+
+- **Defect.** `state_bytes` copies `min(len, 5)` and zero-pads
+  (`sdk/src/odbc/diag.rs:141-147`); `set`/`set_warning`/`push` all use it
+  (`:69-105`), and every reply path passes the sidecar's string through
+  (`response.rs:83-88,105-115`; `ffi/common.rs:243-281`;
+  `ffi/cancel.rs:174-184`; `auth.rs:914-924`;
+  `connect.rs:396,423,458,551,677,715`; `info.rs:659`;
+  `ffi/statement.rs:2358`). `SQLGetDiagRec` copies all five raw bytes, so a
+  short state reaches the client as `"HY\0\0\0"`; `SQLGetDiagRecW` widens the
+  raw bytes (`ffi/diagnostics.rs:94-97`).
+- **Impact.** A nonconforming sidecar can return a lowercase, short, or
+  NUL-padded state, or a `SUCCESS_WITH_INFO` reply carrying a `42` class (and
+  an `ERROR` carrying `01`). BI tools branch on the class: `08xxx` reconnect,
+  `HYT00` timeout, `42xxx` user SQL error.
+- **Authority.** SQLGetDiagRec: the SQLSTATE is a five-character code whose
+  first two characters are the class.
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagrec-function?view=sql-server-ver17
+- **Fix shape.** One `sanitize_state(raw, fallback) -> [u8;5]` accepting only
+  `^[0-9A-Z]{5}$` and otherwise using `HY000` for errors / `01000` for
+  warnings, called from `DiagSink::set`, `set_warning`, and `push`; force the
+  class to match the return code (error not `01`/`00`, warning `01`); keep the
+  raw value in the message text. The `DiagSink` placement covers all reply
+  paths and the W form.
+- **Status.** ACCEPT (Medium). Tasked as an extension of `10-wire-evolution`.
+
+### C4-9 — D3 — Medium — SQLGetDiagField lacks most record and header fields
+
+- **Defect.** Only `RETURNCODE`, `NUMBER`, `CURSOR_ROW_COUNT`, `SQLSTATE`,
+  `NATIVE`, and `MESSAGE_TEXT` are handled
+  (`sdk/src/odbc/ffi/diagnostics.rs:11-16,159-214,269-307`); every other
+  identifier is `_ => SQL_ERROR`. `SQL_DIAG_ROW_COUNT` on a statement handle is
+  a plain `SQL_ERROR` today. `SQL_DIAG_ROW_NUMBER`/`COLUMN_NUMBER` are missing,
+  so a rowset with `SQL_ROW_ERROR` rows cannot identify the failing row/column
+  (`result_set.rs:1138-1350` posts `22002`/conversion records without them).
+  `CLASS_ORIGIN`, `SUBCLASS_ORIGIN`, `CONNECTION_NAME`, `SERVER_NAME`, and
+  `DYNAMIC_FUNCTION(_CODE)` are absent.
+- **Authority.** SQLGetDiagField: any defined diagnostic field is readable at
+  any time; an undefined field returns `SQL_SUCCESS` with an undefined value,
+  not `SQL_ERROR`; `ROW_NUMBER` is required for rowset errors.
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagfield-function?view=sql-server-ver17
+- **Fix shape.** Answer `SQL_DIAG_ROW_COUNT` (statement, `SQLLEN`),
+  `SUBCLASS_ORIGIN`, `CONNECTION_NAME`, `SERVER_NAME`,
+  `DYNAMIC_FUNCTION(_CODE)`; return success with an undefined value for a
+  defined-but-undefined field; pass `row_index + 1` and the column number into
+  `diags.push` from `write_bound_row`. The existing queued task names only
+  `NATIVE`/`ROW_NUMBER`/`COLUMN_NUMBER`/`CLASS_ORIGIN`; this extension adds the
+  rest.
+- **Status.** ACCEPT (Medium). Tasked as an extension of `10-wire-evolution`.
+
+### C4-10 — D4 — Medium — record ordering and eviction can drop the error
+
+- **Defect.** `push` evicts the oldest record at `MAX_RECORDS = 16` and always
+  sets `last_return_code = SQL_SUCCESS_WITH_INFO`, even for an error state
+  (`sdk/src/odbc/diag.rs:94-105,10`). `write_one_bound_row` pushes
+  `01S01 "Error in row"` before the failed column's records
+  (`ffi/statement.rs:2335-2360`), so record 1 for a failed row is a class-01
+  warning even when `rowset_return_code` is `SQL_ERROR`.
+- **Authority.** SQLGetDiagField "Sequence of Status Records": within a row,
+  records are ranked errors first, class 02 second, class 01 last; the first
+  record must be the highest rank.
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagfield-function?view=sql-server-ver17
+- **Fix shape.** Give `push` an explicit severity; insert errors before the
+  first warning; when full, evict the newest warning before any error; do not
+  overwrite an existing `SQL_ERROR` return code with SWI; push the row error
+  record before `01S01`.
+- **Status.** ACCEPT (Medium). Tasked as an extension of `10-wire-evolution`
+  (the queued task names the SWI overwrite but not FIFO eviction or the
+  `01S01` order).
+
+### C4-11 — D5 — Low — wrong SQLSTATE classes on some host paths
+
+- **Facts.** `CancelOutcome::Transport` posts `08001`
+  (`sdk/src/odbc/ffi/cancel.rs:167-198`); an auth failure in
+  `alloc_connect_with_deadline` posts `08S01` (`connect.rs:330-337`); about 30
+  "The environment is not available" paths on established handles post `08001`
+  (23 in `ffi/statement.rs`, plus `ffi/connection.rs` including `SQLGetInfo`,
+  and `cancel.rs`).
+- **Adjudication.** Partial. `08001` is a connect-function-only state; on an
+  established handle the correct class is `08S01` (or `HY010`). The cancel
+  transport case is by design (`ADR 0002:186`; `10-cancel-completeness` pins
+  it) and stays. The review's `28000` for the auth failure is not
+  reference-backed: `is_auth_failure()` is a transport credential rejection
+  inside `SQLAllocHandle(DBC)`, a connect path where `08001` is correct and
+  `08S01` is wrong.
+- **Authority.** Appendix A SQLSTATE tables: `08001` is listed only for
+  SQLBrowseConnect/SQLConnect/SQLDriverConnect; `08S01` is the
+  established-connection state.
+- **Fix shape.** Change the `NoEnvironment` maps to `08S01` (or `HY010`); change
+  `is_auth_failure()` to `08001`, not `28000`; leave `cancel.rs` per ADR 0002.
+- **Status.** ACCEPT (Low, partial). Tasked as an extension of
+  `10-wire-evolution` (diagnostic SQLSTATE mapping), with
+  `sdk/src/odbc/ffi/connection.rs` added to its touches.
+
+### C4-12 — D6 — Medium — diagnostic text has no ODBC message prefix
+
+- **Defect.** `SQLGetDiagRec`/`SQLGetDiagField(MESSAGE_TEXT)` encode the text
+  and call `strings.rs::write_bytes`, a raw byte prefix
+  (`sdk/src/odbc/ffi/diagnostics.rs:59,204-212`;
+  `ffi/strings.rs:128-161`); no message carries a `[vendor][component]`
+  prefix. On a DBCS code page, a truncated message can end in half a lead byte.
+- **Authority.** "Diagnostic Messages" requires the format
+  `[vendor-identifier][ODBC-component-identifier]component-supplied-text` and
+  says the brackets must be included. The reference is silent on multibyte
+  truncation; the whole-character rule is the host's own convention, applied
+  elsewhere (`write_output_string_whole_chars`, descriptor names).
+- **Fix shape.** Prefix host-made messages `[Flex Connect][flex-odbc]` and
+  sidecar messages `[Flex Connect][flex-odbc][<SQL_DBMS_NAME>]`; route the
+  diagnostic ANSI text through the whole-character writer. Scope this to the
+  diagnostic text paths; the systemic `write_bytes` DBCS split (all other
+  callers) is B2, already recorded and not reopened here.
+- **Status.** ACCEPT (Medium for the prefix, Low for the split). Tasked as an
+  extension of `10-wire-evolution`.
+
+### C4-13 — D7 — Low — SQLRowCount can return SQL_NO_DATA
+
+- **Facts.** `SQLRowCount` returns `SQL_NO_DATA` after `SQLMoreResults` lands on
+  a zero-row DML (`sdk/src/odbc/ffi/statement.rs:4367-4415`).
+- **Adjudication.** Intentional, recorded deviation. The SQLMoreResults page
+  says `SQLRowCount` returns `SQL_NO_DATA` in that state; the SQLRowCount page
+  lists only SUCCESS/SWI/ERROR/INVALID_HANDLE. The host follows the first page.
+  Recorded in `docs/deferred.md:3662-3682` (the scenario stays
+  `PENDING_REPLAY`) and `docs/odbc-support.md:83`.
+- **Status.** Accepted by design / already tracked (Low). No task.
+
+### C4-14 — B1 — Medium — 1 MiB SQL cap vs SQL_MAX_STATEMENT_LEN = 0
+
+- **Defect.** `MAX_STRING_BYTES = 1 << 20` / `MAX_STRING_UNITS` cap every input
+  string (`sdk/src/odbc/ffi/strings.rs:8,12,20-50,70-100`); `SQLExecDirect(W)`/
+  `SQLPrepare(W)` map `StringTooLong` to `HY090` "Invalid string or buffer
+  length" (`ffi/statement.rs:530-555,588-618,748,824`); `SQL_MAX_STATEMENT_LEN`
+  (105) falls to `Integer(0)` = "no limit" (`info.rs:251,68-76`).
+- **Impact.** A generated query over 524,288 UTF-16 units fails with a state
+  that blames the length argument, while the client was told there is no
+  limit, so it does not split the query. Tableau / Power BI DirectQuery large
+  `IN` lists and `UNION ALL` custom SQL reach this size.
+- **Authority.** SQLGetInfo: `SQL_MAX_STATEMENT_LEN` reports the real maximum,
+  0 only when there is no limit or it is unknown; SQLExecDirect's `HY090` row
+  is about an invalid length value, not an over-cap valid statement.
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17
+- **Fix shape.** Report the true cap from `SQL_MAX_STATEMENT_LEN`; raise the
+  statement-text cap to the gRPC message limit minus headroom (or remove it
+  when `TextLength` is explicit); use `HY000`/`42000` for valid-but-too-long
+  text. The cap applies to other input strings too, but only statement text
+  has the `SQL_MAX_STATEMENT_LEN` mismatch.
+- **Status.** ACCEPT (Medium). Tasked as an extension of `10-wire-evolution`.
+
+### C4-15 — B2 — Low — bound ANSI character columns can split a DBCS character
+
+- **Facts.** `write_bound_character` uses `capacity_bytes.min(encoded.len())`,
+  a raw byte cut (`sdk/src/odbc/result_set.rs:1547-1578`), while
+  `write_character` uses `ansi_part_boundary`.
+- **Adjudication.** Already tracked. The reference is silent on multibyte
+  truncation; `docs/deferred.md:4223-4238` and `:4110-4127` explicitly keep
+  the one-shot bound-column truncation unchanged. This is an internal
+  consistency issue, not a reference violation. No task.
+- **Status.** Already tracked (Low).
+
+### C4-16 — B3 — refuted — column-wise bind offset
+
+- **Claim.** `SQL_ATTR_ROW_BIND_OFFSET_PTR` is ignored for column-wise binding.
+- **Refutation.** The SQLBindCol "Buffer Addresses" table says Binding Offset
+  is 0 "if column-wise binding is used or if ... `SQL_ATTR_ROW_BIND_OFFSET_PTR`
+  is a null pointer"; `bind_offset` implements exactly that
+  (`sdk/src/odbc/result_set.rs:1533-1539`), and `bound_address` implements the
+  formula (`:1470-1481`). The frozen specs pin it
+  (`docs/test-specs/phase-5/sql-array-binding.md:688`,
+  `sql-row-wise-binding.md:571-574`). The review inverted the rule.
+- **Status.** REFUTED. No task.
+
+### C4-17 — B4 — Medium — separate indicator/length buffers and descriptor binding
+
+- **Defect.** `ColumnBinding` has one `indicator` address
+  (`sdk/src/odbc/descriptor.rs:282-293`); `SQLBindCol` is the only writer of
+  `records[index].binding` (`:1262-1279`); `set_record_pointer` stores
+  `SQL_DESC_DATA_PTR`/`INDICATOR_PTR`/`OCTET_LENGTH_PTR` in `overrides`
+  (`:2022-2045`), but `bound_columns()` filters `record.binding` only
+  (`:1570-1576`). So an ARD record N>0 bound through
+  `SQLSetDescField(SQL_DESC_DATA_PTR)` / `SQLSetDescRec` is never fetched —
+  the column is silently unbound, contradicting `docs/odbc-support.md:139`.
+  `write_bound_row` also writes NULL and length to the single indicator
+  (`result_set.rs:1138-1350`), so an application that points
+  `SQL_DESC_INDICATOR_PTR` and `SQL_DESC_OCTET_LENGTH_PTR` at different cells
+  never gets the length.
+- **Authority.** SQLBindCol: "If the indicator buffer and the length buffer
+  are separate buffers, the indicator buffer can return only `SQL_NULL_DATA`,
+  whereas the length buffer can return all other values";
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17.
+  SQLSetDescField: it "can be called to change the binding buffers ... without
+  calling SQLBindCol or SQLBindParameter";
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetdescfield-function?view=sql-server-ver17.
+  Record 0's single length/indicator cell is the deliberate decision-12 design
+  (`docs/test-specs/phase-9/sql-fetch-scroll.md:1595-1622`) and stays.
+- **Fix shape.** Add `octet_length` to `ColumnBinding`; write NULL to the
+  indicator and lengths to the octet-length address (fall back to the
+  indicator when it is 0); make `bound_columns()` synthesize a binding from a
+  per-record `DATA_PTR` override (and honor the two pointer overrides), or
+  reject the setter with `HYC00` — never accept a write that fetch ignores.
+- **Status.** ACCEPT (Medium). Tasked as the new `10-type-binding-conformance`.
+
+### C4-18 — F1 — Critical — SQL_C_LONG/SHORT/TINYINT rejected on output
+
+- **Defect.** `is_known_c_type` omits 4/5/-6
+  (`sdk/src/odbc/convert/types.rs:83-85,109-149`); `is_known_parameter_c_type`
+  adds them only for `SQLBindParameter` (`:155-157`). The output gates are
+  `ResultSet::get_data` (`result_set.rs:775-782`), `SQLBindCol`
+  (`ffi/statement.rs:2228-2235`), the bookmark path (`:2166-2173`), and the ARD
+  concise-type setter (`descriptor.rs:1690`).
+- **Impact.** pyodbc's `GetDataLong` calls `SQLGetData` with `SQL_C_LONG` /
+  `SQL_C_ULONG` for `SQL_TINYINT`/`SQL_SMALLINT`/`SQL_INTEGER`; every signed
+  integer column fails with `HY003`, so `fetchone()` raises. Older C/C++ and
+  VB/ADO-era code binds them too. The Windows DM does not remap them.
+- **Authority.** Appendix D "C Data Types" footnote [j]: a 3.x driver that
+  should work with 2.x applications should support `SQL_C_SHORT`,
+  `SQL_C_LONG`, and `SQL_C_TINYINT` because the DM passes them through; they
+  share the signed 3.x layouts.
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver17
+  SQLGetData's `HY003` row is `(DM)`-scoped to an invalid *TargetType*, so a
+  driver-returned `HY003` for a valid C identifier is itself nonconformant.
+- **Fix shape.** Normalize 4→`SQL_C_SLONG` (-16), 5→`SQL_C_SSHORT` (-15),
+  -6→`SQL_C_STINYINT` (-26) before all four output gates; keep the original
+  value for `SQLGetDescField` round-trips; do not change the input parameter
+  path. `c_type_size` already covers all three.
+- **Tests/docs.** `test-harness/tests/statement_get_data.rs:105` uses 4 as its
+  "unknown C identifier" sentinel; change that sentinel and add success cases
+  for 4/5/-6. `statement_bind_col.rs:610` uses 9999 (no change).
+  `docs/conversion-matrix.md:354-360` documents the `HY003`;
+  `docs/deferred.md:3063-3076` is the open record to resolve;
+  `docs/odbc-support.md:82` overstates the matrix.
+- **Status.** ACCEPT (Critical). Tasked as the new
+  `10-type-binding-conformance`.
+
+### C4-19 — F2 — Medium — parameter arrays forwarded, never executed
+
+- **Facts.** `StatementAttributes::owns` omits the six `SQL_ATTR_PARAM*`
+  identifiers (`sdk/src/odbc/attributes.rs:258-283`); they are forwarded as
+  raw integers, pointer values included (`ffi/statement.rs:7627-7633,7470-7473`);
+  `parameter_values` reads element 0 only (`convert/parameter.rs:514-519,600-609`).
+- **Mitigation the review understates.** The mock and both sample backends
+  reject the group with `HYC00`
+  (`test-harness/tests/statement_attributes.rs:885-910`;
+  `csv_backend.rs:672-692`), so the shipped path fails loudly. Silent row loss
+  needs a sidecar that accepts the attributes, which the documented contract
+  tells sidecars not to do.
+- **Real host defect the review missed.** `SQLSetDescField`/`SQLSetDescRec`
+  accept `SQL_DESC_ARRAY_SIZE` (and `BIND_TYPE`/`BIND_OFFSET_PTR`) on an APD
+  (`descriptor.rs:965-1021,1893-1926`), but execution never consults it, so an
+  ODBC-correct `SQLSetDescField(apd, 0, SQL_DESC_ARRAY_SIZE, 10)` silently
+  sends one row with no `HYC00`/`01S02`. That path is host-owned and is not
+  covered by ADR 0012's forwarded-attribute rule.
+- **Authority.** SQLSetStmtAttr `SQL_ATTR_PARAMSET_SIZE` (the driver walks the
+  set and fills the status/processed arrays) or refuses with `HYC00`/`01S02`.
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17
+- **Disposition.** The APD descriptor gate is tasked with
+  `10-type-binding-conformance` (reject or substitute, and write the processed
+  count/status for one set). Full multi-row parameter arrays reverse ADR 0012
+  decision 3 and need an ADR; the forwarded `SQL_ATTR_PARAM*` group is by
+  design and is not changed.
+- **Status.** ACCEPT (Medium, partial).
+
+### C4-20 — F3 — refuted — SQLFetch after a non-query
+
+- **Claim.** `SQLFetch` returns `HY010` instead of `24000` after an executed
+  non-query.
+- **Refutation.** The shared `fetch_rowset` gate runs before
+  `fetch_forward_only`/`fetch_static` and returns `24000` when
+  `stmt.row_count().is_some()` (`sdk/src/odbc/ffi/statement.rs:3247-3302`,
+  `:3287`). `SQLFetch`, `SQLFetchScroll`, and `SQLExtendedFetch` all use it.
+  The inner `HY010` at `:2959` is unreachable in that state. The behavior
+  landed in PR #360 and is pinned by
+  `test-harness/tests/statement_fetch.rs:245-299`.
+- **Status.** REFUTED. No task; the review's suggested test is a duplicate.
+
+### C4-21 — F4 — Low — SQLCloseCursor can leave the cursor open
+
+- **Facts.** `release_cursor` takes `stmt.result` only on a successful reply
+  (`sdk/src/odbc/ffi/statement.rs:139-183`); a sidecar error or transport
+  failure keeps the buffered cursor, and the transport arm returns `08S01`.
+- **Adjudication.** By design / partial. The reference does not require a
+  local close (SQLCloseCursor lists `24000/HY000/HY010/HYT01`; SQLFreeStmt lists
+  `HY000/HY010/HYT01/HY092`), and the behavior is documented
+  (`docs/odbc-support.md:85-86`) and pinned by
+  `test-harness/tests/statement_close_cursor_release.rs:176`. The review's
+  `SWI 01000` remedy is a design preference. Residue: the transport arm's
+  `08S01` is not in either function's SQLSTATE table; it is noted with D5 but
+  not tasked because the cursor-retention behavior itself is intentional.
+- **Status.** Accepted by design (Low). No task.
+
+### C4-22 — F5 — Medium — ODBC 2.x applications get 3.x datetime SQL types
+
+- **Defect.** `odbc_version` is stored (`sdk/src/odbc/handles/env.rs:38,59`)
+  and only set/read as an attribute (`ffi/env.rs:54,73,84,195`); nothing maps
+  SQL types. `describe_col` writes `narrow(column.type_code)` as-is
+  (`ffi/statement.rs:4093-4095`); `SQLDescribeParam` writes
+  `metadata.data_type` as-is (`:2072-2074`); `type_info.rs:72-96` emits only
+  93; catalog `DATA_TYPE` columns pass through from the sidecar.
+- **Impact.** An app that sets `SQL_OV_ODBC2` (MS Query, legacy Crystal
+  Reports/Access-era tools) gets 91/92/93 from `SQLDescribeCol`,
+  `SQLColAttribute`, `SQLDescribeParam`, `SQLGetTypeInfo`, and the catalog
+  functions, where it only knows 9/10/11, so date columns appear unknown or are
+  skipped.
+- **Authority.** "Datetime Data Type Changes": the change affects
+  `SQLDescribeCol`, `SQLDescribeParam`, `SQLColAttribute`, `SQLColumns`,
+  `SQLGetTypeInfo`, `SQLProcedureColumns`, `SQLStatistics`, and
+  `SQLSpecialColumns`; under `SQL_OV_ODBC2` those return 9/10/11, and
+  `SQLGetTypeInfo(SQL_ALL_TYPES)` must contain both 9/10/11 and 91/92/93 rows
+  regardless of version.
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/datetime-data-type-changes?view=sql-server-ver17
+- **Scope the review missed.** ODBC 2.x also switches approximate-numeric
+  `COLUMN_SIZE` from decimal to binary precision in the four catalog
+  functions; `SQLGetTypeInfo(9/10/11)` currently returns zero rows.
+- **Fix shape.** One `sql_type_for_app(env, t)` (91→9, 92→10, 93→11 under
+  ODBC2) applied in describe/col-attribute/describe-param and at catalog
+  install; add 9/10/11 and 91/92/93 rows to `SQL_ALL_TYPES`; switch the
+  ODBC2 approximate-numeric `COLUMN_SIZE` in `SQLColumns`, `SQLGetTypeInfo`,
+  `SQLProcedureColumns`, and `SQLSpecialColumns`.
+- **Status.** ACCEPT (Medium). Tasked as the new
+  `10-type-binding-conformance`.
+
+### C4-23 — F6 — Medium — capability metadata and type names
+
+- **Defect.** `basic_types()` is a fixed seven rows (`-9, -7, 3, 4, 8, 12, 93`)
+  with SQL Server spellings (`"nvarchar"`, literal prefix `N'`)
+  (`sdk/src/odbc/type_info.rs:72-101`); `get_info` defaults a defined-but-
+  unmapped InfoType to 0/`""`/`"N"` (`info.rs:68-76`), and the INI override is
+  consulted only inside the `host_value` branch (`:100-119`), so
+  `INFO_OVERRIDE_NAMES` cannot fix the defaulted values. The named ids return
+  `SQL_AGGREGATE_FUNCTIONS` (169) = 0, `SQL_CORRELATION_NAME` (74) =
+  `SQL_CN_NONE`, `SQL_IDENTIFIER_CASE` (28) = 0, `SQL_QUOTED_IDENTIFIER_CASE`
+  (93) = 0, `SQL_MULT_RESULT_SETS` (36) = "N", `SQL_SEARCH_PATTERN_ESCAPE`
+  (14) = "", and `SQL_MAX_STATEMENT_LEN` (105) = 0, while `SQL_SQL_CONFORMANCE`
+  is `SQL_SC_SQL92_ENTRY` (`info.rs:612`).
+- **Adjudication (partial).** The reference explicitly permits a partial
+  `SQLGetTypeInfo` list and result columns outside it, and defines 0 as the
+  not-applicable return for a `SQLUSMALLINT` InfoType, so "missing BIGINT/DATE
+  rows" and "0 is invalid" are overstated. The real defects are: (a)
+  `SQL_IDENTIFIER_CASE` = 0 and `SQL_QUOTED_IDENTIFIER_CASE` = 0 are not
+  defined enum values; (b) `SQL_MULT_RESULT_SETS = "N"` contradicts the
+  implemented `SQLMoreResults`; (c) an empty `SQL_SEARCH_PATTERN_ESCAPE`
+  breaks `_`/`%` escaping in catalog filters; (d) the SQL-92-Entry claim
+  contradicts zero aggregate/correlation capabilities; (e) SQL Server
+  `TYPE_NAME`/`N'` values are wrong DDL for PostgreSQL/Trino backends and
+  `TYPE_NAME` is what applications use in `CREATE TABLE`; (f) the override
+  cannot reach defaulted InfoTypes. `SQL_MAX_STATEMENT_LEN` is B1.
+- **Authority.** SQLGetInfo (valid enumerated values; the SQL-92 conformance
+  note), https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17;
+  SQLGetTypeInfo, https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgettypeinfo-function?view=sql-server-ver17.
+- **Fix shape.** Expand the fallback type table with ANSI names and the rows
+  the host can produce (`SQL_CHAR`, `SQL_WCHAR`, `SQL_VARCHAR`, `SQL_WVARCHAR`,
+  `SQL_SMALLINT`, `SQL_BIGINT`, `SQL_REAL`, `SQL_VARBINARY`, `SQL_TYPE_DATE`,
+  `SQL_TYPE_TIME`, `SQL_TYPE_TIMESTAMP`), keeping the 19 columns; set valid
+  values consistent with the advertised conformance (`SQL_IC_UPPER`/`MIXED`,
+  `SQL_IC_SENSITIVE`, `SQL_CN_ANY`, `SQL_AF_ALL`, a basic
+  `SQL_SQL92_PREDICATES` set, `"Y"` for multi-result sets, `"\\"` for the
+  escape); move the override lookup above the `host_value` branch. Do not add
+  a sidecar-supplied type-info request here (record it as a follow-up); do not
+  change `SQL_TXN_CAPABLE` (H2/ADR).
+- **Status.** ACCEPT (Medium, partial). Tasked as the new
+  `10-type-binding-conformance`.
+
+### C4-24 — F7 — Low — mid-rowset transport errors lose consumed rows
+
+- **Facts.** `fetch_forward_only` and `fetch_static` fill `outcomes`, write the
+  bound buffers, and then return `handle_request_failure` if the next-page
+  RPC fails (`sdk/src/odbc/ffi/statement.rs:3055-3084,3625-3630`), without
+  setting `ROWS_FETCHED_PTR` or the status array.
+- **Adjudication.** By design / partial. The SQLFetch reference says the
+  contents of the rowset buffers are undefined when the function does not
+  return SUCCESS/SWI, and a whole-function error returns `SQL_ERROR`; the
+  review's "return SWI and set the rows-fetched count" is not required. The
+  residual is unrecoverable forward-only data loss, a quality limitation, not
+  a wrong return contract. No deferred entry exists because the current return
+  is reference-conformant; a future cursor-level retry design could revisit
+  it.
+- **Status.** Accepted by design (Low). No task.
+
+### Cross-cutting observations (adjudicated)
+
+- **X1 — SQL_TXN_CAPABLE width (verifier A) — REFUTED.** Verifier A claimed
+  id 26 is `SQL_TXN_CAPABLE` and is written at 4 bytes into a 2-byte cell. Id
+  26 is `SQL_DEFAULT_TXN_ISOLATION` (SQLUINTEGER); `SQL_TXN_CAPABLE` is 46 and
+  is already in the `SmallInt` group (`sdk/src/odbc/info.rs:243`), so the write
+  width is correct. The mislabel is the unit-test comment/name at
+  `info.rs:1201-1202` ("SQL_TXN_CAPABLE (26)"); fix the wording when next
+  touched, not a driver defect. The review's id 46 is right.
+- **X2 — SQLFreeHandle(STMT) during SQL_NEED_DATA — ACCEPT, folded into H5.**
+- **X3 — server-reported disconnect failure has the same teardown-then-error
+  shape — ACCEPT, folded into H1.** Any H1 fix covers both arms.
+- **X4 — a transport failure permanently kills the ENV — BY DESIGN.** The
+  fatal mapping and no-reopen are pinned by ADR 0007 and the phase-7 transport
+  contract (architecture ledger 3.2). It amplifies H1; the docs should say the
+  ENV must be freed and reallocated, which the H1 change can add.
+- **X5 — SQLGetConnectAttr(AUTOCOMMIT) is forwarded — folded into H2 (ADR).**
+- **X6 — SQLGetDiagRecW widens raw state bytes — folded into D2** (fix at
+  `DiagSink`, not the entrypoint).
+- **X7 — SQLGetDiagField returns SQL_ERROR for an undefined-but-defined field —
+  folded into D3.**
+- **X8 — APD `SQL_DESC_ARRAY_SIZE` silently ignored — folded into F2 and
+  tasked.**
+- **X9 — SQLGetTypeInfo(SQL_ALL_TYPES) must include 9/10/11 and 91/92/93 —
+  folded into F5.**
+- **X10 — ODBC2 approximate-numeric COLUMN_SIZE — folded into F5.**
+- **X11 — systemic ANSI byte-cut truncation across all `write_bytes` callers —
+  B2 is already recorded; D6 tasks only the diagnostic text paths.**
+- **X12 — SQL-92-Entry conformance contradicts zero aggregate/correlation and
+  SQL_TC_NONE — split: capability defaults in F6, transaction policy in H2
+  (ADR).**
+
+### Accepted by design
+
+- **H3** — a driver-level ENV allocation failure has no diagnostic handle; the
+  reference prescribes DM `IM004`, and the stderr detail is the documented
+  supportability path (`sdk/src/odbc/ffi/allocation.rs:38-40`).
+- **H6** — null `OutputHandlePtr` `HY009` and before-version DBC `HY010` are
+  `(DM)`-scoped; the preset ODBC 3 version is documented design and direct-FFI
+  callers rely on it; `HY024` for `SQL_OV_ODBC3_80` is defensible for a 3.5
+  driver.
+- **F4** — a failed cursor release keeps the buffered cursor open by design,
+  documented in `docs/odbc-support.md:85-86` and pinned by
+  `test-harness/tests/statement_close_cursor_release.rs:176`.
+- **F7** — the SQLFetch reference leaves rowset buffers undefined on a
+  non-SUCCESS/SWI return; `SQL_ERROR` is conformant. The mid-rowset loss is a
+  limitation, not a spec violation.
+- **X4** — a fatal transport error is not reopened (ADR 0007; phase-7 spec).
+
+### Already tracked
+
+- **H4** — direct-host childless connected-DBC free is an accepted divergence;
+  the DM's `HY010` is `(DM)`. `docs/deferred.md:2765-2788`.
+- **D7** — `SQLRowCount` `SQL_NO_DATA` after a zero-row intermediate DML
+  follows the SQLMoreResults page; the capture stays a permanent deviation.
+  `docs/deferred.md:3662-3682`; `docs/odbc-support.md:83`.
+- **B2** — one-shot bound-column DBCS truncation is unchanged by design; the
+  reference is silent. `docs/deferred.md:4223-4238` and `:4110-4127`.
+- **D1** — already queued as `10-wire-evolution` Part 3 (multi-record
+  diagnostics). The extension adds D2–D4 detail, not a new task.
+
+### Refuted
+
+- **B3** — column-wise binding offset is 0 per the SQLBindCol "Buffer
+  Addresses" table; the code matches and the frozen specs pin it
+  (`sql-array-binding.md:688`, `sql-row-wise-binding.md:571-574`).
+- **F3** — `fetch_rowset` returns `24000` for an executed statement with no
+  result set (`ffi/statement.rs:3287`); fixed in #360 and pinned by
+  `statement_fetch.rs:245-299`.
+- **X1** — the `SQL_TXN_CAPABLE` 4-byte/2-byte overrun; id 26 is
+  `SQL_DEFAULT_TXN_ISOLATION`, and id 46 is already 2 bytes.
+
+### Needs an ADR
+
+- **H2 — host-owned autocommit and transaction policy.** The host forwards
+  `SQL_ATTR_AUTOCOMMIT` while `SQLEndTran` is a no-op and
+  `SQL_TXN_CAPABLE = SQL_TC_NONE`, and the shipped sidecars reject every
+  connect attribute with `HYC00`, so pyodbc's default connect fails. Two
+  designs reverse ADR 0012 decision 3: (1) autocommit-only host gate — store
+  ON, answer `01S02` and keep ON for OFF, answer `SQLGetConnectAttr` locally,
+  do not forward 102; (2) real transactions — add an `EndTran` RPC and a
+  `supports_transactions` capability, forward 102/SQLEndTran, and report
+  `SQL_TXN_CAPABLE` from the capability. The `SQL_SQL_CONFORMANCE =
+  SQL_SC_SQL92_ENTRY` contradiction is part of the decision. No task until the
+  ADR records the choice.
+- **F2 — full parameter-array support.** Host-owned `PARAMSET_SIZE > 1`
+  gating (or real arrays) reverses ADR 0012 decision 3 and adds wire fields.
+  The shipped sidecars reject the group with `HYC00`; only the host-owned APD
+  descriptor path is tasked now.
+
+### Queue mapping
+
+- `10-call-lifetime` (lane 1) — **H1** (SQLDisconnect `01002` after local
+  teardown, both arms; fixture/doc changes) and **H5** (need-data `HY010`
+  gates on the other entrypoints, `SQLFreeHandle(STMT)` need-data gate; Part 2
+  already clears `data_at_execution` on cancel). Extra touches:
+  `sdk/src/odbc/ffi/connection.rs`, `sdk/src/odbc/ffi/allocation.rs`,
+  `test-harness/tests/transport_failures.rs`,
+  `test-harness/tests/statement_parameter_execution.rs`,
+  `docs/conformance-matrix.md`,
+  `docs/test-specs/phase-3/sql-param-data-put-data.md`.
+- `10-wire-evolution` (lane 2) — **D1** (already Part 3), **D2** (SQLSTATE
+  sanitize/class), **D3** (all defined diag fields, undefined field returns
+  success, row/column on bound-row errors), **D4** (rank/eviction, `01S01`
+  order, preserve `SQL_ERROR`), **D5** (NoEnvironment → `08S01`, auth →
+  `08001`; cancel stays per ADR 0002), **D6** (diagnostic prefix and
+  whole-character diagnostic text), **B1** (`SQL_MAX_STATEMENT_LEN` and the
+  over-cap state). Extra touches: `sdk/src/odbc/ffi/connection.rs`,
+  `sdk/src/odbc/ffi/strings.rs`.
+- `10-type-binding-conformance` (new, lane 2) — **B4**, **F1**, **F2** (APD
+  gate only), **F5**, **F6**. Branch `feat/type-binding-conformance`; spec
+  `docs/test-specs/phase-10/type-binding-conformance.md`; depends on
+  `10-wire-evolution` for the shared `sdk/src/odbc/ffi/statement.rs`,
+  `info.rs`, `type_info.rs`, and test-harness files.
+- `10-transport-runtime`, `10-read-path-cost`, `10-server-resource-bounds` —
+  no compliance finding. Their scope stays architecture/performance/memory.
+- No task: H2 (ADR), H3, H4, H6, D7, B2, B3, F3, F4, F7, X1, X4.
+
+Counts: **14 accepted and tasked** (H1, H5, D1–D6, B1, B4, F1, F2, F5, F6),
+**1 accepted but needs an ADR** (H2), **4 accepted by design** (H3, H6, F4,
+F7), **3 already tracked** (H4, D7, B2), **2 refuted** (B3, F3), and **4
+sub-claims corrected** (X1 width, F2 mitigation, F6 "all zero", F7 return
+contract).
+
+### Suggested order
+
+Ranked by client impact, within the grouped PRs:
+
+1. **F1** (Critical, pyodbc signed-integer fetch) — first in
+   `10-type-binding-conformance`.
+2. **H2** (High, pyodbc default connect / silent commit) — the ADR decision
+   gates the fix; without it the reference sidecar rejects `AUTOCOMMIT=OFF`.
+3. **H1** (High, leaked DBCs after a sidecar crash) — first in
+   `10-call-lifetime`.
+4. **D2/D3/D4** (Medium, diagnostics clients read) and **B1** (Medium, large
+   generated SQL) in `10-wire-evolution`.
+5. **F5/F6/B4** (Medium, type and binding conformance) in
+   `10-type-binding-conformance`.
+6. **H5** (Low, DM-screened state gate), **D5/D6** (Low/Medium diagnostic
+   polish), then the recorded/by-design items.
