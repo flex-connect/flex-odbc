@@ -145,12 +145,19 @@ pub fn run(options: &Options) -> Result<u8, String> {
             &connection_text,
             options.scan_rows,
         ));
-        samples.extend(lob::run(transport.as_ref(), &connection_text));
+        if !options.skip_lob {
+            samples.extend(lob::run(transport.as_ref(), &connection_text));
+        }
         samples
     })?;
-    debug_assert_eq!(samples.len(), PHASES.len());
-    for (phase, expected) in samples.iter().zip(PHASES) {
-        debug_assert_eq!(phase.name, expected);
+    let expected: &[&str] = if options.skip_lob {
+        &PHASES[..PHASES.len() - lob::PHASES.len()]
+    } else {
+        &PHASES
+    };
+    debug_assert_eq!(samples.len(), expected.len());
+    for (phase, expected) in samples.iter().zip(expected) {
+        debug_assert_eq!(phase.name, *expected);
     }
 
     let phases: Vec<PhaseReport> = samples.iter().map(PhaseSamples::to_report).collect();

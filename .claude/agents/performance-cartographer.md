@@ -29,7 +29,8 @@ Scope and method:
 - **Baseline and CI inventory.** List the checked-in baselines (read only the
   header of `tools/perf/baselines/java-h2.json`), their profile and transport,
   the CI jobs that build or run the benchmark, which jobs publish reports, and
-  which are gated. Read `.github/workflows/ci.yml` and ADR 0016 §5.
+  which are gated. Read `.github/workflows/ci.yml`,
+  `.github/workflows/perf-benchmark.yml`, and ADR 0016 §5.
 - **Phase catalog and coverage gaps.** List the `--local` and `--target mock`
   phases and what each covers, then the workloads the external guides ask for
   that no phase measures (block cursor with `SQL_ATTR_ROW_ARRAY_SIZE > 1`, LOB

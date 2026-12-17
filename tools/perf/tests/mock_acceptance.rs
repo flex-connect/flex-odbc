@@ -721,6 +721,38 @@ fn scan_phase_sample_counts() {
 }
 
 #[test]
+fn skip_lob_omits_the_lob_phases() {
+    let directory = tempfile::tempdir().expect("a temp directory");
+    let out = directory.path().join("skip-lob.json");
+    let output = run(&[
+        "--target",
+        "mock",
+        "--library",
+        "--iterations",
+        "1",
+        "--warmup",
+        "0",
+        "--scan-rows",
+        "200",
+        "--environments",
+        "1",
+        "--skip-lob",
+        "--out",
+        out.to_str().expect("a UTF-8 path"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the mock run succeeds: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = read_report(&out);
+    let names = phase_names(&report);
+    assert_eq!(names, PHASES[..PHASES.len() - 2]);
+    assert!(!names.iter().any(|name| name.starts_with("mock.lob.")));
+}
+
+#[test]
 fn parallel_environments() {
     let directory = tempfile::tempdir().expect("a temp directory");
     let path = directory.path().to_path_buf();
