@@ -196,6 +196,22 @@ impl Connection {
         self.diags.clear();
         SQL_SUCCESS
     }
+
+    /// The cached `(SQL_DBMS_NAME, SQL_DBMS_VER)` pair, if a successful reply
+    /// has been recorded on this connection.
+    pub fn cached_dbms(&self) -> Option<(String, String)> {
+        unimplemented!("the DBMS name/version cache is stored on the connection")
+    }
+
+    /// Record a successful `SQL_DBMS_NAME`/`SQL_DBMS_VER` reply.
+    pub fn cache_dbms(&self, _name: &str, _ver: &str) {
+        unimplemented!("the DBMS name/version cache is stored on the connection")
+    }
+
+    /// Drop the cached DBMS name/version (disconnect and teardown).
+    pub fn clear_dbms_cache(&self) {
+        unimplemented!("the DBMS name/version cache is stored on the connection")
+    }
 }
 
 /// Clears a connection's connect window when the connect call returns.
@@ -204,5 +220,30 @@ pub(crate) struct ConnectWindowGuard<'a>(&'a Connection);
 impl Drop for ConnectWindowGuard<'_> {
     fn drop(&mut self) {
         self.0.connect.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Connection;
+
+    #[test]
+    fn dbms_cache_set_reuse_and_clear() {
+        let connection = Connection::new(1, 1);
+        assert_eq!(connection.cached_dbms(), None);
+
+        connection.cache_dbms("Microsoft SQL Server", "16.00.4245");
+        assert_eq!(
+            connection.cached_dbms(),
+            Some(("Microsoft SQL Server".to_owned(), "16.00.4245".to_owned()))
+        );
+        // A second read reuses the stored value.
+        assert_eq!(
+            connection.cached_dbms(),
+            Some(("Microsoft SQL Server".to_owned(), "16.00.4245".to_owned()))
+        );
+
+        connection.clear_dbms_cache();
+        assert_eq!(connection.cached_dbms(), None);
     }
 }

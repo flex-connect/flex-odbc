@@ -291,11 +291,61 @@ fn render_timestamp(timestamp: &TimestampValue) -> Result<String, ConvertError> 
     Ok(text)
 }
 
+/// Counts allocations on the calling thread so a unit test can prove that a
+/// rendering helper allocates O(1) per cell. Test builds only.
+#[cfg(test)]
+mod alloc_counter {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct Counting;
+
+    // SAFETY: every method delegates to `System`, the allocator this wraps;
+    // the counter is thread-local and does not touch the allocation itself.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            COUNT.try_with(|count| count.set(count.get() + 1)).ok();
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(pointer, layout) }
+        }
+
+        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            COUNT.try_with(|count| count.set(count.get() + 1)).ok();
+            unsafe { System.realloc(pointer, layout, new_size) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            COUNT.try_with(|count| count.set(count.get() + 1)).ok();
+            unsafe { System.alloc_zeroed(layout) }
+        }
+    }
+
+    #[global_allocator]
+    static GLOBAL: Counting = Counting;
+
+    /// Run `render` and return its value with the number of allocations the
+    /// call made on this thread.
+    pub fn count_allocations<T>(render: impl FnOnce() -> T) -> (T, usize) {
+        let before = COUNT.with(|count| count.get());
+        let value = render();
+        let after = COUNT.with(|count| count.get());
+        (value, after - before)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use flex_odbc_proto::{DateValue, DecimalValue, TimeValue, TimestampValue, Value, value};
 
-    use super::{ansi_part_boundary, cell_text, render_sql_c_char};
+    use super::alloc_counter;
+    use super::{ansi_part_boundary, cell_text, render_decimal, render_hex, render_sql_c_char};
     use crate::odbc::convert::SqlValue;
 
     fn timestamp(nanosecond: u32) -> TimestampValue {
@@ -491,6 +541,68 @@ mod tests {
             value: None,
         };
         assert!(cell_text(&cell).is_err());
+    }
+
+    #[test]
+    fn hex_text_is_exact() {
+        assert_eq!(render_hex(&[]), "");
+        assert_eq!(render_hex(&[0x00]), "00");
+        assert_eq!(render_hex(&[0xFF]), "FF");
+        assert_eq!(render_hex(&[0x00, 0xFF, 0x7F]), "00FF7F");
+        assert_eq!(render_hex(&[0xde, 0xad, 0xbe, 0xef]), "DEADBEEF");
+    }
+
+    #[test]
+    fn hex_text_allocates_o1_per_cell() {
+        let bytes = [0x00u8, 0xFF, 0x7F, 0x10, 0x20];
+        let (text, allocations) = alloc_counter::count_allocations(|| render_hex(&bytes));
+        assert_eq!(text, "00FF7F1020");
+        assert!(
+            allocations <= 2,
+            "hex text allocated {allocations} times for {} bytes; it must be O(1)",
+            bytes.len()
+        );
+    }
+
+    #[test]
+    fn decimal_text_is_exact() {
+        let cases = [
+            (0i128, 0i32, "0"),
+            (12345, 0, "12345"),
+            (-1234, 2, "-12.34"),
+            (5, 2, "0.05"),
+            (0, 2, "0.00"),
+            (500_000, 2, "5000.00"),
+            (i128::MIN, 0, "-170141183460469231731687303715884105728"),
+        ];
+        for (unscaled, scale, expected) in cases {
+            assert_eq!(
+                render_decimal(unscaled, scale).expect("decimal"),
+                expected,
+                "{unscaled} at scale {scale}"
+            );
+        }
+        // Maximum scale: 37 zeros then the single digit after the point.
+        assert_eq!(
+            render_decimal(1, 38).expect("decimal"),
+            format!("0.{}1", "0".repeat(37))
+        );
+    }
+
+    #[test]
+    fn decimal_text_allocates_o1_per_cell() {
+        // The padded cases (`digits.len() <= scale`) are the ones that allocate
+        // several intermediates today.
+        for (unscaled, scale) in [(5i128, 2i32), (0, 2), (-1234, 2), (12345, 0)] {
+            let (text, allocations) = alloc_counter::count_allocations(|| {
+                render_decimal(unscaled, scale).expect("decimal")
+            });
+            assert!(!text.is_empty());
+            assert!(
+                allocations <= 2,
+                "{unscaled} at scale {scale} allocated {allocations} times; it must be O(1)"
+            );
+        }
     }
 
     /// The union of the Windows DBCS lead-byte ranges: `0x81..=0x9F` and

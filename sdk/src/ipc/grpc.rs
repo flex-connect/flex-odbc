@@ -1544,6 +1544,27 @@ mod tests {
     }
 
     #[test]
+    fn server_failure_bounds_and_sanitizes_the_message() {
+        let message = format!("{}\u{1}", "z".repeat(10_000));
+        let error = server_failure(Status::internal(message), 9);
+        match error {
+            IpcError::Server {
+                request_id,
+                message,
+                ..
+            } => {
+                assert_eq!(request_id, 9);
+                assert!(
+                    message.len() <= 4 * 1024,
+                    "the server failure message is bounded to 4 KiB"
+                );
+                assert!(message.chars().all(|character| character == 'z'));
+            }
+            other => panic!("expected a server failure, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn channel_closes_on_shutdown() {
         let server = TestServer::start(Echo);
         let session = Session::connect_grpc_plaintext(server.endpoint()).expect("connect");

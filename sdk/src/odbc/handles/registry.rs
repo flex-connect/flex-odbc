@@ -85,6 +85,18 @@ pub fn get_stmt(id: usize) -> Option<Arc<Statement>> {
     }
 }
 
+/// Resolve a statement token and its connection under one registry lock.
+///
+/// The read path needs both objects; taking the lock once avoids a second
+/// acquisition per `SQLFetch`/`SQLGetData` call. The lock is released before
+/// the caller touches either object.
+#[allow(dead_code)] // the read path wires this; the fixture test calls it first.
+pub fn get_stmt_and_dbc(_id: usize) -> Option<(Arc<Statement>, Arc<Connection>)> {
+    unimplemented!(
+        "the read path resolves the statement and its connection under one registry lock"
+    )
+}
+
 pub fn get_desc(id: usize) -> Option<Arc<Descriptor>> {
     match get(id)? {
         HandleObject::Desc(desc) => Some(desc),
@@ -437,6 +449,27 @@ mod tests {
         assert!(get_stmt(stmt).is_none());
         let connection = get_dbc(dbc).expect("dbc");
         assert!(lock(&connection.statements).is_empty());
+        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc)), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn get_stmt_and_dbc_returns_both_objects() {
+        let env = alloc_env();
+        let dbc = alloc_dbc(env, 1).expect("dbc");
+        let stmt = alloc_stmt(dbc).expect("stmt");
+
+        let (found_stmt, found_dbc) =
+            get_stmt_and_dbc(stmt).expect("the statement and its connection");
+        assert_eq!(found_stmt.connection, dbc);
+        assert_eq!(found_dbc.connection_id(), 1);
+
+        // A DBC token does not resolve to a statement pair, and a stale
+        // statement token resolves to nothing.
+        assert!(get_stmt_and_dbc(dbc).is_none());
+        free_statements(dbc);
+        assert!(get_stmt_and_dbc(stmt).is_none());
+
         assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc)), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_SUCCESS);
     }

@@ -9487,4 +9487,66 @@ mod tests {
             values.err()
         );
     }
+
+    #[test]
+    fn a_one_row_fetch_reuses_the_scratch_buffers() {
+        use flex_odbc_proto::Value;
+
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let result = flex_odbc_proto::Result {
+            columns: vec![Column {
+                name: "id".to_owned(),
+                type_code: 4,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+                nullability: None,
+            }],
+        };
+        let row = |value| Row {
+            bookmark: 0,
+            cells: vec![Cell {
+                null: false,
+                value: Some(Value {
+                    kind: Some(flex_odbc_proto::value::Kind::Integer(value)),
+                }),
+            }],
+        };
+        let page = Page {
+            rows: vec![row(1), row(2)],
+            has_more: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            install_result(&statement, result, page, 0, CursorType::ForwardOnly),
+            SQL_SUCCESS
+        );
+
+        // SAFETY: the statement token is live and connected.
+        assert_eq!(unsafe { SQLFetch(handles::to_handle(stmt)) }, SQL_SUCCESS);
+        let (first_outcomes, first_statuses) = statement.fetch_scratch_snapshot();
+        // SAFETY: as above.
+        assert_eq!(unsafe { SQLFetch(handles::to_handle(stmt)) }, SQL_SUCCESS);
+        let (second_outcomes, second_statuses) = statement.fetch_scratch_snapshot();
+
+        assert_eq!(
+            first_outcomes.0, second_outcomes.0,
+            "the outcome capacity is reused"
+        );
+        assert_eq!(
+            first_outcomes.1, second_outcomes.1,
+            "the outcome buffer is reused"
+        );
+        assert_eq!(
+            first_statuses.0, second_statuses.0,
+            "the row-status capacity is reused"
+        );
+        assert_eq!(
+            first_statuses.1, second_statuses.1,
+            "the row-status buffer is reused"
+        );
+
+        free_connected_statement(env, dbc, stmt);
+    }
 }

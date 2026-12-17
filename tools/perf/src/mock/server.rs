@@ -1042,7 +1042,7 @@ mod tests {
         let executed = operation(&reply);
         assert!(executed.success, "convert exec_direct succeeds");
         let result = executed.result.as_ref().expect("convert result metadata");
-        assert_eq!(result.columns.len(), 14);
+        assert_eq!(result.columns.len(), 16);
         let page = executed.page.as_ref().expect("convert first page");
         assert_eq!(
             (page.first_row, page.row_count, page.has_more),

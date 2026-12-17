@@ -689,6 +689,13 @@ impl Statement {
         }
     }
 
+    /// The capacity and address of the reused per-fetch outcome and row-status
+    /// scratch buffers, as `((capacity, address), (capacity, address))`. A test
+    /// observes that a later fetch keeps both.
+    pub fn fetch_scratch_snapshot(&self) -> ((usize, usize), (usize, usize)) {
+        unimplemented!("the per-fetch outcome and row-status scratch is reused across calls")
+    }
+
     /// The implicit descriptor token for `SQL_ATTR_APP_ROW_DESC`,
     /// `SQL_ATTR_APP_PARAM_DESC`, `SQL_ATTR_IMP_ROW_DESC`, or
     /// `SQL_ATTR_IMP_PARAM_DESC`; `None` for any other attribute.

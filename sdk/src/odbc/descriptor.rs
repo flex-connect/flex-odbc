@@ -842,6 +842,14 @@ pub struct Descriptor {
     pub diags: DiagSink,
 }
 
+/// The three ARD header fields a fetch needs, read under one lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeaderSnapshot {
+    pub array_size: SQLLEN,
+    pub bind_type: SQLLEN,
+    pub bind_offset_ptr: usize,
+}
+
 impl Descriptor {
     /// One of the four implicit descriptors owned by a statement.
     pub fn implicit(kind: DescriptorKind, statement: usize) -> Self {
@@ -1019,6 +1027,12 @@ impl Descriptor {
     /// the value before calling this.
     pub fn set_array_size(&self, value: SQLLEN) {
         lock(&self.header).array_size = value;
+    }
+
+    /// Read `SQL_DESC_ARRAY_SIZE`, `SQL_DESC_BIND_TYPE`, and
+    /// `SQL_DESC_BIND_OFFSET_PTR` under one header lock.
+    pub fn header_snapshot(&self) -> HeaderSnapshot {
+        unimplemented!("the fetch path reads the three ARD header fields under one lock")
     }
 
     /// `SQL_DESC_ARRAY_STATUS_PTR`: the application's row-status array.
@@ -2418,8 +2432,9 @@ mod tests {
 
     use super::{
         ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
-        DescriptorSetError, MAX_IDENTIFIER_LEN, NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding,
-        SQL_INTERVAL_TYPE_CODE, SQL_INTERVAL_YEAR, SQL_TYPE_TIMESTAMP, set_field_value_kind,
+        DescriptorSetError, HeaderSnapshot, MAX_IDENTIFIER_LEN, NUMERIC_SOURCE_PRECISION_DEFAULT,
+        ParameterBinding, SQL_INTERVAL_TYPE_CODE, SQL_INTERVAL_YEAR, SQL_TYPE_TIMESTAMP,
+        set_field_value_kind,
     };
     use crate::odbc::convert::types::{
         SQL_BINARY, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_NUMERIC, SQL_C_SLONG,
@@ -3165,6 +3180,27 @@ mod tests {
         ard.set_array_size(4);
         assert_eq!(ard.array_size(), 4);
         assert_eq!(ard.header_numeric(SQL_DESC_ARRAY_SIZE), Some(4));
+    }
+
+    #[test]
+    fn header_snapshot_reads_the_three_fetch_fields() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        ard.set_array_size(4);
+        ard.set_bind_type(16);
+        ard.set_bind_offset_ptr(0x3000);
+
+        assert_eq!(
+            ard.header_snapshot(),
+            HeaderSnapshot {
+                array_size: 4,
+                bind_type: 16,
+                bind_offset_ptr: 0x3000,
+            }
+        );
+
+        // The snapshot reflects a later change.
+        ard.set_array_size(2);
+        assert_eq!(ard.header_snapshot().array_size, 2);
     }
 
     #[test]

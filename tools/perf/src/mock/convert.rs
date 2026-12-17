@@ -25,7 +25,7 @@ pub const PHASES: [&str; 2] = ["mock.convert.query", "mock.convert.page"];
 /// One `SQLBindCol`/`SQLGetData` target: column, C type, buffer, length.
 type Target = (u16, SQLSMALLINT, SQLPOINTER, SQLLEN);
 
-/// The fourteen P15 C-target buffers and their indicators.
+/// The sixteen P15 C-target buffers and their indicators.
 struct ConvertBuffers {
     order_id: [u8; 8],
     invoice_id: [u8; 24],
@@ -41,7 +41,9 @@ struct ConvertBuffers {
     country: [u8; 16],
     category: [u8; 32],
     notes: [u8; 64],
-    indicators: [SQLLEN; 14],
+    payload: [u8; 32],
+    tax: [u8; 32],
+    indicators: [SQLLEN; 16],
 }
 
 impl ConvertBuffers {
@@ -61,11 +63,13 @@ impl ConvertBuffers {
             country: [0; 16],
             category: [0; 32],
             notes: [0; 64],
-            indicators: [0; 14],
+            payload: [0; 32],
+            tax: [0; 32],
+            indicators: [0; 16],
         }
     }
 
-    fn targets(&mut self) -> [Target; 14] {
+    fn targets(&mut self) -> [Target; 16] {
         [
             (1, SQL_C_DOUBLE, self.order_id.as_mut_ptr().cast(), 8),
             (2, SQL_C_CHAR, self.invoice_id.as_mut_ptr().cast(), 24),
@@ -81,10 +85,12 @@ impl ConvertBuffers {
             (12, SQL_C_WCHAR, self.country.as_mut_ptr().cast(), 16),
             (13, SQL_C_CHAR, self.category.as_mut_ptr().cast(), 32),
             (14, SQL_C_CHAR, self.notes.as_mut_ptr().cast(), 64),
+            (15, SQL_C_CHAR, self.payload.as_mut_ptr().cast(), 32),
+            (16, SQL_C_CHAR, self.tax.as_mut_ptr().cast(), 32),
         ]
     }
 
-    /// Bind the fourteen columns once; the bindings survive execute/close.
+    /// Bind the sixteen columns once; the bindings survive execute/close.
     fn bind(&mut self, transport: &dyn Transport, stmt: SQLHSTMT) {
         let targets = self.targets();
         for (index, (column, target, pointer, length)) in targets.into_iter().enumerate() {
@@ -102,7 +108,7 @@ impl ConvertBuffers {
         }
     }
 
-    /// Read the fourteen columns of the positioned row with the getdata targets.
+    /// Read the sixteen columns of the positioned row with the getdata targets.
     fn read(&mut self, transport: &dyn Transport, stmt: SQLHSTMT) {
         let targets = self.targets();
         for (index, (column, target, pointer, length)) in targets.into_iter().enumerate() {

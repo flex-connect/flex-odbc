@@ -6558,10 +6558,13 @@ pub fn diagnostics(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
     if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
         return format!("no diagnostic record (SQLGetDiagRec returned {return_code})");
     }
+    // `StringLengthPtr` is the untruncated message length, which can exceed the
+    // buffer; only the bytes actually written are decoded.
+    let available = (length as usize).min(message.len());
     format!(
         "{}: {}",
         String::from_utf8_lossy(&state[..5]),
-        String::from_utf8_lossy(&message[..length as usize])
+        String::from_utf8_lossy(&message[..available])
     )
 }
 

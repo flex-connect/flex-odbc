@@ -325,14 +325,14 @@ fn assert_deterministic_anchor(rows: &[FetchedRow]) {
 
 const NULL_SENTINEL: u8 = 0xA5;
 
-/// One convert row's fourteen C-target buffers and their indicators.
+/// One convert row's sixteen C-target buffers and their indicators.
 #[derive(Debug, PartialEq)]
 struct ConvertRow {
     buffers: Vec<Vec<u8>>,
     indicators: Vec<isize>,
 }
 
-/// The fourteen P15 buffers from the spec's buffer table.
+/// The sixteen P15 buffers from the spec's buffer table.
 struct ConvertBuffers {
     order_id: [u8; 8],
     invoice_id: [u8; 24],
@@ -348,7 +348,9 @@ struct ConvertBuffers {
     country: [u8; 16],
     category: [u8; 32],
     notes: [u8; 64],
-    indicators: [SQLLEN; 14],
+    payload: [u8; 32],
+    tax: [u8; 32],
+    indicators: [SQLLEN; 16],
 }
 
 impl ConvertBuffers {
@@ -369,11 +371,13 @@ impl ConvertBuffers {
             country: [0; 16],
             category: [0; 32],
             notes: [0; 64],
-            indicators: [0; 14],
+            payload: [0; 32],
+            tax: [0; 32],
+            indicators: [0; 16],
         }
     }
 
-    fn targets(&mut self) -> [(u16, SQLSMALLINT, SQLPOINTER, SQLLEN); 14] {
+    fn targets(&mut self) -> [(u16, SQLSMALLINT, SQLPOINTER, SQLLEN); 16] {
         [
             (1, SQL_C_DOUBLE, self.order_id.as_mut_ptr().cast(), 8),
             (2, SQL_C_CHAR, self.invoice_id.as_mut_ptr().cast(), 24),
@@ -389,6 +393,8 @@ impl ConvertBuffers {
             (12, SQL_C_WCHAR, self.country.as_mut_ptr().cast(), 16),
             (13, SQL_C_CHAR, self.category.as_mut_ptr().cast(), 32),
             (14, SQL_C_CHAR, self.notes.as_mut_ptr().cast(), 64),
+            (15, SQL_C_CHAR, self.payload.as_mut_ptr().cast(), 32),
+            (16, SQL_C_CHAR, self.tax.as_mut_ptr().cast(), 32),
         ]
     }
 
@@ -443,6 +449,8 @@ impl ConvertBuffers {
                 self.country.to_vec(),
                 self.category.to_vec(),
                 self.notes.to_vec(),
+                self.payload.to_vec(),
+                self.tax.to_vec(),
             ],
             indicators: self.indicators.to_vec(),
         }
@@ -489,6 +497,8 @@ fn assert_convert_row_one(row: &ConvertRow) {
     assert_convert_cell(row, 11, &[0x55, 0x00, 0x53, 0x00], 4);
     assert_convert_cell(row, 12, b"hardware", 8);
     assert_convert_cell(row, 13, b"note 1", 6);
+    assert_convert_cell(row, 14, b"0000000000000001", 16);
+    assert_convert_cell(row, 15, b"0.13", 4);
 }
 
 fn assert_convert_row_five_hundred(row: &ConvertRow) {
@@ -506,6 +516,8 @@ fn assert_convert_row_five_hundred(row: &ConvertRow) {
     assert_convert_cell(row, 11, &[0x46, 0x00, 0x52, 0x00], 4);
     assert_convert_cell(row, 12, b"software", 8);
     assert_convert_cell(row, 13, b"note 500", 8);
+    assert_convert_cell(row, 14, b"00000000000001F4", 16);
+    assert_convert_cell(row, 15, b"65.00", 5);
 }
 
 fn open_connection(transport: &dyn Transport) -> (SQLHANDLE, SQLHANDLE) {
@@ -614,7 +626,7 @@ fn convert_rows_and_bindcol_parity() {
     let (env, dbc) = open_connection(&transport);
     let mut query = format!("{QUERY_CONVERT}\0").into_bytes();
 
-    // The getdata path: fetch all 500 rows and read all 14 columns each row.
+    // The getdata path: fetch all 500 rows and read all 16 columns each row.
     let getdata_stmt = alloc_statement(&transport, dbc);
     check(
         transport.exec_direct(getdata_stmt, query.as_mut_ptr(), i32::from(SQL_NTS)),
@@ -634,7 +646,7 @@ fn convert_rows_and_bindcol_parity() {
         "SQLFreeHandle(STMT) getdata",
     );
 
-    // The bound-page path: bind the same 14 targets once, then fetch all 500.
+    // The bound-page path: bind the same 16 targets once, then fetch all 500.
     let bound_stmt = alloc_statement(&transport, dbc);
     check(
         transport.prepare(bound_stmt, query.as_mut_ptr(), i32::from(SQL_NTS)),
