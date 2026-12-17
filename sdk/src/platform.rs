@@ -1344,6 +1344,34 @@ pub fn current_module_dir() -> Option<PathBuf> {
     None
 }
 
+/// A host site whose thread can outlive the DLL.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum PinSite {
+    Presenter = 1,
+    Launcher = 2,
+    Transport = 3,
+}
+
+/// Pin this module in the process before a site starts its first thread.
+///
+/// A thread that outlives `SQLFreeHandle` must keep the DLL's code mapped, so
+/// every site that spawns one pins the module once before its first spawn.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) fn pin_module(site: PinSite) -> Result<(), PlatformError> {
+    let _ = site;
+    unimplemented!("test seam: module pin")
+}
+
+/// The sites that have pinned this module, as a bit per [`PinSite`].
+#[cfg(windows)]
+#[cfg(test)]
+pub(crate) fn pinned_sites() -> u32 {
+    unimplemented!("test seam: pinned module sites")
+}
+
 /// Decode a string supplied through an ANSI ODBC entrypoint.
 ///
 /// The `SQL...` functions (as opposed to `SQL...W`) receive characters in the
@@ -1824,6 +1852,16 @@ pub(crate) mod device_prompt {
     impl Presenter {
         pub(crate) fn new() -> Self {
             Self::default()
+        }
+
+        /// A presenter whose prompt thread runs `body` instead of a message
+        /// box, so tests can drive present/dismiss without a visible window.
+        #[cfg(test)]
+        pub(crate) fn with_body_for_test(
+            body: impl FnOnce(std::sync::mpsc::Receiver<()>) + Send + 'static,
+        ) -> Self {
+            let _ = body;
+            unimplemented!("test seam: presenter test body")
         }
 
         #[cfg(test)]
@@ -2436,5 +2474,40 @@ mod tests {
             probe.load(Ordering::SeqCst),
             "Drop for Presenter must call dismiss so the prompt thread can exit"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn present_then_dismiss_joins_the_prompt_thread() {
+        use std::time::{Duration, Instant};
+
+        let presenter = device_prompt::Presenter::with_body_for_test(|release| {
+            release
+                .recv_timeout(Duration::from_secs(2))
+                .expect("dismiss releases the prompt body");
+        });
+        presenter.present("text", "caption").expect("present");
+        let start = Instant::now();
+        presenter.dismiss();
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "dismiss joins the prompt thread under one second"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn presenting_pins_the_module_before_the_thread_starts() {
+        use std::time::Duration;
+
+        let presenter = device_prompt::Presenter::with_body_for_test(|release| {
+            let _ = release.recv_timeout(Duration::from_secs(2));
+        });
+        presenter.present("text", "caption").expect("present");
+        assert!(
+            pinned_sites() & (1 << PinSite::Presenter as u32) != 0,
+            "present pins this module before the first prompt thread starts"
+        );
+        presenter.dismiss();
     }
 }

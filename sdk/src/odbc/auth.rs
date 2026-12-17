@@ -1770,6 +1770,37 @@ pub(crate) struct RefreshedToken {
     pub issuer: String,
 }
 
+/// Why a mid-operation refresh stage failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum RefreshFailure {
+    /// The host-side acquisition window ran out (`SQL_ATTR_LOGIN_TIMEOUT`).
+    AcquisitionTimeout,
+    /// The token acquisition itself failed.
+    AcquisitionFailure,
+    /// The sidecar rejected the `refresh_auth` frame.
+    Rejected,
+    /// The `refresh_auth` reply was malformed.
+    Malformed,
+    /// The transport failed during the refresh or the retry.
+    Transport,
+    /// A cancel won before the retry.
+    Cancelled,
+}
+
+/// The SQLSTATE policy for the refresh/retry stage, owned by the ODBC layer.
+#[allow(dead_code)]
+pub(crate) struct RetryPolicy;
+
+impl RetryPolicy {
+    /// The SQLSTATE the original operation reports for `failure`.
+    #[allow(dead_code)]
+    pub(crate) fn sql_state<'a>(failure: RefreshFailure, server_state: &'a str) -> &'a str {
+        let _ = (failure, server_state);
+        unimplemented!("test seam: refresh retry SQLSTATE policy")
+    }
+}
+
 /// Acquire a replacement access token for a rejected one (ADR 0009 decision
 /// 6).
 ///
@@ -4550,5 +4581,48 @@ mod tests {
             "no token POST is written"
         );
         drop(window);
+    }
+
+    #[test]
+    fn retry_policy_maps_refresh_failures_to_sqlstates() {
+        use RefreshFailure::{
+            AcquisitionFailure, AcquisitionTimeout, Cancelled, Malformed, Rejected, Transport,
+        };
+
+        assert_eq!(
+            RetryPolicy::sql_state(AcquisitionTimeout, ""),
+            "HY008",
+            "a missed acquisition window is the cancel state"
+        );
+        assert_eq!(
+            RetryPolicy::sql_state(AcquisitionFailure, ""),
+            "28000",
+            "a failed acquisition keeps the authorization state"
+        );
+        assert_eq!(
+            RetryPolicy::sql_state(Rejected, ""),
+            "HY000",
+            "an empty server state defaults to the general error"
+        );
+        assert_eq!(
+            RetryPolicy::sql_state(Rejected, "08003"),
+            "08003",
+            "a non-empty server state is surfaced verbatim"
+        );
+        assert_eq!(
+            RetryPolicy::sql_state(Malformed, ""),
+            "HY000",
+            "a malformed refresh reply is a general error"
+        );
+        assert_eq!(
+            RetryPolicy::sql_state(Transport, ""),
+            "08S01",
+            "a transport failure on the refresh or retry keeps the connection state"
+        );
+        assert_eq!(
+            RetryPolicy::sql_state(Cancelled, ""),
+            "HY008",
+            "a cancel that wins the retry is the cancel state"
+        );
     }
 }

@@ -165,6 +165,9 @@ pub enum PlatformError {
 
     #[error("could not show the device-code prompt: {0}")]
     DevicePrompt(String),
+
+    #[error("could not pin the host module in the process: {0}")]
+    ModulePin(String),
 }
 
 #[derive(Debug, thiserror::Error)]

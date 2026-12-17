@@ -41,6 +41,12 @@ pub const DRIVER_NAME: &str = "flex-odbc";
 /// The default host idle close, matching the server SDKs' idle timeout.
 pub const DEFAULT_TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// The default transport-liveness backstop for one call: five minutes.
+///
+/// This is not an ODBC attribute. It bounds a call whose ODBC deadline is
+/// absent or `0`, and `0` does not disable it.
+pub const DEFAULT_TRANSPORT_MAX_CALL: Duration = Duration::from_secs(300);
+
 /// The default readiness deadline for a host-launched sidecar.
 pub const DEFAULT_SIDECAR_LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -50,6 +56,7 @@ pub const DEFAULT_SIDECAR_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 pub const REGISTRY_PROTOCOL_TYPE: &str = "ProtocolType";
 pub const REGISTRY_TRANSPORT_ENDPOINT: &str = "TransportEndpoint";
 pub const REGISTRY_TRANSPORT_IDLE_TIMEOUT: &str = "TransportIdleTimeoutMs";
+pub const REGISTRY_TRANSPORT_MAX_CALL: &str = "TransportMaxCallMs";
 pub const REGISTRY_TRANSPORT_TLS_CERT: &str = "TransportTlsCert";
 pub const REGISTRY_TRANSPORT_TLS_KEY: &str = "TransportTlsKey";
 pub const REGISTRY_TRANSPORT_TLS_SERVER_NAME: &str = "TransportTlsServerName";
@@ -636,6 +643,16 @@ fn parse_idle_timeout(raw: Option<&str>) -> Result<Option<Duration>, ConfigError
     Ok((millis != 0).then(|| Duration::from_millis(millis)))
 }
 
+/// Parse `TransportMaxCallMs`: decimal milliseconds.
+///
+/// Absent, empty, or `0` is [`DEFAULT_TRANSPORT_MAX_CALL`]; a positive value
+/// overrides it. Unlike the idle close, `0` does not disable the backstop.
+#[allow(dead_code)]
+fn parse_max_call(raw: Option<&str>) -> Result<Duration, ConfigError> {
+    let _ = raw;
+    unimplemented!("test seam: transport backstop configuration")
+}
+
 #[cfg(windows)]
 fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigError> {
     use platform::registry::RegistryValueError;
@@ -977,6 +994,30 @@ mod tests {
         key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://127.0.0.1:443");
         key.set(REGISTRY_TRANSPORT_TOKEN_FILE, "token");
         key
+    }
+
+    #[test]
+    fn transport_max_call_defaults_and_overrides() {
+        for raw in [None, Some(""), Some("   "), Some("0")] {
+            assert!(
+                matches!(
+                    parse_max_call(raw),
+                    Ok(value) if value == DEFAULT_TRANSPORT_MAX_CALL
+                ),
+                "absent, empty, and 0 mean the 300 s backstop: {raw:?}"
+            );
+        }
+        assert!(
+            matches!(
+                parse_max_call(Some("250")),
+                Ok(value) if value == Duration::from_millis(250)
+            ),
+            "a positive value overrides the backstop"
+        );
+        assert!(
+            parse_max_call(Some("abc")).is_err(),
+            "an unusable value is a configuration error"
+        );
     }
 
     #[cfg(windows)]

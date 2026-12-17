@@ -167,6 +167,13 @@ pub unsafe extern "system" fn SQLCancelHandle(
     })
 }
 
+/// Map a cancel outcome onto the ODBC SQLSTATE this layer reports.
+#[allow(dead_code)]
+pub(crate) fn cancel_sql_state(outcome: &CancelOutcome) -> Option<&str> {
+    let _ = outcome;
+    unimplemented!("test seam: ODBC cancel SQLSTATE")
+}
+
 /// Map a cancel outcome onto the caller's return code and diagnostics.
 fn finish(outcome: CancelOutcome, diags: &DiagSink) -> SQLRETURN {
     match outcome {
@@ -743,7 +750,7 @@ mod tests {
     fn a_db_cancel_during_an_auth_config_round_trip_maps_support() {
         // The SQLSTATE classification of the unsupported outcome is HYC00.
         assert_eq!(
-            crate::sidecar::CancelOutcome::Unsupported.sql_state(),
+            cancel_sql_state(&crate::sidecar::CancelOutcome::Unsupported),
             Some("HYC00")
         );
 
@@ -1013,5 +1020,24 @@ mod tests {
             SQL_SUCCESS
         );
         free_pair(env, dbc);
+    }
+
+    #[test]
+    fn cancel_outcomes_map_to_sqlstates_in_the_odbc_layer() {
+        assert_eq!(cancel_sql_state(&CancelOutcome::NoOperation), None);
+        assert_eq!(cancel_sql_state(&CancelOutcome::Accepted), None);
+        assert_eq!(
+            cancel_sql_state(&CancelOutcome::Unsupported),
+            Some("HYC00")
+        );
+
+        let rejected = |state: &str| CancelOutcome::Rejected {
+            sql_state: state.to_owned(),
+            message: String::new(),
+            diagnostics: Vec::new(),
+        };
+        assert_eq!(cancel_sql_state(&rejected("")), Some("HY000"));
+        assert_eq!(cancel_sql_state(&rejected("08003")), Some("08003"));
+        assert_eq!(cancel_sql_state(&CancelOutcome::Transport), Some("08001"));
     }
 }

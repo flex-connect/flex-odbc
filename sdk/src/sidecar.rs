@@ -139,6 +139,12 @@ impl Sidecar {
         self.session.is_dead()
     }
 
+    /// How many request bodies the conditional-clone helper has cloned.
+    #[cfg(test)]
+    pub(crate) fn refresh_clone_count(&self) -> usize {
+        unimplemented!("test seam: conditional request body clone count")
+    }
+
     /// Record the capability the handshake reply advertised.
     pub fn set_supports_cancel(&self, supported: bool) {
         self.session.set_supports_cancel(supported);
@@ -1461,7 +1467,10 @@ mod tests {
         let outcome = sidecar.cancel(2, CancelTarget::Connection(7));
 
         assert_eq!(outcome, CancelOutcome::Transport);
-        assert_eq!(outcome.sql_state(), Some("08001"));
+        assert_eq!(
+            crate::odbc::ffi::cancel_sql_state(&outcome),
+            Some("08001")
+        );
         assert!(sidecar.session.pending_is_empty());
         assert_eq!(
             aborts.load(Ordering::SeqCst),
@@ -1495,7 +1504,10 @@ mod tests {
         );
 
         assert_eq!(outcome, CancelOutcome::Transport);
-        assert_eq!(outcome.sql_state(), Some("08001"));
+        assert_eq!(
+            crate::odbc::ffi::cancel_sql_state(&outcome),
+            Some("08001")
+        );
         let sent = requests
             .recv()
             .expect("the cancel frame reaches the writer");
@@ -2247,6 +2259,83 @@ mod tests {
             other => panic!("expected describe_param, got {other:?}"),
         }
     }
+
+    #[test]
+    fn a_data_request_without_a_refresh_context_clones_no_body() {
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let result = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            let handle = scope.spawn(move || {
+                let request = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("the request reaches the writer");
+                session.dispatch(operation_reply(request.request_id, false, "28000"));
+            });
+            let result = sidecar
+                .request_with_refresh(
+                    &next,
+                    7,
+                    exec_body(),
+                    Some(Duration::from_secs(2)),
+                    None,
+                )
+                .expect("the original reply is surfaced");
+            handle.join().expect("responder");
+            result
+        });
+        assert_eq!(operation_state(&result), "28000");
+        assert_eq!(
+            sidecar.refresh_clone_count(),
+            0,
+            "a request with no refresh context is never cloned"
+        );
+    }
+
+    #[test]
+    fn a_refresh_retry_clones_the_body_once() {
+        let _guard = scripted(TokenMode::Success);
+        let context = refresh_context("clone-once", "clone-access", Some("clone-refresh"));
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let saw_refresh = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            let handle = scope.spawn(move || {
+                let first = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("original");
+                session.dispatch(operation_reply(first.request_id, false, "28000"));
+                let refresh = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("refresh");
+                let saw = matches!(refresh.body, Some(request::Body::RefreshAuth(_)));
+                session.dispatch(refresh_reply(refresh.request_id, true, ""));
+                let retry = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("retry");
+                session.dispatch(operation_reply(retry.request_id, true, ""));
+                saw
+            });
+            sidecar
+                .request_with_refresh(
+                    &next,
+                    7,
+                    exec_body(),
+                    Some(Duration::from_secs(2)),
+                    Some(&context),
+                )
+                .expect("retry succeeds");
+            handle.join().expect("responder")
+        });
+        assert!(saw_refresh, "a 28000 must send refresh_auth");
+        assert_eq!(
+            sidecar.refresh_clone_count(),
+            1,
+            "the retry path clones the body exactly once"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2491,5 +2580,30 @@ mod grpc_tests {
         );
         assert!(error.is_request_failure());
         assert!(error.transport_applied_fate());
+    }
+
+    #[test]
+    fn the_transport_sources_create_no_odbc_sqlstates() {
+        for (name, source) in [
+            ("sidecar.rs", include_str!("sidecar.rs")),
+            ("session.rs", include_str!("session.rs")),
+        ] {
+            let production = source
+                .split_once("mod tests")
+                .map_or(source, |(head, _)| head);
+            for literal in [
+                "\"HY008\"",
+                "\"HYC00\"",
+                "\"HY000\"",
+                "\"28000\"",
+                "\"08S01\"",
+                "\"08001\"",
+            ] {
+                assert!(
+                    !production.contains(literal),
+                    "{name} must not create the ODBC SQLSTATE {literal}"
+                );
+            }
+        }
     }
 }

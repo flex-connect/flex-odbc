@@ -609,6 +609,25 @@ impl Session {
         }
     }
 
+    /// Construct a session whose waits are bounded by `backstop` when the
+    /// operation has no ODBC deadline.
+    ///
+    /// `backstop` is the transport-liveness bound (`TransportMaxCallMs`), not
+    /// an ODBC attribute: it still bounds a call whose attribute is `0`.
+    #[allow(dead_code)]
+    pub(crate) fn with_backstop(backstop: Duration) -> Self {
+        let _ = backstop;
+        unimplemented!("test seam: session transport backstop")
+    }
+
+    /// The absolute instant a wait uses: `deadline`, or `Instant::now()` plus
+    /// the transport backstop when the operation has no ODBC deadline.
+    #[allow(dead_code)]
+    pub(crate) fn bound(&self, deadline: Option<Instant>) -> Instant {
+        let _ = deadline;
+        unimplemented!("test seam: transport backstop bound")
+    }
+
     /// Record the capability the handshake reply advertised.
     pub(crate) fn set_supports_cancel(&self, supported: bool) {
         self.supports_cancel.store(supported, Ordering::Release);
@@ -840,7 +859,6 @@ mod tests {
             assert_eq!(plan_cancel(None, target, false), CancelPlan::NoOperation);
             assert_eq!(plan_cancel(None, target, true), CancelPlan::NoOperation);
         }
-        assert_eq!(CancelOutcome::NoOperation.sql_state(), None);
     }
 
     #[test]
@@ -873,7 +891,6 @@ mod tests {
             plan_cancel(Some(connection), CancelTarget::Connection(7), false),
             CancelPlan::Unsupported
         );
-        assert_eq!(CancelOutcome::Unsupported.sql_state(), Some("HYC00"));
 
         let statement = in_flight(2, 7, Some(9));
         assert_eq!(
@@ -1053,7 +1070,6 @@ mod tests {
 
         let outcome = cancel_outcome(Err(error), 2, 1);
         assert_eq!(outcome, CancelOutcome::Transport);
-        assert_eq!(outcome.sql_state(), Some("08001"));
     }
 
     #[test]
@@ -1073,6 +1089,31 @@ mod tests {
         let response = wait_for(&receiver, None).expect("no deadline waits for the reply");
         responder.join().expect("responder");
         assert_eq!(response.request_id, 7);
+    }
+
+    #[test]
+    fn cancel_outcome_preserves_an_empty_server_sql_state() {
+        let response = Response {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: 2,
+            body: Some(response::Body::Cancel(CancelResponse {
+                target_request_id: 1,
+                accepted: true,
+                success: false,
+                sql_state: String::new(),
+                error_message: "rejected".to_owned(),
+                diagnostics: Vec::new(),
+            })),
+        };
+        assert_eq!(
+            cancel_outcome(Ok(response), 2, 1),
+            CancelOutcome::Rejected {
+                sql_state: String::new(),
+                message: "rejected".to_owned(),
+                diagnostics: Vec::new(),
+            },
+            "the transport keeps the server's state verbatim; the ODBC layer defaults it"
+        );
     }
 
     #[test]
@@ -1197,6 +1238,41 @@ mod tests {
         assert!(
             !queued.is_cancelled(),
             "another statement's cancel leaves the queued request waiting"
+        );
+    }
+
+    #[test]
+    fn a_none_deadline_is_bounded_by_the_transport_backstop() {
+        let session = Session::with_backstop(Duration::from_millis(50));
+        let (_sender, receiver) = mpsc::channel();
+        let start = Instant::now();
+        let error = session
+            .wait_until(&receiver, None)
+            .expect_err("an unanswered channel expires");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the backstop must bound a None deadline"
+        );
+        assert!(
+            matches!(error, IpcError::Timeout { deadline_ms: 50 }),
+            "the timeout names the configured backstop: {error}"
+        );
+    }
+
+    #[test]
+    fn the_backstop_bounds_a_none_deadline_to_one_instant() {
+        let session = Session::with_backstop(Duration::from_millis(250));
+        let before = Instant::now();
+        let bound = session.bound(None);
+        assert!(
+            bound >= before && bound <= before + Duration::from_millis(500),
+            "a None deadline is bounded by the backstop"
+        );
+        let explicit = before + Duration::from_secs(5);
+        assert_eq!(
+            session.bound(Some(explicit)),
+            explicit,
+            "an explicit deadline is used unchanged"
         );
     }
 }

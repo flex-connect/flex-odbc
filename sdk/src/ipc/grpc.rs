@@ -57,6 +57,52 @@ pub const MAX_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
 /// hanging a call. It is a transport-internal bound, not the session deadline.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// The one Tokio runtime every transport in this process shares.
+///
+/// Four worker threads, named `flex-odbc-grpc`. The runtime is never shut
+/// down: a transport close drops its channel and ends its dispatch task, so
+/// `SQLFreeHandle(ENV)` still returns after the peer sees the close.
+#[allow(dead_code)]
+pub(crate) fn shared_runtime() -> &'static Runtime {
+    unimplemented!("test seam: process-wide gRPC runtime")
+}
+
+/// How many transports have started on the shared runtime (test-only).
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn runtime_use_count() -> usize {
+    unimplemented!("test seam: process-wide gRPC runtime use count")
+}
+
+/// Apply the transport keepalive settings to an endpoint.
+///
+/// HTTP/2 ping every 30 s with a 10 s timeout while idle, and a 60 s TCP
+/// keepalive, so a half-open peer is detected instead of a call waiting
+/// forever.
+#[allow(dead_code)]
+fn apply_keepalive(endpoint: Endpoint) -> Endpoint {
+    let _ = endpoint;
+    unimplemented!("test seam: transport keepalive")
+}
+
+/// How many endpoints the keepalive helper has configured (test-only).
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn keepalive_endpoint_count() -> usize {
+    unimplemented!("test seam: transport keepalive endpoint count")
+}
+
+/// Panic the spawned call task for `request_id` (test-only).
+///
+/// The firewall must still remove the in-flight entry and send one
+/// per-request error, so the caller does not wait out its deadline.
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn inject_call_panic(request_id: u64) {
+    let _ = request_id;
+    unimplemented!("test seam: run_call panic firewall")
+}
+
 /// A blocking [`SessionTransport`] over a gRPC channel.
 pub struct GrpcTransport {
     state: Arc<TransportState>,
@@ -876,6 +922,27 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION,
                 request_id: request.request_id,
                 body: None,
+            }))
+        }
+    }
+
+    /// Echo the request id with a successful operation reply.
+    struct EchoOperation;
+
+    #[async_trait]
+    impl Sidecar for EchoOperation {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id: request.request_id,
+                body: Some(response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..OperationResponse::default()
+                })),
             }))
         }
     }
@@ -1794,6 +1861,114 @@ mod tests {
         assert!(
             unbounded.metadata().get("grpc-timeout").is_none(),
             "an unbounded call sends no timeout"
+        );
+    }
+
+    #[test]
+    fn two_transports_share_one_process_runtime() {
+        let server = TestServer::start(Echo);
+        let before = runtime_use_count();
+        let first = GrpcTransport::connect_plaintext(server.endpoint()).expect("first transport");
+        let second = GrpcTransport::connect_plaintext(server.endpoint()).expect("second transport");
+        assert!(
+            std::ptr::eq(shared_runtime(), shared_runtime()),
+            "the runtime is one process-wide OnceLock"
+        );
+        assert_eq!(
+            runtime_use_count(),
+            before + 2,
+            "both transports start on the shared runtime"
+        );
+        drop((first, second));
+    }
+
+    #[test]
+    fn a_transport_close_keeps_the_shared_runtime_alive() {
+        let server = TestServer::start(Echo);
+        let transport: Box<dyn SessionTransport> = Box::new(
+            GrpcTransport::connect_plaintext(server.endpoint()).expect("transport"),
+        );
+        let parts = transport.into_split();
+        parts.abort.close();
+        assert_eq!(
+            shared_runtime().block_on(async { 7 }),
+            7,
+            "the shared runtime is never shut down by a transport close"
+        );
+        let deadline = Instant::now() + WAIT;
+        while server.live_connections() != 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            server.live_connections(),
+            0,
+            "the closed transport's channel ended"
+        );
+    }
+
+    #[test]
+    fn both_endpoint_constructors_apply_keepalive() {
+        let identity = TlsIdentity::generate();
+        let server = TestServer::start(Echo);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _roots = crate::ipc::trust_roots::TrustRootsGuard::install(identity.ca_cert.as_bytes())
+            .expect("install the test trust roots");
+        let token = write(dir.path(), "token", b"keepalive-token\n");
+        let auth = GrpcAuthKeys {
+            server_name: Some("localhost".to_owned()),
+            token_file: Some(token),
+            ..GrpcAuthKeys::default()
+        };
+        let before = keepalive_endpoint_count();
+        let plan = plan_for("https://127.0.0.1:1", dir.path(), auth);
+        tls_endpoint(&plan).expect("the TLS endpoint builds");
+        let _transport =
+            GrpcTransport::connect_plaintext(server.endpoint()).expect("plaintext transport");
+        assert_eq!(
+            keepalive_endpoint_count(),
+            before + 2,
+            "the TLS and plaintext constructors both apply the keepalive settings"
+        );
+    }
+
+    #[test]
+    fn a_panicking_call_task_reports_hy000_and_keeps_the_transport_usable() {
+        let server = TestServer::start(EchoOperation);
+        let session = Session::connect_grpc_plaintext(server.endpoint()).expect("connect");
+        inject_call_panic(1);
+
+        let start = Instant::now();
+        let error = session
+            .request(1, hello_body(), Some(Duration::from_secs(5)))
+            .expect_err("the panicking task reports an error");
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "the caller returns promptly instead of waiting out its deadline"
+        );
+        assert!(
+            matches!(&error, IpcError::Server { code, .. } if code == "HY000"),
+            "a task panic is a per-request HY000: {error}"
+        );
+
+        let body = session
+            .request(2, hello_body(), Some(WAIT))
+            .expect("the session stays usable");
+        assert!(
+            matches!(&body, response::Body::Operation(operation) if operation.success),
+            "the second request succeeds: {body:?}"
+        );
+    }
+
+    #[test]
+    fn the_transport_pins_the_module_before_the_first_spawn() {
+        let server = TestServer::start(Echo);
+        let _transport =
+            GrpcTransport::connect_plaintext(server.endpoint()).expect("transport");
+        assert!(
+            crate::platform::pinned_sites()
+                & (1 << crate::platform::PinSite::Transport as u32)
+                != 0,
+            "the transport pins the module before its first runtime thread"
         );
     }
 }

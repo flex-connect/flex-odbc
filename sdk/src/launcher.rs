@@ -936,6 +936,18 @@ mod tests {
     }
 
     #[test]
+    fn starting_the_idle_thread_pins_the_module_first() {
+        let entry = entry();
+        entry.start_idle_thread();
+        assert!(
+            crate::platform::pinned_sites()
+                & (1 << crate::platform::PinSite::Launcher as u32)
+                != 0,
+            "start_idle_thread pins the module before spawning the idle thread"
+        );
+    }
+
+    #[test]
     fn defer_stop_keeps_the_rearmed_idle_deadline() {
         let entry = entry();
         let rearmed = Instant::now() + Duration::from_secs(30);
