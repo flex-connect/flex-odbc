@@ -66,13 +66,11 @@ pub enum ConfigError {
     #[error("invalid TransportTlsServerName '{value}'")]
     InvalidServerName { value: String },
 
-    #[error(
-        "the loopback endpoint {endpoint} requires a client certificate or a TransportTokenFile token"
-    )]
-    LoopbackCredentialRequired { endpoint: String },
+    #[error("the endpoint {endpoint} requires a client certificate or a TransportTokenFile token")]
+    CredentialRequired { endpoint: String },
 
-    #[error("the remote endpoint {endpoint} requires TransportTlsCert and TransportTlsKey")]
-    RemoteMutualTlsRequired { endpoint: String },
+    #[error("could not prepare the launch material: {reason}")]
+    LaunchMaterial { reason: String },
 
     #[error("could not read {path}: {source}")]
     UnreadableMaterial {
@@ -127,8 +125,8 @@ impl ConfigError {
             | ConfigError::LaunchPortUnavailable { .. }
             | ConfigError::IncompleteTlsIdentity
             | ConfigError::InvalidServerName { .. }
-            | ConfigError::LoopbackCredentialRequired { .. }
-            | ConfigError::RemoteMutualTlsRequired { .. }
+            | ConfigError::CredentialRequired { .. }
+            | ConfigError::LaunchMaterial { .. }
             | ConfigError::UnreadableMaterial { .. }
             | ConfigError::EmptyMaterialFile { .. }
             | ConfigError::EmptyTokenFile { .. }

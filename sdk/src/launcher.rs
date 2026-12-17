@@ -10,18 +10,24 @@
 //! per-entry state lock is never held across them either.
 
 use std::collections::HashMap;
-use std::net::ToSocketAddrs;
+use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::Child;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
+use sha2::{Digest, Sha256};
+
 use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::odbc::handles::Channel;
 use crate::platform;
+use crate::secret::Secret;
 use crate::sidecar::Sidecar;
-use crate::transport::{GrpcClientPlan, LaunchPlan};
+use crate::transport::{GrpcClientPlan, LaunchPin, LaunchPlan};
 
 /// The process-wide launcher key: the driver key only. Each host process has
 /// its own entry and its own chosen port, so two applications do not collide.
@@ -48,6 +54,137 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(100);
 /// the endpoint accepts; after it, an accepting endpoint with a failed TLS
 /// handshake is a trust or TLS rejection and fails immediately.
 const READINESS_SETTLE: Duration = Duration::from_secs(2);
+
+/// The bare flag the host appends to the substituted launch arguments so the
+/// child reads its authentication material from stdin (ADR 0021 decision 9).
+const LAUNCH_MATERIAL_FLAG: &str = "--launch-material-stdin";
+
+/// The printable-ASCII range a minted token byte maps into: `!` through `~`.
+const TOKEN_FIRST: u8 = b'!';
+const TOKEN_LAST: u8 = b'~';
+
+/// Host-minted launch material: a fresh token, a self-signed loopback leaf, and
+/// its PKCS#8 key (ADR 0021 decision 9). The private key is dropped after the
+/// stdin write; the token and pin live in the launcher state for the child.
+pub(crate) struct LaunchMaterial {
+    cert_pem: Secret<Vec<u8>>,
+    /// The private key; `None` after the launcher has written it and dropped it.
+    key_pem: Option<Secret<Vec<u8>>>,
+    token: Secret<String>,
+    spki_sha256: [u8; 32],
+}
+
+impl LaunchMaterial {
+    /// Mint a fresh token, self-signed leaf (SAN IP:127.0.0.1), and PKCS#8 key.
+    pub(crate) fn mint() -> Result<Self, SidecarError> {
+        let mut token_bytes = [0_u8; 32];
+        getrandom::fill(&mut token_bytes).map_err(|error| {
+            launch_material_error(format!("the token could not be minted: {error}"))
+        })?;
+        let span = u16::from(TOKEN_LAST - TOKEN_FIRST + 1);
+        let token: String = token_bytes
+            .iter()
+            .map(|byte| char::from(TOKEN_FIRST + (u16::from(*byte) % span) as u8))
+            .collect();
+
+        let mut params = rcgen::CertificateParams::new(Vec::new()).map_err(|error| {
+            launch_material_error(format!(
+                "the server certificate parameters could not be prepared: {error}"
+            ))
+        })?;
+        params
+            .subject_alt_names
+            .push(rcgen::SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        let signing_key = rcgen::KeyPair::generate().map_err(|error| {
+            launch_material_error(format!(
+                "the server certificate key could not be generated: {error}"
+            ))
+        })?;
+        let cert = params.self_signed(&signing_key).map_err(|error| {
+            launch_material_error(format!(
+                "the server certificate could not be generated: {error}"
+            ))
+        })?;
+        let cert_pem = cert.pem().into_bytes();
+        let key_pem = signing_key.serialize_pem().into_bytes();
+        let spki_sha256 = spki_sha256_of(&cert_pem)?;
+
+        Ok(Self {
+            cert_pem: Secret::new(cert_pem),
+            key_pem: Some(Secret::new(key_pem)),
+            token: Secret::new(token),
+            spki_sha256,
+        })
+    }
+
+    pub(crate) fn token(&self) -> &Secret<String> {
+        &self.token
+    }
+
+    /// SHA-256 over the leaf's DER SubjectPublicKeyInfo.
+    pub(crate) fn spki_sha256(&self) -> [u8; 32] {
+        self.spki_sha256
+    }
+
+    pub(crate) fn pin(&self) -> LaunchPin {
+        LaunchPin::new(self.spki_sha256())
+    }
+
+    /// Three 4-byte little-endian length-prefixed blocks: cert, key, token.
+    pub(crate) fn frame(&self) -> Secret<Vec<u8>> {
+        let key = self
+            .key_pem
+            .as_ref()
+            .expect("a material that has not been written still holds its key");
+        let blocks: [&[u8]; 3] = [
+            self.cert_pem.expose().as_slice(),
+            key.expose().as_slice(),
+            self.token.expose().as_bytes(),
+        ];
+        let mut framed = Vec::new();
+        for block in blocks {
+            framed.extend_from_slice(&(block.len() as u32).to_le_bytes());
+            framed.extend_from_slice(block);
+        }
+        Secret::new(framed)
+    }
+
+    /// Zeroize and drop the private key once it has been written to the child.
+    pub(crate) fn discard_key(&mut self) {
+        self.key_pem = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cert_pem(&self) -> &Secret<Vec<u8>> {
+        &self.cert_pem
+    }
+
+    #[cfg(test)]
+    pub(crate) fn key_pem(&self) -> &Secret<Vec<u8>> {
+        self.key_pem
+            .as_ref()
+            .expect("a freshly minted material keeps its key")
+    }
+}
+
+fn launch_material_error(reason: String) -> SidecarError {
+    SidecarError::Config(ConfigError::LaunchMaterial { reason })
+}
+
+/// SHA-256 over the leaf's DER SubjectPublicKeyInfo.
+fn spki_sha256_of(cert_pem: &[u8]) -> Result<[u8; 32], SidecarError> {
+    let leaf = CertificateDer::pem_slice_iter(cert_pem)
+        .next()
+        .and_then(Result::ok)
+        .ok_or_else(|| launch_material_error("the minted certificate is not PEM".to_owned()))?;
+    let parsed = rustls::server::ParsedCertificate::try_from(&leaf).map_err(|_| {
+        launch_material_error("the minted certificate could not be parsed".to_owned())
+    })?;
+    let digest = Sha256::digest(parsed.subject_public_key_info());
+    let mut pin = [0_u8; 32];
+    pin.copy_from_slice(&digest);
+    Ok(pin)
+}
 
 /// The fixed values of one launched entry; they never change for a key.
 #[derive(Clone)]
@@ -85,6 +222,8 @@ struct EntryState {
     spec: LaunchSpec,
     /// The port the live child was told to bind.
     port: Option<u16>,
+    /// The material minted for the live child; `None` when no child is running.
+    material: Option<Arc<LaunchMaterial>>,
     /// The most recently stopped child's port; a new spawn never reuses it.
     last_port: Option<u16>,
     /// Every channel installed for this key, for the process idle stop.
@@ -117,6 +256,7 @@ impl Entry {
                 child: None,
                 spec,
                 port: None,
+                material: None,
                 last_port: None,
                 channels: Vec::new(),
                 connected: 0,
@@ -192,6 +332,9 @@ enum DialFailure {
     ChildExited,
     /// The readiness deadline expired with a live child; no new port is drawn.
     Deadline,
+    /// The presented leaf did not match the minted pin. The child is the wrong
+    /// process, so a fresh spawn is attempted within the cap.
+    PinMismatch,
     /// A local defect, a TLS trust or authentication rejection, or a thread
     /// failure. Never retried.
     Fatal(SidecarError),
@@ -204,6 +347,9 @@ impl DialFailure {
                 "the launched sidecar exited before it became ready".to_owned(),
             ),
             Self::Deadline => launch_timeout_error(launch_timeout),
+            Self::PinMismatch => SidecarError::Launch(
+                "the launched sidecar did not present the minted certificate".to_owned(),
+            ),
             Self::Fatal(error) => error,
         }
     }
@@ -255,19 +401,20 @@ pub fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarError> {
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return Err(launch_timeout_error(launch_timeout));
         }
-        let (ensured, port) = entry.ensure_running(&tried)?;
+        let (ensured, port, material) = entry.ensure_running(&tried)?;
         tried.push(port);
         let spawned = matches!(&ensured, Ensured::Spawned);
-        match entry.dial(&plan.for_launch_dial(port), ensured, deadline) {
+        let dial = plan.for_launch_dial(port, material.token().clone(), material.pin());
+        match entry.dial(&dial, ensured, deadline) {
             Ok(sidecar) => return Ok(sidecar),
-            Err(DialFailure::ChildExited) if spawned => {
+            Err(DialFailure::ChildExited | DialFailure::PinMismatch) if spawned => {
                 attempts += 1;
-                // Terminate and reap the exited child, record its port, and
-                // draw a new one for the next attempt.
+                // Terminate and reap the failed child, record its port, and
+                // draw a new one (with fresh material) for the next attempt.
                 entry.fail_launch();
                 if attempts >= MAX_LAUNCH_ATTEMPTS {
                     return Err(SidecarError::Launch(format!(
-                        "the launched sidecar exited before it became ready after {attempts} attempts"
+                        "the launched sidecar did not become ready after {attempts} attempts"
                     )));
                 }
             }
@@ -328,7 +475,10 @@ impl Entry {
     /// `exclude` names the ports this acquire already tried; the draw also
     /// excludes the most recently stopped child's port, so a relaunch never
     /// reuses it.
-    fn ensure_running(self: &Arc<Self>, exclude: &[u16]) -> Result<(Ensured, u16), SidecarError> {
+    fn ensure_running(
+        self: &Arc<Self>,
+        exclude: &[u16],
+    ) -> Result<(Ensured, u16, Arc<LaunchMaterial>), SidecarError> {
         loop {
             let (spec, excluded) = {
                 let mut state = self.lock();
@@ -343,12 +493,17 @@ impl Entry {
                         }
                         if !state.child.as_mut().is_some_and(platform::child_exited) {
                             let port = state.port.expect("a running child was told its port");
-                            return Ok((Ensured::AlreadyRunning, port));
+                            let material = state
+                                .material
+                                .clone()
+                                .expect("a running child has its minted material");
+                            return Ok((Ensured::AlreadyRunning, port, material));
                         }
                         // A crashed shared process: record its port and launch
                         // a replacement for this environment.
                         state.run = RunState::Gone;
                         state.last_port = state.port.take();
+                        state.material = None;
                         state.idle_deadline = None;
                     }
                     RunState::Spawning => {
@@ -375,17 +530,19 @@ impl Entry {
             let spawned = spawn(&spec, port);
             let mut state = self.lock();
             match spawned {
-                Ok(child) => {
+                Ok((child, material)) => {
                     state.child = Some(child);
                     state.run = RunState::Running;
                     state.port = Some(port);
+                    state.material = Some(Arc::clone(&material));
                     state.started_at = Some(Instant::now());
                     state.idle_deadline = spec.idle_timeout.map(|timeout| Instant::now() + timeout);
                     self.changed.notify_all();
-                    return Ok((Ensured::Spawned, port));
+                    return Ok((Ensured::Spawned, port, material));
                 }
                 Err(error) => {
                     state.run = RunState::Gone;
+                    state.material = None;
                     state.started_at = None;
                     state.idle_deadline = None;
                     self.changed.notify_all();
@@ -403,6 +560,7 @@ impl Entry {
             let child = state.child.take();
             if child.is_some() {
                 state.last_port = state.port.take().or(state.last_port);
+                state.material = None;
             }
             child
         };
@@ -427,6 +585,12 @@ impl Entry {
             match Sidecar::connect_grpc(plan) {
                 Ok(sidecar) => return Ok(Arc::new(sidecar)),
                 Err(error) => {
+                    // A leaf that did not match the minted pin means the child
+                    // is the wrong process: a failed attempt, never a
+                    // system-store fallback.
+                    if plan.pin.as_ref().is_some_and(LaunchPin::recorded_mismatch) {
+                        return Err(DialFailure::PinMismatch);
+                    }
                     // Only a failed channel/TLS handshake is retryable; a local
                     // defect, an authentication rejection, or a thread failure
                     // is final.
@@ -472,6 +636,7 @@ impl Entry {
             let child = state.child.take();
             state.run = RunState::Gone;
             state.last_port = state.port.take();
+            state.material = None;
             state.started_at = None;
             state.idle_deadline = None;
             self.changed.notify_all();
@@ -493,24 +658,49 @@ impl Entry {
     }
 }
 
-/// Spawn the child with `port` substituted into its argument text, and assign
-/// it to the host-exit job. A nesting refusal is reported and is not fatal.
-fn spawn(spec: &LaunchSpec, port: u16) -> Result<Child, SidecarError> {
-    let args = spec.args.as_deref().map(|args| substitute_port(args, port));
-    let child = platform::spawn_child(&spec.executable, args.as_deref()).map_err(|error| {
-        eprintln!(
-            "flex-odbc: could not start the launched sidecar {}: {error}",
-            spec.executable.display()
-        );
-        SidecarError::Config(ConfigError::InvalidLaunchPath {
-            value: spec.executable.display().to_string(),
-            reason: "the sidecar process could not be started",
-        })
-    })?;
+/// Spawn the child with `port` substituted into its argument text, append the
+/// bare launch-material flag, write the minted material to the child's stdin,
+/// and assign it to the host-exit job. The private key is dropped after the
+/// write; only the token and pin remain in the returned material. A nesting
+/// refusal is reported and is not fatal.
+fn spawn(spec: &LaunchSpec, port: u16) -> Result<(Child, Arc<LaunchMaterial>), SidecarError> {
+    let mut args = spec
+        .args
+        .as_deref()
+        .map(|args| substitute_port(args, port))
+        .unwrap_or_default();
+    if !args.is_empty() {
+        args.push(' ');
+    }
+    args.push_str(LAUNCH_MATERIAL_FLAG);
+
+    let mut material = LaunchMaterial::mint()?;
+    let framed = material.frame();
+    let (mut child, mut stdin) =
+        platform::spawn_child(&spec.executable, Some(&args)).map_err(|error| {
+            eprintln!(
+                "flex-odbc: could not start the launched sidecar {}: {error}",
+                spec.executable.display()
+            );
+            SidecarError::Config(ConfigError::InvalidLaunchPath {
+                value: spec.executable.display().to_string(),
+                reason: "the sidecar process could not be started",
+            })
+        })?;
+    if let Err(error) = stdin.write_all(framed.expose()) {
+        platform::terminate_child(&mut child);
+        return Err(launch_material_error(format!(
+            "the launch material could not be written to the sidecar's stdin: {error}"
+        )));
+    }
+    drop(stdin);
+    drop(framed);
+    material.discard_key();
+
     if let Err(error) = platform::keep_child_on_host_exit(&child) {
         eprintln!("flex-odbc: could not keep the launched sidecar in the host job: {error}");
     }
-    Ok(child)
+    Ok((child, Arc::new(material)))
 }
 
 /// The decimal port substituted for every `{port}` token in the launch
@@ -713,6 +903,7 @@ fn idle_loop(entry: Weak<Entry>) {
                 .channels
                 .retain(|registered| registered.strong_count() > 0);
             state.last_port = state.port.take();
+            state.material = None;
             state.child.take()
         };
         for channel in &claimed {

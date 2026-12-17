@@ -1588,14 +1588,14 @@ impl Job {
 /// The executable is the program (quoted as the first command-line token by
 /// the platform layer) and `args` is appended verbatim as one raw tail: no
 /// shell, no environment expansion, and no split by the host. The child's
-/// current directory is the executable's directory, and it inherits the host's
-/// three standard handles, so sidecar stderr stays visible and a full pipe
-/// buffer cannot deadlock it.
+/// current directory is the executable's directory; stdout and stderr are
+/// inherited so sidecar output stays visible, and stdin is a pipe the host
+/// writes the launch material to before closing it.
 #[cfg(windows)]
 pub fn spawn_child(
     program: &Path,
     args: Option<&str>,
-) -> Result<std::process::Child, PlatformError> {
+) -> Result<(std::process::Child, std::process::ChildStdin), PlatformError> {
     use std::os::windows::process::CommandExt;
 
     let mut command = std::process::Command::new(program);
@@ -1603,16 +1603,21 @@ pub fn spawn_child(
         command.current_dir(parent);
     }
     command
-        .stdin(std::process::Stdio::inherit())
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::inherit())
         .stderr(std::process::Stdio::inherit());
     if let Some(args) = args.filter(|args| !args.is_empty()) {
         command.raw_arg(args);
     }
-    command.spawn().map_err(|source| PlatformError::Spawn {
+    let mut child = command.spawn().map_err(|source| PlatformError::Spawn {
         program: program.display().to_string(),
         source,
-    })
+    })?;
+    let stdin = child
+        .stdin
+        .take()
+        .expect("a child spawned with a piped stdin has a write end");
+    Ok((child, stdin))
 }
 
 /// Unix has no launch mode yet (issue #4).
@@ -1620,22 +1625,27 @@ pub fn spawn_child(
 pub fn spawn_child(
     program: &Path,
     args: Option<&str>,
-) -> Result<std::process::Child, PlatformError> {
+) -> Result<(std::process::Child, std::process::ChildStdin), PlatformError> {
     let mut command = std::process::Command::new(program);
     if let Some(parent) = program.parent() {
         command.current_dir(parent);
     }
     command
-        .stdin(std::process::Stdio::inherit())
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::inherit())
         .stderr(std::process::Stdio::inherit());
     if let Some(args) = args.filter(|args| !args.is_empty()) {
         command.arg(args);
     }
-    command.spawn().map_err(|source| PlatformError::Spawn {
+    let mut child = command.spawn().map_err(|source| PlatformError::Spawn {
         program: program.display().to_string(),
         source,
-    })
+    })?;
+    let stdin = child
+        .stdin
+        .take()
+        .expect("a child spawned with a piped stdin has a write end");
+    Ok((child, stdin))
 }
 
 /// Terminate and reap a launched child. Idempotent; every error is swallowed.
@@ -1915,6 +1925,11 @@ mod tests {
         if let Ok(cwd) = std::env::current_dir() {
             output.push_str(&format!("cwd={}\n", cwd.display()));
         }
+        // Read the piped stdin to EOF so a spawn test can prove the host's
+        // write end accepts a payload and closes.
+        let mut stdin_bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut stdin_bytes);
+        output.push_str(&format!("stdin_bytes={}\n", stdin_bytes.len()));
         for arg in std::env::args_os() {
             output.push_str(&format!("arg={}\n", arg.to_string_lossy()));
         }
@@ -2009,9 +2024,9 @@ mod tests {
     }
 
     /// Copy the test executable into `dir` and spawn it with `tail` appended
-    /// verbatim. The caller waits for the child and reads the probe output.
+    /// verbatim. The caller owns the stdin write end and waits for the child.
     #[cfg(windows)]
-    fn spawn_probe(dir: &Path, tail: &str) -> std::process::Child {
+    fn spawn_probe(dir: &Path, tail: &str) -> (std::process::Child, std::process::ChildStdin) {
         let program = dir.join("probe.exe");
         std::fs::copy(
             std::env::current_exe().expect("current executable"),
@@ -2024,10 +2039,10 @@ mod tests {
         // inherits a copy of the environment at creation, so the variable is
         // removed again immediately.
         unsafe { std::env::set_var(PROBE_ENV, &output) };
-        let child = spawn_child(&program, Some(tail)).expect("spawn the probe");
+        let spawned = spawn_child(&program, Some(tail)).expect("spawn the probe");
         // SAFETY: as above.
         unsafe { std::env::remove_var(PROBE_ENV) };
-        child
+        spawned
     }
 
     /// How long a probe child may run before the parent stops waiting for it.
@@ -2058,7 +2073,9 @@ mod tests {
     /// Run the probe and return what it recorded.
     #[cfg(windows)]
     fn run_probe(dir: &Path, tail: &str) -> Probe {
-        let mut child = spawn_probe(dir, tail);
+        let (mut child, stdin) = spawn_probe(dir, tail);
+        // Closing the write end gives the probe EOF on its piped stdin.
+        drop(stdin);
         wait_for_probe(&mut child);
         read_probe(&dir.join("probe-output.txt"))
     }
@@ -2201,7 +2218,9 @@ mod tests {
         set_std_handle(STD_OUTPUT, handles[1]);
         set_std_handle(STD_ERROR, handles[2]);
 
-        let mut child = spawn_probe(&dir, "--ignored --exact platform::tests::spawn_child_probe");
+        let (mut child, stdin) =
+            spawn_probe(&dir, "--ignored --exact platform::tests::spawn_child_probe");
+        drop(stdin);
 
         set_std_handle(STD_INPUT, saved[0]);
         set_std_handle(STD_OUTPUT, saved[1]);
@@ -2210,11 +2229,19 @@ mod tests {
         wait_for_probe(&mut child);
         let probe = read_probe(&dir.join("probe-output.txt"));
         let disk = windows_sys::Win32::Storage::FileSystem::FILE_TYPE_DISK.to_string();
-        for (name, handle) in [
-            ("stdin", handles[0]),
-            ("stdout", handles[1]),
-            ("stderr", handles[2]),
-        ] {
+        let pipe = windows_sys::Win32::Storage::FileSystem::FILE_TYPE_PIPE.to_string();
+
+        // stdin is the host's pipe, not the inherited file: the launch material
+        // is delivered through it.
+        let recorded = probe.value("stdin").expect("the probe recorded stdin");
+        assert_ne!(recorded, "0", "stdin must not be null");
+        assert_eq!(
+            probe.value("stdin_type"),
+            Some(pipe.as_str()),
+            "stdin must be the spawn's pipe, not the inherited file"
+        );
+
+        for (name, handle) in [("stdout", handles[1]), ("stderr", handles[2])] {
             let recorded = probe
                 .value(name)
                 .unwrap_or_else(|| panic!("the probe did not record {name}"));
@@ -2231,6 +2258,35 @@ mod tests {
                 "{name} must reference the parent's file"
             );
         }
+    }
+
+    /// The stdin write end accepts the framed launch payload and, once closed,
+    /// gives the child EOF.
+    #[cfg(windows)]
+    #[test]
+    fn spawn_child_stdin_write_end_accepts_the_payload_and_closes() {
+        use std::io::Write;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("sidecar dir with spaces");
+        std::fs::create_dir_all(&dir).expect("create the spaced directory");
+
+        let (mut child, mut stdin) =
+            spawn_probe(&dir, "--ignored --exact platform::tests::spawn_child_probe");
+        let payload = vec![0x5A_u8; 4096];
+        stdin
+            .write_all(&payload)
+            .expect("the write end accepts the payload");
+        drop(stdin);
+
+        wait_for_probe(&mut child);
+        let probe = read_probe(&dir.join("probe-output.txt"));
+        let expected = payload.len().to_string();
+        assert_eq!(
+            probe.value("stdin_bytes"),
+            Some(expected.as_str()),
+            "the child reads the whole payload before EOF"
+        );
     }
 
     /// Mark a standard handle inheritable so `Command` passes it through

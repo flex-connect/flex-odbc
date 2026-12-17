@@ -483,16 +483,6 @@ impl DriverConfig {
         if !protocol_type.eq_ignore_ascii_case("protobuf") {
             return Err(ConfigError::UnsupportedProtocol(protocol_type));
         }
-        let transport_idle_timeout =
-            parse_idle_timeout(value(&values.transport_idle_timeout).as_deref())?;
-
-        let grpc_auth = GrpcAuthKeys {
-            cert: value(&values.tls_cert).map(PathBuf::from),
-            key: value(&values.tls_key).map(PathBuf::from),
-            server_name: value(&values.tls_server_name),
-            token_file: value(&values.token_file).map(PathBuf::from),
-        };
-
         // Launch values are read only when `SidecarLaunch` is present and
         // non-empty; without it the other three are inert and never parsed.
         let sidecar_launch = values
@@ -503,34 +493,62 @@ impl DriverConfig {
             .map(validate_launch_path)
             .transpose()?;
 
-        // In launch mode the host derives the endpoint, so the configured
-        // `TransportEndpoint` is never parsed or classified. Outside launch
-        // mode it is required exactly as before.
-        let (transport_endpoint, sidecar_launch_args, sidecar_launch_timeout, sidecar_idle_timeout) =
-            match &sidecar_launch {
-                Some(_) => {
-                    let args = validate_launch_args(value(&values.sidecar_launch_args).as_deref())?;
-                    let launch_timeout = parse_launch_timeout(
-                        PROPERTY_SIDECAR_LAUNCH_TIMEOUT,
-                        value(&values.sidecar_launch_timeout).as_deref(),
-                        DEFAULT_SIDECAR_LAUNCH_TIMEOUT,
-                    )?;
-                    let idle_timeout = parse_launch_timeout(
-                        PROPERTY_SIDECAR_IDLE_TIMEOUT,
-                        value(&values.sidecar_idle_timeout).as_deref(),
-                        DEFAULT_SIDECAR_IDLE_TIMEOUT,
-                    )?;
-                    crate::transport::validate_loopback_credentials(&grpc_auth)?;
-                    (None, Some(args), launch_timeout, idle_timeout)
-                }
-                None => {
-                    let endpoint = value(&values.transport_endpoint)
-                        .ok_or_else(|| missing(PROPERTY_TRANSPORT_ENDPOINT))?;
-                    let endpoint = TransportEndpoint::parse(&endpoint)?;
-                    crate::transport::validate_credentials(&endpoint, &grpc_auth)?;
-                    (Some(endpoint), None, None, None)
-                }
-            };
+        // In launch mode the host derives the endpoint and mints its own
+        // material, so no transport value is parsed or validated. Outside
+        // launch mode the endpoint, idle close, and credential rule apply
+        // exactly as before.
+        let (
+            transport_endpoint,
+            transport_idle_timeout,
+            grpc_auth,
+            sidecar_launch_args,
+            sidecar_launch_timeout,
+            sidecar_idle_timeout,
+        ) = match &sidecar_launch {
+            Some(_) => {
+                let args = validate_launch_args(value(&values.sidecar_launch_args).as_deref())?;
+                let launch_timeout = parse_launch_timeout(
+                    PROPERTY_SIDECAR_LAUNCH_TIMEOUT,
+                    value(&values.sidecar_launch_timeout).as_deref(),
+                    DEFAULT_SIDECAR_LAUNCH_TIMEOUT,
+                )?;
+                let idle_timeout = parse_launch_timeout(
+                    PROPERTY_SIDECAR_IDLE_TIMEOUT,
+                    value(&values.sidecar_idle_timeout).as_deref(),
+                    DEFAULT_SIDECAR_IDLE_TIMEOUT,
+                )?;
+                (
+                    None,
+                    None,
+                    GrpcAuthKeys::default(),
+                    Some(args),
+                    launch_timeout,
+                    idle_timeout,
+                )
+            }
+            None => {
+                let transport_idle_timeout =
+                    parse_idle_timeout(value(&values.transport_idle_timeout).as_deref())?;
+                let grpc_auth = GrpcAuthKeys {
+                    cert: value(&values.tls_cert).map(PathBuf::from),
+                    key: value(&values.tls_key).map(PathBuf::from),
+                    server_name: value(&values.tls_server_name),
+                    token_file: value(&values.token_file).map(PathBuf::from),
+                };
+                let endpoint_text = value(&values.transport_endpoint)
+                    .ok_or_else(|| missing(PROPERTY_TRANSPORT_ENDPOINT))?;
+                let endpoint = TransportEndpoint::parse(&endpoint_text)?;
+                crate::transport::validate_credentials(&endpoint, &endpoint_text, &grpc_auth)?;
+                (
+                    Some(endpoint),
+                    transport_idle_timeout,
+                    grpc_auth,
+                    None,
+                    None,
+                    None,
+                )
+            }
+        };
 
         Ok(Self {
             protocol_type,
@@ -648,26 +666,41 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
     };
 
     // Launch mode is determined from the raw `SidecarLaunch` first. In launch
-    // mode the host derives the endpoint, so the configured value is not read
-    // at all: its syntax and even its registry type are ignored.
+    // mode the host derives the endpoint and mints its own material, so none of
+    // the six transport values is read at all: their syntax and even their
+    // registry type are ignored.
     let sidecar_launch = read(REGISTRY_SIDECAR_LAUNCH)?;
     let launch_on = sidecar_launch
         .as_deref()
         .is_some_and(|raw| !raw.trim().is_empty());
-    let transport_endpoint = if launch_on {
-        None
+    let (
+        transport_endpoint,
+        transport_idle_timeout,
+        tls_cert,
+        tls_key,
+        tls_server_name,
+        token_file,
+    ) = if launch_on {
+        (None, None, None, None, None, None)
     } else {
-        read(REGISTRY_TRANSPORT_ENDPOINT)?
+        (
+            read(REGISTRY_TRANSPORT_ENDPOINT)?,
+            read(REGISTRY_TRANSPORT_IDLE_TIMEOUT)?,
+            read(REGISTRY_TRANSPORT_TLS_CERT)?,
+            read(REGISTRY_TRANSPORT_TLS_KEY)?,
+            read(REGISTRY_TRANSPORT_TLS_SERVER_NAME)?,
+            read(REGISTRY_TRANSPORT_TOKEN_FILE)?,
+        )
     };
 
     Ok(RegistryValues {
         protocol_type: read(REGISTRY_PROTOCOL_TYPE)?,
         transport_endpoint,
-        transport_idle_timeout: read(REGISTRY_TRANSPORT_IDLE_TIMEOUT)?,
-        tls_cert: read(REGISTRY_TRANSPORT_TLS_CERT)?,
-        tls_key: read(REGISTRY_TRANSPORT_TLS_KEY)?,
-        tls_server_name: read(REGISTRY_TRANSPORT_TLS_SERVER_NAME)?,
-        token_file: read(REGISTRY_TRANSPORT_TOKEN_FILE)?,
+        transport_idle_timeout,
+        tls_cert,
+        tls_key,
+        tls_server_name,
+        token_file,
         setup_schema: read(REGISTRY_SETUP_SCHEMA)?,
         setup_provider: read(REGISTRY_SETUP_PROVIDER)?,
         sidecar_launch,
@@ -2099,7 +2132,7 @@ mod tests {
         }
 
         #[test]
-        fn launch_dial_clone_carries_the_minted_token_and_pin() {
+        fn launch_dial_plan_carries_the_minted_token_and_pin() {
             let loaded = load(&launch_key()).expect("load");
             let plan = loaded
                 .config
