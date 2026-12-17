@@ -14,7 +14,7 @@ public static class Money
         }
 
         string text = value.Trim();
-        long sign = 1;
+        Int128 sign = 1;
         if (text.StartsWith("-", StringComparison.Ordinal))
         {
             sign = -1;
@@ -27,19 +27,19 @@ public static class Money
         {
             throw new FormatException($"invalid decimal value {value}");
         }
-        long wholeValue = whole.Length == 0
+        Int128 wholeValue = whole.Length == 0
             ? 0
-            : long.Parse(whole, NumberStyles.Integer, CultureInfo.InvariantCulture);
+            : Int128.Parse(whole, NumberStyles.Integer, CultureInfo.InvariantCulture);
         string padded = fraction.PadRight(scale, '0');
-        long fractionValue = padded.Length == 0
+        Int128 fractionValue = padded.Length == 0
             ? 0
-            : long.Parse(padded, NumberStyles.Integer, CultureInfo.InvariantCulture);
-        long factor = 1;
+            : Int128.Parse(padded, NumberStyles.Integer, CultureInfo.InvariantCulture);
+        Int128 factor = 1;
         for (int index = 0; index < scale; index++)
         {
             factor = checked(factor * 10);
         }
-        long unscaled = checked(sign * (checked(wholeValue * factor) + fractionValue));
+        Int128 unscaled = checked(sign * (checked(wholeValue * factor) + fractionValue));
         return new DecimalValue(unscaled, scale);
     }
 }

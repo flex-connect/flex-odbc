@@ -7,7 +7,7 @@ use std::time::Duration;
 use flex_odbc_proto::{AttributeResponse, OperationStatus, request, response};
 
 use crate::odbc::attributes::{AttributeValue, value_width};
-use crate::odbc::diag::DiagSink;
+use crate::odbc::diag::{DiagRecord, DiagSink};
 use crate::odbc::handles::{self, HandleObject};
 use crate::odbc::*;
 
@@ -249,7 +249,10 @@ pub(super) fn handle_attribute_reply(diags: &DiagSink, reply: &AttributeResponse
             } else {
                 reply.sql_state.as_str()
             };
-            diags.push(state, 0, reply.error_message.clone());
+            diags.push_reply(
+                &reply.diagnostics,
+                DiagRecord::new(state, 0, reply.error_message.clone()),
+            );
             SQL_SUCCESS_WITH_INFO
         }
         OperationStatus::NoData => SQL_NO_DATA,
@@ -276,7 +279,11 @@ fn attribute_error(diags: &DiagSink, reply: &AttributeResponse) -> SQLRETURN {
     } else {
         reply.error_message.as_str()
     };
-    diags.set(state, 0, message);
+    diags.set_reply(
+        &reply.diagnostics,
+        DiagRecord::new(state, 0, message),
+        SQL_ERROR,
+    );
     SQL_ERROR
 }
 

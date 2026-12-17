@@ -13,7 +13,7 @@
 //! an ODBC-reserved value ODBC 3.5 does not define is `HY096`, and an
 //! unsupported driver-specific value is `HYC00`.
 
-use flex_odbc_proto::{GetInfoRequest, get_info_response, request, response};
+use flex_odbc_proto::{Diagnostic, GetInfoRequest, get_info_response, request, response};
 
 use crate::error::IpcError;
 use crate::odbc::handles::{self, Connection};
@@ -87,7 +87,11 @@ pub enum InfoError {
     /// The connection's environment is unavailable (`08001`).
     NoEnvironment,
     /// The sidecar answered with a failure record.
-    Sidecar { state: String, message: String },
+    Sidecar {
+        state: String,
+        message: String,
+        diagnostics: Vec<Diagnostic>,
+    },
     /// The sidecar's reply did not carry the value shape the InfoType needs
     /// (`HY000`).
     Malformed,
@@ -658,6 +662,7 @@ fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoE
         Ok(response::Body::GetInfo(reply)) => Err(InfoError::Sidecar {
             state: reply.sql_state,
             message: reply.error_message,
+            diagnostics: reply.diagnostics,
         }),
         Ok(_) => Err(InfoError::Malformed),
         Err(error) => Err(InfoError::Transport(error)),

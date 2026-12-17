@@ -13,7 +13,37 @@ const SQL_DIAG_NUMBER: SQLSMALLINT = 2;
 const SQL_DIAG_SQLSTATE: SQLSMALLINT = 4;
 const SQL_DIAG_NATIVE: SQLSMALLINT = 5;
 const SQL_DIAG_MESSAGE_TEXT: SQLSMALLINT = 6;
+const SQL_DIAG_CLASS_ORIGIN: SQLSMALLINT = 8;
+const SQL_DIAG_COLUMN_NUMBER: SQLSMALLINT = -1247;
+const SQL_DIAG_ROW_NUMBER: SQLSMALLINT = -1248;
 const SQL_DIAG_CURSOR_ROW_COUNT: SQLSMALLINT = -1249;
+const SQL_NO_ROW_NUMBER: SQLLEN = -1;
+const SQL_NO_COLUMN_NUMBER: SQLINTEGER = -1;
+
+/// The document ODBC 3.0 names as the class origin when the sidecar does not
+/// supply one: class `IM` is `ODBC 3.0` and every other class is `ISO 9075`,
+/// including the `01S`/`07S`/`08S`/`21S`/`25S`/`42S` subclasses (their class
+/// portion is an Open Group/ISO class). Class `HY` (which covers `HYTxx`) is
+/// retained as `ODBC 3.0`; the reference is ambiguous there and the value is a
+/// documented deviation.
+fn default_class_origin(sql_state: &str) -> &'static str {
+    let bytes = sql_state.as_bytes();
+    let class = &bytes[..2.min(bytes.len())];
+    if class == b"IM" || class == b"HY" {
+        "ODBC 3.0"
+    } else {
+        "ISO 9075"
+    }
+}
+
+/// The record's class origin, or the derived one when the sidecar left it
+/// empty.
+fn class_origin(record: &crate::odbc::diag::DiagRecord) -> &str {
+    record
+        .class_origin
+        .as_deref()
+        .unwrap_or_else(|| default_class_origin(record.state_str()))
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLGetDiagRec(
@@ -210,6 +240,37 @@ pub unsafe extern "system" fn SQLGetDiagField(
                                     string_length,
                                 )
                             }
+                            SQL_DIAG_CLASS_ORIGIN => {
+                                let origin = encode_ansi(class_origin(record));
+                                write_bytes(
+                                    diag_info.cast::<SQLCHAR>(),
+                                    buffer_length,
+                                    &origin,
+                                    string_length,
+                                )
+                            }
+                            SQL_DIAG_ROW_NUMBER => {
+                                let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
+                                    return SQL_ERROR;
+                                };
+                                *row = if record.row_number == 0 {
+                                    SQL_NO_ROW_NUMBER
+                                } else {
+                                    SQLLEN::try_from(record.row_number).unwrap_or(SQL_NO_ROW_NUMBER)
+                                };
+                                SQL_SUCCESS
+                            }
+                            SQL_DIAG_COLUMN_NUMBER => {
+                                let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                                    return SQL_ERROR;
+                                };
+                                *column = if record.column_number == 0 {
+                                    SQL_NO_COLUMN_NUMBER
+                                } else {
+                                    record.column_number
+                                };
+                                SQL_SUCCESS
+                            }
                             _ => SQL_ERROR,
                         }
                     }
@@ -302,6 +363,34 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
                                 &record.message,
                                 string_length,
                             ),
+                            SQL_DIAG_CLASS_ORIGIN => write_wide_output_string_bytes(
+                                diag_info.cast::<SQLWCHAR>(),
+                                buffer_length,
+                                class_origin(record),
+                                string_length,
+                            ),
+                            SQL_DIAG_ROW_NUMBER => {
+                                let Some(row) = diag_info.cast::<SQLLEN>().as_mut() else {
+                                    return SQL_ERROR;
+                                };
+                                *row = if record.row_number == 0 {
+                                    SQL_NO_ROW_NUMBER
+                                } else {
+                                    SQLLEN::try_from(record.row_number).unwrap_or(SQL_NO_ROW_NUMBER)
+                                };
+                                SQL_SUCCESS
+                            }
+                            SQL_DIAG_COLUMN_NUMBER => {
+                                let Some(column) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                                    return SQL_ERROR;
+                                };
+                                *column = if record.column_number == 0 {
+                                    SQL_NO_COLUMN_NUMBER
+                                } else {
+                                    record.column_number
+                                };
+                                SQL_SUCCESS
+                            }
                             _ => SQL_ERROR,
                         }
                     }
@@ -587,6 +676,162 @@ mod tests {
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id)),
             SQL_SUCCESS
         );
+    }
+
+    #[test]
+    fn class_origin_defaults_follow_the_sqlstate_class() {
+        assert_eq!(default_class_origin("IM001"), "ODBC 3.0");
+        // Class HY, including the HYTxx subclasses, is retained as ODBC 3.0
+        // (documented deviation).
+        assert_eq!(default_class_origin("HY000"), "ODBC 3.0");
+        assert_eq!(default_class_origin("HYT00"), "ODBC 3.0");
+        // The ODBC subclasses belong to an ISO class, so the class origin is
+        // ISO 9075.
+        assert_eq!(default_class_origin("01S02"), "ISO 9075");
+        assert_eq!(default_class_origin("42S02"), "ISO 9075");
+        assert_eq!(default_class_origin("22003"), "ISO 9075");
+        assert_eq!(default_class_origin("01004"), "ISO 9075");
+    }
+
+    #[test]
+    fn class_origin_uses_an_explicit_record_value() {
+        use crate::odbc::diag::DiagRecord;
+
+        let mut explicit = DiagRecord::new("22003", 0, "explicit");
+        explicit.class_origin = Some("custom".to_owned());
+        assert_eq!(class_origin(&explicit), "custom");
+        let derived = DiagRecord::new("22003", 0, "derived");
+        assert_eq!(class_origin(&derived), "ISO 9075");
+    }
+
+    #[test]
+    fn diag_field_reads_row_column_and_class_origin() {
+        use crate::odbc::diag::DiagRecord;
+        use flex_odbc_proto::Diagnostic;
+
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env);
+        let env_object = handles::get_env(env).expect("env");
+        env_object.diags.set_reply(
+            &[Diagnostic {
+                sql_state: "22003".to_owned(),
+                native_error: 208,
+                message: "numeric value out of range".to_owned(),
+                row_number: 3,
+                column_number: 2,
+                class_origin: String::new(),
+            }],
+            DiagRecord::new("HY000", 0, "fallback"),
+            SQL_SUCCESS_WITH_INFO,
+        );
+
+        let mut row: SQLLEN = 0;
+        let mut column: SQLINTEGER = 0;
+        let mut origin = [0u8; 16];
+        let mut length: SQLSMALLINT = 0;
+        // SAFETY: each buffer is sized for the field it receives and the
+        // handle is live.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_ROW_NUMBER,
+                    (&mut row as *mut SQLLEN).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_COLUMN_NUMBER,
+                    (&mut column as *mut SQLINTEGER).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_CLASS_ORIGIN,
+                    origin.as_mut_ptr().cast(),
+                    origin.len() as SQLSMALLINT,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+        }
+        assert_eq!(row, 3);
+        assert_eq!(column, 2);
+        assert_eq!(length as usize, "ISO 9075".len());
+        assert_eq!(&origin[..length as usize], b"ISO 9075");
+
+        // A record with no association reports the SQL_NO_* sentinels, and an
+        // explicit class origin is passed through.
+        env_object.diags.set_reply(
+            &[Diagnostic {
+                sql_state: "HY000".to_owned(),
+                native_error: 0,
+                message: "failure".to_owned(),
+                row_number: 0,
+                column_number: 0,
+                class_origin: "ISO 9075".to_owned(),
+            }],
+            DiagRecord::new("HY000", 0, "fallback"),
+            SQL_ERROR,
+        );
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_ROW_NUMBER,
+                    (&mut row as *mut SQLLEN).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_COLUMN_NUMBER,
+                    (&mut column as *mut SQLINTEGER).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_CLASS_ORIGIN,
+                    origin.as_mut_ptr().cast(),
+                    origin.len() as SQLSMALLINT,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+        }
+        assert_eq!(row, SQL_NO_ROW_NUMBER);
+        assert_eq!(column, SQL_NO_COLUMN_NUMBER);
+        assert_eq!(&origin[..length as usize], b"ISO 9075");
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
     }
 
     #[test]

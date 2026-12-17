@@ -498,7 +498,16 @@ impl Backend for CsvBackend {
             return starter_gap("SQLFetch without an open cursor");
         };
         if bookmark != 0 && bookmark > cursor.row_count() as u64 {
-            return ResponseFactory::failure("HY111", "invalid bookmark value");
+            // The native error mirrors the SQLSTATE's numeric part, and the
+            // record names the row the invalid bookmark targeted.
+            return ResponseFactory::failure_with_record(
+                "HY111",
+                "invalid bookmark value",
+                111,
+                bookmark as i64,
+                0,
+                "",
+            );
         }
         let total = cursor.row_count() as u64;
         let page = if bookmark != 0 {
@@ -801,6 +810,7 @@ mod tests {
             value::Kind::DecimalValue(flex_odbc_proto::DecimalValue {
                 unscaled: 500_000,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })
         );
         assert_eq!(cell_kind(&row[5]), value::Kind::Bit(true));
@@ -833,6 +843,7 @@ mod tests {
             value::Kind::DecimalValue(flex_odbc_proto::DecimalValue {
                 unscaled: 0,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })
         );
         assert_eq!(cell_kind(&row[5]), value::Kind::Bit(false));

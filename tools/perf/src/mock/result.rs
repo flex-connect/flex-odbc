@@ -5,14 +5,15 @@
 //! page at a time.
 
 use flex_odbc::odbc::convert::types::{
-    SQL_BIGINT, SQL_BIT, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER, SQL_TYPE_DATE,
-    SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WVARCHAR,
+    SQL_BIGINT, SQL_BIT, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER, SQL_LONGVARCHAR,
+    SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WVARCHAR,
 };
 use flex_odbc_proto::value;
 use flex_odbc_proto::{
     Cell, Column, DateValue, DecimalValue, Page, Result as ResultMeta, Row, TimeValue,
     TimestampValue, Value,
 };
+use prost::Message as _;
 
 /// The page size the host requests (`sdk/src/odbc/mod.rs`).
 pub const PAGE_SIZE: usize = 500;
@@ -29,6 +30,17 @@ pub const QUERY_SMALL: &str = "select n from perf_small";
 pub const QUERY_PAGES: &str = "select n from perf_pages";
 pub const QUERY_ROW: &str = "select n from perf_row";
 pub const QUERY_SCAN: &str = "select n from perf_scan";
+
+/// The P9 LOB query: one `LONGVARCHAR` column of [`LOB_ROW_BYTES`] bytes per
+/// row, so a row-count-only page would exceed the 64 MiB transport bound.
+pub const QUERY_LOB: &str = "select lob from perf_lob";
+
+/// The bytes in one P9 LOB value.
+pub const LOB_ROW_BYTES: usize = 200_000;
+
+/// The rows the P9 LOB query serves; more than the 600 the spec requires, so
+/// a byte-bounded run streams several pages.
+pub const LOB_ROWS: usize = 1_000;
 
 /// The P15 mixed-type fact query: one 500-row page of fourteen columns, each
 /// read with a non-default conversion target.
@@ -62,7 +74,11 @@ fn decimal(unscaled: i64, scale: i32) -> Cell {
     Cell {
         null: false,
         value: Some(Value {
-            kind: Some(value::Kind::DecimalValue(DecimalValue { unscaled, scale })),
+            kind: Some(value::Kind::DecimalValue(DecimalValue {
+                unscaled,
+                scale,
+                unscaled_be: Vec::new(),
+            })),
         }),
     }
 }
@@ -185,6 +201,7 @@ pub fn result(query: &str) -> Option<ResultMeta> {
             column("active", SQL_BIT, 1, 0),
             column("rating", SQL_FLOAT, 53, 0),
         ],
+        QUERY_LOB => vec![column("lob", SQL_LONGVARCHAR, LOB_ROW_BYTES as u64, 0)],
         QUERY_ROW | QUERY_SCAN => vec![
             column("varchar_col", SQL_VARCHAR, 32, 0),
             column("wvarchar_col", SQL_WVARCHAR, 32, 0),
@@ -226,6 +243,7 @@ pub fn row_count(query: &str, scan_rows: usize) -> Option<u64> {
         QUERY_CUSTOMERS_SMALL | QUERY_CUSTOMERS_ROW => Some(6),
         QUERY_SCAN => Some(scan_rows as u64),
         QUERY_CONVERT => Some(PAGE_SIZE as u64),
+        QUERY_LOB => Some(LOB_ROWS as u64),
         _ => None,
     }
 }
@@ -326,6 +344,19 @@ fn convert_row(index: u64) -> Option<Vec<Cell>> {
     ])
 }
 
+/// The deterministic ASCII text of one P9 LOB value: exactly
+/// [`LOB_ROW_BYTES`] bytes, prefixed with the row number.
+fn lob_text(index: u64) -> String {
+    const CHUNK: &[u8] = b"flex-odbc-perf-lob-0123456789-";
+    let mut text = format!("row-{index}:");
+    while text.len() < LOB_ROW_BYTES {
+        let take = (LOB_ROW_BYTES - text.len()).min(CHUNK.len());
+        let chunk = std::str::from_utf8(&CHUNK[..take]).expect("an ASCII chunk");
+        text.push_str(chunk);
+    }
+    text
+}
+
 /// One 1-based row of a known query.
 pub fn row(query: &str, index: u64) -> Option<Row> {
     let query = query.trim().to_lowercase();
@@ -334,6 +365,12 @@ pub fn row(query: &str, index: u64) -> Option<Row> {
         QUERY_CUSTOMERS_SMALL => vec![integer(index as i64)],
         QUERY_CUSTOMERS_ROW => customer_row(index)?,
         QUERY_CONVERT => convert_row(index)?,
+        QUERY_LOB => {
+            if index == 0 || index > LOB_ROWS as u64 {
+                return None;
+            }
+            vec![text(&lob_text(index))]
+        }
         QUERY_ROW | QUERY_SCAN => {
             let i = index;
             vec![
@@ -360,16 +397,16 @@ pub fn row(query: &str, index: u64) -> Option<Row> {
     Some(Row { cells, bookmark: 0 })
 }
 
-/// Page `page_index` (1-based) of a known query with `page_size` rows per page.
-/// A page past the end is an empty page with `has_more: false`.
+/// Page `page_index` (1-based) of a known query with `page_size` rows per page,
+/// without a byte bound. A page past the end is an empty page with
+/// `has_more: false`.
 pub fn page(query: &str, page_index: u64, page_size: usize, scan_rows: usize) -> Option<Page> {
-    let total = row_count(query, scan_rows)?;
     let page_size = page_size.max(1) as u64;
     let start = page_index
         .saturating_sub(1)
         .saturating_mul(page_size)
         .saturating_add(1);
-    if page_index == 0 || start > total {
+    if page_index == 0 {
         return Some(Page {
             rows: Vec::new(),
             has_more: false,
@@ -377,17 +414,96 @@ pub fn page(query: &str, page_index: u64, page_size: usize, scan_rows: usize) ->
             row_count: 0,
         });
     }
-    let end = (start + page_size - 1).min(total);
-    let mut rows = Vec::with_capacity((end - start + 1) as usize);
-    for index in start..=end {
-        rows.push(row(query, index).expect("a known query row"));
+    Some(page_at(query, start, page_size as usize, 0, scan_rows)?.0)
+}
+
+/// The number of bytes a varint needs.
+fn varint_len(value: u64) -> usize {
+    let mut value = value;
+    let mut len = 1;
+    while value >= 0x80 {
+        value >>= 7;
+        len += 1;
     }
-    Some(Page {
-        rows,
-        has_more: end < total,
-        first_row: start,
-        row_count: end - start + 1,
-    })
+    len
+}
+
+/// The encoded length of a `Page` carrying `row_lens`, without building it.
+///
+/// Repeated message fields cost a one-byte tag, the length varint, and the
+/// row; proto3 omits zero-valued scalars.
+fn page_len(row_lens: &[usize], has_more: bool, first_row: u64, row_count: u64) -> usize {
+    let mut len = 0;
+    for &row in row_lens {
+        len += 1 + varint_len(row as u64) + row;
+    }
+    if has_more {
+        len += 2;
+    }
+    if first_row != 0 {
+        len += 1 + varint_len(first_row);
+    }
+    if row_count != 0 {
+        len += 1 + varint_len(row_count);
+    }
+    len
+}
+
+/// One page of a known query starting at the 1-based `start_row`, stopping at
+/// `page_size` rows or the encoded `Page` length, whichever comes first.
+///
+/// At least one row is taken when the source has one, so a row larger than
+/// `max_bytes` becomes a one-row page. `max_bytes = 0` disables the byte stop.
+/// Returns the page and the next unconsumed 1-based row.
+pub fn page_at(
+    query: &str,
+    start_row: u64,
+    page_size: usize,
+    max_bytes: u32,
+    scan_rows: usize,
+) -> Option<(Page, u64)> {
+    let total = row_count(query, scan_rows)?;
+    let start = start_row.max(1);
+    if start > total {
+        return Some((
+            Page {
+                rows: Vec::new(),
+                has_more: false,
+                first_row: start,
+                row_count: 0,
+            },
+            start,
+        ));
+    }
+    let page_size = page_size.max(1) as u64;
+    let end = start.saturating_add(page_size - 1).min(total);
+    let budget = max_bytes as usize;
+    let mut rows = Vec::with_capacity((end - start + 1) as usize);
+    let mut row_lens = Vec::with_capacity((end - start + 1) as usize);
+    let mut next = start;
+    for index in start..=end {
+        let row = row(query, index).expect("a known query row");
+        row_lens.push(row.encoded_len());
+        let has_more = index < total;
+        if budget != 0
+            && page_len(&row_lens, has_more, start, row_lens.len() as u64) > budget
+            && !rows.is_empty()
+        {
+            row_lens.pop();
+            break;
+        }
+        rows.push(row);
+        next = index + 1;
+    }
+    Some((
+        Page {
+            rows,
+            has_more: next <= total,
+            first_row: start,
+            row_count: next - start,
+        },
+        next,
+    ))
 }
 
 /// The five-column `SQLTables` catalog and its single-row page.
@@ -844,6 +960,85 @@ mod tests {
                 other => panic!("row {index} column {column} is not text: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn lob_result_shape() {
+        let meta = result(QUERY_LOB).expect("the LOB result");
+        assert_eq!(meta.columns.len(), 1);
+        let column = &meta.columns[0];
+        assert_eq!(
+            (
+                column.name.as_str(),
+                column.type_code,
+                column.column_size,
+                column.decimal_digits,
+            ),
+            ("lob", i32::from(SQL_LONGVARCHAR), LOB_ROW_BYTES as u64, 0)
+        );
+        assert_eq!(row_count(QUERY_LOB, 0), Some(LOB_ROWS as u64));
+
+        let first = row(QUERY_LOB, 1).expect("LOB row 1");
+        match kind(&first, 0) {
+            value::Kind::Text(text) => {
+                assert_eq!(text.len(), LOB_ROW_BYTES, "row 1 value length");
+                assert!(text.starts_with("row-1:"), "row 1 prefix");
+            }
+            other => panic!("lob is not text: {other:?}"),
+        }
+        let last = row(QUERY_LOB, LOB_ROWS as u64).expect("the last LOB row");
+        match kind(&last, 0) {
+            value::Kind::Text(text) => {
+                assert_eq!(text.len(), LOB_ROW_BYTES, "last row value length");
+                assert!(
+                    text.starts_with(&format!("row-{LOB_ROWS}:")),
+                    "last row prefix"
+                );
+            }
+            other => panic!("lob is not text: {other:?}"),
+        }
+        assert!(row(QUERY_LOB, 0).is_none());
+        assert!(row(QUERY_LOB, LOB_ROWS as u64 + 1).is_none());
+    }
+
+    #[test]
+    fn a_byte_bound_stops_a_page_before_the_row_count() {
+        let budget = 4_194_304;
+        let (page, next) = page_at(QUERY_LOB, 1, PAGE_SIZE, budget, 0).expect("LOB page 1");
+        assert_eq!(page.rows.len(), 20, "twenty 200 KB rows fit the budget");
+        assert!(page.has_more);
+        assert_eq!((page.first_row, page.row_count), (1, 20));
+        assert_eq!(next, 21);
+        assert!(page.encoded_len() <= budget as usize);
+
+        let (second, next) = page_at(QUERY_LOB, next, PAGE_SIZE, budget, 0).expect("LOB page 2");
+        assert_eq!(
+            second.first_row, 21,
+            "the next page starts where the last stopped"
+        );
+        assert_eq!(second.rows.len(), 20);
+        assert_eq!(next, 41);
+    }
+
+    #[test]
+    fn a_row_larger_than_the_budget_is_a_one_row_page() {
+        let (page, next) = page_at(QUERY_LOB, 1, PAGE_SIZE, 1_000, 0).expect("LOB page");
+        assert_eq!(page.rows.len(), 1);
+        assert!(page.has_more);
+        assert_eq!((page.first_row, page.row_count), (1, 1));
+        assert_eq!(next, 2);
+    }
+
+    #[test]
+    fn max_bytes_zero_disables_the_byte_stop() {
+        let (page, next) = page_at(QUERY_LOB, 1, 4, 0, 0).expect("LOB page");
+        assert_eq!(page.rows.len(), 4);
+        assert!(page.has_more);
+        assert_eq!(next, 5);
+        let (page, next) = page_at(QUERY_LOB, LOB_ROWS as u64, 4, 0, 0).expect("last page");
+        assert_eq!(page.rows.len(), 1);
+        assert!(!page.has_more);
+        assert_eq!(next, LOB_ROWS as u64 + 1);
     }
 
     #[test]

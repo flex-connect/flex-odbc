@@ -444,7 +444,11 @@ fn connect_forwarded_with_deadline(
             Ok(response::Body::AuthConfig(reply)) => {
                 if !reply.success {
                     let (state, message) = auth::auth_config_failure(&reply);
-                    dbc.diags.set(state, 0, message);
+                    dbc.diags.set_reply(
+                        &reply.diagnostics,
+                        crate::odbc::diag::DiagRecord::new(state, 0, message),
+                        SQL_ERROR,
+                    );
                     return SQL_ERROR;
                 }
                 // An empty methods list means no auth configuration; the
@@ -1099,6 +1103,7 @@ mod tests {
                             supports_bookmarks: false,
                             supports_set_pos: false,
                             supports_enumeration: false,
+                            supports_wide_decimal: false,
                             unimplemented_functions: Vec::new(),
                         })
                     }

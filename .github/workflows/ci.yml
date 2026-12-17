@@ -233,6 +233,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -256,6 +258,11 @@ jobs:
 
       - name: Proto contract tests
         run: cargo test -p flex-odbc-proto -- --test-threads=1
+
+      - name: Proto schema compatibility guard
+        env:
+          PROTO_COMPAT_BASE: origin/main
+        run: cargo test -p flex-odbc-proto --test schema_compat -- --test-threads=1
 
   client-simulator:
     name: E2E tests

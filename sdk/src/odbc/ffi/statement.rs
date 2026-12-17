@@ -37,6 +37,7 @@ use crate::odbc::result_set::{
 use crate::odbc::sql_normalize::mappings;
 use crate::odbc::*;
 use crate::platform::{decode_ansi, encode_ansi};
+use prost::Message as _;
 
 use super::common::{
     guard_with_handle, handle_attribute_reply, handle_operation, handle_operation_ref,
@@ -191,6 +192,21 @@ fn static_cursor_requested(env: &handles::Environment, stmt: &handles::Statement
     stmt.attributes.cursor_type() == CursorType::Static && env.supports_static_cursor()
 }
 
+/// The encoded length of a page-carrying request with no parameters.
+///
+/// The parameter budget subtracts this skeleton so the query text and fixed
+/// fields leave room inside the transport's message bound. `request_id` 0 is
+/// the smallest possible envelope; the final encoded-length check before
+/// enqueue is authoritative for the actual id.
+fn parameter_reserve(body: request::Body) -> usize {
+    let request = flex_odbc_proto::Request {
+        protocol_version: crate::ipc::PROTOCOL_VERSION,
+        request_id: 0,
+        body: Some(body),
+    };
+    request.encoded_len()
+}
+
 /// Install the execute reply's result set, recording the cursor type that was
 /// snapshotted for this cursor. A malformed static page or a column nullability
 /// outside `SQL_NO_NULLS`/`SQL_NULLABLE`/`SQL_NULLABLE_UNKNOWN` is `HY000`; in
@@ -322,9 +338,28 @@ fn exec_direct(
         return SQL_NEED_DATA;
     }
 
+    // Reserve the envelope and query text in the parameter budget so the
+    // assembled request fits the transport's message bound.
+    let reserve = parameter_reserve(request::Body::ExecDirect(ExecDirectRequest {
+        connection_id: dbc.connection_id(),
+        statement_id: statement_id as u64,
+        max_rows: stmt.page_rows(),
+        max_bytes: HOST_PAGE_BYTES,
+        query: query.clone(),
+        parameters: Vec::new(),
+        static_cursor: static_cursor_requested(&env, stmt),
+        row_limit: stmt.attributes.max_rows() as u64,
+    }));
+
     // SAFETY: SQLBindParameter requires the application buffers to remain
     // valid until the statement is executed.
-    let values = match unsafe { parameter::parameter_values(&bindings) } {
+    let values = match unsafe {
+        parameter::parameter_values_with_capabilities(
+            &bindings,
+            env.supports_wide_decimal(),
+            reserve,
+        )
+    } {
         Ok(values) => values,
         Err(error) => {
             stmt.diags.set(error.sql_state, 0, error.message);
@@ -393,7 +428,8 @@ fn run_exec_direct(
                 connection_id,
                 statement_id: statement_id as u64,
                 // The host drives bulk reads with a bounded page size.
-                max_rows: PAGE_SIZE,
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
                 query,
                 parameters,
                 static_cursor,
@@ -980,9 +1016,27 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             return SQL_NEED_DATA;
         }
 
+        // The execute request carries no query text; reserve the envelope and
+        // fixed fields in the parameter budget.
+        let reserve = parameter_reserve(request::Body::Execute(ExecuteRequest {
+            connection_id: dbc.connection_id(),
+            statement_id: stmt_id as u64,
+            max_rows: stmt.page_rows(),
+            max_bytes: HOST_PAGE_BYTES,
+            parameters: Vec::new(),
+            static_cursor: static_cursor_requested(&env, &stmt),
+            row_limit: stmt.attributes.max_rows() as u64,
+        }));
+
         // SAFETY: SQLBindParameter requires the application buffers to remain
         // valid until the statement is executed.
-        let values = match unsafe { parameter::parameter_values(&bindings) } {
+        let values = match unsafe {
+            parameter::parameter_values_with_capabilities(
+                &bindings,
+                env.supports_wide_decimal(),
+                reserve,
+            )
+        } {
             Ok(values) => values,
             Err(error) => {
                 stmt.diags.set(error.sql_state, 0, error.message);
@@ -1045,7 +1099,8 @@ fn run_execute(
                 connection_id,
                 statement_id: statement_id as u64,
                 // The host drives bulk reads with a bounded page size.
-                max_rows: PAGE_SIZE,
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
                 parameters,
                 static_cursor,
                 row_limit: row_limit as u64,
@@ -1225,10 +1280,45 @@ fn finish_data_at_execution(
     state: handles::DataAtExecutionState,
 ) -> SQLRETURN {
     let assembled = state.assembled_values();
+    let env = handles::get_env(dbc.env);
+    let wide_decimal = env.as_ref().is_some_and(|env| env.supports_wide_decimal());
+    let static_cursor = env
+        .as_ref()
+        .is_some_and(|env| static_cursor_requested(env, stmt));
+    let reserve = match &state.target {
+        handles::DataAtExecutionTarget::Direct(query) => {
+            parameter_reserve(request::Body::ExecDirect(ExecDirectRequest {
+                connection_id: dbc.connection_id(),
+                statement_id: statement_id as u64,
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
+                query: query.clone(),
+                parameters: Vec::new(),
+                static_cursor,
+                row_limit: stmt.attributes.max_rows() as u64,
+            }))
+        }
+        handles::DataAtExecutionTarget::Prepared => {
+            parameter_reserve(request::Body::Execute(ExecuteRequest {
+                connection_id: dbc.connection_id(),
+                statement_id: statement_id as u64,
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
+                parameters: Vec::new(),
+                static_cursor,
+                row_limit: stmt.attributes.max_rows() as u64,
+            }))
+        }
+    };
     // SAFETY: the state machine validated each chunk and the binding contract
     // keeps the remaining application buffers valid until execution completes.
     let values = match unsafe {
-        parameter::parameter_values_with_data_at_execution(&state.bindings, Some(&assembled))
+        parameter::parameter_values_with_data_at_execution(
+            &state.bindings,
+            Some(&assembled),
+            wide_decimal,
+            reserve,
+        )
     } {
         Ok(values) => values,
         Err(error) => {
@@ -1494,7 +1584,8 @@ pub unsafe extern "system" fn SQLPutData(
 /// prepared but not executed, or whose cursor was closed) is host-local
 /// `SQL_NO_DATA` with no request: the reference has no SQLSTATE for those
 /// states and the capture is the oracle. Otherwise the request carries
-/// `max_rows = PAGE_SIZE` under the query deadline. A result-set reply replaces
+/// `max_rows = page_rows()` and a `HOST_PAGE_BYTES` budget under the query
+/// deadline. A result-set reply replaces
 /// the current result and IRD exactly like an execute, discarding the previous
 /// result and its read state; a row-count-only reply clears both and caches its
 /// count; `NO_DATA` clears both and returns `SQL_NO_DATA`. A sidecar rejection
@@ -1523,7 +1614,8 @@ fn more_results(
             request::Body::MoreResults(MoreResultsRequest {
                 connection_id,
                 statement_id: statement_id as u64,
-                max_rows: PAGE_SIZE,
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
             })
         },
         query_deadline,
@@ -2046,7 +2138,11 @@ pub unsafe extern "system" fn SQLDescribeParam(
                 } else {
                     reply.error_message.as_str()
                 };
-                stmt.diags.set(state, 0, message);
+                stmt.diags.set_reply(
+                    &reply.diagnostics,
+                    crate::odbc::diag::DiagRecord::new(state, 0, message),
+                    SQL_ERROR,
+                );
                 return SQL_ERROR;
             }
             Ok(_) => {
@@ -3042,7 +3138,8 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
                         connection_id,
                         statement_id: stmt_id as u64,
                         // The host drives bulk reads with a bounded page size.
-                        max_rows: PAGE_SIZE,
+                        max_rows: stmt.page_rows(),
+                        max_bytes: HOST_PAGE_BYTES,
                         start_row: next_start_row,
                         bookmark: 0,
                         bookmark_offset: 0,
@@ -3597,7 +3694,8 @@ unsafe fn fetch_static(
                     request::Body::Fetch(FetchRequest {
                         connection_id,
                         statement_id: stmt_id as u64,
-                        max_rows: PAGE_SIZE,
+                        max_rows: stmt.page_rows(),
+                        max_bytes: HOST_PAGE_BYTES,
                         start_row,
                         bookmark,
                         bookmark_offset,
@@ -4711,7 +4809,12 @@ unsafe fn tables(
     match env.request_with_refresh(
         &dbc,
         |connection_id| {
-            request::Body::GetTables(filters.request(connection_id, stmt_id as u64, PAGE_SIZE))
+            request::Body::GetTables(filters.request(
+                connection_id,
+                stmt_id as u64,
+                stmt.page_rows(),
+                HOST_PAGE_BYTES,
+            ))
         },
         dbc.attributes.connection_timeout(),
     ) {
@@ -4917,7 +5020,12 @@ unsafe fn columns(
     match env.request_with_refresh(
         &dbc,
         |connection_id| {
-            request::Body::GetColumns(filters.request(connection_id, stmt_id as u64, PAGE_SIZE))
+            request::Body::GetColumns(filters.request(
+                connection_id,
+                stmt_id as u64,
+                stmt.page_rows(),
+                HOST_PAGE_BYTES,
+            ))
         },
         dbc.attributes.connection_timeout(),
     ) {
@@ -5161,7 +5269,12 @@ unsafe fn primary_keys(
     match env.request_with_refresh(
         &dbc,
         |connection_id| {
-            request::Body::GetPrimaryKeys(filters.request(connection_id, stmt_id as u64, PAGE_SIZE))
+            request::Body::GetPrimaryKeys(filters.request(
+                connection_id,
+                stmt_id as u64,
+                stmt.page_rows(),
+                HOST_PAGE_BYTES,
+            ))
         },
         dbc.attributes.connection_timeout(),
     ) {
@@ -5384,7 +5497,12 @@ unsafe fn statistics(
     match env.request_with_refresh(
         &dbc,
         |connection_id| {
-            request::Body::GetStatistics(filters.request(connection_id, stmt_id as u64, PAGE_SIZE))
+            request::Body::GetStatistics(filters.request(
+                connection_id,
+                stmt_id as u64,
+                stmt.page_rows(),
+                HOST_PAGE_BYTES,
+            ))
         },
         dbc.attributes.connection_timeout(),
     ) {
@@ -5637,7 +5755,8 @@ unsafe fn special_columns(
             request::Body::GetSpecialColumns(filters.request(
                 connection_id,
                 stmt_id as u64,
-                PAGE_SIZE,
+                stmt.page_rows(),
+                HOST_PAGE_BYTES,
             ))
         },
         dbc.attributes.connection_timeout(),
@@ -5871,7 +5990,12 @@ unsafe fn foreign_keys(
     match env.request_with_refresh(
         &dbc,
         |connection_id| {
-            request::Body::GetForeignKeys(filters.request(connection_id, stmt_id as u64, PAGE_SIZE))
+            request::Body::GetForeignKeys(filters.request(
+                connection_id,
+                stmt_id as u64,
+                stmt.page_rows(),
+                HOST_PAGE_BYTES,
+            ))
         },
         dbc.attributes.connection_timeout(),
     ) {
@@ -6094,7 +6218,12 @@ unsafe fn procedures(
     match env.request_with_refresh(
         &dbc,
         |connection_id| {
-            request::Body::GetProcedures(filters.request(connection_id, stmt_id as u64, PAGE_SIZE))
+            request::Body::GetProcedures(filters.request(
+                connection_id,
+                stmt_id as u64,
+                stmt.page_rows(),
+                HOST_PAGE_BYTES,
+            ))
         },
         dbc.attributes.connection_timeout(),
     ) {
@@ -6306,7 +6435,8 @@ unsafe fn table_privileges(
             request::Body::GetTablePrivileges(filters.request(
                 connection_id,
                 stmt_id as u64,
-                PAGE_SIZE,
+                stmt.page_rows(),
+                HOST_PAGE_BYTES,
             ))
         },
         dbc.attributes.connection_timeout(),
@@ -6547,7 +6677,8 @@ unsafe fn column_privileges(
             request::Body::GetColumnPrivileges(filters.request(
                 connection_id,
                 stmt_id as u64,
-                PAGE_SIZE,
+                stmt.page_rows(),
+                HOST_PAGE_BYTES,
             ))
         },
         dbc.attributes.connection_timeout(),
@@ -6772,7 +6903,8 @@ unsafe fn procedure_columns(
             request::Body::GetProcedureColumns(filters.request(
                 connection_id,
                 stmt_id as u64,
-                PAGE_SIZE,
+                stmt.page_rows(),
+                HOST_PAGE_BYTES,
             ))
         },
         dbc.attributes.connection_timeout(),
@@ -9342,7 +9474,12 @@ mod tests {
         // The final encoded-length check accepts the same total.
         let assembled = state.assembled_values();
         let values = unsafe {
-            parameter::parameter_values_with_data_at_execution(&state.bindings, Some(&assembled))
+            parameter::parameter_values_with_data_at_execution(
+                &state.bindings,
+                Some(&assembled),
+                false,
+                0,
+            )
         };
         assert!(
             values.is_ok(),

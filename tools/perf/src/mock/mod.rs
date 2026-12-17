@@ -7,6 +7,7 @@
 
 pub mod client;
 pub mod convert;
+pub mod lob;
 pub mod result;
 pub mod scan;
 pub mod server;
@@ -24,7 +25,7 @@ use crate::machine;
 use crate::report::{self, PhaseReport, PhaseSamples};
 
 /// Every mock phase name, in report order.
-pub const PHASES: [&str; 18] = [
+pub const PHASES: [&str; 20] = [
     "mock.env.handshake",
     "mock.connect",
     "mock.prepare",
@@ -43,6 +44,8 @@ pub const PHASES: [&str; 18] = [
     "mock.scan.getdata.page",
     "mock.scan.bindcol.call",
     "mock.scan.bindcol.page",
+    "mock.lob.getdata.page",
+    "mock.lob.getdata.call",
 ];
 
 /// The phase that scales a comparison to the baseline's machine speed.
@@ -142,6 +145,7 @@ pub fn run(options: &Options) -> Result<u8, String> {
             &connection_text,
             options.scan_rows,
         ));
+        samples.extend(lob::run(transport.as_ref(), &connection_text));
         samples
     })?;
     debug_assert_eq!(samples.len(), PHASES.len());

@@ -238,7 +238,7 @@ pub fn whole_digit_count(text: &str) -> usize {
     text.split('.').next().unwrap_or(text).chars().count()
 }
 
-fn render_decimal(unscaled: i64, scale: i32) -> Result<String, ConvertError> {
+fn render_decimal(unscaled: i128, scale: i32) -> Result<String, ConvertError> {
     if scale < 0 {
         return Err(ConvertError::protocol(
             "a decimal scale is negative".to_owned(),
@@ -477,6 +477,7 @@ mod tests {
                 kind: Some(value::Kind::DecimalValue(DecimalValue {
                     unscaled: 500_000,
                     scale: 2,
+                    unscaled_be: Vec::new(),
                 })),
             }),
         };

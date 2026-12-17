@@ -3,6 +3,8 @@ syntax = "proto3";
 // Reverse-DNS package for flexconnect.dev / github.com/flex-connect/flex-odbc.
 package dev.flexconnect.odbc;
 
+import "diagnostic.proto";
+
 // Language-specific options
 option java_package = "dev.flexconnect.odbc.proto";
 option java_multiple_files = true;
@@ -30,6 +32,7 @@ message DescribeParamResponse {
     string sql_state = 2;
     string error_message = 3;
     ParameterMetadata parameter = 4;
+    repeated Diagnostic diagnostics = 5;
 }
 
 // One parameter's SQL metadata, as a sidecar that parses parameter markers
@@ -73,6 +76,7 @@ message ExecuteRequest {
     bool static_cursor = 5;
     // SQL_ATTR_MAX_ROWS; 0 = unlimited. Bounds the static snapshot.
     uint64 row_limit = 6;
+    uint32 max_bytes = 7; // page byte budget; 0 = no limit
 }
 
 message ExecDirectRequest {
@@ -85,6 +89,7 @@ message ExecDirectRequest {
     bool static_cursor = 6;
     // SQL_ATTR_MAX_ROWS; 0 = unlimited. Bounds the static snapshot.
     uint64 row_limit = 7;
+    uint32 max_bytes = 8; // page byte budget; 0 = no limit
 }
 
 message FetchRequest {
@@ -97,6 +102,7 @@ message FetchRequest {
     // The sidecar positions at bookmark + bookmark_offset.
     uint64 bookmark = 5;
     int64 bookmark_offset = 6;
+    uint32 max_bytes = 7; // page byte budget; 0 = no limit
 }
 
 // SQLSetPos operation on a static snapshot (ADR 0010 decision 13). SQL_POSITION
@@ -152,6 +158,7 @@ message MoreResultsRequest {
     uint64 connection_id = 1;
     uint64 statement_id = 2;
     uint32 max_rows = 3; // page size; 0 asks the sidecar for its default
+    uint32 max_bytes = 4; // page byte budget; 0 = no limit
 }
 
 // SQLTables filters. Field presence is the ODBC null-pointer distinction: an
@@ -165,6 +172,7 @@ message GetTablesRequest {
     optional string table = 5;
     optional string table_type = 6;
     uint32 max_rows = 7; // page size; 0 asks the sidecar for its default
+    uint32 max_bytes = 8; // page byte budget; 0 = no limit
 }
 
 // SQLColumns filters. Field presence is the ODBC null-pointer distinction: an
@@ -178,6 +186,7 @@ message GetColumnsRequest {
     optional string table = 5;
     optional string column = 6;
     uint32 max_rows = 7; // page size; 0 asks the sidecar for its default
+    uint32 max_bytes = 8; // page byte budget; 0 = no limit
 }
 
 // SQLPrimaryKeys filters. Field presence is the ODBC null-pointer distinction
@@ -191,6 +200,7 @@ message GetPrimaryKeysRequest {
     optional string schema = 4;
     string table = 5;
     uint32 max_rows = 6; // page size; 0 asks the sidecar for its default
+    uint32 max_bytes = 7; // page byte budget; 0 = no limit
 }
 
 // SQLStatistics filters. Field presence is the ODBC null-pointer distinction
@@ -208,6 +218,7 @@ message GetStatisticsRequest {
     uint32 unique = 6;
     uint32 reserved_option = 7;
     uint32 max_rows = 8; // page size; 0 asks the sidecar for its default
+    uint32 max_bytes = 9; // page byte budget; 0 = no limit
 }
 
 // SQLSpecialColumns arguments. Field presence is the ODBC null-pointer
@@ -227,6 +238,7 @@ message GetSpecialColumnsRequest {
     uint32 scope = 7;
     uint32 nullable = 8;
     uint32 max_rows = 9; // page size; 0 asks the sidecar for its default
+    uint32 max_bytes = 10; // page byte budget; 0 = no limit
 }
 
 // SQLProcedures filters. Field presence is the ODBC null-pointer distinction:
@@ -242,6 +254,7 @@ message GetProceduresRequest {
     optional string schema = 4;
     optional string proc = 5;
     uint32 max_rows = 6; // page size; 0 asks the sidecar for its default
+    uint32 max_bytes = 7; // page byte budget; 0 = no limit
 }
 
 // SQLProcedureColumns filters. Field presence is the ODBC null-pointer
@@ -258,6 +271,7 @@ message GetProcedureColumnsRequest {
     optional string proc = 5;
     optional string column = 6;
     uint32 max_rows = 7; // page size; 0 asks the sidecar for its default
+    uint32 max_bytes = 8; // page byte budget; 0 = no limit
 }
 
 // SQLTablePrivileges filters. Field presence is the ODBC null-pointer
@@ -273,6 +287,7 @@ message GetTablePrivilegesRequest {
     optional string schema = 4;
     optional string table = 5;
     uint32 max_rows = 6; // page size; 0 asks the sidecar for its default
+    uint32 max_bytes = 7; // page byte budget; 0 = no limit
 }
 
 // SQLColumnPrivileges filters. Field presence is the ODBC null-pointer
@@ -289,6 +304,7 @@ message GetColumnPrivilegesRequest {
     optional string table = 5;
     optional string column = 6;
     uint32 max_rows = 7; // page size; 0 asks the sidecar for its default
+    uint32 max_bytes = 8; // page byte budget; 0 = no limit
 }
 
 // SQLForeignKeys filters. Field presence is the ODBC null-pointer distinction
@@ -305,4 +321,5 @@ message GetForeignKeysRequest {
     optional string fk_schema = 7;
     optional string fk_table = 8;
     uint32 max_rows = 9; // page size; 0 asks the sidecar for its default
+    uint32 max_bytes = 10; // page byte budget; 0 = no limit
 }

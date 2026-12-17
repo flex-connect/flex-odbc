@@ -117,10 +117,11 @@ impl SessionFactory for PerfFactory {
     }
 }
 
-/// One statement's active cursor: its query and next page.
+/// One statement's active cursor: its query and the 1-based row the next page
+/// starts at.
 struct Cursor {
     query: String,
-    next_page: u64,
+    next_row: u64,
 }
 
 /// Per-channel session state.
@@ -128,8 +129,9 @@ pub struct PerfSession {
     scan_rows: usize,
     mode: Mode,
     /// The `bench` cache: the result metadata and first page of a normalized
-    /// query at one page size, keyed by `(query.trim().to_lowercase(), page_size)`.
-    bench: HashMap<(String, usize), (flex_odbc_proto::Result, flex_odbc_proto::Page)>,
+    /// query at one page size and byte bound, keyed by
+    /// `(query.trim().to_lowercase(), page_size, max_bytes)`.
+    bench: HashMap<(String, usize, u32), (flex_odbc_proto::Result, flex_odbc_proto::Page, u64)>,
     /// Counts `bench` cache builds so a unit test can prove a repeated key
     /// clones instead of building again.
     #[cfg(test)]
@@ -275,20 +277,22 @@ impl PerfSession {
         &mut self,
         query: &str,
         page_size: usize,
-    ) -> (flex_odbc_proto::Result, flex_odbc_proto::Page) {
-        let key = (query.trim().to_lowercase(), page_size);
+        max_bytes: u32,
+    ) -> (flex_odbc_proto::Result, flex_odbc_proto::Page, u64) {
+        let key = (query.trim().to_lowercase(), page_size, max_bytes);
         if let Some(entry) = self.bench.get(&key) {
             return entry.clone();
         }
         let result = result::result(query).expect("a known query result");
-        let page =
-            result::page(query, 1, page_size, self.scan_rows).expect("page 1 of a known query");
+        let (page, next_row) = result::page_at(query, 1, page_size, max_bytes, self.scan_rows)
+            .expect("page 1 of a known query");
         #[cfg(test)]
         {
             self.bench_builds += 1;
         }
-        self.bench.insert(key, (result.clone(), page.clone()));
-        (result, page)
+        let entry = (result, page, next_row);
+        self.bench.insert(key, entry.clone());
+        entry
     }
 
     /// The result metadata the cache holds for a query, or the pure
@@ -296,7 +300,7 @@ impl PerfSession {
     /// the page size, so a prepare does not build a page.
     fn bench_result(&self, query: &str) -> Option<flex_odbc_proto::Result> {
         let normalized = query.trim().to_lowercase();
-        for ((cached, _), (result, _)) in &self.bench {
+        for ((cached, _, _), (result, _, _)) in &self.bench {
             if *cached == normalized {
                 return Some(result.clone());
             }
@@ -338,6 +342,7 @@ impl SessionHandler for PerfSession {
                         supports_bookmarks: false,
                         supports_set_pos: false,
                         supports_enumeration: false,
+                        supports_wide_decimal: false,
                         unimplemented_functions: Vec::new(),
                     }),
                 ),
@@ -415,6 +420,7 @@ impl SessionHandler for PerfSession {
                 connection_id,
                 statement_id,
                 max_rows,
+                max_bytes,
                 ..
             }) => {
                 if let Err((state, message)) = self.require_open(connection_id) {
@@ -428,13 +434,21 @@ impl SessionHandler for PerfSession {
                         connection_id,
                     );
                 };
-                self.first_page(request_id, connection_id, statement_id, &query, max_rows)
+                self.first_page(
+                    request_id,
+                    connection_id,
+                    statement_id,
+                    &query,
+                    max_rows,
+                    max_bytes,
+                )
             }
             request::Body::ExecDirect(ExecDirectRequest {
                 connection_id,
                 statement_id,
                 query,
                 max_rows,
+                max_bytes,
                 ..
             }) => {
                 if let Err((state, message)) = self.require_open(connection_id) {
@@ -443,12 +457,20 @@ impl SessionHandler for PerfSession {
                 if result::result(&query).is_none() {
                     return self.error(request_id, "42000", "unknown query", connection_id);
                 }
-                self.first_page(request_id, connection_id, statement_id, &query, max_rows)
+                self.first_page(
+                    request_id,
+                    connection_id,
+                    statement_id,
+                    &query,
+                    max_rows,
+                    max_bytes,
+                )
             }
             request::Body::Fetch(FetchRequest {
                 connection_id,
                 statement_id,
                 max_rows,
+                max_bytes,
                 ..
             }) => {
                 if let Err((state, message)) = self.require_open(connection_id) {
@@ -463,9 +485,15 @@ impl SessionHandler for PerfSession {
                     return self.error(request_id, "HY010", "no cursor", connection_id);
                 };
                 let page_size = Self::page_size(max_rows);
-                let page = result::page(&cursor.query, cursor.next_page, page_size, self.scan_rows)
-                    .expect("a known query page");
-                cursor.next_page += 1;
+                let (page, next_row) = result::page_at(
+                    &cursor.query,
+                    cursor.next_row,
+                    page_size,
+                    max_bytes,
+                    self.scan_rows,
+                )
+                .expect("a known query page");
+                cursor.next_row = next_row;
                 operation_reply(
                     request_id,
                     OperationStatus::Success,
@@ -515,6 +543,7 @@ impl SessionHandler for PerfSession {
                                 value: Some(flex_odbc_proto::get_info_response::Value::Text(
                                     "perf-mock".to_owned(),
                                 )),
+                                diagnostics: Vec::new(),
                             }),
                         ),
                         close: false,
@@ -528,6 +557,7 @@ impl SessionHandler for PerfSession {
                                 sql_state: "HYC00".to_owned(),
                                 error_message: "unsupported info type".to_owned(),
                                 value: None,
+                                diagnostics: Vec::new(),
                             }),
                         ),
                         close: false,
@@ -548,7 +578,7 @@ impl SessionHandler for PerfSession {
                     (connection_id, statement_id),
                     Cursor {
                         query: result::QUERY_ROW.to_owned(),
-                        next_page: 2,
+                        next_row: 2,
                     },
                 );
                 self.result_page(request_id, connection_id, result, page)
@@ -566,23 +596,25 @@ impl PerfSession {
         statement_id: u64,
         query: &str,
         max_rows: u32,
+        max_bytes: u32,
     ) -> SessionReply {
         let page_size = Self::page_size(max_rows);
-        let (result, page) = match self.mode {
+        let (result, page, next_row) = match self.mode {
             Mode::BenchFloor => return self.ok(request_id, connection_id),
-            Mode::Bench => self.bench_entry(query, page_size),
+            Mode::Bench => self.bench_entry(query, page_size, max_bytes),
             Mode::Ok => {
                 let result = result::result(query).expect("a known query result");
-                let page = result::page(query, 1, page_size, self.scan_rows)
-                    .expect("page 1 of a known query");
-                (result, page)
+                let (page, next_row) =
+                    result::page_at(query, 1, page_size, max_bytes, self.scan_rows)
+                        .expect("page 1 of a known query");
+                (result, page, next_row)
             }
         };
         self.cursors.insert(
             (connection_id, statement_id),
             Cursor {
                 query: query.to_owned(),
-                next_page: 2,
+                next_row,
             },
         );
         self.result_page(request_id, connection_id, result, page)

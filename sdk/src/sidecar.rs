@@ -15,9 +15,10 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use flex_odbc_proto::{
-    AllocEnvRequest, CancelRequest, GetInfoResponse, HelloRequest, OAuth2Auth, OperationResponse,
-    RefreshAuthRequest, Request, request, response,
+    AllocEnvRequest, CancelRequest, Diagnostic, GetInfoResponse, HelloRequest, OAuth2Auth,
+    OperationResponse, RefreshAuthRequest, Request, request, response,
 };
+use prost::Message as _;
 
 use crate::error::{IpcError, SidecarError};
 use crate::ipc::PROTOCOL_VERSION;
@@ -59,6 +60,9 @@ pub struct Sidecar {
     supports_set_pos: AtomicBool,
     /// Whether the sidecar can answer `EnumerateRequest` (ADR 0019).
     supports_enumeration: AtomicBool,
+    /// Whether the sidecar reads and writes `DecimalValue.unscaled_be` (the
+    /// DECIMAL(38) capability).
+    supports_wide_decimal: AtomicBool,
     /// ODBC functions the sidecar advertised as unimplemented (ADR 0015).
     unimplemented_functions: Mutex<Vec<String>>,
 }
@@ -94,6 +98,7 @@ impl Sidecar {
             supports_output_parameters: AtomicBool::new(false),
             supports_set_pos: AtomicBool::new(false),
             supports_enumeration: AtomicBool::new(false),
+            supports_wide_decimal: AtomicBool::new(false),
             unimplemented_functions: Mutex::new(Vec::new()),
         }
     }
@@ -167,6 +172,18 @@ impl Sidecar {
     /// Whether the handshake reply advertised enumeration.
     pub fn supports_enumeration(&self) -> bool {
         self.supports_enumeration
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Record whether the handshake reply advertised wide decimals.
+    pub fn set_supports_wide_decimal(&self, supported: bool) {
+        self.supports_wide_decimal
+            .store(supported, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the handshake reply advertised wide decimals.
+    pub fn supports_wide_decimal(&self) -> bool {
+        self.supports_wide_decimal
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
@@ -252,6 +269,11 @@ impl Sidecar {
             request_id,
             body: Some(body),
         };
+        // A host-built request over the transport bound is refused here, before
+        // it reaches the writer: it is a per-request failure, not a dead
+        // channel. The parameter budget is reserved against this same bound so
+        // the check normally fires only for a request the caller assembled.
+        check_request_size(&request)?;
         let receiver = self.session.register(request_id);
 
         // Re-check after registering so a reader that exited concurrently
@@ -428,9 +450,11 @@ impl Sidecar {
                     }
                 }
             }
-            RefreshReply::Rejected { sql_state, message } => {
-                Ok(failure_body(&body, &sql_state, &message))
-            }
+            RefreshReply::Rejected {
+                sql_state,
+                message,
+                diagnostics,
+            } => Ok(failure_body_with(&body, &sql_state, &message, diagnostics)),
             RefreshReply::Malformed => Ok(failure_body(
                 &body,
                 "HY000",
@@ -629,6 +653,7 @@ pub fn run_handshake(
             sidecar.set_supports_output_parameters(hello.supports_output_parameters);
             sidecar.set_supports_set_pos(hello.supports_set_pos);
             sidecar.set_supports_enumeration(hello.supports_enumeration);
+            sidecar.set_supports_wide_decimal(hello.supports_wide_decimal);
             sidecar.set_unimplemented_functions(hello.unimplemented_functions.clone());
             sidecar.set_auth_capabilities(AuthCapabilities {
                 supports_auth_material: hello.supports_auth_material,
@@ -703,7 +728,11 @@ enum RefreshReply {
     /// The sidecar replaced the held token.
     Accepted,
     /// The sidecar answered `success = false` with this SQLSTATE.
-    Rejected { sql_state: String, message: String },
+    Rejected {
+        sql_state: String,
+        message: String,
+        diagnostics: Vec<Diagnostic>,
+    },
     /// The reply body was not a `RefreshAuthResponse`.
     Malformed,
     /// The sidecar answered the refresh as a canceled operation (`HY008`).
@@ -736,6 +765,7 @@ fn classify_refresh_reply(body: response::Body) -> RefreshReply {
             } else {
                 reply.error_message
             },
+            diagnostics: reply.diagnostics,
         },
         response::Body::Operation(operation) if operation.sql_state == "HY008" => {
             RefreshReply::Cancelled
@@ -747,18 +777,30 @@ fn classify_refresh_reply(body: response::Body) -> RefreshReply {
 /// Build a failure reply in the original operation's shape, so the caller's
 /// existing handler maps it unchanged.
 fn failure_body(original: &request::Body, sql_state: &str, message: &str) -> response::Body {
+    failure_body_with(original, sql_state, message, Vec::new())
+}
+
+/// [`failure_body`] carrying the reply's multi-record diagnostics.
+fn failure_body_with(
+    original: &request::Body,
+    sql_state: &str,
+    message: &str,
+    diagnostics: Vec<Diagnostic>,
+) -> response::Body {
     if matches!(original, request::Body::GetInfo(_)) {
         response::Body::GetInfo(GetInfoResponse {
             success: false,
             sql_state: sql_state.to_owned(),
             error_message: message.to_owned(),
             value: None,
+            diagnostics,
         })
     } else {
         response::Body::Operation(OperationResponse {
             success: false,
             sql_state: sql_state.to_owned(),
             error_message: message.to_owned(),
+            diagnostics,
             ..Default::default()
         })
     }
@@ -936,6 +978,22 @@ impl TransportRuntime {
     }
 }
 
+/// Refuse a request the transport cannot carry before it reaches the writer.
+///
+/// The failure is per-request: the session stays usable, and the calling
+/// handle reports `SQL_ERROR`/`HY000`.
+fn check_request_size(request: &Request) -> Result<(), IpcError> {
+    let encoded_len = request.encoded_len();
+    if encoded_len > crate::ipc::grpc::MAX_MESSAGE_SIZE {
+        Err(IpcError::OversizeRequest {
+            encoded_len,
+            limit: crate::ipc::grpc::MAX_MESSAGE_SIZE,
+        })
+    } else {
+        Ok(())
+    }
+}
+
 /// Write queued requests to the session, in order.
 ///
 /// This is the only writer, so messages stay whole and FIFO. A write error
@@ -1026,6 +1084,7 @@ mod tests {
             supports_output_parameters: std::sync::atomic::AtomicBool::new(false),
             supports_set_pos: std::sync::atomic::AtomicBool::new(false),
             supports_enumeration: std::sync::atomic::AtomicBool::new(false),
+            supports_wide_decimal: std::sync::atomic::AtomicBool::new(false),
             unimplemented_functions: Mutex::new(Vec::new()),
         };
         (sidecar, requests)
@@ -1297,6 +1356,7 @@ mod tests {
                     success,
                     sql_state: sql_state.to_owned(),
                     error_message: String::new(),
+                    diagnostics: Vec::new(),
                 },
             )),
         }
@@ -1801,6 +1861,7 @@ mod tests {
                         sql_state: "28000".to_owned(),
                         error_message: String::new(),
                         parameter: None,
+                        diagnostics: Vec::new(),
                     })),
                 });
                 requests
@@ -2046,5 +2107,25 @@ mod grpc_tests {
             "got {:?}",
             result.map(|_| "connected")
         );
+    }
+
+    #[test]
+    fn an_oversize_host_request_is_refused_before_the_writer() {
+        let request = Request {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: 9,
+            body: Some(request::Body::Connect(flex_odbc_proto::ConnectRequest {
+                connection_string: "x".repeat(crate::ipc::grpc::MAX_MESSAGE_SIZE + 1),
+                connection_id: 0,
+                auth: None,
+            })),
+        };
+        let error = check_request_size(&request).expect_err("over the transport bound");
+        assert!(
+            matches!(error, IpcError::OversizeRequest { .. }),
+            "got {error:?}"
+        );
+        assert!(error.is_request_failure());
+        assert!(error.transport_applied_fate());
     }
 }

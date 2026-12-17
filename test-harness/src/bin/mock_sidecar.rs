@@ -114,6 +114,13 @@
 //! come from `test-data/power-bi/direct-query/direct-query-cases.json`; the
 //! synthetic single-column shapes answer the function-replay scenarios. `fetch` returns
 //! the next `Page`, or an empty one when nothing remains.
+//!
+//! The wide-decimal fixture is `select wide_decimal from wide_decimals`: one
+//! DECIMAL(38,0) column carrying `10^38 - 1`. Its parameterized form
+//! `select wide_decimal from wide_decimals where wide_decimal = ?` substitutes
+//! the bound decimal literal and echoes it as the same column, so a 38-digit
+//! `SQLBindParameter` value round-trips through the wire. The mock advertises
+//! `HelloResponse.supports_wide_decimal` unless `MOCK_SIDECAR_WIDE_DECIMAL=0`.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -126,14 +133,15 @@ use serde::Deserialize;
 use flex_odbc_proto::{
     AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod,
     CancelResponse, Cell, CertificateStore, Column, ConnectRequest, DateValue, DecimalValue,
-    DescribeParamResponse, EnumerateRequest, EnumerateResponse, EnumerateScope, ExecDirectRequest,
-    GetAttributeRequest, GetInfoResponse, HelloResponse, OAuth2ExpiryMode, OAuth2Provider,
-    OAuth2TokenResponseFields, OperationResponse, OperationStatus, OutputParameter, Page,
-    Parameter, ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
+    DescribeParamResponse, Diagnostic, EnumerateRequest, EnumerateResponse, EnumerateScope,
+    ExecDirectRequest, GetAttributeRequest, GetInfoResponse, HelloResponse, OAuth2ExpiryMode,
+    OAuth2Provider, OAuth2TokenResponseFields, OperationResponse, OperationStatus, OutputParameter,
+    Page, Parameter, ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
     Result as ResultMeta, Row, SetAttributeRequest, SetPosOperation, SetPosRequest, TimeValue,
     TimestampValue, Value, attribute_response, auth_material, certificate_auth, get_info_response,
     request, response, set_attribute_request, value,
 };
+use prost::Message as _;
 
 const PROTOCOL_VERSION: u32 = 1;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
@@ -326,6 +334,15 @@ const DEFAULT_PAGE_ROWS: u32 = 500;
 /// A modeled query whose column nullability the backend cannot determine. It
 /// is the `SQL_NULLABLE_UNKNOWN` (2) carriage the host must pass through.
 const UNKNOWN_NULLABILITY_QUERY: &str = "select unknown_nullability from unknowns";
+
+/// The DECIMAL(38,0) fixture: one column at the maximum advertised precision
+/// carrying `10^38 - 1`, so the SDK conformance tier exercises the wide wire
+/// form. The parameterized form substitutes the bound decimal literal and
+/// echoes it back as the same DECIMAL(38,0) value.
+const WIDE_DECIMAL_QUERY: &str = "select wide_decimal from wide_decimals";
+const WIDE_DECIMAL_PARAMETER_PREFIX: &str =
+    "select wide_decimal from wide_decimals where wide_decimal = ";
+const WIDE_DECIMAL_VALUE: &str = "99999999999999999999999999999999999999";
 
 /// The wire nullability of a mock column whose nullability is known. Field 6
 /// and the legacy `nullable` bool stay consistent: `true` is
@@ -1817,6 +1834,7 @@ fn unimplemented_reply(
                 sql_state: "HYC00".to_owned(),
                 error_message: message,
                 parameter: None,
+                diagnostics: Vec::new(),
             }),
         )),
         request::Body::Prepare(_) if declared("SQLPrepare") => Some(operation_failure()),
@@ -1834,6 +1852,7 @@ fn unimplemented_reply(
                 sql_state: "HYC00".to_owned(),
                 error_message: message,
                 value: None,
+                diagnostics: Vec::new(),
             }),
         )),
         request::Body::SetAttribute(set) => {
@@ -1851,6 +1870,7 @@ fn unimplemented_reply(
                         error_message: message,
                         status: OperationStatus::Error as i32,
                         value: None,
+                        diagnostics: Vec::new(),
                     }),
                 )
             })
@@ -1870,6 +1890,7 @@ fn unimplemented_reply(
                         error_message: message,
                         status: OperationStatus::Error as i32,
                         value: None,
+                        diagnostics: Vec::new(),
                     }),
                 )
             })
@@ -1938,43 +1959,41 @@ struct CatalogCursor {
 }
 
 impl CatalogCursor {
-    fn take_page(&mut self, max_rows: u32) -> Page {
-        self.take_page_at(max_rows, 0)
+    fn take_page(&mut self, max_rows: u32, max_bytes: u32) -> Page {
+        self.take_page_at(max_rows, max_bytes, 0)
     }
 
     /// Take a page starting at a 1-based absolute row (0 = the next page).
     /// `row_count` is the retained catalog list's total, so a static cursor's
     /// host can record the snapshot.
-    fn take_page_at(&mut self, max_rows: u32, start_row: u64) -> Page {
-        let size = if max_rows == 0 {
-            DEFAULT_PAGE_ROWS as usize
-        } else {
-            max_rows as usize
-        };
+    fn take_page_at(&mut self, max_rows: u32, max_bytes: u32, start_row: u64) -> Page {
         let start = if start_row == 0 {
             self.next
         } else {
             usize::try_from(start_row - 1).unwrap_or(usize::MAX)
         };
-        let end = start.saturating_add(size).min(self.rows.len());
-        let rows = if start < self.rows.len() {
-            self.rows[start..end].to_vec()
-        } else {
-            Vec::new()
-        };
-        self.next = end;
         let first_row = if start_row > 0 {
             start_row
-        } else if rows.is_empty() {
+        } else if start >= self.rows.len() {
             0
         } else {
             (start + 1) as u64
         };
+        let total = self.rows.len();
+        let (rows, next) = bounded_rows(
+            &self.rows,
+            start,
+            max_rows,
+            max_bytes,
+            first_row,
+            total as u64,
+        );
+        self.next = next;
         Page {
             rows,
-            has_more: end < self.rows.len(),
+            has_more: next < total,
             first_row,
-            row_count: self.rows.len() as u64,
+            row_count: total as u64,
         }
     }
 }
@@ -1982,36 +2001,33 @@ impl CatalogCursor {
 /// One bounded page of a static snapshot, addressed by a 1-based absolute
 /// start row. `start_row` 0 is the initial page. An empty page echoes the
 /// requested start; `row_count` repeats the snapshot's total.
-fn static_page_from_rows(rows: &[Row], start_row: u64, max_rows: u32) -> Page {
-    let size = if max_rows == 0 {
-        DEFAULT_PAGE_ROWS as usize
-    } else {
-        max_rows as usize
-    }
-    .min(DEFAULT_PAGE_ROWS as usize);
+fn static_page_from_rows(rows: &[Row], start_row: u64, max_rows: u32, max_bytes: u32) -> Page {
     let total = rows.len();
     let start = if start_row == 0 {
         0
     } else {
         usize::try_from(start_row - 1).unwrap_or(usize::MAX)
     };
-    let page_rows = if start < total {
-        let end = start.saturating_add(size).min(total);
-        rows[start..end].to_vec()
-    } else {
-        Vec::new()
-    };
     let first_row = if start_row > 0 {
         start_row
-    } else if page_rows.is_empty() {
+    } else if start >= total {
         0
     } else {
         (start + 1) as u64
     };
-    let has_more = !page_rows.is_empty() && first_row + page_rows.len() as u64 - 1 < total as u64;
+    // A static snapshot keeps the historical 500-row page cap.
+    let rows_per_page = max_rows.min(DEFAULT_PAGE_ROWS);
+    let (page_rows, next) = bounded_rows(
+        rows,
+        start,
+        rows_per_page,
+        max_bytes,
+        first_row,
+        total as u64,
+    );
     Page {
         rows: page_rows,
-        has_more,
+        has_more: next < total,
         first_row,
         row_count: total as u64,
     }
@@ -2019,7 +2035,12 @@ fn static_page_from_rows(rows: &[Row], start_row: u64, max_rows: u32) -> Page {
 
 /// Materialize a query's rows into a static snapshot, bounded by `row_limit`
 /// when it is nonzero, and take the initial page.
-fn static_snapshot(query: &str, row_limit: u64, max_rows: u32) -> (StaticSnapshot, Page) {
+fn static_snapshot(
+    query: &str,
+    row_limit: u64,
+    max_rows: u32,
+    max_bytes: u32,
+) -> (StaticSnapshot, Page) {
     let mut rows = demo_page(query).rows;
     if row_limit > 0 {
         let limit = usize::try_from(row_limit).unwrap_or(usize::MAX);
@@ -2030,7 +2051,7 @@ fn static_snapshot(query: &str, row_limit: u64, max_rows: u32) -> (StaticSnapsho
     for (index, row) in rows.iter_mut().enumerate() {
         row.bookmark = index as u64 + 1;
     }
-    let page = static_page_from_rows(&rows, 0, max_rows);
+    let page = static_page_from_rows(&rows, 0, max_rows, max_bytes);
     let deleted = vec![false; rows.len()];
     (StaticSnapshot { rows, deleted }, page)
 }
@@ -3334,8 +3355,39 @@ fn batched_columns(rows: Vec<Row>) -> Vec<Row> {
     rows
 }
 
+/// The wide-decimal fixture's value: `10^38 - 1` for the plain query, or the
+/// substituted bound literal for the parameterized echo.
+fn wide_decimal_value(query: &str) -> Option<String> {
+    let normalized = normalize_sql(query);
+    if normalized == WIDE_DECIMAL_QUERY {
+        return Some(WIDE_DECIMAL_VALUE.to_owned());
+    }
+    normalized
+        .strip_prefix(WIDE_DECIMAL_PARAMETER_PREFIX)
+        .map(str::trim)
+        .filter(|literal| {
+            !literal.is_empty()
+                && literal
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'-')
+        })
+        .map(str::to_owned)
+}
+
 /// The result metadata the mock returns for a query.
 fn demo_result(query: &str) -> ResultMeta {
+    if wide_decimal_value(query).is_some() {
+        return ResultMeta {
+            columns: vec![Column {
+                name: "wide_decimal".to_owned(),
+                type_code: SQL_DECIMAL,
+                column_size: 38,
+                decimal_digits: 0,
+                nullable: false,
+                nullability: known_nullability(false),
+            }],
+        };
+    }
     if let Some(case) = direct_query_case(query) {
         return direct_query_result(case);
     }
@@ -3535,6 +3587,9 @@ fn batch_select_page(query: &str) -> Page {
 
 /// The first page the mock returns for a query.
 fn demo_page(query: &str) -> Page {
+    if let Some(value) = wide_decimal_value(query) {
+        return page_from_typed(&[&value], SQL_DECIMAL, 0);
+    }
     if let Some(case) = direct_query_case(query) {
         return direct_query_page(case);
     }
@@ -3690,44 +3745,206 @@ fn golden_page(
     statement_id: u64,
     query: &str,
     max_rows: u32,
+    max_bytes: u32,
 ) -> Option<Page> {
     let case = golden_case(query)?;
-    let mut page = page_from_rows(case.rows, case.columns);
-    let size = usize::try_from(if max_rows == 0 {
-        DEFAULT_PAGE_ROWS
-    } else {
-        max_rows
-    })
-    .unwrap_or(usize::MAX);
-    if page.rows.len() > size {
-        let remaining = page.rows.split_off(size);
-        let remaining_count = remaining.len();
-        page.has_more = true;
+    let full = page_from_rows(case.rows, case.columns);
+    let total = full.rows.len();
+    let (rows, next) = bounded_rows(
+        &full.rows,
+        0,
+        max_rows,
+        max_bytes,
+        full.first_row,
+        full.row_count,
+    );
+    let has_more = next < total;
+    if has_more {
         session.pending_fetch.insert(
             (connection_id, statement_id),
             Page {
-                rows: remaining,
+                rows: full.rows[next..].to_vec(),
                 has_more: false,
                 ..Default::default()
             },
         );
         report_line(&format!(
-            "golden_page {connection_id} {statement_id} rows={} has_more={} remaining={remaining_count}",
-            page.rows.len(),
-            page.has_more,
+            "golden_page {connection_id} {statement_id} rows={} has_more={} remaining={}",
+            rows.len(),
+            has_more,
+            total - next,
         ));
     }
-    Some(page)
+    Some(Page {
+        rows,
+        has_more,
+        ..full
+    })
 }
 
 /// The effective page bound `golden_page` uses: the request's `max_rows`, or
-/// the default when the request left it at zero.
+/// the default when the request left it at zero, clamped to the protocol
+/// maximum.
 fn effective_page_bound(max_rows: u32) -> u32 {
-    if max_rows == 0 {
+    let requested = if max_rows == 0 {
         DEFAULT_PAGE_ROWS
     } else {
         max_rows
+    };
+    requested.min(flex_odbc_proto::PROTOCOL_MAX_ROWS)
+}
+
+/// The number of bytes a varint needs.
+fn varint_len(value: u64) -> usize {
+    let mut value = value;
+    let mut len = 1;
+    while value >= 0x80 {
+        value >>= 7;
+        len += 1;
     }
+    len
+}
+
+/// The encoded length of a `Page` carrying `row_lens`, without building it.
+///
+/// Repeated message fields cost a one-byte tag, the length varint, and the
+/// row; proto3 omits zero-valued scalars.
+fn page_len(row_lens: &[usize], has_more: bool, first_row: u64, row_count: u64) -> usize {
+    let mut len = 0;
+    for &row in row_lens {
+        len += 1 + varint_len(row as u64) + row;
+    }
+    if has_more {
+        len += 2;
+    }
+    if first_row != 0 {
+        len += 1 + varint_len(first_row);
+    }
+    if row_count != 0 {
+        len += 1 + varint_len(row_count);
+    }
+    len
+}
+
+/// Take the rows for one page from `rows[start..]`, stopping at the row count
+/// or the encoded `Page` length, whichever comes first.
+///
+/// At least one row is taken when the source has one, so a row larger than the
+/// byte budget becomes a one-row page. `max_bytes = 0` disables the byte stop.
+/// Returns the page rows and the index of the next unconsumed row.
+fn bounded_rows(
+    rows: &[Row],
+    start: usize,
+    max_rows: u32,
+    max_bytes: u32,
+    first_row: u64,
+    row_count: u64,
+) -> (Vec<Row>, usize) {
+    let end = start
+        .saturating_add(effective_page_bound(max_rows) as usize)
+        .min(rows.len());
+    if max_bytes == 0 {
+        return (rows[start..end].to_vec(), end);
+    }
+
+    let budget = max_bytes as usize;
+    let mut row_lens = Vec::with_capacity(end - start);
+    let mut taken = Vec::with_capacity(end - start);
+    let mut next = start;
+    for (offset, row) in rows[start..end].iter().enumerate() {
+        row_lens.push(row.encoded_len());
+        let has_more = start + offset + 1 < rows.len();
+        if page_len(&row_lens, has_more, first_row, row_count) > budget && !taken.is_empty() {
+            break;
+        }
+        taken.push(row.clone());
+        next = start + offset + 1;
+    }
+    (taken, next)
+}
+
+/// Take one bounded page from the statement's retained remainder, keeping any
+/// rows that do not fit for the next fetch.
+fn take_pending_page(
+    session: &mut Session,
+    key: (u64, u64),
+    max_rows: u32,
+    max_bytes: u32,
+) -> Page {
+    let Some(page) = session.pending_fetch.remove(&key) else {
+        return Page::default();
+    };
+    let total = page.rows.len();
+    let (rows, next) = bounded_rows(
+        &page.rows,
+        0,
+        max_rows,
+        max_bytes,
+        page.first_row,
+        page.row_count,
+    );
+    let has_more = next < total;
+    if has_more {
+        session.pending_fetch.insert(
+            key,
+            Page {
+                rows: page.rows[next..].to_vec(),
+                has_more: false,
+                first_row: page.first_row,
+                row_count: page.row_count,
+            },
+        );
+    }
+    Page {
+        rows,
+        has_more,
+        first_row: page.first_row,
+        row_count: page.row_count,
+    }
+}
+
+/// A one-row page whose encoded reply exceeds the 64 MiB transport bound.
+fn oversize_page() -> Page {
+    let text = "x".repeat(64 * 1024 * 1024 + 1);
+    Page {
+        rows: vec![Row {
+            cells: vec![text_cell(&text)],
+            bookmark: 0,
+        }],
+        ..Default::default()
+    }
+}
+
+/// The mock's `MOCK_SIDECAR_REQUIRE_MAX_BYTES`/`MOCK_SIDECAR_REQUIRE_MAX_ROWS`/// assertions: every page-carrying request must carry the host's page bounds.
+fn page_bounds_violation(body: &request::Body) -> Option<&'static str> {
+    let (max_rows, max_bytes) = match body {
+        request::Body::Execute(r) => (r.max_rows, r.max_bytes),
+        request::Body::ExecDirect(r) => (r.max_rows, r.max_bytes),
+        request::Body::Fetch(r) => (r.max_rows, r.max_bytes),
+        request::Body::MoreResults(r) => (r.max_rows, r.max_bytes),
+        request::Body::GetTables(r) => (r.max_rows, r.max_bytes),
+        request::Body::GetColumns(r) => (r.max_rows, r.max_bytes),
+        request::Body::GetPrimaryKeys(r) => (r.max_rows, r.max_bytes),
+        request::Body::GetStatistics(r) => (r.max_rows, r.max_bytes),
+        request::Body::GetSpecialColumns(r) => (r.max_rows, r.max_bytes),
+        request::Body::GetProcedures(r) => (r.max_rows, r.max_bytes),
+        request::Body::GetProcedureColumns(r) => (r.max_rows, r.max_bytes),
+        request::Body::GetTablePrivileges(r) => (r.max_rows, r.max_bytes),
+        request::Body::GetColumnPrivileges(r) => (r.max_rows, r.max_bytes),
+        request::Body::GetForeignKeys(r) => (r.max_rows, r.max_bytes),
+        _ => return None,
+    };
+    if env_var("MOCK_SIDECAR_REQUIRE_MAX_BYTES").as_deref() == Some("1") && max_bytes == 0 {
+        return Some("MOCK_SIDECAR_REQUIRE_MAX_BYTES: the request carried no max_bytes");
+    }
+    if let Some(minimum) =
+        env_var("MOCK_SIDECAR_REQUIRE_MAX_ROWS").and_then(|value| value.parse::<u32>().ok())
+    {
+        if max_rows < minimum {
+            return Some("MOCK_SIDECAR_REQUIRE_MAX_ROWS: max_rows is below the minimum");
+        }
+    }
+    None
 }
 
 /// One prebuilt `bench` reply: the result metadata, the first page, and the
@@ -3807,10 +4024,10 @@ fn typed_cell(type_code: i32, decimal_digits: i32, text: &str) -> Cell {
             text.parse()
                 .unwrap_or_else(|error| panic!("invalid integer {text:?}: {error}")),
         ),
-        SQL_DECIMAL => value::Kind::DecimalValue(DecimalValue {
-            unscaled: parse_decimal_unscaled(text, decimal_digits),
-            scale: decimal_digits,
-        }),
+        SQL_DECIMAL => value::Kind::DecimalValue(wire_decimal(
+            parse_decimal_unscaled(text, decimal_digits),
+            decimal_digits,
+        )),
         SQL_FLOAT | SQL_DOUBLE => value::Kind::DoubleValue(
             text.parse()
                 .unwrap_or_else(|error| panic!("invalid double {text:?}: {error}")),
@@ -3845,11 +4062,11 @@ fn parse_hex_bytes(text: &str) -> Vec<u8> {
         .collect()
 }
 
-fn parse_decimal_unscaled(text: &str, scale: i32) -> i64 {
+fn parse_decimal_unscaled(text: &str, scale: i32) -> i128 {
     let text = text.trim();
     let (sign, rest) = match text.strip_prefix('-') {
-        Some(rest) => (-1i64, rest),
-        None => (1i64, text),
+        Some(rest) => (-1i128, rest),
+        None => (1i128, text),
     };
     let (whole, fraction) = rest.split_once('.').unwrap_or((rest, ""));
     let scale = usize::try_from(scale).expect("decimal scale is non-negative");
@@ -3857,18 +4074,81 @@ fn parse_decimal_unscaled(text: &str, scale: i32) -> i64 {
         fraction.len() <= scale,
         "decimal {text:?} has more than {scale} fraction digits"
     );
-    let whole: i64 = whole
+    let whole: i128 = whole
         .parse()
         .unwrap_or_else(|error| panic!("invalid decimal whole part {whole:?}: {error}"));
     let fraction = format!("{fraction:0<scale$}");
-    let fraction: i64 = if fraction.is_empty() {
+    let fraction: i128 = if fraction.is_empty() {
         0
     } else {
         fraction
             .parse()
             .unwrap_or_else(|error| panic!("invalid decimal fraction {fraction:?}: {error}"))
     };
-    sign * (whole * 10_i64.pow(scale as u32) + fraction)
+    sign * (whole * 10_i128.pow(scale as u32) + fraction)
+}
+
+/// The minimal two's-complement big-endian encoding of a decimal magnitude.
+fn minimal_unscaled_be(value: i128) -> Vec<u8> {
+    if value == 0 {
+        return Vec::new();
+    }
+    let bytes = value.to_be_bytes();
+    let fill = if value < 0 { 0xFF } else { 0x00 };
+    let mut start = 0;
+    while start < bytes.len() - 1 {
+        let next_sign = bytes[start + 1] & 0x80 != 0;
+        if bytes[start] == fill && next_sign == (fill == 0xFF) {
+            start += 1;
+        } else {
+            break;
+        }
+    }
+    bytes[start..].to_vec()
+}
+
+/// Decode a signed two's-complement big-endian value, accepting redundant sign
+/// extension.
+fn decode_unscaled_be(bytes: &[u8]) -> i128 {
+    if bytes.is_empty() {
+        return 0;
+    }
+    let mut start = 0;
+    while start + 1 < bytes.len() {
+        let next_sign = bytes[start + 1] & 0x80 != 0;
+        if (bytes[start] == 0x00 && !next_sign) || (bytes[start] == 0xFF && next_sign) {
+            start += 1;
+        } else {
+            break;
+        }
+    }
+    let significant = &bytes[start..];
+    assert!(
+        significant.len() <= 16,
+        "unscaled_be exceeds the i128 range"
+    );
+    let mut value: i128 = if significant[0] & 0x80 != 0 { -1 } else { 0 };
+    for &byte in significant {
+        value = (value << 8) | i128::from(byte);
+    }
+    value
+}
+
+/// The wire decimal for a value: the legacy `unscaled` field when it fits
+/// `i64`, else the minimal `unscaled_be`.
+fn wire_decimal(unscaled: i128, scale: i32) -> DecimalValue {
+    match i64::try_from(unscaled) {
+        Ok(unscaled) => DecimalValue {
+            unscaled,
+            scale,
+            unscaled_be: Vec::new(),
+        },
+        Err(_) => DecimalValue {
+            unscaled: 0,
+            scale,
+            unscaled_be: minimal_unscaled_be(unscaled),
+        },
+    }
 }
 
 fn parse_timestamp(text: &str) -> TimestampValue {
@@ -3955,6 +4235,7 @@ fn unexpected_body(request_id: u64) -> Response {
             sql_state: String::new(),
             error_message: String::new(),
             value: None,
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -4014,8 +4295,56 @@ fn operation_with_status(
             affected_rows: None,
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
+            diagnostics: mode_diagnostics(status),
         }),
     )
+}
+
+/// The multi-record diagnostics the `MOCK_SIDECAR_DIAGNOSTIC_*` modes attach.
+fn mode_diagnostics(status: OperationStatus) -> Vec<Diagnostic> {
+    if status == OperationStatus::SuccessWithInfo
+        && env_var("MOCK_SIDECAR_DIAGNOSTIC_MULTI").as_deref() == Some("1")
+    {
+        return vec![
+            Diagnostic {
+                sql_state: "01004".to_owned(),
+                native_error: 0,
+                message: "String data, right truncated".to_owned(),
+                row_number: 1,
+                column_number: 2,
+                class_origin: "ISO 9075".to_owned(),
+            },
+            Diagnostic {
+                sql_state: "01S07".to_owned(),
+                native_error: 0,
+                message: "Fractional truncation".to_owned(),
+                row_number: 2,
+                column_number: 1,
+                class_origin: "ISO 9075".to_owned(),
+            },
+            Diagnostic {
+                sql_state: "01S02".to_owned(),
+                native_error: 0,
+                message: "Option value changed".to_owned(),
+                row_number: 3,
+                column_number: 0,
+                class_origin: "ISO 9075".to_owned(),
+            },
+        ];
+    }
+    if status == OperationStatus::Error
+        && env_var("MOCK_SIDECAR_DIAGNOSTIC_ERROR_WITH_WARNING").as_deref() == Some("1")
+    {
+        return vec![Diagnostic {
+            sql_state: "01004".to_owned(),
+            native_error: 42,
+            message: "warning attached to the failure".to_owned(),
+            row_number: 4,
+            column_number: 3,
+            class_origin: "ISO 9075".to_owned(),
+        }];
+    }
+    Vec::new()
 }
 
 /// A successful searched DML that affected `affected_rows` rows.
@@ -4033,6 +4362,7 @@ fn affected_rows_operation(request_id: u64, connection_id: u64, affected_rows: u
             affected_rows: Some(affected_rows),
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -4053,6 +4383,7 @@ fn affected_rows_unavailable_operation(request_id: u64, connection_id: u64) -> R
             affected_rows: None,
             affected_rows_unavailable: Some(true),
             output_parameters: Vec::new(),
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -4176,6 +4507,7 @@ fn result_operation(
             affected_rows: None,
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -4270,7 +4602,8 @@ fn modeled_batch_select(query: &str) -> bool {
 /// is an unknown statement whose error the real driver defers to execute.
 fn modeled_query(query: &str) -> bool {
     let normalized = normalize_sql(query);
-    modeled_batch_select(query)
+    wide_decimal_value(query).is_some()
+        || modeled_batch_select(query)
         || golden_case(query).is_some()
         || normalized.contains("where 1 = 0")
         || normalized.contains("select cast(null as int) as nullable_value")
@@ -4302,6 +4635,31 @@ fn exec_direct_response(
             exec.connection_id,
             exec.statement_id,
             &statements,
+        );
+    }
+    if env_var("MOCK_SIDECAR_DIAGNOSTIC_MULTI").as_deref() == Some("1") {
+        // A warning reply carrying three diagnostic records; the host posts
+        // them in order instead of the single fallback.
+        return operation_with_status(
+            request_id,
+            OperationStatus::SuccessWithInfo,
+            "01000",
+            "",
+            exec.connection_id,
+            Some(demo_result(query)),
+            Some(demo_page(query)),
+        );
+    }
+    if env_var("MOCK_SIDECAR_DIAGNOSTIC_ERROR_WITH_WARNING").as_deref() == Some("1") {
+        // An error reply that also carries a warning record: the host reports
+        // SQL_ERROR and keeps the record.
+        return operation(
+            request_id,
+            false,
+            "42000",
+            "mock diagnostic failure",
+            exec.connection_id,
+            None,
         );
     }
     if mode == "exec-no-data" {
@@ -4344,6 +4702,7 @@ fn exec_direct_response(
                 affected_rows: Some(2),
                 affected_rows_unavailable: None,
                 output_parameters: Vec::new(),
+                diagnostics: Vec::new(),
             }),
         )
     } else if mode == "exec-affected-rows-overflow" {
@@ -4407,8 +4766,22 @@ fn exec_direct_response(
             exec.row_limit,
             query
         ));
+        if env_var("MOCK_SIDECAR_OVERSIZE_REPLY").as_deref() == Some("1")
+            && query.contains("customer_id")
+        {
+            // Ignore `max_bytes` and answer with a page over the 64 MiB
+            // transport bound: the host must report one per-request failure
+            // and keep the session usable for the next connection.
+            return result_operation(
+                request_id,
+                exec.connection_id,
+                demo_result(query),
+                oversize_page(),
+            );
+        }
         if exec.static_cursor {
-            let (snapshot, mut page) = static_snapshot(query, exec.row_limit, exec.max_rows);
+            let (snapshot, mut page) =
+                static_snapshot(query, exec.row_limit, exec.max_rows, exec.max_bytes);
             if mode == "static-malformed-row-count" {
                 // A non-empty page that claims a smaller snapshot than the
                 // rows it returned.
@@ -4476,6 +4849,7 @@ fn exec_direct_response(
                 exec.statement_id,
                 query,
                 exec.max_rows,
+                exec.max_bytes,
             )
             .unwrap_or_else(|| demo_page(query));
             result_operation(request_id, exec.connection_id, demo_result(query), page)
@@ -4606,6 +4980,7 @@ fn count_operation(
             affected_rows: if unavailable { None } else { Some(affected) },
             affected_rows_unavailable: unavailable.then_some(true),
             output_parameters: Vec::new(),
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -4791,9 +5166,15 @@ fn parameter_literal(parameter: &Parameter) -> Result<String, (&'static str, Str
 }
 
 fn decimal_literal(decimal: &DecimalValue) -> String {
+    // A non-empty `unscaled_be` is authoritative.
+    let unscaled = if decimal.unscaled_be.is_empty() {
+        i128::from(decimal.unscaled)
+    } else {
+        decode_unscaled_be(&decimal.unscaled_be)
+    };
     let scale = usize::try_from(decimal.scale).unwrap_or(0);
-    let sign = if decimal.unscaled < 0 { "-" } else { "" };
-    let digits = decimal.unscaled.unsigned_abs().to_string();
+    let sign = if unscaled < 0 { "-" } else { "" };
+    let digits = unscaled.unsigned_abs().to_string();
     if scale == 0 {
         return format!("{sign}{digits}");
     }
@@ -4869,6 +5250,7 @@ fn output_cell(sql_type: i32, number: u32) -> Option<Cell> {
                 kind: Some(value::Kind::DecimalValue(DecimalValue {
                     unscaled: 125,
                     scale: 1,
+                    unscaled_be: Vec::new(),
                 })),
             }),
         },
@@ -4928,6 +5310,7 @@ fn execute_prepared(
     static_cursor: bool,
     row_limit: u64,
     max_rows: u32,
+    max_bytes: u32,
     mode: &str,
 ) -> Response {
     let statements = split_batch(query);
@@ -4970,7 +5353,7 @@ fn execute_prepared(
     if modeled_query(query) {
         session.activate(connection_id, statement_id);
         if static_cursor {
-            let (snapshot, page) = static_snapshot(query, row_limit, max_rows);
+            let (snapshot, page) = static_snapshot(query, row_limit, max_rows, max_bytes);
             report_line(&format!(
                 "static_snapshot {connection_id} {statement_id} row_count={}",
                 snapshot.rows.len()
@@ -4994,8 +5377,15 @@ fn execute_prepared(
             session.deactivate(connection_id, statement_id);
             return operation(request_id, true, "", "", connection_id, None);
         }
-        let page = golden_page(session, connection_id, statement_id, query, max_rows)
-            .unwrap_or_else(|| demo_page(query));
+        let page = golden_page(
+            session,
+            connection_id,
+            statement_id,
+            query,
+            max_rows,
+            max_bytes,
+        )
+        .unwrap_or_else(|| demo_page(query));
         return result_operation(request_id, connection_id, demo_result(query), page);
     }
     operation(
@@ -5024,6 +5414,7 @@ fn prepared_operation(request_id: u64, connection_id: u64, result: Option<Result
             affected_rows: None,
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -5050,6 +5441,7 @@ fn describe_param_success(request_id: u64, parameter_number: u32) -> Response {
                 decimal_digits: 0,
                 nullable: SQL_NULLABLE,
             }),
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -5069,6 +5461,7 @@ fn describe_param_malformed(request_id: u64) -> Response {
                 decimal_digits: 0,
                 nullable: SQL_NULLABLE,
             }),
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -5082,6 +5475,7 @@ fn describe_param_failure(request_id: u64, sql_state: &str, error_message: &str)
             sql_state: sql_state.to_owned(),
             error_message: error_message.to_owned(),
             parameter: None,
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -5219,6 +5613,7 @@ fn attribute_success(request_id: u64, value: Option<u64>) -> Response {
             error_message: String::new(),
             status: OperationStatus::Success as i32,
             value: value.map(attribute_response::Value::Integer),
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -5233,6 +5628,7 @@ fn attribute_value_success(request_id: u64, value: Option<attribute_response::Va
             error_message: String::new(),
             status: OperationStatus::Success as i32,
             value,
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -5247,6 +5643,7 @@ fn attribute_no_data(request_id: u64) -> Response {
             error_message: String::new(),
             status: OperationStatus::NoData as i32,
             value: None,
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -5261,6 +5658,7 @@ fn attribute_warning(request_id: u64, value: u64) -> Response {
             error_message: "Option value changed: the keyset size is substituted with 0".to_owned(),
             status: OperationStatus::SuccessWithInfo as i32,
             value: Some(attribute_response::Value::Integer(value)),
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -5275,6 +5673,7 @@ fn attribute_failure(request_id: u64, sql_state: &str, error_message: &str) -> R
             error_message: error_message.to_owned(),
             status: OperationStatus::Error as i32,
             value: None,
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -5577,6 +5976,7 @@ fn info_text(request_id: u64, text: &str) -> Response {
             sql_state: String::new(),
             error_message: String::new(),
             value: Some(get_info_response::Value::Text(text.to_owned())),
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -5590,6 +5990,7 @@ fn info_failure(request_id: u64, sql_state: &str, error_message: &str) -> Respon
             sql_state: sql_state.to_owned(),
             error_message: error_message.to_owned(),
             value: None,
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -5604,6 +6005,7 @@ fn info_malformed(request_id: u64) -> Response {
             sql_state: String::new(),
             error_message: String::new(),
             value: None,
+            diagnostics: Vec::new(),
         }),
     )
 }
@@ -5633,6 +6035,13 @@ fn auth_bits(mode: &str) -> (bool, bool) {
         mode if is_refresh_mode(mode) => (true, true),
         _ => (false, false),
     }
+}
+
+/// Whether the mock advertises `HelloResponse.supports_wide_decimal`. On by
+/// default; `MOCK_SIDECAR_WIDE_DECIMAL=0` disables it so the missing-capability
+/// path is testable.
+fn wide_decimal_advertised() -> bool {
+    env_var("MOCK_SIDECAR_WIDE_DECIMAL").is_none_or(|value| value != "0")
 }
 
 /// Whether any enumeration fixture variable opts the mock into advertising
@@ -6138,6 +6547,7 @@ fn refresh_failure(sql_state: &str, message: &str) -> RefreshAuthResponse {
         success: false,
         sql_state: sql_state.to_owned(),
         error_message: message.to_owned(),
+        diagnostics: Vec::new(),
     }
 }
 
@@ -6393,6 +6803,12 @@ impl MockState {
             ));
         };
 
+        // A conformance run can require the host's page bounds so a missing
+        // `max_rows`/`max_bytes` fails the test instead of silently passing.
+        if let Some(message) = page_bounds_violation(&body) {
+            return Dispatch::new(operation(request_id, false, "HY000", message, 0, None));
+        }
+
         // Take the mutable state out so the shared match can keep using the
         // same local names.
         let mode = self.mode.clone();
@@ -6541,6 +6957,7 @@ impl MockState {
                         supports_set_pos: mode == "set-pos",
                         // Advertised only when a fixture variable opts in.
                         supports_enumeration: enumeration_advertised(),
+                        supports_wide_decimal: wide_decimal_advertised(),
                         // Advertised only when a test opts in (ADR 0015).
                         unimplemented_functions: env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS"),
                     }),
@@ -6980,7 +7397,7 @@ impl MockState {
                             &tables.table_type,
                         );
                         let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(tables.max_rows);
+                        let page = cursor.take_page(tables.max_rows, tables.max_bytes);
                         session.catalog_cursors.insert(key, cursor);
                         session.activate(tables.connection_id, tables.statement_id);
                         result_operation(request_id, tables.connection_id, tables_result(), page)
@@ -7052,7 +7469,7 @@ impl MockState {
                             rows
                         };
                         let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(columns.max_rows);
+                        let page = cursor.take_page(columns.max_rows, columns.max_bytes);
                         session.catalog_cursors.insert(key, cursor);
                         session.activate(columns.connection_id, columns.statement_id);
                         result_operation(request_id, columns.connection_id, columns_result(), page)
@@ -7108,7 +7525,7 @@ impl MockState {
                             &primary_keys.table,
                         );
                         let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(primary_keys.max_rows);
+                        let page = cursor.take_page(primary_keys.max_rows, primary_keys.max_bytes);
                         session.catalog_cursors.insert(key, cursor);
                         session.activate(primary_keys.connection_id, primary_keys.statement_id);
                         result_operation(
@@ -7172,7 +7589,7 @@ impl MockState {
                             &foreign_keys.fk_table,
                         );
                         let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(foreign_keys.max_rows);
+                        let page = cursor.take_page(foreign_keys.max_rows, foreign_keys.max_bytes);
                         session.catalog_cursors.insert(key, cursor);
                         session.activate(foreign_keys.connection_id, foreign_keys.statement_id);
                         result_operation(
@@ -7233,7 +7650,7 @@ impl MockState {
                             statistics.unique,
                         );
                         let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(statistics.max_rows);
+                        let page = cursor.take_page(statistics.max_rows, statistics.max_bytes);
                         session.catalog_cursors.insert(key, cursor);
                         session.activate(statistics.connection_id, statistics.statement_id);
                         result_operation(
@@ -7293,7 +7710,7 @@ impl MockState {
                             columns.scope,
                         );
                         let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(columns.max_rows);
+                        let page = cursor.take_page(columns.max_rows, columns.max_bytes);
                         session.catalog_cursors.insert(key, cursor);
                         session.activate(columns.connection_id, columns.statement_id);
                         result_operation(
@@ -7353,7 +7770,7 @@ impl MockState {
                             &procedures.proc,
                         );
                         let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(procedures.max_rows);
+                        let page = cursor.take_page(procedures.max_rows, procedures.max_bytes);
                         session.catalog_cursors.insert(key, cursor);
                         session.activate(procedures.connection_id, procedures.statement_id);
                         result_operation(
@@ -7413,7 +7830,7 @@ impl MockState {
                             &privileges.table,
                         );
                         let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(privileges.max_rows);
+                        let page = cursor.take_page(privileges.max_rows, privileges.max_bytes);
                         session.catalog_cursors.insert(key, cursor);
                         session.activate(privileges.connection_id, privileges.statement_id);
                         result_operation(
@@ -7474,7 +7891,7 @@ impl MockState {
                             &privileges.column,
                         );
                         let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(privileges.max_rows);
+                        let page = cursor.take_page(privileges.max_rows, privileges.max_bytes);
                         session.catalog_cursors.insert(key, cursor);
                         session.activate(privileges.connection_id, privileges.statement_id);
                         result_operation(
@@ -7533,7 +7950,7 @@ impl MockState {
                             &columns.column,
                         );
                         let mut cursor = CatalogCursor { rows, next: 0 };
-                        let page = cursor.take_page(columns.max_rows);
+                        let page = cursor.take_page(columns.max_rows, columns.max_bytes);
                         session.catalog_cursors.insert(key, cursor);
                         session.activate(columns.connection_id, columns.statement_id);
                         result_operation(
@@ -7715,6 +8132,7 @@ impl MockState {
                                         execute.static_cursor,
                                         execute.row_limit,
                                         execute.max_rows,
+                                        execute.max_bytes,
                                         &mode,
                                     );
                                     let reply = attach_output_parameters(
@@ -7772,8 +8190,21 @@ impl MockState {
                         "fetch {} {} start_row={}",
                         fetch.connection_id, fetch.statement_id, fetch.start_row
                     ));
+                    if env_var("MOCK_SIDECAR_OVERSIZE_REPLY").as_deref() == Some("1") {
+                        // Ignore `max_bytes` and answer with a page over the
+                        // 64 MiB transport bound: the host must report one
+                        // per-request failure and keep the session usable.
+                        return Dispatch::new(operation(
+                            request_id,
+                            true,
+                            "",
+                            "",
+                            fetch.connection_id,
+                            Some(oversize_page()),
+                        ));
+                    }
                     let page = if let Some(cursor) = session.catalog_cursors.get_mut(&key) {
-                        cursor.take_page_at(fetch.max_rows, fetch.start_row)
+                        cursor.take_page_at(fetch.max_rows, fetch.max_bytes, fetch.start_row)
                     } else if let Some(snapshot) = session.static_snapshots.get(&key) {
                         let total = snapshot.rows.len() as u64;
                         if fetch.bookmark != 0 {
@@ -7805,13 +8236,23 @@ impl MockState {
                                     ..Default::default()
                                 }
                             } else {
-                                static_page_from_rows(&snapshot.rows, target as u64, fetch.max_rows)
+                                static_page_from_rows(
+                                    &snapshot.rows,
+                                    target as u64,
+                                    fetch.max_rows,
+                                    fetch.max_bytes,
+                                )
                             }
                         } else {
-                            static_page_from_rows(&snapshot.rows, fetch.start_row, fetch.max_rows)
+                            static_page_from_rows(
+                                &snapshot.rows,
+                                fetch.start_row,
+                                fetch.max_rows,
+                                fetch.max_bytes,
+                            )
                         }
                     } else {
-                        session.pending_fetch.remove(&key).unwrap_or_default()
+                        take_pending_page(&mut session, key, fetch.max_rows, fetch.max_bytes)
                     };
                     operation(request_id, true, "", "", fetch.connection_id, Some(page))
                 }
@@ -8060,6 +8501,7 @@ impl MockState {
                                     success: true,
                                     sql_state: String::new(),
                                     error_message: String::new(),
+                                    diagnostics: Vec::new(),
                                 }),
                             )
                         }
@@ -8073,6 +8515,7 @@ impl MockState {
                                 success: false,
                                 sql_state: "HY010".to_owned(),
                                 error_message: "no matching operation in flight".to_owned(),
+                                diagnostics: Vec::new(),
                             }),
                         ),
                     }
@@ -8086,6 +8529,7 @@ impl MockState {
                                 success: true,
                                 sql_state: String::new(),
                                 error_message: String::new(),
+                                diagnostics: Vec::new(),
                             }),
                         )
                     } else {
@@ -8097,6 +8541,7 @@ impl MockState {
                                 success: false,
                                 sql_state: "HY010".to_owned(),
                                 error_message: "no matching operation in flight".to_owned(),
+                                diagnostics: Vec::new(),
                             }),
                         )
                     }
@@ -8109,6 +8554,7 @@ impl MockState {
                             success: false,
                             sql_state: "HYC00".to_owned(),
                             error_message: "mock sidecar does not support cancellation".to_owned(),
+                            diagnostics: Vec::new(),
                         }),
                     )
                 }
@@ -8578,7 +9024,7 @@ mod tests {
             .expect("many_rows golden case")
             .sql;
 
-        let first = golden_page(&mut session, 1, 1, query, 100).expect("golden page");
+        let first = golden_page(&mut session, 1, 1, query, 100, 0).expect("golden page");
         assert_eq!(first.rows.len(), 100);
         assert!(first.has_more);
 
@@ -8677,6 +9123,7 @@ mod tests {
             value::Kind::DecimalValue(DecimalValue {
                 unscaled: 500_000,
                 scale: 2,
+                unscaled_be: Vec::new(),
             })
         );
         assert_eq!(
@@ -8932,15 +9379,47 @@ mod tests {
         let rows = filtered_tables(&None, &None, &None, &None);
         let mut cursor = CatalogCursor { rows, next: 0 };
 
-        let first = cursor.take_page(1);
+        let first = cursor.take_page(1, 0);
         assert_eq!(first.rows.len(), 1);
         assert!(first.has_more);
         assert_eq!((first.first_row, first.row_count), (1, 2));
-        let second = cursor.take_page(1);
+        let second = cursor.take_page(1, 0);
         assert_eq!(second.rows.len(), 1);
         assert!(!second.has_more);
         assert_eq!((second.first_row, second.row_count), (2, 2));
-        assert!(cursor.take_page(1).rows.is_empty());
+        assert!(cursor.take_page(1, 0).rows.is_empty());
+    }
+
+    #[test]
+    fn effective_page_bound_clamps_to_the_protocol_maximum() {
+        assert_eq!(effective_page_bound(0), 500);
+        assert_eq!(
+            effective_page_bound(20_000),
+            flex_odbc_proto::PROTOCOL_MAX_ROWS
+        );
+    }
+
+    fn large_row() -> Row {
+        Row {
+            cells: vec![text_cell(&"x".repeat(200_000))],
+            bookmark: 0,
+        }
+    }
+
+    #[test]
+    fn a_page_stops_at_the_byte_budget_before_the_row_count() {
+        let rows = vec![large_row(), large_row(), large_row()];
+        let (taken, next) = bounded_rows(&rows, 0, 500, 250_000, 1, 3);
+        assert_eq!(taken.len(), 1);
+        assert_eq!(next, 1);
+    }
+
+    #[test]
+    fn one_row_larger_than_the_budget_is_a_one_row_page() {
+        let rows = vec![large_row()];
+        let (taken, next) = bounded_rows(&rows, 0, 500, 100, 1, 1);
+        assert_eq!(taken.len(), 1);
+        assert_eq!(next, 1);
     }
 
     fn text_cell_value(cell: &Cell) -> Option<&str> {
@@ -10039,6 +10518,7 @@ mod tests {
             "select customer_id from customers order by customer_id",
             3,
             2,
+            0,
         );
         assert_eq!(snapshot.rows.len(), 3);
         assert_eq!(page.rows[0].bookmark, 1);
@@ -10046,7 +10526,7 @@ mod tests {
         assert!(page.has_more);
 
         // A later page keeps the snapshot positions rather than restarting.
-        let page = static_page_from_rows(&snapshot.rows, 3, 2);
+        let page = static_page_from_rows(&snapshot.rows, 3, 2, 0);
         assert_eq!(page.first_row, 3);
         assert_eq!(page.rows[0].bookmark, 3);
         assert!(!page.has_more);

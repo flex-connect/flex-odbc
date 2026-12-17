@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+// Reverse-DNS package for flexconnect.dev / github.com/flex-connect/odbc.
+package dev.flexconnect.odbc;
+
+// Language-specific options
+option java_package = "dev.flexconnect.odbc.proto";
+option java_multiple_files = true;
+option csharp_namespace = "FlexConnect.Odbc.Proto";
+
+// One diagnostic record a sidecar reports with a reply. The legacy
+// `sql_state`/`error_message` fields stay the single-record fallback; when a
+// reply carries `diagnostics` they replace that fallback and are appended in
+// order.
+message Diagnostic {
+    string sql_state = 1;    // five-character SQLSTATE
+    int32 native_error = 2;  // SQL_DIAG_NATIVE; 0 when absent
+    string message = 3;      // SQL_DIAG_MESSAGE_TEXT
+    int64 row_number = 4;    // SQL_DIAG_ROW_NUMBER; 0 when not associated
+    int32 column_number = 5; // SQL_DIAG_COLUMN_NUMBER; 0 when not associated
+    string class_origin = 6; // SQL_DIAG_CLASS_ORIGIN; empty = derive host-side
+}

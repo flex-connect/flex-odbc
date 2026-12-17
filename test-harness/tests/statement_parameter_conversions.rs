@@ -15,6 +15,7 @@
 use std::ffi::c_void;
 
 use flex_odbc_test_harness::*;
+use flex_odbc_test_support::EnvGuard;
 
 const SQL_C_CHAR: SQLSMALLINT = 1;
 const SQL_C_WCHAR: SQLSMALLINT = -8;
@@ -3404,18 +3405,40 @@ fn bind_parameter_numeric_struct_whole_digit_loss_is_22003() {
 }
 
 #[test]
-fn bind_parameter_numeric_struct_magnitude_beyond_i64_is_22003() {
+fn bind_parameter_numeric_struct_wide_magnitude_round_trips_with_the_capability() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
     let stmt = statement();
 
-    // The 20-digit magnitude fits the 16-byte field but not the signed 64-bit
-    // unscaled decimal domain.
+    // The 20-digit magnitude does not fit the legacy `unscaled` field; the mock
+    // advertises `supports_wide_decimal`, so the host sends `unscaled_be`.
     let mut param = FixedParam::numeric(38, 0, 1, 12_345_678_901_234_567_890);
     assert_eq!(param.bind(stmt, SQL_DECIMAL, 38, 0), SQL_SUCCESS, "bind");
     set_source_numeric(stmt, 38, 0);
-    assert_bound_rejected(&config, stmt, "22003", "magnitude beyond i64");
+    assert_bound_success(stmt, "SQL_C_NUMERIC 20-digit -> DECIMAL(38,0)");
+    assert!(
+        config.reported().contains("12345678901234567890"),
+        "the mock receives the exact wide value: {}",
+        config.reported()
+    );
+}
+
+#[test]
+fn bind_parameter_numeric_struct_wide_magnitude_without_the_capability_is_22003() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let no_wide = EnvGuard::new();
+    no_wide.set("MOCK_SIDECAR_WIDE_DECIMAL", "0");
+    let stmt = statement();
+
+    // Without `supports_wide_decimal` the value has no wire form, and the host
+    // rejects it rather than truncating to the i64 fallback.
+    let mut param = FixedParam::numeric(38, 0, 1, 12_345_678_901_234_567_890);
+    assert_eq!(param.bind(stmt, SQL_DECIMAL, 38, 0), SQL_SUCCESS, "bind");
+    set_source_numeric(stmt, 38, 0);
+    assert_bound_rejected(&config, stmt, "22003", "no wide-decimal capability");
 }
 
 #[test]

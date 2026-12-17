@@ -328,6 +328,14 @@ pub const SQL_PARAM_OUTPUT_STREAM: SQLSMALLINT = 16;
 /// cursor reaches the end of the buffered one.
 pub const PAGE_SIZE: u32 = 500;
 
+/// The byte budget every page-carrying host request carries.
+///
+/// The sidecar stops a page at whichever bound comes first: the row count or
+/// the encoded `Page` length. A page is requested only when the buffered one
+/// reports `has_more`, so this bound keeps one reply well inside the 64 MiB
+/// transport message limit even when rows are large.
+pub const HOST_PAGE_BYTES: u32 = 4_194_304;
+
 /// Row status values `SQLFetch` writes into the `SQL_ATTR_ROW_STATUS_PTR`
 /// array. The values match the Windows SDK (`um/sqlext.h`).
 pub const SQL_ROW_SUCCESS: SQLUSMALLINT = 0;

@@ -163,6 +163,7 @@ impl SessionHandler for TestSession {
                         supports_output_parameters: false,
                         supports_set_pos: false,
                         supports_enumeration: false,
+                        supports_wide_decimal: false,
                         unimplemented_functions: Vec::new(),
                     }),
                 ),
@@ -301,6 +302,7 @@ fn operation_success(request_id: u64) -> Response {
             affected_rows: None,
             affected_rows_unavailable: None,
             output_parameters: Vec::new(),
+            diagnostics: Vec::new(),
         }),
     )
 }

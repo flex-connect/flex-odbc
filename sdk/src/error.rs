@@ -194,6 +194,9 @@ pub enum IpcError {
         message: String,
     },
 
+    #[error("the request of {encoded_len} bytes exceeds the {limit}-byte gRPC message bound")]
+    OversizeRequest { encoded_len: usize, limit: usize },
+
     #[error("could not re-establish the sidecar session: {0}")]
     Reestablish(String),
 }
@@ -215,6 +218,15 @@ impl IpcError {
         matches!(self, Self::Server { .. })
     }
 
+    /// Whether this is a per-request failure answered as `SQL_ERROR`/`HY000`
+    /// while the session stays usable.
+    ///
+    /// It covers a peer-reported rejection and a host-built request refused
+    /// before enqueue for exceeding the transport's message bound.
+    pub fn is_request_failure(&self) -> bool {
+        matches!(self, Self::Server { .. } | Self::OversizeRequest { .. })
+    }
+
     /// The request a server-reported failure belongs to, if any.
     pub fn failed_request_id(&self) -> Option<u64> {
         match self {
@@ -227,14 +239,19 @@ impl IpcError {
     ///
     /// A missed deadline cancels the in-flight RPC and keeps the session,
     /// `Aborted` is the per-request sentinel, `Server` is a per-request
-    /// rejection the peer reported while the channel stayed intact, and
+    /// rejection the peer reported while the channel stayed intact,
+    /// `OversizeRequest` is a host-built request refused before enqueue, and
     /// `Reestablish` is a failed transparent reopen that leaves the idle
     /// environment able to retry. Every other error remains fatal and shuts
     /// the sidecar down.
     pub fn transport_applied_fate(&self) -> bool {
         matches!(
             self,
-            Self::Timeout { .. } | Self::Aborted | Self::Server { .. } | Self::Reestablish(_)
+            Self::Timeout { .. }
+                | Self::Aborted
+                | Self::Server { .. }
+                | Self::OversizeRequest { .. }
+                | Self::Reestablish(_)
         )
     }
 }
@@ -425,5 +442,18 @@ mod tests {
             error.to_string(),
             "the sidecar reported a server failure (Internal): sidecar handler panicked"
         );
+    }
+
+    #[test]
+    fn oversize_request_is_a_non_fatal_request_failure() {
+        let error = IpcError::OversizeRequest {
+            encoded_len: 64 * 1024 * 1024 + 1,
+            limit: 64 * 1024 * 1024,
+        };
+        assert!(error.is_request_failure());
+        assert!(!error.is_server_failure());
+        assert!(error.transport_applied_fate());
+        assert_eq!(error.failed_request_id(), None);
+        assert!(error.to_string().contains("exceeds the 67108864-byte"));
     }
 }

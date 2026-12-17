@@ -125,6 +125,31 @@ public static class ResponseFactory
     }
 
     /// <summary>
+    /// A failure that carries one full diagnostic record, so a native error,
+    /// row, and column cross the reply instead of only the legacy pair.
+    /// </summary>
+    public static OperationResponse FailureWithRecord(
+        string sqlState,
+        string message,
+        int nativeError,
+        long rowNumber,
+        int columnNumber,
+        string classOrigin)
+    {
+        var response = Failure(sqlState, message);
+        response.Diagnostics.Add(new Diagnostic
+        {
+            SqlState = sqlState,
+            NativeError = nativeError,
+            Message = message,
+            RowNumber = rowNumber,
+            ColumnNumber = columnNumber,
+            ClassOrigin = classOrigin,
+        });
+        return response;
+    }
+
+    /// <summary>
     /// The reply for an operation stopped by a statement cancel: no result, no
     /// page, and the reference's HY008 diagnostic.
     /// </summary>
@@ -176,6 +201,8 @@ public static class ResponseFactory
             // The CSV fixture has no databases or schemas, so this starter
             // omits the setup enumeration capability (ADR 0019).
             SupportsEnumeration = false,
+            // Decimal values travel in the 128-bit unscaled_be wire form.
+            SupportsWideDecimal = true,
         };
         hello.UnimplementedFunctions.AddRange(UnimplementedFunctions);
         return new Response

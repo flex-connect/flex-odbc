@@ -67,20 +67,17 @@ public abstract record DataCell
     }
 
     /// <summary>
-    /// Split a <see cref="decimal"/> into its unscaled integer and scale. An
-    /// unscaled magnitude that does not fit <see cref="long"/> is rejected
-    /// rather than truncated.
+    /// Split a <see cref="decimal"/> into its unscaled integer and scale. The
+    /// 96-bit magnitude fits <see cref="Int128"/> without truncation.
     /// </summary>
     private static DecimalValue ToDecimalValue(decimal value)
     {
         int[] bits = decimal.GetBits(value);
-        ulong magnitude = ((ulong)(uint)bits[1] << 32) | (uint)bits[0];
-        if (bits[2] != 0 || magnitude > (ulong)long.MaxValue)
-        {
-            throw new OverflowException(
-                "the decimal magnitude does not fit a 64-bit unscaled value");
-        }
-        long unscaled = (long)magnitude;
+        UInt128 magnitude =
+            ((UInt128)(uint)bits[2] << 64)
+            | ((UInt128)(uint)bits[1] << 32)
+            | (uint)bits[0];
+        Int128 unscaled = (Int128)magnitude;
         if (bits[3] < 0)
         {
             unscaled = -unscaled;

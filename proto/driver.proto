@@ -5,6 +5,7 @@ package dev.flexconnect.odbc;
 
 import "auth.proto";
 import "connection.proto";
+import "diagnostic.proto";
 import "env.proto";
 import "page.proto";
 import "result.proto";
@@ -126,6 +127,7 @@ message HelloResponse {
     repeated string unimplemented_functions = 13; // ODBC functions the sidecar does not implement (ADR 0015)
     bool supports_certificate_auth = 14; // the sidecar can load a certificate
     bool supports_enumeration = 15; // the sidecar can answer EnumerateRequest
+    bool supports_wide_decimal = 16; // the sidecar reads/writes DecimalValue.unscaled_be
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).
@@ -139,6 +141,7 @@ message CancelResponse {
     bool success = 3;
     string sql_state = 4;
     string error_message = 5;
+    repeated Diagnostic diagnostics = 6;
 }
 
 // Whether an attribute request addresses a connection or a statement
@@ -182,6 +185,7 @@ message AttributeResponse {
         string text = 6;
         bool null = 7;
     }
+    repeated Diagnostic diagnostics = 8;
 }
 
 // The explicit outcome of an operation reply. Protocol-v1 sidecars omit it and
@@ -207,6 +211,7 @@ message OperationResponse {
     optional uint64 affected_rows = 9; // rows affected by a searched DML; absent otherwise
     optional bool affected_rows_unavailable = 10; // searched DML whose count the backend cannot report
     repeated OutputParameter output_parameters = 11; // returned output/input-output values
+    repeated Diagnostic diagnostics = 12;
 }
 
 // Database/schema name enumeration for the setup engine (ADR 0019).

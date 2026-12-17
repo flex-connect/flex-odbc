@@ -6,6 +6,7 @@
 //! with the per-family helpers in `numeric.rs`, `temporal.rs`, `text.rs`,
 //! `guid.rs`, and `interval.rs`.
 
+pub mod decimal;
 pub mod guid;
 pub mod interval;
 pub mod numeric;

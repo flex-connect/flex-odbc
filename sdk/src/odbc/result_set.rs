@@ -465,9 +465,14 @@ impl Cursor {
 
     /// Mark the cursor past the end of the result set. The last delivered row
     /// number is kept for the cursor-level tests; no current row is positioned.
+    /// The buffered page's rows and any partial `SQLGetData` read are released,
+    /// while the page's position metadata stays for the row-number report.
     fn finish(&mut self) {
         self.exhausted = true;
         self.current = None;
+        self.page.rows.clear();
+        self.page.rows.shrink_to_fit();
+        self.read_state = None;
     }
 
     /// Advance within the buffered page, making the consumed row current.
@@ -1815,6 +1820,36 @@ mod tests {
     }
 
     #[test]
+    fn finishing_releases_the_page_rows_and_read_state() {
+        let mut result_set = ResultSet::new(result(), page(2, false));
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        result_set.cursor.read_state = Some(read_state());
+
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+        assert!(result_set.cursor.page.rows.is_empty());
+        assert_eq!(result_set.cursor.page.rows.capacity(), 0);
+        assert_eq!(result_set.cursor.read_state, None);
+        assert!(!result_set.cursor.page.has_more);
+        assert_eq!(result_set.cursor.row_number(), 2);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+    }
+
+    #[test]
+    fn the_row_limit_finish_releases_the_page_rows() {
+        let mut result_set = ResultSet::with_limit(result(), page(3, false), 2);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        result_set.cursor.read_state = Some(read_state());
+
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+        assert!(result_set.cursor.page.rows.is_empty());
+        assert_eq!(result_set.cursor.read_state, None);
+        assert_eq!(result_set.cursor.row_number(), 2);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+    }
+
+    #[test]
     fn max_rows_stops_the_cursor_within_a_page() {
         let mut result_set = ResultSet::with_limit(result(), page(3, false), 2);
 
@@ -1841,8 +1876,9 @@ mod tests {
             CursorStep::Row
         );
         assert_eq!(result_set.cursor.row_number(), 2);
+        assert_eq!(result_set.cursor.page.rows.len(), 1);
         assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
-        assert!(result_set.cursor.page.rows.len() == 1);
+        assert!(result_set.cursor.page.rows.is_empty());
         assert!(!result_set.cursor.page.has_more);
     }
 

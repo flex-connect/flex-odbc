@@ -291,10 +291,16 @@ public class CsvBackendTests
         Assert.Equal(2UL, offset.Page.FirstRow);
         Assert.Equal(2UL, offset.Page.Rows[0].Bookmark);
 
-        // A bookmark past the snapshot is the reference's invalid bookmark.
+        // A bookmark past the snapshot is the reference's invalid bookmark, and
+        // its full record names the native error and the targeted row.
         OperationResponse past = backend.Fetch(connectionId, 1, 2, 0, 99);
         Assert.False(past.Success);
         Assert.Equal("HY111", past.SqlState);
+        Diagnostic record = Assert.Single(past.Diagnostics);
+        Assert.Equal("HY111", record.SqlState);
+        Assert.Equal(111, record.NativeError);
+        Assert.Equal(99L, record.RowNumber);
+        Assert.Equal(0, record.ColumnNumber);
     }
 
     [Fact]

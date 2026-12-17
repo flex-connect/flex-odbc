@@ -171,15 +171,20 @@ fn finish(outcome: CancelOutcome, diags: &DiagSink) -> SQLRETURN {
             diags.set("HYC00", 0, "The sidecar does not support cancellation");
             SQL_ERROR
         }
-        CancelOutcome::Rejected { sql_state, message } => {
-            diags.set(
-                if sql_state.is_empty() {
-                    "HY000"
-                } else {
-                    sql_state.as_str()
-                },
-                0,
-                message,
+        CancelOutcome::Rejected {
+            sql_state,
+            message,
+            diagnostics,
+        } => {
+            let state = if sql_state.is_empty() {
+                "HY000"
+            } else {
+                sql_state.as_str()
+            };
+            diags.set_reply(
+                &diagnostics,
+                crate::odbc::diag::DiagRecord::new(state, 0, message),
+                SQL_ERROR,
             );
             SQL_ERROR
         }
@@ -428,6 +433,7 @@ mod tests {
                     supports_bookmarks: false,
                     supports_set_pos: false,
                     supports_enumeration: false,
+                    supports_wide_decimal: false,
                     unimplemented_functions: Vec::new(),
                 }),
                 Some(request::Body::AllocConnect(_)) => {
@@ -489,6 +495,7 @@ mod tests {
                         success: true,
                         sql_state: String::new(),
                         error_message: String::new(),
+                        diagnostics: Vec::new(),
                     })
                 }
                 _ => operation(CONNECTION_ID),

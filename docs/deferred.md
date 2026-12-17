@@ -28,6 +28,61 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-16 — `.claude/rules/odbc-behavior.md` diagnostics bullet omits the phase-10 fields — open
+- Found by: reviewer, while reviewing phase-10 wire evolution.
+- Observed: the diagnostics bullet lists only `NUMBER`, `RETURNCODE`, `SQLSTATE`,
+  `NATIVE`, and `MESSAGE_TEXT`; the host also answers `SQL_DIAG_CLASS_ORIGIN`,
+  `SQL_DIAG_COLUMN_NUMBER`, `SQL_DIAG_ROW_NUMBER`, and their `-1` sentinels
+  (`SQL_NO_ROW_NUMBER`/`SQL_NO_COLUMN_NUMBER`).
+- Expected: `docs/sidecar-guide.md` section 8 and
+  `docs/test-specs/phase-10/wire-evolution.md` Part 3 define the added fields;
+  the path-scoped rule is the normative summary and must agree.
+- Needed: an operator with write access to `.claude/` applies the update; the
+  lane cannot write `.claude/` (sensitive-path guard).
+
+### 2026-12-16 — Phase-10 Part 6 (diagnostic completeness and SQLSTATE validity) is not in the frozen fixture — open
+- Found by: coder, while implementing phase-10 wire evolution.
+- Observed: the task goal's Part 6 (D2 sanitize, D3 every `SQLGetDiagField`
+  field, D4 ranking/eviction, D5 `08S01`-vs-`08001`, D6 prefix, B1
+  `SQL_MAX_STATEMENT_LEN`) is not in
+  `docs/test-specs/phase-10/wire-evolution.md`, which covers Parts 1-5. The host
+  therefore implements none of it in this change.
+- Expected: a follow-up queue task with its own spec and fixture, per one
+  function/phase per PR (D18).
+- Needed: the scheduler queues a phase-10 Part 6 task and the owner prioritizes
+  it.
+
+### 2026-12-16 — `SQL_DIAG_CLASS_ORIGIN` for the ODBC-defined `HY` class is ambiguous in the reference — open
+- Found by: reviewer, while reviewing phase-10 wire evolution.
+- Observed: the SQLGetDiagField reference defines `"ODBC 3.0"` as the class
+  origin for "ODBC-specific SQLSTATEs (all those whose SQLSTATE class is 'IM')"
+  and `"ISO 9075"` for SQLSTATEs defined by Open Group/ISO, so the ODBC-defined
+  class `HY` (including `HYT00`/`HYT01`) falls in neither stated category. The
+  host derives `"ODBC 3.0"` for class `HY`; see
+  `docs/test-specs/phase-10/wire-evolution.md` Part 3.
+- Expected:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagfield-function?view=sql-server-ver17
+  `SQL_DIAG_CLASS_ORIGIN` row. The reference is silent for class `HY`, so the
+  driver keeps `"ODBC 3.0"` because the class is ODBC-defined.
+- Needed: an owner decision on the intended `HY`/`HYT` class origin; until then
+  the host keeps `"ODBC 3.0"`, pinned by the unit test in
+  `sdk/src/odbc/ffi/diagnostics.rs` and the mock's
+  `MOCK_SIDECAR_DIAGNOSTIC_MULTI` records.
+
+### 2026-12-16 — `.claude/rules/wire-protocol.md` omits the phase-10 additive wire surface — open
+- Found by: tester, while phase-10 wire evolution.
+- Observed: the path-scoped wire rule still describes the version-1 envelope
+  without `max_bytes` on the page-carrying requests, without
+  `DecimalValue.unscaled_be` / `HelloResponse.supports_wide_decimal`, without
+  `Diagnostic`/multi-record diagnostics, without the protocol default and
+  maximum for `max_rows = 0`, and without the non-fatal oversized-reply rule.
+- Expected: the spec `docs/test-specs/phase-10/wire-evolution.md` and the
+  updated `docs/sidecar-guide.md` define them; the rule file is the normative
+  summary and must agree.
+- Needed: an operator with write access to `.claude/` applies the update; the
+  lane cannot write `.claude/` (sensitive-path guard). The exact wording is in
+  the spec's "Wire contract" sections.
+
 ### 2026-12-16 — Local launch mode: host-chosen random port — resolved (2026-12-16, 7-sidecar-launch-random-port)
 - Found by: architect, project-owner direction.
 - Observed: launch mode requires a fixed loopback `TransportEndpoint` and
@@ -1188,6 +1243,34 @@ driver behavior to resolve an item silently.
   driver-defined.
 - Needed: apply the edits above before `7-spec-precedence-audit` and the
   `7-spec-fix-*` tasks rely on the new rule.
+
+## Samples
+
+### 2026-12-16 — Sample cursors retain the whole result, not one page — open
+- Found by: task-coder, while phase-10 wire evolution (Part 5).
+- Observed: `samples/rust-sample/src/model/row_cursor.rs` (and the C# and Java
+  cursors) hold the full `Vec<DataRow>` the backend built and clone one page
+  out of it, so a sample's peak still includes every row of every open cursor.
+  The host-side `Cursor::finish` does release its buffered page (implemented in
+  this phase).
+- Expected: `docs/test-specs/phase-10/wire-evolution.md` Part 5 asks the
+  samples to keep at most one page (or a bounded lookahead) and re-fetch the
+  next page from the backend.
+- Needed: a backend page-provider seam per sample, so the cursor owns a query
+  handle instead of the rows. Deferred because it changes the sample backend
+  interface and its tests, and the fixture result sets are six rows; the host
+  behavior and the query-tier rows are unaffected.
+
+### 2026-12-16 — No 200 KB LONGVARCHAR query case for the Part 2 cross-impl tier — open
+- Found by: task-coder, while phase-10 wire evolution (Part 2).
+- Observed: the fixture commit `bdeb9e2a` adds no `test-data/expected`
+  query case with a large `LONGVARCHAR` value, so the Part 2 cross-impl row
+  ("three samples run the query tier with a 200 KB `LONGVARCHAR` case") cannot
+  run; the byte-bounded page and streaming behavior are proven by the perf P9
+  LOB phase and the SDK conformance tiers instead.
+- Expected: a tester-authored query case (200,000-byte `LONGVARCHAR`, streamed
+  by all three samples) added by a new fixture commit.
+- Needed: tester fixture revision; the coder does not edit the baseline.
 
 ## Data-source authentication (Phase 8)
 

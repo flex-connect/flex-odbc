@@ -35,7 +35,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use flex_odbc_proto::{Response, request, response};
+use flex_odbc_proto::{Diagnostic, Response, request, response};
 
 use crate::error::IpcError;
 use crate::ipc::PROTOCOL_VERSION;
@@ -189,7 +189,11 @@ pub enum CancelOutcome {
     /// An operation is in flight but the sidecar did not advertise support.
     Unsupported,
     /// The sidecar answered but did not report success.
-    Rejected { sql_state: String, message: String },
+    Rejected {
+        sql_state: String,
+        message: String,
+        diagnostics: Vec<Diagnostic>,
+    },
     /// The transport closed or the acknowledgement missed its deadline.
     Transport,
 }
@@ -491,6 +495,7 @@ pub(crate) fn cancel_outcome(
                     } else {
                         cancel.error_message
                     },
+                    diagnostics: cancel.diagnostics,
                 }
             }
         }
@@ -502,6 +507,7 @@ pub(crate) fn malformed_cancel() -> CancelOutcome {
     CancelOutcome::Rejected {
         sql_state: "HY000".to_owned(),
         message: "The sidecar returned an unexpected cancel response".to_owned(),
+        diagnostics: Vec::new(),
     }
 }
 
@@ -539,6 +545,7 @@ mod tests {
                     "HY008".to_owned()
                 },
                 error_message: String::new(),
+                diagnostics: Vec::new(),
             })),
         }
     }
@@ -797,6 +804,7 @@ mod tests {
             CancelOutcome::Rejected {
                 sql_state: "HY008".to_owned(),
                 message: "The sidecar rejected the cancellation".to_owned(),
+                diagnostics: Vec::new(),
             }
         );
 
