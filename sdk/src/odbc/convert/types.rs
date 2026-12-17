@@ -88,6 +88,11 @@ pub const SQL_C_TINYINT: SQLSMALLINT = -6;
 /// driver to choose the default C type from the column's SQL type.
 pub const SQL_C_NUMERIC: SQLSMALLINT = 2;
 pub const SQL_C_DEFAULT: SQLSMALLINT = 99;
+/// Pseudo C target types that select the concise type recorded in the ARD or
+/// APD. They are not C data types, so they stay outside [`is_known_c_type`]
+/// and are resolved by `SQLGetData`/`SQLBindParameter` before the gate.
+pub const SQL_ARD_TYPE: SQLSMALLINT = -99;
+pub const SQL_APD_TYPE: SQLSMALLINT = -100;
 pub const SQL_C_BINARY: SQLSMALLINT = -2;
 pub const SQL_C_GUID: SQLSMALLINT = -11;
 pub const SQL_C_INTERVAL_YEAR: SQLSMALLINT = 101;
@@ -128,6 +133,9 @@ pub fn is_known_c_type(c_type: SQLSMALLINT) -> bool {
             | SQL_C_DATE
             | SQL_C_TIME
             | SQL_C_TIMESTAMP
+            | SQL_C_LONG
+            | SQL_C_SHORT
+            | SQL_C_TINYINT
             | SQL_C_NUMERIC
             | SQL_C_DEFAULT
             | SQL_C_BINARY
@@ -149,11 +157,27 @@ pub fn is_known_c_type(c_type: SQLSMALLINT) -> bool {
 }
 
 /// Whether `c_type` is a C value type the driver accepts at `SQLBindParameter`'s
-/// *ValueType* position. It adds the ODBC 2.x numeric identifiers 4, 5, and -6
-/// to [`is_known_c_type`]; the output gates keep the narrower set so
-/// `SQLBindCol`/`SQLGetData` still answer `HY003` for them.
+/// *ValueType* position. The ODBC 2.x numeric identifiers 4, 5, and -6 are
+/// known C types, so this matches [`is_known_c_type`]; the separate name keeps
+/// the input gate explicit at the call site.
 pub fn is_known_parameter_c_type(c_type: SQLSMALLINT) -> bool {
     matches!(c_type, SQL_C_LONG | SQL_C_SHORT | SQL_C_TINYINT) || is_known_c_type(c_type)
+}
+
+/// Normalize the ODBC 2.x C identifiers that name an ODBC 3.x C layout: the
+/// datetime family (`SQL_C_DATE`/`SQL_C_TIME`/`SQL_C_TIMESTAMP`) and the signed
+/// integer family (`SQL_C_LONG`/`SQL_C_SHORT`/`SQL_C_TINYINT`). Every other
+/// identifier is returned unchanged.
+pub fn normalize_output_c_type(c_type: SQLSMALLINT) -> SQLSMALLINT {
+    match c_type {
+        SQL_C_DATE => SQL_C_TYPE_DATE,
+        SQL_C_TIME => SQL_C_TYPE_TIME,
+        SQL_C_TIMESTAMP => SQL_C_TYPE_TIMESTAMP,
+        SQL_C_LONG => SQL_C_SLONG,
+        SQL_C_SHORT => SQL_C_SSHORT,
+        SQL_C_TINYINT => SQL_C_STINYINT,
+        other => other,
+    }
 }
 
 /// Whether `sql_type` is a valid ODBC SQL type identifier this driver
@@ -339,20 +363,24 @@ mod tests {
     }
 
     #[test]
-    fn odbc2_numeric_c_types_are_known_parameter_value_types() {
+    fn odbc2_numeric_c_types_are_known_output_and_parameter_types() {
         assert_eq!((SQL_C_LONG, SQL_C_SHORT, SQL_C_TINYINT), (4, 5, -6));
-        for c_type in [SQL_C_LONG, SQL_C_SHORT, SQL_C_TINYINT] {
+        for (c_type, normalized, size) in [
+            (SQL_C_LONG, SQL_C_SLONG, 4),
+            (SQL_C_SHORT, SQL_C_SSHORT, 2),
+            (SQL_C_TINYINT, SQL_C_STINYINT, 1),
+        ] {
+            assert!(is_known_c_type(c_type), "C type {c_type}");
             assert!(is_known_parameter_c_type(c_type), "C type {c_type}");
-            // The output gates stay narrower: 4/5/-6 are not SQLBindCol or
-            // SQLGetData targets.
-            assert!(!is_known_c_type(c_type), "C type {c_type}");
+            assert_eq!(normalize_output_c_type(c_type), normalized);
+            assert_eq!(c_type_size(c_type), Some(size));
+            assert_eq!(descriptor_c_type_size(c_type), Some(size));
         }
-        assert_eq!(c_type_size(SQL_C_LONG), Some(4));
-        assert_eq!(c_type_size(SQL_C_SHORT), Some(2));
-        assert_eq!(c_type_size(SQL_C_TINYINT), Some(1));
-        assert_eq!(descriptor_c_type_size(SQL_C_LONG), Some(4));
-        assert_eq!(descriptor_c_type_size(SQL_C_SHORT), Some(2));
-        assert_eq!(descriptor_c_type_size(SQL_C_TINYINT), Some(1));
+
+        // The 3.x signed names are unchanged by normalization.
+        for c_type in [SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT] {
+            assert_eq!(normalize_output_c_type(c_type), c_type);
+        }
 
         // The parameter set includes the 3.x signed names and rejects 3 and 6,
         // which are outside both sets.

@@ -1,8 +1,8 @@
 //! SDK conformance: `SQLColumns` `TYPE_NAME` parity with `SQLGetTypeInfo`.
 //!
 //! `SQLColumns` is sidecar-backed, so its `TYPE_NAME` is data-source-dependent;
-//! `SQLGetTypeInfo` is host-local and publishes the driver's seven canonical
-//! names. An application (Power BI in particular) matches the two result sets
+//! `SQLGetTypeInfo` is host-local and publishes the driver's eighteen canonical
+//! ANSI names. An application (Power BI in particular) matches the two result sets
 //! by exact `TYPE_NAME`, so every `SQLColumns` `TYPE_NAME` must resolve to a
 //! `SQLGetTypeInfo` row whose `SEARCHABLE` is 2 (`SQL_PRED_BASIC`) or 3
 //! (`SQL_SEARCHABLE`).
@@ -110,7 +110,7 @@ fn columns_type_names_resolve_to_get_type_info() {
         let searchable = read_text(stmt, TYPE_INFO_SEARCHABLE).expect("SEARCHABLE is not NULL");
         (name, searchable)
     });
-    assert_eq!(type_info.len(), 7);
+    assert_eq!(type_info.len(), 18);
 
     // (a) every SQLColumns TYPE_NAME resolves to a SQLGetTypeInfo row, and
     // (b) that row's SEARCHABLE is 2 or 3.
@@ -125,16 +125,17 @@ fn columns_type_names_resolve_to_get_type_info() {
         );
     }
 
-    // The sidecar publishes exactly the host's names, including the three it
+    // The sample's SQLColumns names are a subset of the host catalog: every
+    // name it publishes resolves to a host row, including the three it
     // previously misspelled.
     let column_names: BTreeSet<&str> = column_type_names.iter().map(String::as_str).collect();
     let host_names: BTreeSet<&str> = type_info.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(
-        column_names, host_names,
-        "SQLColumns TYPE_NAME set matches the SQLGetTypeInfo catalog"
+    assert!(
+        column_names.is_subset(&host_names),
+        "SQLColumns TYPE_NAME set is a subset of the SQLGetTypeInfo catalog"
     );
-    // (c) the three previously mismatched names.
-    for expected in ["integer", "nvarchar", "double precision"] {
+    // (c) the names the host publishes in ANSI form.
+    for expected in ["integer", "wvarchar", "double precision"] {
         assert!(
             column_names.contains(expected),
             "SQLColumns TYPE_NAME {expected:?} is present"

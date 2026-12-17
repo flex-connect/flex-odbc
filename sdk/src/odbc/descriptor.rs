@@ -218,6 +218,23 @@ pub struct RecordOverrides {
     pub octet_length_ptr: Option<usize>,
 }
 
+impl RecordOverrides {
+    /// Clear the record fields an application buffer binding owns:
+    /// `SQL_DESC_CONCISE_TYPE`, `SQL_DESC_OCTET_LENGTH`,
+    /// `SQL_DESC_DATA_PTR`, `SQL_DESC_INDICATOR_PTR`, and
+    /// `SQL_DESC_OCTET_LENGTH_PTR`. Metadata overrides (precision, scale, and
+    /// the rest) stay. A `SQLBindCol` binding or a null-target unbind replaces
+    /// the whole binding, so a stale descriptor write cannot keep the record
+    /// effectively bound or override the new type and buffer.
+    fn clear_binding(&mut self) {
+        self.concise_type = None;
+        self.octet_length = None;
+        self.data_ptr = None;
+        self.indicator_ptr = None;
+        self.octet_length_ptr = None;
+    }
+}
+
 /// One descriptor record. The wire `Column` payload is the metadata source;
 /// the derived descriptor fields are computed from it on demand. A record for
 /// an application-buffer descriptor also carries the binding the application
@@ -290,6 +307,10 @@ pub struct ColumnBinding {
     /// The `StrLen_or_IndPtr` address, or zero when the application supplied
     /// no indicator pointer.
     pub indicator: usize,
+    /// The `SQL_DESC_OCTET_LENGTH_PTR` address. `SQLBindCol` sets it to the
+    /// same address as the indicator; a later descriptor write may separate
+    /// them. Zero falls back to the indicator cell.
+    pub octet_length: usize,
 }
 
 /// One application-buffer binding on the APD (`SQLBindParameter`). It keeps the
@@ -367,6 +388,40 @@ impl DescriptorRecord {
     pub fn with_binding(mut self, binding: ColumnBinding) -> Self {
         self.binding = Some(binding);
         self
+    }
+
+    /// The fetch binding this ARD record describes, or `None` when the record
+    /// has no application data pointer. A direct `SQL_DESC_DATA_PTR` write
+    /// synthesizes a binding; per-record type and pointer overrides win over
+    /// the `SQLBindCol` binding.
+    fn effective_column_binding(&self) -> Option<ColumnBinding> {
+        let data_ptr = self
+            .overrides
+            .data_ptr
+            .or_else(|| self.binding.map(|binding| binding.target_value))?;
+        if data_ptr == 0 {
+            return None;
+        }
+        let binding = self.binding;
+        Some(ColumnBinding {
+            target_type: self
+                .overrides
+                .concise_type
+                .unwrap_or_else(|| binding.map_or(SQL_C_DEFAULT, |binding| binding.target_type)),
+            target_value: data_ptr,
+            buffer_length: self
+                .overrides
+                .octet_length
+                .unwrap_or_else(|| binding.map_or(0, |binding| binding.buffer_length)),
+            indicator: self
+                .overrides
+                .indicator_ptr
+                .unwrap_or_else(|| binding.map_or(0, |binding| binding.indicator)),
+            octet_length: self
+                .overrides
+                .octet_length_ptr
+                .unwrap_or_else(|| binding.map_or(0, |binding| binding.octet_length)),
+        })
     }
 
     /// Whether the application wrote any state on this record: an ARD/APD
@@ -618,22 +673,52 @@ impl DescriptorRecord {
                 return overridden;
             }
         }
-        let (value, indicator) = match kind {
+        let (value, indicator, octet_length) = match kind {
             Some(DescriptorKind::Ard) => {
                 let binding = self.binding?;
-                (binding.target_value, binding.indicator)
+                (
+                    binding.target_value,
+                    binding.indicator,
+                    binding.octet_length,
+                )
             }
             Some(DescriptorKind::Apd) => {
                 let parameter = self.parameter?;
-                (parameter.value, parameter.indicator)
+                (parameter.value, parameter.indicator, parameter.indicator)
             }
             _ => return None,
         };
         match field {
             SQL_DESC_DATA_PTR => Some(value),
-            SQL_DESC_INDICATOR_PTR | SQL_DESC_OCTET_LENGTH_PTR => Some(indicator),
+            SQL_DESC_INDICATOR_PTR => Some(indicator),
+            SQL_DESC_OCTET_LENGTH_PTR => Some(octet_length),
             _ => None,
         }
+    }
+
+    /// The pointer a descriptor field read reports, including the null default
+    /// of an application descriptor record with no stored pointer. The three
+    /// pointer record fields are valid on the ARD, APD, and an explicitly
+    /// allocated descriptor and default to null, so a released binding reads
+    /// back as a null pointer with `SQL_SUCCESS` rather than `HY091`. The IRD
+    /// and IPD carry no application buffers and report `None`.
+    pub fn pointer_attribute(
+        &self,
+        kind: Option<DescriptorKind>,
+        field: SQLUSMALLINT,
+    ) -> Option<usize> {
+        if let Some(pointer) = self.descriptor_pointer(kind, field) {
+            return Some(pointer);
+        }
+        let application_descriptor = matches!(
+            kind,
+            Some(DescriptorKind::Ard) | Some(DescriptorKind::Apd) | None
+        );
+        let pointer_field = matches!(
+            field,
+            SQL_DESC_DATA_PTR | SQL_DESC_INDICATOR_PTR | SQL_DESC_OCTET_LENGTH_PTR
+        );
+        (application_descriptor && pointer_field).then_some(0)
     }
 
     /// The effective `SQL_DESC_PRECISION` of an APD record for a
@@ -822,6 +907,9 @@ impl BookmarkRecordFields {
             target_value: self.data_ptr,
             buffer_length: self.octet_length.unwrap_or(0),
             indicator: self.indicator_ptr,
+            // ADR 0010 decision 12: the bookmark fetch uses one length cell,
+            // the indicator pointer.
+            octet_length: 0,
         })
     }
 }
@@ -1294,6 +1382,10 @@ impl Descriptor {
             records.push(DescriptorRecord::metadata(Column::default()));
         }
         records[index].binding = Some(binding);
+        // A new binding replaces the whole application buffer binding, so a
+        // stale `SQLSetDescRec`/`SQLSetDescField` override cannot keep the old
+        // type, length, or pointers in front of it.
+        records[index].overrides.clear_binding();
         Ok(())
     }
 
@@ -1560,21 +1652,30 @@ impl Descriptor {
     }
 
     /// Release one column's binding. Unbinding a column that was not bound is
-    /// a no-op. `SQL_DESC_COUNT` is the highest bound column, so unbinding the
-    /// highest bound column drops the count to the highest remaining binding.
+    /// a no-op. Only unbinding the count record (the column whose number equals
+    /// `SQL_DESC_COUNT`) drops the count: the trailing records that are not
+    /// effectively bound are removed, so `SQL_DESC_COUNT` becomes the highest
+    /// remaining bound column. A metadata-only record does not keep the count.
+    /// Unbinding a column below the count record leaves the count unchanged.
     pub fn unbind_column(&self, column_number: SQLUSMALLINT) {
         let Some(index) = usize::from(column_number).checked_sub(1) else {
             return;
         };
         let mut records = lock(&self.records);
         if let Some(record) = records.get_mut(index) {
+            // Release the whole application buffer binding: a record bound
+            // through `SQLSetDescRec`/`SQLSetDescField` carries its binding in
+            // `overrides`, so clearing only `binding` would leave it effective.
             record.binding = None;
+            record.overrides.clear_binding();
         }
-        while records
-            .last()
-            .is_some_and(|record| record.binding.is_none())
-        {
-            records.pop();
+        if usize::from(column_number) == records.len() {
+            while records
+                .last()
+                .is_some_and(|record| record.effective_column_binding().is_none())
+            {
+                records.pop();
+            }
         }
     }
 
@@ -1586,11 +1687,21 @@ impl Descriptor {
     }
 
     /// The bound columns in ascending column order, with a binding attached.
+    ///
+    /// A record bound by `SQLBindCol` contributes its stored binding. A record
+    /// whose `SQL_DESC_DATA_PTR` was written directly (`SQLSetDescRec` or
+    /// `SQLSetDescField`) contributes a synthesized binding, so the fetch
+    /// honors descriptor-record binds as well as `SQLBindCol`. Per-record
+    /// pointer and type overrides win over the stored binding.
     pub fn bound_columns(&self) -> Vec<(usize, ColumnBinding)> {
         lock(&self.records)
             .iter()
             .enumerate()
-            .filter_map(|(index, record)| record.binding.map(|binding| (index + 1, binding)))
+            .filter_map(|(index, record)| {
+                record
+                    .effective_column_binding()
+                    .map(|binding| (index + 1, binding))
+            })
             .collect()
     }
 
@@ -2879,6 +2990,7 @@ mod tests {
             target_value: 0x1000,
             buffer_length: 64,
             indicator: 0x2000,
+            octet_length: 0x2000,
         };
         let replacement = super::ColumnBinding {
             target_value: 0x3000,
@@ -2920,12 +3032,155 @@ mod tests {
     }
 
     #[test]
+    fn unbind_column_resets_the_count_only_for_the_count_record() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 4);
+        let bound = super::ColumnBinding {
+            target_type: SQL_C_CHAR,
+            target_value: 0x1000,
+            buffer_length: 64,
+            indicator: 0x2000,
+            octet_length: 0x2000,
+        };
+
+        // A metadata-only override on the count record does not keep the
+        // count when that column is unbound.
+        ard.bind_column(1, bound).expect("bind column 1");
+        ard.set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        ard.unbind_column(1);
+        assert_eq!(ard.record_count(), 0);
+
+        // Unbinding a column below the count record leaves the count and its
+        // metadata-only count record alone.
+        ard.bind_column(1, bound).expect("bind column 1");
+        ard.bind_column(2, bound).expect("bind column 2");
+        ard.set_field(2, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        ard.unbind_column(1);
+        assert_eq!(ard.record_count(), 2);
+        assert_eq!(ard.bound_columns(), vec![(2, bound)]);
+        ard.unbind_column(2);
+        assert_eq!(ard.record_count(), 0);
+
+        // A record bound through SQL_DESC_DATA_PTR drops the count when it is
+        // the highest record, and metadata-only records below it go too.
+        ard.set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        ard.set_field(2, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x5000))
+            .expect("data pointer");
+        assert_eq!(ard.record_count(), 2);
+        ard.unbind_column(2);
+        assert_eq!(ard.record_count(), 0);
+
+        // A below-count unbind does not trim trailing metadata-only records:
+        // the count record (3) carries no binding, but column 1 is not it.
+        ard.bind_column(1, bound).expect("bind column 1");
+        ard.set_field(2, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        ard.set_field(3, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        assert_eq!(ard.record_count(), 3);
+        ard.unbind_column(1);
+        assert_eq!(ard.record_count(), 3);
+        assert!(ard.bound_columns().is_empty());
+    }
+
+    #[test]
+    fn record_overrides_synthesize_the_fetch_binding_and_separate_lengths() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 4);
+        let bound = super::ColumnBinding {
+            target_type: SQL_C_CHAR,
+            target_value: 0x1000,
+            buffer_length: 64,
+            indicator: 0x2000,
+            octet_length: 0x2000,
+        };
+        ard.bind_column(1, bound).expect("bind column 1");
+
+        // Separate indicator and octet-length cells override the shared
+        // SQLBindCol cell without changing the data pointer or type.
+        ard.set_field(
+            1,
+            SQL_DESC_INDICATOR_PTR,
+            DescriptorFieldValue::Pointer(0x3000),
+        )
+        .expect("indicator pointer");
+        ard.set_field(
+            1,
+            SQL_DESC_OCTET_LENGTH_PTR,
+            DescriptorFieldValue::Pointer(0x4000),
+        )
+        .expect("octet-length pointer");
+        assert_eq!(
+            ard.bound_columns(),
+            vec![(
+                1,
+                super::ColumnBinding {
+                    indicator: 0x3000,
+                    octet_length: 0x4000,
+                    ..bound
+                }
+            )]
+        );
+
+        // A record bound through the descriptor fields alone (SQLSetDescRec's
+        // shape) synthesizes a binding; SQLBindCol never ran on it.
+        ard.set_field(
+            2,
+            SQL_DESC_CONCISE_TYPE,
+            DescriptorFieldValue::Integer(SQL_C_SLONG as SQLLEN),
+        )
+        .expect("concise type");
+        ard.set_field(2, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(4))
+            .expect("octet length");
+        ard.set_field(
+            2,
+            SQL_DESC_INDICATOR_PTR,
+            DescriptorFieldValue::Pointer(0x5000),
+        )
+        .expect("indicator pointer");
+        ard.set_field(
+            2,
+            SQL_DESC_OCTET_LENGTH_PTR,
+            DescriptorFieldValue::Pointer(0x6000),
+        )
+        .expect("octet-length pointer");
+        ard.set_field(2, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x7000))
+            .expect("data pointer");
+
+        assert_eq!(
+            ard.bound_columns(),
+            vec![
+                (
+                    1,
+                    super::ColumnBinding {
+                        indicator: 0x3000,
+                        octet_length: 0x4000,
+                        ..bound
+                    }
+                ),
+                (
+                    2,
+                    super::ColumnBinding {
+                        target_type: SQL_C_SLONG,
+                        target_value: 0x7000,
+                        buffer_length: 4,
+                        indicator: 0x5000,
+                        octet_length: 0x6000,
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn bind_column_rejects_an_index_above_the_host_cap() {
         let binding = super::ColumnBinding {
             target_type: 1,
             target_value: 0x1000,
             buffer_length: 64,
             indicator: 0,
+            octet_length: 0,
         };
         // SQLSMALLINT::MAX is the inclusive upper bound; the record list grows
         // to that column.
@@ -3088,6 +3343,7 @@ mod tests {
             target_value: 0x1000,
             buffer_length: 64,
             indicator: 0,
+            octet_length: 0,
         };
         descriptor.bind_column(2, binding).expect("bind column 2");
 
@@ -3605,6 +3861,7 @@ mod tests {
                 target_value: 0x1000,
                 buffer_length: 4,
                 indicator: 0,
+                octet_length: 0,
             },
         )
         .expect("bind column");
@@ -3640,6 +3897,7 @@ mod tests {
                 target_value: 0x1000,
                 buffer_length: 0,
                 indicator: 0,
+                octet_length: 0,
             },
         )
         .expect("bind column");
@@ -3848,6 +4106,7 @@ mod tests {
                 target_value: 0x1000,
                 buffer_length: 32,
                 indicator: 0x2000,
+                octet_length: 0x2000,
             },
         )
         .expect("bind column");
@@ -3912,6 +4171,7 @@ mod tests {
                 target_value: 0x1000,
                 buffer_length: 4,
                 indicator: 0x2000,
+                octet_length: 0x2000,
             },
         )
         .expect("bind column");
@@ -3952,6 +4212,7 @@ mod tests {
                 target_value: 0x1000,
                 buffer_length: 4,
                 indicator: 0,
+                octet_length: 0,
             },
         )
         .expect("bind column");
@@ -3996,6 +4257,7 @@ mod tests {
                 target_value: 0x1000,
                 buffer_length: 4,
                 indicator: 0x2000,
+                octet_length: 0x2000,
             },
         )
         .expect("bind column");
@@ -4037,6 +4299,7 @@ mod tests {
                 target_value: 0x1000,
                 buffer_length: 0,
                 indicator: 0,
+                octet_length: 0,
             },
         )
         .expect("bind column");
@@ -4243,6 +4506,7 @@ mod tests {
                 target_value: 0x1000,
                 buffer_length: 32,
                 indicator: 0,
+                octet_length: 0,
             },
         )
         .expect("bind column");
@@ -4949,6 +5213,7 @@ mod tests {
             target_value: 0x1000,
             buffer_length: 8,
             indicator: 0x2000,
+            octet_length: 0,
         });
         assert_eq!(
             ard.bookmark_numeric(BookmarkMode::Variable, SQL_DESC_TYPE),
@@ -4975,6 +5240,7 @@ mod tests {
                 target_value: 0x1000,
                 buffer_length: 8,
                 indicator: 0x2000,
+                octet_length: 0,
             })
         );
 
@@ -4992,6 +5258,7 @@ mod tests {
             target_value: 0x3000,
             buffer_length: 4,
             indicator: 0x4000,
+            octet_length: 0,
         });
         assert_eq!(
             ard.bookmark_numeric(BookmarkMode::Fixed, SQL_DESC_TYPE),
@@ -5053,6 +5320,7 @@ mod tests {
                 target_value: 0x1000,
                 buffer_length: 0,
                 indicator: 0x2000,
+                octet_length: 0,
             })
         );
     }

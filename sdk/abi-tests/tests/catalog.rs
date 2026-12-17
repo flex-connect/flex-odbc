@@ -81,8 +81,8 @@ fn get_type_info_through_the_dll() {
         );
         assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
 
-        // SQL_ALL_TYPES opens a 19-column catalog with the seven basic rows;
-        // a second call over the open cursor is 24000.
+        // SQL_ALL_TYPES opens a 19-column catalog with the eighteen basic
+        // rows; a second call over the open cursor is 24000.
         assert_eq!((get_type_info)(stmt, 0), SQL_SUCCESS);
         assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
         assert_eq!(count, 19);
@@ -92,7 +92,7 @@ fn get_type_info_through_the_dll() {
             *b"24000"
         );
 
-        // The first row is SQL_WVARCHAR (-9) and its name is "nvarchar".
+        // The first row is SQL_WVARCHAR (-9) and its name is "wvarchar".
         assert_eq!(fetch(stmt), SQL_SUCCESS);
         assert_eq!(
             get_data(
@@ -105,7 +105,7 @@ fn get_type_info_through_the_dll() {
             ),
             SQL_SUCCESS
         );
-        assert_eq!((indicator, &value[..9]), (8, &b"nvarchar\0"[..]));
+        assert_eq!((indicator, &value[..9]), (8, &b"wvarchar\0"[..]));
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
         // An individual basic type returns only its own row.
@@ -211,7 +211,7 @@ fn get_type_info_through_the_dll() {
 }
 
 /// `SQLGetTypeInfoW` through the real DLL: the identical 19-column catalog,
-/// the seven rows, the basic/unsupported/invalid `DataType` rules, the
+/// the eighteen rows, the basic/unsupported/invalid `DataType` rules, the
 /// open-cursor gate, cleared prepared state, ANSI parity, IRD metadata with a
 /// `SQL_C_WCHAR` target, the shared function id, and invalid handles.
 #[test]
@@ -331,8 +331,8 @@ fn get_type_info_w_through_the_dll() {
             types
         };
 
-        // 1. `SQL_ALL_TYPES` installs the 19 columns and the seven rows in
-        // DATA_TYPE order; the first TYPE_NAME is `nvarchar`.
+        // 1. `SQL_ALL_TYPES` installs the 19 columns and the eighteen rows in
+        // DATA_TYPE order; the first TYPE_NAME is `wvarchar`.
         assert_eq!((get_type_info_w)(stmt, 0), SQL_SUCCESS);
         assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
         assert_eq!(count, 19);
@@ -348,10 +348,15 @@ fn get_type_info_w_through_the_dll() {
             ),
             SQL_SUCCESS
         );
-        assert_eq!((indicator, &value[..9]), (8, &b"nvarchar\0"[..]));
+        assert_eq!((indicator, &value[..9]), (8, &b"wvarchar\0"[..]));
         let mut all_types = vec![-9];
         all_types.extend(read_data_types(stmt));
-        assert_eq!(all_types, vec![-9, -7, 3, 4, 8, 12, 93]);
+        assert_eq!(
+            all_types,
+            vec![
+                -9, -8, -7, -5, -3, 1, 3, 4, 5, 7, 8, 9, 10, 11, 12, 91, 92, 93
+            ]
+        );
         assert_eq!(fetch(stmt), SQL_NO_DATA);
         assert_eq!(row_count(stmt, &mut rows), SQL_SUCCESS);
         assert_eq!(rows, -1);
@@ -469,7 +474,7 @@ fn get_type_info_w_through_the_dll() {
             ),
             SQL_SUCCESS
         );
-        assert_eq!((indicator, &value[..9]), (8, &b"nvarchar\0"[..]));
+        assert_eq!((indicator, &value[..9]), (8, &b"wvarchar\0"[..]));
         let mut ansi_types = vec![-9];
         ansi_types.extend(read_data_types(stmt));
         assert_eq!(ansi_types, all_types);
@@ -574,9 +579,9 @@ fn get_type_info_w_through_the_dll() {
             ),
             SQL_SUCCESS
         );
-        // 16 bytes of UTF-16LE ("nvarchar", no terminator) and the terminator
+        // 16 bytes of UTF-16LE ("wvarchar", no terminator) and the terminator
         // pair follows.
-        let expected_wide: Vec<u8> = "nvarchar"
+        let expected_wide: Vec<u8> = "wvarchar"
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
             .collect();

@@ -7,6 +7,7 @@
 //! unimplemented behavior is `HYC00`, an illegal value is `HY024`, and a stale
 //! or disconnected statement is `SQL_INVALID_HANDLE`.
 
+use flex_odbc::odbc::convert::types::SQL_C_LONG;
 use flex_odbc_test_harness::*;
 
 /// The ODBC 2.x bookmark values the SDK constant set does not export.
@@ -1765,4 +1766,126 @@ fn retrieve_data_invalid_value() {
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// An effective APD `SQL_DESC_ARRAY_SIZE` above one is refused with `HYC00`
+/// before any request; the host does not silently execute one row.
+#[test]
+fn apd_array_size_above_one_is_rejected_before_any_request() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+    let apd = new_descriptor(dbc);
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC, Some(apd)),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_desc_field_numeric(apd, 0, SQL_DESC_ARRAY_SIZE as SQLSMALLINT, 2, 0),
+        SQL_SUCCESS
+    );
+
+    let mut value: i32 = 3;
+    let mut indicator: SQLLEN = 4;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_LONG,
+            SQL_INTEGER,
+            10,
+            0,
+            (&mut value as *mut i32).cast(),
+            4,
+            std::ptr::addr_of_mut!(indicator),
+        ),
+        SQL_SUCCESS
+    );
+
+    // SQLExecDirect refuses before the round trip.
+    let before = config.reported();
+    let mut query = b"select name from customers where customer_id = ?\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "APD array size above one");
+    assert_eq!(config.reported(), before, "no request for the refused set");
+
+    // SQLExecute on a prepared statement refuses the same way.
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let before = config.reported();
+    assert_eq!(execute(stmt), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HYC00",
+        "APD array size above one on execute",
+    );
+    assert_eq!(config.reported(), before, "no request for the refused set");
+
+    assert_eq!(free_handle(SQL_HANDLE_DESC, apd), SQL_SUCCESS);
+    free_statement_connection(env, dbc, stmt);
+}
+
+/// The reference says the parameter-set size is ignored when no parameter is
+/// bound: an effective APD `SQL_DESC_ARRAY_SIZE` above one must not refuse an
+/// execute that has no bound parameters.
+#[test]
+fn apd_array_size_is_ignored_with_no_bound_parameter() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+    let apd = new_descriptor(dbc);
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC, Some(apd)),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_desc_field_numeric(apd, 0, SQL_DESC_ARRAY_SIZE as SQLSMALLINT, 10, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_count(apd), 0, "no parameter is bound");
+
+    // SQLExecDirect with no markers and no bindings succeeds.
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct with an unused array size: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // SQLPrepare/SQLExecute of a statement with no markers succeeds too.
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "execute with an unused array size: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    assert_eq!(free_handle(SQL_HANDLE_DESC, apd), SQL_SUCCESS);
+    free_statement_connection(env, dbc, stmt);
 }

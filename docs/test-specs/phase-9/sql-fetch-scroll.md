@@ -1340,6 +1340,14 @@ below. This is the section 10 deferral closed by task
 `9-bookmark-descriptor-record`; it adds no SQL Server scenario and no capture
 (the record is host-local and the wire already carries `Row.bookmark`).
 
+**Phase 10 note.** Record 0 keeps the decision-12 single-cell binding:
+`SQLBindCol(0)` stores one pointer that serves as both the indicator and the
+octet-length cell, and the fetch writes the bookmark at the mode's width. The
+per-record binding synthesis added for application columns (`SQL_DESC_DATA_PTR`
+plus independent `SQL_DESC_INDICATOR_PTR`/`SQL_DESC_OCTET_LENGTH_PTR` overrides)
+does not change record 0; the bookmark surface remains the mode's single C
+target (`SQL_C_VARBOOKMARK` or `SQL_C_BOOKMARK`).
+
 ### Bookmark descriptor record
 
 This subsection replaces the decision 10 deferral: the record is no longer

@@ -7,6 +7,16 @@
 
 use flex_odbc_test_harness::*;
 
+/// The ODBC 3.5 InfoType ids the SDK does not export yet (Windows SDK
+/// `sql.h` values).
+const SQL_IDENTIFIER_CASE: SQLUSMALLINT = 28;
+const SQL_MULT_RESULT_SETS: SQLUSMALLINT = 36;
+const SQL_CORRELATION_NAME: SQLUSMALLINT = 74;
+const SQL_QUOTED_IDENTIFIER_CASE: SQLUSMALLINT = 93;
+const SQL_MAX_STATEMENT_LEN: SQLUSMALLINT = 105;
+const SQL_SQL92_PREDICATES: SQLUSMALLINT = 160;
+const SQL_AGGREGATE_FUNCTIONS: SQLUSMALLINT = 169;
+
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
     let mut out = [0u8; 128];
@@ -25,6 +35,46 @@ fn text_bytes(bytes: &[u8]) -> &[u8] {
         .position(|byte| *byte == 0)
         .unwrap_or(bytes.len());
     &bytes[..length]
+}
+
+/// A SQL-92 Entry driver supports every listed aggregate option, so the
+/// SQLUINTEGER bitmask is `SQL_AF_ALL` (0x7F = 127), not a subset.
+#[test]
+fn get_info_aggregate_functions_is_sql_af_all() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (code, bytes, length) = get_info(dbc, SQL_AGGREGATE_FUNCTIONS, 4, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 4));
+    assert_eq!(
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        127
+    );
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// `SQL_MAX_STATEMENT_LEN` is one driver-wide character count: 524,288, the
+/// 1 MiB cap in `SQLWCHAR` units, not the ANSI byte count.
+#[test]
+fn get_info_max_statement_len_is_driver_wide() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (code, bytes, length) = get_info(dbc, SQL_MAX_STATEMENT_LEN, 4, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 4));
+    assert_eq!(
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        524_288
+    );
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
 
 #[test]
@@ -143,9 +193,11 @@ fn connection_get_info() {
     assert_eq!((code, length), (SQL_SUCCESS, 1));
     assert_eq!(text_bytes(&bytes), b"N");
 
+    // The catalog escape character is a backslash, so `_` and `%` can be
+    // matched literally in a search pattern.
     let (code, bytes, length) = get_info(dbc, SQL_SEARCH_PATTERN_ESCAPE, 256, false);
-    assert_eq!((code, length), (SQL_SUCCESS, 0));
-    assert_eq!(text_bytes(&bytes), b"");
+    assert_eq!((code, length), (SQL_SUCCESS, 1));
+    assert_eq!(text_bytes(&bytes), b"\\");
 
     let (code, bytes, length) = get_info(dbc, SQL_MAX_DRIVER_CONNECTIONS, 2, false);
     assert_eq!((code, length), (SQL_SUCCESS, 2));
@@ -165,6 +217,10 @@ fn connection_get_info() {
         (SQL_MAX_SCHEMA_NAME_LEN, 128),
         (SQL_MAX_TABLE_NAME_LEN, 128),
         (SQL_MAX_COLUMN_NAME_LEN, 128),
+        // Valid enumerated values consistent with SQL_SC_SQL92_ENTRY.
+        (SQL_IDENTIFIER_CASE, 4),
+        (SQL_CORRELATION_NAME, 2),
+        (SQL_QUOTED_IDENTIFIER_CASE, 3),
     ] {
         let (code, bytes, length) = get_info(dbc, info_type, 2, false);
         assert_eq!((code, length), (SQL_SUCCESS, 2));
@@ -212,6 +268,10 @@ fn connection_get_info() {
         (SQL_ODBC_INTERFACE_CONFORMANCE, 1),
         (SQL_CATALOG_USAGE, 5),
         (SQL_SCHEMA_USAGE, 5),
+        // SQL-92 Entry capabilities and the driver-wide character cap.
+        (SQL_AGGREGATE_FUNCTIONS, 127),
+        (SQL_SQL92_PREDICATES, 16_135),
+        (SQL_MAX_STATEMENT_LEN, 524_288),
     ] {
         let (code, bytes, length) = get_info(dbc, info_type, 4, false);
         assert_eq!((code, length), (SQL_SUCCESS, 4));
@@ -227,6 +287,7 @@ fn connection_get_info() {
         (SQL_COLUMN_ALIAS, &b"Y"[..]),
         (SQL_IDENTIFIER_QUOTE_CHAR, &b"\""[..]),
         (SQL_ORDER_BY_COLUMNS_IN_SELECT, &b"N"[..]),
+        (SQL_MULT_RESULT_SETS, &b"Y"[..]),
         (SQL_CATALOG_NAME, &b"Y"[..]),
         (SQL_CATALOG_NAME_SEPARATOR, &b"."[..]),
         (SQL_CATALOG_TERM, &b"catalog"[..]),

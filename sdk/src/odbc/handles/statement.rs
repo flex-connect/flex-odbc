@@ -1056,6 +1056,7 @@ impl Statement {
                 );
                 let mut result_set = result_set;
                 result_set.bookmark_mode = self.attributes.bookmark_mode();
+                result_set.catalog = true;
                 *lock(&self.result) = Some(result_set);
                 self.mark_executed(row_count);
                 SQL_SUCCESS

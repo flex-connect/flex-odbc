@@ -38,7 +38,7 @@ use super::types::{
     SQL_INTEGER, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME,
     SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY,
     SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, descriptor_c_type_size,
-    is_character_c_type, is_known_c_type, is_known_parameter_c_type,
+    is_character_c_type,
 };
 use super::value::{integer_in_range, valid_date, valid_time, valid_timestamp};
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
@@ -3250,16 +3250,11 @@ pub unsafe fn write_output_parameters(
             continue;
         }
 
-        // A known-but-deferred C target cannot be written back. The ODBC 2.x
-        // numeric identifiers 4/5/-6 bind as a parameter ValueType but have no
-        // SQL-to-C output row, and their descriptor size is known, so treat
-        // them as deferred here instead of letting `to_c::convert` answer
-        // HY003 for an identifier the bind gate accepts.
-        let parameter_only =
-            is_known_parameter_c_type(binding.value_type) && !is_known_c_type(binding.value_type);
-        if parameter_only
-            || (!is_character_c_type(binding.value_type)
-                && descriptor_c_type_size(binding.value_type).is_none())
+        // A C target with no SQL-to-C output row is deferred: the bind gate
+        // accepts it, so it is `HYC00` rather than the `HY003` an unknown
+        // identifier would earn.
+        if !is_character_c_type(binding.value_type)
+            && descriptor_c_type_size(binding.value_type).is_none()
         {
             return Err(ConvertError::unsupported(format!(
                 "output parameter C type {} is not implemented",
@@ -4379,7 +4374,7 @@ mod tests {
     }
 
     #[test]
-    fn an_output_binding_with_an_odbc2_numeric_c_type_is_hyc00() {
+    fn an_output_binding_with_an_odbc2_numeric_c_type_writes_the_signed_layout() {
         let outputs = [OutputParameter {
             number: 1,
             value: Some(Cell {
@@ -4389,20 +4384,29 @@ mod tests {
                 }),
             }),
         }];
-        // 4/5/-6 bind as a ValueType but have no output conversion: the write
-        // back is the known-but-deferred HYC00, not HY003.
-        for value_type in [SQL_C_LONG, SQL_C_SHORT, SQL_C_TINYINT] {
+        // 4/5/-6 keep their identifier in the descriptor but write back the
+        // SQL_C_SLONG/SSHORT/STINYINT layout.
+        for (value_type, expected) in [
+            (SQL_C_LONG, &[7u8, 0, 0, 0][..]),
+            (SQL_C_SHORT, &[7u8, 0][..]),
+            (SQL_C_TINYINT, &[7u8][..]),
+        ] {
             let mut buffer = [0u8; 4];
             let mut indicator: SQLLEN = 0;
             let mut apd = byte_binding(&mut buffer, &mut indicator, value_type, SQL_INTEGER);
             apd.parameter_kind = SQL_PARAM_OUTPUT;
 
             // SAFETY: the value buffer and indicator above outlive the call.
-            let error = unsafe { write_output_parameters(&[(1, apd)], &outputs) }
-                .expect_err("4/5/-6 have no output conversion");
+            let warning = unsafe { write_output_parameters(&[(1, apd)], &outputs) }
+                .expect("4/5/-6 have an output conversion");
 
-            assert_eq!(error.sql_state, "HYC00", "C type {value_type}");
-            assert_eq!(buffer, [0u8; 4], "C type {value_type} writes nothing");
+            assert_eq!(warning, None, "C type {value_type}");
+            assert_eq!(
+                &buffer[..expected.len()],
+                expected,
+                "C type {value_type} writes the signed layout"
+            );
+            assert_eq!(indicator, expected.len() as SQLLEN, "C type {value_type}");
         }
     }
 

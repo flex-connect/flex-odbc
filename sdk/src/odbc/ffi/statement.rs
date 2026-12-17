@@ -7,14 +7,14 @@ use flex_odbc_proto::{
     ExecuteRequest, FetchRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
     MoreResultsRequest, OperationStatus, Page, PrepareRequest, Row, SetAttributeRequest,
     SetPosOperation, SetPosRequest, SetPosValue, attribute_response, request, response,
-    set_attribute_request,
+    set_attribute_request, value,
 };
 
 use crate::odbc::attributes::{self, AttributeSet, AttributeValue};
 use crate::odbc::convert::parameter;
 use crate::odbc::convert::types::{
-    SQL_BINARY, SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT,
-    SQL_INTERVAL_DAY, SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_DAY_TO_MINUTE,
+    SQL_APD_TYPE, SQL_ARD_TYPE, SQL_BINARY, SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL,
+    SQL_DOUBLE, SQL_FLOAT, SQL_INTERVAL_DAY, SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_DAY_TO_MINUTE,
     SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR, SQL_INTERVAL_HOUR_TO_MINUTE,
     SQL_INTERVAL_HOUR_TO_SECOND, SQL_INTERVAL_MINUTE, SQL_INTERVAL_MINUTE_TO_SECOND,
     SQL_INTERVAL_MONTH, SQL_INTERVAL_SECOND, SQL_INTERVAL_YEAR, SQL_INTERVAL_YEAR_TO_MONTH,
@@ -69,6 +69,68 @@ fn handle_statement_operation(
     handle_operation(&stmt.diags, operation)
 }
 
+/// Map a sidecar catalog page to the application's ODBC version.
+///
+/// Catalog results carry `DATA_TYPE` and (for `SQLColumns`,
+/// `SQLProcedureColumns`, and `SQLSpecialColumns`) `COLUMN_SIZE`. Under
+/// `SQL_OV_ODBC2` the datetime `DATA_TYPE` reports the 2.x concise code
+/// (9/10/11) and approximate-numeric `COLUMN_SIZE` is the binary precision
+/// (`SQL_REAL` 24, `SQL_FLOAT`/`SQL_DOUBLE` 53). Under `SQL_OV_ODBC3` the
+/// sidecar's `COLUMN_SIZE` passes through unchanged; `SQLGetTypeInfo` stays
+/// version-independent and declares the binary form through `NUM_PREC_RADIX`
+/// 2. A result without a `DATA_TYPE` column is untouched.
+fn map_catalog_page(env: &handles::Environment, columns: &[Column], page: &mut Page) {
+    let Some(data_type_index) = columns.iter().position(|column| column.name == "DATA_TYPE") else {
+        return;
+    };
+    let odbc2 = env.is_odbc2();
+    let column_size_index = columns
+        .iter()
+        .position(|column| column.name == "COLUMN_SIZE");
+    for row in &mut page.rows {
+        let Some(cell) = row.cells.get_mut(data_type_index) else {
+            continue;
+        };
+        let Some(data_type) = catalog_cell_integer(cell) else {
+            continue;
+        };
+        let Ok(data_type) = SQLSMALLINT::try_from(data_type) else {
+            continue;
+        };
+        let mapped = env.sql_type_for_app(data_type);
+        if mapped != data_type {
+            set_catalog_cell_integer(cell, i64::from(mapped));
+        }
+        if let Some(index) = column_size_index.filter(|_| odbc2) {
+            let binary_precision = match data_type {
+                SQL_REAL => Some(24),
+                SQL_FLOAT | SQL_DOUBLE => Some(53),
+                _ => None,
+            };
+            if let (Some(size), Some(cell)) = (binary_precision, row.cells.get_mut(index)) {
+                set_catalog_cell_integer(cell, size);
+            }
+        }
+    }
+}
+
+/// The integer value of a catalog cell, or `None` for a null or non-integer
+/// cell.
+fn catalog_cell_integer(cell: &Cell) -> Option<i64> {
+    match cell.value.as_ref()?.kind.as_ref()? {
+        value::Kind::Integer(value) => Some(*value),
+        _ => None,
+    }
+}
+
+/// Replace a catalog cell's integer value, preserving its non-null shape.
+fn set_catalog_cell_integer(cell: &mut Cell, integer: i64) {
+    cell.null = false;
+    cell.value = Some(flex_odbc_proto::Value {
+        kind: Some(value::Kind::Integer(integer)),
+    });
+}
+
 /// Install a successful sidecar-backed catalog reply.
 ///
 /// A successful reply without `Result` column metadata is malformed: it must
@@ -94,7 +156,8 @@ fn install_catalog_reply(
     let result = operation.result.unwrap_or_default();
     // A successful catalog reply always opens a cursor, even when the filtered
     // list is empty.
-    let page = operation.page.unwrap_or_default();
+    let mut page = operation.page.unwrap_or_default();
+    map_catalog_page(env, &result.columns, &mut page);
     let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
     if installed != SQL_SUCCESS {
         return installed;
@@ -305,6 +368,19 @@ fn exec_direct(
     // failure is a validation failure and leaves the previous state alone.
     let apd = stmt.effective_apd();
     let bindings = apd.bound_parameters();
+    // Multi-row parameter arrays are not implemented: a set size above one
+    // would make the APD pointers arrays. Reject before any request or state
+    // change. The reference ignores the parameter-set size when no parameter
+    // is bound, so an unused APD array size keeps the single-row behavior; a
+    // size of 0 or 1 does too.
+    if apd.array_size() > 1 && !bindings.is_empty() {
+        stmt.diags.set(
+            "HYC00",
+            0,
+            "Optional feature not implemented: multi-row parameter arrays",
+        );
+        return SQL_ERROR;
+    }
     let has_output = bindings
         .iter()
         .any(|(_, binding)| parameter::is_output_capable(binding));
@@ -983,6 +1059,19 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         // failure is a validation failure and leaves the previous state alone.
         let apd = stmt.effective_apd();
         let bindings = apd.bound_parameters();
+        // Multi-row parameter arrays are not implemented: a set size above one
+        // would make the APD pointers arrays. Reject before any request or
+        // state change. The reference ignores the parameter-set size when no
+        // parameter is bound, so an unused APD array size keeps the single-row
+        // behavior; a size of 0 or 1 does too.
+        if apd.array_size() > 1 && !bindings.is_empty() {
+            stmt.diags.set(
+                "HYC00",
+                0,
+                "Optional feature not implemented: multi-row parameter arrays",
+            );
+            return SQL_ERROR;
+        }
         let has_output = bindings
             .iter()
             .any(|(_, binding)| parameter::is_output_capable(binding));
@@ -1814,6 +1903,32 @@ pub unsafe extern "system" fn SQLBindParameter(
             }
         }
 
+        // `SQL_APD_TYPE` selects the C type recorded on the APD record rather
+        // than the call's argument. An unset or zero concise type is HY003.
+        let value_type = if value_type == SQL_APD_TYPE {
+            let apd = stmt.effective_apd();
+            let resolved = if usize::from(parameter_number) > apd.record_count() {
+                None
+            } else {
+                apd.record(parameter_number).and_then(|record| {
+                    record.descriptor_numeric(Some(DescriptorKind::Apd), SQL_DESC_CONCISE_TYPE)
+                })
+            };
+            match resolved.and_then(|value| SQLSMALLINT::try_from(value).ok()) {
+                Some(0) | None => {
+                    stmt.diags.set(
+                        "HY003",
+                        0,
+                        "Invalid application buffer type: the APD record has no concise type",
+                    );
+                    return SQL_ERROR;
+                }
+                Some(resolved) => resolved,
+            }
+        } else {
+            value_type
+        };
+
         if !is_known_parameter_c_type(value_type) {
             stmt.diags.set(
                 "HY003",
@@ -2166,8 +2281,9 @@ pub unsafe extern "system" fn SQLDescribeParam(
         };
 
         if !data_type_ptr.is_null() {
+            // The ODBC 2.x environment reports the 2.x datetime concise codes.
             // SAFETY: checked non-null above.
-            unsafe { *data_type_ptr = metadata.data_type };
+            unsafe { *data_type_ptr = env.sql_type_for_app(metadata.data_type) };
         }
         if !parameter_size_ptr.is_null() {
             // SAFETY: checked non-null above.
@@ -2311,6 +2427,7 @@ pub unsafe extern "system" fn SQLBindCol(
                 target_value: target_value as usize,
                 buffer_length,
                 indicator: length_or_indicator as usize,
+                octet_length: 0,
             });
             return SQL_SUCCESS;
         }
@@ -2344,6 +2461,7 @@ pub unsafe extern "system" fn SQLBindCol(
                 target_value: target_value as usize,
                 buffer_length,
                 indicator: length_or_indicator as usize,
+                octet_length: length_or_indicator as usize,
             },
         ) {
             set_descriptor_set_error(&stmt.diags, error);
@@ -3164,7 +3282,7 @@ unsafe fn fetch_forward_only(
         };
 
         let query_deadline = stmt.attributes.query_timeout();
-        let (page, page_return) = match env.request_with_refresh(
+        let (mut page, page_return) = match env.request_with_refresh(
             dbc,
             |connection_id| {
                 request::Body::Fetch(FetchRequest {
@@ -3230,6 +3348,9 @@ unsafe fn fetch_forward_only(
         // otherwise the next advance would report `More` again and the
         // page loop would never terminate. The rows collected so far (or
         // none) are handled below.
+        if result_set.catalog {
+            map_catalog_page(&env, &result_set.result.columns, &mut page);
+        }
         if result_set.cursor_type == CursorType::Static {
             match result_set
                 .cursor
@@ -3719,7 +3840,7 @@ unsafe fn fetch_static(
                 _ => (0, 0),
             };
             let start_row = if bookmark != 0 { 0 } else { next as u64 };
-            let page = match env.request_with_refresh(
+            let mut page = match env.request_with_refresh(
                 dbc,
                 |connection_id| {
                     request::Body::Fetch(FetchRequest {
@@ -3777,6 +3898,9 @@ unsafe fn fetch_static(
                 );
                 return SQL_ERROR;
             };
+            if result_set.catalog {
+                map_catalog_page(&env, &result_set.result.columns, &mut page);
+            }
             match result_set.cursor.load_page_at(page, next) {
                 Ok(true) => {}
                 Ok(false) => break,
@@ -3971,6 +4095,47 @@ pub unsafe extern "system" fn SQLGetData(
             }
             return SQL_ERROR;
         }
+
+        // Resolve the descriptor-driven pseudo C targets. `SQL_ARD_TYPE` uses
+        // the ARD record's concise type for column data; `SQL_APD_TYPE` selects
+        // a parameter binding, so it is invalid here (HY003). An unset or
+        // zero concise type is HY003; a column past the ARD count is 07009.
+        let target_type = match target_type {
+            SQL_APD_TYPE => {
+                stmt.diags.set(
+                    "HY003",
+                    0,
+                    "Invalid application buffer type: SQL_APD_TYPE is not a column target",
+                );
+                return SQL_ERROR;
+            }
+            SQL_ARD_TYPE => {
+                let ard = stmt.effective_ard();
+                let resolved = if column_number == 0 {
+                    ard.bookmark_numeric(stmt.attributes.bookmark_mode(), SQL_DESC_CONCISE_TYPE)
+                } else {
+                    if usize::from(column_number) > ard.record_count() {
+                        stmt.diags.set("07009", 0, "Invalid descriptor index");
+                        return SQL_ERROR;
+                    }
+                    ard.record(column_number).and_then(|record| {
+                        record.descriptor_numeric(Some(DescriptorKind::Ard), SQL_DESC_CONCISE_TYPE)
+                    })
+                };
+                match resolved.and_then(|value| SQLSMALLINT::try_from(value).ok()) {
+                    Some(0) | None => {
+                        stmt.diags.set(
+                            "HY003",
+                            0,
+                            "Invalid application buffer type: the ARD record has no concise type",
+                        );
+                        return SQL_ERROR;
+                    }
+                    Some(resolved) => resolved,
+                }
+            }
+            other => other,
+        };
 
         // SAFETY: the caller guarantees `target_value` is writable for the
         // target the driver selects and `length_or_indicator` is null or
@@ -4219,8 +4384,13 @@ unsafe fn describe_col(
     let return_code = write_name(&column);
 
     if !data_type_ptr.is_null() {
+        // The ODBC 2.x environment reports the 2.x datetime concise codes.
+        let data_type = handles::get_env(dbc.env).map_or_else(
+            || narrow(column.type_code),
+            |env| env.sql_type_for_app(narrow(column.type_code)),
+        );
         // SAFETY: checked non-null above.
-        unsafe { *data_type_ptr = narrow(column.type_code) };
+        unsafe { *data_type_ptr = data_type };
     }
     if !column_size_ptr.is_null() {
         // SAFETY: checked non-null above.
@@ -4422,7 +4592,17 @@ unsafe fn col_attribute(
         record
     };
 
-    let numeric = record.numeric_attribute(field_identifier);
+    let numeric = record.numeric_attribute(field_identifier).map(|value| {
+        // The ODBC 2.x environment reports the 2.x datetime concise code.
+        if field_identifier == SQL_DESC_CONCISE_TYPE {
+            if let Ok(sql_type) = SQLSMALLINT::try_from(value) {
+                let mapped = handles::get_env(dbc.env)
+                    .map_or(sql_type, |env| env.sql_type_for_app(sql_type));
+                return SQLLEN::from(mapped);
+            }
+        }
+        value
+    });
     let character = if numeric.is_none() {
         record.character_attribute(field_identifier)
     } else {
@@ -8177,7 +8357,7 @@ unsafe fn get_desc_field(
             // SAFETY: forwarded from the caller.
             return unsafe { write_descriptor_integer(field, value, value_pointer) };
         }
-        if let Some(pointer) = record.descriptor_pointer(kind, field) {
+        if let Some(pointer) = record.pointer_attribute(kind, field) {
             // SAFETY: forwarded from the caller.
             return unsafe { write_descriptor_pointer(value_pointer, pointer) };
         }
@@ -8994,6 +9174,160 @@ mod tests {
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
             SQL_SUCCESS
         );
+    }
+
+    #[test]
+    fn catalog_pages_map_datetime_codes_and_binary_precision() {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        let columns = [
+            Column {
+                name: "DATA_TYPE".to_owned(),
+                ..Default::default()
+            },
+            Column {
+                name: "COLUMN_SIZE".to_owned(),
+                ..Default::default()
+            },
+        ];
+        let cell = |value: i64| Cell {
+            null: false,
+            value: Some(flex_odbc_proto::Value {
+                kind: Some(value::Kind::Integer(value)),
+            }),
+        };
+        let mut page = Page {
+            rows: vec![
+                Row {
+                    bookmark: 0,
+                    cells: vec![cell(93), cell(23)],
+                },
+                Row {
+                    bookmark: 0,
+                    cells: vec![cell(8), cell(15)],
+                },
+                Row {
+                    bookmark: 0,
+                    cells: vec![cell(7), cell(7)],
+                },
+            ],
+            has_more: false,
+            ..Default::default()
+        };
+
+        // ODBC 3.x keeps the 3.x datetime code and passes the sidecar's
+        // approximate-numeric COLUMN_SIZE through unchanged.
+        map_catalog_page(&env, &columns, &mut page);
+        assert_eq!(catalog_cell_integer(&page.rows[0].cells[0]), Some(93));
+        assert_eq!(catalog_cell_integer(&page.rows[0].cells[1]), Some(23));
+        assert_eq!(catalog_cell_integer(&page.rows[1].cells[1]), Some(15));
+        assert_eq!(catalog_cell_integer(&page.rows[2].cells[1]), Some(7));
+
+        // ODBC 2.x maps the datetime DATA_TYPE to 11 and the approximate-numeric
+        // COLUMN_SIZE to the binary precision (SQL_DOUBLE 53, SQL_REAL 24).
+        *handles::lock(&env.odbc_version) = crate::odbc::SQL_OV_ODBC2;
+        map_catalog_page(&env, &columns, &mut page);
+        assert_eq!(catalog_cell_integer(&page.rows[0].cells[0]), Some(11));
+        assert_eq!(catalog_cell_integer(&page.rows[0].cells[1]), Some(23));
+        assert_eq!(catalog_cell_integer(&page.rows[1].cells[1]), Some(53));
+        assert_eq!(catalog_cell_integer(&page.rows[2].cells[1]), Some(24));
+
+        // A result without DATA_TYPE is untouched.
+        let mut plain = page.clone();
+        map_catalog_page(
+            &env,
+            &[Column {
+                name: "COLUMN_SIZE".to_owned(),
+                ..Default::default()
+            }],
+            &mut plain,
+        );
+        assert_eq!(plain, page);
+        drop(env);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id)),
+            SQL_SUCCESS
+        );
+    }
+
+    /// Scenario 2.13: the approximate-numeric `COLUMN_SIZE` binary mapping is
+    /// an ODBC 2.x catalog-install step only. An ODBC 3.x application receives
+    /// the sidecar's value byte for byte, so a non-53 `SQL_DOUBLE` size stays.
+    #[test]
+    fn catalog_approximate_numeric_size_passes_through_under_odbc3() {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        let columns = [
+            Column {
+                name: "DATA_TYPE".to_owned(),
+                ..Default::default()
+            },
+            Column {
+                name: "COLUMN_SIZE".to_owned(),
+                ..Default::default()
+            },
+        ];
+        let cell = |value: i64| Cell {
+            null: false,
+            value: Some(flex_odbc_proto::Value {
+                kind: Some(value::Kind::Integer(value)),
+            }),
+        };
+        let mut page = Page {
+            rows: vec![Row {
+                bookmark: 0,
+                cells: vec![cell(i64::from(SQL_DOUBLE)), cell(99)],
+            }],
+            has_more: false,
+            ..Default::default()
+        };
+
+        map_catalog_page(&env, &columns, &mut page);
+        assert_eq!(
+            catalog_cell_integer(&page.rows[0].cells[1]),
+            Some(99),
+            "ODBC 3.x passes the sidecar's COLUMN_SIZE through unchanged"
+        );
+
+        *handles::lock(&env.odbc_version) = crate::odbc::SQL_OV_ODBC2;
+        map_catalog_page(&env, &columns, &mut page);
+        assert_eq!(
+            catalog_cell_integer(&page.rows[0].cells[1]),
+            Some(53),
+            "ODBC 2.x maps SQL_DOUBLE to the binary precision"
+        );
+
+        drop(env);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id)),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn a_multi_row_parameter_array_is_rejected_before_any_request() {
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let connection = handles::get_dbc(dbc).expect("dbc");
+        // The gate applies only to a bound parameter; the reference ignores
+        // the parameter-set size when nothing is bound.
+        assert_eq!(
+            bind_parameter(stmt, SQL_C_SLONG, SQL_INTEGER, 10, 0),
+            SQL_SUCCESS
+        );
+        statement.effective_apd().set_array_size(2);
+
+        let return_code = exec_direct(&connection, &statement, stmt, "select 1".to_owned());
+
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(statement.diags.records()[0].state_str(), "HYC00");
+        // The gate precedes execution state, so no result was installed.
+        assert!(handles::lock(&statement.result).is_none());
+
+        // A size of 0 or 1 keeps the single-row path.
+        statement.effective_apd().set_array_size(0);
+        assert_eq!(statement.effective_apd().array_size(), 0);
+        free_connected_statement(env, dbc, stmt);
     }
 
     /// Bind parameter 1 with a live value buffer and indicator.

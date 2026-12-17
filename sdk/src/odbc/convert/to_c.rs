@@ -14,9 +14,10 @@
 //! rejects an undersized buffer here with `22003`. A binary source keeps its
 //! variable length, and a GUID column its 16-byte `SQLGUID` form.
 //!
-//! The ODBC 2.x C datetime identifiers (`SQL_C_DATE`/`SQL_C_TIME`/
-//! `SQL_C_TIMESTAMP`) denote the same structures as their ODBC 3.x
-//! `SQL_C_TYPE_*` counterparts, so they are normalized before dispatch and
+//! The ODBC 2.x C identifiers denote the same layouts as their ODBC 3.x
+//! counterparts: `SQL_C_DATE`/`SQL_C_TIME`/`SQL_C_TIMESTAMP` select the
+//! `SQL_C_TYPE_*` structures, and `SQL_C_LONG`/`SQL_C_SHORT`/`SQL_C_TINYINT`
+//! select the signed integer widths. They are normalized before dispatch and
 //! follow the identical conversion rows, warnings, and SQLSTATEs.
 //!
 //! Character targets apply the ODBC buffer-length rules here
@@ -33,22 +34,22 @@ use super::numeric;
 use super::temporal;
 use super::text::{self, CharacterSource};
 use super::types::{
-    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DATE,
-    SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID, SQL_C_INTERVAL_DAY,
-    SQL_C_INTERVAL_DAY_TO_HOUR, SQL_C_INTERVAL_DAY_TO_MINUTE, SQL_C_INTERVAL_DAY_TO_SECOND,
-    SQL_C_INTERVAL_HOUR, SQL_C_INTERVAL_HOUR_TO_MINUTE, SQL_C_INTERVAL_HOUR_TO_SECOND,
-    SQL_C_INTERVAL_MINUTE, SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_MONTH,
-    SQL_C_INTERVAL_SECOND, SQL_C_INTERVAL_YEAR, SQL_C_INTERVAL_YEAR_TO_MONTH, SQL_C_NUMERIC,
-    SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TIME, SQL_C_TIMESTAMP,
-    SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR, SQL_CHAR, SQL_DATE,
-    SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_GUID, SQL_INTEGER, SQL_INTERVAL_DAY,
-    SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_DAY_TO_MINUTE, SQL_INTERVAL_DAY_TO_SECOND,
-    SQL_INTERVAL_HOUR, SQL_INTERVAL_HOUR_TO_MINUTE, SQL_INTERVAL_HOUR_TO_SECOND,
-    SQL_INTERVAL_MINUTE, SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_MONTH, SQL_INTERVAL_SECOND,
-    SQL_INTERVAL_YEAR, SQL_INTERVAL_YEAR_TO_MONTH, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC,
-    SQL_REAL, SQL_SMALLINT, SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME,
-    SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
-    c_type_size, is_character_c_type, is_known_c_type,
+    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT,
+    SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID, SQL_C_INTERVAL_DAY, SQL_C_INTERVAL_DAY_TO_HOUR,
+    SQL_C_INTERVAL_DAY_TO_MINUTE, SQL_C_INTERVAL_DAY_TO_SECOND, SQL_C_INTERVAL_HOUR,
+    SQL_C_INTERVAL_HOUR_TO_MINUTE, SQL_C_INTERVAL_HOUR_TO_SECOND, SQL_C_INTERVAL_MINUTE,
+    SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_MONTH, SQL_C_INTERVAL_SECOND,
+    SQL_C_INTERVAL_YEAR, SQL_C_INTERVAL_YEAR_TO_MONTH, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG,
+    SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP,
+    SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_GUID, SQL_INTEGER,
+    SQL_INTERVAL_DAY, SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_DAY_TO_MINUTE,
+    SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR, SQL_INTERVAL_HOUR_TO_MINUTE,
+    SQL_INTERVAL_HOUR_TO_SECOND, SQL_INTERVAL_MINUTE, SQL_INTERVAL_MINUTE_TO_SECOND,
+    SQL_INTERVAL_MONTH, SQL_INTERVAL_SECOND, SQL_INTERVAL_YEAR, SQL_INTERVAL_YEAR_TO_MONTH,
+    SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME,
+    SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY,
+    SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, c_type_size, is_character_c_type,
+    is_known_c_type, normalize_output_c_type,
 };
 use super::value::SqlValue;
 
@@ -105,7 +106,7 @@ pub fn convert(
             ))
         })?
     } else {
-        temporal_target_alias(target_type)
+        normalize_output_c_type(target_type)
     };
 
     if is_character_c_type(target) {
@@ -132,18 +133,6 @@ pub fn convert(
             debug_assert!(c_type_size(target).is_some());
             convert_fixed(value, target)
         }
-    }
-}
-
-/// Normalize the ODBC 2.x C datetime identifiers to their ODBC 3.x
-/// `SQL_C_TYPE_*` counterparts, which select the same C structures. Every
-/// other identifier is returned unchanged.
-fn temporal_target_alias(c_type: i16) -> i16 {
-    match c_type {
-        SQL_C_DATE => SQL_C_TYPE_DATE,
-        SQL_C_TIME => SQL_C_TYPE_TIME,
-        SQL_C_TIMESTAMP => SQL_C_TYPE_TIMESTAMP,
-        other => other,
     }
 }
 
@@ -522,11 +511,12 @@ mod tests {
     use crate::odbc::convert::SqlValue;
     use crate::odbc::convert::types::{
         SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DATE, SQL_C_DEFAULT, SQL_C_DOUBLE,
-        SQL_C_FLOAT, SQL_C_GUID, SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_YEAR,
-        SQL_C_NUMERIC, SQL_C_SLONG, SQL_C_STINYINT, SQL_C_TIME, SQL_C_TIMESTAMP, SQL_C_TYPE_DATE,
-        SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR, SQL_DOUBLE, SQL_INTEGER,
-        SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_YEAR, SQL_TYPE_DATE,
-        SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARCHAR, c_type_size, is_known_c_type,
+        SQL_C_FLOAT, SQL_C_GUID, SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_YEAR, SQL_C_LONG,
+        SQL_C_NUMERIC, SQL_C_SHORT, SQL_C_SLONG, SQL_C_STINYINT, SQL_C_TIME, SQL_C_TIMESTAMP,
+        SQL_C_TINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
+        SQL_DOUBLE, SQL_INTEGER, SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_MINUTE_TO_SECOND,
+        SQL_INTERVAL_YEAR, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARCHAR,
+        c_type_size, is_known_c_type,
     };
 
     fn column(type_code: i16, decimal_digits: i32) -> Column {
@@ -576,7 +566,7 @@ mod tests {
 
     #[test]
     fn unknown_target_is_hy003() {
-        let error = convert(&SqlValue::Integer(1), &column(4, 0), 4, 64).unwrap_err();
+        let error = convert(&SqlValue::Integer(1), &column(4, 0), 9999, 64).unwrap_err();
         assert_eq!(error.sql_state, "HY003");
     }
 
@@ -1693,14 +1683,27 @@ mod tests {
         for c_type in [SQL_C_DATE, SQL_C_TIME, SQL_C_TIMESTAMP] {
             assert!(is_known_c_type(c_type), "C type {c_type}");
         }
-        for target in [4, 5, 94] {
-            assert_eq!(
-                convert(&SqlValue::Integer(1), &column(SQL_INTEGER, 0), target, 64)
-                    .unwrap_err()
-                    .sql_state,
-                "HY003",
-                "C type {target}"
-            );
+        assert_eq!(
+            convert(&SqlValue::Integer(1), &column(SQL_INTEGER, 0), 94, 64)
+                .unwrap_err()
+                .sql_state,
+            "HY003"
+        );
+    }
+
+    #[test]
+    fn odbc2_numeric_targets_alias_the_signed_layouts() {
+        let col = column(SQL_INTEGER, 0);
+        for (two, three) in [
+            (SQL_C_LONG, SQL_C_SLONG),
+            (SQL_C_SHORT, SQL_C_SSHORT),
+            (SQL_C_TINYINT, SQL_C_STINYINT),
+        ] {
+            let aliased = convert(&SqlValue::Integer(1), &col, two, 64).unwrap();
+            let typed = convert(&SqlValue::Integer(1), &col, three, 64).unwrap();
+            assert_eq!(aliased, typed, "C type {two}");
+            assert_eq!(aliased.warning, None);
+            assert_eq!(fixed(&aliased).len(), c_type_size(three).unwrap());
         }
     }
 }

@@ -253,11 +253,11 @@ fn statement_columns() {
     assert_eq!(all[0][1], None, "TABLE_SCHEM is NULL");
     assert_eq!(all[0][4].as_deref(), Some("4"), "DATA_TYPE");
     assert_eq!(all[0][5].as_deref(), Some("integer"), "TYPE_NAME");
-    // Every SQLColumns TYPE_NAME matches the host SQLGetTypeInfo catalog: the
-    // two misspelled names change and the four agreed names stay.
+    // Every SQLColumns TYPE_NAME matches the host SQLGetTypeInfo catalog, which
+    // uses the ANSI spellings (wvarchar, not the SQL Server nvarchar).
     assert_eq!(
         all[1][5].as_deref(),
-        Some("nvarchar"),
+        Some("wvarchar"),
         "customers.name TYPE_NAME"
     );
     assert_eq!(
@@ -269,6 +269,11 @@ fn statement_columns() {
         all[3][5].as_deref(),
         Some("timestamp"),
         "customers.created_at TYPE_NAME"
+    );
+    assert_eq!(
+        all[3][4].as_deref(),
+        Some("93"),
+        "customers.created_at DATA_TYPE under SQL_OV_ODBC3"
     );
     assert_eq!(
         all[4][5].as_deref(),
@@ -661,5 +666,44 @@ fn columns_well_formed_reply_unchanged() {
     assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 18));
     assert_eq!(read_rows(stmt).len(), 14);
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+/// Under `SQL_OV_ODBC2`, catalog DATA_TYPE reports 9/10/11 for wire 91/92/93
+/// while SQL_DATA_TYPE/SQL_DATETIME_SUB keep the verbose SQL_DATETIME pair,
+/// and approximate-numeric COLUMN_SIZE is the binary precision.
+#[test]
+fn columns_under_odbc2_map_datetime_codes() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC2 as SQLLEN),
+        SQL_SUCCESS
+    );
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    assert_eq!(call_table(stmt, FilterArg::nts(b"customers")), SQL_SUCCESS);
+    let rows = read_rows(stmt);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    let created_at = rows
+        .iter()
+        .find(|row| row[3].as_deref() == Some("created_at"))
+        .expect("created_at row");
+    assert_eq!(created_at[4].as_deref(), Some("11"), "DATA_TYPE");
+    assert_eq!(created_at[13].as_deref(), Some("9"), "SQL_DATA_TYPE");
+    assert_eq!(created_at[14].as_deref(), Some("3"), "SQL_DATETIME_SUB");
+
+    let rating = rows
+        .iter()
+        .find(|row| row[3].as_deref() == Some("rating"))
+        .expect("rating row");
+    assert_eq!(rating[6].as_deref(), Some("53"), "binary precision");
+
     free_catalog_statement(config, env, dbc, stmt);
 }

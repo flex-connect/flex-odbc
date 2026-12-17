@@ -19,8 +19,9 @@ ANSI `SQLGetTypeInfo` only. `SQLGetTypeInfoW` is Phase 5 and out of scope.
 
 ## Scope of this slice
 
-The host implements **seven basic types** and returns one row for each, in the
-reference's `DATA_TYPE` order:
+The phase-4 slice implements **seven basic types** and returns one row for each,
+in the reference's `DATA_TYPE` order (the Phase 10 revision above grows the
+table to 18 rows):
 
 | Type | Code | `SQL_DATA_TYPE` | `SQL_DATETIME_SUB` |
 |---|---|---|---|
@@ -102,11 +103,22 @@ that is allowed by the reference and is not a conflict.
 
 ## Type-name parity with SQLColumns
 
+**Phase 10 revision.** The host `SQLGetTypeInfo` table is now 18 ANSI-named rows
+in `DATA_TYPE` order: `-9 wvarchar`, `-8 wchar`, `-7 bit`, `-5 bigint`,
+`-3 varbinary`, `1 char`, `3 decimal`, `4 integer`, `5 smallint`, `7 real`,
+`8 double precision`, `9 date`, `10 time`, `11 timestamp`, `12 varchar`,
+`91 date`, `92 time`, `93 timestamp`. The phase-4 seven-name table below records
+the slice that established parity; the `SQL_WVARCHAR` spelling it chose
+(`nvarchar`) is superseded by `wvarchar`, so `test-harness/src/bin/mock_sidecar.rs`
+`type_name(SQL_WVARCHAR)` is `"wvarchar"` again. The mock publishes the names
+for the columns its sample catalog exposes, and every one must resolve to a
+host row with `SEARCHABLE` 2 or 3.
+
 `SQLColumns` is sidecar-backed, so its `TYPE_NAME` is data-source-dependent and
 each backend chooses it; `SQLGetTypeInfo` is host-local and publishes the
-driver's seven canonical names. An application (Power BI in particular) matches
+driver's canonical names. An application (Power BI in particular) matches
 the two result sets by exact `TYPE_NAME`, so the sidecar column catalogs must
-publish the same seven names the host publishes.
+publish the same names the host publishes.
 
 ### Chosen set
 
@@ -124,15 +136,16 @@ publish the same seven names the host publishes.
 
 ### Side changed
 
-Only the sidecar side changes. The host `SQLGetTypeInfo` seven-row catalog in
-`sdk/src/odbc/type_info.rs` is unchanged; the two sidecar column catalogs adopt
-the host names:
+The phase-4 slice changed only the sidecar side. Phase 10 grows the host
+`SQLGetTypeInfo` catalog to 18 rows and publishes `wvarchar`, so the mock
+`type_name` changes are:
 
 - `test-harness/src/bin/mock_sidecar.rs`, `type_name`: `SQL_INTEGER` `"int"` ->
-  `"integer"`, `SQL_WVARCHAR` `"wvarchar"` -> `"nvarchar"`, `SQL_DOUBLE`
-  `"double"` -> `"double precision"`.
+  `"integer"`, `SQL_WVARCHAR` `"wvarchar"` -> `"nvarchar"` (phase 4), then back
+  to `"wvarchar"` (phase 10), `SQL_DOUBLE` `"double"` -> `"double precision"`.
 - `samples/java-sample/src/main/java/dev/flexconnect/odbc/model/ColumnCatalog.java`,
-  `typeName`: the same three changes.
+  `typeName`: the phase-4 three changes; its data-source spellings are not
+  required to cover the host's 18-row set.
 
 The other four names (`bit`, `decimal`, `varchar`, `timestamp`) already agree.
 `ProcedureColumnsCatalog.java` is `SQLProcedureColumns`, not `SQLColumns`, and
@@ -142,7 +155,8 @@ is out of scope.
 
 - `SQLGetTypeInfo.TYPE_NAME` is the driver-published DDL name: the reference
   says applications must use it in `CREATE TABLE` and `ALTER TABLE`, and the
-  host seven-row table is the frozen host-defined contract.
+  host's basic-type table is the frozen host-defined contract (seven rows in
+  this slice, 18 in Phase 10).
 - `SQLColumns.TYPE_NAME` is data-source-dependent, so the two sidecar adapters
   conform to the driver's names rather than the driver conforming to a
   backend's spelling.

@@ -353,11 +353,18 @@ fixed by the class-local `check_pair`.
 
 - **ODBC 2.x identifiers.** `SQL_C_DATE`/`TIME`/`TIMESTAMP` (9/10/11) use the
   same date/time/timestamp rows and structures as 91/92/93. The 2.x numeric C
-  identifiers `SQL_C_LONG`/`SHORT`/`TINYINT` (4/5/-6) are accepted only at the
-  `SQLBindParameter` `ValueType` position and use the signed 3.x numeric rows;
-  `SQLGetData`/`SQLBindCol` still answer `HY003` for them. The 2.x SQL type
-  names `SQL_DATE`/`TIME`/`TIMESTAMP` (9/10/11) select the same target rows as
-  the `SQL_TYPE_*` names (91/92/93) by argument position.
+  identifiers `SQL_C_LONG`/`SHORT`/`TINYINT` (4/5/-6) use the signed 3.x numeric
+  rows everywhere: `SQLBindParameter` accepts them as `ValueType`, and
+  `SQLGetData`/`SQLBindCol` accept them as output targets, normalizing to
+  `SQL_C_SLONG`/`SSHORT`/`STINYINT` while the descriptor keeps the
+  application's identifier. The 2.x SQL type names `SQL_DATE`/`TIME`/`TIMESTAMP`
+  (9/10/11) select the same target rows as the `SQL_TYPE_*` names (91/92/93) by
+  argument position.
+- **Descriptor pseudo C types.** `SQLGetData` accepts `SQL_ARD_TYPE` (-99) and
+  resolves the column's ARD `SQL_DESC_CONCISE_TYPE`; a missing or zero concise
+  type is `HY003`. `SQL_APD_TYPE` (-100) is
+  parameter-data only, so `SQLGetData` rejects it with `HY003` and
+  `SQLBindParameter` resolves the APD record's concise type instead.
 - **Character source.** The source buffer is decoded as the active code page
   (`SQL_C_CHAR`) or UTF-16LE (`SQL_C_WCHAR`); the indicator is bytes for both.
   Leading/trailing blanks are ignored for numeric/date/time/timestamp targets.

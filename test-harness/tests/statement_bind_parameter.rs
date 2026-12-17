@@ -1064,3 +1064,90 @@ fn bind_parameter_rejects_a_parameter_number_above_the_host_cap() {
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
 }
+
+/// `ValueType` SQL_APD_TYPE resolves the C type from the APD record.
+#[test]
+fn bind_parameter_accepts_sql_apd_type() {
+    /// The descriptor-driven parameter pseudo C type (`sql.h`).
+    const SQL_APD_TYPE: SQLSMALLINT = -100;
+
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    let mut lookup = b"select name from customers where customer_id = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(lookup.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // With no APD concise type the pseudo-type is HY003.
+    let mut unset_value: i32 = 3;
+    let mut unset_indicator: SQLLEN = 4;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_APD_TYPE,
+            SQL_INTEGER,
+            10,
+            0,
+            (&mut unset_value as *mut i32).cast(),
+            4,
+            &mut unset_indicator,
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY003",
+        "APD_TYPE with no APD concise type",
+    );
+
+    // Setting the APD concise type makes the same bind executable.
+    let (return_code, apd) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(
+        set_desc_field_numeric(
+            apd,
+            1,
+            SQL_DESC_CONCISE_TYPE as SQLSMALLINT,
+            SQL_C_SLONG as SQLLEN,
+            0,
+        ),
+        SQL_SUCCESS
+    );
+    let mut value: i32 = 3;
+    let mut indicator: SQLLEN = 4;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_APD_TYPE,
+            SQL_INTEGER,
+            10,
+            0,
+            (&mut value as *mut i32).cast(),
+            4,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind with APD_TYPE: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (return_code, text, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!((return_code, text.as_deref()), (SQL_SUCCESS, Some("Carol")));
+}

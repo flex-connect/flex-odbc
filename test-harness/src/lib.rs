@@ -6155,8 +6155,14 @@ pub fn get_data(
 
 /// The buffer size for a C target: the C type's size for fixed targets, and
 /// `buffer_length` bytes for character targets. At least one byte is allocated
-/// so a zero-length character target still passes a non-null pointer.
+/// so a zero-length character target still passes a non-null pointer. The
+/// descriptor pseudo types resolve to a C type inside the driver, so they get
+/// room for the largest fixed target.
 fn target_buffer(target_type: SQLSMALLINT, buffer_length: SQLLEN) -> Vec<u8> {
+    // SQL_ARD_TYPE (-99) and SQL_APD_TYPE (-100).
+    if matches!(target_type, -99 | -100) {
+        return vec![0u8; 64];
+    }
     let size =
         c_type_size(target_type).unwrap_or_else(|| usize::try_from(buffer_length).unwrap_or(0));
     vec![0u8; size.max(1)]
@@ -6188,6 +6194,12 @@ pub fn get_data_bytes(
             &mut indicator,
         )
     };
+    // The pseudo types resolve inside the driver, so trim the oversized buffer
+    // to the fixed layout the driver reported writing.
+    if matches!(target_type, -99 | -100) && indicator > 0 {
+        let written = usize::try_from(indicator).unwrap_or(0).min(buffer.len());
+        return (return_code, indicator, buffer[..written].to_vec());
+    }
     (return_code, indicator, buffer)
 }
 

@@ -432,6 +432,26 @@ pub const SQL_SCHEMA_USAGE: SQLUSMALLINT = 91;
 pub const SQL_CATALOG_TERM: SQLUSMALLINT = 42;
 pub const SQL_SCHEMA_TERM: SQLUSMALLINT = 39;
 pub const SQL_TABLE_TERM: SQLUSMALLINT = 45;
+pub const SQL_AGGREGATE_FUNCTIONS: SQLUSMALLINT = 169;
+pub const SQL_CORRELATION_NAME: SQLUSMALLINT = 74;
+pub const SQL_IDENTIFIER_CASE: SQLUSMALLINT = 28;
+pub const SQL_QUOTED_IDENTIFIER_CASE: SQLUSMALLINT = 93;
+pub const SQL_MULT_RESULT_SETS: SQLUSMALLINT = 36;
+pub const SQL_MAX_STATEMENT_LEN: SQLUSMALLINT = 105;
+pub const SQL_SQL92_PREDICATES: SQLUSMALLINT = 160;
+
+/// `SQL_AGGREGATE_FUNCTIONS`: every SQL-92 Entry aggregation function and
+/// modifier (`AVG | COUNT | MAX | MIN | SUM | DISTINCT | ALL`).
+pub const SQL_AF_ALL: SQLUINTEGER = 127;
+/// `SQL_CORRELATION_NAME`: correlation names may be any valid name.
+pub const SQL_CN_ANY: SQLUSMALLINT = 2;
+/// `SQL_IDENTIFIER_CASE`: identifiers are case-insensitive, stored mixed case.
+pub const SQL_IC_MIXED: SQLUSMALLINT = 4;
+/// `SQL_QUOTED_IDENTIFIER_CASE`: quoted identifiers are case-sensitive.
+pub const SQL_IC_SENSITIVE: SQLUSMALLINT = 3;
+/// `SQL_SQL92_PREDICATES`: the nine SQL-92 Entry-level predicates
+/// (`0x3F07`).
+pub const SQL_SQL92_PREDICATES_ENTRY: SQLUINTEGER = 16_135;
 
 /// ODBC 2.0 alias spellings of host-owned information types; each shares its
 /// ODBC 3.x id.
