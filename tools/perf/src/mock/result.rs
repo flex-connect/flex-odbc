@@ -836,7 +836,7 @@ mod tests {
     #[test]
     fn convert_result_shape() {
         let meta = result(QUERY_CONVERT).expect("the convert result");
-        let expected: [(&str, i32, u64, i32, bool); 14] = [
+        let expected: [(&str, i32, u64, i32, bool); 16] = [
             ("order_id", -5, 19, 0, false),
             ("invoice_id", -5, 19, 0, false),
             ("quantity", 4, 10, 0, false),
@@ -851,6 +851,8 @@ mod tests {
             ("country", 12, 2, 0, false),
             ("category", -9, 16, 0, false),
             ("notes", 12, 64, 0, false),
+            ("payload", -3, 8, 0, false),
+            ("tax", 3, 12, 2, false),
         ];
         assert_eq!(meta.columns.len(), expected.len());
         for (column, (name, type_code, column_size, decimal_digits, nullable)) in
@@ -896,7 +898,7 @@ mod tests {
 
     fn assert_convert_row(index: u64, anchors: ConvertAnchors) {
         let row = row(QUERY_CONVERT, index).expect("a convert row");
-        assert_eq!(row.cells.len(), 14, "row {index} has fourteen cells");
+        assert_eq!(row.cells.len(), 16, "row {index} has sixteen cells");
 
         for (column, expected) in anchors.integers.iter().enumerate() {
             match kind(&row, column) {
