@@ -83,7 +83,9 @@ if any fail.
 `scripts/harness-parity.ps1` guards the unified form: it runs the unified form
 and the deprecated replay alias against the strict mock sidecar and fails when
 the replay `SUMMARY` counts differ, or when the unified run is missing its
-lifecycle, query, or parameter summary. The CI `conformance` job runs it.
+lifecycle, query, or parameter summary. A failure prints a bounded excerpt of
+the failing run's output, and `-SelfTest` checks the excerpt helpers. The CI
+`conformance` job runs it.
 
 ## Package layout
 
