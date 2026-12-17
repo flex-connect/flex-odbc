@@ -12,6 +12,10 @@ use flex_odbc_test_support::EnvGuard;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
+const SQL_C_CHAR: SQLSMALLINT = 1;
+const SQL_C_NUMERIC: SQLSMALLINT = 2;
+const SQL_DECIMAL: SQLSMALLINT = 3;
+
 const SQL_DIAG_RETURNCODE: SQLSMALLINT = 1;
 const SQL_DIAG_NATIVE: SQLSMALLINT = 5;
 const SQL_DIAG_CLASS_ORIGIN: SQLSMALLINT = 8;
@@ -302,6 +306,185 @@ fn an_error_reply_keeps_its_diagnostic_records() {
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// `10^38 - 1` (38 nines) as exact decimal text.
+const WIDE_DECIMAL_TEXT: &str = "99999999999999999999999999999999999999";
+const WIDE_DECIMAL_UNSCALED: i128 = 99_999_999_999_999_999_999_999_999_999_999_999_999;
+
+/// The `SQL_NUMERIC_STRUCT` bytes for `10^38 - 1`: precision 38, scale 0, sign
+/// 1, and the 16-byte little-endian magnitude.
+fn wide_numeric_struct() -> Vec<u8> {
+    let mut bytes = vec![38, 0, 1];
+    bytes.extend_from_slice(&WIDE_DECIMAL_UNSCALED.to_le_bytes());
+    bytes
+}
+
+fn wide_decimal_statement() -> (SQLHENV, SQLHDBC, SQLHSTMT) {
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+    (env, dbc, stmt)
+}
+
+fn free_wide_decimal_statement(env: SQLHENV, dbc: SQLHDBC, stmt: SQLHSTMT) {
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+#[test]
+fn a_38_digit_decimal_round_trips_as_character_and_numeric() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let (env, dbc, stmt) = wide_decimal_statement();
+    let query = b"select wide_decimal from wide_decimals\0";
+
+    // SQL_C_CHAR renders all 38 digits.
+    assert_eq!(
+        execute(stmt, query),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some(WIDE_DECIMAL_TEXT));
+    assert_eq!(indicator, Some(38));
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // SQL_C_NUMERIC writes precision 38, scale 0, sign 1, and the exact
+    // 16-byte little-endian magnitude.
+    assert_eq!(
+        execute(stmt, query),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_NUMERIC, 0);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(indicator, 19);
+    assert_eq!(bytes, wide_numeric_struct());
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    free_wide_decimal_statement(env, dbc, stmt);
+}
+
+#[test]
+fn a_bound_38_digit_parameter_echoes_through_the_mock() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let query = b"select wide_decimal from wide_decimals where wide_decimal = ?\0";
+
+    // SQL_C_CHAR bound as DECIMAL(38,0).
+    let (env, dbc, stmt) = wide_decimal_statement();
+    let mut text = WIDE_DECIMAL_TEXT.as_bytes().to_vec();
+    let mut indicator: SQLLEN = 38;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_CHAR,
+            SQL_DECIMAL,
+            38,
+            0,
+            text.as_mut_ptr().cast(),
+            38,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        execute(stmt, query),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (return_code, echoed, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(echoed.as_deref(), Some(WIDE_DECIMAL_TEXT));
+    assert_eq!(indicator, Some(38));
+    free_wide_decimal_statement(env, dbc, stmt);
+
+    // SQL_C_NUMERIC bound as DECIMAL(38,0).
+    let (env, dbc, stmt) = wide_decimal_statement();
+    let mut numeric = wide_numeric_struct();
+    let mut indicator: SQLLEN = 19;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_NUMERIC,
+            SQL_DECIMAL,
+            38,
+            0,
+            numeric.as_mut_ptr().cast(),
+            19,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        execute(stmt, query),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (return_code, echoed, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(echoed.as_deref(), Some(WIDE_DECIMAL_TEXT));
+    assert_eq!(indicator, Some(38));
+    free_wide_decimal_statement(env, dbc, stmt);
+}
+
+#[test]
+fn a_38_digit_parameter_without_the_capability_is_22003() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let no_wide = EnvGuard::new();
+    no_wide.set("MOCK_SIDECAR_WIDE_DECIMAL", "0");
+    let (env, dbc, stmt) = wide_decimal_statement();
+
+    let mut numeric = wide_numeric_struct();
+    let mut indicator: SQLLEN = 19;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_NUMERIC,
+            SQL_DECIMAL,
+            38,
+            0,
+            numeric.as_mut_ptr().cast(),
+            19,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    // The value has no wire form without the capability; the host rejects it
+    // instead of truncating to the i64 fallback.
+    assert_eq!(
+        execute(
+            stmt,
+            b"select wide_decimal from wide_decimals where wide_decimal = ?\0"
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22003", "no wide-decimal capability");
+
+    free_wide_decimal_statement(env, dbc, stmt);
 }
 
 #[test]

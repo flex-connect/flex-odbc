@@ -114,6 +114,13 @@
 //! come from `test-data/power-bi/direct-query/direct-query-cases.json`; the
 //! synthetic single-column shapes answer the function-replay scenarios. `fetch` returns
 //! the next `Page`, or an empty one when nothing remains.
+//!
+//! The wide-decimal fixture is `select wide_decimal from wide_decimals`: one
+//! DECIMAL(38,0) column carrying `10^38 - 1`. Its parameterized form
+//! `select wide_decimal from wide_decimals where wide_decimal = ?` substitutes
+//! the bound decimal literal and echoes it as the same column, so a 38-digit
+//! `SQLBindParameter` value round-trips through the wire. The mock advertises
+//! `HelloResponse.supports_wide_decimal` unless `MOCK_SIDECAR_WIDE_DECIMAL=0`.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -327,6 +334,15 @@ const DEFAULT_PAGE_ROWS: u32 = 500;
 /// A modeled query whose column nullability the backend cannot determine. It
 /// is the `SQL_NULLABLE_UNKNOWN` (2) carriage the host must pass through.
 const UNKNOWN_NULLABILITY_QUERY: &str = "select unknown_nullability from unknowns";
+
+/// The DECIMAL(38,0) fixture: one column at the maximum advertised precision
+/// carrying `10^38 - 1`, so the SDK conformance tier exercises the wide wire
+/// form. The parameterized form substitutes the bound decimal literal and
+/// echoes it back as the same DECIMAL(38,0) value.
+const WIDE_DECIMAL_QUERY: &str = "select wide_decimal from wide_decimals";
+const WIDE_DECIMAL_PARAMETER_PREFIX: &str =
+    "select wide_decimal from wide_decimals where wide_decimal = ";
+const WIDE_DECIMAL_VALUE: &str = "99999999999999999999999999999999999999";
 
 /// The wire nullability of a mock column whose nullability is known. Field 6
 /// and the legacy `nullable` bool stay consistent: `true` is
@@ -3339,8 +3355,39 @@ fn batched_columns(rows: Vec<Row>) -> Vec<Row> {
     rows
 }
 
+/// The wide-decimal fixture's value: `10^38 - 1` for the plain query, or the
+/// substituted bound literal for the parameterized echo.
+fn wide_decimal_value(query: &str) -> Option<String> {
+    let normalized = normalize_sql(query);
+    if normalized == WIDE_DECIMAL_QUERY {
+        return Some(WIDE_DECIMAL_VALUE.to_owned());
+    }
+    normalized
+        .strip_prefix(WIDE_DECIMAL_PARAMETER_PREFIX)
+        .map(str::trim)
+        .filter(|literal| {
+            !literal.is_empty()
+                && literal
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'-')
+        })
+        .map(str::to_owned)
+}
+
 /// The result metadata the mock returns for a query.
 fn demo_result(query: &str) -> ResultMeta {
+    if wide_decimal_value(query).is_some() {
+        return ResultMeta {
+            columns: vec![Column {
+                name: "wide_decimal".to_owned(),
+                type_code: SQL_DECIMAL,
+                column_size: 38,
+                decimal_digits: 0,
+                nullable: false,
+                nullability: known_nullability(false),
+            }],
+        };
+    }
     if let Some(case) = direct_query_case(query) {
         return direct_query_result(case);
     }
@@ -3540,6 +3587,9 @@ fn batch_select_page(query: &str) -> Page {
 
 /// The first page the mock returns for a query.
 fn demo_page(query: &str) -> Page {
+    if let Some(value) = wide_decimal_value(query) {
+        return page_from_typed(&[&value], SQL_DECIMAL, 0);
+    }
     if let Some(case) = direct_query_case(query) {
         return direct_query_page(case);
     }
@@ -4278,7 +4328,7 @@ fn mode_diagnostics(status: OperationStatus) -> Vec<Diagnostic> {
                 message: "Option value changed".to_owned(),
                 row_number: 3,
                 column_number: 0,
-                class_origin: "ODBC 3.0".to_owned(),
+                class_origin: "ISO 9075".to_owned(),
             },
         ];
     }
@@ -4552,7 +4602,8 @@ fn modeled_batch_select(query: &str) -> bool {
 /// is an unknown statement whose error the real driver defers to execute.
 fn modeled_query(query: &str) -> bool {
     let normalized = normalize_sql(query);
-    modeled_batch_select(query)
+    wide_decimal_value(query).is_some()
+        || modeled_batch_select(query)
         || golden_case(query).is_some()
         || normalized.contains("where 1 = 0")
         || normalized.contains("select cast(null as int) as nullable_value")

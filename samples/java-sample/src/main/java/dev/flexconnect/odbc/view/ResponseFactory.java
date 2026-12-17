@@ -163,7 +163,9 @@ public final class ResponseFactory {
                 // H2 exposes real schemas, so this starter answers the setup
                 // enumeration probe for SCHEMAS (ADR 0019); DATABASES is the
                 // frozen per-scope refusal.
-                .setSupportsEnumeration(true))
+                .setSupportsEnumeration(true)
+                // Decimal values travel in the 128-bit unscaled_be wire form.
+                .setSupportsWideDecimal(true))
             .build();
     }
 

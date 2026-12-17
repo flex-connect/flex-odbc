@@ -201,6 +201,8 @@ public static class ResponseFactory
             // The CSV fixture has no databases or schemas, so this starter
             // omits the setup enumeration capability (ADR 0019).
             SupportsEnumeration = false,
+            // Decimal values travel in the 128-bit unscaled_be wire form.
+            SupportsWideDecimal = true,
         };
         hello.UnimplementedFunctions.AddRange(UnimplementedFunctions);
         return new Response

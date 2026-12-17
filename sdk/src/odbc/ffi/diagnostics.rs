@@ -21,17 +21,15 @@ const SQL_NO_ROW_NUMBER: SQLLEN = -1;
 const SQL_NO_COLUMN_NUMBER: SQLINTEGER = -1;
 
 /// The document ODBC 3.0 names as the class origin when the sidecar does not
-/// supply one: ODBC-defined classes and subclasses are `ODBC 3.0`, everything
-/// else is `ISO 9075`.
+/// supply one: class `IM` is `ODBC 3.0` and every other class is `ISO 9075`,
+/// including the `01S`/`07S`/`08S`/`21S`/`25S`/`42S` subclasses (their class
+/// portion is an Open Group/ISO class). Class `HY` (which covers `HYTxx`) is
+/// retained as `ODBC 3.0`; the reference is ambiguous there and the value is a
+/// documented deviation.
 fn default_class_origin(sql_state: &str) -> &'static str {
-    const ODBC_SUBCLASSES: [&[u8; 3]; 6] = [b"01S", b"07S", b"08S", b"21S", b"25S", b"42S"];
     let bytes = sql_state.as_bytes();
     let class = &bytes[..2.min(bytes.len())];
-    let odbc_class = class == b"IM" || class == b"HY";
-    let odbc_subclass = bytes
-        .get(..3)
-        .is_some_and(|prefix| ODBC_SUBCLASSES.iter().any(|name| name.as_slice() == prefix));
-    if odbc_class || odbc_subclass {
+    if class == b"IM" || class == b"HY" {
         "ODBC 3.0"
     } else {
         "ISO 9075"
@@ -682,13 +680,28 @@ mod tests {
 
     #[test]
     fn class_origin_defaults_follow_the_sqlstate_class() {
+        assert_eq!(default_class_origin("IM001"), "ODBC 3.0");
+        // Class HY, including the HYTxx subclasses, is retained as ODBC 3.0
+        // (documented deviation).
         assert_eq!(default_class_origin("HY000"), "ODBC 3.0");
         assert_eq!(default_class_origin("HYT00"), "ODBC 3.0");
-        assert_eq!(default_class_origin("IM002"), "ODBC 3.0");
-        assert_eq!(default_class_origin("01S00"), "ODBC 3.0");
-        assert_eq!(default_class_origin("42S02"), "ODBC 3.0");
+        // The ODBC subclasses belong to an ISO class, so the class origin is
+        // ISO 9075.
+        assert_eq!(default_class_origin("01S02"), "ISO 9075");
+        assert_eq!(default_class_origin("42S02"), "ISO 9075");
         assert_eq!(default_class_origin("22003"), "ISO 9075");
         assert_eq!(default_class_origin("01004"), "ISO 9075");
+    }
+
+    #[test]
+    fn class_origin_uses_an_explicit_record_value() {
+        use crate::odbc::diag::DiagRecord;
+
+        let mut explicit = DiagRecord::new("22003", 0, "explicit");
+        explicit.class_origin = Some("custom".to_owned());
+        assert_eq!(class_origin(&explicit), "custom");
+        let derived = DiagRecord::new("22003", 0, "derived");
+        assert_eq!(class_origin(&derived), "ISO 9075");
     }
 
     #[test]

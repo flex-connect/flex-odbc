@@ -233,17 +233,15 @@ pub fn to_numeric_struct(value: &SqlValue) -> Result<Conversion, ConvertError> {
         SqlValue::Null => Err(ConvertError::protocol(
             "a NULL value has no numeric structure".to_owned(),
         )),
-        SqlValue::Integer(integer) => Ok(numeric_struct(
-            i128::from(*integer).unsigned_abs(),
-            *integer < 0,
-            None,
-        )),
+        SqlValue::Integer(integer) => {
+            numeric_struct(i128::from(*integer).unsigned_abs(), *integer < 0, None)
+        }
         SqlValue::Decimal { unscaled, scale } => {
             let divisor = 10_i128.pow(*scale as u32);
             let value = *unscaled;
             let whole = value / divisor;
             let warning = (value % divisor != 0).then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
-            Ok(numeric_struct(whole.unsigned_abs(), value < 0, warning))
+            numeric_struct(whole.unsigned_abs(), value < 0, warning)
         }
         SqlValue::Double(double) => {
             let truncated = double.trunc();
@@ -251,13 +249,9 @@ pub fn to_numeric_struct(value: &SqlValue) -> Result<Conversion, ConvertError> {
                 return Err(range_error(double));
             }
             let warning = (truncated != *double).then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
-            Ok(numeric_struct(
-                truncated.abs() as u128,
-                truncated < 0.0,
-                warning,
-            ))
+            numeric_struct(truncated.abs() as u128, truncated < 0.0, warning)
         }
-        SqlValue::Bit(bit) => Ok(numeric_struct(u128::from(*bit), false, None)),
+        SqlValue::Bit(bit) => numeric_struct(u128::from(*bit), false, None),
         SqlValue::Text(text) => text_to_fixed(text, SQL_C_NUMERIC),
         SqlValue::Timestamp(_) | SqlValue::Date(_) | SqlValue::Time(_) | SqlValue::Binary(_) => {
             Err(ConvertError::restricted(
@@ -267,14 +261,24 @@ pub fn to_numeric_struct(value: &SqlValue) -> Result<Conversion, ConvertError> {
     }
 }
 
-fn numeric_struct(magnitude: u128, negative: bool, warning: Option<&'static str>) -> Conversion {
+fn numeric_struct(
+    magnitude: u128,
+    negative: bool,
+    warning: Option<&'static str>,
+) -> Result<Conversion, ConvertError> {
+    // The struct's precision field holds 1..=38; a wider magnitude (reachable
+    // from a wide wire decimal or a large double) is out of range, not a
+    // 39-digit precision.
+    if magnitude > MAX_NUMERIC_MAGNITUDE {
+        return Err(range_error(magnitude));
+    }
     let precision = digit_count(magnitude);
     let mut bytes = vec![0_u8; 19];
     bytes[0] = precision;
     // The target scale is 0; byte 1 is the signed scale.
     bytes[2] = u8::from(!negative);
     bytes[3..19].copy_from_slice(&magnitude.to_le_bytes());
-    fixed(bytes, warning)
+    Ok(fixed(bytes, warning))
 }
 
 fn digit_count(mut value: u128) -> u8 {
@@ -310,7 +314,7 @@ pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError
                 DecimalParseError::Range => range_error(text),
             })?;
         let warning = lost_fraction.then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
-        return Ok(numeric_struct(magnitude, negative, warning));
+        return numeric_struct(magnitude, negative, warning);
     }
     let (unscaled, scale) = parse_exact_decimal(trimmed).map_err(|error| match error {
         DecimalParseError::Syntax => invalid_number(text),
@@ -884,6 +888,50 @@ mod tests {
         let encoded = bytes(to_numeric_struct(&SqlValue::Bit(true)).unwrap());
         assert_eq!(encoded[2], 1);
         assert_eq!(encoded[3], 1);
+    }
+
+    #[test]
+    fn decimal_38_digit_round_trips_through_text_and_numeric_struct() {
+        for unscaled in [
+            MAX_NUMERIC_MAGNITUDE as i128,
+            -(MAX_NUMERIC_MAGNITUDE as i128),
+        ] {
+            let value = SqlValue::Decimal { unscaled, scale: 0 };
+            let text = crate::odbc::convert::text::render_sql_c_char(&value).unwrap();
+            assert_eq!(
+                text.trim_start_matches('-'),
+                "99999999999999999999999999999999999999"
+            );
+            assert_eq!(text.trim_start_matches('-').len(), 38);
+
+            let conversion = to_numeric_struct(&value).unwrap();
+            assert_eq!(conversion.warning, None);
+            let encoded = bytes(conversion);
+            assert_eq!(encoded.len(), 19);
+            assert_eq!(encoded[0], 38);
+            assert_eq!(encoded[1], 0);
+            assert_eq!(encoded[2], u8::from(unscaled >= 0));
+            assert_eq!(
+                encoded[3..19].to_vec(),
+                MAX_NUMERIC_MAGNITUDE.to_le_bytes().to_vec()
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_struct_rejects_a_magnitude_above_38_digits() {
+        // 10^38 is 39 digits and fits i128; it is reachable from a wire decimal.
+        let decimal = SqlValue::Decimal {
+            unscaled: 100_000_000_000_000_000_000_000_000_000_000_000_000,
+            scale: 0,
+        };
+        let error = to_numeric_struct(&decimal).expect_err("10^38 exceeds the 38-digit field");
+        assert_eq!(error.sql_state, "22003");
+
+        // The same bound applies to a large double (2e38 is above 10^38 - 1 but
+        // still below u128::MAX).
+        let error = to_numeric_struct(&SqlValue::Double(2e38)).expect_err("2e38 exceeds the field");
+        assert_eq!(error.sql_state, "22003");
     }
 
     #[test]

@@ -168,6 +168,45 @@ class H2WireBackendTest {
     }
 
     @Test
+    void execDirectRoundTripsA38DigitDecimalInTheWideWireForm() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select cast(99999999999999999999999999999999999999 as decimal(38,0))"
+                + " as wide_decimal",
+            0);
+
+        assertTrue(response.getSuccess(), response.getErrorMessage());
+        assertEquals(3, response.getResult().getColumns(0).getTypeCode());
+        assertEquals(38L, response.getResult().getColumns(0).getColumnSize());
+        dev.flexconnect.odbc.proto.DecimalValue decimal = response.getPage()
+            .getRows(0).getCells(0).getValue().getDecimalValue();
+        assertFalse(decimal.getUnscaledBe().isEmpty(),
+            "a value beyond 64 bits carries the wide unscaled_be form");
+        assertEquals(
+            new java.math.BigInteger("99999999999999999999999999999999999999"),
+            dev.flexconnect.odbc.model.DecimalValue.fromUnscaledBe(
+                decimal.getUnscaledBe().toByteArray()));
+    }
+
+    @Test
+    void execDirectRejectsADecimalWiderThan38Digits() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select cast(100000000000000000000000000000000000000 as decimal(39,0))"
+                + " as wide_decimal",
+            0);
+
+        assertFalse(response.getSuccess(), "a 39-digit decimal is out of range");
+        assertEquals("22003", response.getSqlState());
+    }
+
+    @Test
     void staticExecuteRetainsABoundedSnapshotAndPagesByStartRow() {
         Connected fixture = connected();
 

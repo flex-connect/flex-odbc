@@ -28,6 +28,30 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-16 — `.claude/rules/odbc-behavior.md` diagnostics bullet omits the phase-10 fields — open
+- Found by: reviewer, while reviewing phase-10 wire evolution.
+- Observed: the diagnostics bullet lists only `NUMBER`, `RETURNCODE`, `SQLSTATE`,
+  `NATIVE`, and `MESSAGE_TEXT`; the host also answers `SQL_DIAG_CLASS_ORIGIN`,
+  `SQL_DIAG_COLUMN_NUMBER`, `SQL_DIAG_ROW_NUMBER`, and their `-1` sentinels
+  (`SQL_NO_ROW_NUMBER`/`SQL_NO_COLUMN_NUMBER`).
+- Expected: `docs/sidecar-guide.md` section 8 and
+  `docs/test-specs/phase-10/wire-evolution.md` Part 3 define the added fields;
+  the path-scoped rule is the normative summary and must agree.
+- Needed: an operator with write access to `.claude/` applies the update; the
+  lane cannot write `.claude/` (sensitive-path guard).
+
+### 2026-12-16 — Phase-10 Part 6 (diagnostic completeness and SQLSTATE validity) is not in the frozen fixture — open
+- Found by: coder, while implementing phase-10 wire evolution.
+- Observed: the task goal's Part 6 (D2 sanitize, D3 every `SQLGetDiagField`
+  field, D4 ranking/eviction, D5 `08S01`-vs-`08001`, D6 prefix, B1
+  `SQL_MAX_STATEMENT_LEN`) is not in
+  `docs/test-specs/phase-10/wire-evolution.md`, which covers Parts 1-5. The host
+  therefore implements none of it in this change.
+- Expected: a follow-up queue task with its own spec and fixture, per one
+  function/phase per PR (D18).
+- Needed: the scheduler queues a phase-10 Part 6 task and the owner prioritizes
+  it.
+
 ### 2026-12-16 — `SQL_DIAG_CLASS_ORIGIN` for the ODBC-defined `HY` class is ambiguous in the reference — open
 - Found by: reviewer, while reviewing phase-10 wire evolution.
 - Observed: the SQLGetDiagField reference defines `"ODBC 3.0"` as the class

@@ -325,6 +325,90 @@ mod tests {
     }
 
     #[test]
+    fn decodes_wide_decimals_from_the_legacy_and_big_endian_forms() {
+        // An 18-digit value fits the legacy i64 field.
+        let legacy = 999_999_999_999_999_999_i64;
+        assert_eq!(
+            value_from_cell(
+                &column(3, 0),
+                &cell(value::Kind::DecimalValue(DecimalValue {
+                    unscaled: legacy,
+                    scale: 0,
+                    unscaled_be: Vec::new(),
+                })),
+            ),
+            Ok(SqlValue::Decimal {
+                unscaled: i128::from(legacy),
+                scale: 0,
+            })
+        );
+
+        // 19- and 38-digit values travel only in `unscaled_be`.
+        for unscaled in [
+            1_000_000_000_000_000_000_i128,
+            super::super::decimal::MAX_NUMERIC_MAGNITUDE,
+        ] {
+            assert_eq!(
+                value_from_cell(
+                    &column(3, 0),
+                    &cell(value::Kind::DecimalValue(DecimalValue {
+                        unscaled: 0,
+                        scale: 0,
+                        unscaled_be: super::super::decimal::encode_unscaled_be(unscaled),
+                    })),
+                ),
+                Ok(SqlValue::Decimal { unscaled, scale: 0 })
+            );
+        }
+    }
+
+    #[test]
+    fn a_38_digit_cell_round_trips_from_unscaled_be_to_text_and_numeric() {
+        let max = super::super::decimal::MAX_NUMERIC_MAGNITUDE;
+        for unscaled in [max, -max] {
+            let decoded = value_from_cell(
+                &column(3, 0),
+                &cell(value::Kind::DecimalValue(DecimalValue {
+                    unscaled: 0,
+                    scale: 0,
+                    unscaled_be: super::super::decimal::encode_unscaled_be(unscaled),
+                })),
+            )
+            .expect("a 38-digit unscaled_be decodes");
+            assert_eq!(decoded, SqlValue::Decimal { unscaled, scale: 0 });
+
+            let text = crate::odbc::convert::text::render_sql_c_char(&decoded).unwrap();
+            assert_eq!(
+                text.trim_start_matches('-'),
+                "99999999999999999999999999999999999999"
+            );
+
+            let conversion = crate::odbc::convert::numeric::to_numeric_struct(&decoded).unwrap();
+            let crate::odbc::convert::TargetData::Fixed(bytes) = conversion.data else {
+                panic!("SQL_C_NUMERIC is a fixed target");
+            };
+            assert_eq!(bytes.len(), 19);
+            assert_eq!(bytes[0], 38);
+            assert_eq!(bytes[2], u8::from(unscaled >= 0));
+            assert_eq!(bytes[3..].to_vec(), max.to_le_bytes().to_vec());
+        }
+    }
+
+    #[test]
+    fn an_unscaled_be_value_outside_i128_is_a_protocol_error() {
+        let error = value_from_cell(
+            &column(3, 0),
+            &cell(value::Kind::DecimalValue(DecimalValue {
+                unscaled: 0,
+                scale: 0,
+                unscaled_be: vec![0x01; 17],
+            })),
+        )
+        .expect_err("17 significant bytes do not fit i128");
+        assert_eq!(error.sql_state, "HY000");
+    }
+
+    #[test]
     fn rejects_a_decimal_scale_mismatch_or_negative_scale() {
         assert!(
             value_from_cell(
