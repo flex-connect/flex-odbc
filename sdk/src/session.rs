@@ -232,7 +232,8 @@ pub enum CancelOutcome {
     Accepted,
     /// An operation is in flight but the sidecar did not advertise support.
     Unsupported,
-    /// The sidecar answered but did not report success.
+    /// The sidecar answered but did not report success. `sql_state` is the
+    /// server's state verbatim, which may be empty; the ODBC layer defaults it.
     Rejected {
         sql_state: String,
         message: String,
@@ -240,22 +241,6 @@ pub enum CancelOutcome {
     },
     /// The transport closed or the acknowledgement missed its deadline.
     Transport,
-}
-
-impl CancelOutcome {
-    /// The SQLSTATE a failed cancel reports; `None` means success.
-    pub fn sql_state(&self) -> Option<&str> {
-        match self {
-            Self::NoOperation | Self::Accepted => None,
-            Self::Unsupported => Some("HYC00"),
-            Self::Rejected { sql_state, .. } => Some(if sql_state.is_empty() {
-                "HY000"
-            } else {
-                sql_state
-            }),
-            Self::Transport => Some("08001"),
-        }
-    }
 }
 
 /// What a cancel call does after reading the in-flight record.
@@ -322,6 +307,7 @@ impl Slot {
     }
 
     /// Wait in ticket order until the slot is free.
+    #[cfg(test)]
     fn acquire(&self) -> SlotGuard<'_> {
         let mut state = lock(&self.state);
         let ticket = self.push_ticket(&mut state);
@@ -453,12 +439,21 @@ pub(crate) struct Session {
     /// error is reported to the in-flight waiter as `Unauthenticated` instead
     /// of the generic closed-session error.
     auth_failed: AtomicBool,
+    /// The transport-liveness backstop (`TransportMaxCallMs`) that bounds a
+    /// call whose ODBC deadline is absent. It is not an ODBC attribute.
+    backstop: Duration,
 }
 
 impl Session {
     /// A session whose calls may complete out of order after a timeout, so a
     /// late response is dropped rather than misrouted.
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
+        Self::with_backstop(crate::config::DEFAULT_TRANSPORT_MAX_CALL)
+    }
+
+    /// A session whose unbounded waits are bounded by `backstop`.
+    pub(crate) fn with_backstop(backstop: Duration) -> Self {
         Self {
             pending: Mutex::new(HashMap::new()),
             dead: AtomicBool::new(false),
@@ -469,10 +464,12 @@ impl Session {
             cancel_slot: Mutex::new(()),
             supports_cancel: AtomicBool::new(false),
             auth_failed: AtomicBool::new(false),
+            backstop,
         }
     }
 
     /// Hold the data round-trip slot for the duration of a request.
+    #[cfg(test)]
     pub(crate) fn request_slot(&self) -> SlotGuard<'_> {
         self.slot.acquire()
     }
@@ -574,36 +571,59 @@ impl Session {
         *lock(&self.in_flight) = None;
     }
 
-    /// Wait for the reader thread to route this request's response under the
-    /// request's deadline; `None` waits without a deadline.
-    pub(crate) fn wait(
-        &self,
-        receiver: &Receiver<Result<Response, IpcError>>,
-        deadline: Option<Duration>,
-    ) -> Result<Response, IpcError> {
-        wait_for(receiver, deadline)
-    }
-
     /// Wait for the reader thread to route this request's response under an
-    /// absolute deadline computed once at the operation's entry; `None` waits
-    /// without a deadline.
+    /// absolute deadline computed once at the operation's entry; `None` is
+    /// bounded by the transport backstop.
     ///
     /// The timeout diagnostic reports the time left when this wait started, not
     /// the leftover at expiry (zero) and not the budget an earlier wait in the
-    /// same operation entered with.
+    /// same operation entered with. An absent ODBC deadline reports the
+    /// configured backstop.
+    #[cfg(test)]
     pub(crate) fn wait_until(
         &self,
         receiver: &Receiver<Result<Response, IpcError>>,
         deadline: Option<Instant>,
     ) -> Result<Response, IpcError> {
-        let Some(deadline) = deadline else {
-            return receiver.recv().unwrap_or(Err(IpcError::Closed));
-        };
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        self.wait_bound(receiver, self.call_deadline(deadline))
+    }
+
+    /// The absolute instant a wait uses: `deadline`, or `Instant::now()` plus
+    /// the transport backstop when the operation has no ODBC deadline.
+    #[cfg(test)]
+    pub(crate) fn bound(&self, deadline: Option<Instant>) -> Instant {
+        deadline.unwrap_or_else(|| bounded_instant(self.backstop))
+    }
+
+    /// The absolute instant and the period an expiry reports for `deadline`.
+    ///
+    /// An ODBC deadline reports the time left when the operation entered the
+    /// wait; an absent deadline reports the configured backstop exactly, so the
+    /// diagnostic names the operator's value rather than a rounded leftover.
+    pub(crate) fn call_deadline(&self, deadline: Option<Instant>) -> CallDeadline {
+        match deadline {
+            Some(at) => CallDeadline {
+                at,
+                report: at.saturating_duration_since(Instant::now()),
+            },
+            None => CallDeadline {
+                at: bounded_instant(self.backstop),
+                report: self.backstop,
+            },
+        }
+    }
+
+    /// Wait for a response under a precomputed [`CallDeadline`].
+    pub(crate) fn wait_bound(
+        &self,
+        receiver: &Receiver<Result<Response, IpcError>>,
+        deadline: CallDeadline,
+    ) -> Result<Response, IpcError> {
+        let remaining = deadline.at.saturating_duration_since(Instant::now());
         match receiver.recv_timeout(remaining) {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => Err(IpcError::Timeout {
-                deadline_ms: u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+                deadline_ms: millis(deadline.report),
             }),
             Err(RecvTimeoutError::Disconnected) => Err(IpcError::Closed),
         }
@@ -695,7 +715,42 @@ impl Session {
     }
 }
 
+/// The absolute instant a bounded wait uses and the period an expiry reports.
+///
+/// One instance is computed at an operation's entry and reused by the slot
+/// wait, the response wait, the refresh/retry stages, and the cancel
+/// acknowledgement, so a multi-stage operation consumes one bound.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CallDeadline {
+    pub(crate) at: Instant,
+    pub(crate) report: Duration,
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The furthest instant a bounded wait may name: `now + duration`.
+///
+/// A configuration value beyond the platform's `Instant` range falls back to
+/// [`MAX_BOUND_OFFSET`] instead of panicking, so no registry value can turn an
+/// otherwise bounded call into an FFI failure. The fallback is still far beyond
+/// any real call, so the call stays bounded.
+pub(crate) fn bounded_instant(duration: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(duration)
+        .or_else(|| now.checked_add(MAX_BOUND_OFFSET))
+        .unwrap_or(now)
+}
+
+/// The largest offset [`bounded_instant`] falls back to: one hundred years.
+///
+/// It is far beyond any ODBC call yet small enough that every supported
+/// platform can represent `Instant::now() + offset`.
+const MAX_BOUND_OFFSET: Duration = crate::config::MAX_TRANSPORT_MAX_CALL;
+
 /// Wait for a response on `receiver` under the per-request deadline.
+#[cfg(test)]
 fn wait_for(
     receiver: &Receiver<Result<Response, IpcError>>,
     timeout: Option<Duration>,
@@ -763,11 +818,9 @@ pub(crate) fn cancel_outcome(
                 CancelOutcome::Accepted
             } else {
                 CancelOutcome::Rejected {
-                    sql_state: if cancel.sql_state.is_empty() {
-                        "HY000".to_owned()
-                    } else {
-                        cancel.sql_state
-                    },
+                    // The transport keeps the server's state verbatim; the
+                    // ODBC layer defaults an empty one.
+                    sql_state: cancel.sql_state,
                     message: if cancel.error_message.is_empty() {
                         "The sidecar rejected the cancellation".to_owned()
                     } else {
@@ -783,7 +836,9 @@ pub(crate) fn cancel_outcome(
 
 pub(crate) fn malformed_cancel() -> CancelOutcome {
     CancelOutcome::Rejected {
-        sql_state: "HY000".to_owned(),
+        // A malformed cancel is a transport-neutral rejection with its own
+        // message; the ODBC layer maps the empty state to the general error.
+        sql_state: String::new(),
         message: "The sidecar returned an unexpected cancel response".to_owned(),
         diagnostics: Vec::new(),
     }
@@ -840,7 +895,6 @@ mod tests {
             assert_eq!(plan_cancel(None, target, false), CancelPlan::NoOperation);
             assert_eq!(plan_cancel(None, target, true), CancelPlan::NoOperation);
         }
-        assert_eq!(CancelOutcome::NoOperation.sql_state(), None);
     }
 
     #[test]
@@ -873,7 +927,6 @@ mod tests {
             plan_cancel(Some(connection), CancelTarget::Connection(7), false),
             CancelPlan::Unsupported
         );
-        assert_eq!(CancelOutcome::Unsupported.sql_state(), Some("HYC00"));
 
         let statement = in_flight(2, 7, Some(9));
         assert_eq!(
@@ -1053,7 +1106,6 @@ mod tests {
 
         let outcome = cancel_outcome(Err(error), 2, 1);
         assert_eq!(outcome, CancelOutcome::Transport);
-        assert_eq!(outcome.sql_state(), Some("08001"));
     }
 
     #[test]
@@ -1073,6 +1125,31 @@ mod tests {
         let response = wait_for(&receiver, None).expect("no deadline waits for the reply");
         responder.join().expect("responder");
         assert_eq!(response.request_id, 7);
+    }
+
+    #[test]
+    fn cancel_outcome_preserves_an_empty_server_sql_state() {
+        let response = Response {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: 2,
+            body: Some(response::Body::Cancel(CancelResponse {
+                target_request_id: 1,
+                accepted: true,
+                success: false,
+                sql_state: String::new(),
+                error_message: "rejected".to_owned(),
+                diagnostics: Vec::new(),
+            })),
+        };
+        assert_eq!(
+            cancel_outcome(Ok(response), 2, 1),
+            CancelOutcome::Rejected {
+                sql_state: String::new(),
+                message: "rejected".to_owned(),
+                diagnostics: Vec::new(),
+            },
+            "the transport keeps the server's state verbatim; the ODBC layer defaults it"
+        );
     }
 
     #[test]
@@ -1197,6 +1274,41 @@ mod tests {
         assert!(
             !queued.is_cancelled(),
             "another statement's cancel leaves the queued request waiting"
+        );
+    }
+
+    #[test]
+    fn a_none_deadline_is_bounded_by_the_transport_backstop() {
+        let session = Session::with_backstop(Duration::from_millis(50));
+        let (_sender, receiver) = mpsc::channel();
+        let start = Instant::now();
+        let error = session
+            .wait_until(&receiver, None)
+            .expect_err("an unanswered channel expires");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the backstop must bound a None deadline"
+        );
+        assert!(
+            matches!(error, IpcError::Timeout { deadline_ms: 50 }),
+            "the timeout names the configured backstop: {error}"
+        );
+    }
+
+    #[test]
+    fn the_backstop_bounds_a_none_deadline_to_one_instant() {
+        let session = Session::with_backstop(Duration::from_millis(250));
+        let before = Instant::now();
+        let bound = session.bound(None);
+        assert!(
+            bound >= before && bound <= before + Duration::from_millis(500),
+            "a None deadline is bounded by the backstop"
+        );
+        let explicit = before + Duration::from_secs(5);
+        assert_eq!(
+            session.bound(Some(explicit)),
+            explicit,
+            "an explicit deadline is used unchanged"
         );
     }
 }

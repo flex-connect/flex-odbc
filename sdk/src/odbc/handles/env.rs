@@ -17,6 +17,7 @@ use crate::odbc::{
     SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLINTEGER, SQLRETURN, SQLSMALLINT,
     SQLUSMALLINT,
 };
+use crate::session::{CallDeadline, bounded_instant};
 use crate::sidecar::{self, CancelOutcome, CancelTarget, EstablishFailure, NotifyOutcome, Sidecar};
 use crate::transport::GrpcClientPlan;
 
@@ -313,6 +314,29 @@ impl Environment {
         self.next_request_id.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// The one absolute instant and report period an operation uses.
+    ///
+    /// Required behavior 6: an operation computes one instant at entry —
+    /// `deadline`, or `now + TransportMaxCallMs` when it has none — and every
+    /// later stage (slot wait, reopen wait, response wait, refresh/retry, and
+    /// cancel acknowledgement) consumes it instead of recomputing a fresh
+    /// backstop.
+    fn call_deadline(&self, deadline: Option<Duration>) -> CallDeadline {
+        match deadline {
+            Some(duration) => CallDeadline {
+                at: bounded_instant(duration),
+                report: duration,
+            },
+            None => {
+                let backstop = self.channel.backstop();
+                CallDeadline {
+                    at: bounded_instant(backstop),
+                    report: backstop,
+                }
+            }
+        }
+    }
+
     /// Acquire the channel for one request under the operation's absolute
     /// deadline.
     ///
@@ -321,10 +345,9 @@ impl Environment {
     /// `alloc_env` and re-allocating the server-side connection for every live
     /// (disconnected) DBC handle before the caller's request is sent. A
     /// terminal or host-only channel fails fast with `IpcError::Closed`. The
-    /// wait for another caller's reopen is bounded by `deadline`; `None` waits
-    /// without a deadline.
-    fn acquire(&self, deadline: Option<Instant>) -> Result<Active, IpcError> {
-        match self.channel.begin_reopen_until(deadline)? {
+    /// wait for another caller's reopen is bounded by `deadline`.
+    fn acquire(&self, deadline: Instant) -> Result<Active, IpcError> {
+        match self.channel.begin_reopen_until(Some(deadline))? {
             Reopen::Acquired(sidecar) => Ok(self.channel.finish_acquired(sidecar)),
             Reopen::Closed => Err(IpcError::Closed),
             Reopen::Plan(plan) => self.reopen(&plan),
@@ -335,8 +358,8 @@ impl Environment {
     /// sends the first frame of an entrypoint, bounded by the operation's
     /// deadline.
     pub fn ensure_sidecar(&self, deadline: Option<Duration>) -> Result<(), IpcError> {
-        let deadline = deadline.map(|duration| Instant::now() + duration);
-        let _active = self.acquire(deadline)?;
+        let deadline = self.call_deadline(deadline);
+        let _active = self.acquire(deadline.at)?;
         Ok(())
     }
 
@@ -445,14 +468,14 @@ impl Environment {
     ///
     /// The sidecar handle is cloned and the state lock released before the
     /// round trip; the sidecar's own round-trip slot preserves one data
-    /// request at a time. `None` waits without a deadline.
+    /// request at a time. `None` is bounded by the transport backstop.
     pub fn request(
         &self,
         body: request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
-        let deadline = deadline.map(|duration| Instant::now() + duration);
-        let active = self.acquire(deadline)?;
+        let deadline = self.call_deadline(deadline);
+        let active = self.acquire(deadline.at)?;
         let request_id = self.next_request_id();
         active.sidecar.request_until(request_id, body, deadline)
     }
@@ -487,8 +510,8 @@ impl Environment {
         deadline: Option<Duration>,
         then: impl FnOnce(&response::Body),
     ) -> Result<response::Body, IpcError> {
-        let deadline = deadline.map(|duration| Instant::now() + duration);
-        let active = self.acquire(deadline)?;
+        let deadline = self.call_deadline(deadline);
+        let active = self.acquire(deadline.at)?;
         let body = build(dbc.connection_id());
         let request_id = self.next_request_id();
         let reply = active.sidecar.request_until(request_id, body, deadline);
@@ -534,7 +557,7 @@ impl Environment {
         build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
     ) -> NotifyOutcome {
-        let deadline = deadline.map(|duration| Instant::now() + duration);
+        let deadline = self.call_deadline(deadline);
         let sidecar = match self.channel.reserve_notice() {
             Reservation::Acquired(sidecar) => sidecar,
             Reservation::NoSession => return NotifyOutcome::Sent,
@@ -543,7 +566,7 @@ impl Environment {
         let active = self.channel.finish_acquired(sidecar);
         let body = build(dbc.connection_id());
         let request_id = self.next_request_id();
-        active.sidecar.notify(request_id, body, deadline)
+        active.sidecar.notify(request_id, body, Some(deadline.at))
     }
 
     /// Send one data request, refreshing and retrying once on a `28000` when
@@ -561,17 +584,28 @@ impl Environment {
         build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
-        let deadline = deadline.map(|duration| Instant::now() + duration);
-        let active = self.acquire(deadline)?;
+        let deadline = self.call_deadline(deadline);
+        let active = self.acquire(deadline.at)?;
         let connection_id = dbc.connection_id();
         let refresh = dbc.refresh_context();
-        active.sidecar.request_with_refresh_until(
-            &self.next_request_id,
+        let sidecar = &active.sidecar;
+        let send = |body: request::Body, internal: bool| {
+            let request_id = self.next_request_id();
+            if internal {
+                sidecar.request_internal(request_id, body, deadline, connection_id)
+            } else {
+                sidecar.request_until(request_id, body, deadline)
+            }
+        };
+        let (result, _cloned) = crate::odbc::auth::RetryPolicy::run(
             connection_id,
-            build(connection_id),
-            deadline,
             refresh.as_deref(),
-        )
+            sidecar.supports_auth_refresh(),
+            build(connection_id),
+            send,
+            || sidecar.shutdown(),
+        );
+        result
     }
 
     /// Send a cancel frame for the in-flight request `build` names.

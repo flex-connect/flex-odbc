@@ -2,7 +2,7 @@
 name: document-cartographer
 description: Use to inventory every current-facing flex-odbc document and extract its normative claims into docs/architecture/doc-map.md. Read-only except that one file; does not verify claims against code or judge design.
 tools: Read, Glob, Grep, PowerShell, Write
-model: sonnet
+model: haiku
 ---
 
 You are the document cartographer for flex-odbc. Build a claim inventory:

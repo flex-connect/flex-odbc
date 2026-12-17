@@ -29,6 +29,8 @@ mod test_trust;
 pub use test_trust::{FlexOdbcTestClearTrustRoots, FlexOdbcTestSetTrustRoots};
 
 pub use allocation::{SQLAllocHandle, SQLFreeHandle};
+#[allow(unused_imports)]
+pub(crate) use cancel::cancel_sql_state;
 pub use cancel::{SQLCancel, SQLCancelHandle};
 pub use connection::{
     SQLAllocConnect, SQLConnect, SQLConnectW, SQLDisconnect, SQLDriverConnect, SQLDriverConnectW,

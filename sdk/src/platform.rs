@@ -1344,6 +1344,64 @@ pub fn current_module_dir() -> Option<PathBuf> {
     None
 }
 
+/// A host site whose thread can outlive the DLL.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PinSite {
+    Presenter = 1,
+    Launcher = 2,
+    Transport = 3,
+}
+
+/// The sites that have pinned this module, as a bit per [`PinSite`].
+#[cfg(windows)]
+static PINNED_SITES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Pin this module in the process before a site starts its first thread.
+///
+/// A thread that outlives `SQLFreeHandle` must keep the DLL's code mapped, so
+/// every site that spawns one pins the module once before its first spawn.
+/// `GetModuleHandleExW` with `FROM_ADDRESS | PIN` makes the loader keep the
+/// module loaded for the process lifetime; a later call for the same site is a
+/// no-op.
+#[cfg(windows)]
+pub(crate) fn pin_module(site: PinSite) -> Result<(), PlatformError> {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
+    };
+
+    let bit = 1u32 << site as u32;
+    if PINNED_SITES.load(Ordering::Acquire) & bit != 0 {
+        return Ok(());
+    }
+    let address = pin_module as *const () as *const u16;
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: `address` lies inside this module's code, `handle` is a valid
+    // out-parameter, and `PIN` keeps the module mapped for the process.
+    let pinned = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            address,
+            &mut handle,
+        )
+    };
+    if pinned == 0 {
+        return Err(PlatformError::ModulePin(
+            std::io::Error::last_os_error().to_string(),
+        ));
+    }
+    PINNED_SITES.fetch_or(bit, Ordering::Release);
+    Ok(())
+}
+
+/// The sites that have pinned this module, as a bit per [`PinSite`].
+#[cfg(windows)]
+#[cfg(test)]
+pub(crate) fn pinned_sites() -> u32 {
+    PINNED_SITES.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Decode a string supplied through an ANSI ODBC entrypoint.
 ///
 /// The `SQL...` functions (as opposed to `SQL...W`) receive characters in the
@@ -1812,11 +1870,27 @@ pub(crate) mod device_prompt {
 
     use crate::error::PlatformError;
 
+    /// One prompt thread and the handle `dismiss` uses to end it.
+    struct Prompt {
+        /// The thread id once the real message box has started; `None` for a
+        /// test body.
+        thread_id: Option<Arc<AtomicU32>>,
+        /// Releases a test body; `None` for a real message box.
+        release: Option<std::sync::mpsc::Sender<()>>,
+        handle: thread::JoinHandle<()>,
+    }
+
+    /// A test prompt body, released by `dismiss`.
+    #[cfg(test)]
+    type PromptBody = Box<dyn FnOnce(std::sync::mpsc::Receiver<()>) + Send>;
+
     /// A message box that stays open until it is dismissed or the user closes
     /// it.
     #[derive(Default)]
     pub(crate) struct Presenter {
-        thread: Mutex<Option<(Arc<AtomicU32>, thread::JoinHandle<()>)>>,
+        thread: Mutex<Option<Prompt>>,
+        #[cfg(test)]
+        body: Mutex<Option<PromptBody>>,
         #[cfg(test)]
         dismiss_probe: Option<Arc<AtomicBool>>,
     }
@@ -1826,6 +1900,20 @@ pub(crate) mod device_prompt {
             Self::default()
         }
 
+        /// A presenter whose prompt thread runs `body` instead of a message
+        /// box, so tests can drive present/dismiss without a visible window.
+        #[cfg(test)]
+        pub(crate) fn with_body_for_test(
+            body: impl FnOnce(std::sync::mpsc::Receiver<()>) + Send + 'static,
+        ) -> Self {
+            let presenter = Self::default();
+            *presenter
+                .body
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(body));
+            presenter
+        }
+
         #[cfg(test)]
         pub(crate) fn set_dismiss_probe(&mut self, probe: Arc<AtomicBool>) {
             self.dismiss_probe = Some(probe);
@@ -1833,6 +1921,30 @@ pub(crate) mod device_prompt {
 
         /// Show `text` with `caption` and return once the thread has started.
         pub(crate) fn present(&self, text: &str, caption: &str) -> Result<(), PlatformError> {
+            crate::platform::pin_module(crate::platform::PinSite::Presenter)?;
+            #[cfg(test)]
+            if let Some(body) = self
+                .body
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+            {
+                let (release, released) = std::sync::mpsc::channel();
+                let handle = thread::Builder::new()
+                    .name("flex-odbc-device-code".to_owned())
+                    .spawn(move || body(released))
+                    .map_err(|error| PlatformError::DevicePrompt(error.to_string()))?;
+                *self
+                    .thread
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Prompt {
+                    thread_id: None,
+                    release: Some(release),
+                    handle,
+                });
+                return Ok(());
+            }
+
             let message: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
             let caption: Vec<u16> = caption.encode_utf16().chain(Some(0)).collect();
             let thread_id = Arc::new(AtomicU32::new(0));
@@ -1855,11 +1967,20 @@ pub(crate) mod device_prompt {
             *self
                 .thread
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((thread_id, handle));
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Prompt {
+                thread_id: Some(thread_id),
+                release: None,
+                handle,
+            });
             Ok(())
         }
 
-        /// Post `WM_CLOSE` to the box, if one is open.
+        /// End the prompt thread: post `WM_CLOSE` to a message box or release
+        /// a test body, then join it under one second.
+        ///
+        /// A box the user is still looking at must not block
+        /// `SQLFreeHandle`, so a thread that does not finish in time is
+        /// detached; the module pin keeps its code mapped.
         pub(crate) fn dismiss(&self) {
             #[cfg(test)]
             if let Some(probe) = self.dismiss_probe.as_ref() {
@@ -1870,16 +1991,29 @@ pub(crate) mod device_prompt {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take();
-            let Some((thread_id, _handle)) = taken else {
+            let Some(prompt) = taken else {
                 return;
             };
-            let id = thread_id.load(Ordering::SeqCst);
-            if id != 0 {
-                // SAFETY: `EnumThreadWindows` enumerates the live top-level
-                // windows of `id`; the callback only posts a close message.
-                unsafe {
-                    EnumThreadWindows(id, Some(post_close), 0);
+            if let Some(release) = prompt.release {
+                let _ = release.send(());
+            }
+            if let Some(thread_id) = prompt.thread_id {
+                let id = thread_id.load(Ordering::SeqCst);
+                if id != 0 {
+                    // SAFETY: `EnumThreadWindows` enumerates the live
+                    // top-level windows of `id`; the callback only posts a
+                    // close message.
+                    unsafe {
+                        EnumThreadWindows(id, Some(post_close), 0);
+                    }
                 }
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while !prompt.handle.is_finished() && std::time::Instant::now() < deadline {
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if prompt.handle.is_finished() {
+                let _ = prompt.handle.join();
             }
         }
     }
@@ -2436,5 +2570,40 @@ mod tests {
             probe.load(Ordering::SeqCst),
             "Drop for Presenter must call dismiss so the prompt thread can exit"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn present_then_dismiss_joins_the_prompt_thread() {
+        use std::time::{Duration, Instant};
+
+        let presenter = device_prompt::Presenter::with_body_for_test(|release| {
+            release
+                .recv_timeout(Duration::from_secs(2))
+                .expect("dismiss releases the prompt body");
+        });
+        presenter.present("text", "caption").expect("present");
+        let start = Instant::now();
+        presenter.dismiss();
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "dismiss joins the prompt thread under one second"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn presenting_pins_the_module_before_the_thread_starts() {
+        use std::time::Duration;
+
+        let presenter = device_prompt::Presenter::with_body_for_test(|release| {
+            let _ = release.recv_timeout(Duration::from_secs(2));
+        });
+        presenter.present("text", "caption").expect("present");
+        assert!(
+            pinned_sites() & (1 << PinSite::Presenter as u32) != 0,
+            "present pins this module before the first prompt thread starts"
+        );
+        presenter.dismiss();
     }
 }
