@@ -71,11 +71,12 @@ fn compile(dir: &Path) -> FileDescriptorSet {
     let protoc = protoc_bin_vendored::protoc_bin_path().expect("vendored protoc");
     let mut command = Command::new(protoc);
     command
+        .current_dir(dir)
         .arg(format!("--descriptor_set_out={}", descriptor.display()))
         .arg("--include_imports")
-        .arg(format!("-I{}", dir.display()));
+        .arg("-I.");
     for file in proto_files(dir) {
-        command.arg(file);
+        command.arg(file.file_name().expect("proto file name"));
     }
     let status = command.status().expect("run protoc");
     assert!(status.success(), "protoc failed for {}", dir.display());
