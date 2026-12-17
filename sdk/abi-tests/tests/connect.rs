@@ -2760,6 +2760,71 @@ fn get_info_override_changes_the_reported_value() {
 }
 
 #[test]
+fn get_info_overrides_reach_defaulted_and_yes_no_info_types() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let config = DriverConfigFixture::with_sidecar(mock.as_path());
+    // SQL_AGGREGATE_FUNCTIONS is a defaulted SQLUINTEGER (the built-in value is
+    // 127); SQL_MULT_RESULT_SETS is a YesNo character value (the built-in value
+    // is "Y"). The override is consulted before both.
+    config.set("SqlGetInfo.SQL_AGGREGATE_FUNCTIONS", "7");
+    config.set("SqlGetInfo.SQL_MULT_RESULT_SETS", "N");
+
+    let library = library();
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let get_info: Symbol<'_, GetInfoFn> =
+        unsafe { library.get(b"SQLGetInfo\0") }.expect("SQLGetInfo");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        // Never connected: the host-owned defaults and their overrides answer.
+        let mut aggregate: u32 = 0;
+        let mut length: i16 = -7;
+        assert_eq!(
+            get_info(
+                dbc,
+                169,
+                (&mut aggregate as *mut u32).cast(),
+                0,
+                &mut length
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(aggregate, 7);
+        assert_eq!(length, 4);
+
+        let mut mult: [u8; 8] = [0; 8];
+        let mut length: i16 = -7;
+        assert_eq!(
+            get_info(dbc, 36, mult.as_mut_ptr().cast(), 8, &mut length),
+            SQL_SUCCESS
+        );
+        assert_eq!(&mult[..2], b"N\0");
+        assert_eq!(length, 1);
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
 fn get_info_absent_override_keeps_the_default() {
     let mock = mock_sidecar_path();
     assert!(

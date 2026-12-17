@@ -102,21 +102,22 @@ pub enum InfoError {
 
 /// Resolve one information type for a connection.
 pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoError> {
-    if let Some(value) = host_value(info_type) {
-        // A per-driver `ODBCINST.INI` override replaces only the value; the
-        // InfoType's classification, format, and availability are unchanged.
-        // The map is installed on the environment at allocation.
-        return Ok(handles::get_env(dbc.env)
-            .and_then(|env| env.info_override(info_type))
-            .unwrap_or(value));
-    }
+    // Cursor values depend on the connected sidecar's capabilities; a
+    // per-driver override does not replace them.
     if let Some(value) = cursor_value(dbc, info_type) {
         return Ok(value);
     }
     match info_type {
         SQL_DBMS_NAME | SQL_DBMS_VER => forward(dbc, info_type),
         _ => match defined_format(info_type) {
-            Some(format) => Ok(format.default_value()),
+            // A per-driver `ODBCINST.INI` override replaces only the value; the
+            // InfoType's classification, format, and availability are
+            // unchanged. It is consulted before the host-owned and default
+            // values, so it reaches every defined InfoType the driver answers.
+            Some(format) => Ok(handles::get_env(dbc.env)
+                .and_then(|env| env.info_override(info_type))
+                .or_else(|| host_value(info_type))
+                .unwrap_or_else(|| format.default_value())),
             None => Err(range_error(info_type)),
         },
     }
@@ -358,6 +359,14 @@ pub(crate) const INFO_OVERRIDE_NAMES: &[(&str, SQLUSMALLINT)] = &[
     ("SQL_CATALOG_USAGE", SQL_CATALOG_USAGE),
     ("SQL_QUALIFIER_USAGE", SQL_QUALIFIER_USAGE),
     ("SQL_SCHEMA_USAGE", SQL_SCHEMA_USAGE),
+    ("SQL_AGGREGATE_FUNCTIONS", SQL_AGGREGATE_FUNCTIONS),
+    ("SQL_CORRELATION_NAME", SQL_CORRELATION_NAME),
+    ("SQL_IDENTIFIER_CASE", SQL_IDENTIFIER_CASE),
+    ("SQL_QUOTED_IDENTIFIER_CASE", SQL_QUOTED_IDENTIFIER_CASE),
+    ("SQL_MULT_RESULT_SETS", SQL_MULT_RESULT_SETS),
+    ("SQL_SEARCH_PATTERN_ESCAPE", SQL_SEARCH_PATTERN_ESCAPE),
+    ("SQL_MAX_STATEMENT_LEN", SQL_MAX_STATEMENT_LEN),
+    ("SQL_SQL92_PREDICATES", SQL_SQL92_PREDICATES),
 ];
 
 /// The numeric InfoType a host-owned override name resolves to. The name is
@@ -502,6 +511,19 @@ fn binary_targets() -> SQLUINTEGER {
 /// are checked against the spec's hex literals by the unit tests.
 fn capability_value(info_type: SQLUSMALLINT) -> Option<InfoValue> {
     Some(match info_type {
+        // A SQL-92 Entry driver supports every listed aggregation function and
+        // modifier.
+        SQL_AGGREGATE_FUNCTIONS => InfoValue::Integer(SQL_AF_ALL),
+        SQL_CORRELATION_NAME => InfoValue::SmallInt(SQL_CN_ANY),
+        SQL_IDENTIFIER_CASE => InfoValue::SmallInt(SQL_IC_MIXED),
+        SQL_QUOTED_IDENTIFIER_CASE => InfoValue::SmallInt(SQL_IC_SENSITIVE),
+        SQL_MULT_RESULT_SETS => InfoValue::Text("Y".to_owned()),
+        // `\` escapes `%` and `_` in a search pattern.
+        SQL_SEARCH_PATTERN_ESCAPE => InfoValue::Text("\\".to_owned()),
+        // One driver-wide character count: the honest encoding-independent
+        // maximum for the 1 MiB / 524,288-unit statement cap.
+        SQL_MAX_STATEMENT_LEN => InfoValue::Integer(524_288),
+        SQL_SQL92_PREDICATES => InfoValue::Integer(SQL_SQL92_PREDICATES_ENTRY),
         // `SQL_GB_NO_RELATION` lets a folding client group without the
         // select-list relationship constraint.
         SQL_GROUP_BY => InfoValue::SmallInt(SQL_GB_NO_RELATION),
@@ -929,8 +951,22 @@ mod tests {
             (SQL_CATALOG_TERM, InfoValue::Text("catalog".to_owned())),
             (SQL_SCHEMA_TERM, InfoValue::Text("schema".to_owned())),
             (SQL_TABLE_TERM, InfoValue::Text("table".to_owned())),
+            (SQL_AGGREGATE_FUNCTIONS, InfoValue::Integer(SQL_AF_ALL)),
+            (SQL_CORRELATION_NAME, InfoValue::SmallInt(SQL_CN_ANY)),
+            (SQL_IDENTIFIER_CASE, InfoValue::SmallInt(SQL_IC_MIXED)),
+            (
+                SQL_QUOTED_IDENTIFIER_CASE,
+                InfoValue::SmallInt(SQL_IC_SENSITIVE),
+            ),
+            (SQL_MULT_RESULT_SETS, InfoValue::Text("Y".to_owned())),
+            (SQL_SEARCH_PATTERN_ESCAPE, InfoValue::Text("\\".to_owned())),
+            (SQL_MAX_STATEMENT_LEN, InfoValue::Integer(524_288)),
+            (
+                SQL_SQL92_PREDICATES,
+                InfoValue::Integer(SQL_SQL92_PREDICATES_ENTRY),
+            ),
         ];
-        assert_eq!(expected.len(), 57);
+        assert_eq!(expected.len(), 65);
         for (info_type, value) in expected {
             assert_eq!(host_value(info_type), Some(value), "InfoType {info_type}");
         }
@@ -1052,7 +1088,7 @@ mod tests {
         let spelled: std::collections::BTreeSet<SQLUSMALLINT> =
             INFO_OVERRIDE_NAMES.iter().map(|(_, id)| *id).collect();
         assert_eq!(spelled, host_owned);
-        assert_eq!(spelled.len(), 63);
+        assert_eq!(spelled.len(), 71);
 
         for name in [
             "SQL_NOT_A_REAL_NAME",
@@ -1160,7 +1196,7 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(host_owned.len(), 63);
+            assert_eq!(host_owned.len(), 71);
             assert_eq!(
                 get_info(connection, SQL_DRIVER_NAME).unwrap(),
                 InfoValue::Text("flex_odbc.dll".to_owned())
@@ -1206,7 +1242,6 @@ mod tests {
                 (SQL_DBMS_NAME, InfoValue::Text("ignored".to_owned())),
                 (SQL_ROW_UPDATES, InfoValue::Text("Y".to_owned())),
                 (SQL_SCROLL_OPTIONS, InfoValue::Integer(0)),
-                (26, InfoValue::Integer(1)),
                 (SQL_CURSOR_COMMIT_BEHAVIOR, InfoValue::SmallInt(0)),
             ],
             |connection| {
@@ -1222,7 +1257,7 @@ mod tests {
                     get_info(connection, SQL_SCROLL_OPTIONS).unwrap(),
                     InfoValue::Integer(SQL_SO_FORWARD_ONLY)
                 );
-                // SQL_TXN_CAPABLE (26) is defined but non-host-owned.
+                // SQL_TXN_CAPABLE (26) is defined but has no override name.
                 assert_eq!(get_info(connection, 26).unwrap(), InfoValue::Integer(0));
                 assert_eq!(
                     get_info(connection, SQL_CURSOR_COMMIT_BEHAVIOR).unwrap(),

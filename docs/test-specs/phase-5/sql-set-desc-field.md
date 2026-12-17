@@ -427,7 +427,10 @@ Shared-helper contract (`Descriptor` method, e.g. `check_data_ptr_record`):
   it must be a valid ODBC SQL type the driver recognizes. Any other value is
   `HY021`. The recognized set is the driver's `SQL_C_*`/`SQL_*` tables,
   including known-but-deferred C targets; the check tests type validity, not
-  conversion support.
+  conversion support. The ODBC 2.x numeric identifiers
+  `SQL_C_LONG`/`SQL_C_SHORT`/`SQL_C_TINYINT` (4/5/-6) are accepted on an ARD and
+  stored as the application wrote them; output conversion normalizes them to
+  `SQL_C_SLONG`/`SQL_C_SSHORT`/`SQL_C_STINYINT`.
 - **Length.** The reference's consistency list has no separate length bullet;
   it requires "the values applicable to that `SQL_DESC_TYPE` field" to be
   "valid and consistent". The host reads that as a declared
@@ -592,6 +595,16 @@ the data/indicator/octet-length pointers, IPD `SQL_DESC_NAME`, and the header
 fields; the existing rules are unchanged. `SQL_DESC_DATETIME_INTERVAL_PRECISION`
 is deferred because its identifier collides with the
 `SQL_DESC_ROWS_PROCESSED_PTR` header (conflict 18).
+
+**Phase 10 extension.** An ARD record whose `SQL_DESC_DATA_PTR` is written
+directly (through `SQLSetDescField` or `SQLSetDescRec`) is an application
+binding: `SQLFetch` synthesizes a fetch binding from the record's effective
+concise type and data/indicator/octet-length pointers, even when `SQLBindCol`
+never ran on that column. The per-record `SQL_DESC_INDICATOR_PTR` and
+`SQL_DESC_OCTET_LENGTH_PTR` overrides are honored independently, so a separate
+indicator cell reports only `SQL_NULL_DATA` and the octet-length cell reports
+the converted length (or `SQL_NULL_DATA` for a NULL). Record 0 keeps the
+ADR 0010 decision-12 single-cell bookmark binding.
 
 - **Integer convention.** Each is an integer field: its value travels in
   `ValuePtr` itself (cast to `SQLPOINTER`) and `BufferLength` is ignored, as

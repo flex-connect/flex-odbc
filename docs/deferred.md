@@ -3164,20 +3164,23 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLBindParameter (Phase 3)
 
-### 2026-12-15 — ODBC 2.x numeric C identifiers are outside the known-C-type set — open
+### 2026-12-15 — ODBC 2.x numeric C identifiers are outside the known-C-type set — resolved (2026-12-17, task `10-type-binding-conformance`)
 - Found by: tester, on `3-sql-bind-parameter-input-conversion`
 - Observed: the C to SQL: Numeric table names the ODBC 2.x numeric identifiers
   `SQL_C_LONG` (4), `SQL_C_SHORT` (5), and `SQL_C_TINYINT` (-6). The shared
-  `is_known_c_type` (`sdk/src/odbc/convert/types.rs`) lists only the 3.x family
+  `is_known_c_type` (`sdk/src/odbc/convert/types.rs`) listed only the 3.x family
   (`SQL_C_SLONG` -16, `SQL_C_SSHORT` -15, `SQL_C_STINYINT` -26), so binding a
-  2.x numeric identifier is `HY003` before conversion, and the frozen matrix
-  uses `SQL_C_SLONG` for the 2.x `SQL_C_LONG` row.
+  2.x numeric identifier was `HY003` before conversion, and the frozen matrix
+  used `SQL_C_SLONG` for the 2.x `SQL_C_LONG` row.
 - Expected: the 2.x numeric names share their 3.x conversion rows, like
   9/10/11 do for the datetime identifiers (spec "Table selection and ODBC 2.x
   aliasing").
-- Needed: add 4/5/-6 to the known-C-type set and map them to the signed 3.x C
-  types in the input matrix, or give them their own aliasing rows. That is a
-  separate known-C-type change (D18, one function per PR).
+- Resolved: `is_known_c_type` accepts 4/5/-6 and
+  `normalize_output_c_type` maps them to the signed 3.x layouts before every
+  output conversion (`SQLGetData`, `SQLBindCol`, the fetch write-back, and the
+  output-parameter write-back); the descriptor keeps the application's
+  identifier. The input gate already accepted them. No conversion-row change was
+  needed.
 
 ### 2026-12-15 — Conversion error messages echo the bound character value — open
 - Found by: reviewer, on `3-sql-bind-parameter-input-conversion`
@@ -6876,3 +6879,56 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   now derives the DECIMAL digits from the values' actual scale before any cell
   is emitted (only a value with scale above 38 stays a sample error). See
   `docs/test-specs/phase-0/java-power-bi-gaps.md`.
+
+
+## Type, binding, and capability conformance (Phase 10)
+
+### 2026-12-17 — `SQLGetTypeInfo` is host-only; a backend's own types cannot be reported — open
+- Found by: coder, task `10-type-binding-conformance` (F6).
+- Observed: `SQLGetTypeInfo`/`SQLGetTypeInfoW` build the host's 18-row ANSI
+  table in `sdk/src/odbc/type_info.rs` and send nothing to the sidecar. A
+  backend whose SQL types, sizes, prefixes, or searchability differ from the
+  host table cannot report them, so an application sees the driver's fallback
+  catalog rather than the data source's.
+- Needed: an additive type-info request (per-type or all-types, with `max_rows`
+  and later pages through `fetch`) plus a capability bit, and an ADR for the
+  reply shape. This slice deliberately changes no protocol and adds no request.
+
+### 2026-12-17 — Parameter arrays are single-row; an APD array size above 1 is `HYC00` — open
+- Found by: coder, task `10-type-binding-conformance` (B4/F2).
+- Observed: `SQLBindCol` record overrides synthesize a fetch binding per record,
+  but `SQLExecDirect`/`SQLExecute` reject an APD `SQL_DESC_ARRAY_SIZE` above 1
+  with `SQL_ERROR`/`HYC00` before any request. The wire carries one
+  `repeated Parameter { number, sql_type, value }` per bound number, so only a
+  single parameter set can be sent; `SQL_ATTR_PARAMSET_SIZE` has no array
+  execution path, status array, or processed-count output.
+- Needed: an ADR and wire support for a value list per parameter number
+  (`SQL_ATTR_PARAMS_PROCESSED_PTR`, the parameter status array, per-row
+  diagnostics, and the `07002`/`HY000` rules for a partial array). Full array
+  binding is outside this slice; the gate is deliberate, not a regression.
+
+### 2026-12-17 — `SQL_TXN_CAPABLE` stays at the reference default and is not forwarded — open
+- Found by: coder, task `10-type-binding-conformance` (F6).
+- Observed: InfoType 26 has no override name and falls to the reference default
+  (`Integer(0)` = `SQL_TC_NONE`). The samples' backends (H2, SQL Server) do
+  support transactions, and `SQL_ATTR_AUTOCOMMIT`/`SQL_ATTR_TXN_ISOLATION` are
+  forwarded, so the capability report understates the data source.
+- Needed: a forwarding decision — a `get_info` extension or a capability bit in
+  `HelloResponse` — with an ADR. This slice deliberately leaves the value
+  unchanged (spec Part 3).
+
+### 2026-12-17 — B1 residual: the statement-text cap and its SQLSTATE — open (partially resolved)
+- Found by: audit finding B1, `docs/compliance/agreed-findings.md` (C4-14).
+- Resolved in this slice: `SQL_MAX_STATEMENT_LEN` reports 524,288 (the honest
+  encoding-independent maximum) instead of 0, for both the ANSI and wide
+  entrypoints, so an application is no longer told there is no limit.
+- Remaining: the cap itself is unchanged (`MAX_STRING_BYTES` 1 MiB,
+  `MAX_STRING_UNITS` 524,288), and an over-cap `SQLExecDirect(W)`/
+  `SQLPrepare(W)` text is still rejected before the round trip as `HY090`
+  "Invalid string or buffer length" (`DriverError::StringTooLong`), while the
+  reference's `HY090` row is about an invalid length value, not a
+  valid-but-too-long statement.
+- Needed: raise the statement-text cap toward the 64 MiB gRPC message bound
+  minus headroom (or drop the cap when `TextLength` is explicit), and report
+  `HY000`/`42000` for valid-but-too-long text. The cap also governs other input
+  strings, but only statement text has the `SQL_MAX_STATEMENT_LEN` mismatch.

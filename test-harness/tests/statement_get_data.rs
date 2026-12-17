@@ -575,7 +575,12 @@ fn statement_get_data_ard_type_and_apd_type() {
     );
     positioned(stmt, CUSTOMER_QUERY);
     assert_eq!(get_data(stmt, 1, SQL_ARD_TYPE, 64).0, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY003", "ARD_TYPE with no concise type");
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY003",
+        "ARD_TYPE with no concise type",
+    );
 
     // SQL_APD_TYPE is defined for parameter data only.
     positioned(stmt, CUSTOMER_QUERY);

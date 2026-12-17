@@ -676,6 +676,10 @@ pub struct ResultSet {
     /// orientation from the buffered page and never sends a `FetchRequest`
     /// (ADR 0010 decision 3).
     pub host_local: bool,
+    /// The result is a sidecar-backed catalog (`SQLColumns` and its peers), so
+    /// every fetched page maps `DATA_TYPE` and approximate-numeric
+    /// `COLUMN_SIZE` to the application's ODBC version.
+    pub catalog: bool,
 }
 
 impl ResultSet {
@@ -687,6 +691,7 @@ impl ResultSet {
             bookmark_mode: BookmarkMode::Off,
             fetch_mode: FetchMode::None,
             host_local: false,
+            catalog: false,
         }
     }
 
@@ -701,6 +706,7 @@ impl ResultSet {
             bookmark_mode: BookmarkMode::Off,
             fetch_mode: FetchMode::None,
             host_local: false,
+            catalog: false,
         }
     }
 
@@ -737,6 +743,7 @@ impl ResultSet {
             bookmark_mode: BookmarkMode::Off,
             fetch_mode: FetchMode::None,
             host_local: false,
+            catalog: false,
         })
     }
 
@@ -1176,6 +1183,8 @@ impl ResultSet {
                 binding_element_size(bind_type, binding.target_type, binding.buffer_length, true);
             let target_value = bound_address(binding.target_value, offset, data_element, row_index);
             let indicator = bound_address(binding.indicator, offset, indicator_element, row_index);
+            let octet_length =
+                bound_address(binding.octet_length, offset, indicator_element, row_index);
             match self.bookmark_mode {
                 BookmarkMode::Off => {
                     // The bind is rejected when bookmarks are off, so a stored
@@ -1191,7 +1200,7 @@ impl ResultSet {
                         }
                         // SAFETY: the application supplied a writable SQLLEN
                         // indicator for the bound column.
-                        unsafe { (indicator as *mut SQLLEN).write_unaligned(SQL_NULL_DATA) };
+                        unsafe { write_bound_lengths(indicator, octet_length, 0, true) };
                     } else {
                         let bytes = match self.bookmark_mode {
                             BookmarkMode::Variable => bookmark_value.to_le_bytes().to_vec(),
@@ -1220,10 +1229,15 @@ impl ResultSet {
                                 );
                             }
                         }
-                        if indicator != 0 {
-                            // SAFETY: as above, for the writable indicator.
+                        if indicator != 0 || octet_length != 0 {
+                            // SAFETY: as above, for the writable length cells.
                             unsafe {
-                                (indicator as *mut SQLLEN).write_unaligned(bytes.len() as SQLLEN)
+                                write_bound_lengths(
+                                    indicator,
+                                    octet_length,
+                                    bytes.len() as SQLLEN,
+                                    false,
+                                )
                             };
                         }
                         if copied < bytes.len() {
@@ -1271,6 +1285,8 @@ impl ResultSet {
                 binding_element_size(bind_type, binding.target_type, binding.buffer_length, true);
             let target_value = bound_address(binding.target_value, offset, data_element, row_index);
             let indicator = bound_address(binding.indicator, offset, indicator_element, row_index);
+            let octet_length =
+                bound_address(binding.octet_length, offset, indicator_element, row_index);
 
             if value == SqlValue::Null {
                 if indicator == 0 {
@@ -1280,7 +1296,7 @@ impl ResultSet {
                 // SAFETY: the binding stores a non-zero indicator address the
                 // application supplied for a writable SQLLEN. The address may
                 // be unaligned when a bind offset shifts it.
-                unsafe { (indicator as *mut SQLLEN).write_unaligned(SQL_NULL_DATA) };
+                unsafe { write_bound_lengths(indicator, octet_length, 0, true) };
                 continue;
             }
 
@@ -1304,11 +1320,16 @@ impl ResultSet {
                     unsafe {
                         std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, bytes.len());
                     }
-                    if indicator != 0 {
-                        // SAFETY: as above, for the writable indicator. A bind
-                        // offset may leave it unaligned.
+                    if indicator != 0 || octet_length != 0 {
+                        // SAFETY: as above, for the writable length cells. A
+                        // bind offset may leave them unaligned.
                         unsafe {
-                            (indicator as *mut SQLLEN).write_unaligned(bytes.len() as SQLLEN)
+                            write_bound_lengths(
+                                indicator,
+                                octet_length,
+                                bytes.len() as SQLLEN,
+                                false,
+                            )
                         };
                     }
                     if let Some(warning) = conversion.warning {
@@ -1331,11 +1352,16 @@ impl ResultSet {
                             std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, copied);
                         }
                     }
-                    if indicator != 0 {
-                        // SAFETY: as above, for the writable indicator. A bind
-                        // offset may leave it unaligned.
+                    if indicator != 0 || octet_length != 0 {
+                        // SAFETY: as above, for the writable length cells. A
+                        // bind offset may leave them unaligned.
                         unsafe {
-                            (indicator as *mut SQLLEN).write_unaligned(bytes.len() as SQLLEN)
+                            write_bound_lengths(
+                                indicator,
+                                octet_length,
+                                bytes.len() as SQLLEN,
+                                false,
+                            )
                         };
                     }
                     if let Some(warning) = conversion.warning {
@@ -1364,6 +1390,7 @@ impl ResultSet {
                             target_value,
                             binding.buffer_length,
                             indicator,
+                            octet_length,
                             &encode_ansi(&text),
                             1,
                         )
@@ -1388,6 +1415,7 @@ impl ResultSet {
                             target_value,
                             binding.buffer_length,
                             indicator,
+                            octet_length,
                             &bytes,
                             2,
                         )
@@ -1578,16 +1606,62 @@ pub(crate) unsafe fn bind_offset(bind_type: SQLLEN, offset_pointer: usize) -> is
     unsafe { *(offset_pointer as *const isize) }
 }
 
+/// Write the indicator and octet-length cells for one bound value.
+///
+/// When the two addresses differ, the reference's separate-buffer rule applies:
+/// the indicator reports only `SQL_NULL_DATA` (0 for non-NULL data) and the
+/// octet-length cell reports the converted length. When the octet-length
+/// address is absent (0) or the same as the indicator, the one cell reports the
+/// length. A NULL value writes `SQL_NULL_DATA` to both cells.
+///
+/// # Safety
+///
+/// Each non-zero address must be writable for an `SQLLEN`.
+unsafe fn write_bound_lengths(indicator: usize, octet_length: usize, value: SQLLEN, null: bool) {
+    let separate = octet_length != 0 && octet_length != indicator;
+    if null {
+        if indicator != 0 {
+            // SAFETY: the caller supplies a writable indicator cell; a bind
+            // offset may leave it unaligned.
+            unsafe { (indicator as *mut SQLLEN).write_unaligned(SQL_NULL_DATA) };
+        }
+        if separate {
+            // SAFETY: as above, for the separate octet-length cell.
+            unsafe { (octet_length as *mut SQLLEN).write_unaligned(SQL_NULL_DATA) };
+        }
+        return;
+    }
+    if separate {
+        if indicator != 0 {
+            // SAFETY: as above.
+            unsafe { (indicator as *mut SQLLEN).write_unaligned(0) };
+        }
+        // SAFETY: as above, for the separate octet-length cell.
+        unsafe { (octet_length as *mut SQLLEN).write_unaligned(value) };
+    } else {
+        let cell = if octet_length != 0 {
+            octet_length
+        } else {
+            indicator
+        };
+        if cell != 0 {
+            // SAFETY: as above.
+            unsafe { (cell as *mut SQLLEN).write_unaligned(value) };
+        }
+    }
+}
+
 /// Write a complete encoded character target into a bound buffer.
 ///
 /// Copies at most `BufferLength - unit` bytes to leave room for the
-/// terminator, reports the full converted byte length in the indicator, and
+/// terminator, reports the full converted byte length in the length cells, and
 /// returns whether the value was truncated. A buffer smaller than one unit
 /// writes no terminator, matching the zero-length `SQLGetData` behavior.
 unsafe fn write_bound_character(
     target_value: *mut u8,
     buffer_length: SQLLEN,
     indicator: usize,
+    octet_length: usize,
     encoded: &[u8],
     unit: usize,
 ) -> bool {
@@ -1611,10 +1685,10 @@ unsafe fn write_bound_character(
         // terminator fits.
         unsafe { std::ptr::write_bytes(target_value.add(copied), 0, unit) };
     }
-    if indicator != 0 {
-        // SAFETY: as above, for the writable indicator. A bind offset may leave
-        // it unaligned.
-        unsafe { (indicator as *mut SQLLEN).write_unaligned(encoded.len() as SQLLEN) };
+    if indicator != 0 || octet_length != 0 {
+        // SAFETY: as above, for the writable length cells. A bind offset may
+        // leave them unaligned.
+        unsafe { write_bound_lengths(indicator, octet_length, encoded.len() as SQLLEN, false) };
     }
 
     copied < encoded.len() || buffer_length < unit as SQLLEN
@@ -2064,6 +2138,7 @@ mod tests {
             target_value: target,
             buffer_length,
             indicator,
+            octet_length: indicator,
         }
     }
 
@@ -2118,6 +2193,98 @@ mod tests {
     }
 
     #[test]
+    fn separate_indicator_and_octet_length_buffers_split_the_report() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut data = [0xFFu8; 64];
+        let mut indicator: SQLLEN = -7;
+        let mut length: SQLLEN = -7;
+        let mut separate = binding(
+            data.as_mut_ptr() as usize,
+            64,
+            &mut indicator as *mut SQLLEN as usize,
+        );
+        separate.octet_length = &mut length as *mut SQLLEN as usize;
+        let bindings = [(1, separate)];
+
+        // SAFETY: the buffers are sized for the binding above.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+
+        assert_eq!(return_code, SQL_SUCCESS);
+        // A separate indicator cell reports only SQL_NULL_DATA; the length
+        // cell carries the converted length.
+        assert_eq!(indicator, 0);
+        assert_eq!(length, 5);
+        assert_eq!(&data[..6], b"Alice\0");
+    }
+
+    #[test]
+    fn separate_indicator_and_octet_length_buffers_both_report_null_data() {
+        let diags = DiagSink::new();
+        let page = Page {
+            rows: vec![Row {
+                bookmark: 0,
+                cells: vec![Cell {
+                    null: true,
+                    value: None,
+                }],
+            }],
+            has_more: false,
+            ..Default::default()
+        };
+        let result_set = positioned(text_result(-9), page);
+        let mut data = [0xFFu8; 64];
+        let mut indicator: SQLLEN = 0;
+        let mut length: SQLLEN = 0;
+        let mut separate = binding(
+            data.as_mut_ptr() as usize,
+            64,
+            &mut indicator as *mut SQLLEN as usize,
+        );
+        separate.octet_length = &mut length as *mut SQLLEN as usize;
+        let bindings = [(1, separate)];
+
+        // SAFETY: the buffers are sized for the binding above.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, SQL_NULL_DATA);
+        assert_eq!(length, SQL_NULL_DATA);
+        assert_eq!(data, [0xFFu8; 64], "a NULL cell leaves the data untouched");
+    }
+
+    #[test]
+    fn separate_indicator_and_octet_length_buffers_split_a_fixed_target() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(i32::from(SQL_INTEGER)),
+            one_cell(value::Kind::Integer(1)),
+        );
+        let mut data = [0u8; 4];
+        let mut indicator: SQLLEN = -7;
+        let mut length: SQLLEN = -7;
+        let mut separate = binding(
+            data.as_mut_ptr() as usize,
+            4,
+            &mut indicator as *mut SQLLEN as usize,
+        );
+        separate.target_type = SQL_C_SLONG;
+        separate.octet_length = &mut length as *mut SQLLEN as usize;
+        let bindings = [(1, separate)];
+
+        // SAFETY: the buffers are sized for the binding above.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, 0);
+        assert_eq!(length, 4);
+        assert_eq!(data, 1_i32.to_le_bytes());
+    }
+
+    #[test]
     fn bound_character_truncation_reports_the_full_length_and_01004() {
         let diags = DiagSink::new();
         let result_set = positioned(
@@ -2157,6 +2324,7 @@ mod tests {
                 target_value: data.as_mut_ptr() as usize,
                 buffer_length: 0,
                 indicator: &mut indicator as *mut SQLLEN as usize,
+                octet_length: &mut indicator as *mut SQLLEN as usize,
             },
         )];
 
@@ -2189,6 +2357,7 @@ mod tests {
                 target_value: data.as_mut_ptr() as usize,
                 buffer_length: 6,
                 indicator: &mut indicator as *mut SQLLEN as usize,
+                octet_length: &mut indicator as *mut SQLLEN as usize,
             },
         )];
 
@@ -2235,6 +2404,7 @@ mod tests {
                 target_value: data.as_mut_ptr() as usize,
                 buffer_length: 0,
                 indicator: &mut indicator as *mut SQLLEN as usize,
+                octet_length: &mut indicator as *mut SQLLEN as usize,
             },
         )];
         // SAFETY: the buffers are sized for the binding above.
@@ -2247,6 +2417,7 @@ mod tests {
             1,
             ColumnBinding {
                 indicator: 0,
+                octet_length: 0,
                 ..with_indicator[0].1
             },
         )];
@@ -2504,6 +2675,7 @@ mod tests {
                 target_value: data.as_mut_ptr() as usize + 8,
                 buffer_length: 0,
                 indicator: std::ptr::addr_of_mut!(indicators[1]) as usize,
+                octet_length: std::ptr::addr_of_mut!(indicators[1]) as usize,
             },
         )];
         // SAFETY: the shifted data buffer and indicator are in bounds.

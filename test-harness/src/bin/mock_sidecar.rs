@@ -2546,7 +2546,7 @@ fn type_name(type_code: i32) -> &'static str {
     match type_code {
         SQL_INTEGER => "integer",
         SQL_SMALLINT => "smallint",
-        SQL_WVARCHAR => "nvarchar",
+        SQL_WVARCHAR => "wvarchar",
         SQL_VARCHAR => "varchar",
         SQL_TYPE_TIMESTAMP => "timestamp",
         SQL_TYPE_DATE => "date",

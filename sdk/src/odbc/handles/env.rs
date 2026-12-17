@@ -67,6 +67,23 @@ impl Environment {
         }
     }
 
+    /// The SQL type a metadata or catalog DATA_TYPE cell reports to the
+    /// application under this environment's ODBC version: the ODBC 2.x concise
+    /// code (9/10/11) under `SQL_OV_ODBC2`, the ODBC 3.x code (91/92/93)
+    /// otherwise. Every other type is returned unchanged.
+    pub fn sql_type_for_app(&self, sql_type: SQLSMALLINT) -> SQLSMALLINT {
+        if *lock(&self.odbc_version) != crate::odbc::SQL_OV_ODBC2 {
+            return sql_type;
+        }
+        use crate::odbc::convert::types::{SQL_DATE, SQL_TIME, SQL_TIMESTAMP};
+        match sql_type {
+            crate::odbc::convert::types::SQL_TYPE_DATE => SQL_DATE,
+            crate::odbc::convert::types::SQL_TYPE_TIME => SQL_TIME,
+            crate::odbc::convert::types::SQL_TYPE_TIMESTAMP => SQL_TIMESTAMP,
+            other => other,
+        }
+    }
+
     /// Install the per-driver `SQLGetInfo` overrides read with the driver
     /// configuration.
     pub(crate) fn install_info_overrides(&self, overrides: Vec<(SQLUSMALLINT, InfoValue)>) {
@@ -682,6 +699,10 @@ fn operation_succeeded(operation: &flex_odbc_proto::OperationResponse) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::odbc::convert::types::{
+        SQL_BIT, SQL_DATE, SQL_DOUBLE, SQL_INTEGER, SQL_TIME, SQL_TIMESTAMP, SQL_TYPE_DATE,
+        SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_WVARCHAR,
+    };
 
     #[test]
     fn bookmarks_require_the_static_cursor_capability() {
@@ -698,5 +719,28 @@ mod tests {
     fn a_host_only_environment_supports_no_bookmarks() {
         let env = Environment::new();
         assert!(!env.supports_bookmarks());
+    }
+
+    #[test]
+    fn the_app_sql_type_follows_the_odbc_version() {
+        let env = Environment::new();
+        // The default is SQL_OV_ODBC3: the 3.x datetime codes are unchanged.
+        for sql_type in [
+            SQL_TYPE_DATE,
+            SQL_TYPE_TIME,
+            SQL_TYPE_TIMESTAMP,
+            SQL_INTEGER,
+        ] {
+            assert_eq!(env.sql_type_for_app(sql_type), sql_type);
+        }
+
+        *lock(&env.odbc_version) = crate::odbc::SQL_OV_ODBC2;
+        assert_eq!(env.sql_type_for_app(SQL_TYPE_DATE), SQL_DATE);
+        assert_eq!(env.sql_type_for_app(SQL_TYPE_TIME), SQL_TIME);
+        assert_eq!(env.sql_type_for_app(SQL_TYPE_TIMESTAMP), SQL_TIMESTAMP);
+        // Non-datetime types are version-independent.
+        for sql_type in [SQL_INTEGER, SQL_DOUBLE, SQL_WVARCHAR, SQL_BIT] {
+            assert_eq!(env.sql_type_for_app(sql_type), sql_type);
+        }
     }
 }

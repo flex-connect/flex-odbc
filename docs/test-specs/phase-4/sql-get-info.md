@@ -742,14 +742,16 @@ absent or unappliable reports (2) exactly as today.
   the host, matching the driver-key type rule). An empty value counts as
   absent, as for every other driver-key value. A non-string type, or a value
   name that does not begin with `SqlGetInfo.`, is not an override.
-- `<InfoTypeName>` is matched against the **host-owned (overridable)
-  InfoType set** - the `is_host_owned` values, that is `host_value`'s set -
-  including that set's ODBC 2.0 aliases (for example `SQL_ACTIVE_STATEMENTS`
-  1, `SQL_QUALIFIER_TERM` 42, `SQL_QUALIFIER_LOCATION` 114,
-  `SQL_QUALIFIER_NAME_SEPARATOR` 41, and `SQL_QUALIFIER_USAGE` 92). A name
-  outside that set - an undefined name, a numeric id, a name without the
-  `SQL_` prefix, a value symbol such as `SQL_CL_START`, or a defined but
-  non-host-owned name such as `SQL_DBMS_NAME` or `SQL_TXN_CAPABLE` - is not an
+- `<InfoTypeName>` is matched against `INFO_OVERRIDE_NAMES`, the
+  driver-answered set: the host-owned values and the reference-default
+  capability rows the driver reports itself, including the set's ODBC 2.0
+  aliases (for example `SQL_ACTIVE_STATEMENTS` 1, `SQL_QUALIFIER_TERM` 42,
+  `SQL_QUALIFIER_LOCATION` 114, `SQL_QUALIFIER_NAME_SEPARATOR` 41, and
+  `SQL_QUALIFIER_USAGE` 92). A name outside that set - an undefined name, a
+  numeric id, a name without the `SQL_` prefix, a value symbol such as
+  `SQL_CL_START`, a forwarded name such as `SQL_DBMS_NAME`, a connection-scoped
+  cursor value, a Driver-Manager-owned handle name such as `SQL_DRIVER_HDBC`,
+  or a defaulted row without a name such as `SQL_TXN_CAPABLE` - is not an
   override name and is treated like an unknown name (ignored).
 
 ### Payload formats
@@ -763,7 +765,7 @@ InfoTypes table (`defined_format`):
 | other character | the literal text, used verbatim | `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`, `SQL_ODBC_VER`, `SQL_IDENTIFIER_QUOTE_CHAR`, `SQL_CATALOG_NAME_SEPARATOR`, `SQL_CATALOG_TERM`, `SQL_SCHEMA_TERM`, `SQL_TABLE_TERM` |
 | `SQLUSMALLINT` | one or more ASCII decimal digits, no sign, whitespace, or `0x`; value 0-65535 | InfoType 1, `SQL_GROUP_BY`, the max-column and max-name lengths, `SQL_CATALOG_LOCATION`, `SQL_MAX_IDENTIFIER_LEN` |
 | `SQLUINTEGER` | the same decimal form; value 0-4294967295 | `SQL_GETDATA_EXTENSIONS` and the capability bitmask/plain-value rows |
-| `SQLULEN` | the same decimal form; value 0-2^64-1 | none today: no host-owned InfoType is `SQLULEN`, so the arm exists for format completeness and a name resolving to a non-host-owned `SQLULEN` type is ignored by scope |
+| `SQLULEN` | the same decimal form; value 0-2^64-1 | none host-owned: `SQL_DRIVER_HDBC` and the other handle InfoTypes are defined at `SQLULEN` but Driver-Manager-owned and not override names, so the arm exists for format completeness |
 
 A numeric text with a leading `+`/`-`, surrounding whitespace, `0x`, a letter,
 or a value outside the C width is malformed. Leading zeros are accepted. A Y/N
@@ -774,11 +776,12 @@ owns semantic correctness.
 
 ### Scope
 
-The override applies only to the InfoTypes the host answers itself without the
-sidecar: the `is_host_owned` set returned by `host_value` - `SQL_DRIVER_NAME`,
-`SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`, `SQL_ODBC_VER`,
-`SQL_MAX_CONCURRENT_ACTIVITIES` / `SQL_ACTIVE_STATEMENTS` (one ABI value),
-`SQL_GETDATA_EXTENSIONS`, and the capability group.
+The override applies to every InfoType named in `INFO_OVERRIDE_NAMES`: the
+host-owned identity values, the capability group, and the reference-default
+rows the driver answers itself (for example `SQL_AGGREGATE_FUNCTIONS` and
+`SQL_MULT_RESULT_SETS`). It is consulted before the built-in value or the format
+default, so a value the driver otherwise reports from its fallback table can be
+replaced without a code change.
 
 It does **not** apply to:
 
@@ -786,10 +789,13 @@ It does **not** apply to:
 - the connection-scoped cursor values that depend on the hello bits:
   `SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`, the cursor-attribute pairs,
   `SQL_FETCH_DIRECTION`, `SQL_STATIC_SENSITIVITY`, `SQL_ROW_UPDATES`, and
-  `SQL_CURSOR_COMMIT_BEHAVIOR`/`SQL_CURSOR_ROLLBACK_BEHAVIOR`.
+  `SQL_CURSOR_COMMIT_BEHAVIOR`/`SQL_CURSOR_ROLLBACK_BEHAVIOR`;
+- the Driver-Manager-owned handle values such as `SQL_DRIVER_HDBC`, which are
+  defined but not named in the set.
 
-A name outside the host-owned set is ignored (built-in behavior, unchanged),
-whether the name is defined-but-non-host-owned or unknown.
+A name outside the set is ignored (built-in behavior, unchanged), whether the
+name is undefined, numeric, a value symbol such as `SQL_CL_START`, or a defined
+InfoType the driver does not answer itself.
 
 ### Availability
 
@@ -821,7 +827,9 @@ cannot be applied is ignored and the built-in host default is reported: no
 SQLSTATE, no diagnostic record, and no connection failure. The cases are:
 
 - unknown/undefined InfoType name;
-- a defined but non-host-owned InfoType name (forwarded or cursor value);
+- a defined InfoType that is not an override name: a forwarded
+  (`SQL_DBMS_NAME`/`SQL_DBMS_VER`) or cursor-value name, a Driver-Manager-owned
+  handle name, or a defaulted row without a name such as `SQL_TXN_CAPABLE`;
 - a numeric payload that is unparsable, signed, spaced, `0x`-prefixed, or
   outside the InfoType's C width;
 - a Y/N payload other than exact `Y`/`N`;
@@ -958,7 +966,7 @@ and are appended to `Catalog.All` after `Bind`.
 - `get_info_negative_buffer_length` - `SQL_DRIVER_NAME` with `BufferLength` -1; DM-screened `HY090`.
 - `get_info_invalid_handle` - null connection handle; DM-screened `SQL_INVALID_HANDLE`.
 - `get_info_default_row_updates_yn` - `SQL_ROW_UPDATES` (11), Y/N character category; inapplicable default is `"N"`.
-- `get_info_default_search_pattern_escape` - `SQL_SEARCH_PATTERN_ESCAPE` (14), other-character category; inapplicable default is the empty string.
+- `get_info_default_search_pattern_escape` - `SQL_SEARCH_PATTERN_ESCAPE` (14), other-character category; the host reports `"\"` with length 1 (Phase 10).
 - `get_info_default_max_driver_connections` - `SQL_MAX_DRIVER_CONNECTIONS` (0), `SQLUSMALLINT` category; inapplicable default is 0 at 2 bytes.
 - `get_info_default_string_functions` - `SQL_STRING_FUNCTIONS` (50), `SQLUINTEGER` bitmask; retained as the former default-category capture. The same InfoType is captured again as the capability scenario `get_info_string_functions`; only the return is asserted in both.
 - `get_info_default_async_mode` - `SQL_ASYNC_MODE` (10021, ODBC 3.0), plain `SQLUINTEGER` (not in the fallback table); architect default 0 at 4 bytes.
@@ -1459,12 +1467,23 @@ capture cannot portably assert:
 - The coder also registers `DriverODBCVer "03.50"` in `scripts/build-sdk.ps1`
   so the installed driver key mirrors the host value.
 - Defaults per category: `SQL_ROW_UPDATES` -> `"N"` with `StringLengthPtr` 1;
-  `SQL_SEARCH_PATTERN_ESCAPE` -> empty string with length 0;
+  `SQL_SEARCH_PATTERN_ESCAPE` -> `"\"` with length 1;
   `SQL_MAX_DRIVER_CONNECTIONS` -> `SQLUSMALLINT` 0 with length 2;
   `SQL_ASYNC_MODE` -> plain `SQLUINTEGER` 0 with length 4;
   `SQL_DRIVER_HDBC` -> `SQLULEN` 0 with length 8 (direct FFI; the DM intercepts
   this type in the DM path).
-- **Capability values replace the default for the 57 InfoTypes in the
+- **Phase 10 capability additions.** Eight defined InfoTypes now report the
+  SQL-92 Entry values instead of the inapplicable default, at the widths the
+  reference names: `SQL_AGGREGATE_FUNCTIONS` (169) `SQLUINTEGER` 127;
+  `SQL_CORRELATION_NAME` (74) `SQLUSMALLINT` 2 (`SQL_CN_ANY`);
+  `SQL_IDENTIFIER_CASE` (28) `SQLUSMALLINT` 4 (`SQL_IC_MIXED`);
+  `SQL_QUOTED_IDENTIFIER_CASE` (93) `SQLUSMALLINT` 3 (`SQL_IC_SENSITIVE`);
+  `SQL_MULT_RESULT_SETS` (36) `"Y"` length 1;
+  `SQL_SEARCH_PATTERN_ESCAPE` (14) `"\"` length 1;
+  `SQL_MAX_STATEMENT_LEN` (105) `SQLUINTEGER` 524,288 on both entrypoints;
+  `SQL_SQL92_PREDICATES` (160) `SQLUINTEGER` 16,135. `SQL_TXN_CAPABLE` is
+  unchanged and no sidecar type-info request is added.
+- **Capability values replace the default for the 65 InfoTypes in the
   Capability defaults table above.** Add one assertion per row in
   `test-harness/tests/connection_get_info.rs` at the row's named C width:
   `SQLUSMALLINT` rows (`GROUP_BY` 3, the three max-column values 64/64/255,

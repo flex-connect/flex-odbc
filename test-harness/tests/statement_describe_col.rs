@@ -303,16 +303,16 @@ fn describe_col_under_odbc2_reports_datetime_codes() {
     let (code, name, name_length, data_type, column_size, decimal_digits, nullable) =
         describe_col(stmt, 1, 64, false);
     assert_eq!(
-        (code, name.as_deref(), name_length, data_type, column_size, decimal_digits, nullable),
         (
-            SQL_SUCCESS,
-            Some("created_at"),
-            10,
-            11,
-            23,
-            3,
-            0,
-        )
+            code,
+            name.as_deref(),
+            name_length,
+            data_type,
+            column_size,
+            decimal_digits,
+            nullable
+        ),
+        (SQL_SUCCESS, Some("created_at"), 10, 11, 23, 3, 0,)
     );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");

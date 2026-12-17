@@ -13033,7 +13033,7 @@ fn get_data_c_targets_through_the_dll() {
         // column's concise SQL type (INTEGER -> SLONG).
         positioned(*exec_direct, *fetch, stmt, customer);
         assert_eq!(
-            get_data(stmt, 1, 4, value.as_mut_ptr().cast(), 64, &mut indicator,),
+            get_data(stmt, 1, 9999, value.as_mut_ptr().cast(), 64, &mut indicator,),
             SQL_ERROR
         );
         assert_eq!(

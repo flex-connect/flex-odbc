@@ -1810,13 +1810,11 @@ fn apd_array_size_above_one_is_rejected_before_any_request() {
     // SQLExecDirect refuses before the round trip.
     let before = config.reported();
     let mut query = b"select name from customers where customer_id = ?\0".to_vec();
-    assert_eq!(exec_direct(stmt, Some(query.as_mut_slice()), NTS), SQL_ERROR);
-    expect_sqlstate(
-        SQL_HANDLE_STMT,
-        stmt,
-        "HYC00",
-        "APD array size above one",
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_ERROR
     );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "APD array size above one");
     assert_eq!(config.reported(), before, "no request for the refused set");
 
     // SQLExecute on a prepared statement refuses the same way.
