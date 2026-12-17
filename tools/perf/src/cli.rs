@@ -53,6 +53,9 @@ pub struct Options {
     pub sidecar_command: Option<String>,
     pub scan_rows: usize,
     pub environments: usize,
+    /// Omit the two LOB phases, which stream 200 MB each regardless of
+    /// `--iterations` and `--scan-rows`.
+    pub skip_lob: bool,
 }
 
 /// A successfully parsed command line.
@@ -101,6 +104,7 @@ where
     let mut compare: Option<PathBuf> = None;
     let mut enforce = false;
     let mut require_match = false;
+    let mut skip_lob = false;
 
     let mut index = 0;
     while index < args.len() {
@@ -226,6 +230,12 @@ where
                 }
                 require_match = true;
             }
+            "--skip-lob" => {
+                if skip_lob {
+                    return Err("--skip-lob may appear only once".to_owned());
+                }
+                skip_lob = true;
+            }
             _ => return Err(format!("unknown argument {flag:?}")),
         }
         index += 1;
@@ -258,6 +268,9 @@ where
                 "--environments is valid only with --target mock or --target sidecar".to_owned(),
             );
         }
+        if skip_lob {
+            return Err("--skip-lob is valid only with --target mock".to_owned());
+        }
         if enforce && compare.is_none() {
             return Err("--enforce requires --compare".to_owned());
         }
@@ -277,6 +290,7 @@ where
             sidecar_command: None,
             scan_rows: DEFAULT_SCAN_ROWS,
             environments: DEFAULT_ENVIRONMENTS,
+            skip_lob: false,
         }));
     }
 
@@ -301,6 +315,9 @@ where
             }
             if scan_rows.is_some() {
                 return Err("--scan-rows is valid only with --target mock".to_owned());
+            }
+            if skip_lob {
+                return Err("--skip-lob is valid only with --target mock".to_owned());
             }
         }
         other => {
@@ -348,6 +365,7 @@ where
         sidecar_command,
         scan_rows: scan_rows.unwrap_or(DEFAULT_SCAN_ROWS),
         environments: environments.unwrap_or(DEFAULT_ENVIRONMENTS),
+        skip_lob,
     }))
 }
 

@@ -163,19 +163,20 @@ jobs:
         run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
 
       # The crate's bins are the harness, the mock sidecar, and the stub setup
-      # provider.
-      - name: Build test-harness
-        run: cargo build -p flex-odbc-test-harness
+      # provider. The benchmark crate is outside the default gate; build it in
+      # the same invocation (ADR 0016 decision 6) so both share one feature
+      # union and the tonic/tokio stack compiles once.
+      - name: Build test-harness and perf benchmark tool
+        run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf
 
-      # The benchmark crate is outside the default gate; build it explicitly
-      # (ADR 0016 decision 6). The perf measurement job is separate. The mock
-      # run is a smoke test of the tool, not a measurement: 200 rows is two
-      # 100-row pages, enough to cross the paged-scan boundary without the
-      # tool's 1,000,000-row default. The crate's tests run locally.
-      - name: Build perf benchmark tool
-        run: |
-          cargo build -p flex-odbc-perf
-          cargo run -q -p flex-odbc-perf -- --target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --out target\perf\smoke.json
+      # The perf measurement job is separate. The mock run is a smoke test of
+      # the tool, not a measurement: 200 rows is two 100-row pages, enough to
+      # cross the paged-scan boundary without the tool's 1,000,000-row default,
+      # and --skip-lob omits the two 200 MB LOB phases. Run the built binary
+      # directly so cargo does not re-resolve features and rebuild. The
+      # crate's tests run locally.
+      - name: Smoke-test perf benchmark tool
+        run: .\target\debug\flex-odbc-perf.exe --target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob --out target\perf\smoke.json
 
       - name: Stage binaries
         shell: pwsh
