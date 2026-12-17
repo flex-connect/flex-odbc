@@ -464,8 +464,23 @@ unsupported protocol version, or a malformed reply. The environment handshake
 has no DBC and therefore no attribute, so its 30 s host constant is
 implementation-defined and its expiry follows the establish-time rule: the
 environment is returned host-only with `08001` stored for the connect
-entrypoints. A `0` attribute waits without a deadline; the host does not
-substitute a private default.
+entrypoints. A `0` attribute waits without an ODBC deadline; the host does not
+substitute a private default for the attribute.
+
+That does not mean a call can wait forever. A separate transport-liveness
+backstop, `TransportMaxCallMs` (absent, empty, or `0` is 300000 ms; a positive
+value overrides it), bounds an operation whose ODBC deadline is absent. The
+operation computes one absolute instant at entry — the attribute deadline, or
+now plus the backstop — and uses it for the slot wait, the reopen wait, the
+response wait, the refresh and retry stages, and the cancel acknowledgement.
+Expiry returns the operation's existing timeout mapping (`HYT00`, `HYT01`, or
+`08001` on the establish path) and names the configured period; it introduces
+no new error class. The backstop is a transport setting beside
+`TransportIdleTimeoutMs`, not an ODBC attribute, so it does not change what a
+`0` attribute means to the application. The client also applies HTTP/2
+keepalive (30 s ping interval, 10 s ping timeout, pings while idle) and a 60 s
+TCP keepalive on every endpoint, so a half-open peer is detected rather than
+held open by the backstop alone.
 
 ## Alternatives considered
 
@@ -527,7 +542,7 @@ substitute a private default.
   stubs. No envelope field or `PROTOCOL_VERSION` changed.
 - **Transport client, landed (`7-grpc-transport-client`):**
   `sdk/src/ipc/grpc.rs` implements the blocking `SessionTransport` over the
-  unary `Sidecar.Call`: a transport-owned tokio runtime, one unary task per
+  unary `Sidecar.Call`: one process-wide tokio runtime, one unary task per
   request, the 64 MiB encode/decode bound, explicit tonic-status to `IpcError`
   mapping, abort cancelling in-flight calls and unblocking `recv`, and
   fail-fast after an unrecoverable transport failure. Its tests run in the
@@ -594,6 +609,17 @@ substitute a private default.
   handshake, and re-allocates the disconnected connections (decision 5). The
   coverage is `test-harness/tests/grpc_idle_reuse.rs` per
   `docs/test-specs/phase-7/grpc-idle-reuse.md`; there is no wire change.
+- **Transport runtime and liveness, landed (`10-transport-runtime`):** one
+  process-wide four-worker tokio runtime (`flex-odbc-grpc`) serves every
+  channel. A transport close aborts its dispatch task and drops the channel, so
+  the peer observes the close; the runtime is never shut down and a later
+  transport reuses it. Every endpoint applies the HTTP/2 and TCP keepalive
+  above, and `TransportMaxCallMs` bounds an operation with no ODBC deadline
+  (decision 7). The module is pinned with
+  `GetModuleHandleExW(FROM_ADDRESS | PIN)` before the first runtime, launcher,
+  or presenter thread, so a thread that outlives the DLL cannot execute
+  unmapped code. A panic in a spawned call task removes its in-flight entry and
+  reports one per-request `HY000`; the session stays usable.
 - **Not implemented:** deployment automation. There is no remote endpoint
   provisioning, certificate rotation, or token-provisioning automation, and no
   full cross-language conformance matrix beyond the minimal handshake path.

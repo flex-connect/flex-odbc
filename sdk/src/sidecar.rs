@@ -9,25 +9,58 @@
 //! a round trip (ADR 0002 decision 3).
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{
-    AllocEnvRequest, CancelRequest, Diagnostic, GetInfoResponse, HelloRequest, OAuth2Auth,
-    OperationResponse, RefreshAuthRequest, Request, request, response,
+    AllocEnvRequest, CancelRequest, HelloRequest, OperationResponse, Request, request, response,
 };
 use prost::Message as _;
 
 use crate::error::{IpcError, SidecarError};
 use crate::ipc::PROTOCOL_VERSION;
 use crate::ipc::{SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport};
-use crate::odbc::auth::{self, AuthCapabilities, RefreshContext};
-use crate::session::{self, InFlight, Session, lock};
+use crate::session::{self, CallDeadline, InFlight, Session, bounded_instant, lock};
 
 pub use crate::session::{CancelOutcome, CancelTarget};
+
+/// The hello capability bits that gate structured authentication.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AuthCapabilities {
+    pub supports_auth_material: bool,
+    pub supports_auth_config: bool,
+    pub supports_integrated_auth: bool,
+    pub supports_certificate_auth: bool,
+}
+
+impl AuthCapabilities {
+    /// The full structured path: `auth_config`, then `auth`.
+    pub fn sends_auth_config(self) -> bool {
+        self.supports_auth_material && self.supports_auth_config
+    }
+
+    /// `ConnectRequest.auth` is gated by the material bit alone.
+    pub fn sends_connect_auth(self) -> bool {
+        self.supports_auth_material
+    }
+
+    /// `IntegratedAuth` needs both the material bit and the integrated bit; a
+    /// bit set without the material bit is ignored (ADR 0011 decision 4).
+    pub fn sends_integrated_auth(self) -> bool {
+        self.supports_auth_material && self.supports_integrated_auth
+    }
+
+    /// `CertificateAuth` needs both the material bit and the certificate bit; a
+    /// bit set without the material bit is ignored (ADR 0011 decision 4).
+    pub fn sends_certificate_auth(self) -> bool {
+        self.supports_auth_material && self.supports_certificate_auth
+    }
+}
 
 pub struct Sidecar {
     /// Pending waiters, round-trip slots, and in-flight record, shared with the
@@ -69,6 +102,9 @@ pub struct Sidecar {
     /// Teardown notices deferred while another request held the round-trip
     /// slot. They are written when the slot is next free, in order.
     deferred: Mutex<VecDeque<Request>>,
+    /// The number of request bodies the conditional-clone helper has cloned.
+    #[cfg(test)]
+    refresh_clones: std::sync::atomic::AtomicUsize,
 }
 
 /// The disposition of a notification-only teardown frame.
@@ -99,7 +135,9 @@ impl PartialEq for NotifyOutcome {
 impl Sidecar {
     /// Connect to the gRPC sidecar the plan names for an environment.
     pub fn connect_grpc(plan: &crate::transport::GrpcClientPlan) -> Result<Self, SidecarError> {
-        let session = Arc::new(Session::new());
+        // The session bounds every wait that has no ODBC deadline by the
+        // configured transport backstop.
+        let session = Arc::new(Session::with_backstop(plan.max_call));
         let transport = TransportRuntime::connect(plan, Arc::clone(&session))?;
         Ok(Self::from_parts(session, transport))
     }
@@ -130,6 +168,8 @@ impl Sidecar {
             supports_wide_decimal: AtomicBool::new(false),
             unimplemented_functions: Mutex::new(Vec::new()),
             deferred: Mutex::new(VecDeque::new()),
+            #[cfg(test)]
+            refresh_clones: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -137,6 +177,12 @@ impl Sidecar {
     #[cfg(test)]
     pub(crate) fn session_is_dead(&self) -> bool {
         self.session.is_dead()
+    }
+
+    /// How many request bodies the conditional-clone helper has cloned.
+    #[cfg(test)]
+    pub(crate) fn refresh_clone_count(&self) -> usize {
+        self.refresh_clones.load(Ordering::Relaxed)
     }
 
     /// Record the capability the handshake reply advertised.
@@ -264,28 +310,28 @@ impl Sidecar {
     /// Send one versioned request and decode the enveloped response.
     ///
     /// `deadline` is the ODBC attribute's deadline for this operation; `None`
-    /// waits without a deadline. It is converted to one absolute instant at
-    /// this entry so the slot wait, the response wait, and any refresh stage
-    /// consume the same bound.
+    /// is bounded by the transport backstop. It is converted to one absolute
+    /// instant at this entry so the slot wait, the response wait, and any
+    /// refresh stage consume the same bound.
     pub fn request(
         &self,
         request_id: u64,
         body: request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
-        let deadline = deadline.map(|duration| Instant::now() + duration);
+        let deadline = self.session.call_deadline(deadline.map(bounded_instant));
         self.request_until(request_id, body, deadline)
     }
 
-    /// Send one request under an absolute deadline computed once at the
+    /// Send one request under the absolute deadline computed once at the
     /// operation's entry.
     pub(crate) fn request_until(
         &self,
         request_id: u64,
         body: request::Body,
-        deadline: Option<Instant>,
+        deadline: CallDeadline,
     ) -> Result<response::Body, IpcError> {
-        let in_flight = InFlight::from_body(request_id, &body, deadline);
+        let in_flight = InFlight::from_body(request_id, &body, Some(deadline.at));
         self.request_as(request_id, body, deadline, in_flight)
     }
 
@@ -298,8 +344,8 @@ impl Sidecar {
         &self,
         request_id: u64,
         body: request::Body,
-        deadline: Option<Instant>,
-        in_flight: InFlight,
+        deadline: CallDeadline,
+        mut in_flight: InFlight,
     ) -> Result<response::Body, IpcError> {
         // Register the queued marker before the slot wait, so a cancel that
         // targets this request trips it and the frame is never written.
@@ -307,21 +353,22 @@ impl Sidecar {
             .target()
             .map(|target| self.session.enqueue(target));
 
-        // Hold the round-trip slot, never the environment's sidecar lock. A
-        // deadline bounds the wait, so a call queued behind another request's
-        // round trip cannot outlive the operation's own timeout. The budget is
-        // the time left at this entry, so a timeout diagnostic names a
-        // meaningful period instead of zero.
-        let budget = deadline
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-            .unwrap_or_default();
-        let _slot = match deadline {
-            Some(deadline) => self.session.acquire_until(deadline, budget)?,
-            None => self.session.request_slot(),
-        };
+        // Hold the round-trip slot, never the environment's sidecar lock. The
+        // operation computed one absolute instant at entry, so this wait and
+        // the response wait share it and a call queued behind another request's
+        // round trip cannot outlive the operation's own timeout. An absent ODBC
+        // deadline was bounded by the transport backstop at entry.
+        let bound = deadline;
+        // The in-flight record carries the same instant, so a cancel of a
+        // request with no ODBC deadline still waits under the backstop.
+        in_flight.deadline = Some(bound.at);
+        let _slot = self.session.acquire_until(bound.at, bound.report)?;
         // The slot is ours: the request is no longer queued for cancellation.
         if queued.as_ref().is_some_and(|queued| queued.is_cancelled()) {
-            return Ok(failure_body(&body, "HY008", "Operation canceled"));
+            // A cancel tripped this request before its frame was written. The
+            // transport reports a neutral cancellation; the ODBC layer maps it
+            // to the cancel state.
+            return Err(IpcError::Cancelled);
         }
         drop(queued);
 
@@ -358,7 +405,7 @@ impl Sidecar {
         // its request cannot be written before the request it targets.
         let sent = self
             .transport
-            .write_after(request, deadline, || {
+            .write_after(request, Some(bound.at), || {
                 self.session.publish_in_flight(in_flight)
             })
             .is_ok();
@@ -368,7 +415,7 @@ impl Sidecar {
             return Err(IpcError::Closed);
         }
 
-        let response = match self.session.wait_until(&receiver, deadline) {
+        let response = match self.session.wait_bound(&receiver, bound) {
             Ok(response) => response,
             Err(error) => {
                 self.session.remove_waiter(request_id);
@@ -406,154 +453,24 @@ impl Sidecar {
             .ok_or_else(|| IpcError::Protocol("response carried no body".to_owned()))
     }
 
-    /// Send one data request, refreshing the OAuth2 access token and retrying
-    /// once when the sidecar rejected it (ADR 0009 decision 6).
+    /// Send one internal refresh or retry frame.
     ///
-    /// The refresh and the retry are ordinary in-flight requests on the
-    /// connection, so a connection cancel targets them. The reply is
-    /// synthesized in the original operation's shape, so a caller maps it with
-    /// its existing operation handler.
-    /// The duration-based test entry to the refresh path.
-    #[cfg(test)]
-    pub(crate) fn request_with_refresh(
+    /// A mid-session refresh publishes its frames without a statement id, so a
+    /// statement-level cancel stays advisory while a connection cancel still
+    /// targets them (ADR 0009 decision 6).
+    pub(crate) fn request_internal(
         &self,
-        next_request_id: &AtomicU64,
-        connection_id: u64,
+        request_id: u64,
         body: request::Body,
-        deadline: Option<Duration>,
-        refresh: Option<&RefreshContext>,
-    ) -> Result<response::Body, IpcError> {
-        let deadline = deadline.map(|duration| Instant::now() + duration);
-        self.request_with_refresh_until(next_request_id, connection_id, body, deadline, refresh)
-    }
-
-    /// Send one data request under an absolute deadline computed once at the
-    /// operation's entry.
-    ///
-    /// Unlike [`Sidecar::request_with_refresh`], which receives a duration per
-    /// call, `deadline` is fixed when the operation starts: the first request,
-    /// the `refresh_auth` stage, and the retry all consume the same instant, so
-    /// a multi-stage operation cannot multiply the ODBC attribute.
-    pub(crate) fn request_with_refresh_until(
-        &self,
-        next_request_id: &AtomicU64,
+        deadline: CallDeadline,
         connection_id: u64,
-        body: request::Body,
-        deadline: Option<Instant>,
-        refresh: Option<&RefreshContext>,
     ) -> Result<response::Body, IpcError> {
-        let request_id = next_request_id.fetch_add(1, Ordering::Relaxed);
-        let first = self.request_until(request_id, body.clone(), deadline)?;
-        let Some(context) = refresh else {
-            return Ok(first);
-        };
-        if !self.supports_auth_refresh() || !is_refresh_trigger(&first) {
-            return Ok(first);
-        }
-
-        // The host-side acquisition window spans the token exchange and the
-        // `refresh_auth` frame, so a DBC cancel that arrives anywhere before
-        // the retry is observed. It needs no sidecar frame and no
-        // `supports_cancel` bit; the original operation owns the `HY008`
-        // record (F7; ADR 0009 decisions 6 and 11).
-        let window = context.begin_host_work();
-
-        let refreshed = match auth::refresh_oauth2(context) {
-            Ok(token) => token,
-            Err(error) if error.sql_state == auth::STATE_TIMEOUT => {
-                return Ok(failure_body(&body, "HY008", "Operation canceled"));
-            }
-            Err(error) => {
-                return Ok(failure_body(
-                    &body,
-                    "28000",
-                    &refresh_failure_message(&error),
-                ));
-            }
-        };
-        // (b) The POST returned. Close the window atomically before the frame:
-        // a cancel that already won suppresses the frame, and one signalled
-        // after this close is advisory because the acquisition won the race.
-        if context.close_host_work() {
-            return Ok(failure_body(&body, "HY008", "Operation canceled"));
-        }
-        // Reopen across the in-flight frame so a cancel that arrives while it
-        // is on the wire is still observed at the final close; the frame
-        // itself is targeted through the existing sidecar cancel path.
-        drop(window);
-        let window = context.begin_host_work();
-
-        let refresh_id = next_request_id.fetch_add(1, Ordering::Relaxed);
-        let refresh_body = request::Body::RefreshAuth(RefreshAuthRequest {
-            connection_id,
-            auth: Some(OAuth2Auth {
-                access_token: refreshed.access_token.expose().clone(),
-                token_type: refreshed.token_type,
-                expires_at_unix_seconds: refreshed.expires_at_unix_seconds,
-                scope: refreshed.scope,
-                issuer: refreshed.issuer,
-            }),
-        });
-        let reply = match self.request_as(
-            refresh_id,
-            refresh_body,
+        self.request_as(
+            request_id,
+            body,
             deadline,
-            internal_in_flight(refresh_id, connection_id, deadline),
-        ) {
-            Ok(reply) => classify_refresh_reply(reply),
-            Err(error) => {
-                // A missed deadline or transport failure kills the sidecar and
-                // is reported as `08S01`, not the operation's timeout state.
-                self.shutdown();
-                return Ok(failure_body(
-                    &body,
-                    "08S01",
-                    &format!("Sidecar communication failed during refresh_auth: {error}"),
-                ));
-            }
-        };
-
-        match reply {
-            RefreshReply::Accepted => {
-                // (c) After the frame: close the window atomically before the
-                // retry. A cancel that already won suppresses the retry; one
-                // signalled after this close is advisory.
-                if context.close_host_work() {
-                    return Ok(failure_body(&body, "HY008", "Operation canceled"));
-                }
-                drop(window);
-                let retry_id = next_request_id.fetch_add(1, Ordering::Relaxed);
-                match self.request_as(
-                    retry_id,
-                    body.clone(),
-                    deadline,
-                    internal_in_flight(retry_id, connection_id, deadline),
-                ) {
-                    Ok(reply) => Ok(reply),
-                    Err(error) => {
-                        self.shutdown();
-                        Ok(failure_body(
-                            &body,
-                            "08S01",
-                            &format!(
-                                "Sidecar communication failed during the OAuth2 retry: {error}"
-                            ),
-                        ))
-                    }
-                }
-            }
-            RefreshReply::Rejected {
-                sql_state,
-                message,
-                diagnostics,
-            } => Ok(failure_body_with(&body, &sql_state, &message, diagnostics)),
-            RefreshReply::Malformed => Ok(failure_body(
-                &body,
-                "HY000",
-                "The sidecar returned an unexpected response to refresh_auth",
-            )),
-            RefreshReply::Cancelled => Ok(failure_body(&body, "HY008", "Operation canceled")),
-        }
+            internal_in_flight(request_id, connection_id, Some(deadline.at)),
+        )
     }
 
     /// Send one notification-only teardown frame without blocking behind an
@@ -623,11 +540,14 @@ impl Sidecar {
             self.session.remove_waiter(request_id);
             return NotifyOutcome::Failed(IpcError::Closed);
         }
-        if self.transport.write(request, deadline).is_err() {
+        // The operation computed one absolute instant at entry; a notice with
+        // no ODBC deadline is bounded by the transport backstop.
+        let bound = self.session.call_deadline(deadline);
+        if self.transport.write(request, Some(bound.at)).is_err() {
             self.session.remove_waiter(request_id);
             return NotifyOutcome::Failed(IpcError::Closed);
         }
-        let response = match self.session.wait_until(&receiver, deadline) {
+        let response = match self.session.wait_bound(&receiver, bound) {
             Ok(response) => response,
             Err(error) => {
                 self.session.remove_waiter(request_id);
@@ -646,11 +566,9 @@ impl Sidecar {
             }
             Some(response::Body::Operation(operation)) => NotifyOutcome::Failed(IpcError::Server {
                 request_id,
-                code: if operation.sql_state.is_empty() {
-                    "HY000".to_owned()
-                } else {
-                    operation.sql_state
-                },
+                // The ODBC layer owns the SQLSTATE; the transport keeps the
+                // server's state verbatim, even when it is empty.
+                code: operation.sql_state,
                 message: operation.error_message,
             }),
             _ => NotifyOutcome::Failed(IpcError::Protocol(
@@ -688,9 +606,11 @@ impl Sidecar {
     /// Write one `CancelRequest` and wait for its acknowledgement under the
     /// deadline of the operation it targets.
     ///
-    /// `deadline` is the target operation's absolute instant; the remaining
-    /// duration for the acknowledgement is computed here, when the cancel
-    /// runs, so a cancel issued late in the target's life cannot outlive it.
+    /// `deadline` is the target operation's absolute instant, or `None` when
+    /// the operation has no ODBC deadline; the transport backstop then bounds
+    /// the acknowledgement. The remaining duration is computed here, when the
+    /// cancel runs, so a cancel issued late in the target's life cannot outlive
+    /// it.
     fn send_cancel(
         &self,
         request_id: u64,
@@ -712,13 +632,13 @@ impl Sidecar {
             self.session.remove_waiter(request_id);
             return CancelOutcome::Transport;
         }
-        let remaining = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        if self.transport.write(request, deadline).is_err() {
+        let bound = self.session.call_deadline(deadline);
+        if self.transport.write(request, Some(bound.at)).is_err() {
             self.session.remove_waiter(request_id);
             return CancelOutcome::Transport;
         }
 
-        let result = self.session.wait(&receiver, remaining);
+        let result = self.session.wait_bound(&receiver, bound);
         if result.is_err() {
             self.session.remove_waiter(request_id);
             if matches!(result, Err(IpcError::Timeout { .. } | IpcError::Closed)) {
@@ -746,6 +666,59 @@ impl Sidecar {
 
     fn terminate(&self) {
         self.transport.terminate(&self.session);
+    }
+}
+
+/// Test-only entries to the refresh/retry policy.
+///
+/// The loop and its SQLSTATE mapping live in [`crate::odbc::auth::RetryPolicy`];
+/// these wrappers drive it against an in-process writer so the clone behavior
+/// is observable without a transport.
+#[cfg(test)]
+impl Sidecar {
+    /// The duration-based test entry to the refresh path.
+    pub(crate) fn request_with_refresh(
+        &self,
+        next_request_id: &AtomicU64,
+        connection_id: u64,
+        body: request::Body,
+        deadline: Option<Duration>,
+        refresh: Option<&crate::odbc::auth::RefreshContext>,
+    ) -> Result<response::Body, IpcError> {
+        let deadline = deadline.map(|duration| Instant::now() + duration);
+        self.request_with_refresh_until(next_request_id, connection_id, body, deadline, refresh)
+    }
+
+    /// The absolute-deadline test entry to the refresh path.
+    pub(crate) fn request_with_refresh_until(
+        &self,
+        next_request_id: &AtomicU64,
+        connection_id: u64,
+        body: request::Body,
+        deadline: Option<Instant>,
+        refresh: Option<&crate::odbc::auth::RefreshContext>,
+    ) -> Result<response::Body, IpcError> {
+        let deadline = self.session.call_deadline(deadline);
+        let send = |body: request::Body, internal: bool| {
+            let request_id = next_request_id.fetch_add(1, Ordering::Relaxed);
+            if internal {
+                self.request_internal(request_id, body, deadline, connection_id)
+            } else {
+                self.request_until(request_id, body, deadline)
+            }
+        };
+        let (result, cloned) = crate::odbc::auth::RetryPolicy::run(
+            connection_id,
+            refresh,
+            self.supports_auth_refresh(),
+            body,
+            send,
+            || self.shutdown(),
+        );
+        if cloned {
+            self.refresh_clones.fetch_add(1, Ordering::Relaxed);
+        }
+        result
     }
 }
 
@@ -923,95 +896,6 @@ fn internal_in_flight(request_id: u64, connection_id: u64, deadline: Option<Inst
         statement_id: None,
         deadline,
     }
-}
-
-/// The outcome of one `refresh_auth` exchange.
-enum RefreshReply {
-    /// The sidecar replaced the held token.
-    Accepted,
-    /// The sidecar answered `success = false` with this SQLSTATE.
-    Rejected {
-        sql_state: String,
-        message: String,
-        diagnostics: Vec<Diagnostic>,
-    },
-    /// The reply body was not a `RefreshAuthResponse`.
-    Malformed,
-    /// The sidecar answered the refresh as a canceled operation (`HY008`).
-    Cancelled,
-}
-
-/// Whether a reply carries the OAuth2 rejection a refresh is triggered by.
-fn is_refresh_trigger(body: &response::Body) -> bool {
-    match body {
-        response::Body::Operation(operation) => {
-            !operation.success && operation.sql_state == "28000"
-        }
-        response::Body::GetInfo(reply) => !reply.success && reply.sql_state == "28000",
-        _ => false,
-    }
-}
-
-/// Map a `refresh_auth` reply onto its outcome.
-fn classify_refresh_reply(body: response::Body) -> RefreshReply {
-    match body {
-        response::Body::RefreshAuth(reply) if reply.success => RefreshReply::Accepted,
-        response::Body::RefreshAuth(reply) => RefreshReply::Rejected {
-            sql_state: if reply.sql_state.is_empty() {
-                "HY000".to_owned()
-            } else {
-                reply.sql_state
-            },
-            message: if reply.error_message.is_empty() {
-                "The sidecar rejected the refreshed access token".to_owned()
-            } else {
-                reply.error_message
-            },
-            diagnostics: reply.diagnostics,
-        },
-        response::Body::Operation(operation) if operation.sql_state == "HY008" => {
-            RefreshReply::Cancelled
-        }
-        _ => RefreshReply::Malformed,
-    }
-}
-
-/// Build a failure reply in the original operation's shape, so the caller's
-/// existing handler maps it unchanged.
-fn failure_body(original: &request::Body, sql_state: &str, message: &str) -> response::Body {
-    failure_body_with(original, sql_state, message, Vec::new())
-}
-
-/// [`failure_body`] carrying the reply's multi-record diagnostics.
-fn failure_body_with(
-    original: &request::Body,
-    sql_state: &str,
-    message: &str,
-    diagnostics: Vec<Diagnostic>,
-) -> response::Body {
-    if matches!(original, request::Body::GetInfo(_)) {
-        response::Body::GetInfo(GetInfoResponse {
-            success: false,
-            sql_state: sql_state.to_owned(),
-            error_message: message.to_owned(),
-            value: None,
-            diagnostics,
-        })
-    } else {
-        response::Body::Operation(OperationResponse {
-            success: false,
-            sql_state: sql_state.to_owned(),
-            error_message: message.to_owned(),
-            diagnostics,
-            ..Default::default()
-        })
-    }
-}
-
-/// The category-only diagnostic a failed acquisition posts; never a token or
-/// raw body.
-fn refresh_failure_message(error: &auth::AuthError) -> String {
-    format!("The OAuth2 access token refresh failed: {}", error.message)
 }
 
 impl Drop for Sidecar {
@@ -1237,7 +1121,7 @@ fn write_loop(
     session: Arc<Session>,
 ) {
     while let Ok((request, deadline)) = receiver.recv() {
-        if sender.send(&request, deadline).is_err() {
+        if sender.send(request, deadline).is_err() {
             break;
         }
     }
@@ -1286,6 +1170,7 @@ mod tests {
 
     use crate::oauth::config::OAuth2Config;
     use crate::oauth::http::{self, ScriptedTransport, TokenMode};
+    use crate::odbc::auth::RefreshContext;
     use crate::secret::Secret;
     use crate::setup_engine::dsn::ConnectionString;
 
@@ -1318,6 +1203,7 @@ mod tests {
             supports_wide_decimal: std::sync::atomic::AtomicBool::new(false),
             unimplemented_functions: Mutex::new(Vec::new()),
             deferred: Mutex::new(VecDeque::new()),
+            refresh_clones: std::sync::atomic::AtomicUsize::new(0),
         };
         (sidecar, requests)
     }
@@ -1461,7 +1347,7 @@ mod tests {
         let outcome = sidecar.cancel(2, CancelTarget::Connection(7));
 
         assert_eq!(outcome, CancelOutcome::Transport);
-        assert_eq!(outcome.sql_state(), Some("08001"));
+        assert_eq!(crate::odbc::ffi::cancel_sql_state(&outcome), Some("08001"));
         assert!(sidecar.session.pending_is_empty());
         assert_eq!(
             aborts.load(Ordering::SeqCst),
@@ -1495,7 +1381,7 @@ mod tests {
         );
 
         assert_eq!(outcome, CancelOutcome::Transport);
-        assert_eq!(outcome.sql_state(), Some("08001"));
+        assert_eq!(crate::odbc::ffi::cancel_sql_state(&outcome), Some("08001"));
         let sent = requests
             .recv()
             .expect("the cancel frame reaches the writer");
@@ -2247,6 +2133,77 @@ mod tests {
             other => panic!("expected describe_param, got {other:?}"),
         }
     }
+
+    #[test]
+    fn a_data_request_without_a_refresh_context_clones_no_body() {
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let result = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            let handle = scope.spawn(move || {
+                let request = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("the request reaches the writer");
+                session.dispatch(operation_reply(request.request_id, false, "28000"));
+            });
+            let result = sidecar
+                .request_with_refresh(&next, 7, exec_body(), Some(Duration::from_secs(2)), None)
+                .expect("the original reply is surfaced");
+            handle.join().expect("responder");
+            result
+        });
+        assert_eq!(operation_state(&result), "28000");
+        assert_eq!(
+            sidecar.refresh_clone_count(),
+            0,
+            "a request with no refresh context is never cloned"
+        );
+    }
+
+    #[test]
+    fn a_refresh_retry_clones_the_body_once() {
+        let _guard = scripted(TokenMode::Success);
+        let context = refresh_context("clone-once", "clone-access", Some("clone-refresh"));
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let saw_refresh = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            let handle = scope.spawn(move || {
+                let first = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("original");
+                session.dispatch(operation_reply(first.request_id, false, "28000"));
+                let refresh = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("refresh");
+                let saw = matches!(refresh.body, Some(request::Body::RefreshAuth(_)));
+                session.dispatch(refresh_reply(refresh.request_id, true, ""));
+                let retry = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("retry");
+                session.dispatch(operation_reply(retry.request_id, true, ""));
+                saw
+            });
+            sidecar
+                .request_with_refresh(
+                    &next,
+                    7,
+                    exec_body(),
+                    Some(Duration::from_secs(2)),
+                    Some(&context),
+                )
+                .expect("retry succeeds");
+            handle.join().expect("responder")
+        });
+        assert!(saw_refresh, "a 28000 must send refresh_auth");
+        assert_eq!(
+            sidecar.refresh_clone_count(),
+            1,
+            "the retry path clones the body exactly once"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2491,5 +2448,30 @@ mod grpc_tests {
         );
         assert!(error.is_request_failure());
         assert!(error.transport_applied_fate());
+    }
+
+    #[test]
+    fn the_transport_sources_create_no_odbc_sqlstates() {
+        for (name, source) in [
+            ("sidecar.rs", include_str!("sidecar.rs")),
+            ("session.rs", include_str!("session.rs")),
+        ] {
+            let production = source
+                .split_once("mod tests")
+                .map_or(source, |(head, _)| head);
+            for literal in [
+                "\"HY008\"",
+                "\"HYC00\"",
+                "\"HY000\"",
+                "\"28000\"",
+                "\"08S01\"",
+                "\"08001\"",
+            ] {
+                assert!(
+                    !production.contains(literal),
+                    "{name} must not create the ODBC SQLSTATE {literal}"
+                );
+            }
+        }
     }
 }

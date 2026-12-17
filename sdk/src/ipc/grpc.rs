@@ -6,10 +6,9 @@
 //! call, and a caller's `send` enqueues the request without waiting while
 //! `recv` blocks on a `std::sync::mpsc` queue fed by the call tasks.
 //!
-//! A multi-thread tokio runtime owned by the transport drives the channel. The
-//! split halves and abort action share that owning state, but no spawned task
-//! does, so dropping the last half on an OS thread tears the runtime down
-//! outside async context.
+//! One process-wide multi-thread tokio runtime drives every channel. A
+//! transport close ends its dispatch task, which drops the channel; the
+//! runtime itself is never shut down, so a later transport reuses it.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -57,6 +56,92 @@ pub const MAX_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
 /// hanging a call. It is a transport-internal bound, not the session deadline.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How long a terminal close waits for the dispatch task to end after aborting
+/// it.
+///
+/// The abort cancels the loop's `recv`, so it normally finishes at once; the
+/// bound keeps `SQLFreeHandle(ENV)` from hanging on a task that cannot be
+/// scheduled.
+const DISPATCH_CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+/// The one Tokio runtime every transport in this process shares.
+///
+/// Four worker threads, named `flex-odbc-grpc`. The runtime is never shut
+/// down: a transport close drops its channel and ends its dispatch task, so
+/// `SQLFreeHandle(ENV)` still returns after the peer sees the close.
+pub(crate) fn shared_runtime() -> &'static Runtime {
+    static RUNTIME: std::sync::OnceLock<Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .thread_name("flex-odbc-grpc")
+            .build()
+            .expect("the process-wide gRPC runtime builds")
+    })
+}
+
+/// How many transports have started on the shared runtime (test-only).
+#[cfg(test)]
+static RUNTIME_USES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many transports have started on the shared runtime (test-only).
+#[cfg(test)]
+pub(crate) fn runtime_use_count() -> usize {
+    RUNTIME_USES.load(Ordering::Relaxed)
+}
+
+/// How many endpoints the keepalive helper has configured (test-only).
+#[cfg(test)]
+static KEEPALIVE_ENDPOINTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Apply the transport keepalive settings to an endpoint.
+///
+/// HTTP/2 ping every 30 s with a 10 s timeout while idle, and a 60 s TCP
+/// keepalive, so a half-open peer is detected instead of a call waiting
+/// forever.
+fn apply_keepalive(endpoint: Endpoint) -> Endpoint {
+    #[cfg(test)]
+    KEEPALIVE_ENDPOINTS.fetch_add(1, Ordering::Relaxed);
+    endpoint
+        .http2_keep_alive_interval(Duration::from_secs(30))
+        .keep_alive_timeout(Duration::from_secs(10))
+        .keep_alive_while_idle(true)
+        .tcp_keepalive(Some(Duration::from_secs(60)))
+}
+
+/// How many endpoints the keepalive helper has configured (test-only).
+#[cfg(test)]
+pub(crate) fn keepalive_endpoint_count() -> usize {
+    KEEPALIVE_ENDPOINTS.load(Ordering::Relaxed)
+}
+
+/// Request ids whose spawned call task panics on start (test-only).
+#[cfg(test)]
+static PANIC_REQUESTS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// Panic the spawned call task for `request_id` (test-only).
+///
+/// The firewall must still remove the in-flight entry and send one
+/// per-request error, so the caller does not wait out its deadline.
+#[cfg(test)]
+pub(crate) fn inject_call_panic(request_id: u64) {
+    lock(&PANIC_REQUESTS).push(request_id);
+}
+
+/// Take an injected panic for `request_id`, if one is registered (test-only).
+#[cfg(test)]
+fn take_injected_panic(request_id: u64) -> bool {
+    let mut pending = lock(&PANIC_REQUESTS);
+    match pending.iter().position(|id| *id == request_id) {
+        Some(index) => {
+            pending.remove(index);
+            true
+        }
+        None => false,
+    }
+}
+
 /// A blocking [`SessionTransport`] over a gRPC channel.
 pub struct GrpcTransport {
     state: Arc<TransportState>,
@@ -77,18 +162,25 @@ impl GrpcTransport {
     /// constructors never accept plaintext.
     #[cfg(test)]
     pub(crate) fn connect_plaintext(endpoint: &str) -> Result<Self, IpcError> {
-        let endpoint = Endpoint::from_shared(endpoint.to_owned())
-            .map_err(|error| IpcError::Protocol(format!("invalid gRPC endpoint: {error}")))?
-            .connect_timeout(CONNECT_TIMEOUT);
+        let endpoint = apply_keepalive(
+            Endpoint::from_shared(endpoint.to_owned())
+                .map_err(|error| IpcError::Protocol(format!("invalid gRPC endpoint: {error}")))?
+                .connect_timeout(CONNECT_TIMEOUT),
+        );
         Self::start(endpoint, None)
     }
 
     fn start(endpoint: Endpoint, token: Option<AsciiMetadataValue>) -> Result<Self, IpcError> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .thread_name("flex-odbc-grpc")
-            .build()
-            .map_err(|_| IpcError::Closed)?;
+        // Pin the module before the first runtime thread can outlive an
+        // unloaded DLL.
+        if let Err(error) = crate::platform::pin_module(crate::platform::PinSite::Transport) {
+            return Err(IpcError::Protocol(format!(
+                "could not pin the host module: {error}"
+            )));
+        }
+        #[cfg(test)]
+        RUNTIME_USES.fetch_add(1, Ordering::Relaxed);
+        let runtime = shared_runtime();
 
         let channel = runtime
             .block_on(endpoint.connect())
@@ -108,22 +200,18 @@ impl GrpcTransport {
             results_tx,
             token,
         });
-        // The runtime is deliberately not reachable from `Shared`: the
-        // dispatch task holds an `Arc<Shared>`, so putting the runtime there
-        // would make the last `Arc<Shared>` drop (and the runtime with it) on a
-        // runtime worker thread.
-        let runtime = Arc::new(Mutex::new(Some(runtime)));
-        lock(&runtime)
-            .as_ref()
-            .expect("the runtime is present at construction")
-            .spawn(dispatch_loop(request_rx, client, Arc::clone(&shared)));
+        // The dispatch task owns the client and with it the channel. Its
+        // handle lets a terminal close end that task, dropping the channel so
+        // the peer observes the close; the shared runtime itself is never shut
+        // down.
+        let dispatch = runtime.spawn(dispatch_loop(request_rx, client, Arc::clone(&shared)));
 
         Ok(Self {
             state: Arc::new(TransportState {
                 request_tx,
                 results_rx: Mutex::new(results_rx),
                 shared,
-                runtime,
+                dispatch: Mutex::new(Some(dispatch)),
             }),
         })
     }
@@ -136,13 +224,15 @@ fn tls_endpoint(plan: &GrpcClientPlan) -> Result<Endpoint, SidecarError> {
     } else {
         plan.uri_host.clone()
     };
-    let endpoint = Endpoint::from_shared(format!("https://{host}:{}", plan.port))
-        .map_err(|error| {
-            SidecarError::Connect(IpcError::Protocol(format!(
-                "invalid gRPC endpoint: {error}"
-            )))
-        })?
-        .connect_timeout(CONNECT_TIMEOUT);
+    let endpoint = apply_keepalive(
+        Endpoint::from_shared(format!("https://{host}:{}", plan.port))
+            .map_err(|error| {
+                SidecarError::Connect(IpcError::Protocol(format!(
+                    "invalid gRPC endpoint: {error}"
+                )))
+            })?
+            .connect_timeout(CONNECT_TIMEOUT),
+    );
     if let Some(pin) = plan.pin.as_ref() {
         // A launch dial trusts exactly the child the host started: the pin
         // replaces the system store, with no fallback (ADR 0008 decision 12).
@@ -297,26 +387,19 @@ impl SessionTransport for GrpcTransport {
             receiver: Box::new(GrpcReceiver {
                 state: Arc::clone(&state),
             }),
-            abort: Box::new(GrpcAbort {
-                runtime: Arc::clone(&state.runtime),
-                state,
-            }),
+            abort: Box::new(GrpcAbort { state }),
         }
     }
 }
 
 /// State owned by the split halves and the abort action.
-///
-/// The runtime lives in [`Shared`] so the terminal close can shut the channel
-/// down while a split half still exists. When no close ran, dropping the last
-/// part drops it normally.
 struct TransportState {
     request_tx: tokio_mpsc::UnboundedSender<(Request, Option<Instant>)>,
     results_rx: Mutex<Receiver<Result<Response, IpcError>>>,
     shared: Arc<Shared>,
-    /// The channel's runtime. The terminal close takes and shuts it down so
-    /// the channel closes before `free_env` returns.
-    runtime: Arc<Mutex<Option<Runtime>>>,
+    /// The dispatch task. The terminal close aborts it so the task drops the
+    /// client and channel before `free_env` returns.
+    dispatch: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// State shared with the dispatch and per-call tasks.
@@ -356,7 +439,7 @@ struct GrpcSender {
 }
 
 impl SessionSender for GrpcSender {
-    fn send(&mut self, request: &Request, deadline: Option<Instant>) -> Result<(), IpcError> {
+    fn send(&mut self, request: Request, deadline: Option<Instant>) -> Result<(), IpcError> {
         let shared = &self.state.shared;
         if shared.dead.load(Ordering::Acquire) {
             return Err(IpcError::Closed);
@@ -374,12 +457,7 @@ impl SessionSender for GrpcSender {
         // usable for the next operation (ADR 0007 section 3).
         shared.abort_sent.store(false, Ordering::Release);
 
-        if self
-            .state
-            .request_tx
-            .send((request.clone(), deadline))
-            .is_err()
-        {
+        if self.state.request_tx.send((request, deadline)).is_err() {
             shared.dead.store(true, Ordering::Release);
             let _ = shared.results_tx.send(Err(IpcError::Closed));
             return Err(IpcError::Closed);
@@ -427,7 +505,6 @@ impl SessionReceiver for GrpcReceiver {
 /// The abort action: cancel every in-flight call and unblock `recv`.
 struct GrpcAbort {
     state: Arc<TransportState>,
-    runtime: Arc<Mutex<Option<Runtime>>>,
 }
 
 impl SessionAbort for GrpcAbort {
@@ -458,10 +535,26 @@ impl SessionAbort for GrpcAbort {
         cancel_in_flight(shared);
         let _ = shared.results_tx.send(Err(IpcError::Closed));
 
-        // Drop the runtime and with it the channel, so the peer observes the
-        // connection close before `SQLFreeHandle(ENV)` returns.
-        if let Some(runtime) = lock(&self.runtime).take() {
-            runtime.shutdown_timeout(Duration::from_millis(100));
+        // End the dispatch task, which drops the client and channel, so the
+        // peer observes the connection close before `SQLFreeHandle(ENV)`
+        // returns. The shared runtime itself stays alive for other transports.
+        let dispatch = lock(&self.state.dispatch).take();
+        let Some(dispatch) = dispatch else {
+            return;
+        };
+        dispatch.abort();
+        // `abort` only requests cancellation. Wait, bounded, for the task to
+        // finish and drop its channel; a task that cannot be scheduled is
+        // detached rather than blocking the close forever.
+        let deadline = Instant::now() + DISPATCH_CLOSE_WAIT;
+        while !dispatch.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if dispatch.is_finished() && tokio::runtime::Handle::try_current().is_err() {
+            // Reap the finished task's result. A finished task has already
+            // dropped its channel; never block a runtime worker on its own
+            // runtime.
+            let _ = shared_runtime().block_on(dispatch);
         }
     }
 }
@@ -518,6 +611,26 @@ pub(crate) fn with_deadline(
 ///
 /// The result is keyed by `request_id` that the task read from the request;
 /// responses may reach `recv` in any order and the session routes by id.
+/// Remove a call's in-flight entry on every exit path, and turn a panic in the
+/// spawned task into one per-request error so the caller returns promptly.
+struct CallGuard {
+    shared: Arc<Shared>,
+    request_id: u64,
+}
+
+impl Drop for CallGuard {
+    fn drop(&mut self) {
+        lock(&self.shared.in_flight).remove(&self.request_id);
+        if std::thread::panicking() {
+            self.shared.record(Err(IpcError::Server {
+                request_id: self.request_id,
+                code: "HY000".to_owned(),
+                message: "the sidecar call task panicked".to_owned(),
+            }));
+        }
+    }
+}
+
 async fn run_call(
     mut client: SidecarClient<Channel>,
     request: Request,
@@ -527,6 +640,15 @@ async fn run_call(
     let request_id = request.request_id;
     let token = CancellationToken::new();
     lock(&shared.in_flight).insert(request_id, token.clone());
+    let _guard = CallGuard {
+        shared: Arc::clone(&shared),
+        request_id,
+    };
+
+    #[cfg(test)]
+    if take_injected_panic(request_id) {
+        panic!("injected call panic for request {request_id}");
+    }
 
     // Abort may have run between `send` and this registration; its one sentinel
     // is already queued and this call must not queue a second one.
@@ -880,6 +1002,27 @@ mod tests {
         }
     }
 
+    /// Echo the request id with a successful operation reply.
+    struct EchoOperation;
+
+    #[async_trait]
+    impl Sidecar for EchoOperation {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id: request.request_id,
+                body: Some(response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..OperationResponse::default()
+                })),
+            }))
+        }
+    }
+
     /// Reply with an unsupported protocol version.
     struct WrongVersion;
 
@@ -992,7 +1135,7 @@ mod tests {
         let server = TestServer::start(Echo);
         let (mut sender, mut receiver, _abort) = connect(server.endpoint());
 
-        sender.send(&request(7), None).expect("send");
+        sender.send(request(7), None).expect("send");
         let response = recv_bounded(receiver.as_mut(), WAIT).expect("recv");
 
         assert_eq!(response.request_id, 7);
@@ -1004,8 +1147,8 @@ mod tests {
         let server = TestServer::start(Echo);
         let (mut sender, mut receiver, _abort) = connect(server.endpoint());
 
-        sender.send(&request(11), None).expect("send first");
-        sender.send(&request(22), None).expect("send second");
+        sender.send(request(11), None).expect("send first");
+        sender.send(request(22), None).expect("send second");
 
         let mut ids = vec![
             recv_bounded(receiver.as_mut(), WAIT)
@@ -1029,7 +1172,7 @@ mod tests {
         });
         let (mut sender, mut receiver, abort) = connect(server.endpoint());
 
-        sender.send(&request(5), None).expect("send");
+        sender.send(request(5), None).expect("send");
         started_rx
             .recv_timeout(WAIT)
             .expect("handler did not start");
@@ -1081,7 +1224,7 @@ mod tests {
         assert!(oversize.encoded_len() > MAX_MESSAGE_SIZE);
 
         let error = sender
-            .send(&oversize, None)
+            .send(oversize, None)
             .expect_err("oversize send should fail");
         assert!(matches!(error, IpcError::Protocol(_)), "got {error:?}");
         assert_eq!(calls.load(Ordering::SeqCst), 0, "the handler must not run");
@@ -1092,13 +1235,13 @@ mod tests {
         let server = TestServer::start(WrongVersion);
         let (mut sender, mut receiver, _abort) = connect(server.endpoint());
 
-        sender.send(&request(3), None).expect("send");
+        sender.send(request(3), None).expect("send");
         let error = recv_bounded(receiver.as_mut(), WAIT).expect_err("recv should fail");
         assert!(matches!(error, IpcError::Protocol(_)), "got {error:?}");
 
         // A protocol error is unrecoverable: a later send fails fast.
         let error = sender
-            .send(&request(4), None)
+            .send(request(4), None)
             .expect_err("send should fail fast");
         assert!(matches!(error, IpcError::Closed), "got {error:?}");
     }
@@ -1131,9 +1274,7 @@ mod tests {
         let mut server = TestServer::start(Echo);
         let (mut sender, mut receiver, _abort) = connect(server.endpoint());
 
-        sender
-            .send(&request(1), None)
-            .expect("send before shutdown");
+        sender.send(request(1), None).expect("send before shutdown");
         let response = recv_bounded(receiver.as_mut(), WAIT).expect("recv before shutdown");
         assert_eq!(response.request_id, 1);
 
@@ -1150,7 +1291,7 @@ mod tests {
         let started = Instant::now();
         let error = loop {
             sender
-                .send(&request(2), None)
+                .send(request(2), None)
                 .expect("enqueue after shutdown");
             match recv_bounded(receiver.as_mut(), WAIT).expect_err("recv after shutdown") {
                 IpcError::Closed => break IpcError::Closed,
@@ -1162,7 +1303,7 @@ mod tests {
 
         let started = Instant::now();
         let error = sender
-            .send(&request(3), None)
+            .send(request(3), None)
             .expect_err("later send should fail");
         assert!(matches!(error, IpcError::Closed), "got {error:?}");
         assert!(
@@ -1393,7 +1534,7 @@ mod tests {
             mut receiver,
             abort: _abort,
         } = transport.into_split();
-        sender.send(&request(21), None).expect("send");
+        sender.send(request(21), None).expect("send");
         let response = recv_bounded(receiver.as_mut(), WAIT).expect("recv");
         assert_eq!(response.request_id, 21);
     }
@@ -1477,7 +1618,7 @@ mod tests {
             Err(SidecarError::Connect(_)) => {}
             Ok(transport) => {
                 let mut parts = Box::new(transport).into_split();
-                parts.sender.send(&request(1), None).expect("enqueue");
+                parts.sender.send(request(1), None).expect("enqueue");
                 let error = recv_bounded(parts.receiver.as_mut(), WAIT)
                     .expect_err("the call must fail without a client certificate");
                 assert!(
@@ -1794,6 +1935,111 @@ mod tests {
         assert!(
             unbounded.metadata().get("grpc-timeout").is_none(),
             "an unbounded call sends no timeout"
+        );
+    }
+
+    #[test]
+    fn two_transports_share_one_process_runtime() {
+        let server = TestServer::start(Echo);
+        let before = runtime_use_count();
+        let first = GrpcTransport::connect_plaintext(server.endpoint()).expect("first transport");
+        let second = GrpcTransport::connect_plaintext(server.endpoint()).expect("second transport");
+        assert!(
+            std::ptr::eq(shared_runtime(), shared_runtime()),
+            "the runtime is one process-wide OnceLock"
+        );
+        assert_eq!(
+            runtime_use_count(),
+            before + 2,
+            "both transports start on the shared runtime"
+        );
+        drop((first, second));
+    }
+
+    #[test]
+    fn a_transport_close_keeps_the_shared_runtime_alive() {
+        let server = TestServer::start(Echo);
+        let transport: Box<dyn SessionTransport> =
+            Box::new(GrpcTransport::connect_plaintext(server.endpoint()).expect("transport"));
+        let parts = transport.into_split();
+        parts.abort.close();
+        assert_eq!(
+            shared_runtime().block_on(async { 7 }),
+            7,
+            "the shared runtime is never shut down by a transport close"
+        );
+        let deadline = Instant::now() + WAIT;
+        while server.live_connections() != 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            server.live_connections(),
+            0,
+            "the closed transport's channel ended"
+        );
+    }
+
+    #[test]
+    fn both_endpoint_constructors_apply_keepalive() {
+        let identity = TlsIdentity::generate();
+        let server = TestServer::start(Echo);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _roots = crate::ipc::trust_roots::TrustRootsGuard::install(identity.ca_cert.as_bytes())
+            .expect("install the test trust roots");
+        let token = write(dir.path(), "token", b"keepalive-token\n");
+        let auth = GrpcAuthKeys {
+            server_name: Some("localhost".to_owned()),
+            token_file: Some(token),
+            ..GrpcAuthKeys::default()
+        };
+        let before = keepalive_endpoint_count();
+        let plan = plan_for("https://127.0.0.1:1", dir.path(), auth);
+        tls_endpoint(&plan).expect("the TLS endpoint builds");
+        let _transport =
+            GrpcTransport::connect_plaintext(server.endpoint()).expect("plaintext transport");
+        assert_eq!(
+            keepalive_endpoint_count(),
+            before + 2,
+            "the TLS and plaintext constructors both apply the keepalive settings"
+        );
+    }
+
+    #[test]
+    fn a_panicking_call_task_reports_hy000_and_keeps_the_transport_usable() {
+        let server = TestServer::start(EchoOperation);
+        let session = Session::connect_grpc_plaintext(server.endpoint()).expect("connect");
+        inject_call_panic(1);
+
+        let start = Instant::now();
+        let error = session
+            .request(1, hello_body(), Some(Duration::from_secs(5)))
+            .expect_err("the panicking task reports an error");
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "the caller returns promptly instead of waiting out its deadline"
+        );
+        assert!(
+            matches!(&error, IpcError::Server { code, .. } if code == "HY000"),
+            "a task panic is a per-request HY000: {error}"
+        );
+
+        let body = session
+            .request(2, hello_body(), Some(WAIT))
+            .expect("the session stays usable");
+        assert!(
+            matches!(&body, response::Body::Operation(operation) if operation.success),
+            "the second request succeeds: {body:?}"
+        );
+    }
+
+    #[test]
+    fn the_transport_pins_the_module_before_the_first_spawn() {
+        let server = TestServer::start(Echo);
+        let _transport = GrpcTransport::connect_plaintext(server.endpoint()).expect("transport");
+        assert!(
+            crate::platform::pinned_sites() & (1 << crate::platform::PinSite::Transport as u32)
+                != 0,
+            "the transport pins the module before its first runtime thread"
         );
     }
 }
