@@ -369,6 +369,8 @@ mod plan {
         pub(crate) token_property: Option<&'static str>,
         /// The host idle close interval; `None` disables it.
         pub(crate) idle_timeout: Option<std::time::Duration>,
+        /// The transport-liveness backstop for one call (`TransportMaxCallMs`).
+        pub(crate) max_call: std::time::Duration,
         /// The launch child's server-certificate pin; `None` outside a launch
         /// dial.
         pub(crate) pin: Option<LaunchPin>,
@@ -433,6 +435,7 @@ mod plan {
                 token: None,
                 token_property: None,
                 idle_timeout: None,
+                max_call: config.transport_max_call,
                 pin: None,
                 launch: Some(LaunchPlan {
                     key: LaunchKey {
@@ -495,6 +498,7 @@ mod plan {
             token: material.token,
             token_property: material.token_property,
             idle_timeout: config.transport_idle_timeout,
+            max_call: config.transport_max_call,
             pin: None,
             launch: None,
         })

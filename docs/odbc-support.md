@@ -203,7 +203,12 @@ An idle close sends no `free_env`; the next sidecar-backed call reopens the
 channel, reruns `hello`/`alloc_env` with the retained configuration, and
 re-allocates each disconnected connection, so environment and connection
 handles stay valid. A server-side close or transport failure is not reopened
-(ADR 0007 §5).
+(ADR 0007 §5). A zero ODBC timeout means "no ODBC deadline", but every call is
+still bounded by the transport-liveness backstop `TransportMaxCallMs`
+(driver-key decimal milliseconds; absent, empty, or `0` is 300000). Expiry
+reports the operation's existing timeout SQLSTATE (`HYT00`, `HYT01`, or
+`08001` on the establish path), and the diagnostic names the configured period
+(ADR 0007 §7).
 
 The SDK conformance, function-replay, query, and cross-implementation harness
 tiers all run over TLS gRPC.

@@ -45,6 +45,9 @@ pub enum ConfigError {
     #[error("invalid TransportIdleTimeoutMs '{value}': expected decimal milliseconds")]
     InvalidIdleTimeout { value: String },
 
+    #[error("invalid TransportMaxCallMs '{value}': expected decimal milliseconds")]
+    InvalidMaxCall { value: String },
+
     #[error("invalid SidecarLaunch path '{value}': {reason}")]
     InvalidLaunchPath { value: String, reason: &'static str },
 
@@ -119,6 +122,7 @@ impl ConfigError {
             | ConfigError::RegistryType { .. }
             | ConfigError::InvalidEndpoint { .. }
             | ConfigError::InvalidIdleTimeout { .. }
+            | ConfigError::InvalidMaxCall { .. }
             | ConfigError::InvalidLaunchPath { .. }
             | ConfigError::InvalidLaunchTimeout { .. }
             | ConfigError::InvalidLaunchArgs { .. }
@@ -183,6 +187,9 @@ pub enum IpcError {
 
     #[error("the request was aborted")]
     Aborted,
+
+    #[error("the request was cancelled")]
+    Cancelled,
 
     #[error("the sidecar did not respond within {deadline_ms} ms")]
     Timeout { deadline_ms: u64 },
@@ -263,8 +270,9 @@ impl IpcError {
     /// Whether the caller must not tear the session down for this error.
     ///
     /// A missed deadline cancels the in-flight RPC and keeps the session,
-    /// `Aborted` is the per-request sentinel, `Server` is a per-request
-    /// rejection the peer reported while the channel stayed intact,
+    /// `Aborted` is the per-request sentinel, `Cancelled` is a queued request
+    /// tripped by a cancel before its frame was written, `Server` is a
+    /// per-request rejection the peer reported while the channel stayed intact,
     /// `OversizeRequest` is a host-built request refused before enqueue, and
     /// `Reestablish` is a failed transparent reopen that leaves the idle
     /// environment able to retry. Every other error remains fatal and shuts
@@ -274,6 +282,7 @@ impl IpcError {
             self,
             Self::Timeout { .. }
                 | Self::Aborted
+                | Self::Cancelled
                 | Self::Server { .. }
                 | Self::OversizeRequest { .. }
                 | Self::Reestablish(_)

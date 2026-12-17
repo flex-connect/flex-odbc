@@ -168,33 +168,44 @@ pub unsafe extern "system" fn SQLCancelHandle(
 }
 
 /// Map a cancel outcome onto the ODBC SQLSTATE this layer reports.
-#[allow(dead_code)]
+///
+/// `None` means the call succeeds. The transport keeps the server's state
+/// verbatim, so this layer owns the `HYC00`/`08001` classification and the
+/// empty-state `HY000` default.
 pub(crate) fn cancel_sql_state(outcome: &CancelOutcome) -> Option<&str> {
-    let _ = outcome;
-    unimplemented!("test seam: ODBC cancel SQLSTATE")
+    match outcome {
+        CancelOutcome::NoOperation | CancelOutcome::Accepted => None,
+        CancelOutcome::Unsupported => Some("HYC00"),
+        CancelOutcome::Rejected { sql_state, .. } => Some(if sql_state.is_empty() {
+            "HY000"
+        } else {
+            sql_state
+        }),
+        CancelOutcome::Transport => Some("08001"),
+    }
 }
 
 /// Map a cancel outcome onto the caller's return code and diagnostics.
 fn finish(outcome: CancelOutcome, diags: &DiagSink) -> SQLRETURN {
+    let state = cancel_sql_state(&outcome).map(str::to_owned);
     match outcome {
         CancelOutcome::NoOperation | CancelOutcome::Accepted => SQL_SUCCESS,
         CancelOutcome::Unsupported => {
-            diags.set("HYC00", 0, "The sidecar does not support cancellation");
+            diags.set(
+                state.as_deref().unwrap_or("HYC00"),
+                0,
+                "The sidecar does not support cancellation",
+            );
             SQL_ERROR
         }
         CancelOutcome::Rejected {
-            sql_state,
             message,
             diagnostics,
+            ..
         } => {
-            let state = if sql_state.is_empty() {
-                "HY000"
-            } else {
-                sql_state.as_str()
-            };
             diags.set_reply(
                 &diagnostics,
-                crate::odbc::diag::DiagRecord::new(state, 0, message),
+                crate::odbc::diag::DiagRecord::new(state.as_deref().unwrap_or("HY000"), 0, message),
                 SQL_ERROR,
             );
             SQL_ERROR
@@ -204,7 +215,7 @@ fn finish(outcome: CancelOutcome, diags: &DiagSink) -> SQLRETURN {
             // lost but the session stays usable; a truly closed channel is
             // already marked dead.
             diags.set(
-                "08001",
+                state.as_deref().unwrap_or("08001"),
                 0,
                 "The sidecar did not acknowledge the cancellation",
             );
@@ -1026,10 +1037,7 @@ mod tests {
     fn cancel_outcomes_map_to_sqlstates_in_the_odbc_layer() {
         assert_eq!(cancel_sql_state(&CancelOutcome::NoOperation), None);
         assert_eq!(cancel_sql_state(&CancelOutcome::Accepted), None);
-        assert_eq!(
-            cancel_sql_state(&CancelOutcome::Unsupported),
-            Some("HYC00")
-        );
+        assert_eq!(cancel_sql_state(&CancelOutcome::Unsupported), Some("HYC00"));
 
         let rejected = |state: &str| CancelOutcome::Rejected {
             sql_state: state.to_owned(),

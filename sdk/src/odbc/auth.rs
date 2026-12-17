@@ -12,10 +12,13 @@ use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{
     AnonymousAuth, ApiKeyAuth, AuthConfigRequest, AuthConfigResponse, AuthMaterial, AuthMethod,
-    BasicAuth, BearerAuth, CertificateAuth, CertificateStore, FileCertificate, IntegratedAuth,
-    OAuth2Auth, OAuth2Provider, OAuth2TokenResponseFields, StoreCertificate, UidOnlyAuth,
-    auth_material, certificate_auth,
+    BasicAuth, BearerAuth, CertificateAuth, CertificateStore, Diagnostic, FileCertificate,
+    GetInfoResponse, IntegratedAuth, OAuth2Auth, OAuth2Provider, OAuth2TokenResponseFields,
+    OperationResponse, RefreshAuthRequest, StoreCertificate, UidOnlyAuth, auth_material,
+    certificate_auth, request, response,
 };
+
+use crate::error::IpcError;
 
 use crate::oauth::browser::BrowserLauncher;
 use crate::oauth::cache::{CacheKey, TokenCache};
@@ -59,6 +62,9 @@ pub const STATE_CONFIG: &str = "IM001";
 pub const STATE_PROTOCOL: &str = "HY000";
 /// A data-source connection-establishment failure (ADR 0009 decision 8).
 pub const STATE_CONNECTION: &str = "08001";
+/// A transport failure during the refresh or retry stage: the channel is gone,
+/// so the operation reports the session's connection state.
+const STATE_TRANSPORT: &str = "08S01";
 /// An invalid authorization specification (ADR 0009 decision 8).
 pub const STATE_AUTHORIZATION: &str = "28000";
 /// The interactive consent wait expired or was cancelled, and it backs a
@@ -210,37 +216,10 @@ impl Family {
 }
 
 /// The hello capability bits that gate structured authentication.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AuthCapabilities {
-    pub supports_auth_material: bool,
-    pub supports_auth_config: bool,
-    pub supports_integrated_auth: bool,
-    pub supports_certificate_auth: bool,
-}
-
-impl AuthCapabilities {
-    /// The full structured path: `auth_config`, then `auth`.
-    pub fn sends_auth_config(self) -> bool {
-        self.supports_auth_material && self.supports_auth_config
-    }
-
-    /// `ConnectRequest.auth` is gated by the material bit alone.
-    pub fn sends_connect_auth(self) -> bool {
-        self.supports_auth_material
-    }
-
-    /// `IntegratedAuth` needs both the material bit and the integrated bit; a
-    /// bit set without the material bit is ignored (ADR 0011 decision 4).
-    pub fn sends_integrated_auth(self) -> bool {
-        self.supports_auth_material && self.supports_integrated_auth
-    }
-
-    /// `CertificateAuth` needs both the material bit and the certificate bit; a
-    /// bit set without the material bit is ignored (ADR 0011 decision 4).
-    pub fn sends_certificate_auth(self) -> bool {
-        self.supports_auth_material && self.supports_certificate_auth
-    }
-}
+///
+/// The bits describe the transport handshake, so the type lives beside the
+/// sidecar and is re-exported here for the ODBC layer.
+pub use crate::sidecar::AuthCapabilities;
 
 /// The selected family after the auth-config exchange.
 // The provider is a wire message carried once per connect, so its inline size
@@ -1772,7 +1751,6 @@ pub(crate) struct RefreshedToken {
 
 /// Why a mid-operation refresh stage failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum RefreshFailure {
     /// The host-side acquisition window ran out (`SQL_ATTR_LOGIN_TIMEOUT`).
     AcquisitionTimeout,
@@ -1788,17 +1766,370 @@ pub(crate) enum RefreshFailure {
     Cancelled,
 }
 
-/// The SQLSTATE policy for the refresh/retry stage, owned by the ODBC layer.
-#[allow(dead_code)]
+/// The outcome of one `refresh_auth` exchange.
+pub(crate) enum RefreshReply {
+    /// The sidecar replaced the held token.
+    Accepted,
+    /// The sidecar answered `success = false`. `sql_state` is the server's
+    /// state verbatim, which may be empty.
+    Rejected {
+        sql_state: String,
+        message: String,
+        diagnostics: Vec<Diagnostic>,
+    },
+    /// The reply body was not a `RefreshAuthResponse`.
+    Malformed,
+    /// The sidecar answered the refresh as a canceled operation (`HY008`).
+    Cancelled,
+}
+
+/// The refresh/retry policy for a rejected access token, owned by the ODBC
+/// layer (ADR 0009 decision 6).
+///
+/// The transport only carries envelopes; this type decides when a `28000`
+/// reply triggers a refresh, classifies the `refresh_auth` reply, and maps each
+/// failure onto the SQLSTATE the original operation reports. It also drives the
+/// one retry, sending through the caller's closure so it never touches the
+/// transport directly.
 pub(crate) struct RetryPolicy;
 
 impl RetryPolicy {
     /// The SQLSTATE the original operation reports for `failure`.
-    #[allow(dead_code)]
-    pub(crate) fn sql_state<'a>(failure: RefreshFailure, server_state: &'a str) -> &'a str {
-        let _ = (failure, server_state);
-        unimplemented!("test seam: refresh retry SQLSTATE policy")
+    pub(crate) fn sql_state(failure: RefreshFailure, server_state: &str) -> &str {
+        match failure {
+            RefreshFailure::AcquisitionTimeout | RefreshFailure::Cancelled => "HY008",
+            RefreshFailure::AcquisitionFailure => STATE_AUTHORIZATION,
+            RefreshFailure::Rejected => {
+                if server_state.is_empty() {
+                    STATE_PROTOCOL
+                } else {
+                    server_state
+                }
+            }
+            RefreshFailure::Malformed => STATE_PROTOCOL,
+            RefreshFailure::Transport => STATE_TRANSPORT,
+        }
     }
+
+    /// Whether a reply carries the OAuth2 rejection a refresh is triggered by.
+    pub(crate) fn is_refresh_trigger(body: &response::Body) -> bool {
+        match body {
+            response::Body::Operation(operation) => {
+                !operation.success && operation.sql_state == STATE_AUTHORIZATION
+            }
+            response::Body::GetInfo(reply) => {
+                !reply.success && reply.sql_state == STATE_AUTHORIZATION
+            }
+            _ => false,
+        }
+    }
+
+    /// Map a `refresh_auth` reply onto its outcome.
+    pub(crate) fn classify_refresh_reply(body: response::Body) -> RefreshReply {
+        match body {
+            response::Body::RefreshAuth(reply) if reply.success => RefreshReply::Accepted,
+            response::Body::RefreshAuth(reply) => RefreshReply::Rejected {
+                sql_state: reply.sql_state,
+                message: if reply.error_message.is_empty() {
+                    "The sidecar rejected the refreshed access token".to_owned()
+                } else {
+                    reply.error_message
+                },
+                diagnostics: reply.diagnostics,
+            },
+            response::Body::Operation(operation) if operation.sql_state == STATE_TIMEOUT => {
+                RefreshReply::Cancelled
+            }
+            _ => RefreshReply::Malformed,
+        }
+    }
+
+    /// Run one data request, refreshing the OAuth2 access token and retrying
+    /// once when the sidecar rejected it (ADR 0009 decision 6).
+    ///
+    /// `send` writes one envelope and reports the reply; `internal` marks the
+    /// refresh and retry frames, which carry no statement id, so a
+    /// statement-level cancel stays advisory while a connection cancel still
+    /// targets them. The refresh and retry are ordinary in-flight requests on
+    /// the connection.
+    ///
+    /// The body is cloned once, before the first send, only when a refresh
+    /// retry is possible (`context.is_some() && supports_refresh`); every other
+    /// request moves its body. The returned flag reports whether that clone
+    /// happened.
+    pub(crate) fn run<Send, Shutdown>(
+        connection_id: u64,
+        context: Option<&RefreshContext>,
+        supports_refresh: bool,
+        body: request::Body,
+        mut send: Send,
+        shutdown: Shutdown,
+    ) -> (Result<response::Body, IpcError>, bool)
+    where
+        Send: FnMut(request::Body, bool) -> Result<response::Body, IpcError>,
+        Shutdown: Fn(),
+    {
+        let retry_possible = context.is_some() && supports_refresh;
+        // Keep the original for a retry only when one is possible; otherwise
+        // the first send moves it. The original stays in an `Option` so the
+        // retry path can move it after the first send borrowed it.
+        let mut body = Some(body);
+        let first_body = if retry_possible {
+            body.as_ref().expect("the original body is present").clone()
+        } else {
+            body.take().expect("the original body is present")
+        };
+        let first = match send(first_body, false) {
+            Ok(first) => first,
+            Err(error) => return (Err(error), retry_possible),
+        };
+        let Some(context) = context else {
+            return (Ok(first), retry_possible);
+        };
+        if !supports_refresh || !Self::is_refresh_trigger(&first) {
+            return (Ok(first), retry_possible);
+        }
+
+        // The host-side acquisition window spans the token exchange and the
+        // `refresh_auth` frame, so a DBC cancel that arrives anywhere before
+        // the retry is observed. It needs no sidecar frame and no
+        // `supports_cancel` bit; the original operation owns the `HY008`
+        // record (F7; ADR 0009 decisions 6 and 11).
+        let window = context.begin_host_work();
+
+        let refreshed = match refresh_oauth2(context) {
+            Ok(token) => token,
+            Err(error) if error.sql_state == STATE_TIMEOUT => {
+                return (
+                    Ok(failure_body(
+                        body.as_ref()
+                            .expect("the retry path keeps the original body"),
+                        Self::sql_state(RefreshFailure::AcquisitionTimeout, ""),
+                        "Operation canceled",
+                    )),
+                    retry_possible,
+                );
+            }
+            Err(error) => {
+                return (
+                    Ok(failure_body(
+                        body.as_ref()
+                            .expect("the retry path keeps the original body"),
+                        Self::sql_state(RefreshFailure::AcquisitionFailure, ""),
+                        &refresh_failure_message(&error),
+                    )),
+                    retry_possible,
+                );
+            }
+        };
+        // (b) The POST returned. Close the window atomically before the frame:
+        // a cancel that already won suppresses the frame, and one signalled
+        // after this close is advisory because the acquisition won the race.
+        if context.close_host_work() {
+            return (
+                Ok(failure_body(
+                    body.as_ref()
+                        .expect("the retry path keeps the original body"),
+                    Self::sql_state(RefreshFailure::Cancelled, ""),
+                    "Operation canceled",
+                )),
+                retry_possible,
+            );
+        }
+        // Reopen across the in-flight frame so a cancel that arrives while it
+        // is on the wire is still observed at the final close; the frame
+        // itself is targeted through the existing sidecar cancel path.
+        drop(window);
+        let window = context.begin_host_work();
+
+        let refresh_body = request::Body::RefreshAuth(RefreshAuthRequest {
+            connection_id,
+            auth: Some(OAuth2Auth {
+                access_token: refreshed.access_token.expose().clone(),
+                token_type: refreshed.token_type,
+                expires_at_unix_seconds: refreshed.expires_at_unix_seconds,
+                scope: refreshed.scope,
+                issuer: refreshed.issuer,
+            }),
+        });
+        let reply = match send(refresh_body, true) {
+            Ok(reply) => Self::classify_refresh_reply(reply),
+            Err(IpcError::Cancelled) => {
+                return (
+                    Ok(failure_body(
+                        body.as_ref()
+                            .expect("the retry path keeps the original body"),
+                        Self::sql_state(RefreshFailure::Cancelled, ""),
+                        "Operation canceled",
+                    )),
+                    retry_possible,
+                );
+            }
+            Err(error) => {
+                // A missed deadline or transport failure kills the sidecar and
+                // is reported as the connection state, not the operation's
+                // timeout state.
+                shutdown();
+                return (
+                    Ok(failure_body(
+                        body.as_ref()
+                            .expect("the retry path keeps the original body"),
+                        Self::sql_state(RefreshFailure::Transport, ""),
+                        &format!("Sidecar communication failed during refresh_auth: {error}"),
+                    )),
+                    retry_possible,
+                );
+            }
+        };
+
+        match reply {
+            RefreshReply::Accepted => {
+                // (c) After the frame: close the window atomically before the
+                // retry. A cancel that already won suppresses the retry; one
+                // signalled after this close is advisory.
+                if context.close_host_work() {
+                    return (
+                        Ok(failure_body(
+                            body.as_ref()
+                                .expect("the retry path keeps the original body"),
+                            Self::sql_state(RefreshFailure::Cancelled, ""),
+                            "Operation canceled",
+                        )),
+                        retry_possible,
+                    );
+                }
+                drop(window);
+                // The retry moves the original body, so its operation shape is
+                // captured first for a failure reply.
+                let get_info = matches!(
+                    body.as_ref()
+                        .expect("the retry path keeps the original body"),
+                    request::Body::GetInfo(_)
+                );
+                match send(
+                    body.take().expect("the retry path keeps the original body"),
+                    true,
+                ) {
+                    Ok(reply) => (Ok(reply), retry_possible),
+                    Err(IpcError::Cancelled) => (
+                        Ok(failure_body_for(
+                            get_info,
+                            Self::sql_state(RefreshFailure::Cancelled, ""),
+                            "Operation canceled",
+                        )),
+                        retry_possible,
+                    ),
+                    Err(error) => {
+                        shutdown();
+                        (
+                            Ok(failure_body_for(
+                                get_info,
+                                Self::sql_state(RefreshFailure::Transport, ""),
+                                &format!(
+                                    "Sidecar communication failed during the OAuth2 retry: {error}"
+                                ),
+                            )),
+                            retry_possible,
+                        )
+                    }
+                }
+            }
+            RefreshReply::Rejected {
+                sql_state,
+                message,
+                diagnostics,
+            } => (
+                Ok(failure_body_with(
+                    body.as_ref()
+                        .expect("the retry path keeps the original body"),
+                    Self::sql_state(RefreshFailure::Rejected, &sql_state),
+                    &message,
+                    diagnostics,
+                )),
+                retry_possible,
+            ),
+            RefreshReply::Malformed => (
+                Ok(failure_body(
+                    body.as_ref()
+                        .expect("the retry path keeps the original body"),
+                    Self::sql_state(RefreshFailure::Malformed, ""),
+                    "The sidecar returned an unexpected response to refresh_auth",
+                )),
+                retry_possible,
+            ),
+            RefreshReply::Cancelled => (
+                Ok(failure_body(
+                    body.as_ref()
+                        .expect("the retry path keeps the original body"),
+                    Self::sql_state(RefreshFailure::Cancelled, ""),
+                    "Operation canceled",
+                )),
+                retry_possible,
+            ),
+        }
+    }
+}
+
+/// Build a failure reply in the original operation's shape, so the caller's
+/// existing handler maps it unchanged.
+fn failure_body(original: &request::Body, sql_state: &str, message: &str) -> response::Body {
+    failure_body_for(
+        matches!(original, request::Body::GetInfo(_)),
+        sql_state,
+        message,
+    )
+}
+
+/// [`failure_body`] for a caller that already moved the original body and only
+/// knows whether it was a `get_info` request.
+fn failure_body_for(get_info: bool, sql_state: &str, message: &str) -> response::Body {
+    failure_body_with_for(get_info, sql_state, message, Vec::new())
+}
+
+/// [`failure_body`] carrying the reply's multi-record diagnostics.
+fn failure_body_with(
+    original: &request::Body,
+    sql_state: &str,
+    message: &str,
+    diagnostics: Vec<Diagnostic>,
+) -> response::Body {
+    failure_body_with_for(
+        matches!(original, request::Body::GetInfo(_)),
+        sql_state,
+        message,
+        diagnostics,
+    )
+}
+
+fn failure_body_with_for(
+    get_info: bool,
+    sql_state: &str,
+    message: &str,
+    diagnostics: Vec<Diagnostic>,
+) -> response::Body {
+    if get_info {
+        response::Body::GetInfo(GetInfoResponse {
+            success: false,
+            sql_state: sql_state.to_owned(),
+            error_message: message.to_owned(),
+            value: None,
+            diagnostics,
+        })
+    } else {
+        response::Body::Operation(OperationResponse {
+            success: false,
+            sql_state: sql_state.to_owned(),
+            error_message: message.to_owned(),
+            diagnostics,
+            ..Default::default()
+        })
+    }
+}
+
+/// The category-only diagnostic a failed acquisition posts; never a token or
+/// raw body.
+fn refresh_failure_message(error: &AuthError) -> String {
+    format!("The OAuth2 access token refresh failed: {}", error.message)
 }
 
 /// Acquire a replacement access token for a rejected one (ADR 0009 decision

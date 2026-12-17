@@ -122,6 +122,19 @@ impl Channel {
         lock(&self.data)
     }
 
+    /// The transport backstop that bounds a wait with no ODBC deadline.
+    ///
+    /// Before a plan is installed the default applies; a configured
+    /// `TransportMaxCallMs` replaces it once the channel is established.
+    pub(super) fn backstop(&self) -> Duration {
+        self.data()
+            .plan
+            .as_ref()
+            .map_or(crate::config::DEFAULT_TRANSPORT_MAX_CALL, |plan| {
+                plan.max_call
+            })
+    }
+
     /// Install a freshly established channel and arm the idle thread.
     pub(super) fn install(self: &Arc<Self>, sidecar: Arc<Sidecar>, plan: GrpcClientPlan) {
         let idle_timeout = plan.idle_timeout;
@@ -585,6 +598,7 @@ mod tests {
             token: None,
             token_property: None,
             idle_timeout,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
             pin: None,
             launch: None,
         }

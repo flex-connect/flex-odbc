@@ -31,8 +31,9 @@ pub(in crate::odbc) fn operation_succeeded(operation: &OperationResponse) -> boo
 ///
 /// A missed deadline is not a transport failure: it posts `timeout_state`
 /// (`HYT00` for a query or login deadline, `HYT01` for a connection deadline).
-/// A server-reported per-request failure posts `HY000`: the channel is intact
-/// and the peer rejected this one request. Any other failure posts
+/// A queued request a cancel tripped before its frame was written posts
+/// `HY008`. A server-reported per-request failure posts `HY000`: the channel
+/// is intact and the peer rejected this one request. Any other failure posts
 /// `transport_state` (`08S01` after establishment, `08001` while establishing)
 /// and shuts the sidecar down unless the transport already applied the error's
 /// fate.
@@ -46,6 +47,8 @@ pub(in crate::odbc) fn handle_request_failure(
 ) -> SQLRETURN {
     let state = if matches!(error, IpcError::Timeout { .. }) {
         timeout_state
+    } else if matches!(error, IpcError::Cancelled) {
+        "HY008"
     } else if error.is_request_failure() {
         "HY000"
     } else {

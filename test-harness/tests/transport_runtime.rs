@@ -239,11 +239,7 @@ fn a_cancel_in_one_environment_does_not_affect_another() {
     let stmt_a_token = stmt_a as usize;
     let thread = std::thread::spawn(move || {
         let driver = LibraryDriver::default();
-        exec_query(
-            &driver,
-            stmt_a_token as SQLHANDLE,
-            "select 1",
-        )
+        exec_query(&driver, stmt_a_token as SQLHANDLE, "select 1")
     });
     block.wait_started();
 

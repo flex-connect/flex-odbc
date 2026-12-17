@@ -113,6 +113,10 @@ pub struct DriverConfig {
     /// The host idle close interval. `Some` closes an idle channel after this
     /// long; `None` (the value `0`) disables the idle close.
     pub transport_idle_timeout: Option<Duration>,
+    /// The transport-liveness backstop for one call, from
+    /// `TransportMaxCallMs`. Not an ODBC attribute: it bounds a call whose ODBC
+    /// deadline is absent or `0`, and `0` does not disable it.
+    pub transport_max_call: Duration,
     /// Raw authentication values.
     pub grpc_auth: GrpcAuthKeys,
     /// Raw `SetupSchema` value.
@@ -162,6 +166,7 @@ impl DriverConfig {
                 TransportEndpoint::parse(endpoint).expect("a valid test endpoint"),
             ),
             transport_idle_timeout: Some(DEFAULT_TRANSPORT_IDLE_TIMEOUT),
+            transport_max_call: DEFAULT_TRANSPORT_MAX_CALL,
             grpc_auth: auth,
             setup_schema: None,
             setup_provider: None,
@@ -182,6 +187,7 @@ impl DriverConfig {
             protocol_type: "protobuf".to_owned(),
             transport_endpoint: None,
             transport_idle_timeout: Some(Duration::from_secs(7)),
+            transport_max_call: DEFAULT_TRANSPORT_MAX_CALL,
             grpc_auth: auth,
             setup_schema: None,
             setup_provider: None,
@@ -401,6 +407,7 @@ struct RegistryValues {
     protocol_type: Option<String>,
     transport_endpoint: Option<String>,
     transport_idle_timeout: Option<String>,
+    transport_max_call: Option<String>,
     tls_cert: Option<String>,
     tls_key: Option<String>,
     tls_server_name: Option<String>,
@@ -500,6 +507,11 @@ impl DriverConfig {
             .map(validate_launch_path)
             .transpose()?;
 
+        // The transport-liveness backstop applies to operator-started and
+        // host-launched channels alike: it bounds a call whose ODBC deadline is
+        // absent, so it is read in both modes.
+        let transport_max_call = parse_max_call(value(&values.transport_max_call).as_deref())?;
+
         // In launch mode the host derives the endpoint and mints its own
         // material, so no transport value is parsed or validated. Outside
         // launch mode the endpoint, idle close, and credential rule apply
@@ -561,6 +573,7 @@ impl DriverConfig {
             protocol_type,
             transport_endpoint,
             transport_idle_timeout,
+            transport_max_call,
             grpc_auth,
             setup_schema: value(&values.setup_schema).map(PathBuf::from),
             setup_provider: value(&values.setup_provider),
@@ -647,10 +660,18 @@ fn parse_idle_timeout(raw: Option<&str>) -> Result<Option<Duration>, ConfigError
 ///
 /// Absent, empty, or `0` is [`DEFAULT_TRANSPORT_MAX_CALL`]; a positive value
 /// overrides it. Unlike the idle close, `0` does not disable the backstop.
-#[allow(dead_code)]
 fn parse_max_call(raw: Option<&str>) -> Result<Duration, ConfigError> {
-    let _ = raw;
-    unimplemented!("test seam: transport backstop configuration")
+    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(DEFAULT_TRANSPORT_MAX_CALL);
+    };
+    let millis: u64 = text.parse().map_err(|_| ConfigError::InvalidMaxCall {
+        value: text.to_owned(),
+    })?;
+    Ok(if millis == 0 {
+        DEFAULT_TRANSPORT_MAX_CALL
+    } else {
+        Duration::from_millis(millis)
+    })
 }
 
 #[cfg(windows)]
@@ -714,6 +735,7 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         protocol_type: read(REGISTRY_PROTOCOL_TYPE)?,
         transport_endpoint,
         transport_idle_timeout,
+        transport_max_call: read(REGISTRY_TRANSPORT_MAX_CALL)?,
         tls_cert,
         tls_key,
         tls_server_name,

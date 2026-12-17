@@ -321,9 +321,12 @@ impl Environment {
     /// `alloc_env` and re-allocating the server-side connection for every live
     /// (disconnected) DBC handle before the caller's request is sent. A
     /// terminal or host-only channel fails fast with `IpcError::Closed`. The
-    /// wait for another caller's reopen is bounded by `deadline`; `None` waits
-    /// without a deadline.
+    /// wait for another caller's reopen is bounded by `deadline`, or by the
+    /// transport backstop when the operation has no ODBC deadline.
     fn acquire(&self, deadline: Option<Instant>) -> Result<Active, IpcError> {
+        // A wait with no ODBC deadline is bounded by the transport backstop,
+        // so a caller queued behind another reopen cannot wait forever.
+        let deadline = Some(deadline.unwrap_or_else(|| Instant::now() + self.channel.backstop()));
         match self.channel.begin_reopen_until(deadline)? {
             Reopen::Acquired(sidecar) => Ok(self.channel.finish_acquired(sidecar)),
             Reopen::Closed => Err(IpcError::Closed),
@@ -565,13 +568,24 @@ impl Environment {
         let active = self.acquire(deadline)?;
         let connection_id = dbc.connection_id();
         let refresh = dbc.refresh_context();
-        active.sidecar.request_with_refresh_until(
-            &self.next_request_id,
+        let sidecar = &active.sidecar;
+        let send = |body: request::Body, internal: bool| {
+            let request_id = self.next_request_id();
+            if internal {
+                sidecar.request_internal(request_id, body, deadline, connection_id)
+            } else {
+                sidecar.request_until(request_id, body, deadline)
+            }
+        };
+        let (result, _cloned) = crate::odbc::auth::RetryPolicy::run(
             connection_id,
-            build(connection_id),
-            deadline,
             refresh.as_deref(),
-        )
+            sidecar.supports_auth_refresh(),
+            build(connection_id),
+            send,
+            || sidecar.shutdown(),
+        );
+        result
     }
 
     /// Send a cancel frame for the in-flight request `build` names.
