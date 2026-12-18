@@ -690,4 +690,544 @@ corrected**, **2 ADR decisions needed**.
 
 Consolidation note (scheduler, 2026-12-16, final): after the owner asked for fewer gate/CI runs, every finding from this intake and the performance intake is grouped into four subsystem PRs: `10-call-lifetime` (deadline, cancel, server slot, install atomicity), `10-wire-evolution` (wide decimal, page byte budget, multi-record diagnostics, schema guard), `10-transport-runtime`, and `10-read-path-cost`. The two tasks that had been claimed mid-flight were killed and folded into the first two. The bracket-context fix is held for the SQL-rewrite safety task from the security intake.
 
+## Grok review intake (2026-12-18)
+
+Provenance: third-party review `.local/grok-reviews/08-design-patterns-review.md`
+(Grok, tree `8c03bbc4`, 2026-12-17). Three independent verifiers checked every
+finding against `307f4781` in two rounds; the scheduler adjudicated and all six
+verifiers agreed on every disposition and fix shape before this section was
+written. The review's 0 Critical, 8 High, 19 Medium, and 6 Low findings are
+adjudicated below. No source, test, spec, baseline, or configuration changed
+in this intake.
+
+| Grok | Verdict | Task |
+|---|---|---|
+| M1 | accepted by design — F12 | — |
+| M2 | accepted (high) | `11-connstr-neutral` |
+| M3 | accepted (medium) | `11-visibility-facade` |
+| M4 | accepted (medium) | `11-handle-encapsulation` |
+| M5 | accepted (medium) | `11-auth-split` |
+| M6 | accepted (medium) | `11-platform-split` |
+| S1 | accepted (high), design debt | — |
+| S2 | accepted (partial, medium) | deferred |
+| S3 | accepted (medium) | `11-ctype-enum` |
+| S4 | accepted (medium) | `11-capabilities-value-object` |
+| S5 | accepted (medium) | deferred |
+| S6 | accepted (medium) | deferred |
+| S7 | accepted (low) | `11-test-seams-feature-gate` |
+| P1 | accepted (medium) | `11-catalog-call-template` |
+| P2 | accepted (medium) | `11-catalog-call-template` |
+| P3 | accepted (low) | `11-reply-mapper` |
+| P4 | accepted (low–medium) | `11-capabilities-value-object` |
+| P5 | accepted (low–medium) | `11-descriptor-record-binding` |
+| P6 | accepted (partial, low) | `11-server-operation-enum` |
+| P7 | accepted (low) | `11-type-info-type-row` |
+| A1 | accepted (medium) | `11-sqlstate-diag` |
+| A2 | accepted (medium) | `11-handle-newtypes` |
+| A3 | accepted (medium) | `11-sqlstate-diag` |
+| A4 | accepted (medium) | `11-long-function-extraction` |
+| A5 | accepted (medium) | `11-cursor-ownership` |
+| A6 | accepted (medium) | `11-establish-reopen-classify` |
+| A7 | accepted (low) | `11-wide-text-generic` |
+| A8 | accepted (low) | `11-mutex-ext` |
+| E1 | accepted (medium) | `11-odbc-error-model` |
+| E2 | accepted (medium), not standalone | — |
+| E3 | accepted (low) | `11-workspace-lint-guardrails` (merged with G7-7) |
+| E4 | accepted (low) | `11-trace-facade` |
+| E5 | accepted (low), folded | `11-sqlstate-diag` / `11-odbc-error-model` |
+
+### G8-1 — high — `ffi/statement.rs` is a God module
+
+- Defect: `sdk/src/odbc/ffi/statement.rs` is 9,917 lines with 63 exported entry
+  points; it holds execution, data-at-execution, three fetch engines, SetPos,
+  eleven catalog flows, descriptors, and attributes; 171 of the crate's 267
+  SQLSTATE literals; 9 `#[allow(clippy::too_many_arguments)]`.
+- Correction: F12 rejected splitting `ffi/statement.rs` (ADR 0003 §4, D16
+  allow a per-domain FFI module); see `docs/architecture/agreed-findings.md:226,277`.
+  The logic-extraction parts are tasked separately (G8-14, G8-15, G8-24,
+  G8-25); the file split is not.
+- Disposition: accepted by design (F12); no task.
+
+### G8-2 — high — circular conceptual dependency: `odbc` ↔ `setup_engine`
+
+- Defect: `sdk/src/odbc/auth.rs:28-29` imports
+  `setup_engine::dsn::{ConnectionString, quote_value}` and
+  `setup_engine::schema::Schema`; `sdk/src/odbc/connect.rs:24-50` imports
+  `setup_engine::{dialog, engine, enumerate, registry, dsn}`;
+  `sdk/src/setup_engine/enumerate.rs:23-26` imports
+  `crate::odbc::{connect, diag::DiagSink, handles::{self, Environment}}`;
+  `sdk/src/odbc/ffi/strings.rs:124` delegates to `setup_engine::dsn::quote_value`.
+- Fix shape: move `ConnectionString`, `quote_value`, and `Schema` into a
+  neutral `crate::connstr`; put the probe seam in setup and implement it in one
+  glue module.
+- Correction: `test-harness/tests/setup_schema_enumeration.rs:17-18` imports
+  `setup_engine::enumerate::enumerate` and moves to `odbc::enumerate::enumerate`
+  (types stay in `setup_engine::enumerate`); `sdk/src/setup_engine/dsn.rs:8`
+  imports `crate::odbc::{SQL_NTS, SQLSMALLINT}` and moves to `connstr` or a
+  neutral types module; `fuzz` uses `setup_engine::dsn::ConnectionString` and
+  `setup_engine::schema::Schema`, so keep the re-exports.
+- Disposition: accepted (high) → `11-connstr-neutral`.
+
+### G8-3 — medium — visibility is `pub` by default, so internals are a public API
+
+- Defect: `sdk/src/lib.rs` exposes `pub mod odbc; pub mod sidecar; pub mod ipc;
+  pub mod transport; pub mod platform; pub mod setup_engine;`;
+  `sdk/src/odbc/mod.rs:9-25` makes every submodule `pub mod` plus
+  `pub use functions::*`; `sdk/src/odbc/handles/mod.rs` re-exports `alloc_dbc,
+  alloc_stmt, free, free_statements, get_*, to_handle, from_handle` as `pub`;
+  342 `pub fn` vs 50 `pub(crate)` and 30 `pub(super)`.
+- Fix shape: default to `pub(crate)`; one curated `api` facade; test-only
+  reach-through behind an `sdk-internals` feature; `unreachable_pub = "warn"`.
+- Correction: no publish/release workflow exists; `sdk/Cargo.toml` has no
+  `publish` field while 8 other workspace crates set `publish = false`. Add
+  `publish = false` to `sdk/Cargo.toml` (optionally `crates/flex-odbc-proto/Cargo.toml`
+  and `tools/perf/Cargo.toml`). `unreachable_pub` alone will not force
+  narrowing while the `pub mod` roots stay public; the facade and narrowing
+  are the substantive change. Also touches `fuzz/Cargo.toml` and
+  `sdk/abi-tests/Cargo.toml`.
+- Disposition: accepted (medium) → `11-visibility-facade` (depends on
+  `11-connstr-neutral`, `11-handle-encapsulation`, `11-auth-split`,
+  `11-platform-split`).
+
+### G8-4 — medium — handle objects expose mutable state through public fields
+
+- Defect: `sdk/src/odbc/handles/statement.rs:592` `Statement { pub connection,
+  pub result: Mutex<Option<ResultSet>>, pub ard/apd/ird/ipd: Arc<Descriptor>,
+  pub attributes, pub diags }`; `handles/connection.rs:15` `Connection { pub
+  env, pub statements, pub descriptors, pub connected: AtomicBool, pub
+  ever_connected: AtomicBool, pub cursor_name_lock: Mutex<()> }`;
+  `handles/env.rs:37` `Environment { pub odbc_version: Mutex<SQLINTEGER>, pub
+  connections: Mutex<HashSet<usize>> }`; the FFI locks `stmt.result` 49 times
+  in `ffi/statement.rs` and reads `dbc.connected.load` 39 times.
+- Fix shape: private fields; intent methods `ensure_no_open_cursor`,
+  `with_cursor`, `is_connected`.
+- Correction: also `tools/perf/src/local.rs:122-123` (`dbc.connected` /
+  `dbc.ever_connected` stores), `:176-181`, `:673-677`
+  (`statement.result.lock()`), plus 52 `lock(&stmt.result)` and 39
+  `dbc.connected.load` sites in `sdk/src/odbc/ffi/statement.rs`. Does not
+  require the `StmtState` enum.
+- Disposition: accepted (medium) → `11-handle-encapsulation` (after
+  `11-handle-newtypes`).
+
+### G8-5 — medium — `odbc/auth.rs` mixes five responsibilities
+
+- Defect: `sdk/src/odbc/auth.rs` is 4,555 lines (2,063 non-test): family
+  inference, wire material, a second connection-string scanner (`Segment`,
+  `scan_segment`, `connection_string_value`, `connection_string_has_key`,
+  `echo_connection_string`), OAuth orchestration (`acquire_oauth2` 247 lines,
+  `refresh_oauth2`, `RefreshContext`), and global test seams
+  (`ScriptedTokenClock`, `install_scripted_token_clock`, `clear_token_cache`).
+- Fix shape: split into `odbc/auth/{infer.rs, material.rs, echo.rs,
+  oauth_flow.rs, seams.rs}`; make `echo_connection_string` work on the parsed
+  `ConnectionString` (keep the original spans) and delete `scan_segment`.
+- Disposition: accepted (medium) → `11-auth-split` (depends on
+  `11-connstr-neutral`).
+
+### G8-6 — medium — `platform.rs` is a grab-bag with twin `cfg` functions
+
+- Defect: `sdk/src/platform.rs` is 2,441 lines (1,903 non-test): the DPAPI
+  token store, inline `pub mod registry`, ANSI code page (`decode_ansi`,
+  `encode_ansi`, `is_ansi_lead_byte`), processes (`spawn_child`,
+  `keep_child_on_host_exit`), and `open_browser`; each function exists twice,
+  interleaved under `#[cfg(windows)]`/`#[cfg(not(windows))]`.
+- Fix shape: `platform/{mod.rs, windows/…, fallback/…}` with one switch; move
+  the token store to `platform/token_store.rs` and the registry to
+  `platform/registry.rs`.
+- Correction: keep `platform.rs` as the module root; `platform/windows.rs` +
+  `platform/fallback.rs` via one `#[cfg_attr(windows, path =
+  "platform/windows.rs")] mod imp;`; `platform/winhttp.rs` and
+  `platform/security.rs` already exist; `CLAUDE.md:26` and ADR 0005 decision
+  13 stay accurate because the root path is unchanged.
+- Disposition: accepted (medium) → `11-platform-split`.
+
+### G8-7 — high — the statement lifecycle is flag soup, not a state machine
+
+- Defect: nine fields (`executed`, `row_count`, `zero_row_searched_dml`,
+  `prepared`, `prepared_query`, `direct_executed_query`, `prepared_columns`,
+  `result`, `data_at_execution`) behind separate locks and atomics; transitions
+  `reset_execution`, `mark_executed`, `mark_more_results_count`,
+  `mark_prepared`, `clear_prepared`, `close_cursor`, `begin_exec_direct`,
+  `begin_catalog_call`; invalid states are representable and another thread
+  (`SQLCancel`, `SQLGetDiagField` `SQL_DIAG_CURSOR_ROW_COUNT`) can see a
+  half-done state.
+- Correction: G1-2 already recorded "The full `StmtState` refactor stays design
+  debt and is not tasked" (`docs/architecture/agreed-findings.md:412-413`).
+  The review's own checklist ranks it #24 (high risk, after P2/P1/M4/A5).
+- Disposition: accepted (high), design debt, not tasked in this intake.
+
+### G8-8 — high — SQL normalization has no extension seam
+
+- Defect: `sdk/src/odbc/sql_normalize/mappings.rs` `map_escape` (318, an
+  if-chain), `CONVERT_TYPES` (31), `top_rewrite` (92), `rewrite_count_big`
+  (231), and `normalize_core` (177) calls `push_bracket_identifier` for every
+  `[...]`; called unconditionally from `ffi/statement.rs:663,726,884,960` and
+  `ffi/connection.rs:1274,1376`.
+- Correction: the forced T-SQL half is by design at this stage (ADR 0017 §7
+  stage 2; the sidecar opt-out needs a proto capability bit and an ADR). The
+  `Rewrite` trait + `Normalizer` refactor is deferred and recorded in
+  `docs/deferred.md`.
+- Disposition: accepted (partial, medium), deferred.
+
+### G8-9 — medium — C and SQL type ids are raw `i16` checked by parallel lists
+
+- Defect: `sdk/src/odbc/convert/types.rs` `is_known_c_type` (114, a 39-arm
+  `matches!`), `is_known_parameter_c_type` (163), `normalize_output_c_type`
+  (171), `is_character_c_type` (232), `c_type_size` (238);
+  `sdk/src/odbc/convert/to_c.rs` `default_c_type` (141) and the `convert`
+  dispatch (92-137) with `debug_assert!(c_type_size(target).is_some())` as the
+  only guard.
+- Fix shape: `enum CType` (`#[repr(i16)]`, `TryFrom<i16>`, exhaustive `size`,
+  `is_character`, `normalized`) and `enum SqlType`; delete the parallel lists.
+- Disposition: accepted (medium) → `11-ctype-enum`.
+
+### G8-10 — medium — telescoping `StatementAttributes::set*`
+
+- Defect: `sdk/src/odbc/attributes.rs` `set` (464) → `set_with_capability`
+  (477) → `set_with_cursor_capabilities` (490) →
+  `set_with_all_cursor_capabilities` (518, 218 lines, params
+  `static_supported, bookmarks_supported, set_pos_supported, cursor_open`).
+- Fix shape: `CursorCapabilities { static_cursor, bookmarks, set_pos }`
+  parameter object; one `set(attr, value, caps, cursor)`.
+- Disposition: accepted (medium) → `11-capabilities-value-object` (with
+  G8-17).
+
+### G8-11 — medium — kitchen-sink `Backend` trait and envelope-only server SDK
+
+- Defect: `samples/rust-sample/src/backend/mod.rs:22` `trait Backend` (~30
+  methods, defaults returning `HYC00`); `samples/rust-sample/src/controller/mod.rs:73-373`
+  a ~40-arm `request::Body` router; `crates/flex-odbc-server/src/session.rs:42`
+  `trait SessionHandler { fn call(&mut self, request: Request) -> SessionReply; … }`.
+- Correction: public SDK change; needs an ADR and versioning; deferred.
+- Disposition: accepted (medium), deferred.
+
+### G8-12 — medium — the ODBC domain depends on the concrete `Sidecar` and a global registry
+
+- Defect: `sdk/src/sidecar.rs:838-847` `TransportRuntime::connect` hard-codes
+  `GrpcTransport::connect(plan)`; `handles/env.rs:644` `connect_plan`
+  hard-codes `launcher::acquire` / `Sidecar::connect_grpc`; registry look-ups
+  in `info.rs` (5), `connect.rs` (7), `handles/statement.rs` (3).
+- Correction: large; depends on S1/P1/P2; deferred.
+- Disposition: accepted (medium), deferred.
+
+### G8-13 — medium — DIP through process-global test seams that ship in release
+
+- Defect: 7 `static SCRIPTED_*: Mutex<Option<Arc<…>>>` slots:
+  `oauth/browser.rs:277`, `oauth/device.rs` (2), `oauth/discovery.rs`,
+  `oauth/http.rs`, `oauth/scheme.rs`, `odbc/auth.rs:2024`
+  (`SCRIPTED_TOKEN_CLOCK`), `setup_engine/engine.rs`; `install_scripted_browser`,
+  `install_scripted_token_clock`, `clear_token_cache`; production reads them in
+  `browser_launcher()` and `unix_now()`.
+- Fix shape: build `AcquisitionSeams` at the connect call site from a `Seams`
+  value held by `Environment`; gate the installers behind
+  `#[cfg(any(test, feature = "test-seams"))]` like `test-trust-roots`.
+- Correction: 7 statics, not 8.
+- Disposition: accepted (low) → `11-test-seams-feature-gate` (low priority).
+
+### G8-14 — high — Template Method / Command for the eleven catalog entry points
+
+- Defect: `ffi/statement.rs` `tables` (4930), `columns` (5141), `primary_keys`
+  (5357, 164 lines), `statistics` (5601), `special_columns` (5843),
+  `foreign_keys` (6098), `procedures` (6340), `table_privileges` (6554),
+  `column_privileges` (6770), `procedure_columns` (7018); `get_type_info`
+  (4740) is similar; ten near-identical `*Filters` structs with
+  `request(...)` in `handles/statement.rs:40-400`; ~1,500 lines.
+- Fix shape: `trait CatalogCall` + `run_catalog<C>`; fold the ten
+  `*Filters::request`.
+- Disposition: accepted (medium) → `11-catalog-call-template` (with G8-15).
+
+### G8-15 — high — a handle-context extractor instead of a hand-written preamble
+
+- Defect: `ffi/statement.rs` `handles::from_handle(` 45×, `let Some(stmt) =
+  handles::get_stmt(` 39×, `dbc.connected.load` 39×, `get_env(dbc.env)` 32×,
+  "The environment is not available" 23×; `ffi/connection.rs` 12
+  `from_handle`, 7 `connected.load`.
+- Fix shape: `StmtCtx::resolve` / `DbcCtx::resolve` with `?` and one
+  `finish()`.
+- Disposition: accepted (medium) → `11-catalog-call-template` (with G8-14).
+
+### G8-16 — medium — one generic reply mapper
+
+- Defect: `sdk/src/odbc/response.rs` `handle_operation_ref` + `operation_error`;
+  `sdk/src/odbc/ffi/common.rs` `handle_attribute_reply` + `attribute_error` +
+  `attribute_status` (the same 5-way status logic and `01000`/`HY000` defaults
+  for `AttributeResponse`).
+- Fix shape: `trait StatusReply` + `map_reply<R: StatusReply>`.
+- Disposition: accepted (low) → `11-reply-mapper`.
+
+### G8-17 — medium — a capabilities Value Object instead of 12 atomics with setters
+
+- Defect: `sdk/src/sidecar.rs:31-68` 12 `supports_*: AtomicBool` +
+  `unimplemented_functions: Mutex<Vec<String>>`, ~24 `set_*`/getter methods at
+  113-225; `handles/env.rs:248-310` re-wraps 7 of them;
+  `unimplemented_functions` is cloned on every read.
+- Correction: 11 atomics + cancel (not 12); env wraps 5 (not 7).
+- Fix shape: `SidecarCapabilities` value object built once from
+  `HelloResponse`; `unimplemented` as a `FunctionBitmap` via `functions::id`.
+- Disposition: accepted (low–medium) → `11-capabilities-value-object` (with
+  G8-10).
+
+### G8-18 — medium — make descriptor kinds and record bindings types, not doc comments
+
+- Defect: `sdk/src/odbc/descriptor.rs:918` `Descriptor { kind:
+  Option<DescriptorKind>, parent: usize, … }` (`None` = explicit); runtime role
+  checks such as `set_field` (1964); `DescriptorRecord` (245) carries both
+  `binding: Option<ColumnBinding>` and `parameter: Option<ParameterBinding>`;
+  `descriptor.rs` is 2,544 non-test lines with 58 `pub fn`.
+- Fix shape: `enum RecordBinding { None, Column(ColumnBinding),
+  Parameter(ParameterBinding) }`, `enum DescriptorRole { Implicit(DescriptorKind),
+  Explicit }`, `require_writable`.
+- Disposition: accepted (low–medium) → `11-descriptor-record-binding`.
+
+### G8-19 — medium — an exhaustive `Operation` enum instead of stringly dispatch with wildcards
+
+- Defect: `crates/flex-odbc-server/src/authorization.rs:103`
+  `governed_operation(..) -> Option<&'static str>` ending in `_ => return None`;
+  `RequestContext { operation: &'static str }` (39); a second match over the
+  same body in `request_context` (130).
+- Correction: `governed_operation` is now exhaustive (already fixed in part);
+  the remaining items are `RequestContext.operation: &'static str`, the
+  `request_context` wildcard, and the C#/Java `_ => null` dispatchers.
+- Fix shape: generate `pub enum Operation` in `flex-odbc-proto/build.rs` from
+  the `oneof`, `fn of(&request::Body) -> Operation` (exhaustive),
+  `const fn governed(self) -> bool`; `RequestContext.operation: Operation`.
+  Needs an ADR 0007 §4a amendment (server API change).
+- Disposition: accepted (partial, low) → `11-server-operation-enum`.
+
+### G8-20 — low — named-field table for `SQLGetTypeInfo` rows
+
+- Defect: `sdk/src/odbc/type_info.rs:72-73` `#[allow(clippy::too_many_arguments)]
+  fn basic(..)` with 14 positional arguments; `basic_types` (120, 295 lines).
+- Fix shape: `const BASIC: [TypeRow; 18] = [TypeRow { type_name, data_type,
+  column_size, literal_prefix, ..TypeRow::CHARLIKE }, …]`.
+- Disposition: accepted (low) → `11-type-info-type-row`.
+
+### G8-21 — high — primitive obsession: SQLSTATE as string literals everywhere
+
+- Defect: 267 `diags.set/push("XXXXX", …)` calls (`ffi/statement.rs` 171,
+  `ffi/connection.rs` 40, `result_set.rs` 19, `connect.rs` 13, others); 58
+  distinct codes; parallel conventions `ConvertError.sql_state: &'static str`,
+  `AuthError.sql_state` + `STATE_*` consts (`auth.rs:57-67`),
+  `ConfigFailure.sql_state` (`env.rs:32`), `AttributeError::sql_state()`,
+  `DescriptorSetError::sql_state()`, `handle_request_failure(.., timeout_state,
+  transport_state, ..)`; `diag.rs:235` `state_bytes` pads or truncates.
+- Correction: 62 codes counted by the verifier (the review says 58); the
+  `WireState` validation half is already tracked as C4-8/D2 deferred Part 6
+  (`docs/deferred.md:60-70`).
+- Fix shape: `enum SqlState` (all codes) + `as_str()`; `DiagSink::set/push`
+  take `impl Into<StateCode>`; replace the 267 literals mechanically.
+  `WireState` stays with Part 6.
+- Disposition: accepted (medium) → `11-sqlstate-diag` (with G8-23).
+
+### G8-22 — medium — primitive obsession: handle and wire ids are bare integers
+
+- Defect: `Statement.connection: usize`, `Connection.env: usize`,
+  `Descriptor.parent: usize`; `registry.rs` `alloc_dbc(env_id: usize,
+  connection_id: u64)`, `alloc_stmt(dbc_id: usize)`, `get_*(id: usize)`;
+  `stmt_id as u64` casts in every catalog request (e.g.
+  `ffi/statement.rs:5024`); `AssociatedDescriptor.handle: usize`.
+- Fix shape: `StmtId(NonZeroUsize)`, `DbcId`, `EnvId`, `DescId`,
+  `WireConnId(u64)`, `WireStmtId(u64)`, `From<StmtId> for WireStmtId` in one
+  place.
+- Disposition: accepted (medium) → `11-handle-newtypes`.
+
+### G8-23 — medium — copy-paste diagnostics and messages
+
+- Defect: "Invalid string or buffer length" 57× (statement.rs 44,
+  connection.rs 9); "Sidecar communication failed" 30× (statement.rs 19);
+  "returned an unexpected response" 26×; "String data, right truncated" 19× in
+  5 files; "Invalid cursor state: the statement has an open cursor" 14×; the
+  pair `"HYT01", "08S01"` 13×.
+- Fix shape: `OdbcError` constructors (`invalid_length`, `open_cursor`,
+  `unexpected_reply`, `transport`), `DiagSink::truncated()`.
+- Disposition: accepted (medium) → `11-sqlstate-diag` (with G8-21).
+
+### G8-24 — medium — long functions and deep nesting
+
+- Defect: `ffi/statement.rs` `set_pos` 379 lines, `fetch_static` 352,
+  `fetch_forward_only` 291 (nesting ~10), `SQLBindParameter` 211,
+  `get_desc_field` 195; `result_set.rs` `write_bound_row` 312, `get_data` 257;
+  `connect.rs` `connect_forwarded_with_deadline` 298; `auth.rs` `acquire_oauth2`
+  247; `attributes.rs` `set_with_all_cursor_capabilities` 218; 14
+  `#[allow(clippy::too_many_arguments)]` in `sdk/src` (9 in `ffi/statement.rs`).
+- Fix shape: extract named steps; argument structs (`FetchPlan`, `BindTarget`);
+  `too_many_lines`/`too_many_arguments` warn with a ratchet.
+- Disposition: accepted (medium) → `11-long-function-extraction` (after
+  `11-cursor-ownership`; perf benchmark required).
+
+### G8-25 — medium — feature envy: fetch logic in the FFI pokes at `ResultSet` internals
+
+- Defect: `ffi/statement.rs` `fetch_static` (16 `.cursor.` field accesses, 8
+  locks), `fetch_forward_only` (5 `.cursor.` accesses), `set_pos`;
+  `Statement::cursor_row_count` reaches into `result_set.cursor.last_result_row`
+  (`statement.rs:934`).
+- Fix shape: `Cursor::{next_rowset, needs_page, absorb}`; the FFI copies a
+  `RowsetStep` into bound buffers.
+- Disposition: accepted (medium) → `11-cursor-ownership` (before
+  `11-long-function-extraction`; perf benchmark required).
+
+### G8-26 — medium — duplicated establish/reopen error mapping, and sources lost in strings
+
+- Defect: `handles/env.rs` `establish_sidecar` (121-169) and `reopen`
+  (338-387) match the same `SidecarError::{Config, Launch, _}` arms;
+  `SidecarError::Launch(String)`, `IpcError::Reestablish(String)`,
+  `IpcError::Protocol(String)`, `EstablishFailure::Transport(error.to_string())`
+  (`env.rs:362`).
+- Fix shape: `fn classify(e: SidecarError) -> EstablishOutcome {
+  ConfigDefect(ConfigError), LaunchFailed(LaunchError), Transport(SidecarError) }`
+  used by both; `#[error("…")] Launch(#[source] LaunchError)`.
+- Disposition: accepted (medium) → `11-establish-reopen-classify`.
+
+### G8-27 — low — boolean `wide` flag threaded through entry points
+
+- Defect: `wide: bool` parameters: 12 in `ffi/statement.rs`, 3 in
+  `ffi/connection.rs`, 1 in `ffi/common.rs` `write_attribute_output`.
+- Fix shape: `trait OdbcText { type Unit; … } struct Ansi; struct Wide;` and
+  `unsafe fn tables<E: OdbcText>(..)`.
+- Disposition: accepted (low) → `11-wide-text-generic`.
+
+### G8-28 — low — poison recovery re-implemented next to the helper
+
+- Defect: `handles::lock()` exists (`handles/mod.rs`), but ~110 inline
+  `.unwrap_or_else(|poisoned| poisoned.into_inner())` across 18 files (e.g.
+  `oauth/discovery.rs` 14, `handles/connection.rs` 13, `oauth/device.rs` 12,
+  `auth.rs` 10).
+- Correction: 113 occurrences in 20 files (verifier count).
+- Fix shape: `pub(crate) trait MutexExt<T> { fn lock_recover(&self) ->
+  MutexGuard<'_, T>; }` in `crate::sync`, plus `clippy::disallowed_methods` on
+  `Mutex::lock` outside that module.
+- Disposition: accepted (low) → `11-mutex-ext`.
+
+### G8-29 — high — four competing error conventions, and side effects in error mappers
+
+- Defect: (a) `thiserror` enums in `sdk/src/error.rs`; (b) `{ sql_state:
+  &'static str, message: String }` structs (`ConvertError`, `AuthError`,
+  `ConfigFailure`); (c) enums with `sql_state()`/`message()` (`AttributeError`,
+  `DescriptorSetError`); (d) `Result<_, SQLRETURN>` where the diagnostic was
+  already posted (`connect.rs` 5, `ffi/statement.rs` 3, `ffi/common.rs`
+  `request_attribute`); (e) `Result<(), String>` in
+  `Environment::establish_sidecar` (`env.rs:121`), which returns `Ok(())` on a
+  config failure after `record_config_failure`; `response.rs`
+  `handle_request_failure` calls `env.shutdown()` inside a mapping function.
+- Fix shape: one `OdbcError { state: SqlState, native, message, source, fate }`
+  + `SqlOk` + one `finish()` at the ABI edge; `Fate` replaces the shutdown
+  inside mappers; typed `establish_sidecar` result (`EnvReady::{Connected,
+  HostOnly(ConfigFailure)}`).
+- Disposition: accepted (medium) → `11-odbc-error-model` (after
+  `11-sqlstate-diag` and `11-catalog-call-template`).
+
+### G8-30 — medium — core flows need the ABI plus gRPC to test
+
+- Defect: `sdk/src/lib.rs` says "Unit tests call the exported ABI directly";
+  catalog, exec, and fetch logic sit inside `unsafe fn` in `ffi/statement.rs`
+  and reach the global `REGISTRY` and a concrete `Sidecar`;
+  `test-harness/Cargo.toml` depends on `flex-odbc` + `flex-odbc-server` +
+  `flex-odbc-rust-sample`.
+- Correction: not standalone; falls out of S1 + S6 + P1 + A5.
+- Disposition: accepted (medium), not standalone; no separate task.
+
+### G8-31 — low — lints don't enforce the conventions the code already follows
+
+- Defect: root `Cargo.toml` `[workspace.lints]` sets only
+  `unsafe_op_in_unsafe_fn = "deny"` and `clippy::undocumented_unsafe_blocks =
+  "deny"`.
+- Fix shape: `missing_docs = "warn"`, `unreachable_pub = "warn"`,
+  `clippy::too_many_lines = "warn"` (`too-many-lines-threshold = 120`),
+  `clippy::fn_params_excessive_bools = "warn"`, `clippy::wildcard_enum_match_arm`
+  on the server crate.
+- Correction: `todo`, `dbg_macro`, `mem_forget` are clippy lints;
+  `let_underscore_must_use`, `let_underscore_future` are rustc lints. Zero
+  churn today for `todo!`/`dbg!`/`mem::forget` in `sdk/src`; `let _ =` has 117
+  sites. `unwrap_used`/`expect_used`/`panic` hit test code hard (254
+  `.unwrap()`, 1,560 `.expect()`, 180 `panic!` in `sdk/src`; ~65 non-test
+  unwrap/expect), so use `clippy.toml` `allow-unwrap-in-tests`,
+  `allow-expect-in-tests`, `allow-panic-in-tests` plus crate-level allows or
+  fix the ~65 non-test sites. `missing_docs`/`unreachable_pub`/`too_many_lines`
+  as `warn` still fail `scripts/gate.ps1:137` (`-D warnings`), so each is
+  "fix or ratchet".
+- Disposition: accepted (low) → merged into `11-workspace-lint-guardrails`
+  (with G7-7); `unreachable_pub` lands with `11-visibility-facade`,
+  `too_many_lines` with `11-long-function-extraction`.
+
+### G8-32 — low — `eprintln!` as the diagnostic channel inside a host-loaded DLL
+
+- Defect: `handles/channel.rs:397` ("could not start the idle timer"),
+  `ffi/allocation.rs`, `launcher.rs` (3), `setup_engine/provider.rs` (3).
+- Correction: 12 sites.
+- Fix shape: a `crate::trace` facade (`fn warn(args: fmt::Arguments)`) routing
+  to ODBC tracing or an env-configured file.
+- Disposition: accepted (low) → `11-trace-facade`.
+
+### G8-33 — low — naming and API shape nits
+
+- Defect: `handle_operation` vs `handle_operation_ref` differ only by
+  ownership; `set_with_all_cursor_capabilities` (G8-10); `narrow(value: i32) ->
+  SQLSMALLINT` (`ffi/statement.rs:4418`) hides a lossy conversion.
+- Fix shape: keep only `handle_operation(&OperationResponse)`; rename `narrow`
+  → `saturate_to_smallint`.
+- Disposition: accepted (low), folded into `11-sqlstate-diag` /
+  `11-odbc-error-model`; no separate task.
+
+### Accepted by design
+
+- **M1 `ffi/statement.rs` split** — F12 rejected it (ADR 0003 §4, D16); see
+  `docs/architecture/agreed-findings.md:226,277`.
+- **S2 forced T-SQL half** — ADR 0017 §7 stage 2; the sidecar opt-out needs a
+  proto capability bit and an ADR.
+
+### Design debt (not tasked)
+
+- **S1 `StmtState` enum** — G1-2 already recorded it as design debt
+  (`docs/architecture/agreed-findings.md:412-413`); the review's checklist
+  ranks it last (#24, high risk).
+
+### Deferred
+
+- **S2 `Rewrite` trait + `Normalizer`** — needs a proto capability bit.
+- **S5 typed `Router` + capability-split traits in `flex-odbc-server`** —
+  public SDK change; needs an ADR and versioning.
+- **S6 `SidecarClient`/`SidecarConnector` traits and explicit parents** —
+  large; depends on S1/P1/P2.
+
+### Refuted / withdrawn
+
+No finding was wholly refuted. Sub-claims corrected: (1) A1 has 62 distinct
+codes, not 58; (2) P4 has 11 atomics + cancel and env wraps 5, not 12 and 7;
+(3) S7 has 7 statics, not 8; (4) P6 `governed_operation` is already
+exhaustive; (5) A8 has 113 occurrences in 20 files; (6) E4 has 12 sites;
+(7) M3 `sdk/Cargo.toml` has no `publish` field and no publish workflow exists.
+
+### Queue mapping
+
+- `11-connstr-neutral` — M2.
+- `11-auth-split` — M5 (depends on `11-connstr-neutral`).
+- `11-handle-newtypes` — A2.
+- `11-handle-encapsulation` — M4 (depends on `11-handle-newtypes`).
+- `11-platform-split` — M6.
+- `11-visibility-facade` — M3 (depends on `11-connstr-neutral`,
+  `11-handle-encapsulation`, `11-auth-split`, `11-platform-split`).
+- `11-ctype-enum` — S3.
+- `11-capabilities-value-object` — S4, P4.
+- `11-descriptor-record-binding` — P5.
+- `11-type-info-type-row` — P7.
+- `11-test-seams-feature-gate` — S7.
+- `11-server-operation-enum` — P6.
+- `11-sqlstate-diag` — A1, A3, E5.
+- `11-establish-reopen-classify` — A6.
+- `11-odbc-error-model` — E1 (depends on `11-sqlstate-diag`,
+  `11-catalog-call-template`).
+- `11-cursor-ownership` — A5.
+- `11-long-function-extraction` — A4 (depends on `11-cursor-ownership`).
+- `11-catalog-call-template` — P1, P2.
+- `11-reply-mapper` — P3.
+- `11-wide-text-generic` — A7.
+- `11-mutex-ext` — A8.
+- `11-trace-facade` — E4.
+- `11-workspace-lint-guardrails` — E3 (merged with G7-7).
+- Not queued: M1 (F12), S1 (design debt), S2/S5/S6 (deferred), E2 (not
+  standalone).
+
+Counts: **27 accepted** (some partial), **2 accepted by design**, **1 design
+debt not tasked**, **3 deferred**, **1 not standalone**, **0 wholly refuted**,
+**7 sub-claims corrected**.
+
 
