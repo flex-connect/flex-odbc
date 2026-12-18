@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
+use flex_odbc_proto::grpc::sidecar_server::Sidecar;
 use flex_odbc_proto::tonic::Code;
+use flex_odbc_proto::tonic::Request as TonicRequest;
 use flex_odbc_proto::tonic::transport::Channel;
 use flex_odbc_proto::{
     AttributeResponse, CancelRequest, ConnectRequest, DescribeParamRequest, DescribeParamResponse,
@@ -16,6 +18,8 @@ use flex_odbc_proto::{
 use prost::Message;
 
 use crate::authorization::{AUDIT_FORMAT_CALLS, format_audit_line};
+use crate::service::SidecarService;
+use crate::session::{BeginCallError, EnsureSessionError, SessionSlot};
 use crate::test_support::{
     TestPki, WAIT, call, call_with_grpc_timeout, client_runtime, connect, try_connect, with_server,
 };
@@ -2551,6 +2555,76 @@ fn connected_session_is_not_reaped_while_a_call_is_in_flight() {
         });
     });
     assert_eq!(metrics.closes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn closing_slot_rejects_new_calls_and_dispatch() {
+    let metrics = Arc::new(Metrics::default());
+    let slot = Arc::new(SessionSlot::new(Box::new(TestSession {
+        id: 1,
+        metrics: Arc::clone(&metrics),
+        mode: Mode::Echo,
+        gate: Gate::new(),
+        panicked: false,
+        pending_token: None,
+        connected: 0,
+    })));
+
+    // Age the slot past a 1 ms idle limit so the reaper can claim it. The
+    // bounded sleep only advances the activity timestamp.
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(
+        slot.begin_idle_close(Duration::from_millis(1), Duration::ZERO),
+        "the idle reaper claims the idle slot"
+    );
+    assert!(
+        matches!(slot.begin_call(1, true), Err(BeginCallError::Closing)),
+        "a call after the idle-close claim is rejected as closing"
+    );
+    assert!(
+        matches!(slot.ensure_session(), Err(EnsureSessionError::Closed)),
+        "a lazy session is not created on a closing slot"
+    );
+
+    let config = Arc::new(ServerConfig {
+        bind: "127.0.0.1:0".parse().expect("loopback address"),
+        tls: TlsIdentity {
+            cert_pem: Vec::new(),
+            key_pem: Vec::new(),
+            client_ca_pem: None,
+        },
+        token: None,
+        idle_timeout: Duration::ZERO,
+        principal: "test".to_owned(),
+        policy: None,
+        advertise_cancel: false,
+        max_connections: 0,
+        max_concurrent_streams: 0,
+        concurrency_limit_per_connection: 0,
+        tcp_keepalive: Duration::ZERO,
+        http2_keepalive_interval: Duration::ZERO,
+        http2_keepalive_timeout: Duration::ZERO,
+        connected_idle_timeout: Duration::ZERO,
+        call_timeout: Duration::ZERO,
+    });
+    let service = SidecarService::new(Arc::clone(&slot), config);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the test runtime");
+    let status = runtime.block_on(async {
+        tokio::time::timeout(WAIT, service.call(TonicRequest::new(hello(1))))
+            .await
+            .expect("dispatch on a closing slot answers within WAIT")
+            .expect_err("dispatch on a closing slot is rejected")
+    });
+    assert_eq!(status.code(), Code::FailedPrecondition);
+    assert_eq!(status.message(), "the sidecar session is closed");
+    assert_eq!(
+        metrics.calls.load(Ordering::SeqCst),
+        0,
+        "the handler never runs on a closing slot"
+    );
 }
 
 #[test]

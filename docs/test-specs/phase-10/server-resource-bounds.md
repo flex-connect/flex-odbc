@@ -224,6 +224,12 @@ Server unit — `cargo test -p flex-odbc-server`:
   `connected_session_is_not_reaped_while_a_call_is_in_flight` — a gated call
   keeps the session live past 3x the 100 ms cap; after release it is reaped;
   the gate is released before any assertion.
+- `dispatch`/connected reaper: `closing_slot_rejects_new_calls_and_dispatch`
+  — after `begin_idle_close` claims an idle slot, `begin_call` returns
+  `BeginCallError::Closing`, `ensure_session` returns
+  `EnsureSessionError::Closed`, and `SidecarService::call` on the closing slot
+  answers `FailedPrecondition` without reaching the handler; the dispatch wait
+  is bounded by `WAIT`.
 - `dispatch`/server deadline:
   `server_call_deadline_answers_hyt00_and_keeps_the_slot_busy` — with a 100 ms
   `call_timeout`, a gated call answers `HYT00` within 800 ms, a second data
@@ -277,6 +283,7 @@ SDK conformance — `test-harness/tests/server_bounds.rs`:
 | server connected session past `connected_idle_timeout` | closed, `closes == 1`, `live == 0` | n/a | n/a | n/a |
 | server connected session with activity | stays live at the cap, reaped after the next cap | n/a | n/a | n/a |
 | server connected session with an in-flight call | stays live past 3x the cap | n/a | n/a | n/a |
+| server call after the idle-close claim | `FailedPrecondition`, handler not called | n/a | n/a | n/a |
 | server call past `call_timeout` | envelope error reply | `HYT00` | n/a | n/a |
 | server call past `call_timeout` with a longer incoming `grpc-timeout` | envelope error reply | `HYT00` | n/a | n/a |
 | server call with `call_timeout = 0` | stays pending, then succeeds | none | n/a | n/a |
