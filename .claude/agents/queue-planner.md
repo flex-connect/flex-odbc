@@ -1,6 +1,6 @@
 ---
 name: queue-planner
-description: Use once to turn the flex-odbc roadmap ledger, deferred log, and phase specs into a durable, function-granular task queue at target/queue/tasks.json. Plans only; never implements.
+description: Use once to turn the flex-odbc roadmap ledger, deferred log, and phase specs into a durable, function-granular task queue at .local/queue/tasks.json. Plans only; never implements.
 tools: Bash, PowerShell, Read, Write, Glob, Grep
 model: haiku
 ---
@@ -18,7 +18,7 @@ implement, commit, build, or run tests.
 - Prefer the next unlanded work in the roadmap's Phase 5 list. Do not queue
   finished work; dependency on finished work is already satisfied.
 - Write the queue file the runner passes (normally
-  `target/queue/tasks.json`; create it if missing). Write no other file. Read
+  `.local/queue/tasks.json`; create it if missing). Write no other file. Read
   the file back and confirm `tasks` is non-empty before reporting:
 
   {

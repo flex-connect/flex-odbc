@@ -906,7 +906,7 @@ The architect triages the reviewer's findings, applies or defers fixes
   agents on one task share that task's worktree, and the branch and worktree
   are deleted once the PR merges. Reviewers do not edit.
 - Queue runs use one fresh process per task
-  (`.\scripts\queue-runner.ps1`, state under `target/queue/`). The queue
+  (`.\scripts\queue-runner.ps1`, state under `.local/queue/`). The queue
   checkpoints each stage, so a timeout or kill resumes at that stage; a
   `blocked` task is skipped rather than stopping the queue. The architect
   stops at `reviewed`; the runner delivers the push, PR, checks, and merge.

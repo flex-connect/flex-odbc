@@ -1024,8 +1024,11 @@ cargo +nightly fuzz run protobuf                               # fuzz the protob
 cargo +nightly fuzz run config                                 # fuzz the ODBCINST-free config parsers
 .\scripts\build-sdk.ps1 -Register                              # build, provision local TLS material and trust, and register the 64-bit driver locally (elevated)
 .\scripts\build-sdk.ps1 -SelfTest                              # unprivileged self-test of the local TLS provisioning helpers
-.\scripts\cleanup-local.ps1 -WhatIf                            # preview leftover worktree/target cleanup; no destructive action
+.\scripts\cleanup-local.ps1 -WhatIf                            # preview leftover worktree/target/branch cleanup; no destructive action
+.\scripts\cleanup-local.ps1                                    # clean up, prune stale target build units, delete merged local branches
+.\scripts\cleanup-local.ps1 -CleanTarget                       # remove whole target directories instead of pruning
 .\scripts\cleanup-local.ps1 -Register                          # re-register from the primary main checkout, then clean up
+.\scripts\cleanup-local.ps1 -SelfTest                          # target-selection self-test (no git, no network)
 .\scripts\test-dm.ps1                                          # DM lifecycle + query coverage against an already-provisioned DSN
 .\scripts\test-dm.ps1 -Persist                                 # one-time persistent provisioning for this worktree (elevated)
 .\scripts\test-dm.ps1 -RequireRun                              # non-elevated lane against the persistent registration
@@ -1064,15 +1067,19 @@ branch-protection changes, uploads the SARIF result to code scanning, and
 publishes the score to the public OpenSSF API that backs the README badge.
 
 `scripts/cleanup-local.ps1` acts on the primary worktree resolved from
-`git worktree list`, never on the worktree it is run from. It refuses unless the
-primary is on `main` and clean (`-Force` downgrades a refusal to a warning). A
-live queue runner or claimed task is reported but does not block worktree, path,
-or branch cleanup: the hard-coded keep list protects the active lane worktrees
-and `target/queue` state, and only `-Register`/`-RegisterOnly` refuse while a
-lane is live. `feat/*` branches are deleted
-only when named with `-PruneBranch`, confirmed merged, and checked out nowhere;
-`-WhatIf` previews every removal and branch delete and runs no build or registry
-write.
+`git worktree list` for worktree, path, and branch cleanup, and on every
+worktree (or the ones named by `-Worktree`) for target cleanup. It refuses
+unless the primary is on `main` and clean (`-Force` downgrades a refusal to a
+warning). A live queue runner or claimed task is reported but does not block
+worktree, path, target, or branch cleanup: the hard-coded keep list protects the
+active lane worktrees and `.local/queue`, and only `-Register`/`-RegisterOnly`
+refuse while a lane is live. Target cleanup prunes stale cargo build-unit
+directories and incremental caches, removes stray top-level `target\` entries,
+and with `-CleanTarget` removes the whole target directory; it refuses while
+cargo or rustc is running. Merged local `feat/*` and `fix/*` branches that are
+checked out nowhere are deleted by default (`-PruneBranch` limits the set,
+`-NoPruneBranches` skips it). `-WhatIf` previews every removal and branch
+delete and runs no build or registry write.
 
 Cross-implementation conformance needs the sidecar artifacts built and their
 commands configured:

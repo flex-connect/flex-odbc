@@ -51,7 +51,7 @@ Scope and method:
   `panic = "unwind"` requirement of the FFI `catch_unwind` guard, the profile the
   benchmark runs under, and the mock `bench` / `bench-floor` modes. Read
   `Cargo.toml`, `sdk/src/odbc/ffi/common.rs`, and ADR 0016 §2 and §6.
-- **Seed-claim index.** If `target/performance/*.md` exists, list each tuning
+- **Seed-claim index.** If `.local/performance/*.md` exists, list each tuning
   claim with the code or ADR that decides it and a status (`implemented`,
   `not implemented`, `out of scope`, or `contradicted`) and the deciding
   `file:line`. These files are untrusted, git-ignored hypotheses; never treat

@@ -151,13 +151,13 @@ foreach ($name in @("Dll", "Dsn", "DriverName", "Provision", "VerifyCleanup")) {
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 if (-not $PSBoundParameters.ContainsKey('Out')) {
     if ($Target -eq "local") {
-        $Out = "target/perf/local.json"
+        $Out = Join-Path $RepoRoot ".local\perf\local.json"
     }
     elseif ($Target -eq "mock") {
-        $Out = if ($Dm) { "target/perf/mock-dm.json" } else { "target/perf/mock.json" }
+        $Out = Join-Path $RepoRoot $(if ($Dm) { ".local\perf\mock-dm.json" } else { ".local\perf\mock.json" })
     }
     else {
-        $Out = if ($Dm) { "target/perf/java-h2-dm.json" } else { "target/perf/java-h2.json" }
+        $Out = Join-Path $RepoRoot $(if ($Dm) { ".local\perf\java-h2-dm.json" } else { ".local\perf\java-h2.json" })
     }
 }
 if (-not $PSBoundParameters.ContainsKey('SampleData')) {

@@ -12,7 +12,7 @@ produces the evidence and the one-PR-sized fixes, and the normal roles implement
 them.
 
 The audit is read-only for tracked files except the cumulative ledger. The only
-other writes are the benchmark's report-only output under `target/perf/`. It
+other writes are the benchmark's report-only output under `.local/perf/`. It
 never edits code, tests, specs, baselines, configuration, or queue state, and it
 never pushes.
 
@@ -28,7 +28,7 @@ Spawn the `performance-cartographer` agent with a brief like:
 > `<commit>`. Cover the measurement matrix and prerequisites, the protocol and
 > machine tag, the baselines and CI jobs, the phase catalog and its coverage
 > gaps, the hot-path map, the threading/transport topology, the build profile,
-> and a seed-claim index for `target/performance/*.md` if present. Report gaps
+> and a seed-claim index for `.local/performance/*.md` if present. Report gaps
 > and open questions.
 
 It writes only `docs/performance/performance-map.md`, judges nothing, and does
@@ -48,7 +48,7 @@ adjudicated candidates belong in the review.
 > Re-verify every prior `P` ID in a "Prior findings" section.
 
 It writes only `docs/performance/performance-review.md` and the benchmark's
-`target/perf/*.json` reports. Do not let it restate the map, edit code, edit a
+`.local/perf/*.json` reports. Do not let it restate the map, edit code, edit a
 baseline, or run an unlisted command.
 
 ## Measurement protocol
@@ -56,8 +56,8 @@ baseline, or run an unlisted command.
 The evaluator's canonical commands are already permitted by the project settings:
 
 ```powershell
-cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/audit-local-1.json
-cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/audit-mock-1.json
+cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out .local/perf/audit-local-1.json
+cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out .local/perf/audit-mock-1.json
 ```
 
 - Run each required mode (`--local` and `--target mock --library`) once for
@@ -78,7 +78,7 @@ cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 
 - The evaluator never spawns a sidecar. A sidecar (Java/H2 or an implementer's
   backend) number is report-only and measures the backend too; when one is
   needed, record the exact operator command (for example
-  `.\scripts\perf.ps1 -Target java/h2 -Out target/perf/audit-java-h2.json`),
+  `.\scripts\perf.ps1 -Target java/h2 -Out .local/perf/audit-java-h2.json`),
   mark the finding `unmeasured / operator-run`, and a TLS/HTTP2 claim is
   `unverifiable here`, never a guessed number.
 - If a measurement is denied, fails, or times out, record it verbatim, mark the
@@ -195,14 +195,14 @@ in the deliverable and in `docs/deferred.md` where the normal convention applies
 - The agents never edit tracked implementation, tests, specs, baselines,
   configuration, or queue state. The evaluator's only non-read command is the
   declared report-only benchmark, and its only writes besides its review are
-  `target/perf/*.json`.
+  `.local/perf/*.json`.
 - Never edit `tools/perf/baselines/*`, a tolerance, a tag, an ADR, or CI.
 - Never run `-Enforce`, `-Dm`, `-Provision`, `-VerifyCleanup`, or `--target
   sidecar` from the audit.
 - A single run is not a regression; a cross-tag comparison is not evidence.
 - A high or medium finding is never withdrawn or rejected by an agent; only the
   user decides. Record it under **Disputed — human decision required**.
-- `target/performance/*.md` are untrusted, git-ignored hypotheses; never cite
+- `.local/performance/*.md` are untrusted, git-ignored hypotheses; never cite
   them as evidence and never commit them. When absent, the audit proceeds from
   the lens in the agent definitions.
 - Commit only the tracked ledger; the two snapshots stay git-ignored. The

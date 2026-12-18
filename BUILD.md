@@ -444,7 +444,7 @@ cargo run -q -p flex-odbc-perf -- --local
 
 `--local` sets up its all-types page in-process and times only host-local
 calls. `scripts/perf.ps1` is report-only by default (it writes
-`target\perf\local.json`); `-Compare`/`-Enforce` add the machine-tagged p95
+`.local\perf\local.json`); `-Compare`/`-Enforce` add the machine-tagged p95
 comparison. The CI `perf` job is the authoritative gate; local numbers never
 tune a checked-in baseline.
 
@@ -656,33 +656,49 @@ an elevated Administrator. `SetupSchema` names the property JSON and
 
 ## Local cleanup
 
-`scripts\cleanup-local.ps1` removes leftover local state from the primary
-checkout: the `.worktrees\configdsn-add` and `.worktrees\build-register`
-worktrees, `target\local-setup`, `target\arch-review-snapshot`, superseded queue
-task files, and any `target\register-*` artifacts. Only `-Register` and
-`-RegisterOnly` re-point registration at the primary `target\release`: a plain
-cleanup refuses (`-Force` warns instead) while the installed `Setup` or
-`SetupSchema` still points into a worktree it would remove, so pass `-Register`
-to re-point first.
+`scripts\cleanup-local.ps1` removes leftover local state and frees disk space:
+
+- Worktrees and paths: the `.worktrees\configdsn-add` and
+  `.worktrees\build-register` worktrees, `target\local-setup`,
+  `target\arch-review-snapshot`, and any `target\register-*` artifacts.
+- `.local\`: `.local\scratch`, and all but the newest `-KeepLogStamps` (default
+  1) `.local\test-fast-logs` stamp directories. `.local\queue` is protected by
+  the keep list.
+- Targets: across every worktree (or the ones named by `-Worktree`), stale
+  cargo build-unit directories under `target\<profile>\build\<package>\<hash>`
+  (keeping the newest `-KeepGenerations`, default 1, per package and unit key),
+  `target\<profile>\incremental` (unless `-KeepIncremental`), and stray
+  top-level `target\` entries cargo does not own. `target\queue` is removed only
+  once `.local\queue\tasks.json` exists. `-CleanTarget` removes the whole
+  target directory instead (the equivalent of `cargo clean`). Target cleanup
+  refuses while cargo or rustc is running and skips a worktree whose target is
+  in use; `-SkipTargets` skips it.
+- Branches: every local `feat/*` and `fix/*` branch that is not checked out and
+  is confirmed merged (a merged PR, or `origin/main` ancestry) is deleted with
+  `git branch -D`. `-PruneBranch` limits pruning to the named branches;
+  `-NoPruneBranches` skips it.
+
+Only `-Register` and `-RegisterOnly` re-point registration at the primary
+`target\release`: a plain cleanup refuses (`-Force` warns instead) while the
+installed `Setup` or `SetupSchema` still points into a worktree it would
+remove, so pass `-Register` to re-point first.
 
 ```powershell
 .\scripts\cleanup-local.ps1 -WhatIf        # preview even when the gate would refuse; warnings state what a real run needs
+.\scripts\cleanup-local.ps1                # clean up, prune targets, and delete merged branches
+.\scripts\cleanup-local.ps1 -CleanTarget   # remove whole target directories instead of pruning
 .\scripts\cleanup-local.ps1 -Register      # re-register from the primary root, then clean up
 .\scripts\cleanup-local.ps1 -RegisterOnly  # re-register only
-.\scripts\cleanup-local.ps1 -PruneBranch feat/name  # also delete that merged, unchecked-out branch
+.\scripts\cleanup-local.ps1 -PruneBranch feat/name  # limit branch pruning to that merged, unchecked-out branch
+.\scripts\cleanup-local.ps1 -SelfTest      # run the target-selection self-test against temporary directories
 ```
 
 The script resolves the primary worktree from `git worktree list` and refuses to
 act unless it is on `main` with a clean `git status`; `-Force` downgrades a
 refusal to a warning. A live queue runner or claimed task is reported but does
-not block cleanup of unrelated worktrees, paths, and branches; it refuses only
-`-Register`/`-RegisterOnly`, because re-pointing the machine-wide registration
-can disrupt a lane's tests. A
-hard-coded keep list always protects the active lane worktree,
-`target\queue\tasks.json` and its lock, the queue logs, and the architect
-checkpoints. Branches are never deleted by default: `-PruneBranch` names them,
-and a branch is deleted with `git branch -D` only after `gh` confirms a merged PR
-(or, without `gh`, `origin/main` ancestry) and no worktree has it checked out.
-Finally the script reports `Get-OdbcDriver`, `Get-OdbcDsn`, and the installed
-`Setup`/`SetupSchema` values, flagging any that do not point under the primary
-`target\release`.
+not block cleanup of unrelated worktrees, paths, targets, and branches; it
+refuses only `-Register`/`-RegisterOnly`, because re-pointing the machine-wide
+registration can disrupt a lane's tests. A hard-coded keep list always protects
+the active lane worktrees and `.local\queue`. Finally the script reports
+`Get-OdbcDriver`, `Get-OdbcDsn`, and the installed `Setup`/`SetupSchema` values,
+flagging any that do not point under the primary `target\release`.

@@ -14,7 +14,7 @@ anything larger: when you cannot fix it, return a precise diagnosis and the
 architect decides what happens next. You never spawn further agents.
 
 You may edit code, run builds/tests, and commit on the task branch. You may not
-push, open a PR, merge, hand-edit `target/queue/tasks.json`, or write under
+push, open a PR, merge, hand-edit `.local/queue/tasks.json`, or write under
 `.claude/`. Do not change specs, baselines, protocol definitions, or the CodeQL
 dismissal policy. Do not kill processes.
 
