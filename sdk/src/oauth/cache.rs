@@ -488,11 +488,13 @@ mod tests {
     }
 
     fn refresh_config() -> OAuth2Config {
-        OAuth2Config::parse(
-            &ConnectionString::parse(
-                "OAuth2RefreshToken=r;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=client",
-            )
-            .expect("connection string"),
+        OAuth2Config::from_provider(
+            &flex_odbc_proto::OAuth2Provider {
+                token_endpoint: "https://issuer/token".to_owned(),
+                default_client_id: "client".to_owned(),
+                ..Default::default()
+            },
+            &ConnectionString::parse("OAuth2RefreshToken=r").expect("connection string"),
         )
         .expect("config")
     }
@@ -1060,7 +1062,8 @@ mod tests {
         // The explicit `OAuth2AccessToken` path returns before the cache.
         let store = scripted();
         let cache = TokenCache::with_store(store.clone());
-        let config = OAuth2Config::parse(
+        let config = OAuth2Config::from_provider(
+            &flex_odbc_proto::OAuth2Provider::default(),
             &ConnectionString::parse("OAuth2AccessToken=literal-sentinel")
                 .expect("connection string"),
         )

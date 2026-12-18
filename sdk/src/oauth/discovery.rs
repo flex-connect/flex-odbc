@@ -509,7 +509,7 @@ fn parse(point: &DiscoveryPoint, body: &[u8]) -> Result<DiscoveryMetadata, AuthE
         && strip_one_trailing_slash(&issuer) != strip_one_trailing_slash(configured_issuer)
     {
         return Err(AuthError::config(
-            "the OIDC discovery issuer does not match the configured OAuth2Issuer",
+            "the OIDC discovery issuer does not match the configured sidecar provider issuer",
         ));
     }
     for endpoint in [
@@ -1292,7 +1292,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_token_endpoint_does_not_refetch_discovery() {
+    fn provider_token_endpoint_does_not_refetch_discovery() {
         let transport = FakeTransport::responding(&issuer_document(ISSUER));
         let cache = DiscoveryCache::new();
         discover_with_cache(
@@ -1340,14 +1340,14 @@ mod tests {
     }
 
     #[test]
-    fn explicit_discovery_point_wins_over_sidecar_provider() {
-        let explicit_url = "https://discovery.example/oidc-config";
+    fn sidecar_discovery_url_wins_over_sidecar_issuer() {
+        let discovery_url = "https://discovery.example/oidc-config";
         let supplied_issuer = "https://issuer.example";
-        let point =
-            DiscoveryPoint::new(Some(explicit_url), Some(supplied_issuer)).expect("explicit point");
+        let point = DiscoveryPoint::new(Some(discovery_url), Some(supplied_issuer))
+            .expect("provider point");
         assert_eq!(
-            point.url, explicit_url,
-            "an explicit discovery URL wins over the issuer"
+            point.url, discovery_url,
+            "the provider discovery URL wins over the provider issuer"
         );
         assert_eq!(
             point.cache_key(),
@@ -1361,6 +1361,48 @@ mod tests {
             point.url,
             "https://issuer.example/.well-known/openid-configuration"
         );
+    }
+
+    #[test]
+    fn non_https_discovery_url_is_im001() {
+        use crate::oauth::config::OAuth2Config;
+        use crate::setup_engine::dsn::ConnectionString;
+
+        let provider = flex_odbc_proto::OAuth2Provider {
+            discovery_url: "http://issuer.example/config".to_owned(),
+            ..Default::default()
+        };
+        let error = OAuth2Config::from_provider(
+            &provider,
+            &ConnectionString::parse("OAuth2AccessToken=t").expect("connection string"),
+        )
+        .expect_err("non-https discovery URL");
+        assert_eq!(error.sql_state, "IM001");
+
+        // The explicit connection-string key is sidecar-owned.
+        let error = crate::odbc::auth::infer_family(
+            &ConnectionString::parse("OAuth2DiscoveryUrl=https://issuer.example/config")
+                .expect("connection string"),
+        )
+        .expect_err("sidecar-owned discovery URL key");
+        assert_eq!(error.sql_state, "IM001");
+    }
+
+    #[test]
+    fn sidecar_default_scope_is_the_full_space_delimited_string() {
+        use crate::oauth::config::OAuth2Config;
+        use crate::setup_engine::dsn::ConnectionString;
+
+        let provider = flex_odbc_proto::OAuth2Provider {
+            default_scope: "read write admin".to_owned(),
+            ..Default::default()
+        };
+        let config = OAuth2Config::from_provider(
+            &provider,
+            &ConnectionString::parse("OAuth2AccessToken=t").expect("connection string"),
+        )
+        .expect("config");
+        assert_eq!(config.scope.as_deref(), Some("read write admin"));
     }
 
     #[test]

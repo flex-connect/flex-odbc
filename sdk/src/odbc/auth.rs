@@ -13,22 +13,22 @@ use std::sync::{Arc, Mutex};
 use flex_odbc_proto::{
     AnonymousAuth, ApiKeyAuth, AuthConfigRequest, AuthConfigResponse, AuthMaterial, AuthMethod,
     BasicAuth, BearerAuth, CertificateAuth, CertificateStore, Diagnostic, FileCertificate,
-    GetInfoResponse, IntegratedAuth, OAuth2Auth, OAuth2Provider, OAuth2TokenResponseFields,
-    OperationResponse, RefreshAuthRequest, StoreCertificate, UidOnlyAuth, auth_material,
-    certificate_auth, request, response,
+    GetInfoResponse, IntegratedAuth, OAuth2Auth, OAuth2Provider, OperationResponse,
+    RefreshAuthRequest, StoreCertificate, UidOnlyAuth, auth_material, certificate_auth, request,
+    response,
 };
 
 use crate::error::IpcError;
 
 use crate::oauth::browser::BrowserLauncher;
 use crate::oauth::cache::{CacheKey, TokenCache};
-use crate::oauth::config::{ExpiryMode, Flow, OAuth2Config, TokenResponseFields};
+use crate::oauth::config::{ExpiryMode, Flow, OAuth2Config};
 use crate::oauth::device::{DeviceCodeClock, DeviceCodePresenter};
 use crate::oauth::http::{ExchangeCancel, HttpTransport};
 use crate::oauth::pkce::{self, CodeVerifier};
 use crate::oauth::{ConnectCancel, InteractiveConsent, device, discovery, token};
 use crate::secret::Secret;
-use crate::setup_engine::dsn::{ConnectionString, quote_value};
+use crate::setup_engine::dsn::ConnectionString;
 use crate::setup_engine::schema::Schema;
 
 // The OAuth2 engine stays crate-private; the scripted browser, OIDC transport,
@@ -376,34 +376,62 @@ impl ResolvedAuth {
     }
 }
 
-/// The credential-string keys removed in favor of bare values and
-/// sidecar-owned API-key placement (ADR 0009 decision 2). The second element is
-/// the replacement key; `None` means the sidecar owns placement.
-const REMOVED_KEYS: [(&str, Option<&str>); 10] = [
-    ("ApiKeyFile", Some("ApiKey")),
-    ("ApiKeyEnv", Some("ApiKey")),
-    ("ApiKeyLocation", None),
-    ("BearerToken", Some("AccessToken")),
-    ("BearerTokenFile", Some("AccessToken")),
-    ("BearerTokenEnv", Some("AccessToken")),
-    ("OAuth2AccessTokenFile", Some("OAuth2AccessToken")),
-    ("OAuth2AccessTokenEnv", Some("OAuth2AccessToken")),
-    ("OAuth2RefreshTokenFile", Some("OAuth2RefreshToken")),
-    ("OAuth2RefreshTokenEnv", Some("OAuth2RefreshToken")),
+/// What a removed credential key's diagnostic names as its replacement.
+#[derive(Clone, Copy)]
+enum RemovedAction {
+    /// Use this literal key instead.
+    Replace(&'static str),
+    /// The sidecar owns API-key header/query placement.
+    SidecarPlacement,
+    /// The Windows system trust store is the only trust source.
+    SystemTrustStore,
+}
+
+/// The credential-string keys removed in favor of bare values, sidecar-owned
+/// API-key placement, and system-only trust (ADR 0009 decision 2).
+const REMOVED_KEYS: [(&str, RemovedAction); 12] = [
+    ("ApiKeyFile", RemovedAction::Replace("ApiKey")),
+    ("ApiKeyEnv", RemovedAction::Replace("ApiKey")),
+    ("ApiKeyLocation", RemovedAction::SidecarPlacement),
+    ("BearerToken", RemovedAction::Replace("AccessToken")),
+    ("BearerTokenFile", RemovedAction::Replace("AccessToken")),
+    ("BearerTokenEnv", RemovedAction::Replace("AccessToken")),
+    (
+        "OAuth2AccessTokenFile",
+        RemovedAction::Replace("OAuth2AccessToken"),
+    ),
+    (
+        "OAuth2AccessTokenEnv",
+        RemovedAction::Replace("OAuth2AccessToken"),
+    ),
+    (
+        "OAuth2RefreshTokenFile",
+        RemovedAction::Replace("OAuth2RefreshToken"),
+    ),
+    (
+        "OAuth2RefreshTokenEnv",
+        RemovedAction::Replace("OAuth2RefreshToken"),
+    ),
+    ("OAuth2CaFile", RemovedAction::SystemTrustStore),
+    ("OAuth2CaCert", RemovedAction::SystemTrustStore),
 ];
 
 fn removed_key_error(key: &str) -> AuthError {
-    let replacement = REMOVED_KEYS
+    let action = REMOVED_KEYS
         .iter()
         .find(|(removed, _)| removed.eq_ignore_ascii_case(key))
-        .and_then(|(_, replacement)| *replacement);
-    match replacement {
-        Some(replacement) => AuthError::config(format!(
+        .map(|(_, action)| *action);
+    match action {
+        Some(RemovedAction::Replace(replacement)) => AuthError::config(format!(
             "the '{key}' key was removed; use '{replacement}' with a literal value"
         )),
-        None => AuthError::config(
+        Some(RemovedAction::SidecarPlacement) => AuthError::config(
             "the 'ApiKeyLocation' key was removed; the sidecar owns API-key header/query placement",
         ),
+        Some(RemovedAction::SystemTrustStore) => AuthError::config(format!(
+            "the '{key}' key was removed; the Windows system trust store is the only OAuth2 trust source"
+        )),
+        None => AuthError::config(format!("the '{key}' key was removed")),
     }
 }
 
@@ -416,6 +444,43 @@ fn reject_removed_keys(connection_string: &ConnectionString) -> Result<(), AuthE
             .any(|(removed, _)| key.eq_ignore_ascii_case(removed))
         {
             return Err(removed_key_error(key));
+        }
+    }
+    Ok(())
+}
+
+/// The OAuth2 provider and client configuration keys the sidecar owns (owner
+/// decision 2026-12-17). Presence is `IM001` before inference, the auth-config
+/// exchange, and `connect`; there is no override or fallback.
+const SIDECAR_OWNED_KEYS: [&str; 13] = [
+    "OAuth2Preset",
+    "OAuth2Flow",
+    "OAuth2ClientId",
+    "OAuth2ClientAuth",
+    "OAuth2DiscoveryUrl",
+    "OAuth2Issuer",
+    "OAuth2AuthorizationEndpoint",
+    "OAuth2TokenEndpoint",
+    "OAuth2DeviceAuthorizationEndpoint",
+    "OAuth2Scope",
+    "OAuth2RedirectUri",
+    "OAuth2HttpTimeoutMs",
+    "OAuth2InteractiveTimeoutMs",
+];
+
+/// Reject any sidecar-owned OAuth2 provider key before inference. Presence is
+/// the signal: an empty value is still rejected, and a valid host-side key does
+/// not excuse it. The diagnostic names the key and sidecar ownership, never the
+/// value.
+fn reject_sidecar_owned_keys(connection_string: &ConnectionString) -> Result<(), AuthError> {
+    for (key, _) in connection_string.iter() {
+        if let Some(owned) = SIDECAR_OWNED_KEYS
+            .iter()
+            .find(|owned| key.eq_ignore_ascii_case(owned))
+        {
+            return Err(AuthError::config(format!(
+                "the '{owned}' key is not supported; the sidecar owns OAuth2 provider configuration"
+            )));
         }
     }
     Ok(())
@@ -648,6 +713,7 @@ fn infer_certificate(connection_string: &ConnectionString) -> Result<bool, AuthE
 /// OAuth2 and validates its selector grammar (ADR 0011 decision 1).
 pub fn infer_family(connection_string: &ConnectionString) -> Result<Family, AuthError> {
     reject_removed_keys(connection_string)?;
+    reject_sidecar_owned_keys(connection_string)?;
     let integrated = infer_integrated(connection_string)?;
     let certificate_key_present = has_recognized_certificate_key(connection_string);
     if integrated && certificate_key_present {
@@ -756,14 +822,10 @@ pub fn build_material(
                 token_type: "Bearer".to_owned(),
                 // A pre-acquired token's expiry is unknown (ADR 0009 §5).
                 expires_at_unix_seconds: 0,
-                scope: connection_string
-                    .get("OAuth2Scope")
-                    .unwrap_or_default()
-                    .to_owned(),
-                issuer: connection_string
-                    .get("OAuth2Issuer")
-                    .unwrap_or_default()
-                    .to_owned(),
+                // Scope and issuer come from the sidecar provider; a direct
+                // build has no provider metadata.
+                scope: String::new(),
+                issuer: String::new(),
             }
         }
     };
@@ -902,10 +964,11 @@ pub(crate) fn auth_config_failure(reply: &AuthConfigResponse) -> (&str, &str) {
 
 /// Merge the sidecar's answer with the host's inference (ADR 0009 decision 4).
 ///
-/// An empty `methods` list means no auth configuration. An explicit family is
-/// never switched; the sidecar validates it on `connect`. With no application
-/// family key, `required` selects the family: only `ANONYMOUS` and `OAUTH2`
-/// (with provider metadata) are satisfiable.
+/// An empty `methods` list means no auth configuration for non-OAuth2 families;
+/// for a selected OAuth2 family it is `IM001`, as is an absent `OAuth2Provider`.
+/// An explicit family is never switched; the sidecar validates it on `connect`.
+/// With no application family key, `required` selects the family: only
+/// `ANONYMOUS` and `OAUTH2` (with provider metadata) are satisfiable.
 pub fn merge_selection(
     inferred: Family,
     reply: &AuthConfigResponse,
@@ -920,9 +983,20 @@ pub fn merge_selection(
     }
 
     if reply.methods.is_empty() {
+        if inferred == Family::OAuth2 {
+            return Err(AuthError::config(
+                "the sidecar returned an empty auth methods list for an OAuth2 connection",
+            ));
+        }
         return Ok(Selection::Family(inferred));
     }
     if inferred != Family::Anonymous {
+        if inferred == Family::OAuth2 {
+            let provider = reply.oauth2.clone().ok_or_else(|| {
+                AuthError::config("the sidecar supplied no OAuth2 provider metadata")
+            })?;
+            return Ok(Selection::OAuth2Acquire(provider));
+        }
         return Ok(Selection::Family(inferred));
     }
 
@@ -941,16 +1015,6 @@ pub fn merge_selection(
             let provider = reply.oauth2.clone().ok_or_else(|| {
                 AuthError::config("the sidecar requires OAuth2 but supplied no provider metadata")
             })?;
-            if provider.issuer.is_empty()
-                && provider.authorization_endpoint.is_empty()
-                && provider.token_endpoint.is_empty()
-                && provider.discovery_url.is_empty()
-                && provider.device_authorization_endpoint.is_empty()
-            {
-                return Err(AuthError::config(
-                    "the sidecar requires OAuth2 but supplied no provider endpoint",
-                ));
-            }
             Ok(Selection::OAuth2Acquire(provider))
         }
         other => Err(AuthError::config(format!(
@@ -971,56 +1035,6 @@ fn method_name(method: AuthMethod) -> &'static str {
         AuthMethod::Oauth2 => "oauth2",
         AuthMethod::Integrated => "integrated",
         AuthMethod::Certificate => "certificate",
-    }
-}
-
-/// Fill the OAuth2 provider defaults the application left absent. Explicit
-/// connection-string values always win.
-///
-/// A sidecar `discovery_url` fills an absent discovery point and wins over a
-/// sidecar `issuer`; an explicit `OAuth2DiscoveryUrl` or `OAuth2Issuer` is
-/// kept. The sidecar never supplies a client secret, access token, or refresh
-/// token.
-pub fn merge_provider_defaults(
-    explicit: &ConnectionString,
-    provider: &OAuth2Provider,
-) -> ConnectionString {
-    let explicit_discovery_point =
-        explicit.get("OAuth2DiscoveryUrl").is_some() || explicit.get("OAuth2Issuer").is_some();
-    let mut defaults = String::new();
-    let mut push = |key: &str, value: &str| {
-        if !value.is_empty() && explicit.get(key).is_none() {
-            defaults.push_str(key);
-            defaults.push('=');
-            defaults.push_str(&quote_value(value));
-            defaults.push(';');
-        }
-    };
-    for (key, value) in [
-        (
-            "OAuth2AuthorizationEndpoint",
-            provider.authorization_endpoint.as_str(),
-        ),
-        ("OAuth2TokenEndpoint", provider.token_endpoint.as_str()),
-        ("OAuth2Scope", provider.default_scope.as_str()),
-        ("OAuth2ClientId", provider.default_client_id.as_str()),
-        (
-            "OAuth2DeviceAuthorizationEndpoint",
-            provider.device_authorization_endpoint.as_str(),
-        ),
-    ] {
-        push(key, value);
-    }
-    // A sidecar discovery URL wins over a sidecar issuer, but not over an
-    // explicit discovery point.
-    if !explicit_discovery_point && !provider.discovery_url.is_empty() {
-        push("OAuth2DiscoveryUrl", provider.discovery_url.as_str());
-    } else {
-        push("OAuth2Issuer", provider.issuer.as_str());
-    }
-    match ConnectionString::parse(&defaults) {
-        Ok(defaults) => explicit.merge(&defaults),
-        Err(_) => explicit.clone(),
     }
 }
 
@@ -1290,7 +1304,7 @@ fn resolve_endpoints(
         )
         .ok_or_else(|| {
             AuthError::config(
-                "the OAuth2 flow requires an endpoint, OAuth2DiscoveryUrl, or OAuth2Issuer for discovery",
+                "the OAuth2 flow requires an endpoint, discovery_url, or issuer for discovery",
             )
         })?;
         let metadata = discovery::discover(&point, transport, config.http_timeout)?;
@@ -2247,31 +2261,21 @@ fn finish_refresh(
     refreshed
 }
 
-/// Resolve the merged OAuth2 configuration and acquire one access token.
+/// Build the OAuth2 configuration from the sidecar provider and the host-side
+/// keys, then acquire one access token.
 ///
-/// Explicit connection-string values win; the sidecar provider fills only an
-/// absent issuer, client id, scope, or endpoint, and never a secret, refresh
-/// token, or access token. The returned material is validated before it can be
-/// placed on the wire.
+/// The sidecar is the only source of provider and client configuration; the
+/// host-side keys are `OAuth2ClientSecret`, `OAuth2AccessToken`,
+/// `OAuth2RefreshToken`, `OAuth2Proxy`, and `UID`. The returned material is
+/// validated before it can be placed on the wire.
 pub(crate) fn oauth2_material(
     explicit: &ConnectionString,
-    provider: Option<&OAuth2Provider>,
+    provider: &OAuth2Provider,
     allow_interactive: bool,
     cancel: Option<&ConnectCancel>,
 ) -> Result<(AuthMaterial, Option<CacheKey>, RefreshContext), AuthError> {
-    let merged = match provider {
-        Some(provider) => merge_provider_defaults(explicit, provider),
-        None => explicit.clone(),
-    };
-    let mut config = OAuth2Config::parse(&merged)?;
-    if let Some(provider) = provider {
-        // The map is validated whenever the sidecar provider is consumed,
-        // even when a literal access token means no response is parsed.
-        let absent = OAuth2TokenResponseFields::default();
-        let fields = provider.token_response_fields.as_ref().unwrap_or(&absent);
-        config.token_response_fields = TokenResponseFields::from_provider(fields)?;
-    }
-    let uid = merged.get("UID").filter(|uid| !uid.is_empty());
+    let config = OAuth2Config::from_provider(provider, explicit)?;
+    let uid = explicit.get("UID").filter(|uid| !uid.is_empty());
 
     let transport = crate::oauth::http::transport(&config.http_policy);
     let launcher = crate::oauth::browser::browser_launcher();
@@ -2414,12 +2418,14 @@ fn unix_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flex_odbc_proto::{ApiKeyAuth, OAuth2Auth};
+    use flex_odbc_proto::{
+        ApiKeyAuth, OAuth2Auth, OAuth2ClientAuth, OAuth2Flow, OAuth2TokenResponseFields,
+    };
     use std::sync::Mutex;
     use std::time::Duration;
 
     use crate::oauth::ConsentGrant;
-    use crate::oauth::config::{ClientAuth, Flow, OAuth2Config};
+    use crate::oauth::config::{ClientAuth, Flow, OAuth2Config, TokenResponseFields};
     use crate::oauth::http::{FormRequest, HttpError, HttpResponse};
     use crate::oauth::pkce::CodeVerifier;
 
@@ -2459,7 +2465,7 @@ mod tests {
 
     #[test]
     fn inference_does_not_fall_through_on_a_defect() {
-        let defect = cs("OAuth2Preset=oidc;UID=u;PWD=p");
+        let defect = cs("OAuth2ClientSecret=s;UID=u;PWD=p");
         assert_eq!(infer_family(&defect), Ok(Family::OAuth2));
         let error = build_validated_material(Family::OAuth2, &defect)
             .expect_err("a missing access token is IM001");
@@ -2632,7 +2638,7 @@ mod tests {
     fn integrated_ignores_lower_family_keys_without_error() {
         let connection = cs(
             "Trusted_Connection=yes;UID=ignored-user;PWD=ignored-password;\
-             OAuth2AccessToken=ignored-oauth;OAuth2ClientId=ignored-client;\
+             OAuth2AccessToken=ignored-oauth;\
              AccessToken=ignored-bearer;ApiKey=ignored-api;ApiKeyName=ignored-name",
         );
         assert_eq!(infer_family(&connection), Ok(Family::Integrated));
@@ -2922,7 +2928,7 @@ mod tests {
     fn certificate_wins_over_lower_families_and_copies_no_ignored_value() {
         let connection = cs(&format!(
             "CertificateThumbprint={THUMBPRINT};OAuth2AccessToken=ignored-oauth;\
-             OAuth2ClientId=ignored-client;ApiKey=ignored-api;ApiKeyName=ignored-name;\
+             ApiKey=ignored-api;ApiKeyName=ignored-name;\
              AccessToken=ignored-bearer;UID=ignored-user;PWD=ignored-password"
         ));
         assert_eq!(infer_family(&connection), Ok(Family::Certificate));
@@ -2932,7 +2938,6 @@ mod tests {
         let debug = format!("{material:?}");
         for ignored in [
             "ignored-oauth",
-            "ignored-client",
             "ignored-api",
             "ignored-name",
             "ignored-bearer",
@@ -3468,7 +3473,7 @@ mod tests {
 
     #[test]
     fn removed_keys_are_im001_naming_the_replacement() {
-        let cases: [(&str, Option<&str>); 10] = [
+        let cases: [(&str, Option<&str>); 12] = [
             ("ApiKeyFile", Some("ApiKey")),
             ("ApiKeyEnv", Some("ApiKey")),
             ("ApiKeyLocation", None),
@@ -3479,6 +3484,8 @@ mod tests {
             ("OAuth2AccessTokenEnv", Some("OAuth2AccessToken")),
             ("OAuth2RefreshTokenFile", Some("OAuth2RefreshToken")),
             ("OAuth2RefreshTokenEnv", Some("OAuth2RefreshToken")),
+            ("OAuth2CaFile", Some("system trust store")),
+            ("OAuth2CaCert", Some("system trust store")),
         ];
         for (key, replacement) in cases {
             let text = format!("DSN=mock;{key}=value");
@@ -3507,6 +3514,8 @@ mod tests {
         for text in [
             "BearerToken=b;AccessToken=t",
             "ApiKeyLocation=query;ApiKey=k",
+            "OAuth2AccessTokenFile=missing.txt;OAuth2AccessToken=t",
+            "OAuth2CaFile=missing.pem;OAuth2ClientSecret=s",
         ] {
             let error = infer_family(&cs(text)).expect_err(text);
             assert_eq!(error.sql_state, "IM001", "{text}");
@@ -3515,7 +3524,12 @@ mod tests {
 
     #[test]
     fn removed_key_is_case_insensitive_and_presence_only() {
-        for text in ["bEaReRtOkEn=", "apikeylocation=", "OAuth2AccessTokenFile="] {
+        for text in [
+            "bEaReRtOkEn=",
+            "apikeylocation=",
+            "OAuth2AccessTokenFile=",
+            "oauth2cafile=",
+        ] {
             let error = infer_family(&cs(text)).expect_err(text);
             assert_eq!(error.sql_state, "IM001", "{text}");
         }
@@ -3531,7 +3545,8 @@ mod tests {
         assert_eq!(infer_family(&basic), Ok(Family::Basic));
 
         // Non-token configuration keys select their family by presence.
-        assert_eq!(infer_family(&cs("OAuth2Scope=")), Ok(Family::OAuth2));
+        assert_eq!(infer_family(&cs("OAuth2ClientSecret=")), Ok(Family::OAuth2));
+        assert_eq!(infer_family(&cs("OAuth2Proxy=")), Ok(Family::OAuth2));
     }
 
     // --- Wire shape ---
@@ -3659,10 +3674,31 @@ mod tests {
 
     #[test]
     fn oauth2_auth_carries_only_access_token_expiry_scope_issuer() {
-        let connection = cs(
-            "OAuth2AccessToken=token;OAuth2Scope=a b;OAuth2Issuer=https://issuer;OAuth2RefreshToken=refresh;OAuth2ClientSecret=secret",
-        );
-        let material = build_validated_material(Family::OAuth2, &connection).expect("oauth2");
+        let provider = OAuth2Provider {
+            default_scope: "a b".to_owned(),
+            issuer: "https://issuer".to_owned(),
+            ..Default::default()
+        };
+        let config = OAuth2Config::from_provider(
+            &provider,
+            &cs("OAuth2AccessToken=token;OAuth2RefreshToken=refresh;OAuth2ClientSecret=secret"),
+        )
+        .expect("config");
+        let acquisition = acquire_oauth2(
+            &config,
+            &PanicTransport,
+            &TokenCache::new(),
+            0,
+            None,
+            false,
+            AcquisitionSeams {
+                interactive: None,
+                device: None,
+                cancel: None,
+            },
+        )
+        .expect("oauth2");
+        let material = acquisition.auth.into_material();
         match material.kind.expect("kind") {
             auth_material::Kind::Oauth2(oauth2) => {
                 assert_eq!(oauth2.access_token, "token");
@@ -3910,110 +3946,62 @@ mod tests {
     }
 
     #[test]
-    fn explicit_values_win_over_sidecar_defaults() {
-        let explicit = cs("OAuth2ClientId=app-client;OAuth2Scope=app-scope");
+    fn sidecar_provider_is_authoritative() {
         let provider = OAuth2Provider {
             issuer: "https://issuer".to_owned(),
             authorization_endpoint: "https://issuer/authorize".to_owned(),
             token_endpoint: "https://issuer/token".to_owned(),
             default_scope: "sidecar-scope".to_owned(),
             default_client_id: "sidecar-client".to_owned(),
-            flows: Vec::new(),
-            discovery_url: String::new(),
-            device_authorization_endpoint: String::new(),
-            token_response_fields: None,
+            ..Default::default()
         };
-        let merged = merge_provider_defaults(&explicit, &provider);
-        assert_eq!(merged.get("OAuth2ClientId"), Some("app-client"));
-        assert_eq!(merged.get("OAuth2Scope"), Some("app-scope"));
-        assert_eq!(merged.get("OAuth2Issuer"), Some("https://issuer"));
+        let config = OAuth2Config::from_provider(&provider, &cs("OAuth2ClientSecret=s"))
+            .expect("provider config");
+        assert_eq!(config.client_id.as_deref(), Some("sidecar-client"));
+        assert_eq!(config.scope.as_deref(), Some("sidecar-scope"));
+        assert_eq!(config.issuer.as_deref(), Some("https://issuer"));
         assert_eq!(
-            merged.get("OAuth2TokenEndpoint"),
+            config.token_endpoint.as_deref(),
             Some("https://issuer/token")
         );
+
+        // The connection-string provider keys are rejected before inference.
+        for key in [
+            "OAuth2ClientId=app-client",
+            "OAuth2Scope=app-scope",
+            "OAuth2Issuer=https://app.example",
+            "OAuth2TokenEndpoint=https://app.example/token",
+        ] {
+            let error = infer_family(&cs(key)).expect_err(key);
+            assert_eq!(error.sql_state, "IM001", "{key}");
+        }
     }
 
     #[test]
-    fn sidecar_discovery_url_fills_an_absent_discovery_point() {
-        let explicit = cs("OAuth2Preset=client_credentials;OAuth2ClientId=c;OAuth2ClientSecret=s");
+    fn sidecar_discovery_url_wins_over_sidecar_issuer() {
         let provider = OAuth2Provider {
             issuer: "https://sidecar-issuer.example".to_owned(),
             discovery_url: "https://sidecar.example/oidc-config".to_owned(),
-            token_endpoint: "https://sidecar.example/token".to_owned(),
+            default_client_id: "c".to_owned(),
             ..Default::default()
         };
-        let merged = merge_provider_defaults(&explicit, &provider);
+        let config = OAuth2Config::from_provider(&provider, &cs("OAuth2ClientSecret=s"))
+            .expect("provider config");
+        let transport = DiscoveryTransport::new(
+            br#"{"issuer":"https://sidecar-issuer.example","authorization_endpoint":"https://sidecar-issuer.example/authorize","token_endpoint":"https://sidecar-issuer.example/token"}"#,
+        );
+        let endpoints = resolve_endpoints(&config, &transport).expect("discovery");
         assert_eq!(
-            merged.get("OAuth2DiscoveryUrl"),
-            Some("https://sidecar.example/oidc-config"),
-            "the sidecar discovery URL supplies the absent discovery point"
+            transport.requests(),
+            vec!["https://sidecar.example/oidc-config".to_owned()],
+            "the provider discovery URL is fetched and the provider issuer is ignored"
         );
-        assert_eq!(
-            merged.get("OAuth2Issuer"),
-            None,
-            "the sidecar issuer loses to the sidecar discovery URL"
-        );
-        assert_eq!(
-            merged.get("OAuth2TokenEndpoint"),
-            Some("https://sidecar.example/token")
-        );
-    }
-
-    #[test]
-    fn sidecar_provider_is_ignored_when_an_explicit_discovery_point_exists() {
-        let provider = OAuth2Provider {
-            issuer: "https://sidecar-issuer.example".to_owned(),
-            discovery_url: "https://sidecar.example/oidc-config".to_owned(),
-            ..Default::default()
-        };
-        // An explicit issuer is a discovery point; the sidecar discovery URL
-        // is not used.
-        let explicit = cs("OAuth2Issuer=https://app.example;OAuth2ClientId=c;OAuth2ClientSecret=s");
-        let merged = merge_provider_defaults(&explicit, &provider);
-        assert_eq!(merged.get("OAuth2Issuer"), Some("https://app.example"));
-        assert_eq!(merged.get("OAuth2DiscoveryUrl"), None);
-
-        // An explicit discovery URL wins too.
-        let explicit = cs(
-            "OAuth2DiscoveryUrl=https://app.example/oidc-config;OAuth2ClientId=c;OAuth2ClientSecret=s",
-        );
-        let merged = merge_provider_defaults(&explicit, &provider);
-        assert_eq!(
-            merged.get("OAuth2DiscoveryUrl"),
-            Some("https://app.example/oidc-config")
-        );
-    }
-
-    #[test]
-    fn sidecar_device_authorization_endpoint_fills_an_absent_value() {
-        let explicit = cs("OAuth2Flow=device_code;OAuth2ClientId=c");
-        let provider = OAuth2Provider {
-            token_endpoint: "https://sidecar.example/token".to_owned(),
-            device_authorization_endpoint: "https://sidecar.example/device".to_owned(),
-            ..Default::default()
-        };
-        let merged = merge_provider_defaults(&explicit, &provider);
-        assert_eq!(
-            merged.get("OAuth2DeviceAuthorizationEndpoint"),
-            Some("https://sidecar.example/device")
-        );
-
-        let explicit = cs(
-            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://app.example/device",
-        );
-        let merged = merge_provider_defaults(&explicit, &provider);
-        assert_eq!(
-            merged.get("OAuth2DeviceAuthorizationEndpoint"),
-            Some("https://app.example/device"),
-            "an explicit endpoint wins"
-        );
+        assert_eq!(endpoints.token, "https://sidecar-issuer.example/token");
     }
 
     #[test]
     fn token_response_field_map_is_validated_without_a_token_request() {
-        let explicit = cs(
-            "OAuth2AccessToken=literal;OAuth2Preset=client_credentials;OAuth2ClientId=c;OAuth2ClientSecret=s",
-        );
+        let explicit = cs("OAuth2AccessToken=literal;OAuth2ClientSecret=s");
         for fields in [
             OAuth2TokenResponseFields {
                 access_token: "error".to_owned(),
@@ -4028,34 +4016,24 @@ mod tests {
                 token_response_fields: Some(fields),
                 ..Default::default()
             };
-            let error = oauth2_material(&explicit, Some(&provider), false, None)
+            let error = oauth2_material(&explicit, &provider, false, None)
                 .expect_err("an invalid map fails closed even with a literal token");
             assert_eq!(error.sql_state, "IM001");
         }
     }
 
     #[test]
-    fn no_discovery_when_explicit_or_sidecar_endpoints_are_complete() {
-        // Explicit endpoints satisfy the flow.
-        let explicit = cs(
-            "OAuth2Preset=authorization_code;OAuth2ClientId=c;OAuth2AuthorizationEndpoint=https://app.example/authorize;OAuth2TokenEndpoint=https://app.example/token",
-        );
-        let config = OAuth2Config::parse(&explicit).expect("explicit endpoints");
-        let endpoints = resolve_endpoints(&config, &PanicTransport).expect("no discovery");
-        assert_eq!(endpoints.token, "https://app.example/token");
-        assert!(endpoints.discovery.is_none());
-
-        // Sidecar-supplied endpoints satisfy it too.
+    fn no_discovery_when_provider_endpoints_are_complete() {
         let provider = OAuth2Provider {
             authorization_endpoint: "https://sidecar.example/authorize".to_owned(),
             token_endpoint: "https://sidecar.example/token".to_owned(),
             default_client_id: "sidecar-client".to_owned(),
             ..Default::default()
         };
-        let merged = merge_provider_defaults(&cs("OAuth2Preset=authorization_code"), &provider);
-        let config = OAuth2Config::parse(&merged).expect("sidecar endpoints");
+        let config = OAuth2Config::from_provider(&provider, &cs("")).expect("provider endpoints");
         let endpoints = resolve_endpoints(&config, &PanicTransport).expect("no discovery");
         assert_eq!(endpoints.token, "https://sidecar.example/token");
+        assert!(endpoints.discovery.is_none());
     }
 
     #[test]
@@ -4527,11 +4505,18 @@ mod tests {
 
         // The parsed configuration's `Debug` keeps every secret behind
         // `Secret(***)`.
-        let config = OAuth2Config::parse(&cs(&format!(
-            "OAuth2Flow=client_credentials;OAuth2ClientId=c;OAuth2ClientSecret={CLIENT};\
-             OAuth2TokenEndpoint=https://token.example/token;\
-             OAuth2AccessToken={ACCESS};OAuth2RefreshToken={REFRESH}"
-        )))
+        let provider = OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowClientCredentials as i32,
+            default_client_id: "c".to_owned(),
+            token_endpoint: "https://token.example/token".to_owned(),
+            ..Default::default()
+        };
+        let config = OAuth2Config::from_provider(
+            &provider,
+            &cs(&format!(
+                "OAuth2ClientSecret={CLIENT};OAuth2AccessToken={ACCESS};OAuth2RefreshToken={REFRESH}"
+            )),
+        )
         .expect("configuration");
         let rendered = format!("{config:?}");
         for secret in secrets {
@@ -4542,10 +4527,15 @@ mod tests {
         }
 
         // A host configuration diagnostic names the key, never a value.
-        let error = OAuth2Config::parse(&cs(&format!(
-            "OAuth2AccessToken={ACCESS};OAuth2RefreshToken={REFRESH};\
-             OAuth2ClientSecret={CLIENT};OAuth2DiscoveryUrl=http://issuer/config"
-        )))
+        let error = OAuth2Config::from_provider(
+            &OAuth2Provider {
+                discovery_url: "http://issuer/config".to_owned(),
+                ..Default::default()
+            },
+            &cs(&format!(
+                "OAuth2AccessToken={ACCESS};OAuth2RefreshToken={REFRESH};OAuth2ClientSecret={CLIENT}"
+            )),
+        )
         .expect_err("non-https discovery URL");
         assert_eq!(error.sql_state, "IM001");
         for secret in secrets {
@@ -4554,10 +4544,17 @@ mod tests {
 
         // A recorded token request stores a secret field's name, never its
         // value, so no recorded body carries a supplied secret.
-        let config = OAuth2Config::parse(&cs(&format!(
-            "OAuth2RefreshToken={REFRESH};OAuth2TokenEndpoint=https://token.example/token;\
-             OAuth2ClientId=c;OAuth2ClientSecret={CLIENT};OAuth2ClientAuth=post"
-        )))
+        let config = OAuth2Config::from_provider(
+            &OAuth2Provider {
+                token_endpoint: "https://token.example/token".to_owned(),
+                default_client_id: "c".to_owned(),
+                client_auth: OAuth2ClientAuth::Oauth2ClientAuthPost as i32,
+                ..Default::default()
+            },
+            &cs(&format!(
+                "OAuth2RefreshToken={REFRESH};OAuth2ClientSecret={CLIENT}"
+            )),
+        )
         .expect("refresh configuration");
         let transport = crate::oauth::http::ScriptedTransport::new();
         acquire_oauth2(
@@ -4683,6 +4680,20 @@ mod tests {
 
     struct DiscoveryTransport {
         body: &'static [u8],
+        requests: Mutex<Vec<String>>,
+    }
+
+    impl DiscoveryTransport {
+        fn new(body: &'static [u8]) -> Self {
+            Self {
+                body,
+                requests: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().expect("requests").clone()
+        }
     }
 
     /// Fails the test if endpoint resolution attempts any request.
@@ -4699,7 +4710,8 @@ mod tests {
     }
 
     impl HttpTransport for DiscoveryTransport {
-        fn get_json(&self, _: &str, _: Duration) -> Result<HttpResponse, HttpError> {
+        fn get_json(&self, url: &str, _: Duration) -> Result<HttpResponse, HttpError> {
+            self.requests.lock().expect("requests").push(url.to_owned());
             Ok(HttpResponse {
                 status: 200,
                 headers: Vec::new(),
@@ -4733,9 +4745,9 @@ mod tests {
             http_policy: HttpPolicy::default(),
             token_response_fields: TokenResponseFields::default(),
         };
-        let transport = DiscoveryTransport {
-            body: br#"{"issuer":"https://issuer-no-authz.example","token_endpoint":"https://issuer-no-authz.example/token"}"#,
-        };
+        let transport = DiscoveryTransport::new(
+            br#"{"issuer":"https://issuer-no-authz.example","token_endpoint":"https://issuer-no-authz.example/token"}"#,
+        );
         let error = resolve_endpoints(&config, &transport)
             .expect_err("discovery has no authorization endpoint");
         assert_eq!(error.sql_state, "HY000");
@@ -4805,16 +4817,19 @@ mod tests {
     // ---- F7: the host-side acquisition cancellation window ----
 
     fn refresh_window_context(unique: &str, timeout_ms: u64) -> RefreshContext {
-        let text = format!(
-            "OAuth2AccessToken=rejected-{unique};\
-             OAuth2RefreshToken=refresh-{unique};\
-             OAuth2ClientId=client-{unique};\
-             OAuth2TokenEndpoint=https://token-{unique}.invalid/token;\
-             OAuth2HttpTimeoutMs={timeout_ms}"
-        );
-        let config =
-            OAuth2Config::parse(&ConnectionString::parse(&text).expect("connection string"))
-                .expect("config");
+        let text =
+            format!("OAuth2AccessToken=rejected-{unique};OAuth2RefreshToken=refresh-{unique}");
+        let provider = OAuth2Provider {
+            default_client_id: format!("client-{unique}"),
+            token_endpoint: format!("https://token-{unique}.invalid/token"),
+            http_timeout_ms: timeout_ms,
+            ..Default::default()
+        };
+        let config = OAuth2Config::from_provider(
+            &provider,
+            &ConnectionString::parse(&text).expect("connection string"),
+        )
+        .expect("config");
         RefreshContext::new(
             config,
             Some(format!("https://token-{unique}.invalid/token")),

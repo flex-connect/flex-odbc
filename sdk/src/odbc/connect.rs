@@ -428,7 +428,6 @@ fn connect_forwarded_with_deadline(
     };
 
     let mut selection = auth::Selection::Family(inferred);
-    let mut provider: Option<OAuth2Provider> = None;
     if capabilities.sends_auth_config() {
         if cancel.is_cancelled() {
             dbc.diags.set("HY008", 0, "Operation canceled");
@@ -450,11 +449,6 @@ fn connect_forwarded_with_deadline(
                         SQL_ERROR,
                     );
                     return SQL_ERROR;
-                }
-                // An empty methods list means no auth configuration; the
-                // sidecar's provider metadata is not consulted then.
-                if !reply.methods.is_empty() {
-                    provider = reply.oauth2.clone();
                 }
                 match auth::merge_selection(inferred, &reply) {
                     Ok(merged) => selection = merged,
@@ -507,14 +501,18 @@ fn connect_forwarded_with_deadline(
         auth::Selection::Family(family) => {
             // Integrated and certificate material each also need their own
             // hello bit; a bit without `supports_auth_material` is ignored
-            // (ADR 0011 §4).
+            // (ADR 0011 §4). OAuth2 requires both `supports_auth_material` and
+            // `supports_auth_config`, even with a literal access token.
             let integrated_unavailable =
                 family == auth::Family::Integrated && !capabilities.sends_integrated_auth();
             let certificate_unavailable =
                 family == auth::Family::Certificate && !capabilities.sends_certificate_auth();
+            let oauth2_unavailable =
+                family == auth::Family::OAuth2 && !capabilities.sends_auth_config();
             if !capabilities.sends_connect_auth()
                 || integrated_unavailable
                 || certificate_unavailable
+                || oauth2_unavailable
             {
                 if family.requires_auth_material() {
                     dbc.diags.set(
@@ -528,20 +526,6 @@ fn connect_forwarded_with_deadline(
                     return SQL_ERROR;
                 }
                 None
-            } else if family == auth::Family::OAuth2 {
-                let (material, key, context) = match acquire_oauth2(
-                    dbc,
-                    parsed.as_ref(),
-                    provider.as_ref(),
-                    allow_interactive,
-                    cancel,
-                ) {
-                    Ok(acquisition) => acquisition,
-                    Err(return_code) => return return_code,
-                };
-                cache_key = key;
-                refresh_context = Some(context);
-                Some(material)
             } else if family == auth::Family::Integrated {
                 // The completion mode is the whole policy: the sidecar owns the
                 // SSPI exchange and the identity (ADR 0011 decisions 2 and 5).
@@ -562,7 +546,7 @@ fn connect_forwarded_with_deadline(
             }
         }
         auth::Selection::OAuth2Acquire(provider) => {
-            if !capabilities.sends_connect_auth() {
+            if !capabilities.sends_connect_auth() || !capabilities.sends_auth_config() {
                 dbc.diags.set(
                     "IM001",
                     0,
@@ -570,16 +554,11 @@ fn connect_forwarded_with_deadline(
                 );
                 return SQL_ERROR;
             }
-            let (material, key, context) = match acquire_oauth2(
-                dbc,
-                parsed.as_ref(),
-                Some(&provider),
-                allow_interactive,
-                cancel,
-            ) {
-                Ok(acquisition) => acquisition,
-                Err(return_code) => return return_code,
-            };
+            let (material, key, context) =
+                match acquire_oauth2(dbc, parsed.as_ref(), &provider, allow_interactive, cancel) {
+                    Ok(acquisition) => acquisition,
+                    Err(return_code) => return return_code,
+                };
             cache_key = key;
             refresh_context = Some(context);
             Some(material)
@@ -663,16 +642,17 @@ fn connect_forwarded_with_deadline(
 
 /// Acquire one OAuth2 access token for the connect.
 ///
-/// The parsed application string supplies every explicit OAuth2 value; the
-/// sidecar provider fills only the keys it owns. The config parser needs a
-/// string even when the application supplied no parseable keys, so an absent
-/// one becomes the empty connection string. A failure posts its diagnostic on
-/// the connection and yields `SQL_ERROR`; a success yields the wire material,
-/// the token's cache partition, and the refresh context for the session.
+/// The sidecar provider supplies every provider setting; the parsed
+/// application string supplies only the host-side OAuth2 keys (secret, tokens,
+/// proxy) and `UID`. The config parser needs a string even when the
+/// application supplied no parseable keys, so an absent one becomes the empty
+/// connection string. A failure posts its diagnostic on the connection and
+/// yields `SQL_ERROR`; a success yields the wire material, the token's cache
+/// partition, and the refresh context for the session.
 fn acquire_oauth2(
     dbc: &Connection,
     parsed: Option<&ConnectionString>,
-    provider: Option<&OAuth2Provider>,
+    provider: &OAuth2Provider,
     allow_interactive: bool,
     cancel: &ConnectCancel,
 ) -> Result<(AuthMaterial, Option<CacheKey>, auth::RefreshContext), SQLRETURN> {
@@ -1525,12 +1505,12 @@ mod tests {
         // before any token request, so this is a deterministic pre-network
         // outcome that both arms must report identically once the duplicated
         // acquisition code is one shared helper.
-        // Arm A: an explicit OAuth2 key selects `Selection::Family(OAuth2)`,
-        // which passes `provider.as_ref()`.
+        // Arm A: an explicit host-side OAuth2 key selects OAuth2 and the
+        // sidecar provider supplies the configuration.
         let family_fixture = Fixture::new(Caps::both(), oauth2_config_with_invalid_token_fields());
         let (family_code, _) = connect(
             &family_fixture.dbc,
-            "OAuth2AccessToken=literal;OAuth2Preset=client_credentials;OAuth2ClientId=c;OAuth2ClientSecret=s;Server=db",
+            "OAuth2AccessToken=literal;OAuth2ClientSecret=s;Server=db",
             false,
         );
         // Arm B: no OAuth2 key infers Anonymous; the sidecar's required OAuth2

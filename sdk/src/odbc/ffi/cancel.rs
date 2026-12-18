@@ -235,7 +235,7 @@ mod tests {
     use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse};
     use flex_odbc_proto::{
         AttributeResponse, AuthConfigResponse, AuthMethod, CancelResponse, HelloResponse,
-        OAuth2Provider, OperationResponse, Request, Response, request, response,
+        OAuth2Flow, OAuth2Provider, OperationResponse, Request, Response, request, response,
     };
 
     use super::*;
@@ -586,30 +586,44 @@ mod tests {
     /// An explicit authorization-code configuration with a long interactive
     /// bound, so only a cancel ends the consent wait within the test.
     fn authorization_code() -> String {
-        "OAuth2ClientId=client;\
-         OAuth2AuthorizationEndpoint=https://authorize.example/authorize;\
-         OAuth2TokenEndpoint=https://token.example/token;\
-         OAuth2Scope=read;\
-         OAuth2HttpTimeoutMs=2000;\
-         OAuth2InteractiveTimeoutMs=30000"
-            .to_owned()
+        "OAuth2ClientSecret=secret".to_owned()
     }
 
     fn device_code() -> String {
-        "OAuth2Flow=device_code;\
-         OAuth2ClientId=client;\
-         OAuth2DeviceAuthorizationEndpoint=https://device.example/device;\
-         OAuth2TokenEndpoint=https://token.example/token;\
-         OAuth2Scope=read;\
-         OAuth2HttpTimeoutMs=2000;\
-         OAuth2InteractiveTimeoutMs=30000"
-            .to_owned()
+        "DSN=mock;".to_owned()
+    }
+
+    fn oauth2_provider(flow: OAuth2Flow) -> OAuth2Provider {
+        OAuth2Provider {
+            default_flow: flow as i32,
+            authorization_endpoint: "https://authorize.example/authorize".to_owned(),
+            token_endpoint: "https://token.example/token".to_owned(),
+            device_authorization_endpoint: "https://device.example/device".to_owned(),
+            default_client_id: "client".to_owned(),
+            default_scope: "read".to_owned(),
+            http_timeout_ms: 2000,
+            interactive_timeout_ms: 30000,
+            ..Default::default()
+        }
+    }
+
+    fn oauth2_server(flow: OAuth2Flow) -> MockSidecar {
+        let mut server = MockSidecar::new();
+        server.supports_auth_config = true;
+        server.auth_config_reply = AuthConfigResponse {
+            success: true,
+            methods: vec![AuthMethod::Oauth2 as i32],
+            required: AuthMethod::Oauth2 as i32,
+            oauth2: Some(oauth2_provider(flow)),
+            ..Default::default()
+        };
+        server
     }
 
     #[test]
     fn a_db_cancel_interrupts_the_authorization_code_consent_wait() {
         let _seams = begin_seams();
-        let server = MockSidecar::new();
+        let server = oauth2_server(OAuth2Flow::Oauth2FlowAuthorizationCode);
         let _server = start_sidecar(server);
         let browser = install_scripted_browser(ScriptedBrowser::silent());
         let _transport = install_scripted_transport(ScriptedTransport::new());
@@ -636,7 +650,7 @@ mod tests {
     #[test]
     fn a_db_cancel_interrupts_device_code_polling() {
         let _seams = begin_seams();
-        let server = MockSidecar::new();
+        let server = oauth2_server(OAuth2Flow::Oauth2FlowDeviceCode);
         let _server = start_sidecar(server);
         let presenter = install_scripted_device_code_presenter(ScriptedDeviceCodePresenter::new());
         let _ = install_scripted_browser(ScriptedBrowser::silent());
@@ -666,7 +680,7 @@ mod tests {
     #[test]
     fn a_db_cancel_before_connect_request_sends_no_connect() {
         let _seams = begin_seams();
-        let server = MockSidecar::new();
+        let server = oauth2_server(OAuth2Flow::Oauth2FlowAuthorizationCode);
         let records = server.records();
         let _server = start_sidecar(server);
         let browser = install_scripted_browser(ScriptedBrowser::silent());
@@ -700,7 +714,7 @@ mod tests {
         // A later connect on the same DBC succeeds and reuses the
         // alloc_connect id.
         assert_eq!(
-            connect_text(dbc as SQLHDBC, "DSN=mock;", SQL_DRIVER_NOPROMPT),
+            connect_text(dbc as SQLHDBC, "DSN=mock;UID=u;PWD=p", SQL_DRIVER_NOPROMPT),
             SQL_SUCCESS
         );
         assert!(dbc_object(dbc).connected.load(Ordering::Acquire));
@@ -854,7 +868,7 @@ mod tests {
     #[test]
     fn a_db_cancel_does_not_write_connect_diagnostics() {
         let _seams = begin_seams();
-        let server = MockSidecar::new();
+        let server = oauth2_server(OAuth2Flow::Oauth2FlowAuthorizationCode);
         let _server = start_sidecar(server);
         let browser = install_scripted_browser(ScriptedBrowser::silent());
         let _transport = install_scripted_transport(ScriptedTransport::new());

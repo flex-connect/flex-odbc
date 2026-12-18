@@ -134,12 +134,13 @@ use flex_odbc_proto::{
     AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod,
     CancelResponse, Cell, CertificateStore, Column, ConnectRequest, DateValue, DecimalValue,
     DescribeParamResponse, Diagnostic, EnumerateRequest, EnumerateResponse, EnumerateScope,
-    ExecDirectRequest, GetAttributeRequest, GetInfoResponse, HelloResponse, OAuth2ExpiryMode,
-    OAuth2Provider, OAuth2TokenResponseFields, OperationResponse, OperationStatus, OutputParameter,
-    Page, Parameter, ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
-    Result as ResultMeta, Row, SetAttributeRequest, SetPosOperation, SetPosRequest, TimeValue,
-    TimestampValue, Value, attribute_response, auth_material, certificate_auth, get_info_response,
-    request, response, set_attribute_request, value,
+    ExecDirectRequest, GetAttributeRequest, GetInfoResponse, HelloResponse, OAuth2ClientAuth,
+    OAuth2ExpiryMode, OAuth2Flow, OAuth2Provider, OAuth2TokenResponseFields, OperationResponse,
+    OperationStatus, OutputParameter, Page, Parameter, ParameterMetadata, RefreshAuthRequest,
+    RefreshAuthResponse, Request, Response, Result as ResultMeta, Row, SetAttributeRequest,
+    SetPosOperation, SetPosRequest, TimeValue, TimestampValue, Value, attribute_response,
+    auth_material, certificate_auth, get_info_response, request, response, set_attribute_request,
+    value,
 };
 use prost::Message as _;
 
@@ -6284,11 +6285,15 @@ fn auth_config_reply(mode: &str) -> AuthConfigResponse {
             ..Default::default()
         };
     }
-    if matches!(mode, "auth-both" | "auth-reject" | "auth-record") {
+    if matches!(
+        mode,
+        "auth-both" | "auth-reject" | "auth-record" | "auth-reject-no-refresh"
+    ) || is_refresh_mode(mode)
+    {
         return AuthConfigResponse {
             success: true,
             methods: auth_methods_from_env(),
-            required: auth_required_from_env() as i32,
+            required: auth_required_from_env(),
             oauth2: auth_provider_from_env(),
             ..Default::default()
         };
@@ -6298,6 +6303,9 @@ fn auth_config_reply(mode: &str) -> AuthConfigResponse {
         ..Default::default()
     }
 }
+
+/// An out-of-enum auth method value, so the host rejects the reply with HY000.
+const UNKNOWN_AUTH_METHOD: i32 = 99;
 
 fn auth_methods_from_env() -> Vec<i32> {
     let Some(list) = env_var("MOCK_SIDECAR_AUTH_METHODS") else {
@@ -6314,8 +6322,12 @@ fn auth_methods_from_env() -> Vec<i32> {
         .collect();
     };
     list.split(',')
-        .filter_map(|name| parse_auth_method(name.trim()))
-        .map(|method| method as i32)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| match parse_auth_method(name) {
+            Some(method) => method as i32,
+            None => UNKNOWN_AUTH_METHOD,
+        })
         .collect()
 }
 
@@ -6334,13 +6346,30 @@ fn parse_auth_method(name: &str) -> Option<AuthMethod> {
     }
 }
 
-fn auth_required_from_env() -> AuthMethod {
-    env_var("MOCK_SIDECAR_AUTH_REQUIRED")
-        .and_then(|name| parse_auth_method(name.trim()))
-        .unwrap_or(AuthMethod::Unspecified)
+fn auth_required_from_env() -> i32 {
+    match env_var("MOCK_SIDECAR_AUTH_REQUIRED") {
+        None => AuthMethod::Unspecified as i32,
+        Some(name) => match parse_auth_method(name.trim()) {
+            Some(method) => method as i32,
+            None => UNKNOWN_AUTH_METHOD,
+        },
+    }
 }
 
+/// An out-of-enum OAuth2 flow value, so the host rejects the provider with IM001.
+const UNKNOWN_FLOW: i32 = 99;
+/// An out-of-enum OAuth2 client-auth value, so the host rejects the provider
+/// with IM001.
+const UNKNOWN_CLIENT_AUTH: i32 = 99;
+
 fn auth_provider_from_env() -> Option<OAuth2Provider> {
+    // The provider message is present iff at least one `MOCK_SIDECAR_AUTH_OAUTH2_*`
+    // variable is set; an empty value counts as unset.
+    let present = std::env::vars()
+        .any(|(name, value)| name.starts_with("MOCK_SIDECAR_AUTH_OAUTH2_") && !value.is_empty());
+    if !present {
+        return None;
+    }
     let issuer = env_var("MOCK_SIDECAR_AUTH_OAUTH2_ISSUER").unwrap_or_default();
     let authorization_endpoint =
         env_var("MOCK_SIDECAR_AUTH_OAUTH2_AUTHORIZATION_ENDPOINT").unwrap_or_default();
@@ -6351,27 +6380,57 @@ fn auth_provider_from_env() -> Option<OAuth2Provider> {
     let device_authorization_endpoint =
         env_var("MOCK_SIDECAR_AUTH_OAUTH2_DEVICE_AUTHORIZATION_ENDPOINT").unwrap_or_default();
     let token_response_fields = token_response_fields_from_env();
-    if issuer.is_empty()
-        && authorization_endpoint.is_empty()
-        && token_endpoint.is_empty()
-        && default_scope.is_empty()
-        && default_client_id.is_empty()
-        && discovery_url.is_empty()
-        && device_authorization_endpoint.is_empty()
-        && token_response_fields.is_none()
-    {
-        return None;
-    }
+    let default_flow = match env_var("MOCK_SIDECAR_AUTH_OAUTH2_FLOW").as_deref() {
+        None | Some("authorization_code") => OAuth2Flow::Oauth2FlowAuthorizationCode as i32,
+        Some("client_credentials") => OAuth2Flow::Oauth2FlowClientCredentials as i32,
+        Some("device_code") => OAuth2Flow::Oauth2FlowDeviceCode as i32,
+        Some("unspecified") => OAuth2Flow::Oauth2FlowUnspecified as i32,
+        Some(_) => UNKNOWN_FLOW,
+    };
+    let flows = env_var("MOCK_SIDECAR_AUTH_OAUTH2_FLOWS")
+        .map(|list| {
+            list.split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(|name| match name {
+                    "authorization_code" => OAuth2Flow::Oauth2FlowAuthorizationCode as i32,
+                    "client_credentials" => OAuth2Flow::Oauth2FlowClientCredentials as i32,
+                    "device_code" => OAuth2Flow::Oauth2FlowDeviceCode as i32,
+                    // `unspecified` and any unrecognized token are emitted
+                    // out-of-enum so the host rejects the list with IM001.
+                    _ => UNKNOWN_FLOW,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let client_auth = match env_var("MOCK_SIDECAR_AUTH_OAUTH2_CLIENT_AUTH").as_deref() {
+        None | Some("basic") => OAuth2ClientAuth::Oauth2ClientAuthBasic as i32,
+        Some("post") => OAuth2ClientAuth::Oauth2ClientAuthPost as i32,
+        Some("unspecified") => OAuth2ClientAuth::Oauth2ClientAuthUnspecified as i32,
+        Some(_) => UNKNOWN_CLIENT_AUTH,
+    };
+    let redirect_uri = env_var("MOCK_SIDECAR_AUTH_OAUTH2_REDIRECT_URI").unwrap_or_default();
+    let http_timeout_ms = env_var("MOCK_SIDECAR_AUTH_OAUTH2_HTTP_TIMEOUT_MS")
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let interactive_timeout_ms = env_var("MOCK_SIDECAR_AUTH_OAUTH2_INTERACTIVE_TIMEOUT_MS")
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(0);
     Some(OAuth2Provider {
         issuer,
         authorization_endpoint,
         token_endpoint,
         default_scope,
         default_client_id,
-        flows: Vec::new(),
+        flows,
         discovery_url,
         device_authorization_endpoint,
         token_response_fields,
+        default_flow,
+        client_auth,
+        redirect_uri,
+        http_timeout_ms,
+        interactive_timeout_ms,
     })
 }
 
@@ -6470,7 +6529,18 @@ fn record_auth(material: &AuthMaterial) {
         Some(auth_material::Kind::Basic(_)) => lines.push("auth basic".to_owned()),
         Some(auth_material::Kind::UidOnly(_)) => lines.push("auth uid_only".to_owned()),
         Some(auth_material::Kind::Bearer(_)) => lines.push("auth bearer".to_owned()),
-        Some(auth_material::Kind::Oauth2(_)) => lines.push("auth oauth2".to_owned()),
+        Some(auth_material::Kind::Oauth2(oauth2)) => {
+            lines.push("auth oauth2".to_owned());
+            // Non-secret material fields the report exposes for the
+            // sidecar-authoritative provider tests.
+            lines.push(format!("oauth2 scope={}", oauth2.scope));
+            lines.push(format!("oauth2 issuer={}", oauth2.issuer));
+            lines.push(format!("oauth2 token_type={}", oauth2.token_type));
+            lines.push(format!(
+                "oauth2 expires_at={}",
+                oauth2.expires_at_unix_seconds
+            ));
+        }
         Some(auth_material::Kind::Integrated(integrated)) => {
             lines.push(format!("auth integrated allow_ui={}", integrated.allow_ui))
         }

@@ -434,14 +434,27 @@ fn wait_for_launch(browser: &Arc<ScriptedBrowser>) {
 /// An explicit authorization-code configuration with a long interactive
 /// timeout, so only a cancel can end the consent wait within the bound.
 fn authorization_code(unique: &str) -> String {
-    format!(
-        "OAuth2ClientId=client-{unique};\
-         OAuth2AuthorizationEndpoint=https://authorize-{unique}.invalid/authorize;\
-         OAuth2TokenEndpoint=https://token-{unique}.invalid/token;\
-         OAuth2Scope=scope-{unique};\
-         OAuth2HttpTimeoutMs=2000;\
-         OAuth2InteractiveTimeoutMs=30000"
-    )
+    format!("OAuth2ClientSecret=client-secret-{unique}")
+}
+
+/// The sidecar provider for the authorization-code flow with a long
+/// interactive bound.
+fn install_provider(config: &SidecarConfig, unique: &str) {
+    config.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_AUTHORIZATION_ENDPOINT",
+        &format!("https://authorize-{unique}.invalid/authorize"),
+    );
+    config.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_ENDPOINT",
+        &format!("https://token-{unique}.invalid/token"),
+    );
+    config.set_env("MOCK_SIDECAR_AUTH_OAUTH2_SCOPE", &format!("scope-{unique}"));
+    config.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_CLIENT_ID",
+        &format!("client-{unique}"),
+    );
+    config.set_env("MOCK_SIDECAR_AUTH_OAUTH2_HTTP_TIMEOUT_MS", "2000");
+    config.set_env("MOCK_SIDECAR_AUTH_OAUTH2_INTERACTIVE_TIMEOUT_MS", "30000");
 }
 
 /// `SQLDriverConnect` with `SQL_DRIVER_COMPLETE`; a prompting mode needs a
@@ -512,6 +525,7 @@ fn connection_cancel_before_connect_request_never_sends_connect() {
     let _seams = begin_browser_seam();
     let config = mock();
     config.set_mode("auth-both");
+    install_provider(&config, "a-cancel");
     let browser = install_scripted_browser(ScriptedBrowser::silent());
 
     let driver = LibraryDriver::default();
