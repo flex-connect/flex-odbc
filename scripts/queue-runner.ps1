@@ -1009,10 +1009,15 @@ function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip,
     if (-not $ChangedPaths -or $ChangedPaths.Count -eq 0) { return 'the fix changed no files' }
     # The gate result is verified by the runner on the committed tip, not
     # trusted from the child.
-    $forbidden = @('.claude/', 'test-data/expected/', 'docs/test-specs/', 'proto/', '.github/workflows/')
+    $forbidden = @('.claude/', 'test-data/expected/', 'docs/test-specs/', 'proto/')
+    $allowedWorkflow = '.github/workflows/ci.yml'
     $taskTouches = @(Get-TaskTouches $Task)
     foreach ($path in @($ChangedPaths)) {
         $normalized = ([string]$path).Trim() -replace '\\', '/'
+        if ($normalized.StartsWith('.github/workflows/', [StringComparison]::OrdinalIgnoreCase) -and
+            $normalized -ne $allowedWorkflow) {
+            return ('fix touches a forbidden path: {0}' -f $path)
+        }
         foreach ($prefix in $forbidden) {
             if ($normalized -eq $prefix.TrimEnd('/') -or $normalized.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
                 return ('fix touches a forbidden path: {0}' -f $path)
@@ -7214,6 +7219,8 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $false $true) -like '*not clean*') 'triage-fix-gate' 'a dirty tree is refused'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true $false $true) -like '*does not descend*') 'triage-fix-gate' 'a rewritten history is refused'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true $true $false) -like '*not on the task branch*') 'triage-fix-gate' 'a commit on another branch is refused'
+    Assert-TlEqual (Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('.github/workflows/ci.yml') $true $true) '' 'triage-fix-gate' 'a ci.yml fix is allowed'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('.github/workflows/codeql.yml') $true $true) -like 'fix touches a forbidden path*') 'triage-fix-gate' 'another workflow fix is refused'
     Write-Host 'PASS triage-fix-gate'
 
     # --- identical-delivery-guard ------------------------------------------
