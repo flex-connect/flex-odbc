@@ -130,11 +130,15 @@ enum AllowedAce {
 /// Walk every ACE of `dacl`, refusing write grants to unaccepted principals
 /// and failing closed on any ACL that cannot be fully interpreted.
 fn walk_dacl(dacl: *const ACL, current_user: &[u8], owner: PSID) -> Result<(), &'static str> {
-    // SAFETY: `dacl` points at a live ACL header.
-    let (ace_count, acl_size) = unsafe { ((*dacl).AceCount as u32, (*dacl).AclSize as usize) };
+    // SAFETY: `dacl` is null or points at a live ACL header.
+    let Some(dacl) = (unsafe { dacl.as_ref() }) else {
+        return Err(UNVERIFIABLE);
+    };
+    let (ace_count, acl_size) = (dacl.AceCount as u32, dacl.AclSize as usize);
     if ace_count > MAX_ACES || acl_size < ACL_HEADER_SIZE {
         return Err(UNVERIFIABLE);
     }
+    let dacl = dacl as *const ACL;
     let acl_start = dacl as usize;
     let acl_end = acl_start.checked_add(acl_size).ok_or(UNVERIFIABLE)?;
     for index in 0..ace_count {
