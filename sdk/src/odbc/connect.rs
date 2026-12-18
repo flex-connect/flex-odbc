@@ -1041,6 +1041,7 @@ mod tests {
     struct Recorded {
         caps: Option<Caps>,
         auth_config: AuthConfigResponse,
+        auth_config_requests: usize,
         auths: Vec<Option<AuthMaterial>>,
         connection_strings: Vec<String>,
         hello_integrated: Vec<bool>,
@@ -1087,6 +1088,7 @@ mod tests {
                         })
                     }
                     Some(request::Body::AuthConfig(_)) => {
+                        state.auth_config_requests += 1;
                         response::Body::AuthConfig(state.auth_config.clone())
                     }
                     Some(request::Body::Connect(connect)) => {
@@ -1175,6 +1177,10 @@ mod tests {
 
         fn connect_count(&self) -> usize {
             self.state.lock().expect("state").connection_strings.len()
+        }
+
+        fn auth_config_count(&self) -> usize {
+            self.state.lock().expect("state").auth_config_requests
         }
 
         fn diagnostic(&self) -> String {
@@ -1533,6 +1539,45 @@ mod tests {
         );
         assert_eq!(family_fixture.connect_count(), 0, "no connect request");
         assert_eq!(acquire_fixture.connect_count(), 0, "no connect request");
+    }
+
+    #[test]
+    fn oauth2_requires_both_auth_capability_bits() {
+        for caps in [
+            Caps {
+                material: true,
+                config: false,
+                integrated: false,
+                certificate: false,
+            },
+            Caps {
+                material: false,
+                config: true,
+                integrated: false,
+                certificate: false,
+            },
+        ] {
+            for text in [
+                "OAuth2AccessToken=literal",
+                "OAuth2ClientSecret=secret",
+                "OAuth2RefreshToken=refresh",
+            ] {
+                let fixture = Fixture::new(caps, AuthConfigResponse::default());
+                let (return_code, _) = connect(&fixture.dbc, text, false);
+                assert_eq!(return_code, SQL_ERROR, "{text}");
+                assert!(
+                    fixture.diagnostic().starts_with("IM001"),
+                    "{text}: {}",
+                    fixture.diagnostic()
+                );
+                assert_eq!(fixture.connect_count(), 0, "{text}: no connect");
+                assert_eq!(
+                    fixture.auth_config_count(),
+                    0,
+                    "{text}: no auth_config is sent"
+                );
+            }
+        }
     }
 
     #[cfg(windows)]

@@ -570,28 +570,26 @@ fn parse_proxy(connection_string: &ConnectionString) -> Result<ProxyPolicy, Auth
     }
 
     let Some(authority) = strip_prefix_ignore_ascii_case(raw, "http://") else {
-        return Err(invalid_proxy(raw));
+        return Err(invalid_proxy());
     };
     if authority.is_empty()
         || authority
             .chars()
             .any(|character| matches!(character, '/' | '?' | '#' | '@'))
     {
-        return Err(invalid_proxy(raw));
+        return Err(invalid_proxy());
     }
 
     let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
-        let end = inner.find(']').ok_or_else(|| invalid_proxy(raw))?;
+        let end = inner.find(']').ok_or_else(invalid_proxy)?;
         let host = &inner[..end];
         let rest = &inner[end + 1..];
-        let port = rest.strip_prefix(':').ok_or_else(|| invalid_proxy(raw))?;
+        let port = rest.strip_prefix(':').ok_or_else(invalid_proxy)?;
         (host, port)
     } else {
-        let (host, port) = authority
-            .rsplit_once(':')
-            .ok_or_else(|| invalid_proxy(raw))?;
+        let (host, port) = authority.rsplit_once(':').ok_or_else(invalid_proxy)?;
         if host.contains(':') {
-            return Err(invalid_proxy(raw));
+            return Err(invalid_proxy());
         }
         (host, port)
     };
@@ -600,15 +598,15 @@ fn parse_proxy(connection_string: &ConnectionString) -> Result<ProxyPolicy, Auth
             .chars()
             .any(|character| character.is_whitespace() || character.is_control())
     {
-        return Err(invalid_proxy(raw));
+        return Err(invalid_proxy());
     }
     // Only ASCII digits form a port: `+80`, `-1`, and whitespace are defects.
     if !port.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(invalid_proxy(raw));
+        return Err(invalid_proxy());
     }
-    let port: u16 = port.parse().map_err(|_| invalid_proxy(raw))?;
+    let port: u16 = port.parse().map_err(|_| invalid_proxy())?;
     if port == 0 {
-        return Err(invalid_proxy(raw));
+        return Err(invalid_proxy());
     }
     Ok(ProxyPolicy::Explicit {
         host: host.to_owned(),
@@ -623,10 +621,8 @@ fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'
         .map(|_| &value[prefix.len()..])
 }
 
-fn invalid_proxy(raw: &str) -> AuthError {
-    AuthError::config(format!(
-        "OAuth2Proxy '{raw}' is invalid; expected 'system', 'none', or 'http://host:port'"
-    ))
+fn invalid_proxy() -> AuthError {
+    AuthError::config("OAuth2Proxy is invalid; expected 'system', 'none', or 'http://host:port'")
 }
 
 /// Validate the provider `redirect_uri`: `http` on a loopback host, no query
@@ -1529,7 +1525,28 @@ mod tests {
             let text = format!("OAuth2AccessToken=t;OAuth2Proxy={value}");
             let error = parse(&text).expect_err(value);
             assert_eq!(error.sql_state, "IM001", "{value}");
+            assert_eq!(
+                error.message,
+                "OAuth2Proxy is invalid; expected 'system', 'none', or 'http://host:port'",
+                "{value}"
+            );
         }
+
+        // A userinfo credential sentinel must never reach the diagnostic.
+        let sentinel = "http://user:credential-sentinel@proxy.example:80";
+        let error = parse(&format!("OAuth2AccessToken=t;OAuth2Proxy={sentinel}"))
+            .expect_err("userinfo is invalid");
+        assert_eq!(error.sql_state, "IM001");
+        assert!(
+            !error.message.contains("credential-sentinel"),
+            "the diagnostic leaked the userinfo credential: {}",
+            error.message
+        );
+        assert!(
+            !error.message.contains(sentinel),
+            "the diagnostic echoed the raw proxy value: {}",
+            error.message
+        );
     }
 
     #[test]
@@ -1545,6 +1562,11 @@ mod tests {
             let text = format!("OAuth2AccessToken=t;OAuth2Proxy={value}");
             let error = parse(&text).expect_err(value);
             assert_eq!(error.sql_state, "IM001", "{value}");
+            assert_eq!(
+                error.message,
+                "OAuth2Proxy is invalid; expected 'system', 'none', or 'http://host:port'",
+                "{value}"
+            );
         }
     }
 
@@ -1554,6 +1576,11 @@ mod tests {
             let text = format!("OAuth2AccessToken=t;OAuth2Proxy={value}");
             let error = parse(&text).expect_err(value);
             assert_eq!(error.sql_state, "IM001", "{value}");
+            assert_eq!(
+                error.message,
+                "OAuth2Proxy is invalid; expected 'system', 'none', or 'http://host:port'",
+                "{value}"
+            );
         }
     }
 

@@ -1258,22 +1258,22 @@ pub fn echo_connection_string(completed: &str) -> String {
 
 /// The endpoints a flow needs after discovery fills any absent value.
 #[derive(Debug)]
-struct Endpoints {
-    issuer: Option<String>,
-    authorization: Option<String>,
-    token: String,
-    device_authorization: Option<String>,
+pub(crate) struct Endpoints {
+    pub(crate) issuer: Option<String>,
+    pub(crate) authorization: Option<String>,
+    pub(crate) token: String,
+    pub(crate) device_authorization: Option<String>,
     /// Whether the token endpoint came from discovery rather than an explicit
     /// `OAuth2TokenEndpoint` (ADR 0009 decision 6).
-    token_discovered: bool,
+    pub(crate) token_discovered: bool,
     /// The discovery point the endpoints came from, for the one best-effort
     /// re-fetch after a token transport failure.
-    discovery: Option<discovery::DiscoveryPoint>,
+    pub(crate) discovery: Option<discovery::DiscoveryPoint>,
 }
 
 /// Resolve the token endpoint (and the flow's other endpoint), fetching OIDC
 /// discovery only when an endpoint is absent.
-fn resolve_endpoints(
+pub(crate) fn resolve_endpoints(
     config: &OAuth2Config,
     transport: &dyn HttpTransport,
 ) -> Result<Endpoints, AuthError> {
@@ -2511,6 +2511,51 @@ mod tests {
             infer_family(&cs("Authentication=ActiveDirectoryPassword")),
             Ok(Family::Anonymous)
         );
+    }
+
+    #[test]
+    fn sidecar_owned_oauth2_keys_are_im001_before_inference() {
+        const KEYS: [&str; 13] = [
+            "OAuth2Preset",
+            "OAuth2Flow",
+            "OAuth2ClientId",
+            "OAuth2ClientAuth",
+            "OAuth2DiscoveryUrl",
+            "OAuth2Issuer",
+            "OAuth2AuthorizationEndpoint",
+            "OAuth2TokenEndpoint",
+            "OAuth2DeviceAuthorizationEndpoint",
+            "OAuth2Scope",
+            "OAuth2RedirectUri",
+            "OAuth2HttpTimeoutMs",
+            "OAuth2InteractiveTimeoutMs",
+        ];
+        const SENTINEL: &str = "value-sentinel";
+        for key in KEYS {
+            for text in [
+                format!("{key}={SENTINEL}"),
+                format!("{key}="),
+                format!("{}={SENTINEL}", key.to_ascii_lowercase()),
+                format!("OAuth2AccessToken=t;{key}={SENTINEL}"),
+                format!("UID=u;PWD=p;{key}={SENTINEL}"),
+            ] {
+                let error = infer_family(&cs(&text)).expect_err(&text);
+                assert_eq!(error.sql_state, "IM001", "{text}");
+                assert!(error.message.contains(key), "{text}: {}", error.message);
+                assert!(
+                    error
+                        .message
+                        .contains("sidecar owns OAuth2 provider configuration"),
+                    "{text}: {}",
+                    error.message
+                );
+                assert!(
+                    !error.message.contains(SENTINEL),
+                    "{text}: the diagnostic must not echo the value: {}",
+                    error.message
+                );
+            }
+        }
     }
 
     #[test]
@@ -3975,6 +4020,139 @@ mod tests {
             let error = infer_family(&cs(key)).expect_err(key);
             assert_eq!(error.sql_state, "IM001", "{key}");
         }
+    }
+
+    #[test]
+    fn oauth2_selection_requires_a_provider_message() {
+        let reply = AuthConfigResponse {
+            success: true,
+            methods: vec![AuthMethod::Oauth2 as i32],
+            required: AuthMethod::Oauth2 as i32,
+            oauth2: None,
+            ..Default::default()
+        };
+        let error =
+            merge_selection(Family::OAuth2, &reply).expect_err("explicit OAuth2 without provider");
+        assert_eq!(error.sql_state, "IM001");
+        let error = merge_selection(Family::Anonymous, &reply)
+            .expect_err("required OAuth2 without provider");
+        assert_eq!(error.sql_state, "IM001");
+    }
+
+    #[test]
+    fn sidecar_provider_never_carries_a_secret() {
+        // The provider message has exactly these 14 public fields; constructing
+        // it without `..Default::default()` is a compile-time check that no
+        // client secret, refresh token, or access token field exists on it.
+        let provider = OAuth2Provider {
+            issuer: "https://issuer.example".to_owned(),
+            authorization_endpoint: "https://issuer.example/authorize".to_owned(),
+            token_endpoint: "https://issuer.example/token".to_owned(),
+            default_scope: "scope".to_owned(),
+            default_client_id: "public-client".to_owned(),
+            flows: vec![OAuth2Flow::Oauth2FlowAuthorizationCode as i32],
+            discovery_url: "https://issuer.example/.well-known/openid-configuration".to_owned(),
+            device_authorization_endpoint: "https://issuer.example/device".to_owned(),
+            token_response_fields: Some(OAuth2TokenResponseFields::default()),
+            default_flow: OAuth2Flow::Oauth2FlowAuthorizationCode as i32,
+            client_auth: OAuth2ClientAuth::Oauth2ClientAuthBasic as i32,
+            redirect_uri: "http://127.0.0.1:8080/callback".to_owned(),
+            http_timeout_ms: 1000,
+            interactive_timeout_ms: 2000,
+        };
+        let config =
+            OAuth2Config::from_provider(&provider, &cs("UID=user")).expect("provider config");
+        assert!(config.client_secret.is_none());
+        assert!(config.access_token.is_none());
+        assert!(config.refresh_token.is_none());
+        assert_eq!(config.client_id.as_deref(), Some("public-client"));
+
+        // The host-side keys remain the only source of the three secrets.
+        let host = OAuth2Config::from_provider(
+            &provider,
+            &cs("OAuth2ClientSecret=host-secret;OAuth2AccessToken=host-access;OAuth2RefreshToken=host-refresh"),
+        )
+        .expect("host secrets");
+        assert_eq!(
+            host.client_secret.as_ref().expect("secret").expose(),
+            "host-secret"
+        );
+        assert_eq!(
+            host.access_token.as_ref().expect("access").expose(),
+            "host-access"
+        );
+        assert_eq!(
+            host.refresh_token.as_ref().expect("refresh").expose(),
+            "host-refresh"
+        );
+    }
+
+    #[test]
+    fn sidecar_full_endpoints_mean_no_discovery() {
+        let authorization = OAuth2Provider {
+            authorization_endpoint: "https://sidecar.example/authorize".to_owned(),
+            token_endpoint: "https://sidecar.example/token".to_owned(),
+            default_client_id: "sidecar-client".to_owned(),
+            ..Default::default()
+        };
+        let config =
+            OAuth2Config::from_provider(&authorization, &cs("")).expect("authorization code");
+        let endpoints = resolve_endpoints(&config, &PanicTransport).expect("no discovery");
+        assert_eq!(
+            endpoints.authorization.as_deref(),
+            Some("https://sidecar.example/authorize")
+        );
+        assert_eq!(endpoints.token, "https://sidecar.example/token");
+        assert!(endpoints.discovery.is_none());
+
+        let device = OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowDeviceCode as i32,
+            device_authorization_endpoint: "https://sidecar.example/device".to_owned(),
+            token_endpoint: "https://sidecar.example/token".to_owned(),
+            default_client_id: "sidecar-client".to_owned(),
+            ..Default::default()
+        };
+        let config = OAuth2Config::from_provider(&device, &cs("")).expect("device code");
+        let endpoints = resolve_endpoints(&config, &PanicTransport).expect("no discovery");
+        assert_eq!(
+            endpoints.device_authorization.as_deref(),
+            Some("https://sidecar.example/device")
+        );
+        assert_eq!(endpoints.token, "https://sidecar.example/token");
+        assert!(endpoints.discovery.is_none());
+
+        let client_credentials = OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowClientCredentials as i32,
+            token_endpoint: "https://sidecar.example/token".to_owned(),
+            default_client_id: "sidecar-client".to_owned(),
+            ..Default::default()
+        };
+        let config = OAuth2Config::from_provider(&client_credentials, &cs("OAuth2ClientSecret=s"))
+            .expect("client credentials");
+        let endpoints = resolve_endpoints(&config, &PanicTransport).expect("no discovery");
+        assert_eq!(endpoints.token, "https://sidecar.example/token");
+        assert!(endpoints.discovery.is_none());
+    }
+
+    #[test]
+    fn malformed_reply_enum_is_hy000() {
+        let bad_methods = AuthConfigResponse {
+            success: true,
+            methods: vec![999],
+            ..Default::default()
+        };
+        let error = merge_selection(Family::Basic, &bad_methods).expect_err("out-of-enum methods");
+        assert_eq!(error.sql_state, "HY000");
+
+        let bad_required = AuthConfigResponse {
+            success: true,
+            methods: vec![AuthMethod::Basic as i32],
+            required: 999,
+            ..Default::default()
+        };
+        let error =
+            merge_selection(Family::Basic, &bad_required).expect_err("out-of-enum required");
+        assert_eq!(error.sql_state, "HY000");
     }
 
     #[test]

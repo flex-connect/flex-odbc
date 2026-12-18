@@ -810,3 +810,54 @@ fn non_https_device_authorization_endpoint_is_im001_end_to_end() {
     free_pair(env, dbc);
     drop(sidecar);
 }
+
+#[test]
+fn sidecar_owned_device_code_keys_are_im001_end_to_end() {
+    let _seams = begin();
+    let presenter = presenter();
+    let _clock = clock();
+    let _browser = browser();
+    let transport = transport(DeviceAuthorizationMode::Success, TokenMode::Success);
+    let sidecar = fixture("auth-record");
+    install_device_provider(&sidecar, "owned");
+
+    for (key, value) in [
+        ("OAuth2Flow", "device_code"),
+        (
+            "OAuth2DeviceAuthorizationEndpoint",
+            "https://device-owned.invalid/device",
+        ),
+        ("OAuth2Preset", "device_code"),
+        ("OAuth2DiscoveryUrl", "https://owned.invalid/device-config"),
+    ] {
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let text = format!("DSN=mock;{key}={value}");
+        assert_eq!(connect(dbc, SQL_DRIVER_COMPLETE, &text), SQL_ERROR, "{key}");
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", key);
+        let diagnostic = diagnostics(SQL_HANDLE_DBC, dbc);
+        assert!(diagnostic.contains(key), "{key}: {diagnostic}");
+        assert!(
+            diagnostic.contains("sidecar owns OAuth2 provider configuration"),
+            "{key}: {diagnostic}"
+        );
+        assert!(
+            !diagnostic.contains(value),
+            "{key}: the value must not be echoed: {diagnostic}"
+        );
+        free_pair(env, dbc);
+    }
+
+    assert!(
+        presenter.presented().is_empty(),
+        "the configuration is rejected before any prompt"
+    );
+    assert!(
+        transport.requests().is_empty(),
+        "the configuration is rejected before any request"
+    );
+    let report = sidecar.reported();
+    assert_eq!(count(&report, "request auth_config"), 0, "{report}");
+    assert_eq!(count(&report, "request connect"), 0, "{report}");
+    drop(sidecar);
+}

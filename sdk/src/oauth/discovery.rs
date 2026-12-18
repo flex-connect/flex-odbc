@@ -1389,6 +1389,99 @@ mod tests {
     }
 
     #[test]
+    fn device_code_discovery_url_fetches_the_exact_supplied_url() {
+        use crate::oauth::config::OAuth2Config;
+        use crate::setup_engine::dsn::ConnectionString;
+
+        let discovery_url = "https://discovery.example/device-config";
+        let provider = flex_odbc_proto::OAuth2Provider {
+            default_flow: flex_odbc_proto::OAuth2Flow::Oauth2FlowDeviceCode as i32,
+            issuer: "https://issuer.example".to_owned(),
+            discovery_url: discovery_url.to_owned(),
+            default_client_id: "device-client".to_owned(),
+            ..Default::default()
+        };
+        let config = OAuth2Config::from_provider(
+            &provider,
+            &ConnectionString::parse("").expect("connection string"),
+        )
+        .expect("device provider config");
+
+        let transport = FakeTransport::responding(
+            r#"{"issuer":"https://issuer.example","token_endpoint":"https://issuer.example/token","device_authorization_endpoint":"https://issuer.example/device"}"#,
+        );
+        let endpoints =
+            crate::odbc::auth::resolve_endpoints(&config, &transport).expect("device discovery");
+        assert_eq!(
+            transport.requests(),
+            vec![discovery_url.to_owned()],
+            "the exact provider discovery URL is fetched and wins over the provider issuer"
+        );
+        assert_eq!(
+            endpoints.device_authorization.as_deref(),
+            Some("https://issuer.example/device"),
+            "discovery supplies the device authorization endpoint"
+        );
+        assert_eq!(endpoints.token, "https://issuer.example/token");
+
+        // Complete provider endpoints satisfy the flow, so no discovery runs.
+        let complete = flex_odbc_proto::OAuth2Provider {
+            default_flow: flex_odbc_proto::OAuth2Flow::Oauth2FlowDeviceCode as i32,
+            issuer: "https://issuer.example".to_owned(),
+            discovery_url: discovery_url.to_owned(),
+            device_authorization_endpoint: "https://provider.example/device".to_owned(),
+            token_endpoint: "https://provider.example/token".to_owned(),
+            default_client_id: "device-client".to_owned(),
+            ..Default::default()
+        };
+        let config = OAuth2Config::from_provider(
+            &complete,
+            &ConnectionString::parse("").expect("connection string"),
+        )
+        .expect("complete device provider config");
+        let transport = FakeTransport::responding("{}");
+        let endpoints =
+            crate::odbc::auth::resolve_endpoints(&config, &transport).expect("complete endpoints");
+        assert!(
+            transport.requests().is_empty(),
+            "complete provider endpoints must not run discovery"
+        );
+        assert_eq!(
+            endpoints.device_authorization.as_deref(),
+            Some("https://provider.example/device")
+        );
+        assert_eq!(endpoints.token, "https://provider.example/token");
+        assert!(endpoints.discovery.is_none());
+    }
+
+    #[test]
+    fn device_code_non_https_discovery_url_is_im001() {
+        use crate::oauth::config::OAuth2Config;
+        use crate::setup_engine::dsn::ConnectionString;
+
+        let provider = flex_odbc_proto::OAuth2Provider {
+            default_flow: flex_odbc_proto::OAuth2Flow::Oauth2FlowDeviceCode as i32,
+            discovery_url: "http://issuer.example/device-config".to_owned(),
+            default_client_id: "device-client".to_owned(),
+            ..Default::default()
+        };
+        let error = OAuth2Config::from_provider(
+            &provider,
+            &ConnectionString::parse("").expect("connection string"),
+        )
+        .expect_err("non-https device discovery URL");
+        assert_eq!(error.sql_state, "IM001");
+
+        // The explicit connection-string key is sidecar-owned.
+        let error = crate::odbc::auth::infer_family(
+            &ConnectionString::parse("OAuth2DiscoveryUrl=https://issuer.example/device-config")
+                .expect("connection string"),
+        )
+        .expect_err("sidecar-owned discovery URL key");
+        assert_eq!(error.sql_state, "IM001");
+    }
+
+    #[test]
     fn sidecar_default_scope_is_the_full_space_delimited_string() {
         use crate::oauth::config::OAuth2Config;
         use crate::setup_engine::dsn::ConnectionString;

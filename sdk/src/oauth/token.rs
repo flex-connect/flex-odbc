@@ -622,6 +622,63 @@ mod tests {
         );
     }
 
+    #[test]
+    fn provider_http_timeout_bounds_the_request() {
+        use std::time::Instant;
+
+        use crate::oauth::http::{ScriptedTransport, TokenMode};
+
+        let provider = OAuth2Provider {
+            http_timeout_ms: 50,
+            ..client_credentials_provider()
+        };
+        let bounded = config(provider, "OAuth2ClientSecret=secret");
+        assert_eq!(bounded.http_timeout, Duration::from_millis(50));
+        let request =
+            client_credentials_request(&bounded, "https://issuer/token").expect("request");
+        let transport = ScriptedTransport::new().token(TokenMode::Stalled);
+        let started = Instant::now();
+        let error = exchange(
+            &transport,
+            &request,
+            bounded.http_timeout,
+            &TokenResponseFields::default(),
+            None,
+        )
+        .expect_err("the stalled request exceeds the provider timeout");
+        let elapsed = started.elapsed();
+        assert_eq!(error.sql_state, "08001");
+        assert!(
+            elapsed >= Duration::from_millis(50) && elapsed < Duration::from_secs(2),
+            "the request must be bounded by the provider timeout: {elapsed:?}"
+        );
+        let recorded = transport.token_requests();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].timeout, Duration::from_millis(50));
+
+        // Zero means the 30000 ms default.
+        let provider = OAuth2Provider {
+            http_timeout_ms: 0,
+            ..client_credentials_provider()
+        };
+        let defaulted = config(provider, "OAuth2ClientSecret=secret");
+        assert_eq!(defaulted.http_timeout, Duration::from_millis(30000));
+        let request =
+            client_credentials_request(&defaulted, "https://issuer/token").expect("request");
+        let transport = ScriptedTransport::new();
+        exchange(
+            &transport,
+            &request,
+            defaulted.http_timeout,
+            &TokenResponseFields::default(),
+            None,
+        )
+        .expect("successful token");
+        let recorded = transport.token_requests();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].timeout, Duration::from_millis(30000));
+    }
+
     struct FakeTransport {
         status: u16,
         body: String,
