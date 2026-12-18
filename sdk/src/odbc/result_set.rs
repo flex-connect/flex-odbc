@@ -943,7 +943,7 @@ impl ResultSet {
                         target_value,
                         buffer_length,
                         length_or_indicator,
-                        bytes,
+                        &bytes,
                         conversion.warning,
                         fresh,
                     )
@@ -1094,7 +1094,7 @@ impl ResultSet {
                         target_value,
                         buffer_length,
                         length_or_indicator,
-                        bookmark.to_le_bytes().to_vec(),
+                        &bookmark.to_le_bytes(),
                         None,
                         fresh,
                     )
@@ -1824,7 +1824,7 @@ unsafe fn write_binary(
     target_value: SQLPOINTER,
     buffer_length: SQLLEN,
     length_or_indicator: *mut SQLLEN,
-    bytes: Vec<u8>,
+    bytes: &[u8],
     warning: Option<&'static str>,
     fresh: bool,
 ) -> SQLRETURN {

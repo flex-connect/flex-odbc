@@ -1512,7 +1512,7 @@ fn convert(
     match input {
         // Binary C data is a byte string; each fixed target reads its SQL data
         // length from it.
-        InputValue::Binary(bytes) => Ok(Converted::plain(binary_cell(bytes, binding)?)),
+        InputValue::Binary(bytes) => Ok(Converted::plain(binary_cell(&bytes, binding)?)),
         // A `SQL_C_GUID` value is the structured 16-byte `SQLGUID`: it renders
         // the canonical text for a character target or the canonical bytes for
         // `SQL_GUID`.
@@ -1604,23 +1604,23 @@ fn guid_text_target(
 
 /// Convert a binary C value to the binding's SQL type family. The C to SQL:
 /// Binary table tests only the byte length against the target's SQL data length.
-fn binary_cell(bytes: Vec<u8>, binding: &ParameterBinding) -> Result<Cell, ConvertError> {
+fn binary_cell(bytes: &[u8], binding: &ParameterBinding) -> Result<Cell, ConvertError> {
     let kind = match target_family(binding.parameter_type) {
-        TargetFamily::Character => binary_text_target(&bytes, binding)?,
-        TargetFamily::Binary => binary_bytes_target(&bytes, binding)?,
+        TargetFamily::Character => binary_text_target(bytes, binding)?,
+        TargetFamily::Binary => binary_bytes_target(bytes, binding)?,
         TargetFamily::ExactNumeric => match binding.parameter_type {
             SQL_NUMERIC | SQL_DECIMAL => {
-                value::Kind::DecimalValue(binary_decimal(&bytes)?.to_wire())
+                value::Kind::DecimalValue(binary_decimal(bytes)?.to_wire())
             }
-            _ => value::Kind::Integer(binary_integer(&bytes, binding.parameter_type)?),
+            _ => value::Kind::Integer(binary_integer(bytes, binding.parameter_type)?),
         },
         TargetFamily::Approximate => {
-            value::Kind::DoubleValue(binary_double(&bytes, binding.parameter_type)?)
+            value::Kind::DoubleValue(binary_double(bytes, binding.parameter_type)?)
         }
-        TargetFamily::Bit => value::Kind::Bit(binary_bit(&bytes)?),
-        TargetFamily::Date => value::Kind::Date(binary_date(&bytes)?),
-        TargetFamily::Time => value::Kind::Time(binary_time(&bytes)?),
-        TargetFamily::Timestamp => value::Kind::Timestamp(binary_timestamp(&bytes)?),
+        TargetFamily::Bit => value::Kind::Bit(binary_bit(bytes)?),
+        TargetFamily::Date => value::Kind::Date(binary_date(bytes)?),
+        TargetFamily::Time => value::Kind::Time(binary_time(bytes)?),
+        TargetFamily::Timestamp => value::Kind::Timestamp(binary_timestamp(bytes)?),
         _ => {
             return Err(ConvertError::restricted(format!(
                 "binary data cannot bind to SQL type {}",
@@ -2016,7 +2016,9 @@ fn binary_integer(bytes: &[u8], sql_type: SQLSMALLINT) -> Result<i64, ConvertErr
         SQL_TINYINT => i64::from(bytes[0] as i8),
         SQL_SMALLINT => i64::from(i16::from_le_bytes([bytes[0], bytes[1]])),
         SQL_INTEGER => i64::from(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
-        SQL_BIGINT => i64::from_le_bytes(bytes.try_into().expect("8 checked bytes")),
+        SQL_BIGINT => i64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]),
         _ => {
             return Err(ConvertError::restricted(format!(
                 "binary data cannot bind to SQL type {sql_type}"
@@ -2028,10 +2030,10 @@ fn binary_integer(bytes: &[u8], sql_type: SQLSMALLINT) -> Result<i64, ConvertErr
 fn binary_double(bytes: &[u8], sql_type: SQLSMALLINT) -> Result<f64, ConvertError> {
     require_binary_length(bytes, sql_type)?;
     Ok(match sql_type {
-        SQL_REAL => f64::from(f32::from_le_bytes(
-            bytes.try_into().expect("4 checked bytes"),
-        )),
-        SQL_FLOAT | SQL_DOUBLE => f64::from_le_bytes(bytes.try_into().expect("8 checked bytes")),
+        SQL_REAL => f64::from(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+        SQL_FLOAT | SQL_DOUBLE => f64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]),
         _ => {
             return Err(ConvertError::restricted(format!(
                 "binary data cannot bind to SQL type {sql_type}"
@@ -3314,7 +3316,7 @@ pub unsafe fn write_output_parameters(
                         binding.value,
                         binding.buffer_length,
                         indicator,
-                        encode_ansi(&text),
+                        &encode_ansi(&text),
                         1,
                     )
                 }
@@ -3330,7 +3332,7 @@ pub unsafe fn write_output_parameters(
                         binding.value,
                         binding.buffer_length,
                         indicator,
-                        bytes,
+                        &bytes,
                         2,
                     )
                 }
@@ -3392,7 +3394,7 @@ unsafe fn write_character_output(
     target: usize,
     buffer_length: SQLLEN,
     indicator: *mut SQLLEN,
-    encoded: Vec<u8>,
+    encoded: &[u8],
     unit: usize,
 ) -> bool {
     let length = usize::try_from(buffer_length.max(0)).unwrap_or(0);
@@ -3403,7 +3405,7 @@ unsafe fn write_character_output(
     };
     let capacity_bytes = capacity_units * unit;
     let mut copied = if unit == 1 {
-        super::text::ansi_part_boundary(&encoded, 0, capacity_bytes, is_ansi_lead_byte)
+        super::text::ansi_part_boundary(encoded, 0, capacity_bytes, is_ansi_lead_byte)
     } else {
         capacity_bytes.min(encoded.len())
     };

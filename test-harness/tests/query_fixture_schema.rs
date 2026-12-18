@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::panic)]
+
 //! Red contract tests for the query-fixture schema v2 and the NULL-aware
 //! comparator.
 //!

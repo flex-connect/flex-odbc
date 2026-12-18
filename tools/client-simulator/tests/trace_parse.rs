@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used)]
+
 //! Fixture-building tests over a synthetic interleaved trace.
 
 use client_simulator::fixture::{self, CUSTOMERS_SAMPLE_SQL, Fixture, ORDERS_SAMPLE_SQL};
@@ -905,6 +909,6 @@ fn extract_accepts_explicit_session_thread_ids() {
         [CATALOG, CATALOG_SECOND].into_iter().collect();
     assert_eq!(threads, expected, "explicit thread ids were not selected");
 
-    let _ = std::fs::remove_file(&log);
-    let _ = std::fs::remove_file(&out);
+    drop(std::fs::remove_file(&log));
+    drop(std::fs::remove_file(&out));
 }

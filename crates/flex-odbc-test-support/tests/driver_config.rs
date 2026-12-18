@@ -49,7 +49,9 @@ fn open_key(path: &str) -> Result<Key, WIN32_ERROR> {
 }
 
 fn read_string(fixture: &DriverConfigFixture, name: &str) -> Option<String> {
-    let key = open_key(&format!(r"{}\{}", fixture.base(), DRIVER_NAME)).expect("driver key");
+    let Ok(key) = open_key(&format!(r"{}\{}", fixture.base(), DRIVER_NAME)) else {
+        return None;
+    };
     let name = wide(name);
     let mut kind = 0u32;
     let mut size = 0u32;
@@ -91,7 +93,9 @@ fn read_string(fixture: &DriverConfigFixture, name: &str) -> Option<String> {
 }
 
 fn read_u32(fixture: &DriverConfigFixture, name: &str) -> Option<u32> {
-    let key = open_key(&format!(r"{}\{}", fixture.base(), DRIVER_NAME)).expect("driver key");
+    let Ok(key) = open_key(&format!(r"{}\{}", fixture.base(), DRIVER_NAME)) else {
+        return None;
+    };
     let name = wide(name);
     let mut kind = 0u32;
     let mut size = 0u32;

@@ -158,7 +158,7 @@ impl BoundServer {
             }
         }
 
-        let _ = shutdown_tx.send(true);
+        shutdown_tx.send(true).unwrap_or(());
         while tasks.join_next().await.is_some() {}
         Ok(())
     }
@@ -232,9 +232,9 @@ async fn serve_connection(
         .map_err(|error| error.to_string());
 
     idle.abort();
-    let _ = idle.await;
+    drop(idle.await);
     let final_cleanup = Arc::clone(&cleanup);
-    let _ = tokio::task::spawn_blocking(move || final_cleanup.run()).await;
+    drop(tokio::task::spawn_blocking(move || final_cleanup.run()).await);
     if let Err(error) = result {
         eprintln!("flex-odbc-server: connection ended: {error}");
     }
@@ -253,7 +253,7 @@ impl ConnectionCleanup {
         if self.done.swap(true, Ordering::AcqRel) {
             return;
         }
-        let _ = self.close.send(true);
+        self.close.send(true).unwrap_or(());
         self.slot.close_once();
     }
 }
@@ -271,7 +271,7 @@ impl Drop for TrackedStream {
         // session's close and the live-count decrement) runs on a blocking
         // task after the generated server returns, so dropping this stream on
         // an async worker never takes the handler mutex.
-        let _ = self.cleanup.close.send(true);
+        self.cleanup.close.send(true).unwrap_or(());
     }
 }
 
@@ -347,7 +347,7 @@ async fn idle_watch(
         let idle = slot.time_since_activity();
         if idle >= limit {
             if slot.begin_idle_close(timeout, connected_timeout) {
-                let _ = cleanup.close.send(true);
+                cleanup.close.send(true).unwrap_or(());
                 return;
             }
             // A call is in flight or the slot is already closing; wait for the

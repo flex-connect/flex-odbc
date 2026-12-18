@@ -159,7 +159,7 @@ impl SidecarService {
         tokio::task::spawn_blocking(move || {
             let outcome = slot.run_call(request, token);
             drop(guard);
-            let _ = result_tx.send(outcome);
+            drop(result_tx.send(outcome));
         });
 
         let deadline = (!self.config.call_timeout.is_zero()).then_some(self.config.call_timeout);
@@ -400,9 +400,9 @@ mod tests {
     impl SessionHandler for GatedHandler {
         fn call(&mut self, request: Request, _token: CancelToken) -> SessionReply {
             if let Some(started) = self.started.take() {
-                let _ = started.send(());
+                started.send(()).unwrap_or(());
             }
-            let _ = self.release.recv();
+            self.release.recv().unwrap_or(());
             SessionReply {
                 response: Response {
                     protocol_version: PROTOCOL_VERSION,

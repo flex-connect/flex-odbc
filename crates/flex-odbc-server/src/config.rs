@@ -81,6 +81,7 @@ impl Drop for TlsIdentity {
 pub struct AuthToken(String);
 
 impl AuthToken {
+    /// Wrap a raw bearer token.
     pub fn new(token: impl Into<String>) -> Self {
         Self(token.into())
     }
@@ -200,6 +201,7 @@ impl Drop for AuthToken {
 pub struct ServerConfig {
     /// The address to bind. A port of 0 asks the OS for an ephemeral port.
     pub bind: std::net::SocketAddr,
+    /// The server certificate, private key, and optional client CA.
     pub tls: TlsIdentity,
     /// When set, every call must carry `authorization: Bearer <token>`.
     pub token: Option<AuthToken>,
@@ -280,8 +282,10 @@ impl fmt::Debug for ServerConfig {
 /// secret.
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
+    /// A configuration value is missing or invalid.
     #[error("gRPC server configuration error: {0}")]
     Config(String),
+    /// The listener or a socket operation failed.
     #[error("gRPC server I/O error: {0}")]
     Io(#[from] std::io::Error),
 }

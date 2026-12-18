@@ -56,7 +56,7 @@ pub fn run_coverage(
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(Failure::coverage("wide entrypoint coverage", failures))
+        Err(Failure::coverage("wide entrypoint coverage", &failures))
     }
 }
 
@@ -109,7 +109,7 @@ fn connect_checks(manager: &DriverManager, env: SQLHANDLE, dsn: &str) -> Result<
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(Failure::coverage("SQLDriverConnectW coverage", failures))
+        Err(Failure::coverage("SQLDriverConnectW coverage", &failures))
     }
 }
 

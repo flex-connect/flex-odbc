@@ -33,7 +33,7 @@ pub(super) fn guard_value<T>(fallback: T, body: impl FnOnce() -> T) -> T {
 /// Panic firewall for a non-ODBC export that returns nothing.
 #[cfg(feature = "test-trust-roots")]
 pub(super) fn guard_unit(body: impl FnOnce()) {
-    let _ = catch_unwind(AssertUnwindSafe(body));
+    drop(catch_unwind(AssertUnwindSafe(body)));
 }
 
 /// Panic firewall that also records a diagnostic on the handle the caller used.
@@ -215,7 +215,7 @@ pub(super) fn request_attribute(
 /// Map an attribute error onto `SQL_ERROR` and its diagnostic.
 pub(super) fn set_attribute_error(
     diags: &DiagSink,
-    error: crate::odbc::attributes::AttributeError,
+    error: &crate::odbc::attributes::AttributeError,
 ) -> SQLRETURN {
     diags.set(error.sql_state(), 0, error.message());
     SQL_ERROR

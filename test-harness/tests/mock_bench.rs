@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used)]
+
 //! SDK conformance: the mock's `MOCK_SIDECAR_MODE=bench` and `bench-floor`.
 //!
 //! `bench` serves a prebuilt result and page from a process cache while `ok`

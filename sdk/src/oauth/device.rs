@@ -206,7 +206,7 @@ pub(crate) fn poll(
     transport: &dyn HttpTransport,
     token_endpoint: &str,
     authorization: &DeviceAuthorization,
-    runner: DeviceRunner<'_>,
+    runner: &DeviceRunner<'_>,
 ) -> Result<AccessToken, AuthError> {
     let prompt = DeviceCodePrompt {
         user_code: authorization.user_code.clone(),
@@ -218,7 +218,7 @@ pub(crate) fn poll(
     if let Some(complete) = &prompt.verification_uri_complete {
         // The message box already shows the base URI and code, so a failed
         // launch is not fatal (ADR 0009 decision 7).
-        let _ = runner.browser.launch(complete.expose());
+        drop(runner.browser.launch(complete.expose()));
     }
 
     // Production starts its clock here, after the device authorization
@@ -768,7 +768,7 @@ mod tests {
             now,
             None,
             allow_interactive,
-            crate::odbc::auth::AcquisitionSeams {
+            &crate::odbc::auth::AcquisitionSeams {
                 interactive: None,
                 device: Some(seams),
                 cancel: None,
@@ -926,7 +926,7 @@ mod tests {
             &transport,
             "https://token.example/token",
             &authorization,
-            runner(&presenter, &clock, &browser),
+            &runner(&presenter, &clock, &browser),
         )
         .expect_err("a redirect to the device token poll is a protocol error");
         assert_eq!(error.sql_state, "HY000");
@@ -952,7 +952,7 @@ mod tests {
             &transport,
             "https://token.example/token",
             &authorization,
-            runner(&presenter, &clock, &browser),
+            &runner(&presenter, &clock, &browser),
         )
         .expect("token");
 
@@ -984,7 +984,7 @@ mod tests {
             &transport,
             "https://token.example/token",
             &authorization,
-            runner(&presenter, &clock, &browser),
+            &runner(&presenter, &clock, &browser),
         )
         .expect("token");
         assert_eq!(
@@ -1011,7 +1011,7 @@ mod tests {
             &transport,
             "https://token.example/token",
             &authorization,
-            runner(&presenter, &clock, &browser),
+            &runner(&presenter, &clock, &browser),
         )
         .expect("token");
         assert_eq!(
@@ -1039,7 +1039,7 @@ mod tests {
             &transport,
             "https://token.example/token",
             &authorization,
-            runner(&presenter, &clock, &browser),
+            &runner(&presenter, &clock, &browser),
         )
         .expect("token");
         assert_eq!(
@@ -1068,7 +1068,7 @@ mod tests {
             &transport,
             "https://token.example/token",
             &authorization,
-            runner(&presenter, &clock, &browser),
+            &runner(&presenter, &clock, &browser),
         )
         .expect_err("access denied");
         assert_eq!(error.sql_state, "28000");
@@ -1090,7 +1090,7 @@ mod tests {
             &transport,
             "https://token.example/token",
             &authorization,
-            runner(&presenter, &clock, &browser),
+            &runner(&presenter, &clock, &browser),
         )
         .expect_err("expired_token");
         assert_eq!(error.sql_state, "28000");
@@ -1126,7 +1126,7 @@ mod tests {
             &transport,
             "https://token.example/token",
             &authorization,
-            runner(&presenter, &clock, &browser),
+            &runner(&presenter, &clock, &browser),
         )
         .expect_err("expired");
         assert_eq!(error.sql_state, "28000");
@@ -1155,7 +1155,7 @@ mod tests {
             &transport,
             "https://token.example/token",
             &authorization,
-            runner(&presenter, &clock, &browser),
+            &runner(&presenter, &clock, &browser),
         )
         .expect_err("interactive timeout");
         assert_eq!(error.sql_state, "HY008");
@@ -1183,7 +1183,7 @@ mod tests {
                 &transport,
                 "https://token.example/token",
                 &authorization,
-                runner(&presenter, &clock, &browser),
+                &runner(&presenter, &clock, &browser),
             )
             .expect_err("malformed token");
             assert_eq!(error.sql_state, "HY000", "{mode:?}");

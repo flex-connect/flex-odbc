@@ -59,7 +59,7 @@ use crate::odbc::handles::TEARDOWN_TIMEOUT;
 /// (ADR 0009 decision 6).
 fn handle_statement_operation(
     stmt: &handles::Statement,
-    operation: flex_odbc_proto::OperationResponse,
+    operation: &flex_odbc_proto::OperationResponse,
 ) -> SQLRETURN {
     if !operation.success && operation.sql_state == crate::odbc::auth::STATE_AUTHORIZATION {
         if let Some(connection) = handles::get_dbc(stmt.connection) {
@@ -257,7 +257,7 @@ fn release_cursor(
             }
             return_code
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -489,7 +489,7 @@ fn exec_direct(
         stmt,
         statement_id,
         query,
-        bindings,
+        &bindings,
         values.parameters,
         values.warning,
     )
@@ -501,7 +501,7 @@ fn run_exec_direct(
     stmt: &handles::Statement,
     statement_id: usize,
     query: String,
-    bindings: Vec<(usize, ParameterBinding)>,
+    bindings: &[(usize, ParameterBinding)],
     parameters: Vec<flex_odbc_proto::Parameter>,
     parameter_warning: Option<&'static str>,
 ) -> SQLRETURN {
@@ -598,7 +598,7 @@ fn run_exec_direct(
             // caller's until the statement is freed or rebound, and the
             // FFI adapter holds the statement for this write.
             let output_warning = match unsafe {
-                parameter::write_output_parameters(&bindings, &operation.output_parameters)
+                parameter::write_output_parameters(bindings, &operation.output_parameters)
             } {
                 Ok(warning) => warning,
                 Err(error) => {
@@ -631,7 +631,7 @@ fn run_exec_direct(
                 stmt.diags.record_return(SQL_NO_DATA);
                 return SQL_NO_DATA;
             }
-            handle_statement_operation(stmt, operation)
+            handle_statement_operation(stmt, &operation)
         }
         Ok(_) => {
             stmt.diags.set(
@@ -865,7 +865,7 @@ fn prepare(
             stmt.mark_prepared(query, result.columns);
             return_code
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -1226,7 +1226,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             &dbc,
             &stmt,
             stmt_id,
-            bindings,
+            &bindings,
             values.parameters,
             values.warning,
         )
@@ -1238,7 +1238,7 @@ fn run_execute(
     dbc: &handles::Connection,
     stmt: &handles::Statement,
     statement_id: usize,
-    bindings: Vec<(usize, ParameterBinding)>,
+    bindings: &[(usize, ParameterBinding)],
     parameters: Vec<flex_odbc_proto::Parameter>,
     parameter_warning: Option<&'static str>,
 ) -> SQLRETURN {
@@ -1329,7 +1329,7 @@ fn run_execute(
             // rebound, and the FFI adapter holds the statement for this
             // write.
             let output_warning = match unsafe {
-                parameter::write_output_parameters(&bindings, &operation.output_parameters)
+                parameter::write_output_parameters(bindings, &operation.output_parameters)
             } {
                 Ok(warning) => warning,
                 Err(error) => {
@@ -1360,7 +1360,7 @@ fn run_execute(
             stmt.diags.record_return(SQL_NO_DATA);
             SQL_NO_DATA
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -1444,7 +1444,7 @@ pub unsafe extern "system" fn SQLParamData(
                 unsafe { *value_ptr_ptr = token as SQLPOINTER };
                 SQL_NEED_DATA
             }
-            Some(Err(state)) => finish_data_at_execution(&dbc, &stmt, stmt_id, state),
+            Some(Err(state)) => finish_data_at_execution(&dbc, &stmt, stmt_id, &state),
         }
     })
 }
@@ -1455,7 +1455,7 @@ fn finish_data_at_execution(
     dbc: &handles::Connection,
     stmt: &handles::Statement,
     statement_id: usize,
-    state: handles::DataAtExecutionState,
+    state: &handles::DataAtExecutionState,
 ) -> SQLRETURN {
     let assembled = state.assembled_values();
     let env = handles::get_env(dbc.env);
@@ -1504,13 +1504,13 @@ fn finish_data_at_execution(
             return SQL_ERROR;
         }
     };
-    let bindings = state.bindings.clone();
-    match state.target {
+    let bindings = &state.bindings;
+    match &state.target {
         handles::DataAtExecutionTarget::Direct(query) => run_exec_direct(
             dbc,
             stmt,
             statement_id,
-            query,
+            query.clone(),
             bindings,
             values.parameters,
             values.warning,
@@ -1858,7 +1858,7 @@ fn more_results(
             stmt.diags.record_return(SQL_NO_DATA);
             SQL_NO_DATA
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -3143,7 +3143,7 @@ unsafe fn set_pos(
         Ok(response::Body::Operation(operation)) => {
             // SAFETY: the status array is the application's contract.
             unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
-            handle_statement_operation(&stmt, operation)
+            handle_statement_operation(&stmt, &operation)
         }
         Ok(_) => {
             // SAFETY: the status array is the application's contract.
@@ -3397,7 +3397,7 @@ unsafe fn fetch_forward_only(
                 }
             }
             Ok(response::Body::Operation(operation)) => {
-                return handle_statement_operation(stmt, operation);
+                return handle_statement_operation(stmt, &operation);
             }
             Ok(_) => {
                 stmt.diags.set(
@@ -3956,7 +3956,7 @@ unsafe fn fetch_static(
                     }
                 }
                 Ok(response::Body::Operation(operation)) => {
-                    return handle_statement_operation(stmt, operation);
+                    return handle_statement_operation(stmt, &operation);
                 }
                 Ok(_) => {
                     stmt.diags.set(
@@ -5124,7 +5124,7 @@ unsafe fn tables(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_tables")
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -5335,7 +5335,7 @@ unsafe fn columns(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_columns")
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -5584,7 +5584,7 @@ unsafe fn primary_keys(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_primary_keys")
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -5812,7 +5812,7 @@ unsafe fn statistics(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_statistics")
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -6067,7 +6067,7 @@ unsafe fn special_columns(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_special_columns")
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -6305,7 +6305,7 @@ unsafe fn foreign_keys(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_foreign_keys")
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -6533,7 +6533,7 @@ unsafe fn procedures(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_procedures")
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -6747,7 +6747,7 @@ unsafe fn table_privileges(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_table_privileges")
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -6989,7 +6989,7 @@ unsafe fn column_privileges(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_column_privileges")
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -7215,7 +7215,7 @@ unsafe fn procedure_columns(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_procedure_columns")
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -8037,7 +8037,7 @@ unsafe fn set_stmt_attr(
                     stmt.diags.push("01S02", 0, message);
                     SQL_SUCCESS_WITH_INFO
                 }
-                Err(error) => set_attribute_error(&stmt.diags, error),
+                Err(error) => set_attribute_error(&stmt.diags, &error),
             };
         }
         SQL_ATTR_ROW_BIND_OFFSET_PTR => {
@@ -8047,7 +8047,7 @@ unsafe fn set_stmt_attr(
         SQL_ATTR_ROW_ARRAY_SIZE | SQL_ROWSET_SIZE => {
             return match attributes::set_row_array_size(&ard, value_pointer as isize) {
                 Ok(_) => SQL_SUCCESS,
-                Err(error) => set_attribute_error(&stmt.diags, error),
+                Err(error) => set_attribute_error(&stmt.diags, &error),
             };
         }
         SQL_ATTR_ROW_STATUS_PTR => {
@@ -8100,7 +8100,7 @@ unsafe fn set_stmt_attr(
             stmt.diags.push("01S02", 0, message);
             SQL_SUCCESS_WITH_INFO
         }
-        Err(error) => set_attribute_error(&stmt.diags, error),
+        Err(error) => set_attribute_error(&stmt.diags, &error),
     }
 }
 
@@ -8210,7 +8210,7 @@ unsafe fn get_stmt_attr(
     } else if attributes::StatementAttributes::owns(attribute) {
         match stmt.attributes.get(attribute) {
             Ok(value) => value,
-            Err(error) => return set_attribute_error(&stmt.diags, error),
+            Err(error) => return set_attribute_error(&stmt.diags, &error),
         }
     } else {
         let Some(env) = handles::get_env(dbc.env) else {

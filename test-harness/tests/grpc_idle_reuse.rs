@@ -231,7 +231,9 @@ fn in_flight_request_prevents_the_idle_close() {
         let mut block = block;
         scope.spawn(move || {
             let stmt = stmt_addr as SQLHANDLE;
-            let _ = result_tx.send(exec_query(driver_ref, stmt, "select 1"));
+            result_tx
+                .send(exec_query(driver_ref, stmt, "select 1"))
+                .unwrap_or(());
         });
 
         block.wait_started();

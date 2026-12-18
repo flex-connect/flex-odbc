@@ -216,12 +216,12 @@ fn drive_dribble(parameters: &AuthorizationParameters) {
         let Ok(mut stream) = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) else {
             return;
         };
-        let _ = stream.set_write_timeout(Some(CALLBACK_IO_TIMEOUT));
+        drop(stream.set_write_timeout(Some(CALLBACK_IO_TIMEOUT)));
         for _ in 0..DRIBBLE_BYTES {
             if stream.write_all(b"X").is_err() {
                 return;
             }
-            let _ = stream.flush();
+            drop(stream.flush());
             thread::sleep(DRIBBLE_INTERVAL);
         }
     });
@@ -237,8 +237,8 @@ fn drive_callback(
     let mut stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).map_err(|_| {
         AuthError::protocol("the scripted browser could not reach the OAuth2 loopback listener")
     })?;
-    let _ = stream.set_read_timeout(Some(CALLBACK_IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(CALLBACK_IO_TIMEOUT));
+    drop(stream.set_read_timeout(Some(CALLBACK_IO_TIMEOUT)));
+    drop(stream.set_write_timeout(Some(CALLBACK_IO_TIMEOUT)));
 
     let state = state.unwrap_or(&parameters.state);
     let query = match error {

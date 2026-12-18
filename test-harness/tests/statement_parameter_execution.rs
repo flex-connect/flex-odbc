@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used)]
+
 //! SDK conformance: input parameters sent with `SQLExecDirect` / `SQLExecute`.
 //!
 //! The host reads the APD at execution, converts each C value to the binding's

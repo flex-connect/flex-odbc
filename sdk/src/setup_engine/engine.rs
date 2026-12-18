@@ -380,7 +380,8 @@ impl SetupEngine {
 
         let bytes = read_bounded(&path)?;
         let schema = schema::Schema::parse_bytes(&bytes)?;
-        let text = std::str::from_utf8(&bytes).expect("schema bytes validated as UTF-8");
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|error| EngineError::Schema(schema::SchemaError::Encoding(error)))?;
         let schema_json = serde_json::from_str(text)
             .map_err(|error| EngineError::Schema(schema::SchemaError::Json(error)))?;
 
@@ -666,14 +667,14 @@ impl SetupEngine {
                         dsn: requested.to_owned(),
                     });
                 };
-                entry_values(entry)
+                entry_values(&entry)
             }
             Mode::ConnectPrompt => {
                 if requested.is_empty() {
                     BTreeMap::new()
                 } else {
                     ini.read_dsn(requested)?
-                        .map(entry_values)
+                        .map(|entry| entry_values(&entry))
                         .unwrap_or_default()
                 }
             }
@@ -687,22 +688,22 @@ impl SetupEngine {
         let diagnostics;
 
         if let Some(provider) = self.provider.as_ref() {
-            let mut values = prefilled.clone();
+            let mut values = prefilled;
             let mut retry: Option<provider::SetupRetry> = None;
             let mut enumeration: Option<provider::EnumerationResult> = None;
             let mut round_trips = 0usize;
             loop {
-                let mut request = self
-                    .provider_request(
-                        mode,
-                        options.dsn.as_deref(),
-                        options.scope,
-                        options.hwnd.as_deref(),
-                        &values,
-                        retry.clone(),
-                        options.required_only,
-                    )
-                    .expect("a dialog mode always builds a provider request");
+                let Some(mut request) = self.provider_request(
+                    mode,
+                    options.dsn.as_deref(),
+                    options.scope,
+                    options.hwnd.as_deref(),
+                    &values,
+                    retry.clone(),
+                    options.required_only,
+                ) else {
+                    unreachable!("a dialog mode always builds a provider request");
+                };
                 request.enumeration = enumeration.clone();
                 let response = provider.invoke(&request)?;
 
@@ -756,15 +757,15 @@ impl SetupEngine {
                 retry = Some(provider_retry(&problems));
             }
         } else if let Some(dialog) = dialog.as_mut() {
-            let plan = self
-                .dialog_plan(
-                    mode,
-                    options.dsn.as_deref(),
-                    options.scope,
-                    &prefilled,
-                    options.required_only,
-                )
-                .expect("a dialog mode always builds a dialog plan");
+            let Some(plan) = self.dialog_plan(
+                mode,
+                options.dsn.as_deref(),
+                options.scope,
+                &prefilled,
+                options.required_only,
+            ) else {
+                unreachable!("a dialog mode always builds a dialog plan");
+            };
             match dialog.run(&plan) {
                 DialogOutcome::Cancel => return Ok(Outcome::Cancelled),
                 DialogOutcome::Submit {
@@ -1040,7 +1041,7 @@ fn provider_scope(scope: registry::Scope) -> provider::SetupScope {
     }
 }
 
-fn entry_values(entry: registry::DsnEntry) -> BTreeMap<String, String> {
+fn entry_values(entry: &registry::DsnEntry) -> BTreeMap<String, String> {
     entry
         .values()
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
@@ -1182,7 +1183,7 @@ mod tests {
 
     impl Drop for TestRoot {
         fn drop(&mut self) {
-            let _ = platform_registry::delete(platform_registry::Root::CurrentUser, &self.0);
+            platform_registry::delete(platform_registry::Root::CurrentUser, &self.0).unwrap_or(());
         }
     }
 

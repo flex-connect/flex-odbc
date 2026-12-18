@@ -1076,7 +1076,7 @@ mod tests {
             100,
             None,
             false,
-            crate::odbc::auth::AcquisitionSeams {
+            &crate::odbc::auth::AcquisitionSeams {
                 interactive: None,
                 device: None,
                 cancel: None,
@@ -1243,7 +1243,7 @@ mod tests {
 
         // Exactly 60 seconds is not reused; the stored refresh token drives the
         // refresh path.
-        let boundary = TokenCache::with_store(store.clone());
+        let boundary = TokenCache::with_store(store);
         let refreshed = boundary
             .acquire(
                 &key,
@@ -1298,7 +1298,7 @@ mod tests {
             "rotated"
         );
 
-        let third = TokenCache::with_store(store.clone());
+        let third = TokenCache::with_store(store);
         let reused = third
             .acquire(
                 &key,
@@ -1314,7 +1314,7 @@ mod tests {
     #[test]
     fn expired_entry_without_a_refresh_token_is_discarded() {
         let store = scripted();
-        let cache = TokenCache::with_store(store.clone());
+        let cache = TokenCache::with_store(store);
         let key = key();
         cache.insert(key, CacheEntry::test(10, None));
         let entry = cache
@@ -1497,7 +1497,7 @@ mod tests {
         );
 
         // A later load refreshes with the rotated token.
-        let restarted = TokenCache::with_store(store.clone());
+        let restarted = TokenCache::with_store(store);
         restarted
             .acquire(
                 &key,
@@ -1591,7 +1591,7 @@ mod tests {
             .expect("acquisition");
 
         store.fail(StoreOperation::Load);
-        let restarted = TokenCache::with_store(store.clone());
+        let restarted = TokenCache::with_store(store);
         let entry = restarted
             .acquire(
                 &key,

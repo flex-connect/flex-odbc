@@ -26,6 +26,13 @@
 //! transport still answers a cancelled call with `HY008` and discards the late
 //! reply.
 
+// Cargo rejects combining `[lints] workspace = true` with local
+// `[lints.rust]`/`[lints.clippy]` tables, so the server-only lints are
+// crate-level attributes.
+#![warn(missing_docs)]
+#![warn(clippy::fn_params_excessive_bools)]
+#![warn(clippy::wildcard_enum_match_arm)]
+
 mod authorization;
 mod config;
 mod launch_material;

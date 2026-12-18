@@ -15,7 +15,7 @@ pub const MAX_DSN_LENGTH: usize = 32;
 ///
 /// Keys keep the spelling of their first occurrence and are compared ASCII
 /// case-insensitively; values are case-sensitive.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConnectionString {
     entries: Vec<(String, String)>,
 }
@@ -87,10 +87,9 @@ impl ConnectionString {
                             break;
                         }
                     } else {
-                        let character = text[index..]
-                            .chars()
-                            .next()
-                            .expect("index is on a character boundary");
+                        let Some(character) = text[index..].chars().next() else {
+                            return Err(DsnError::UnterminatedBrace);
+                        };
                         decoded.push(character);
                         index += character.len_utf8();
                     }

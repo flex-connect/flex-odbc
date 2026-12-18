@@ -468,7 +468,7 @@ mod tests {
 
     impl Drop for TestRoot {
         fn drop(&mut self) {
-            let _ = registry::delete(Root::CurrentUser, &self.0);
+            registry::delete(Root::CurrentUser, &self.0).unwrap_or(());
         }
     }
 

@@ -34,6 +34,7 @@ struct Exports {
 
 static EXPORTS: LazyLock<Exports> = LazyLock::new(parse_exports);
 
+#[allow(clippy::expect_used)]
 fn parse_exports() -> Exports {
     let mut exports = Exports {
         all: Vec::new(),

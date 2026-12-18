@@ -136,6 +136,8 @@ impl LaunchMaterial {
     }
 
     /// Three 4-byte little-endian length-prefixed blocks: cert, key, token.
+    #[allow(clippy::expect_used)]
+    // The key is present until `discard_key` runs after the frame is written.
     pub(crate) fn frame(&self) -> Secret<Vec<u8>> {
         let key = self
             .key_pem
@@ -315,7 +317,7 @@ impl Entry {
         let weak = Arc::downgrade(self);
         match std::thread::Builder::new()
             .name("flex-odbc-launch-idle".to_owned())
-            .spawn(move || idle_loop(weak))
+            .spawn(move || idle_loop(&weak))
         {
             Ok(handle) => *lock(&self.idle_thread) = Some(handle),
             Err(error) => {
@@ -415,7 +417,7 @@ pub fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarError> {
         tried.push(port);
         let spawned = matches!(&ensured, Ensured::Spawned);
         let dial = plan.for_launch_dial(port, material.token().clone(), material.pin());
-        match entry.dial(&dial, ensured, deadline) {
+        match entry.dial(&dial, &ensured, deadline) {
             Ok(sidecar) => return Ok(sidecar),
             Err(DialFailure::ChildExited | DialFailure::PinMismatch) if spawned => {
                 attempts += 1;
@@ -485,6 +487,9 @@ impl Entry {
     /// `exclude` names the ports this acquire already tried; the draw also
     /// excludes the most recently stopped child's port, so a relaunch never
     /// reuses it.
+    #[allow(clippy::expect_used)]
+    // A running child always has its port and minted material; the state
+    // machine clears both when it records `Gone`.
     fn ensure_running(
         self: &Arc<Self>,
         exclude: &[u16],
@@ -585,7 +590,7 @@ impl Entry {
     fn dial(
         self: &Arc<Self>,
         plan: &GrpcClientPlan,
-        ensured: Ensured,
+        ensured: &Ensured,
         deadline: Option<Instant>,
     ) -> Result<Arc<Sidecar>, DialFailure> {
         loop {
@@ -849,7 +854,7 @@ pub fn release(key: &LaunchKey) {
 
 /// The per-entry idle thread: close every channel and stop the child when the
 /// grace period expires with no connected connection and no request in flight.
-fn idle_loop(entry: Weak<Entry>) {
+fn idle_loop(entry: &Weak<Entry>) {
     loop {
         let Some(entry) = entry.upgrade() else {
             return;
@@ -864,9 +869,10 @@ fn idle_loop(entry: Weak<Entry>) {
             state = entry.wait(state);
             continue;
         }
-        let deadline = state
-            .idle_deadline
-            .expect("the idle deadline was checked above");
+        let Some(deadline) = state.idle_deadline else {
+            state = entry.wait(state);
+            continue;
+        };
         let now = Instant::now();
         if now < deadline {
             state = entry.wait_timeout(state, deadline - now);

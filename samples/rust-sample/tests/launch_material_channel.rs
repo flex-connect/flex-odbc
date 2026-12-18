@@ -1,6 +1,10 @@
 //! End-to-end: the Rust sample reads launch material from its stdin before it
 //! binds, and the listener accepts a token-authenticated TLS call.
 
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used)]
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::SocketAddr;
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
@@ -159,17 +163,17 @@ impl Sidecar {
 
     fn join_reader(&mut self) {
         if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+            drop(reader.join());
         }
     }
 }
 
 impl Drop for Sidecar {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        drop(self.child.kill());
+        drop(self.child.wait());
         if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+            drop(reader.join());
         }
     }
 }

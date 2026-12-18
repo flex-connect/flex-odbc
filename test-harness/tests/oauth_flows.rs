@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used, clippy::panic)]
+
 //! SDK conformance: OAuth2 connect wiring and SQLSTATE mapping.
 //!
 //! These tests drive the linked SDK against the mock sidecar's auth modes and

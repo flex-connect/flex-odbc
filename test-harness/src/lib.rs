@@ -13,6 +13,10 @@
 // handles obtained from this harness; that contract is what keeps the test code
 // free of `unsafe` noise.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
+// The harness calls the driver's C ABI through raw function pointers; the
+// wrappers document the handle contract once at the type level, and adding a
+// SAFETY comment to each of the ~350 call sites is deferred.
+#![allow(clippy::undocumented_unsafe_blocks)]
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -118,6 +122,9 @@ impl SidecarConfig {
         Self::with_config(DriverConfigFixture::with_sidecar_command(command))
     }
 
+    // Test fixture setup: a tempdir or trust-root failure means the test
+    // environment is broken, so panicking is the intended report.
+    #[allow(clippy::expect_used, clippy::panic)]
     fn with_config(config: DriverConfigFixture) -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
 
@@ -227,6 +234,9 @@ impl SidecarConfig {
         self.env.remove("MOCK_SIDECAR_MODE");
     }
 
+    // Test helper: a missing or malformed pid file is a test failure, so
+    // panicking is the intended report.
+    #[allow(clippy::expect_used)]
     pub fn read_pid(&self) -> u32 {
         std::fs::read_to_string(&self.pidfile)
             .expect("sidecar pid file")
@@ -509,10 +519,11 @@ impl BoundBuffers {
                 let start = shift.min(entry.data.len());
                 let end = start.saturating_add(entry.size).min(entry.data.len());
                 let indicator = entry.indicator.as_ref().map(|bytes| {
-                    let cell = bytes
-                        .get(shift..shift + std::mem::size_of::<SQLLEN>())
-                        .unwrap_or(&[0; std::mem::size_of::<SQLLEN>()]);
-                    SQLLEN::from_le_bytes(cell.try_into().expect("an SQLLEN cell"))
+                    let mut cell = [0_u8; std::mem::size_of::<SQLLEN>()];
+                    if let Some(slice) = bytes.get(shift..shift + cell.len()) {
+                        cell.copy_from_slice(slice);
+                    }
+                    SQLLEN::from_le_bytes(cell)
                 });
                 BoundValue {
                     column: *column,
@@ -622,6 +633,9 @@ unsafe fn bind_parameter_retained(
 /// length without the terminator, and `BufferLength` is `data.len()`. A fixed C
 /// value is its little-endian representation with the C type's size as the
 /// indicator.
+// A fixture value whose C type does not match the binding is a test-authoring
+// error, so panicking with the mismatch is the intended report.
+#[allow(clippy::panic)]
 fn parameter_value_bytes(value: &ParameterValue, value_type: SQLSMALLINT) -> (Vec<u8>, SQLLEN) {
     if !value.matches_type(value_type) {
         panic!(

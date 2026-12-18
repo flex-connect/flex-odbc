@@ -102,19 +102,19 @@ impl InteractiveConsent for LoopbackConsent<'_> {
         let worker = {
             let stop = Arc::clone(&stop);
             let expected_state = state.to_owned();
-            let path = target.path.clone();
-            thread::spawn(move || serve_one(listener, expected_state, path, stop, sender))
+            let path = target.path;
+            thread::spawn(move || serve_one(listener, &expected_state, &path, &stop, &sender))
         };
 
         if let Err(error) = self.launcher.launch(&launch_url) {
             stop.store(true, Ordering::SeqCst);
-            let _ = worker.join();
+            drop(worker.join());
             return Err(error);
         }
 
         let result = wait_for_callback(&receiver, self.timeout, self.cancel);
         stop.store(true, Ordering::SeqCst);
-        let _ = worker.join();
+        drop(worker.join());
         result.map(|code| ConsentGrant {
             code,
             redirect_uri: effective_redirect_uri,
@@ -161,10 +161,10 @@ pub(crate) fn wait_for_callback(
 /// stops the worker without a blocking `accept`.
 fn serve_one(
     listener: TcpListener,
-    expected_state: String,
-    path: String,
-    stop: Arc<AtomicBool>,
-    sender: mpsc::Sender<Result<String, AuthError>>,
+    expected_state: &str,
+    path: &str,
+    stop: &AtomicBool,
+    sender: &mpsc::Sender<Result<String, AuthError>>,
 ) {
     let stream = loop {
         match listener.accept() {
@@ -176,9 +176,9 @@ fn serve_one(
                 thread::sleep(POLL_INTERVAL);
             }
             Err(_) => {
-                let _ = sender.send(Err(AuthError::protocol(
+                drop(sender.send(Err(AuthError::protocol(
                     "the OAuth2 loopback listener failed to accept a callback",
-                )));
+                ))));
                 return;
             }
         }
@@ -189,8 +189,8 @@ fn serve_one(
     let Some(stream) = stream else {
         return;
     };
-    let result = handle_callback(stream, &expected_state, &path, stop.as_ref());
-    let _ = sender.send(result);
+    let result = handle_callback(stream, expected_state, path, stop);
+    drop(sender.send(result));
 }
 
 fn handle_callback(
@@ -201,14 +201,14 @@ fn handle_callback(
 ) -> Result<String, AuthError> {
     // A Windows listener can hand an accepted socket the non-blocking mode of
     // the listener; the callback read relies on the bounded read timeout.
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(CALLBACK_IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(CALLBACK_IO_TIMEOUT));
+    drop(stream.set_nonblocking(false));
+    drop(stream.set_read_timeout(Some(CALLBACK_IO_TIMEOUT)));
+    drop(stream.set_write_timeout(Some(CALLBACK_IO_TIMEOUT)));
 
     let request = read_request(&mut stream, stop)?;
     let (request_path, query) = parse_request_line(&request)?;
     if request_path != path {
-        let _ = write_page(&mut stream, 404, "Not Found", ERROR_PAGE);
+        drop(write_page(&mut stream, 404, "Not Found", ERROR_PAGE));
         return Err(AuthError::protocol(
             "the OAuth2 callback path did not match the redirect URI",
         ));
@@ -217,17 +217,17 @@ fn handle_callback(
     let parameters = query_pairs(query);
     let received_state = first_param(&parameters, "state").unwrap_or("");
     if let Err(error) = pkce::validate_state(expected_state, received_state) {
-        let _ = write_page(&mut stream, 400, "Bad Request", ERROR_PAGE);
+        drop(write_page(&mut stream, 400, "Bad Request", ERROR_PAGE));
         return Err(error);
     }
     if let Some(error_code) = first_param(&parameters, "error") {
-        let _ = write_page(&mut stream, 400, "Bad Request", ERROR_PAGE);
+        drop(write_page(&mut stream, 400, "Bad Request", ERROR_PAGE));
         return Err(AuthError::authorization(format!(
             "the authorization server returned error '{error_code}'"
         )));
     }
     let Some(code) = first_param(&parameters, "code") else {
-        let _ = write_page(&mut stream, 400, "Bad Request", ERROR_PAGE);
+        drop(write_page(&mut stream, 400, "Bad Request", ERROR_PAGE));
         return Err(AuthError::protocol(
             "the OAuth2 callback did not include an authorization code",
         ));
@@ -235,7 +235,7 @@ fn handle_callback(
     let code = code.to_owned();
     // The code is already valid; a browser that closes before the page is
     // written must not turn a successful consent into an error.
-    let _ = write_page(&mut stream, 200, "OK", SUCCESS_PAGE);
+    drop(write_page(&mut stream, 200, "OK", SUCCESS_PAGE));
     Ok(code)
 }
 

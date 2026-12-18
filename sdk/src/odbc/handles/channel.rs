@@ -435,7 +435,7 @@ impl Channel {
         if let Some(handle) = handle
             && handle.thread().id() != thread::current().id()
         {
-            let _ = handle.join();
+            drop(handle.join());
         }
         let sidecar = {
             let mut data = self.data();
@@ -489,7 +489,7 @@ impl Channel {
         if let Some(handle) = handle
             && handle.thread().id() != thread::current().id()
         {
-            let _ = handle.join();
+            drop(handle.join());
         }
     }
 
@@ -507,7 +507,7 @@ impl Channel {
         let weak = Arc::downgrade(self);
         match thread::Builder::new()
             .name("flex-odbc-idle".to_owned())
-            .spawn(move || idle_loop(weak))
+            .spawn(move || idle_loop(&weak))
         {
             Ok(spawned) => *handle = Some(spawned),
             Err(error) => eprintln!("flex-odbc: could not start the idle timer: {error}"),
@@ -533,7 +533,7 @@ fn idle_deadline(
 }
 
 /// The close/wait loop of one environment's idle thread.
-fn idle_loop(channel: Weak<Channel>) {
+fn idle_loop(channel: &Weak<Channel>) {
     loop {
         let Some(channel) = channel.upgrade() else {
             return;
@@ -560,10 +560,12 @@ fn idle_loop(channel: Weak<Channel>) {
         let now = Instant::now();
         if now < deadline {
             let wait = deadline - now;
-            let _ = channel
-                .changed
-                .wait_timeout(data, wait)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            drop(
+                channel
+                    .changed
+                    .wait_timeout(data, wait)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            );
             continue;
         }
         // Eligible and elapsed: take the channel under the same lock that

@@ -42,10 +42,11 @@ pub(crate) struct Options {
 
 /// Serve the sample over gRPC until the process ends.
 pub(crate) fn run(args: &[String]) -> io::Result<()> {
-    let options = parse_args(args).map_err(usage)?;
+    let options = parse_args(args).map_err(|error| usage(&error))?;
 
     let config = if options.launch_material_stdin {
-        let LaunchMaterial { tls, token } = LaunchMaterial::read_stdin().map_err(server_usage)?;
+        let LaunchMaterial { tls, token } =
+            LaunchMaterial::read_stdin().map_err(|error| server_usage(&error))?;
         ServerConfig {
             bind: options.bind,
             tls,
@@ -64,8 +65,12 @@ pub(crate) fn run(args: &[String]) -> io::Result<()> {
             call_timeout: DEFAULT_CALL_TIMEOUT,
         }
     } else {
-        let cert_path = options.tls_cert.as_deref().expect("--tls-cert is required");
-        let key_path = options.tls_key.as_deref().expect("--tls-key is required");
+        let Some(cert_path) = options.tls_cert.as_deref() else {
+            return Err(usage("--tls-cert is required"));
+        };
+        let Some(key_path) = options.tls_key.as_deref() else {
+            return Err(usage("--tls-key is required"));
+        };
         let cert_pem = read_file(cert_path)?;
         let key_pem = read_file(key_path)?;
         let client_ca_pem = match &options.client_ca {
@@ -75,7 +80,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<()> {
         let token = match &options.token_file {
             Some(path) => {
                 let bytes = read_file(path)?;
-                Some(AuthToken::from_first_line(&bytes).map_err(server_usage)?)
+                Some(AuthToken::from_first_line(&bytes).map_err(|error| server_usage(&error))?)
             }
             None => None,
         };
@@ -102,9 +107,9 @@ pub(crate) fn run(args: &[String]) -> io::Result<()> {
         }
     };
 
-    let bound = bind(config, CsvSessionFactory::new()).map_err(server_usage)?;
+    let bound = bind(config, CsvSessionFactory::new()).map_err(|error| server_usage(&error))?;
     eprintln!("rust-sidecar: grpc listening on {}", bound.local_addr());
-    bound.serve_blocking().map_err(server_usage)
+    bound.serve_blocking().map_err(|error| server_usage(&error))
 }
 
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {
@@ -116,11 +121,11 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     })
 }
 
-fn usage(message: String) -> io::Error {
+fn usage(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{message}\n{}", USAGE))
 }
 
-fn server_usage(error: ServerError) -> io::Error {
+fn server_usage(error: &ServerError) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, error.to_string())
 }
 
@@ -218,7 +223,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
             Some(bind) => bind,
             None => DEFAULT_BIND
                 .parse()
-                .expect("the default bind address is valid"),
+                .map_err(|error| format!("invalid default bind address: {error}"))?,
         },
         tls_cert,
         tls_key,
@@ -517,11 +522,11 @@ mod tests {
                     .build()
                     .expect("server runtime");
                 runtime.block_on(bound.serve(async move {
-                    let _ = shutdown_rx.await;
+                    shutdown_rx.await.unwrap_or(());
                 }))
             });
             let result = run(addr);
-            let _ = shutdown_tx.send(());
+            shutdown_tx.send(()).unwrap_or(());
             match handle.join() {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => panic!("serve failed: {error}"),

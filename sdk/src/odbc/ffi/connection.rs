@@ -526,7 +526,7 @@ unsafe fn get_info(
             // SAFETY: numeric output ignores `BufferLength`; the caller
             // guarantees the C width the InfoType names is writable (or
             // `info_value` is null).
-            unsafe { write_number(info_value, value, string_length) }
+            unsafe { write_number(info_value, &value, string_length) }
         }
         Err(InfoError::Unsupported) => {
             dbc.diags
@@ -601,7 +601,7 @@ unsafe fn get_info(
 /// `SQLSMALLINT`.
 unsafe fn write_number(
     destination: SQLPOINTER,
-    value: InfoValue,
+    value: &InfoValue,
     length_pointer: *mut SQLSMALLINT,
 ) -> SQLRETURN {
     let width = value.numeric_width().unwrap_or(0) as SQLSMALLINT;
@@ -614,15 +614,15 @@ unsafe fn write_number(
             InfoValue::SmallInt(value) => {
                 // SAFETY: forwarded from the caller; unaligned writes tolerate
                 // application buffers that are not naturally aligned.
-                unsafe { destination.cast::<SQLUSMALLINT>().write_unaligned(value) };
+                unsafe { destination.cast::<SQLUSMALLINT>().write_unaligned(*value) };
             }
             InfoValue::Integer(value) => {
                 // SAFETY: as above.
-                unsafe { destination.cast::<SQLUINTEGER>().write_unaligned(value) };
+                unsafe { destination.cast::<SQLUINTEGER>().write_unaligned(*value) };
             }
             InfoValue::Size(value) => {
                 // SAFETY: as above.
-                unsafe { destination.cast::<SQLULEN>().write_unaligned(value) };
+                unsafe { destination.cast::<SQLULEN>().write_unaligned(*value) };
             }
             InfoValue::Text(_) => {}
         }
@@ -1776,8 +1776,8 @@ mod tests {
         let env_object = handles::get_env(connection.env).expect("env");
         assert!(!env_object.has_sidecar());
 
-        let _ =
-            crate::platform::registry::delete(crate::platform::registry::Root::CurrentUser, &root);
+        crate::platform::registry::delete(crate::platform::registry::Root::CurrentUser, &root)
+            .unwrap_or(());
         free_pair(env, dbc);
     }
 }

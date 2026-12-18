@@ -470,7 +470,7 @@ mod tests {
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .take()
                     {
-                        let _ = sender.send(());
+                        sender.send(()).unwrap_or(());
                     }
                     if self.hold_auth_config {
                         self.wait_for_cancel().await;

@@ -87,7 +87,7 @@ impl Gate {
 
     fn wait(&self) {
         if let Some(sender) = lock(&self.started).take() {
-            let _ = sender.send(());
+            sender.send(()).unwrap_or(());
         }
         let mut open = lock(&self.open);
         while !*open {
@@ -231,7 +231,7 @@ impl SessionHandler for TestSession {
                 .token_cancelled
                 .store(cancelled, Ordering::SeqCst);
             if let Some(sender) = lock(&self.metrics.token_observed).take() {
-                let _ = sender.send(());
+                sender.send(()).unwrap_or(());
             }
         }
 

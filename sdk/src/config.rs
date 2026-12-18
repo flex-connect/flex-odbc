@@ -944,7 +944,11 @@ fn read_setup_schema_file(path: &Path) -> Option<Schema> {
 }
 
 /// Test-only driver key used by the SDK unit tests.
+///
+/// A failed registry setup panics so the test fails with the Windows error;
+/// clippy's test allowances do not recognize the `all(test, windows)` gate.
 #[cfg(all(test, windows))]
+#[allow(clippy::expect_used, clippy::panic)]
 pub(crate) mod test_support {
     use super::*;
 
@@ -1045,7 +1049,7 @@ pub(crate) mod test_support {
     impl Drop for TestDriverKey {
         fn drop(&mut self) {
             self.key.take();
-            let _ = platform::registry::delete(self.base.root, &self.base.path);
+            platform::registry::delete(self.base.root, &self.base.path).unwrap_or(());
             // SAFETY: as in `with_driver_key`.
             unsafe {
                 match self.previous.take() {
@@ -1914,7 +1918,7 @@ mod tests {
             path.display().to_string()
         }
 
-        fn assert_im001(error: ConfigError) {
+        fn assert_im001(error: &ConfigError) {
             assert_eq!(error.sql_state(), "IM001", "{error}");
         }
 
@@ -1950,7 +1954,7 @@ mod tests {
                 key.set(REGISTRY_SIDECAR_LAUNCH, raw);
                 let error = load(&key).expect_err("relative executable");
                 assert!(matches!(error, ConfigError::InvalidLaunchPath { .. }));
-                assert_im001(error);
+                assert_im001(&error);
             }
         }
 
@@ -1962,7 +1966,7 @@ mod tests {
             key.set(REGISTRY_SIDECAR_LAUNCH, &raw);
             let error = load(&key).expect_err("missing executable");
             assert!(matches!(error, ConfigError::InvalidLaunchPath { .. }));
-            assert_im001(error);
+            assert_im001(&error);
         }
 
         #[test]
@@ -1973,7 +1977,7 @@ mod tests {
             key.set(REGISTRY_SIDECAR_LAUNCH, &raw);
             let error = load(&key).expect_err("directory executable");
             assert!(matches!(error, ConfigError::InvalidLaunchPath { .. }));
-            assert_im001(error);
+            assert_im001(&error);
         }
 
         #[test]
@@ -2001,7 +2005,7 @@ mod tests {
             absent.set(REGISTRY_SIDECAR_LAUNCH, &executable());
             let error = load(&absent).expect_err("absent args");
             assert!(matches!(error, ConfigError::InvalidLaunchArgs { .. }));
-            assert_im001(error);
+            assert_im001(&error);
 
             for raw in ["", "   ", "--bind 127.0.0.1:8443"] {
                 let key = launch_key();
@@ -2011,7 +2015,7 @@ mod tests {
                     matches!(error, ConfigError::InvalidLaunchArgs { .. }),
                     "{raw}"
                 );
-                assert_im001(error);
+                assert_im001(&error);
             }
         }
 
@@ -2075,7 +2079,7 @@ mod tests {
                 ),
                 "{error}"
             );
-            assert_im001(error);
+            assert_im001(&error);
         }
 
         #[test]
@@ -2098,7 +2102,7 @@ mod tests {
                 ),
                 "{error}"
             );
-            assert_im001(error);
+            assert_im001(&error);
         }
 
         #[test]
@@ -2121,7 +2125,7 @@ mod tests {
                 ),
                 "{error}"
             );
-            assert_im001(error);
+            assert_im001(&error);
         }
 
         #[test]
@@ -2158,20 +2162,20 @@ mod tests {
                     ),
                     "{args}: {error}"
                 );
-                assert_im001(error);
+                assert_im001(&error);
             }
             let key = launch_key();
             key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--bind=0.0.0.0:{port}");
             let error = load(&key).expect_err("--bind=");
             assert!(matches!(error, ConfigError::InvalidLaunchArgs { .. }));
-            assert_im001(error);
+            assert_im001(&error);
 
             for args in ["--bind", "--flag {port} --bind"] {
                 let key = launch_key();
                 key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, args);
                 let error = load(&key).expect_err(args);
                 assert!(matches!(error, ConfigError::InvalidLaunchArgs { .. }));
-                assert_im001(error);
+                assert_im001(&error);
             }
             let key = launch_key();
             key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--flag {port} --bind");
@@ -2192,7 +2196,7 @@ mod tests {
             key.set_u32(REGISTRY_SIDECAR_LAUNCH_ARGS, 7);
             let error = load(&key).expect_err("non-string args");
             assert!(matches!(error, ConfigError::RegistryType { .. }), "{error}");
-            assert_im001(error);
+            assert_im001(&error);
         }
 
         #[test]
@@ -2231,7 +2235,7 @@ mod tests {
                 key.set(REGISTRY_SIDECAR_LAUNCH_TIMEOUT, raw);
                 let error = load(&key).expect_err("bad launch timeout");
                 assert!(matches!(error, ConfigError::InvalidLaunchTimeout { .. }));
-                assert_im001(error);
+                assert_im001(&error);
             }
         }
 
@@ -2271,7 +2275,7 @@ mod tests {
                 key.set(REGISTRY_SIDECAR_IDLE_TIMEOUT, raw);
                 let error = load(&key).expect_err("bad idle timeout");
                 assert!(matches!(error, ConfigError::InvalidLaunchTimeout { .. }));
-                assert_im001(error);
+                assert_im001(&error);
             }
         }
 
@@ -2482,7 +2486,7 @@ mod tests {
                     ..
                 }
             ));
-            assert_im001(error);
+            assert_im001(&error);
         }
 
         #[test]
@@ -2501,7 +2505,7 @@ mod tests {
             key.set(REGISTRY_SIDECAR_LAUNCH, &executable());
             let error = load(&key).expect_err("launch-only key");
             assert!(matches!(error, ConfigError::MissingRegistryValue { .. }));
-            assert_im001(error);
+            assert_im001(&error);
         }
 
         #[test]

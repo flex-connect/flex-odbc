@@ -1,3 +1,8 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`, and the DLL
+// calls are raw C ABI.
+#![allow(clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks)]
+
 //! End-to-end gRPC conformance (Phase 7; ADR 0007, ADR 0008).
 //!
 //! These scenarios need a real loopback listener, minted TLS material, and a

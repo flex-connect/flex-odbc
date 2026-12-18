@@ -1,3 +1,8 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`, and the DLL
+// calls are raw C ABI.
+#![allow(clippy::undocumented_unsafe_blocks)]
+
 //! SDK conformance: host-local `SQLColAttribute`.
 //!
 //! The captured `col_attribute_*` scenarios replay through the golden suite.

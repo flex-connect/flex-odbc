@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used, clippy::panic)]
+
 //! SDK conformance: the host-local `SQLGetTypeInfo` catalog.
 //!
 //! The captured `get_type_info_*` scenarios replay through the golden suite and

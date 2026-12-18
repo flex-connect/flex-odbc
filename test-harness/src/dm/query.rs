@@ -62,7 +62,7 @@ impl Failure {
     }
 
     /// Fold every failed scenario into one failure so a run reports them all.
-    pub(super) fn coverage(scope: impl Into<String>, failures: Vec<Failure>) -> Self {
+    pub(super) fn coverage(scope: impl Into<String>, failures: &[Failure]) -> Self {
         let detail = failures
             .iter()
             .map(|failure| format!("{}: {}", failure.step, failure.detail))
@@ -175,7 +175,7 @@ pub fn run_coverage(
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(Failure::coverage("query coverage", failures))
+        Err(Failure::coverage("query coverage", &failures))
     }
 }
 
@@ -1391,7 +1391,7 @@ mod tests {
             Failure::mismatch("SQLExecDirect(first)", "first problem"),
             Failure::mismatch("SQLFetch(second)", "second problem"),
         ];
-        let failure = Failure::coverage("query coverage", failures);
+        let failure = Failure::coverage("query coverage", &failures);
 
         assert_eq!(failure.step, "query coverage (2 case(s) failed)");
         assert_eq!(

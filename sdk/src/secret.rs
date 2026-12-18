@@ -79,6 +79,7 @@ mod tests {
     fn clone_keeps_the_value_but_not_the_debug() {
         let secret = Secret::new(vec![1_u8, 2, 3]);
         let copy = secret.clone();
+        assert_eq!(secret.expose(), &[1, 2, 3]);
         assert_eq!(copy.expose(), &[1, 2, 3]);
         assert_eq!(format!("{copy:?}"), "Secret(***)");
     }

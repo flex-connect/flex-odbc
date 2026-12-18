@@ -85,7 +85,7 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                         handle_operation_ref(&env.diags, &operation)
                     }
                     Ok(response::Body::Operation(operation)) => {
-                        handle_operation(&env.diags, operation)
+                        handle_operation(&env.diags, &operation)
                     }
                     Ok(_) => {
                         env.diags.set(
@@ -867,11 +867,13 @@ mod tests {
                     if !self.delayed.swap(true, Ordering::SeqCst) =>
                 {
                     let completed = self.completed.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        std::thread::sleep(Duration::from_millis(1600));
-                        let _ = completed.send(());
-                    })
-                    .await;
+                    drop(
+                        tokio::task::spawn_blocking(move || {
+                            std::thread::sleep(Duration::from_millis(1600));
+                            completed.send(()).unwrap_or(());
+                        })
+                        .await,
+                    );
                     response::Body::Operation(OperationResponse {
                         success: true,
                         ..Default::default()

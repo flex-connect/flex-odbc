@@ -1,3 +1,8 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`, and the DLL
+// calls are raw C ABI.
+#![allow(clippy::expect_used, clippy::undocumented_unsafe_blocks)]
+
 //! SDK conformance for transport liveness and isolation (Phase 10).
 //!
 //! A SQL Server capture cannot express a hung sidecar, so these scenarios use
@@ -146,7 +151,7 @@ fn an_unbounded_query_timeout_is_bounded_by_the_transport_backstop() {
     });
     if !wait_finished(&thread, WAIT) {
         block.release();
-        let _ = thread.join();
+        drop(thread.join());
         panic!("an ODBC query timeout of 0 is not bounded by the transport backstop");
     }
     let return_code = thread.join().expect("the execute worker");
@@ -202,7 +207,7 @@ fn an_unbounded_login_timeout_is_bounded_by_the_transport_backstop() {
     let started = Instant::now();
     if !wait_finished(&thread, WAIT) {
         block.release();
-        let _ = thread.join();
+        drop(thread.join());
         panic!("an ODBC login timeout of 0 is not bounded by the transport backstop");
     }
     let return_code = thread.join().expect("the connect worker");

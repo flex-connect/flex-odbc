@@ -80,7 +80,7 @@ fn next_block(payload: &[u8], offset: usize) -> Result<(&[u8], usize), ServerErr
     let prefix = payload
         .get(offset..offset + 4)
         .ok_or_else(|| config_error("the payload ended inside a length prefix"))?;
-    let length = u32::from_le_bytes(prefix.try_into().expect("a four-byte prefix")) as usize;
+    let length = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]) as usize;
     let start = offset + 4;
     if length > LaunchMaterial::MAX_BYTES {
         return Err(config_error("a block length exceeds the 1048576-byte cap"));

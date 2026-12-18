@@ -379,7 +379,7 @@ pub(crate) fn alloc_connect_with_deadline(
                 None => Err(SQL_INVALID_HANDLE),
             }
         }
-        Ok(response::Body::Operation(operation)) => Err(handle_operation(&env.diags, operation)),
+        Ok(response::Body::Operation(operation)) => Err(handle_operation(&env.diags, &operation)),
         Ok(_) => {
             env.diags.set(
                 "08001",
@@ -676,7 +676,7 @@ fn connect_forwarded_with_deadline(
                     crate::oauth::cache::TokenCache::global().evict(&key);
                 }
             }
-            handle_operation(&dbc.diags, operation)
+            handle_operation(&dbc.diags, &operation)
         }
         Ok(_) => {
             dbc.diags.set(
@@ -730,7 +730,7 @@ fn acquire_oauth2(
 /// An empty connection string, used when the sidecar selects OAuth2 and the
 /// application supplied no parseable family keys.
 fn empty_connection_string() -> ConnectionString {
-    ConnectionString::parse("").expect("the empty connection string is valid")
+    ConnectionString::parse("").unwrap_or_default()
 }
 
 /// Resolve the application's `DSN` keyword against ODBC.INI.

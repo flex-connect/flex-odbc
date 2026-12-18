@@ -309,11 +309,11 @@ impl SetupProvider {
         // covers the write as well as the read, and neither is joined blindly.
         let (write_tx, write_rx) = mpsc::channel();
         let writer = thread::spawn(move || {
-            let _ = write_tx.send(write_request(stdin, &payload));
+            drop(write_tx.send(write_request(stdin, &payload)));
         });
         let (read_tx, read_rx) = mpsc::channel();
         let reader = thread::spawn(move || {
-            let _ = read_tx.send(read_bounded(stdout));
+            drop(read_tx.send(read_bounded(stdout)));
         });
 
         let mut read_result: Option<ReadOutcome> = None;
@@ -392,14 +392,19 @@ impl SetupProvider {
             }
             Outcome::Complete => {
                 // Both pipes reached EOF, so both threads have finished.
-                let _ = writer.join();
-                let _ = reader.join();
+                drop(writer.join());
+                drop(reader.join());
             }
         }
 
         // The child exited and both pipes reached EOF. First match wins:
         // oversize, nonzero exit, write, then decode.
-        let bytes = match read_result.expect("a read outcome is present") {
+        let Some(read_result) = read_result else {
+            return Err(ProviderError::Read(std::io::Error::other(
+                "the setup provider produced no read outcome",
+            )));
+        };
+        let bytes = match read_result {
             ReadOutcome::Done(bytes) => bytes,
             ReadOutcome::TooLarge => {
                 return Err(ProviderError::ResponseTooLarge {
@@ -408,13 +413,15 @@ impl SetupProvider {
             }
             ReadOutcome::Failed(error) => return Err(ProviderError::Read(error)),
         };
-        let status = status.expect("an exit status is present");
+        let Some(status) = status else {
+            return Err(ProviderError::Exit { code: None });
+        };
         if !status.success() {
             return Err(ProviderError::Exit {
                 code: status.code(),
             });
         }
-        if let Err(error) = write_result.expect("a write result is present") {
+        if let Some(Err(error)) = write_result {
             return Err(ProviderError::Write(error));
         }
 
@@ -431,8 +438,8 @@ impl SetupProvider {
 }
 
 fn reap(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child.kill());
+    drop(child.wait());
 }
 
 /// End a failed invocation. With the per-invocation job, terminate the whole
@@ -451,8 +458,8 @@ fn stop_provider(
     };
     job.terminate();
     reap(child);
-    let _ = writer.join();
-    let _ = reader.join();
+    drop(writer.join());
+    drop(reader.join());
 }
 
 fn write_request(mut stdin: std::process::ChildStdin, payload: &[u8]) -> std::io::Result<()> {

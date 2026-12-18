@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used)]
+
 //! Parser tests for launch material delivered over stdin.
 //!
 //! The payload is three length-prefixed blocks: certificate chain PEM (leaf

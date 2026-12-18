@@ -1,3 +1,8 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`, and the DLL
+// calls are raw C ABI.
+#![allow(clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks)]
+
 //! SDK conformance: `SQLDriverConnect` completion modes and prompting.
 //!
 //! Every test drives the linked SDK against the mock sidecar through a temporary
@@ -79,7 +84,7 @@ impl TestRoot {
 
 impl Drop for TestRoot {
     fn drop(&mut self) {
-        let _ = platform_registry::delete(platform_registry::Root::CurrentUser, &self.0);
+        platform_registry::delete(platform_registry::Root::CurrentUser, &self.0).unwrap_or(());
     }
 }
 
@@ -108,6 +113,9 @@ struct Fixture {
 }
 
 impl Fixture {
+    // The schema spec is a small Copy enum; taking it by value keeps the test
+    // fixture constructor ergonomic.
+    #[allow(clippy::needless_pass_by_value)]
     fn new(schema: SchemaSpec<'_>, provider: Option<&str>) -> Self {
         let sidecar = SidecarConfig::new(Path::new(MOCK));
         let directory = sidecar.dir();
@@ -160,7 +168,7 @@ fn dropping_the_fixture_restores_the_odbc_ini_root() {
     let fixture = Fixture::new(SchemaSpec::None, None);
     let injected = std::env::var(ODBCINI_ROOT_ENV).expect("the fixture sets the ODBC.INI root");
     assert!(injected.starts_with(r"SOFTWARE\FlexOdbcTests\"));
-    assert_ne!(Some(injected.clone().into()), prior);
+    assert_ne!(Some(injected.into()), prior);
     drop(fixture);
     assert_eq!(std::env::var_os(ODBCINI_ROOT_ENV), prior);
 }
@@ -2050,7 +2058,7 @@ fn provider_enumerate_round_trip_cap_is_im008() {
         9,
         "eight round trips service the provider, the ninth fails the dialog"
     );
-    let _ = std::fs::remove_file(&log);
+    drop(std::fs::remove_file(&log));
     free_pair(env, dbc);
 }
 

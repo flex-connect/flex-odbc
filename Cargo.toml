@@ -29,6 +29,17 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+dbg_macro = "warn"
+mem_forget = "warn"
+redundant_clone = "warn"
+needless_pass_by_value = "warn"
+large_futures = "warn"
+let_underscore_must_use = "warn"
+let_underscore_future = "warn"
 
 [workspace.dependencies]
 prost = "0.14"

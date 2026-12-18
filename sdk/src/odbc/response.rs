@@ -75,9 +75,9 @@ pub(in crate::odbc) fn handle_request_failure(
 /// protocol-v1 behavior derived from `success`.
 pub(in crate::odbc) fn handle_operation(
     diags: &DiagSink,
-    operation: OperationResponse,
+    operation: &OperationResponse,
 ) -> SQLRETURN {
-    handle_operation_ref(diags, &operation)
+    handle_operation_ref(diags, operation)
 }
 
 /// [`handle_operation`] for a caller that still holds the reply to install its

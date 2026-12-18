@@ -94,9 +94,9 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
             println!("{USAGE}");
             Ok(())
         }
-        Command::Extract(args) => extract(args),
-        Command::Replay(args) => replay(args),
-        Command::Scenarios(args) => list_scenarios(args),
+        Command::Extract(args) => extract(&args),
+        Command::Replay(args) => replay(&args),
+        Command::Scenarios(args) => list_scenarios(&args),
     }
 }
 
@@ -309,7 +309,7 @@ fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, 
         .ok_or_else(|| format!("{flag} requires a value"))
 }
 
-fn extract(args: ExtractArgs) -> Result<(), String> {
+fn extract(args: &ExtractArgs) -> Result<(), String> {
     let text = std::fs::read_to_string(&args.trace)
         .map_err(|error| format!("{}: {error}", args.trace.display()))?;
     let trace = Trace::parse(&text);
@@ -360,7 +360,7 @@ fn extract(args: ExtractArgs) -> Result<(), String> {
     Ok(())
 }
 
-fn replay(args: ReplayArgs) -> Result<(), String> {
+fn replay(args: &ReplayArgs) -> Result<(), String> {
     let fixture = Fixture::load(&args.fixture)?;
     let options = Options {
         check_data: args.check_data,
@@ -431,7 +431,7 @@ fn default_mock_sidecar() -> Result<String, String> {
     Ok(format!("\"{}\"", path.display()))
 }
 
-fn list_scenarios(args: ScenariosArgs) -> Result<(), String> {
+fn list_scenarios(args: &ScenariosArgs) -> Result<(), String> {
     let scenarios = scenarios::load(&args.manifest)?;
     for scenario in &scenarios {
         println!("{}: {}", scenario.name, scenario.fixture.display());
@@ -476,7 +476,7 @@ mod tests {
             "flex-odbc-client-simulator-cli-{name}-{}",
             std::process::id()
         ));
-        let _ = std::fs::remove_dir_all(&directory);
+        drop(std::fs::remove_dir_all(&directory));
         std::fs::create_dir_all(&directory).expect("create temp dir");
         directory
     }

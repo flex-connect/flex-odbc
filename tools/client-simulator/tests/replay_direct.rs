@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used)]
+
 //! Hermetic direct replay of the checked-in Power BI import fixture.
 //!
 //! The test drives the linked `flex_odbc` library against the repository's mock

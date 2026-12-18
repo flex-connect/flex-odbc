@@ -36,5 +36,5 @@ rsa = "0.10"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
-# This crate has no production unsafe code and does not inherit the host lints.
 [lints]
+workspace = true

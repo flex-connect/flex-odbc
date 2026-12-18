@@ -451,7 +451,7 @@ impl Environment {
                 Err(error) => {
                     return Err(EstablishFailure::from_ipc(
                         "connection restore failed",
-                        error,
+                        &error,
                     ));
                 }
             }
@@ -657,11 +657,11 @@ impl Environment {
             return;
         };
         let request_id = self.next_request_id();
-        let _ = sidecar.request(
+        drop(sidecar.request(
             request_id,
             request::Body::FreeEnv(FreeEnvRequest {}),
             Some(deadline),
-        );
+        ));
         sidecar.shutdown();
     }
 

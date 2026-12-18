@@ -138,7 +138,7 @@ impl Sidecar {
         // The session bounds every wait that has no ODBC deadline by the
         // configured transport backstop.
         let session = Arc::new(Session::with_backstop(plan.max_call));
-        let transport = TransportRuntime::connect(plan, Arc::clone(&session))?;
+        let transport = TransportRuntime::connect(plan, &session)?;
         Ok(Self::from_parts(session, transport))
     }
 
@@ -147,7 +147,7 @@ impl Sidecar {
     #[cfg(test)]
     pub(crate) fn connect_grpc_plaintext(endpoint: &str) -> Result<Self, SidecarError> {
         let session = Arc::new(Session::new());
-        let transport = TransportRuntime::connect_plaintext(endpoint, Arc::clone(&session))?;
+        let transport = TransportRuntime::connect_plaintext(endpoint, &session)?;
         Ok(Self::from_parts(session, transport))
     }
 
@@ -760,7 +760,7 @@ pub enum EstablishFailure {
 }
 
 impl EstablishFailure {
-    pub(crate) fn from_ipc(context: &str, error: IpcError) -> Self {
+    pub(crate) fn from_ipc(context: &str, error: &IpcError) -> Self {
         let message = format!("{context}: {error}");
         if matches!(error, IpcError::Timeout { .. }) {
             Self::Timeout(message)
@@ -851,7 +851,7 @@ pub fn run_handshake(
         Err(error) => {
             return Err(EstablishFailure::from_ipc(
                 "sidecar handshake failed",
-                error,
+                &error,
             ));
         }
     }
@@ -875,7 +875,7 @@ pub fn run_handshake(
         Ok(_) => Err(EstablishFailure::Transport(
             "sidecar returned an unexpected alloc_env response".to_owned(),
         )),
-        Err(error) => Err(EstablishFailure::from_ipc("alloc_env failed", error)),
+        Err(error) => Err(EstablishFailure::from_ipc("alloc_env failed", &error)),
     }
 }
 
@@ -949,7 +949,7 @@ impl TransportRuntime {
     /// session.
     fn connect(
         plan: &crate::transport::GrpcClientPlan,
-        session: Arc<Session>,
+        session: &Arc<Session>,
     ) -> Result<Self, SidecarError> {
         let transport = crate::ipc::grpc::GrpcTransport::connect(plan)?;
         Self::start(Box::new(transport), session)
@@ -957,7 +957,7 @@ impl TransportRuntime {
 
     /// A plaintext channel for the transport tests.
     #[cfg(test)]
-    fn connect_plaintext(endpoint: &str, session: Arc<Session>) -> Result<Self, SidecarError> {
+    fn connect_plaintext(endpoint: &str, session: &Arc<Session>) -> Result<Self, SidecarError> {
         let transport = crate::ipc::grpc::GrpcTransport::connect_plaintext(endpoint)
             .map_err(SidecarError::Connect)?;
         Self::start(Box::new(transport), session)
@@ -966,7 +966,7 @@ impl TransportRuntime {
     /// Split the transport seam and start the writer and reader threads.
     fn start(
         transport: Box<dyn SessionTransport>,
-        session: Arc<Session>,
+        session: &Arc<Session>,
     ) -> Result<Self, SidecarError> {
         let SessionParts {
             sender: session_sender,
@@ -978,10 +978,10 @@ impl TransportRuntime {
         // FIFO. Enqueueing is non-blocking even when the peer has stopped
         // reading.
         let (request_sender, request_receiver) = mpsc::channel::<(Request, Option<Instant>)>();
-        let writer_session = Arc::clone(&session);
+        let writer_session = Arc::clone(session);
         let writer_thread = match std::thread::Builder::new()
             .name("flex-odbc-sidecar-writer".to_owned())
-            .spawn(move || write_loop(session_sender, request_receiver, writer_session))
+            .spawn(move || write_loop(session_sender, &request_receiver, &writer_session))
         {
             Ok(handle) => handle,
             Err(error) => {
@@ -990,10 +990,10 @@ impl TransportRuntime {
             }
         };
 
-        let reader_session = Arc::clone(&session);
+        let reader_session = Arc::clone(session);
         let reader_handle = match std::thread::Builder::new()
             .name("flex-odbc-sidecar-reader".to_owned())
-            .spawn(move || read_loop(session_receiver, reader_session))
+            .spawn(move || read_loop(session_receiver, &reader_session))
         {
             Ok(handle) => handle,
             Err(error) => {
@@ -1001,7 +1001,7 @@ impl TransportRuntime {
                 // writer thread and closing unblocks it.
                 drop(request_sender);
                 abort.close();
-                let _ = writer_thread.join();
+                drop(writer_thread.join());
                 return Err(SidecarError::Thread(error));
             }
         };
@@ -1073,10 +1073,10 @@ impl TransportRuntime {
     /// The caller closes the transport first so both threads are unblocked.
     fn join(&self) {
         if let Some(handle) = lock(&self.writer_thread).take() {
-            let _ = handle.join();
+            drop(handle.join());
         }
         if let Some(handle) = lock(&self.reader).take() {
-            let _ = handle.join();
+            drop(handle.join());
         }
     }
 
@@ -1117,8 +1117,8 @@ fn check_request_size(request: &Request) -> Result<(), IpcError> {
 /// drops the sender.
 fn write_loop(
     mut sender: Box<dyn SessionSender>,
-    receiver: Receiver<(Request, Option<Instant>)>,
-    session: Arc<Session>,
+    receiver: &Receiver<(Request, Option<Instant>)>,
+    session: &Arc<Session>,
 ) {
     while let Ok((request, deadline)) = receiver.recv() {
         if sender.send(request, deadline).is_err() {
@@ -1141,7 +1141,7 @@ fn write_loop(
 /// usable. Every other receive error or a clean EOF
 /// stops the loop and marks the transport dead, so waiters fail promptly; a
 /// decode failure surfaces as `IpcError::Decode` from `recv`.
-fn read_loop(mut receiver: Box<dyn SessionReceiver>, session: Arc<Session>) {
+fn read_loop(mut receiver: Box<dyn SessionReceiver>, session: &Arc<Session>) {
     loop {
         match receiver.recv() {
             Ok(response) => session.dispatch(response),
@@ -1680,7 +1680,7 @@ mod tests {
                 // request, then withhold the refresh reply.
                 std::thread::sleep(Duration::from_millis(300));
                 session.dispatch(operation_reply(first.request_id, false, "28000"));
-                let _ = requests.recv_timeout(Duration::from_secs(2));
+                drop(requests.recv_timeout(Duration::from_secs(2)));
             });
             let started = Instant::now();
             let result = sidecar.request_with_refresh_until(
@@ -2276,7 +2276,7 @@ mod grpc_tests {
             let request = request.into_inner();
             if request.request_id == 1 {
                 let _flag = DropFlag(Arc::clone(&self.dropped));
-                let _ = self.started.send(());
+                self.started.send(()).unwrap_or(());
                 std::future::pending::<()>().await;
                 unreachable!("the pending future never resolves")
             }
@@ -2370,7 +2370,7 @@ mod grpc_tests {
             match request.body {
                 Some(request::Body::Cancel(_)) => std::future::pending::<()>().await,
                 _ if request_id == 1 => {
-                    let _ = self.started.send(());
+                    self.started.send(()).unwrap_or(());
                     std::future::pending::<()>().await;
                 }
                 _ => return Ok(ok_operation(request_id)),
@@ -2421,7 +2421,7 @@ mod grpc_tests {
         let result = std::thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             scope.spawn(move || {
-                let _ = tx.send(Sidecar::connect_grpc_plaintext(&endpoint));
+                drop(tx.send(Sidecar::connect_grpc_plaintext(&endpoint)));
             });
             rx.recv_timeout(WAIT)
                 .expect("connect did not return within the bound")

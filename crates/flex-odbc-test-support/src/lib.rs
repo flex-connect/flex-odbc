@@ -1,5 +1,10 @@
 //! Test-only helpers shared by the flex-odbc ABI and harness tests.
 
+// This crate is test-only fixture support: its helpers panic on setup failure
+// by design, and it has no non-test consumers. Remove when the crate gains
+// production callers that can propagate errors.
+#![allow(clippy::expect_used, clippy::panic)]
+
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 
