@@ -1095,9 +1095,7 @@ A no-tier invocation is the unified run: lifecycle step 0 plus every tier. The
 deprecated `--replay`/`--queries`/`--parameters` aliases still select one tier
 each (they are hidden from `--help`), and `--scenario`/`--case` filter the
 function-replay and query tiers for bisection. Every tier prints a stable
-`SUMMARY tier=<tier> ...` line, and `scripts/harness-parity.ps1` asserts the
-unified and `--replay` replay counts match against the strict mock; a failure
-prints a bounded excerpt of the failing run's output.
+`SUMMARY tier=<tier> ...` line.
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data` for every
 sidecar it starts, so the CSV-backed samples need no manual environment.
@@ -1107,9 +1105,8 @@ tests; the ABI tests need that binary and `flex_odbc.dll` from a prior
 `dll_path()` loads the most recently built of the release and debug DLLs
 (override with `FLEX_ODBC_DLL`), so build the profile you mean to
 test; `scripts/test.ps1` builds `--release` first and is the reliable entry
-point. `scripts/test.ps1` builds the Rust, C#, and Java samples; runs the DLL
-and library tiers against each (the starters query-only, Java strict); and runs
-the unified-versus-alias parity guard against the mock.
+point. `scripts/test.ps1` builds the Rust, C#, and Java samples and runs the
+DLL and library tiers against each (the starters query-only, Java strict).
 
 The conformance tests set process-global environment variables that started
 sidecars inherit (`FLEX_ODBC_ODBCINST_ROOT`, `MOCK_SIDECAR_*`,

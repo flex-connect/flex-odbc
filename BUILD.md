@@ -333,8 +333,7 @@ verifies with
 `dumpbin /exports` that all 92 ODBC entrypoints listed in
 `sdk/abi-tests/exported-symbols.txt` are exported. It then runs the harness
 golden tiers: the lifecycle plus `--queries --case customer_types` against the
-Rust starter, the strict tiers against Java, and the unified-versus-alias
-parity guard against the mock.
+Rust starter, and the strict tiers against Java.
 
 The gRPC TLS tiers need the fixture's minted CA to be trusted. The release
 driver is system-store-only (ADR 0008 decision 2), so the gate builds a

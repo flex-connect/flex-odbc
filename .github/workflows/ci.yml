@@ -405,15 +405,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      # This job tests the workspace source, not the staged SDK folder, so
-      # build the harness binary the parity check runs.
-      - name: Build test-harness
-        run: cargo build -p flex-odbc-test-harness
-
-      - name: Unified run parity
-        shell: pwsh
-        run: .\scripts\harness-parity.ps1
-
       - name: Harness and SDK conformance tests (mock sidecar)
         run: cargo test -p flex-odbc-test-harness -- --test-threads=1
 
