@@ -350,7 +350,7 @@ or configuration changed in this intake.
 | H4 | accepted (high) | `11-queue-selftest-ci` |
 | H5 | accepted (partial, medium) | `11-intake-batch-rule` |
 | H6 | accepted (partial, medium) | `11-workspace-lint-guardrails` |
-| H7 | accepted (partial, medium) | `11-abi-tests-split`, `11-mock-sidecar-split`, `11-convert-descriptor-split`, `11-rs-line-budget`; `ffi/statement.rs` by design (F12); `queue-runner.ps1` operator-applied |
+| H7 | accepted (partial, medium) | `11-abi-tests-split`, `11-mock-sidecar-split`, `11-convert-descriptor-split`, `11-rs-line-budget`, `11-ffi-statement-split`; `queue-runner.ps1` operator-applied |
 | M1 | already tracked — W5 | operator-applied |
 | M2 | already fixed; residual folded | `11-ci-gate-parity` |
 | M3 | accepted (medium) | `11-ci-gate-parity` |
@@ -366,7 +366,7 @@ or configuration changed in this intake.
 | M14 | accepted (medium) | `11-baseline-trust-boundary` |
 | M15 | accepted (medium) | `11-reviewer-tree-verification`; hooks operator-applied |
 | M16 | accepted (medium) | `11-merge-policy-codeowners` |
-| Low | accepted (partial) | `11-low-docs-hygiene`; `deny.toml` bans = S5; pre-commit folded into M9 |
+| Low | accepted (partial) | `11-low-docs-hygiene`, `11-gitattributes-normalize`; `deny.toml` bans = S5; pre-commit folded into M9 |
 
 ### G7-1 — critical — one model reviews its own work, and merges are automatic
 
@@ -699,10 +699,16 @@ or configuration changed in this intake.
 
 ### Accepted by design
 
-- **H7 `ffi/statement.rs` split** — F12 rejected it (ADR 0003 §4, D16); see
-  `docs/architecture/agreed-findings.md:226,277`.
 - **M13 cross-implementation conformance** — ADR 0015 makes the three samples
-  a goal; only the follow-up split is tasked.
+  a goal; only the follow-up split is tasked. Re-evaluated 2026-12-18: ADR 0015
+  decision 1 limits the SDK's conformance obligation to the mock, the Java
+  strict bar is a deliberate showcase choice, and C#/Rust are
+  `--allow-unsupported` starters; the "three languages" claim is overstated,
+  and the follow-up split addresses the process gap. No change.
+- **H7 `ffi/statement.rs` split** — re-evaluated 2026-12-18 and moved to
+  accepted: ADR 0003 §4 forbids one module per function, not one file per
+  domain; `ffi/statement.rs` (9,839 lines) holds several sub-domains. Queued as
+  `11-ffi-statement-split` (amends ADR 0003 §4, pure move).
 
 ### Already tracked
 
@@ -716,7 +722,6 @@ or configuration changed in this intake.
 - **M8** — `cargo-nextest` process isolation.
 - **M13 codegen** — generate sample dispatcher and mock handler stubs from
   `proto/`.
-- **Low `.gitattributes` full-repo normalization** — operator item.
 
 ### Refuted / withdrawn
 
@@ -743,12 +748,17 @@ files.
   `descriptor`).
 - `11-crate-surface` — Low items (`AGENTS.md`, `CONTRIBUTING.md`,
   `.gitattributes`, `rust-version`).
+- `11-ffi-statement-split` — H7 residual (`ffi/statement.rs` sub-domain split,
+  ADR 0003 §4 amendment; lane 2, after `11-ffi-hot-path`).
+- `11-gitattributes-normalize` — Low `.gitattributes` full-repo normalization
+  (lane 2, after `11-mechanical-sweeps` and `11-adr-sidecar-client-seam`); the
+  18 agent-directory files are operator-applied from a draft.
 - Operator-applied: M1 (W5), M4, M5, M15 hooks, M9 hooks/maxTurns, M8
-  timeout rule, H3 rule-file edits, `queue-runner.ps1` split, full-repo
-  `.gitattributes` normalization.
+  timeout rule, H3 rule-file edits, `queue-runner.ps1` split, the 18
+  agent-directory `.gitattributes` renormalizations.
 - Not queued: M10, C1 step 1, M8 nextest, M13 codegen, `deny.toml` bans (S5),
   pre-commit hook.
 
-Counts: **20 accepted** (some partial), **2 accepted by design**, **2 already
-tracked**, **2 already fixed**, **4 deferred**, **0 wholly refuted**, **7
+Counts: **20 accepted** (some partial), **1 accepted by design**, **2 already
+tracked**, **2 already fixed**, **3 deferred**, **0 wholly refuted**, **7
 sub-claims corrected**.

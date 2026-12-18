@@ -702,18 +702,18 @@ in this intake.
 
 | Grok | Verdict | Task |
 |---|---|---|
-| M1 | accepted by design — F12 | — |
+| M1 | accepted (re-evaluated 2026-12-18) | `11-ffi-statement-split` |
 | M2 | accepted (high) | `11-connstr-neutral` |
 | M3 | accepted (medium) | `11-visibility-facade` |
 | M4 | accepted (medium) | `11-handle-encapsulation` |
 | M5 | accepted (medium) | `11-auth-split` |
 | M6 | accepted (medium) | `11-platform-split` |
-| S1 | accepted (high), design debt | — |
-| S2 | accepted (partial, medium) | deferred |
+| S1 | accepted (high), design debt | OOB multi-agent discussion 2026-12-18 |
+| S2 | accepted (partial, medium) | `11-adr-sql-normalization-seam` (ADR-only) |
 | S3 | accepted (medium) | `11-ctype-enum` |
 | S4 | accepted (medium) | `11-capabilities-value-object` |
-| S5 | accepted (medium) | deferred |
-| S6 | accepted (medium) | deferred |
+| S5 | accepted (medium) | `11-adr-server-sdk-router` (ADR-only) |
+| S6 | accepted (medium) | `11-adr-sidecar-client-seam` (ADR-only) |
 | S7 | accepted (low) | `11-test-seams-feature-gate` |
 | P1 | accepted (medium) | `11-catalog-call-template` |
 | P2 | accepted (medium) | `11-catalog-call-template` |
@@ -745,8 +745,12 @@ in this intake.
 - Correction: F12 rejected splitting `ffi/statement.rs` (ADR 0003 §4, D16
   allow a per-domain FFI module); see `docs/architecture/agreed-findings.md:226,277`.
   The logic-extraction parts are tasked separately (G8-14, G8-15, G8-24,
-  G8-25); the file split is not.
-- Disposition: accepted by design (F12); no task.
+  G8-25).
+- Re-evaluated 2026-12-18: ADR 0003 §4 forbids one module per function, not
+  one file per domain; `ffi/statement.rs` holds several sub-domains. The F12
+  reading was overbroad.
+- Disposition: accepted (high) → `11-ffi-statement-split` (amends ADR 0003 §4,
+  pure move after `11-ffi-hot-path`).
 
 ### G8-2 — high — circular conceptual dependency: `odbc` ↔ `setup_engine`
 
@@ -864,9 +868,12 @@ in this intake.
   `ffi/connection.rs:1274,1376`.
 - Correction: the forced T-SQL half is by design at this stage (ADR 0017 §7
   stage 2; the sidecar opt-out needs a proto capability bit and an ADR). The
-  `Rewrite` trait + `Normalizer` refactor is deferred and recorded in
-  `docs/deferred.md`.
-- Disposition: accepted (partial, medium), deferred.
+  `Rewrite` trait + `Normalizer` refactor is recorded in `docs/deferred.md`.
+- Re-evaluated 2026-12-18: the host is dialect-agnostic but unconditionally
+  normalizes T-SQL, and stage 2 removed the capability bit; this is a real
+  design tension, not settled by the stage plan.
+- Disposition: accepted (partial, medium) → `11-adr-sql-normalization-seam`
+  (ADR-only; decides the capability bit and the `Rewrite`/`Normalizer` seam).
 
 ### G8-9 — medium — C and SQL type ids are raw `i16` checked by parallel lists
 
@@ -897,8 +904,8 @@ in this intake.
   methods, defaults returning `HYC00`); `samples/rust-sample/src/controller/mod.rs:73-373`
   a ~40-arm `request::Body` router; `crates/flex-odbc-server/src/session.rs:42`
   `trait SessionHandler { fn call(&mut self, request: Request) -> SessionReply; … }`.
-- Correction: public SDK change; needs an ADR and versioning; deferred.
-- Disposition: accepted (medium), deferred.
+- Correction: public SDK change; needs an ADR and versioning.
+- Disposition: accepted (medium) → `11-adr-server-sdk-router` (ADR-only).
 
 ### G8-12 — medium — the ODBC domain depends on the concrete `Sidecar` and a global registry
 
@@ -906,8 +913,8 @@ in this intake.
   `GrpcTransport::connect(plan)`; `handles/env.rs:644` `connect_plan`
   hard-codes `launcher::acquire` / `Sidecar::connect_grpc`; registry look-ups
   in `info.rs` (5), `connect.rs` (7), `handles/statement.rs` (3).
-- Correction: large; depends on S1/P1/P2; deferred.
-- Disposition: accepted (medium), deferred.
+- Correction: large; depends on S1/P1/P2.
+- Disposition: accepted (medium) → `11-adr-sidecar-client-seam` (ADR-only).
 
 ### G8-13 — medium — DIP through process-global test seams that ship in release
 
@@ -1169,24 +1176,24 @@ in this intake.
 
 ### Accepted by design
 
-- **M1 `ffi/statement.rs` split** — F12 rejected it (ADR 0003 §4, D16); see
-  `docs/architecture/agreed-findings.md:226,277`.
-- **S2 forced T-SQL half** — ADR 0017 §7 stage 2; the sidecar opt-out needs a
-  proto capability bit and an ADR.
+None. Re-evaluated 2026-12-18: M1 (`ffi/statement.rs` split) moved to accepted
+(`11-ffi-statement-split`); S2 (forced T-SQL half) moved to accepted
+(`11-adr-sql-normalization-seam`).
 
 ### Design debt (not tasked)
 
 - **S1 `StmtState` enum** — G1-2 already recorded it as design debt
   (`docs/architecture/agreed-findings.md:412-413`); the review's checklist
-  ranks it last (#24, high risk).
+  ranks it last (#24, high risk). An out-of-band multi-agent discussion
+  (ODBC reference researcher, code mapper, design proposer) started
+  2026-12-18 to check the implementation against the ODBC statement state
+  model before any task is queued.
 
 ### Deferred
 
-- **S2 `Rewrite` trait + `Normalizer`** — needs a proto capability bit.
-- **S5 typed `Router` + capability-split traits in `flex-odbc-server`** —
-  public SDK change; needs an ADR and versioning.
-- **S6 `SidecarClient`/`SidecarConnector` traits and explicit parents** —
-  large; depends on S1/P1/P2.
+None. Re-evaluated 2026-12-18: S2, S5, and S6 each have an ADR-only task
+(`11-adr-sql-normalization-seam`, `11-adr-server-sdk-router`,
+`11-adr-sidecar-client-seam`).
 
 ### Refuted / withdrawn
 
@@ -1211,11 +1218,16 @@ exhaustive; (5) A8 has 113 occurrences in 20 files; (6) E4 has 12 sites;
 - `11-odbc-error-model` — E1, A6.
 - `11-ffi-hot-path` — A5, A4.
 - `11-mechanical-sweeps` — A7, A8, E4.
-- Not queued: M1 (F12), S1 (design debt), S2/S5/S6 (deferred), E2 (not
+- `11-ffi-statement-split` — M1 (G8-1; re-evaluated; amends ADR 0003 §4).
+- `11-adr-sql-normalization-seam` — S2 (ADR-only; lane 1).
+- `11-adr-server-sdk-router` — S5 (ADR-only; lane 1).
+- `11-adr-sidecar-client-seam` — S6 (ADR-only; lane 1).
+- Not queued: S1 (design debt; OOB multi-agent discussion 2026-12-18), E2 (not
   standalone).
 
-Counts: **27 accepted** (some partial), **2 accepted by design**, **1 design
-debt not tasked**, **3 deferred**, **1 not standalone**, **0 wholly refuted**,
-**7 sub-claims corrected**.
+Counts: **31 accepted** (some partial; M1, S2, S5, S6 re-evaluated from
+accepted-by-design/deferred), **0 accepted by design**, **1 design debt**
+(S1, OOB discussion), **0 deferred**, **1 not standalone** (E2), **0 wholly
+refuted**, **7 sub-claims corrected**.
 
 
