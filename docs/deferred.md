@@ -1278,6 +1278,40 @@ The v1 implementation landed in Phase 8 (ADR 0009; `sdk/src/odbc/auth.rs`,
 `sdk/src/oauth/`, and the connect wiring). The entries below are the remaining
 v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
+### 2026-12-17 — Sidecar-authoritative OAuth2 provider configuration — contract frozen; implementation pending
+- Found by: owner decision (2026-12-17), reconciling
+  `docs/security/agreed-findings.md` G6-2 and G6-3 (10-secrets-auth Part 2)
+- Observed: the host merged connection-string/DSN OAuth2 provider keys over
+  sidecar `AuthConfigResponse.oauth2` metadata, so an application could
+  override the admin-configured endpoints, discovery URL, scope, client id,
+  flow, client auth, redirect URI, and timeouts. The sidecar-chosen endpoints
+  and discovery URL were also an SSRF surface (G6-3), and
+  `token_response_fields` allowed a slot to reuse another slot's reserved
+  RFC 6749 default name (G6-2).
+- Expected: the sidecar is the admin-configured source of truth for OAuth2
+  provider and client configuration. Connection-string/DSN provider keys
+  (`OAuth2Preset`, `OAuth2Flow`, `OAuth2ClientId`, `OAuth2ClientAuth`,
+  `OAuth2DiscoveryUrl`, `OAuth2Issuer`, `OAuth2AuthorizationEndpoint`,
+  `OAuth2TokenEndpoint`, `OAuth2DeviceAuthorizationEndpoint`, `OAuth2Scope`,
+  `OAuth2RedirectUri`, `OAuth2HttpTimeoutMs`, `OAuth2InteractiveTimeoutMs`)
+  are `IM001` by presence, before inference, `auth_config`, or `connect`.
+  Secrets (`OAuth2ClientSecret`, literal access/refresh tokens) and
+  `OAuth2Proxy` stay host-side. Additive `OAuth2Provider` fields 10-14
+  (`default_flow`, `client_auth`, `redirect_uri`, `http_timeout_ms`,
+  `interactive_timeout_ms`) and the `OAUTH2_FLOW_DEVICE_CODE`/`OAuth2ClientAuth`
+  enum additions are gated by `supports_auth_config` with no version bump.
+  OAuth2 requires both `supports_auth_material` and `supports_auth_config`;
+  empty `methods` or an absent provider for OAuth2 is `IM001`; every provided
+  provider value is validated fail-closed as `IM001`; `token_response_fields`
+  adds the reserved cross-name check (G6-2 resolved); discovery uses the
+  provider `discovery_url` else `issuer`; G6-3 is accepted by design under the
+  sidecar-authoritative decision.
+- Needed: the docs-only task `8-oauth-sidecar-config` amends ADR 0009
+  decisions 1, 2, 4-6, 8, 10, 12, `oauth-flows.md`, `auth-wire.md`, the phase-8
+  README, `docs/sidecar-guide.md` §5, and `docs/security/agreed-findings.md`.
+  Implementation follows in a coder task; no capture deviation and no baseline
+  change.
+
 ### 2026-12-10 — Auth-config deadline reports `HYT00`, frozen spec says `08001` — resolved (deviation)
 - Found by: task-reviewer on lane-1 task `8-auth-bare-value-impl`, folded in
   by task `8-auth-docs-reconcile`
@@ -1326,6 +1360,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   redaction landed. `8-auth-abi-coverage-sidecar-discovery` added ABI cases for
   sidecar discovery precedence, the non-https `IM001` (naming
   `OAuth2DiscoveryUrl`), a full sidecar provider config, and echo redaction.
+- Superseded (2026-12-17, `8-oauth-sidecar-config`): the explicit
+  `OAuth2DiscoveryUrl` key and explicit-then-sidecar precedence are replaced by
+  sidecar-authoritative provider configuration; the key is `IM001` and the
+  provider `discovery_url` wins over `issuer`.
 
 ### 2026-12-09 — Sidecar-supplied OAuth2 token-response field names — contract frozen; implemented — resolved
 - Found by: architect, task `8-oauth-token-response-fields-contract`
@@ -1356,10 +1394,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ### 2026-12-07 — Vendor OAuth2 presets are not built into the host — open
 - Found by: architect, while writing ADR 0009
 - Observed: v1 presets are flow bundles (`oidc`, `authorization_code`,
-  `client_credentials`); vendor endpoints come from explicit keys or the
-  sidecar's `AuthConfigResponse.oauth2` metadata. There is no host-side
+  `client_credentials`); vendor endpoints come only from the sidecar's
+  `AuthConfigResponse.oauth2` metadata (owner decision 2026-12-17: explicit
+  provider keys are `IM001`). There is no host-side
   `salesforce`/`azure`/`snowflake` catalog.
-- Expected: ADR 0009 decision 5; the sidecar auth-config is the intended
+- Expected: ADR 0009 decision 5; the sidecar auth-config is the only
   provider-metadata source, and a host catalog is additive.
 - Needed: add vendor presets only if a sidecar cannot supply the metadata;
   they are non-secret defaults and need no wire change.

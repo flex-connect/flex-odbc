@@ -1,10 +1,11 @@
 # Static data-source authentication wire and host policy (Phase 8)
 
 Task: `8-auth-wire-static`, amended by `8-auth-bare-value-surface`,
-`8-oauth-sidecar-discovery-contract`, and
-`8-oauth-token-response-fields-contract`. Branch:
-`feat/data-source-auth-wire-static`. Frozen contract for the coder; the
-architect owns this file.
+`8-oauth-sidecar-discovery-contract`, `8-oauth-token-response-fields-contract`,
+and `8-oauth-sidecar-config` (owner decision 2026-12-17: the sidecar is the
+admin-configured source of truth for OAuth2 provider and client
+configuration). Branch: `feat/data-source-auth-wire-static`. Frozen contract
+for the coder; the architect owns this file.
 
 This spec is the source of truth for `8-auth-bare-value-impl`; where the queue
 record's summary differs (for example on `ApiKeyName` or the `ApiKeyAuth`
@@ -21,7 +22,8 @@ building and forwarding the material and at the auth-config exchange.
 - In scope: proto `AuthMaterial`/`ConnectRequest.auth = 3`, the hello
   capability bits, `auth_config` request/reply, host inference and precedence,
   bare credential values, Basic/UID-only/anonymous, bearer/API-key material,
-  the auth-config merge, redaction, and the mock and sample routing defaults.
+  the auth-config provider authority and validation, redaction, and the mock
+  and sample routing defaults.
 - Out of scope: OAuth2 config validation, discovery, PKCE, token requests,
   cache, refresh, browser/loopback consent, and the connect-entrypoint
   completion-mode policy (all `oauth-flows.md`).
@@ -47,12 +49,19 @@ table is verbatim in `README.md`.
 - A `UID` with an empty `PWD` value is Basic with an empty password; an absent
   `PWD` key is UID-only.
 - An empty value counts as absent for `ApiKey`, `ApiKeyName`, `AccessToken`,
-  `OAuth2AccessToken`, and `OAuth2RefreshToken`, but not for `UID`/`PWD`.
+  `OAuth2AccessToken`, and `OAuth2RefreshToken`, but not for `UID`/`PWD`. It
+  also does not count as absent for `OAuth2ClientSecret` or `OAuth2Proxy`:
+  their presence selects OAuth2, an empty secret is a missing secret for a
+  flow that requires one, and an empty proxy means `system`.
 - An unknown or vendor key (for example `Authentication=...`) is forwarded
   unchanged and selects no family. A **removed** credential key is not
-  unknown: it is `IM001` (see §2).
+  unknown: it is `IM001` (see §2). A **sidecar-owned** OAuth2 provider key is
+  also `IM001` before inference (see §2). An unknown key with an `OAuth2`
+  prefix is not sidecar-owned; it is forwarded and still selects OAuth2 by
+  presence.
 - Inference runs before the auth-config exchange, so the host knows the family
-  it would use and can merge the sidecar's answer.
+  it would use. For OAuth2, the sidecar's provider metadata is authoritative
+  (§4); the host does not merge connection-string provider keys with it.
 
 ### 2. Bare credential values and removed keys (ADR 0009 §2)
 
@@ -89,14 +98,38 @@ empty value), is `IM001` and names the replacement:
 | `BearerTokenFile`, `BearerTokenEnv` | `AccessToken` (literal value) |
 | `OAuth2AccessTokenFile`, `OAuth2AccessTokenEnv` | `OAuth2AccessToken` (literal value) |
 | `OAuth2RefreshTokenFile`, `OAuth2RefreshTokenEnv` | `OAuth2RefreshToken` (literal value) |
+| `OAuth2CaFile`, `OAuth2CaCert` | none; the Windows system trust store is the only trust source |
 
 - The error fires even when a valid replacement key is also present: a stale
   DSN must not silently authenticate with a value the application did not
   intend.
 - The diagnostic contains the removed key and the replacement name (or, for
-  `ApiKeyLocation`, states that the sidecar owns placement). Tests assert
-  `IM001` plus a message substring naming both; never pin full prose.
+  `ApiKeyLocation`, states that the sidecar owns placement; for the CA keys,
+  names the system store). Tests assert `IM001` plus a message substring naming
+  both; never pin full prose.
 - `ApiKeyName` and `AccessToken` are valid keys, not removed ones.
+
+**Sidecar-owned OAuth2 provider keys.** The owner decision of 2026-12-17 makes
+the sidecar the admin-configured source of truth for OAuth2 provider and
+client configuration. Any of these keys, by presence (case-insensitive, even
+with an empty value), is `IM001` before inference, the auth-config exchange,
+and `connect`:
+
+`OAuth2Preset`, `OAuth2Flow`, `OAuth2ClientId`, `OAuth2ClientAuth`,
+`OAuth2DiscoveryUrl`, `OAuth2Issuer`, `OAuth2AuthorizationEndpoint`,
+`OAuth2TokenEndpoint`, `OAuth2DeviceAuthorizationEndpoint`, `OAuth2Scope`,
+`OAuth2RedirectUri`, `OAuth2HttpTimeoutMs`, `OAuth2InteractiveTimeoutMs`.
+
+- There is no override and no fallback to the sidecar's value; the error fires
+  even when a valid host-side key is also present.
+- The diagnostic names the key and says the sidecar owns OAuth2 provider
+  configuration; it never includes the value.
+- Removed keys are checked first: when a removed key and a sidecar-owned key
+  are both present, the removed key's replacement diagnostic is reported.
+- The remaining host-side OAuth2 keys are `OAuth2ClientSecret`,
+  `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2Proxy` (plus `UID`).
+  A client secret, access token, refresh token, or proxy is never taken from
+  the sidecar.
 
 ### 3. `AuthMaterial` and `ConnectRequest.auth` (ADR 0009 §3)
 
@@ -147,6 +180,10 @@ message OAuth2Auth {
   what the connection needs and zeroizes it on disconnect or free.
 - Refresh tokens, client secrets, and `code_verifier` values never cross the
   wire. The sidecar receives one access token with its expiry.
+- `OAuth2Auth.scope` and `.issuer` come from the sidecar provider/effective
+  configuration (the provider `default_scope` or the token response's scope,
+  and the effective issuer); there is no connection-string `OAuth2Scope` or
+  `OAuth2Issuer` key.
 - The connection string is still forwarded unchanged and is never logged.
 
 ### 4. Auth-config exchange and capability negotiation (ADR 0009 §4)
@@ -171,6 +208,9 @@ message HelloResponse {
   material-only sidecar receives `auth` and no `auth_config`. The config bit
   alone is ignored and sends nothing. The host sends `auth_config` only when
   both bits are advertised.
+- The OAuth2 family requires **both** bits: a sidecar that does not advertise
+  `supports_auth_config` (including a material-only sidecar) is `IM001` for
+  any OAuth2 family, even with a literal `OAuth2AccessToken`.
 - A sidecar with neither bit keeps the legacy path; an inferred bearer,
   API-key, or OAuth2 family then fails `IM001`. Basic, UID-only, and anonymous
   remain available through the connection string.
@@ -209,11 +249,22 @@ message OAuth2Provider {
     string discovery_url = 7;              // exact discovery document URL
     string device_authorization_endpoint = 8; // RFC 8628 device endpoint
     OAuth2TokenResponseFields token_response_fields = 9; // JSON key names + expiry mode
+    OAuth2Flow default_flow = 10;          // UNSPECIFIED = AUTHORIZATION_CODE
+    OAuth2ClientAuth client_auth = 11;     // UNSPECIFIED = BASIC
+    string redirect_uri = 12;              // loopback redirect for authorization_code
+    uint64 http_timeout_ms = 13;           // 0 = 30000
+    uint64 interactive_timeout_ms = 14;    // 0 = 300000
 }
 enum OAuth2Flow {
     OAUTH2_FLOW_UNSPECIFIED = 0;
     OAUTH2_FLOW_AUTHORIZATION_CODE = 1;
     OAUTH2_FLOW_CLIENT_CREDENTIALS = 2;
+    OAUTH2_FLOW_DEVICE_CODE = 3;
+}
+enum OAuth2ClientAuth {
+    OAUTH2_CLIENT_AUTH_UNSPECIFIED = 0;   // BASIC
+    OAUTH2_CLIENT_AUTH_BASIC = 1;         // HTTP Basic at the token endpoint
+    OAUTH2_CLIENT_AUTH_POST = 2;          // client_secret_post form fields
 }
 message OAuth2TokenResponseFields {
     string access_token = 1;     // default "access_token"
@@ -230,51 +281,94 @@ enum OAuth2ExpiryMode {
 }
 ```
 
-- `OAuth2Provider.discovery_url` (field 7) and
-  `device_authorization_endpoint` (field 8) are optional, wire-compatible
-  additions with no wire version bump; the host reads them only when the
-  sidecar advertises `supports_auth_config`, and an older sidecar leaves them
-  unset. `default_scope` (field 4) stays the full space-delimited scope string;
-  there is no repeated-scopes field in v1.
-- `OAuth2Provider.token_response_fields` (field 9) is an optional,
-  wire-compatible addition with no wire version bump (`PROTOCOL_VERSION` stays
-  1); the host reads it only when the sidecar advertises
-  `supports_auth_config`, and an older sidecar leaves it unset. It names the
-  JSON keys of every token response the host parses — the authorization-code
-  exchange, client credentials, the refresh grant, and the device-code poll —
-  plus the expiry mode. An absent or empty name defaults to the RFC 6749 §5.1
-  name (`access_token`, `token_type`, `expires_in`, `refresh_token`, `scope`);
+- `OAuth2Provider` fields 7-14 (`discovery_url`, `device_authorization_endpoint`,
+  `token_response_fields`, `default_flow`, `client_auth`, `redirect_uri`,
+  `http_timeout_ms`, `interactive_timeout_ms`) and the `OAUTH2_FLOW_DEVICE_CODE`
+  and `OAuth2ClientAuth` enum additions are optional, wire-compatible additions
+  with no wire version bump (`PROTOCOL_VERSION` stays 1). The host reads them
+  only when the sidecar advertises `supports_auth_config`; an older sidecar
+  leaves them unset, and an OAuth2 connect against a sidecar without
+  `supports_auth_config` (or without an `oauth2` message) is `IM001`.
+  `default_scope` (field 4) stays the full space-delimited scope string; there
+  is no repeated-scopes field in v1.
+- Provider defaults and validation: `default_flow` `UNSPECIFIED` means
+  `AUTHORIZATION_CODE`; `client_auth` `UNSPECIFIED` means `BASIC`; an empty
+  `redirect_uri` means `http://127.0.0.1:<ephemeral>/callback` for
+  authorization code; zero `http_timeout_ms`/`interactive_timeout_ms` mean
+  30000/300000. Every `flows` entry must be a known concrete `OAuth2Flow` value
+  (`AUTHORIZATION_CODE`, `CLIENT_CREDENTIALS`, `DEVICE_CODE`); an unknown or
+  `OAUTH2_FLOW_UNSPECIFIED` entry is `IM001`; when `flows` is non-empty, the
+  effective default flow must be listed, else `IM001`; empty means no
+  restriction. A non-empty `redirect_uri` is validated only for authorization
+  code (loopback `http`, no query/fragment, path defaulting to `/callback`);
+  it is ignored (not validated) for client_credentials and device_code. A
+  non-https `discovery_url` or provider endpoint is `IM001` when non-empty; the
+  provider `issuer` is not an endpoint and keeps the existing issuer rules. An
+  unknown `default_flow` or `client_auth` enum value is `IM001`. A malformed
+  reply enum in `methods` or `required` is `HY000`.
+- `OAuth2Provider.token_response_fields` (field 9) names the JSON keys of every
+  token response the host parses — the authorization-code exchange, client
+  credentials, the refresh grant, and the device-code poll — plus the expiry
+  mode. An absent or empty name defaults to the RFC 6749 §5.1 name
+  (`access_token`, `token_type`, `expires_in`, `refresh_token`, `scope`);
   `OAUTH2_EXPIRY_MODE_UNSPECIFIED` and `RELATIVE_SECONDS` both mean relative
   seconds.
-- Token-response field precedence: explicit connection-string/DSN values win
-  and the sidecar fills only an absent value. v1 defines no connection-string
-  key for these names, so `token_response_fields` is the only override; the
-  application's literal `OAuth2AccessToken`/`OAuth2RefreshToken` pass-through is
-  unchanged and parses no response. The map names JSON keys only; the sidecar
-  never supplies an access token, refresh token, client secret, or scope value.
+- Token-response field precedence: the sidecar map is the only source; there is
+  no connection-string key for these names. The application's literal
+  `OAuth2AccessToken`/`OAuth2RefreshToken` pass-through is unchanged and parses
+  no response. The map names JSON keys only; the sidecar never supplies an
+  access token, refresh token, client secret, or scope value.
 - Token-response field validation: a non-empty name is 1-128 UTF-8 bytes and
   contains no C0 control character (U+0000-U+001F) or DEL (U+007F). The five
   effective names are distinct and none is `error`, which is reserved for the
-  OAuth error object. An invalid name or an unknown expiry-mode value is
-  `IM001` before any token request; it is validated whenever the sidecar
-  provider is consumed, even when a literal access token means no response is
-  parsed (the same fail-closed rule as `discovery_url`). Diagnostics name the
-  field category, never the name value or a response body.
+  OAuth error object. An effective name may not reuse another slot's reserved
+  RFC 6749 default name (`access_token`, `token_type`, `expires_in`,
+  `refresh_token`, `scope`), so the host can never read the IdP's
+  `refresh_token` as the access token or otherwise cross-map slots; for
+  example, `access_token="refresh_token"` is `IM001`. An invalid name, a
+  reserved cross-name, or an unknown expiry-mode value is `IM001` before any
+  token request; it is validated whenever the sidecar provider is consumed,
+  even when a literal access token means no response is parsed (the same
+  fail-closed rule as `discovery_url`). Diagnostics name the field category,
+  never the name value or a response body.
 
-Merge rules:
+Provider authority and merge rules:
 
-- An empty `methods` list means no auth configuration; the host uses only its
-  own inference, presets, and explicit keys, as if the exchange had not
-  happened.
-- Explicit connection-string/DSN values always win; the sidecar fills only
-  values the application and preset leave absent. A client secret, refresh
-  token, or access token is never taken from the sidecar.
-- Sidecar full endpoints fill absent values; a sidecar `discovery_url` fills an
-  absent discovery point and wins over a sidecar `issuer`; the host fetches
-  exactly the supplied URL instead of `<issuer>/.well-known/openid-configuration`;
-  no discovery runs when the explicit or sidecar endpoints already satisfy the
-  selected flow. A sidecar `device_authorization_endpoint` fills an absent
-  device authorization endpoint.
+- An empty `methods` list means no auth configuration for non-OAuth2 families;
+  the host uses its own inference for those families, as if the exchange had
+  not happened. If OAuth2 is selected, an empty `methods` list is `IM001`, as
+  is a reply without an `OAuth2Provider` message.
+- The sidecar is the admin-configured source of truth for OAuth2 provider and
+  client configuration (owner decision 2026-12-17). The host reads provider
+  settings only from `AuthConfigResponse.oauth2`; there is no merge with
+  connection-string/DSN provider keys because those keys are rejected `IM001`
+  before the exchange (§2). The host-side keys `OAuth2ClientSecret`,
+  `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2Proxy` (plus `UID`)
+  remain authoritative for the material the application supplies. A client
+  secret, refresh token, or access token is never taken from the sidecar.
+- The host validates every provider value it consumes fail-closed as `IM001`
+  (enums, `flows` membership, non-https endpoints/`discovery_url`, redirect URI
+  for authorization code, flow requirements, and the token-response map
+  including the reserved cross-name rule). A provided provider value is
+  validated even when the selected flow makes no request (a pre-acquired access
+  token), except that `redirect_uri` is ignored for client_credentials and
+  device_code.
+- Flow requirements are sourced from the provider: `client_credentials`
+  requires a client id, `OAuth2ClientSecret`, and a token endpoint (or
+  discovery); `authorization_code` requires a client id, an authorization
+  endpoint (or discovery), and a token endpoint (or discovery); `device_code`
+  requires a client id, a device authorization endpoint (or discovery), and a
+  token endpoint (or discovery), and forbids `OAuth2ClientSecret` (`IM001`). A
+  literal `OAuth2AccessToken` skips discovery and token acquisition and relaxes
+  the endpoint and client-id requirements, but the provider message must be
+  present and every provided provider value is still validated fail-closed; the
+  `device_code` client-secret prohibition still applies. A literal
+  `OAuth2RefreshToken` still requires a token endpoint and client id.
+- Discovery: a provider `discovery_url` wins over a provider `issuer`; the host
+  fetches exactly the supplied URL instead of
+  `<issuer>/.well-known/openid-configuration`; no discovery runs when the
+  provider endpoints already satisfy the selected flow. There is no
+  connection-string discovery point.
 - If the application supplied no family key (the anonymous candidate) and the
   sidecar sets `required`, the host selects that family and acquires its
   material using the sidecar's provider metadata.
@@ -286,15 +380,17 @@ Merge rules:
   exchange's `SQL_ATTR_LOGIN_TIMEOUT` deadline is `HYT00`. `success = false`
   is surfaced on the DBC with its own `sql_state` and no `connect` is sent. A
   malformed reply is `HY000`.
-- The exchange is advisory for acquisition and authoritative for the sidecar's
-  acceptance: the sidecar still validates the material it receives on
+- The exchange is authoritative for OAuth2 provider configuration and the
+  sidecar's acceptance: the sidecar still validates the material it receives on
   `connect`.
 
 ### 5. Redaction and echo (ADR 0009 §9)
 
 - All secret material is held behind `Secret<T>`; `OAuth2Config` and any
   `AuthMaterial` builder redact it in `Debug`.
-- Diagnostics name the key and never the value.
+- Diagnostics name the key and never the value. A sidecar-owned OAuth2 key
+  diagnostic names the key and says the sidecar owns OAuth2 provider
+  configuration; it never echoes the supplied value.
 - The connection string is forwarded unchanged and never logged; no wire trace
   may print it.
 - `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` never
@@ -331,6 +427,24 @@ Merge rules:
 Implement the modes in the `README.md` shared contract in
 `test-harness/src/bin/mock_sidecar.rs`, following its existing single-mode
 fault-injection pattern. The default `ok` mode advertises neither auth bit.
+
+The mock's `auth_config` reply carries an `OAuth2Provider` message iff at least
+one `MOCK_SIDECAR_AUTH_OAUTH2_*` environment variable is set; with none set the
+provider is absent (so an OAuth2 selection against it is `IM001`). The existing
+`MOCK_SIDECAR_AUTH_OAUTH2_*` variables keep their meanings and the new ones
+freeze the provider fields: `MOCK_SIDECAR_AUTH_OAUTH2_FLOW`
+(`authorization_code` default, `client_credentials`, `device_code`,
+`unspecified`, or any other value emitted as an out-of-enum `default_flow`),
+`MOCK_SIDECAR_AUTH_OAUTH2_FLOWS` (comma list of flow names; `unspecified` or an
+unrecognized token is emitted as an out-of-enum entry), and
+`MOCK_SIDECAR_AUTH_OAUTH2_CLIENT_AUTH` (`basic` default, `post`, `unspecified`,
+or any other value emitted as an out-of-enum `client_auth`),
+`MOCK_SIDECAR_AUTH_OAUTH2_REDIRECT_URI`,
+`MOCK_SIDECAR_AUTH_OAUTH2_HTTP_TIMEOUT_MS`, and
+`MOCK_SIDECAR_AUTH_OAUTH2_INTERACTIVE_TIMEOUT_MS` (decimal `u64`, default 0).
+An unknown `MOCK_SIDECAR_AUTH_METHODS` token and an unrecognized
+`MOCK_SIDECAR_AUTH_REQUIRED` value are emitted out-of-enum so the host's
+malformed-reply `HY000` path is reachable end to end.
 
 Sample routing defaults (all three CSV samples). Hello advertises
 `supports_auth_material = true` and `supports_auth_config = true`. The
@@ -373,6 +487,8 @@ Inference (new `sdk/src/odbc/auth.rs`; parser `sdk/src/setup/dsn.rs`):
 | `uid_without_pwd_is_uid_only` | `UID` alone selects UID-only. |
 | `no_credential_key_is_anonymous` | No credential key selects anonymous. |
 | `unknown_and_vendor_keys_do_not_select_a_family` | `Authentication=...` is forwarded and anonymous is selected. |
+| `unknown_oauth2_key_selects_oauth2` | An unrecognized `OAuth2*` key still selects the OAuth2 family (and is then rejected as a configuration defect). |
+| `sidecar_owned_oauth2_keys_are_im001_before_inference` | Each of the 13 sidecar-owned `OAuth2*` keys is `IM001` by presence (even empty, case-insensitive) before inference, `auth_config`, or `connect`; the diagnostic names the key and sidecar ownership, never the value. |
 | `keys_are_ascii_case_insensitive_and_first_occurrence_wins` | Mixed case matches; a repeated key uses its first value. |
 
 Bare values and removed keys (new `sdk/src/odbc/auth.rs`):
@@ -383,10 +499,10 @@ Bare values and removed keys (new `sdk/src/odbc/auth.rs`):
 | `api_key_name_alone_is_im001` | A non-empty `ApiKeyName` with no non-empty `ApiKey` is a configuration defect, not anonymous. |
 | `api_key_requires_a_value_not_a_name` | `ApiKey` plus an absent or empty `ApiKeyName` builds the material with an empty name; only a missing value is `IM001`. |
 | `bearer_is_selected_by_a_non_empty_access_token` | `AccessToken` selects Bearer; `BearerToken` does not. |
-| `removed_keys_are_im001_naming_the_replacement` | Each of the ten removed keys is `IM001` and the message names the key and its replacement (or sidecar placement for `ApiKeyLocation`). |
-| `removed_key_wins_over_a_valid_replacement` | `BearerToken` plus `AccessToken`, and `ApiKeyLocation` plus `ApiKey`, are `IM001`. |
+| `removed_keys_are_im001_naming_the_replacement` | Each removed key (the ten original keys plus `OAuth2CaFile`/`OAuth2CaCert`, `OAuth2AccessTokenFile`/`OAuth2AccessTokenEnv`, `OAuth2RefreshTokenFile`/`OAuth2RefreshTokenEnv`) is `IM001` and the message names the key and its replacement (or sidecar placement for `ApiKeyLocation`). |
+| `removed_key_wins_over_a_valid_replacement` | `BearerToken` plus `AccessToken`, `ApiKeyLocation` plus `ApiKey`, and a removed OAuth2 key plus a valid host-side key, are `IM001`. |
 | `removed_key_is_case_insensitive_and_presence_only` | Mixed case matches; an empty removed-key value is still `IM001`. |
-| `empty_value_is_absent_for_values_but_not_for_uid_pwd` | `AccessToken=` and `ApiKey=` count as absent; `PWD=` still selects Basic. |
+| `empty_value_is_absent_for_values_but_not_for_uid_pwd` | `AccessToken=` and `ApiKey=` count as absent; `PWD=`, `OAuth2ClientSecret=`, and `OAuth2Proxy=` still select OAuth2 by presence. |
 
 Wire shape (new `sdk/src/odbc/auth.rs`):
 
@@ -405,16 +521,30 @@ Capability and merge (new `sdk/src/odbc/auth.rs`):
 | `auth_config_is_requested_only_when_advertised` | Both bits send `auth_config`; a config-only or material-only sidecar sends none. |
 | `connect_auth_is_sent_only_when_advertised` | `supports_auth_material=true` sets `auth`; false omits it. |
 | `material_bit_alone_permits_connect_auth_and_config_alone_is_ignored` | A material-only sidecar receives `auth` and no `auth_config`; a config-only sidecar receives neither. |
-| `sidecar_with_neither_bit_keeps_the_legacy_path` | Bearer/API-key/OAuth2 inferred is `IM001`; Basic/UID-only/anonymous stay available. |
-| `empty_methods_list_means_no_auth_configuration` | The host uses its own inference and explicit keys. |
-| `explicit_values_win_over_sidecar_defaults` | Explicit client id, scope, and endpoints are not overwritten. |
-| `sidecar_discovery_url_fills_an_absent_discovery_point` | With no explicit discovery point, the sidecar's `discovery_url` supplies it and wins over a sidecar `issuer`. |
-| `sidecar_provider_is_ignored_when_an_explicit_discovery_point_exists` | An explicit `OAuth2DiscoveryUrl`/`OAuth2Issuer` is kept; the sidecar's `discovery_url` is not used. |
-| `sidecar_full_endpoints_mean_no_discovery` | Sidecar authorization/token (and device) endpoints satisfy the selected flow, so no discovery request is made. |
+| `sidecar_with_neither_bit_keeps_the_legacy_path` | Bearer/API-key/OAuth2 inferred is `IM001` (OAuth2 even with a literal `OAuth2AccessToken`); Basic/UID-only/anonymous stay available. |
+| `oauth2_requires_both_auth_capability_bits` | A material-only sidecar (no `supports_auth_config`) is `IM001` for any OAuth2 family, including a literal `OAuth2AccessToken`; no `auth_config` is sent. |
+| `empty_methods_list_means_no_auth_configuration` | For non-OAuth2 families the host uses its own inference; an OAuth2 selection with empty `methods` is `IM001`. |
+| `oauth2_selection_requires_a_provider_message` | An OAuth2 selection whose reply has no `OAuth2Provider` message is `IM001`. |
+| `sidecar_provider_is_authoritative` | Provider client id, scope, issuer, endpoints, flow, client auth, redirect URI, and timeouts are read only from `AuthConfigResponse.oauth2`; no connection-string provider key overrides them. |
+| `sidecar_discovery_url_wins_over_sidecar_issuer` | With both set, the provider `discovery_url` is the discovery point; with only `issuer`, `<issuer>/.well-known/openid-configuration` is used. |
+| `sidecar_full_endpoints_mean_no_discovery` | Provider authorization/token (and device) endpoints satisfy the selected flow, so no discovery request is made. |
 | `sidecar_provider_never_carries_a_secret` | The provider reply has no client secret, refresh token, or access token; the host takes none from it. |
 | `sidecar_required_anonymous_is_selected_when_no_family_key_is_present` | No application family + `required = ANONYMOUS` selects anonymous. |
 | `sidecar_required_family_without_a_material_source_is_im001` | No application family and `required = BASIC`, `UID_ONLY`, `BEARER`, or `API_KEY` is `IM001`; only `ANONYMOUS` and `OAUTH2` (with provider metadata) are satisfiable. |
 | `auth_config_request_carries_connection_id_and_raw_string_with_no_secret` | The request has only `connection_id` and the raw string. |
+| `provider_default_flow_defaults_to_authorization_code` | `default_flow = UNSPECIFIED` selects authorization code. |
+| `provider_default_flow_selects_each_flow` | `default_flow` selects authorization_code, client_credentials, or device_code. |
+| `unknown_provider_flow_enum_is_im001` | An unknown `default_flow` enum value is `IM001`. |
+| `provider_flows_restrict_the_default_flow` | A non-empty `flows` list must contain the effective default flow, else `IM001`; an unknown or `UNSPECIFIED` entry is `IM001`; empty means no restriction. |
+| `provider_client_auth_defaults_to_basic_and_accepts_post` | `client_auth = UNSPECIFIED` means basic; `POST` is accepted; an unknown value is `IM001`. |
+| `provider_redirect_uri_loopback_grammar_and_default` | Empty means `http://127.0.0.1:<ephemeral>/callback`; a loopback `http` URI with no query/fragment is accepted; non-loopback, `https`, query/fragment, or custom scheme is `IM001` for authorization code. |
+| `provider_timeouts_default_when_zero_and_apply_when_set` | Zero `http_timeout_ms`/`interactive_timeout_ms` mean 30000/300000; non-zero values bound the HTTP and interactive waits. |
+| `provider_endpoints_and_discovery_url_must_be_https` | A non-empty non-https `discovery_url`, authorization, token, or device endpoint is `IM001`. |
+| `provider_required_settings_per_flow_are_im001` | Missing client id, secret, or required endpoint (or discovery) per flow is `IM001`; `device_code` with `OAuth2ClientSecret` is `IM001`. |
+| `provider_values_are_validated_fail_closed_with_a_literal_access_token` | A literal `OAuth2AccessToken` skips discovery/acquisition but every provided provider value is still validated; the `device_code` client-secret prohibition still applies. |
+| `reserved_cross_name_token_response_field_name_is_im001` | An effective token-response name reusing another slot's RFC 6749 default name (for example `access_token="refresh_token"`) is `IM001`. |
+| `malformed_reply_enum_is_hy000` | An out-of-enum `methods` or `required` value in the reply is `HY000`. |
+| `host_side_oauth2_keys_remain_available` | `OAuth2ClientSecret`, `OAuth2AccessToken`, `OAuth2RefreshToken`, `OAuth2Proxy`, and `UID` keep their parsing and validation. |
 
 Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`):
 
@@ -445,6 +575,11 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `malformed_auth_config_reply_reports_hy000_via_diag_rec` | Mock `auth-config-malformed`: `SQL_ERROR`/`HY000`. |
 | `legacy_sidecar_still_connects_with_uid_pwd` | Mock `auth-none`; UID/PWD connects through the legacy path. |
 | `out_connection_string_redacts_oauth2_secrets_via_dll` | `SQLDriverConnect` with the three OAuth2 secrets returns an output string with each replaced by `***`. |
+| `sidecar_owned_oauth2_key_reports_im001_via_diag_rec` | A representative sidecar-owned key (for example `OAuth2DiscoveryUrl`) is `SQL_ERROR`/`IM001` naming the key and sidecar ownership, with no `auth_config` or `connect`. |
+| `material_only_sidecar_oauth2_reports_im001_via_diag_rec` | Mock `auth-material-only` + OAuth2 (including literal `OAuth2AccessToken`): `SQL_ERROR`/`IM001`. |
+| `empty_methods_or_absent_provider_oauth2_reports_im001_via_diag_rec` | Mock `auth-config-empty` or a reply without a provider + OAuth2: `SQL_ERROR`/`IM001`. |
+| `invalid_provider_value_reports_im001_via_diag_rec` | Mock with an out-of-enum `default_flow` or non-https endpoint + OAuth2: `SQL_ERROR`/`IM001`. |
+| `device_code_with_client_secret_reports_im001_via_diag_rec` | Mock `device_code` provider + `OAuth2ClientSecret`: `SQL_ERROR`/`IM001`. |
 
 ### SDK conformance (`test-harness/tests/auth_wire.rs`)
 
@@ -469,18 +604,32 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `out_connection_string_echoes_application_pwd_and_adds_no_secret` | An application `PWD` is echoed; an acquired secret is not added. |
 | `out_connection_string_redacts_application_supplied_oauth2_secrets` | The `SQLDriverConnect` output string replaces each application-supplied OAuth2 secret with `***`. |
 | `savefile_omits_secret_values_from_the_echo` | Mock `auth-both`; `SQLDriverConnect` with `SAVEFILE` omits `PWD`, `ApiKey`, and `AccessToken` from the output string while keeping `DRIVER`, `DSN`, `UID`, and `SAVEFILE`. |
+| `sidecar_provider_config_is_authoritative` | Mock provider metadata drives the OAuth2 connect; no connection-string provider key is accepted. |
+| `sidecar_owned_oauth2_keys_are_rejected_before_auth_config` | A sidecar-owned key posts `IM001` and the report has no `request auth_config` or `request connect`. |
+| `material_only_sidecar_oauth2_is_im001_end_to_end` | Mock `auth-material-only` + OAuth2 (including literal token): `IM001`, no `auth_config`, no `connect`. |
+| `empty_methods_or_absent_provider_oauth2_is_im001_end_to_end` | Mock `auth-config-empty` or a provider-less reply + OAuth2: `IM001`, no `connect`. |
+| `provider_validation_failures_are_im001_end_to_end` | Out-of-enum flow/client auth, flow not in `flows`, unknown `flows` entry, non-https endpoint/`discovery_url`, invalid redirect URI, reserved cross-name token-response field, and missing per-flow settings each post `IM001` with no token request. |
+| `provider_values_take_effect_end_to_end` | `default_flow`, `client_auth`, `redirect_uri`, and the two timeouts from the provider drive the observed flow, token request, redirect, and wait bounds. |
+| `provider_scope_and_issuer_are_carried_into_oauth2_auth` | The `OAuth2Auth` sent on `connect` carries the provider/effective scope and issuer. |
+| `host_side_oauth2_keys_still_work_end_to_end` | `OAuth2ClientSecret`, literal access/refresh tokens, `OAuth2Proxy`, and `UID` still work; secrets stay redacted. |
+| `sidecar_discovery_url_wins_over_sidecar_issuer` | With both provider values set, the mock OIDC server sees the exact `discovery_url` fetch. |
+| `sidecar_owned_discovery_url_key_is_im001_end_to_end` | `OAuth2DiscoveryUrl` in the connection string posts `IM001` and no discovery request is made. |
+| `malformed_reply_enum_is_hy000_end_to_end` | Mock emits an out-of-enum `methods` or `required` value: `HY000`. |
 
 ## SQLSTATE matrix for this slice
 
 | Condition | SQLSTATE |
 |---|---|
 | Host auth configuration defect (unknown/missing key, `PWD` without `UID`, a removed credential key naming its replacement) | `IM001` |
-| Non-https sidecar `OAuth2Provider.discovery_url` (read when `supports_auth_config`) | `IM001` |
-| Invalid `OAuth2Provider.token_response_fields` name or unknown expiry mode (read when `supports_auth_config`) | `IM001` |
+| Any sidecar-owned `OAuth2*` connection-string/DSN key (presence only, before inference/`auth_config`/`connect`) | `IM001` |
+| OAuth2 family with a sidecar lacking `supports_auth_config` (including material-only, even with a literal `OAuth2AccessToken`) | `IM001` |
+| OAuth2 selection with empty `methods` or an absent `OAuth2Provider` message | `IM001` |
+| Invalid provider value: unknown `default_flow`/`client_auth`, default flow not in non-empty `flows`, unknown/`UNSPECIFIED` `flows` entry, non-https endpoint/`discovery_url`, invalid `redirect_uri` for authorization code, missing per-flow setting, `device_code` with `OAuth2ClientSecret` | `IM001` |
+| Invalid `OAuth2Provider.token_response_fields` name, reserved cross-name, or unknown expiry mode (read when `supports_auth_config`) | `IM001` |
 | Inferred bearer, API-key, or OAuth2 family with no `supports_auth_material` | `IM001` |
 | Sidecar rejects the material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |
-| Malformed `AuthConfigResponse` or `AuthMaterial` | `HY000` |
+| Malformed `AuthConfigResponse` (including out-of-enum `methods`/`required`) or `AuthMaterial` | `HY000` |
 | Auth-config exchange transport failure (channel, TLS, or protocol failure observed instead of a deadline expiry) | `08001` |
 | Auth-config exchange login-timeout expiry (`SQL_ATTR_LOGIN_TIMEOUT`) | `HYT00` |
 | Data source rejects Basic, UID-only, anonymous, bearer, or API-key material | `28000` |
@@ -528,6 +677,25 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 
 ## Resolved decisions (cont.)
 
+- **Sidecar-authoritative OAuth2 provider configuration (owner decision
+  2026-12-17).** The sidecar is the admin-configured source of truth for OAuth2
+  provider and client configuration. Connection-string/DSN `OAuth2*` provider
+  keys are rejected `IM001` by presence, never merged or used as an override;
+  the host reads provider settings only from `AuthConfigResponse.oauth2`.
+  Secrets (`OAuth2ClientSecret`, literal access/refresh tokens) and
+  `OAuth2Proxy` stay host-side. Additive proto fields 10-14 and the enum
+  additions are gated by `supports_auth_config` with no version bump. This
+  reconciles `docs/security/agreed-findings.md` G6-2 (reserved cross-name
+  token-response check) and G6-3 (accepted by design).
+- **Provider validation is fail-closed.** Every provided provider value is
+  validated as `IM001` whenever the provider is consumed, even when a literal
+  access token means no request is made; `redirect_uri` is the one exception
+  and is ignored for client_credentials and device_code. The `device_code`
+  client-secret prohibition applies even with a literal access token.
+- **`flows` entries are concrete flows.** `OAUTH2_FLOW_UNSPECIFIED` is not a
+  valid `flows` entry (`IM001`); an empty `flows` list means no restriction.
+- **Malformed reply enums stay `HY000`.** An out-of-enum `methods` or
+  `required` value is a malformed reply, not a host configuration defect.
 - **`CertificatePassword` under `SAVEFILE` keeps the existing redaction.**
   ADR 0014 decision 5 freezes the omission list at the six reserved keys plus
   schema-declared secret keywords, and this slice changes no other echo

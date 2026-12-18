@@ -109,8 +109,10 @@ Rules:
   the only new precedence exception. The existing rule that lower-precedence
   families are ignored (ADR 0009 decision 1) still applies to the material
   families: `Trusted_Connection=yes;UID=...;PWD=...` is integrated and the
-  password is ignored, and `Trusted_Connection=yes;OAuth2ClientId=...` is
-  integrated with the OAuth2 keys ignored. The host does not copy an ignored
+  password is ignored, and `Trusted_Connection=yes;OAuth2AccessToken=...` is
+  integrated with the host-side OAuth2 key ignored (a sidecar-owned OAuth2
+  provider key such as `OAuth2ClientId` is `IM001` before inference, ADR 0009
+  decision 2). The host does not copy an ignored
   family's values into `AuthMaterial`; the connection string is still
   forwarded unchanged (ADR 0009 decisions 3 and 9), so a literal value such
   as `PWD` remains in that string, is never logged, and is never used.

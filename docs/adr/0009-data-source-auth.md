@@ -8,9 +8,12 @@
   discovery, discovery-metadata TTL, and the system-trust-only HTTP policy
   with `OAuth2Proxy` are landed. Decision 12 (custom-scheme redirects) is
   superseded and removed by the owner decision of 2026-12-17: desktop loopback
-  is the only supported OAuth2 redirect. The remaining v1 limits are listed
-  under [Implementation status](#implementation-status) and in
-  [docs/deferred.md](../deferred.md).
+  is the only supported OAuth2 redirect. The owner decision of 2026-12-17 also
+  makes the sidecar the admin-configured source of truth for OAuth2 provider
+  and client configuration (decisions 4-6, frozen by the docs-only task
+  `8-oauth-sidecar-config`; implementation follows the contract). The remaining
+  v1 limits are listed under [Implementation status](#implementation-status)
+  and in [docs/deferred.md](../deferred.md).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `8-auth-adr`)
@@ -29,9 +32,13 @@
   mid-session `refresh_auth` request/reply (`Request.refresh_auth = 37`,
   `Response.refresh_auth = 15`); the `hello` handshake gains
   `supports_auth_material`, `supports_auth_config`, and
-  `supports_auth_refresh` capability bits. No existing released field changes
-  and no `PROTOCOL_VERSION` bump; the unpublished `ApiKeyAuth.location` field
-  and `ApiKeyLocation` enum are removed (decision 3).
+  `supports_auth_refresh` capability bits. `OAuth2Provider` gains additive
+  fields 10-14 (`default_flow`, `client_auth`, `redirect_uri`,
+  `http_timeout_ms`, `interactive_timeout_ms`) plus `OAUTH2_FLOW_DEVICE_CODE`
+  and the `OAuth2ClientAuth` enum; no existing released field changes and no
+  `PROTOCOL_VERSION` bump (the additions are gated by
+  `supports_auth_config`). The unpublished `ApiKeyAuth.location` field and
+  `ApiKeyLocation` enum are removed (decision 3).
 
 ## Context
 
@@ -75,7 +82,7 @@ Families, highest precedence first:
 
 | Precedence | Family | Defining condition | Material |
 |---|---|---|---|
-| 1 | OAuth2 | any `OAuth2*` key | `OAuth2Auth` access token |
+| 1 | OAuth2 | any remaining host-side `OAuth2*` key (sidecar-owned provider keys are rejected before inference; decision 2) | `OAuth2Auth` access token |
 | 2 | API key | any of `ApiKey`, `ApiKeyName` | `ApiKeyAuth` |
 | 3 | Bearer | `AccessToken` | `BearerAuth` |
 | 4 | Basic | `UID` and `PWD` both present | `BasicAuth` |
@@ -97,16 +104,25 @@ Rules:
   absent selects UID-only.
 - An empty value counts as absent for `ApiKey`, `ApiKeyName`, `AccessToken`,
   `OAuth2AccessToken`, and `OAuth2RefreshToken`; it does not count as absent
-  for `UID`/`PWD`, whose presence is the signal. `ApiKeyName` alone selects
-  the API-key family, and a missing `ApiKey` value is then `IM001`; it does
-  not fall through to anonymous.
+  for `UID`/`PWD`, whose presence is the signal. It also does not count as
+  absent for `OAuth2ClientSecret` or `OAuth2Proxy`: their presence selects the
+  OAuth2 family, an empty secret is a missing secret for a flow that requires
+  one, and an empty proxy means `system`. `ApiKeyName` alone selects the
+  API-key family, and a missing `ApiKey` value is then `IM001`; it does not
+  fall through to anonymous.
 - An unknown key, including a vendor `Authentication=...` key, is forwarded
   like any other attribute and does not select a family. A **removed**
   credential key is not unknown: it is `IM001` before inference, naming the
-  replacement (decision 2).
+  replacement (decision 2). A **sidecar-owned** OAuth2 provider key is also
+  `IM001` before inference, naming the sidecar as the owner of OAuth2 provider
+  configuration (decision 2). An unknown key with an `OAuth2` prefix is not
+  sidecar-owned; it is forwarded like any other unknown attribute and still
+  selects the OAuth2 family by presence.
 
 Inference runs in the host before the auth-config exchange (decision 4), so
-the host knows which family it *would* use and can merge the sidecar's answer.
+the host knows which family it *would* use and can apply the sidecar's answer.
+For OAuth2, the sidecar's provider metadata is authoritative (decision 4); the
+host does not merge connection-string provider keys with it.
 
 ### 2. Bare credential values and sidecar-owned placement
 
@@ -153,6 +169,28 @@ attributes:
   `OAuth2AccessTokenFile`/`OAuth2AccessTokenEnv` → `OAuth2AccessToken`;
   `OAuth2RefreshTokenFile`/`OAuth2RefreshTokenEnv` → `OAuth2RefreshToken`;
   `ApiKeyLocation` has no replacement because the sidecar owns placement.
+  `OAuth2CaFile` and `OAuth2CaCert` are removed too and are `IM001` naming the
+  Windows system store as the only trust source (decision 5).
+- **Sidecar-owned OAuth2 provider keys are rejected, not overridden.** The
+  owner decision of 2026-12-17 makes the sidecar the admin-configured source of
+  truth for OAuth2 provider and client configuration (decision 4). A completed
+  connection string that sets any of `OAuth2Preset`, `OAuth2Flow`,
+  `OAuth2ClientId`, `OAuth2ClientAuth`, `OAuth2DiscoveryUrl`, `OAuth2Issuer`,
+  `OAuth2AuthorizationEndpoint`, `OAuth2TokenEndpoint`,
+  `OAuth2DeviceAuthorizationEndpoint`, `OAuth2Scope`, `OAuth2RedirectUri`,
+  `OAuth2HttpTimeoutMs`, or `OAuth2InteractiveTimeoutMs` fails with `IM001`
+  before inference, the auth-config exchange, and `connect`. Presence is the
+  signal: an empty value is still rejected, the key is ASCII case-insensitive,
+  and the error fires even when a valid host-side key is also present. There
+  is no override and no fallback to the sidecar's value. The diagnostic names
+  the key and says the sidecar owns OAuth2 provider configuration; it never
+  includes the value. Removed keys are checked first: when a removed key and a
+  sidecar-owned key are both present, the removed key's replacement diagnostic
+  is reported.
+- The remaining host-side OAuth2 keys are `OAuth2ClientSecret`,
+  `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2Proxy` (plus `UID`,
+  shared with Basic and UID-only). A client secret, access token, refresh
+  token, or proxy is never taken from the sidecar.
 
 ### 3. `AuthMaterial` wire shape
 
@@ -236,10 +274,13 @@ message HelloResponse {
 - The host sends `auth_config` only when the sidecar advertises
   `supports_auth_config`, and sends `ConnectRequest.auth` only when it
   advertises `supports_auth_material`. Structured auth requires both bits;
-  `supports_auth_config` without `supports_auth_material` is ignored. A
-  sidecar with neither keeps the legacy connection-string path; an inferred
-  bearer, API-key, or OAuth2 family then fails with `IM001` (the sidecar
-  cannot receive it).
+  `supports_auth_config` without `supports_auth_material` is ignored. The
+  OAuth2 family requires **both** bits: a sidecar that does not advertise
+  `supports_auth_config` (including one that advertises only
+  `supports_auth_material`) is `IM001` for any OAuth2 family, even with a
+  literal `OAuth2AccessToken`. A sidecar with neither keeps the legacy
+  connection-string path; an inferred bearer, API-key, or OAuth2 family then
+  fails with `IM001` (the sidecar cannot receive it).
 - `AuthConfigRequest` carries the `connection_id` and the raw connection
   string. The sidecar already receives that string on `connect`; it must not
   log it. The request carries no secret field of its own.
@@ -276,11 +317,22 @@ message OAuth2Provider {
     string discovery_url = 7;                     // exact discovery document URL
     string device_authorization_endpoint = 8;     // RFC 8628 device endpoint
     OAuth2TokenResponseFields token_response_fields = 9;
+    OAuth2Flow default_flow = 10;                 // UNSPECIFIED = AUTHORIZATION_CODE
+    OAuth2ClientAuth client_auth = 11;            // UNSPECIFIED = BASIC
+    string redirect_uri = 12;                     // loopback redirect for authorization_code
+    uint64 http_timeout_ms = 13;                  // 0 = 30000
+    uint64 interactive_timeout_ms = 14;           // 0 = 300000
 }
 enum OAuth2Flow {
     OAUTH2_FLOW_UNSPECIFIED = 0;
     OAUTH2_FLOW_AUTHORIZATION_CODE = 1;
     OAUTH2_FLOW_CLIENT_CREDENTIALS = 2;
+    OAUTH2_FLOW_DEVICE_CODE = 3;
+}
+enum OAuth2ClientAuth {
+    OAUTH2_CLIENT_AUTH_UNSPECIFIED = 0;   // BASIC
+    OAUTH2_CLIENT_AUTH_BASIC = 1;         // HTTP Basic at the token endpoint
+    OAUTH2_CLIENT_AUTH_POST = 2;          // client_secret_post form fields
 }
 message OAuth2TokenResponseFields {
     string access_token = 1;     // default "access_token"
@@ -299,12 +351,53 @@ enum OAuth2ExpiryMode {
 
 Merge rules:
 
-- An **empty `methods` list** means the sidecar has no auth configuration;
-  the host uses only its own inference, presets, and explicit keys, and
-  behaves as if the exchange had not happened.
-- Explicit connection-string/DSN values always win. The sidecar fills only
-  values the application and the preset leave absent. A client secret,
-  refresh token, or access token is never taken from the sidecar.
+- An **empty `methods` list** means the sidecar has no auth configuration for
+  non-OAuth2 families; the host uses its own inference for those families and
+  behaves as if the exchange had not happened. If OAuth2 is selected, an empty
+  `methods` list is `IM001`, as is a reply without an `OAuth2Provider` message.
+- The sidecar is the admin-configured source of truth for OAuth2 provider and
+  client configuration (owner decision 2026-12-17). The host reads provider
+  settings only from `AuthConfigResponse.oauth2`; there is no merge with
+  connection-string/DSN provider keys because those keys are rejected with
+  `IM001` before the exchange (decision 2). The host-side keys
+  `OAuth2ClientSecret`, `OAuth2AccessToken`, `OAuth2RefreshToken`, and
+  `OAuth2Proxy` (plus `UID`) are unchanged and remain authoritative for the
+  material the application supplies. A client secret, refresh token, or access
+  token is never taken from the sidecar.
+- The host validates every provider value it consumes fail-closed as `IM001`:
+  an unknown `default_flow` or `client_auth` enum value; a non-empty `flows`
+  list that does not contain the effective default flow, or that contains an
+  unknown or `OAUTH2_FLOW_UNSPECIFIED` entry; a non-https `discovery_url`,
+  `authorization_endpoint`, `token_endpoint`, or
+  `device_authorization_endpoint` when non-empty; an invalid `redirect_uri`
+  for the authorization-code flow; a missing required provider setting for the
+  effective flow; a `device_code` flow with a configured `OAuth2ClientSecret`;
+  and an invalid `token_response_fields` map, including the reserved
+  cross-name rule below. The provider `issuer` is not an endpoint and keeps
+  the existing issuer rules. A malformed reply enum in `methods` or
+  `required` is `HY000`, not `IM001`.
+- Provider defaults: `default_flow` `UNSPECIFIED` means `AUTHORIZATION_CODE`;
+  `client_auth` `UNSPECIFIED` means `BASIC`; an empty `redirect_uri` means
+  `http://127.0.0.1:<ephemeral>/callback` for authorization code; a zero
+  `http_timeout_ms` means 30000 and a zero `interactive_timeout_ms` means
+  300000. A non-empty `flows` list restricts the supported flows: the
+  effective default flow must be listed in it; an empty list means no
+  restriction. A non-empty `redirect_uri` is validated only when the effective
+  flow is authorization_code; it is ignored (not validated) for
+  client_credentials and device_code. `http_timeout_ms` and
+  `interactive_timeout_ms` are applied as supplied when non-zero.
+- Flow requirements are sourced from the provider: `client_credentials`
+  requires a client id, `OAuth2ClientSecret`, and a token endpoint (or
+  discovery); `authorization_code` requires a client id, an authorization
+  endpoint (or discovery), and a token endpoint (or discovery); `device_code`
+  requires a client id, a device authorization endpoint (or discovery), and a
+  token endpoint (or discovery), and forbids `OAuth2ClientSecret` (`IM001`). A
+  literal `OAuth2AccessToken` skips discovery and token acquisition for every
+  flow and relaxes the endpoint and client-id requirements, but the
+  `OAuth2Provider` message must be present and every provided provider value
+  is still validated fail-closed. The `device_code` client-secret prohibition
+  applies even with a literal `OAuth2AccessToken`. A literal
+  `OAuth2RefreshToken` still requires a token endpoint and client id.
 - If the application supplied no family key (the anonymous candidate) and the
   sidecar sets `required`, the host selects that family and acquires its
   material using the sidecar's provider metadata. This is how a DSN whose
@@ -319,21 +412,26 @@ Merge rules:
   reply is surfaced on the DBC with its own `sql_state` and no `connect` is
   sent. A malformed reply is `HY000`.
 
-The exchange is advisory for acquisition and authoritative for the sidecar's
-acceptance: the sidecar still validates the material it receives on `connect`.
+The exchange is authoritative for OAuth2 provider configuration and the
+sidecar's acceptance: the sidecar still validates the material it receives on
+`connect`.
 
 **Sidecar-driven OAuth2 discovery.** `OAuth2Provider` gains `discovery_url`
 (field 7) and `device_authorization_endpoint` (field 8). Both are optional; the
 addition is wire-compatible and needs no version bump. The host reads the
-fields only when the sidecar advertises `supports_auth_config`, and an older
-sidecar simply leaves them unset. `default_scope` remains the full
-space-delimited scope string; there is no repeated-scopes field in v1.
+fields only when the sidecar advertises `supports_auth_config`; a sidecar that
+does not advertise it cannot satisfy an OAuth2 connect (`IM001`), and one that
+advertises it but omits the `oauth2` message is also `IM001` (merge rules).
+`default_scope` remains the full space-delimited scope string; there is no
+repeated-scopes field in v1.
 
-- Precedence: explicit connection-string/DSN keys win; sidecar full endpoints
-  fill absent values; a sidecar `discovery_url` fills an absent discovery point
-  and wins over a sidecar `issuer`; the host fetches exactly the supplied URL
-  instead of `<issuer>/.well-known/openid-configuration`; and no discovery runs
-  when the explicit or sidecar endpoints already satisfy the selected flow.
+- Precedence: a sidecar `discovery_url` wins over a sidecar `issuer`; the host
+  fetches exactly the supplied URL instead of
+  `<issuer>/.well-known/openid-configuration`; and no discovery runs when the
+  provider endpoints already satisfy the selected flow. There is no
+  connection-string discovery point (decision 2). The discovery cache key,
+  issuer matching, TTL, single-flight, and token-failure re-fetch rules are
+  unchanged (decision 6).
 - The sidecar never supplies a client secret, refresh token, or access token.
 
 **Sidecar-supplied token-response field names.** Some IdPs do not use the
@@ -348,10 +446,8 @@ sidecar advertises `supports_auth_config`.
   the standard behavior. The map applies to every token response the host
   parses: the authorization-code exchange, client credentials, the refresh
   grant, and the device-code poll.
-- Precedence: explicit connection-string/DSN values win over the sidecar, and
-  the sidecar fills only an absent value. v1 defines no connection-string key
-  for these names, so the sidecar map is the only override; a later explicit
-  key must still win. The application's literal `OAuth2AccessToken` and
+- Precedence: the sidecar map is the only source; there is no connection-string
+  key for these names. The application's literal `OAuth2AccessToken` and
   `OAuth2RefreshToken` pass-through is unchanged and parses no response.
 - The map names JSON keys only. The sidecar never supplies an access token,
   refresh token, client secret, or scope value: the values come from the IdP
@@ -359,11 +455,16 @@ sidecar advertises `supports_auth_config`.
 - Validation: a non-empty name is 1 to 128 UTF-8 bytes and contains no C0
   control character (U+0000 to U+001F) or DEL (U+007F). The five effective
   names are distinct and none is `error`, which is reserved for the OAuth
-  error object. An invalid name or an unknown expiry-mode value is `IM001`
-  before any token request; it is validated whenever the sidecar provider is
-  consumed, even when a literal access token means no response is parsed
-  (the same fail-closed rule as `discovery_url`). Diagnostics name the field
-  category, never the name value or the response body.
+  error object. An effective name may not reuse another slot's reserved RFC
+  6749 default name (`access_token`, `token_type`, `expires_in`,
+  `refresh_token`, `scope`), so the host can never read the IdP's
+  `refresh_token` as the access token or otherwise cross-map slots; for
+  example, `access_token = "refresh_token"` is `IM001`. An invalid name, a
+  reserved cross-name, or an unknown expiry-mode value is `IM001` before any
+  token request; it is validated whenever the sidecar provider is consumed,
+  even when a literal access token means no response is parsed (the same
+  fail-closed rule as `discovery_url`). Diagnostics name the field category,
+  never the name value or the response body.
 - Absent-field fallbacks are unchanged. A response missing the effective
   access-token or token-type key, or carrying a non-`Bearer` token type, is
   `HY000`. A missing (or null) `expires_in` keeps `expires_at = 0`, so the
@@ -384,28 +485,59 @@ sidecar advertises `supports_auth_config`.
 
 ### 5. OAuth2 configuration surface
 
-OAuth2 is selected by any `OAuth2*` key (decision 1). The following keys are
-defined; all are ASCII case-insensitive connection-string/DSN attributes.
+OAuth2 is selected by any remaining host-side `OAuth2*` key (decision 1).
+The sidecar is the admin-configured source of truth for OAuth2 provider and
+client configuration (owner decision 2026-12-17): endpoints, discovery, issuer,
+client id, flow, client authentication, scope, redirect URI, and timeouts come
+from `AuthConfigResponse.oauth2` (decision 4). A connection string or DSN that
+sets a sidecar-owned provider key is `IM001` before inference and before the
+auth-config exchange (decision 2). All keys are ASCII case-insensitive
+connection-string/DSN attributes.
+
+**Sidecar-owned OAuth2 provider keys (presence is `IM001`).**
+
+`OAuth2Preset`, `OAuth2Flow`, `OAuth2ClientId`, `OAuth2ClientAuth`,
+`OAuth2DiscoveryUrl`, `OAuth2Issuer`, `OAuth2AuthorizationEndpoint`,
+`OAuth2TokenEndpoint`, `OAuth2DeviceAuthorizationEndpoint`, `OAuth2Scope`,
+`OAuth2RedirectUri`, `OAuth2HttpTimeoutMs`, `OAuth2InteractiveTimeoutMs`.
+
+The diagnostic names the key and says the sidecar owns OAuth2 provider
+configuration; it never includes the value. The keys are presence-only (an
+empty value is still rejected) and are rejected even when a valid host-side key
+is also present. There is no override and no fallback to the sidecar's value.
+Removed keys are checked first (decision 2).
+
+**Host-side OAuth2 keys (unchanged).**
 
 | Key | Required | Meaning |
 |---|---|---|
-| `OAuth2Preset` | no | `oidc`, `authorization_code`, `client_credentials`, or `device_code` |
-| `OAuth2Flow` | no | `authorization_code` (the default unless a preset selects another flow), `client_credentials`, or `device_code` |
-| `OAuth2ClientId` | conditional | public client identifier; required unless the sidecar auth-config supplies `default_client_id` |
 | `OAuth2ClientSecret` | conditional | secret for a confidential client; required for client credentials, forbidden for `device_code` |
-| `OAuth2ClientAuth` | no | `basic` (default) or `post` |
-| `OAuth2DiscoveryUrl` | conditional | exact OIDC discovery document URL (https); used instead of the issuer-derived URL |
-| `OAuth2Issuer` | conditional | issuer for OIDC discovery when `OAuth2DiscoveryUrl` is absent |
-| `OAuth2AuthorizationEndpoint` | conditional | authorization endpoint (https) |
-| `OAuth2TokenEndpoint` | conditional | token endpoint (https) |
-| `OAuth2DeviceAuthorizationEndpoint` | conditional | device authorization endpoint (https); required for the `device_code` flow unless discovery supplies it |
-| `OAuth2Scope` | no | space-delimited scope string |
-| `OAuth2RedirectUri` | no | loopback redirect; default `http://127.0.0.1:<ephemeral>/callback` |
 | `OAuth2AccessToken` | no | literal pre-acquired access token (decision 2) |
 | `OAuth2RefreshToken` | no | literal pre-acquired refresh token (decision 2) |
-| `OAuth2HttpTimeoutMs` | no | HTTP deadline; default 30000 |
-| `OAuth2InteractiveTimeoutMs` | no | consent wait; default 300000 |
-| `OAuth2Proxy` | no | `system` (default), `none`, or an explicit `http://host:port` |
+| `OAuth2Proxy` | no | `system` (default when absent or empty), `none`, or an explicit `http://host:port` |
+
+`UID` remains a host-side key (Basic, UID-only, or token-cache partition). A
+client secret, access token, refresh token, or proxy is never taken from the
+sidecar.
+
+**Provider fields (`AuthConfigResponse.oauth2`, decision 4).**
+
+| Field | Default | Meaning and rules |
+|---|---|---|
+| `issuer` | absent | OIDC issuer for discovery when `discovery_url` is absent; the document's `issuer` must match it after one trailing slash is normalized, else `IM001`; not an endpoint, so not https-validated as a key (the discovery fetch is still https-only) |
+| `authorization_endpoint` | absent | https when non-empty; required (or discovered) for authorization code |
+| `token_endpoint` | absent | https when non-empty; required (or discovered) for every flow except a literal access token |
+| `default_scope` | absent | full space-delimited scope string |
+| `default_client_id` | absent | public client id, never a secret; required (or relaxed for a literal token) per flow |
+| `flows` | empty | supported flows; every entry must be a known concrete `OAuth2Flow` value (`AUTHORIZATION_CODE`, `CLIENT_CREDENTIALS`, `DEVICE_CODE`); an unknown or `OAUTH2_FLOW_UNSPECIFIED` entry is `IM001`; when non-empty, the effective default flow must be listed, else `IM001`; empty means no restriction |
+| `discovery_url` | absent | exact discovery document URL; https when non-empty; wins over `issuer`; no discovery runs when the provider endpoints satisfy the flow |
+| `device_authorization_endpoint` | absent | https when non-empty; required (or discovered) for `device_code` |
+| `token_response_fields` | RFC 6749 names | JSON key-name map and expiry mode; validation and reserved cross-name rule in decision 4 |
+| `default_flow` | `AUTHORIZATION_CODE` | `UNSPECIFIED` means `AUTHORIZATION_CODE`; `AUTHORIZATION_CODE`, `CLIENT_CREDENTIALS`, or `DEVICE_CODE`; an unknown enum value is `IM001` |
+| `client_auth` | `BASIC` | `UNSPECIFIED` means `BASIC`; `BASIC` or `POST`; an unknown enum value is `IM001` |
+| `redirect_uri` | `http://127.0.0.1:<ephemeral>/callback` | loopback-only when the effective flow is authorization_code; ignored (not validated) for client_credentials and device_code |
+| `http_timeout_ms` | 30000 | 0 means 30000; a non-zero value is the HTTP deadline in milliseconds |
+| `interactive_timeout_ms` | 300000 | 0 means 300000; a non-zero value bounds the consent wait in milliseconds |
 
 The OAuth2/OIDC provider HTTPS connection trusts the Windows system trust
 store only. There is no external PEM trust-root key: `OAuth2CaFile` and
@@ -413,50 +545,50 @@ store only. There is no external PEM trust-root key: `OAuth2CaFile` and
 that still supplies either is `IM001` (fail closed) rather than silently
 falling back to the system store.
 
-Presets supply only non-secret defaults:
-
-| Preset | Flow | Requires |
-|---|---|---|
-| `oidc` | authorization code unless `OAuth2Flow` overrides | `OAuth2Issuer` or `OAuth2DiscoveryUrl` (discovery supplies the endpoints) |
-| `authorization_code` | authorization code | authorization and token endpoints |
-| `client_credentials` | client credentials | token endpoint, client id, client secret |
-| `device_code` | device code | device authorization and token endpoints (or `OAuth2Issuer`/`OAuth2DiscoveryUrl` for discovery), client id |
-
-- `OAuth2Flow` overrides the preset's flow. `client_credentials` requires a
-  token endpoint and a client secret. `authorization_code` requires an
-  authorization endpoint, a token endpoint (or an issuer or discovery URL for
-  discovery), and a client id; the client secret is optional for a public
-  client using PKCE.
-- `device_code` requires a device authorization endpoint and a token endpoint
-  (each explicit or supplied by discovery) and a client id. It is a
-  public-client flow in v1: a configured `OAuth2ClientSecret` is `IM001` and
-  no client authentication is sent; PKCE, `OAuth2RedirectUri`, and the loopback
-  callback do not apply.
-- `OAuth2ClientAuth` selects how a configured secret is presented at the
-  token endpoint: HTTP Basic (default, RFC 6749 §2.3.1) or form
-  `client_secret_post`. A public client sends only `client_id`.
-- An unknown preset or flow, a missing required key, a non-https endpoint
-  (including `OAuth2DiscoveryUrl`), a non-loopback or custom-scheme redirect
-  in the authorization-code flow, a `device_code` flow with a configured client
-  secret, or a timeout that is not a positive integer is `IM001`.
-- `OAuth2DiscoveryUrl` is an explicit discovery point. When present it wins
-  over `OAuth2Issuer`, and the host fetches exactly that URL instead of
-  `<issuer>/.well-known/openid-configuration`. It is validated whenever
-  present, even when the selected flow makes no request (a pre-acquired access
-  token), so a non-https value is `IM001` rather than an ignored key.
+- The effective flow is `default_flow` (`UNSPECIFIED` means
+  `AUTHORIZATION_CODE`). There is no host preset table: the sidecar selects the
+  flow and supplies the provider settings.
+- `client_credentials` requires a client id, `OAuth2ClientSecret`, and a token
+  endpoint (or discovery). `authorization_code` requires a client id, an
+  authorization endpoint (or discovery), and a token endpoint (or discovery);
+  the client secret is optional for a public client using PKCE. `device_code`
+  requires a client id, a device authorization endpoint (or discovery), and a
+  token endpoint (or discovery). It is a public-client flow in v1: a configured
+  `OAuth2ClientSecret` is `IM001` and no client authentication is sent; PKCE,
+  the provider `redirect_uri`, and the loopback callback do not apply.
 - A literal pre-acquired token (`OAuth2AccessToken`) skips discovery and token
   acquisition for every flow, including `device_code`; the token is sent as-is
-  with unknown expiry. A literal `OAuth2RefreshToken` may be used for a silent
-  refresh. The removed `OAuth2AccessTokenFile`/`Env` and
+  with unknown expiry. The provider message must still be present and every
+  provided provider value is still validated fail-closed. The `device_code`
+  client-secret prohibition still applies. A literal `OAuth2RefreshToken` may
+  be used for a silent refresh and still requires a token endpoint and client
+  id. The removed `OAuth2AccessTokenFile`/`Env` and
   `OAuth2RefreshTokenFile`/`Env` keys are `IM001` (decision 2).
-- A vendor preset catalog is not part of v1: provider metadata comes from the
-  sidecar's auth-config (decision 4) or explicit keys. It is deferred
-  (decision 10).
-- The token-response field names are not connection-string keys in v1. The
-  optional map comes only from
-  `AuthConfigResponse.oauth2.token_response_fields` (decision 4); an older or
-  absent sidecar keeps the RFC 6749 names, and a later explicit key would win
-  over the sidecar.
+- `client_auth` selects how a configured secret is presented at the token
+  endpoint: HTTP Basic (default, RFC 6749 §2.3.1) or form
+  `client_secret_post`. A public client sends only `client_id`.
+- Provider validation is fail-closed as `IM001`: an unknown `default_flow` or
+  `client_auth` enum value, an unknown or `OAUTH2_FLOW_UNSPECIFIED` `flows`
+  entry, a non-empty `flows` list that omits the effective default flow, a
+  non-https `discovery_url` or provider endpoint when non-empty, an invalid
+  `redirect_uri` for the authorization-code flow, a missing required provider
+  setting for the effective flow, a `device_code` flow with a configured
+  `OAuth2ClientSecret`, and an invalid `token_response_fields` map (including
+  the reserved cross-name rule). The provider `issuer` keeps the existing
+  issuer rules. A malformed reply enum in `methods` or `required` is `HY000`.
+  A provided provider value is validated even when the selected flow makes no
+  request (a pre-acquired access token), except that `redirect_uri` is ignored
+  for client_credentials and device_code.
+- A redirect URI must be `http` on a loopback host (`127.0.0.1`, `[::1]`, or
+  `localhost`), have no query or fragment, and default its path to `/callback`;
+  a non-loopback, `https`, or custom-scheme redirect is `IM001`. Desktop
+  loopback is the only supported OAuth2 redirect (owner decision 2026-12-17;
+  decision 12 is superseded and removed).
+- A vendor preset catalog is not part of v1: provider metadata comes only from
+  the sidecar's auth-config (decision 4). It is deferred (decision 10).
+- The token-response field names are not connection-string keys. The map comes
+  only from `AuthConfigResponse.oauth2.token_response_fields` (decision 4); an
+  absent provider map keeps the RFC 6749 names.
 - There is no external trust-root configuration. The provider certificate
   chain is validated against the Windows system trust store; hostname
   verification, certificate validity, key usage, and chain building are always
@@ -477,36 +609,35 @@ Presets supply only non-secret defaults:
   cache partition key (decision 6) and does not change any request field. It is
   validated whenever present, even when the selected flow makes no HTTP request
   (a pre-acquired access token), so a bad value is `IM001` rather than an
-  ignored key. Because any `OAuth2*` key selects the OAuth2 family
+  ignored key. Because any remaining `OAuth2*` key selects the OAuth2 family
   (decision 1), a proxy key alone still requires a satisfiable flow.
 
 ### 6. OAuth2 acquisition, cache, and refresh
 
 **Discovery.** When an endpoint is absent, the host discovers it. The discovery
-point is chosen in this order: an explicit `OAuth2DiscoveryUrl`; else an
-explicit `OAuth2Issuer`; else a sidecar `OAuth2Provider.discovery_url`; else a
-sidecar `issuer`. An explicit key always beats the sidecar. The host fetches a
-discovery URL exactly as supplied over HTTPS; for an issuer it fetches
-`<issuer>/.well-known/openid-configuration`. No discovery runs when the
-explicit and sidecar endpoints already satisfy the selected flow.
+point comes from the sidecar provider: `OAuth2Provider.discovery_url` when
+non-empty, else `OAuth2Provider.issuer`. There is no connection-string
+discovery point (decision 2). `discovery_url` wins over `issuer`. The host
+fetches a discovery URL exactly as supplied over HTTPS; for an issuer it
+fetches `<issuer>/.well-known/openid-configuration`. No discovery runs when the
+provider endpoints already satisfy the selected flow.
 
-If an issuer is supplied (explicit or sidecar), the document's `issuer` must
-match it exactly after exactly one trailing slash is normalized; a mismatch is
-`IM001`. If no issuer is supplied, the document's `issuer` becomes the
-effective issuer and no match is performed. `authorization_endpoint`,
-`token_endpoint`, and `device_authorization_endpoint` must be https when
-present. The authorization-code flow requires `authorization_endpoint` and
-`token_endpoint`; the device-code flow requires `token_endpoint` and
+If a provider issuer is supplied, the document's `issuer` must match it exactly
+after exactly one trailing slash is normalized; a mismatch is `IM001`. If no
+issuer is supplied, the document's `issuer` becomes the effective issuer and no
+match is performed. `authorization_endpoint`, `token_endpoint`, and
+`device_authorization_endpoint` must be https when present. The
+authorization-code flow requires `authorization_endpoint` and `token_endpoint`;
+the device-code flow requires `token_endpoint` and
 `device_authorization_endpoint`. Missing required metadata or a non-https
-advertised endpoint is `HY000`; an explicit key with the same defect is
-`IM001`, as is a non-https `OAuth2DiscoveryUrl` or sidecar `discovery_url`. A
-network or TLS failure is `08001`.
+advertised endpoint is `HY000`; a non-https provider endpoint or provider
+`discovery_url` is `IM001`. A network or TLS failure is `08001`.
 
 **Discovery cache.** Metadata is cached under a discovery cache key in a
 process-global, in-memory cache; nothing is persisted, and a new process
-fetches again. The key is the normalized supplied issuer when one is configured
-(explicit or sidecar), else the exact discovery URL. The document's issuer does
-not key the entry, so a fetch that adopts it does not move the entry.
+fetches again. The key is the normalized supplied provider issuer when one is
+configured, else the exact discovery URL. The document's issuer does not key
+the entry, so a fetch that adopts it does not move the entry.
 
 - **TTL.** An entry is fresh while `now - fetched_at < 300 seconds`, where
   `fetched_at` is the monotonic time the fetch completed. A fresh entry is
@@ -535,24 +666,24 @@ not key the entry, so a fetch that adopts it does not move the entry.
   re-fetch keeps the previous metadata unchanged and does not replace the error
   being reported. A token failure that is not a transport error — an OAuth
   `error` classified by decision 8, a malformed response (`HY000`), or a
-  non-success HTTP status from the endpoint — does not trigger a re-fetch. An
-  explicitly configured endpoint never triggers one: discovery is not
-  consulted, so there is nothing to re-fetch.
+  non-success HTTP status from the endpoint — does not trigger a re-fetch. A
+  endpoint supplied directly by the provider never triggers one: discovery is
+  not consulted, so there is nothing to re-fetch.
 
 **Token requests.**
 
 - Client credentials: `POST` to the token endpoint with
   `grant_type=client_credentials` and `scope` when set, plus the client
-  authentication selected by `OAuth2ClientAuth`.
+  authentication selected by the provider `client_auth`.
 - Authorization code: generate a `code_verifier` of 43-128 characters from a
   CSPRNG and `code_challenge = base64url(SHA-256(verifier))` (S256 only;
   `plain` is rejected). Generate a CSPRNG `state`. Open the system browser at
   the authorization endpoint with `response_type=code`, `client_id`,
-  `redirect_uri`, `scope`, `state`, `code_challenge`, and
-  `code_challenge_method=S256`. Receive exactly one callback on the loopback
-  listener, validate `state`, then exchange the `code` with `grant_type=
-  authorization_code`, `code`, `redirect_uri`, `client_id`, `code_verifier`,
-  and the client secret when configured.
+  `redirect_uri` (the provider `redirect_uri`, or its default), `scope`,
+  `state`, `code_challenge`, and `code_challenge_method=S256`. Receive exactly
+  one callback on the loopback listener, validate `state`, then exchange the
+  `code` with `grant_type=authorization_code`, `code`, `redirect_uri`,
+  `client_id`, `code_verifier`, and the client secret when configured.
 - The token response is read through the effective field map
   (decision 4, **Sidecar-supplied token-response field names**): the RFC 6749
   names unless the sidecar supplies `OAuth2Provider.token_response_fields`.
@@ -580,23 +711,23 @@ not key the entry, so a fetch that adopts it does not move the entry.
   the token endpoint with
   `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `device_code`,
   and `client_id`, waiting at least `interval` seconds before the first poll
-  and between later polls. Each HTTP request is bounded by
-  `OAuth2HttpTimeoutMs` (a timeout is `08001`).
+  and between later polls. Each HTTP request is bounded by the provider
+  `http_timeout_ms` (default 30000; a timeout is `08001`).
 - `authorization_pending` keeps polling at the current interval. `slow_down`
   adds 5 seconds to the interval and keeps polling. `access_denied` and
   `expired_token` end the flow with `28000`; any other OAuth `error` is
   classified by its code and is also `28000`, never by echoing the raw body.
   A malformed token response is `HY000`.
-- Polling ends at the device code's `expires_in` (`28000`, expired) or at
-  `OAuth2InteractiveTimeoutMs` (`HY008`), whichever is reached first. No poll
-  is retried after the bound.
+- Polling ends at the device code's `expires_in` (`28000`, expired) or at the
+  provider `interactive_timeout_ms` (`HY008`, default 300000), whichever is
+  reached first. No poll is retried after the bound.
 - A successful token response follows the token-response rules above. The
   `device_code` is single-use and is neither reused nor persisted.
 
 **Enterprise HTTP policy.** Every OAuth2 HTTP request (discovery, token,
 device authorization, and polling) uses the system trust store and one proxy
-policy, built once from the validated keys and passed to the `HttpTransport`
-seam with each request.
+policy, built once from the validated host-side keys and provider values and
+passed to the `HttpTransport` seam with each request.
 
 - **TLS.** The server certificate chain is validated against the Windows
   system trust store. There is no per-connection root set and no configuration
@@ -615,9 +746,9 @@ seam with each request.
   tunnels only `https` endpoints. An `https://` proxy is deferred and is
   `IM001`. The endpoint stays `https` end to end; a proxy never terminates the
   endpoint TLS and never downgrades it to plaintext.
-- **Endpoints.** Every endpoint, explicit or discovered, is an absolute
-  `https` URL with a non-empty host; the scheme is case-insensitive and the
-  port defaults to 443. A userinfo component or a fragment is `IM001`. A query
+- **Endpoints.** Every provider or discovered endpoint is an absolute `https`
+  URL with a non-empty host; the scheme is case-insensitive and the port
+  defaults to 443. A userinfo component or a fragment is `IM001`. A query
   component is preserved for every endpoint as an explicit host rule (RFC 6749
   §3.1 permits one on the authorization endpoint). A configured proxy never
   relaxes this: an `http` endpoint is `IM001` even when a proxy is set, and the
@@ -841,8 +972,8 @@ frozen wire shape, host rules, sidecar behavior, tests, and SQLSTATEs are in
   no abort), keeping its existing `SQL_SUCCESS`/`HYC00` rule. A canceled
   operation is never refreshed. Each request carries its
   own `ipc.timeout.ms` deadline; the retry does not inherit the original
-  budget. `OAuth2InteractiveTimeoutMs` does not apply because acquisition is
-  never interactive.
+  budget. The provider `interactive_timeout_ms` does not apply because
+  acquisition is never interactive.
 - **Lifetime and redaction.** The token is per connection; `SQLDisconnect`
   drops and zeroizes the sidecar's copy and ends refresh for that connection.
   The refreshed token and any rotated refresh token update the process-global
@@ -877,18 +1008,19 @@ the client-credentials flow and a pre-acquired token do not.
   code are visible; a presenter that cannot display the prompt at all is
   `SQL_ERROR`/`HY000`. A test presenter records the prompt and returns
   immediately, so no real message box is opened. The device flow opens no
-  loopback listener; `OAuth2RedirectUri` and PKCE do not apply.
+  loopback listener; the provider `redirect_uri` and PKCE do not apply.
 - For the authorization-code flow, the loopback listener binds `127.0.0.1` on
-  an ephemeral port unless `OAuth2RedirectUri` fixes the port, serves exactly
-  one request, validates `state`, returns a minimal HTML page, and closes. A
-  redirect URI must be
+  an ephemeral port unless the provider `redirect_uri` fixes the port, serves
+  exactly one request, validates `state`, returns a minimal HTML page, and
+  closes. A redirect URI must be
   `http` on a loopback host (`127.0.0.1`, `[::1]`, or `localhost`), have no
   query or fragment, and default its path to `/callback`; a non-loopback,
   `https`, or custom-scheme redirect is `IM001`. Desktop loopback is the only
   supported OAuth2 redirect (owner decision 2026-12-17; decision 12 is
   superseded and removed).
-- The consent wait is bounded by `OAuth2InteractiveTimeoutMs` for both
-  interactive flows. A timeout or a local cancellation is `SQL_ERROR`/`HY008`;
+- The consent wait is bounded by the provider `interactive_timeout_ms`
+  (default 300000) for both interactive flows. A timeout or a local
+  cancellation is `SQL_ERROR`/`HY008`;
   a failure to launch the browser or the presenter is `SQL_ERROR`/`HY000`. The
   local cancellation is `SQLCancelHandle(SQL_HANDLE_DBC, ...)` from another
   thread (decision 11). The device flow also stops at the device code's
@@ -901,11 +1033,12 @@ the client-credentials flow and a pre-acquired token do not.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, a removed credential key (naming the replacement), a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint, non-loopback or custom-scheme redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer or discovery URL, or with a configured client secret, an invalid `OAuth2Proxy` value or grammar, or an `https://` proxy | `IM001` |
-| Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
+| Host auth configuration defect: a sidecar-owned OAuth2 provider key (naming the key and sidecar ownership), unknown provider `default_flow`/`client_auth`/`flows` entry, a provider `flows` list omitting the effective default flow, a missing required provider setting for the flow, provider non-https endpoint/`discovery_url`, invalid provider `redirect_uri` for authorization code, a `device_code` flow with a configured client secret, an invalid provider `token_response_fields` map (including reserved cross-name), `PWD` without `UID`, a removed credential key (naming the replacement), a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), issuer mismatch, an invalid `OAuth2Proxy` value or grammar, or an `https://` proxy | `IM001` |
+| Sidecar lacks the capability bits for a selected family: `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family; both `supports_auth_material` and `supports_auth_config` for any OAuth2 family (including a literal `OAuth2AccessToken`) | `IM001` |
+| OAuth2 selected with an empty `methods` list or an absent `OAuth2Provider` message | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
-| Malformed `AuthConfigResponse` or `AuthMaterial` | `HY000` |
+| Malformed `AuthConfigResponse` or `AuthMaterial` (including an unknown `AuthMethod` enum value in `methods` or `required`) | `HY000` |
 | Auth-config exchange transport failure (channel, TLS, or protocol failure observed instead of a deadline expiry) | `08001` |
 | Auth-config exchange login-timeout expiry (`SQL_ATTR_LOGIN_TIMEOUT`) | `HYT00` |
 | Data source rejects Basic, UID-only, anonymous, bearer, API key, or OAuth2 material | `28000` |
@@ -970,8 +1103,9 @@ decision 6 and surface `28000` on the operation, not `08001` (see
 Recorded in `docs/deferred.md`; none was required by the Phase 8
 implementation, and each remains a v1 limitation:
 
-- Vendor OAuth2 presets in the host. v1 provider metadata comes from the
-  sidecar's auth-config or explicit keys.
+- Vendor OAuth2 presets in the host. v1 provider metadata comes only from the
+  sidecar's auth-config; there is no host preset table and no explicit provider
+  key (owner decision 2026-12-17).
 - Save-password, DSN secret persistence, and encrypted client-secret or
   Credential Manager storage. [ADR 0013](0013-protected-credential-storage.md)
   decides these stay out of scope in v1 and fixes the constraints a future
@@ -1024,16 +1158,26 @@ implementation, and each remains a v1 limitation:
   ADR 0007 §4a; remote audit-log shipping remains operator-owned.
 - Custom-scheme redirect URIs are removed, not deferred: the owner decision of
   2026-12-17 makes desktop loopback the only supported OAuth2 redirect, and
-  decision 12 is superseded. A custom-scheme `OAuth2RedirectUri` is `IM001`
-  for the authorization-code flow; the callback helper, named pipe, and setup
-  registration are removed.
+  decision 12 is superseded. A custom-scheme provider `redirect_uri` is
+  `IM001` for the authorization-code flow, and the sidecar-owned
+  `OAuth2RedirectUri` key is `IM001`; the callback helper, named pipe, and
+  setup registration are removed.
 - Sidecar-supplied token-response field names and the expiry mode are no
   longer deferred as a design: decision 4 (**Sidecar-supplied token-response
-  field names**) and decision 6 freeze the optional map, its validation, the
-  merge precedence, and the absent-field fallbacks. The lane-1 task
-  `8-oauth-token-response-fields` implements it, and it has landed
-  (`proto/auth.proto` field 9, `sdk/src/oauth/config.rs`, and
-  `test-harness/tests/oauth_flows.rs`).
+  field names**) and decision 6 freeze the optional map, its validation
+  (including the reserved cross-name rule), the sidecar-only authority, and
+  the absent-field fallbacks. The lane-1 task `8-oauth-token-response-fields`
+  landed the map (`proto/auth.proto` field 9, `sdk/src/oauth/config.rs`, and
+  `test-harness/tests/oauth_flows.rs`); the reserved cross-name check and
+  sidecar-only authority are frozen by `8-oauth-sidecar-config` for the
+  follow-up implementation.
+- Explicit OAuth2 provider keys in the connection string are not deferred: the
+  owner decision of 2026-12-17 makes the sidecar the admin-configured source of
+  truth for OAuth2 provider and client configuration (decisions 4-6). The 13
+  provider keys are rejected `IM001`; the additive `OAuth2Provider` fields
+  10-14 and the reserved cross-name check are frozen by the lane-1 task
+  `8-oauth-sidecar-config`, with the implementation in the follow-up coder
+  task.
 
 ### 11. Cancelling an in-progress connect
 
@@ -1086,14 +1230,15 @@ The frozen tests are in `docs/test-specs/phase-8/cancel-connect.md`.
 ### 12. Custom-scheme redirects (native apps) — superseded and removed
 
 **Superseded and removed (owner decision, 2026-12-17).** Desktop loopback is
-the only supported OAuth2 redirect. `OAuth2RedirectUri` accepts only `http` on
-a loopback host (`127.0.0.1`, `[::1]`, or `localhost`), with no query or
-fragment and a path defaulting to `/callback`; a custom scheme (for example
-`myapp:/callback` or `myapp://callback`) is `IM001` for the authorization-code
-flow. `client_credentials` and `device_code` continue to ignore
-`OAuth2RedirectUri`. The custom-scheme grammar, per-user `HKCU` registration,
-`flex-odbc-oauth-callback` helper, and one-shot named-pipe callback are
-removed. No wire change.
+the only supported OAuth2 redirect. The sidecar provider `redirect_uri`
+accepts only `http` on a loopback host (`127.0.0.1`, `[::1]`, or `localhost`),
+with no query or fragment and a path defaulting to `/callback`; a custom scheme
+(for example `myapp:/callback` or `myapp://callback`) is `IM001` for the
+authorization-code flow. `client_credentials` and `device_code` continue to
+ignore the provider `redirect_uri`. The connection-string `OAuth2RedirectUri`
+key is sidecar-owned and rejected `IM001` (decision 2). The custom-scheme
+grammar, per-user `HKCU` registration, `flex-odbc-oauth-callback` helper, and
+one-shot named-pipe callback are removed. No wire change.
 
 ## Alternatives considered
 
@@ -1102,10 +1247,19 @@ removed. No wire change.
   creates two sources of truth, and makes precedence and redaction harder.
   Inference from keys is unambiguous because the families have disjoint key
   sets.
-- **Sidecar-owned OAuth2.** Rejected: the sidecar may be a headless service
-  written in any language, cannot reliably open a browser or hold the token
-  cache, and would need the refresh token and client secret, widening the
-  secret surface.
+- **Sidecar-owned OAuth2 acquisition and secrets.** Rejected: the sidecar may
+  be a headless service written in any language, cannot reliably open a browser
+  or hold the token cache, and would need the refresh token and client secret,
+  widening the secret surface. The sidecar does own the OAuth2 provider and
+  client configuration (endpoints, discovery, client id, flow, scope) by the
+  owner decision of 2026-12-17; acquisition, tokens, and secrets stay host-side.
+- **Explicit connection-string OAuth2 provider keys overriding sidecar
+  metadata.** Rejected by the owner decision of 2026-12-17: the sidecar is the
+  admin-configured source of truth for OAuth2 provider and client
+  configuration. An override creates two sources of truth, lets an application
+  redirect the sidecar's client secret to its own endpoint, and cannot be
+  validated consistently. The provider keys are rejected `IM001` instead
+  (decision 2).
 - **Put the refresh token and client secret in `AuthMaterial`.** Rejected: the
   host owns refresh and the cache; the sidecar needs only one access token,
   and sending more secrets over the wire increases exposure for no gain.
@@ -1129,7 +1283,8 @@ removed. No wire change.
   credential than the application intended.
 - **Custom-scheme redirects.** Removed by the owner decision of 2026-12-17:
   desktop loopback is the only supported OAuth2 redirect, and a custom-scheme
-  `OAuth2RedirectUri` is `IM001` for the authorization-code flow.
+  provider `redirect_uri` is `IM001` for the authorization-code flow (the
+  sidecar-owned `OAuth2RedirectUri` key is itself `IM001`).
 
 ## Consequences and risks
 
@@ -1138,7 +1293,17 @@ removed. No wire change.
   the new bits.
 - A sidecar that wants OAuth2 must implement the auth-config exchange and
   accept `AuthMaterial`; the CSV samples can advertise both and accept
-  anonymous/basic without change to their data path.
+  anonymous/basic without change to their data path. Because the sidecar owns
+  OAuth2 provider configuration, a sidecar that advertises both bits but does
+  not return an `OAuth2Provider` cannot use OAuth2 (`IM001`).
+- The sidecar is the admin-configured source of truth for OAuth2 endpoints,
+  discovery, client id, flow, and scope; connection-string provider keys are
+  rejected. The host still validates every provider value fail-closed (https
+  endpoints, loopback redirect, enum/flows membership, token-response map) and
+  keeps the client secret, tokens, and proxy host-side. The residual SSRF
+  exposure from a sidecar-configured endpoint/scope is accepted by design under
+  the owner decision of 2026-12-17 (G6-3 in
+  `docs/security/agreed-findings.md`).
 - The host now performs network I/O during `SQLDriverConnect` (discovery,
   token requests) and may block on user consent. Both are bounded by the new
   timeouts, and NOPROMPT never prompts.
@@ -1188,10 +1353,13 @@ There is no SQL Server capture for this phase; the frozen host contract is
   `Response.auth_config = 14`, and the two hello capability bits) in
   `proto/auth.proto` and `proto/driver.proto`; family inference,
   anonymous/Basic/UID-only/bearer/API-key material, the auth-config exchange
-  and merge, and diagnostic redaction in `sdk/src/odbc/auth.rs`. The mock gains the `auth-*` modes, and the three
-  samples advertise both bits and accept anonymous/Basic.
-- **`8-oauth-engine` — landed.** The key surface and presets, OIDC discovery,
-  PKCE (S256 only), client-credentials and authorization-code token requests,
+  and provider handling, and diagnostic redaction in `sdk/src/odbc/auth.rs`.
+  The mock gains the `auth-*` modes, and the three samples advertise both bits
+  and accept anonymous/Basic.
+- **`8-oauth-engine` — landed.** The original key surface and presets
+  (superseded for provider configuration by `8-oauth-sidecar-config`), OIDC
+  discovery, PKCE (S256 only), client-credentials and authorization-code token
+  requests,
   the process-global token cache with the 60-second reuse margin, single-flight,
   and refresh, and the WinHTTP transport with the `ScriptedTransport` test seam
   in `sdk/src/oauth/`.
@@ -1199,7 +1367,7 @@ There is no SQL Server capture for this phase; the frozen host contract is
   loopback callback with `state` validation, the consent timeout, and the
   completion-mode/`NOPROMPT` policy in `sdk/src/oauth/interactive.rs` and
   `sdk/src/oauth/browser.rs`.
-- **`8-oauth-host` — landed.** Acquisition and the auth-config merge wired into
+- **`8-oauth-host` — landed.** Acquisition and auth-config handling wired into
   `SQLConnect` and `SQLDriverConnect`, with the decision-8 SQLSTATE mapping,
   in `sdk/src/odbc/ffi/connection.rs`.
 - **`8-auth-docs-status` — landed.** The earlier Phase 8 docs pass updated
@@ -1266,8 +1434,9 @@ There is no SQL Server capture for this phase; the frozen host contract is
   and removed.** Decision 12 and the custom-scheme contract in
   `docs/test-specs/phase-8/oauth-flows.md` were removed by the owner decision
   of 2026-12-17: desktop loopback is the only supported OAuth2 redirect, and a
-  custom-scheme `OAuth2RedirectUri` is `IM001` for the authorization-code flow.
-  The `8-remove-oauth-custom-scheme` task removes the implementation, the
+  custom-scheme provider `redirect_uri` is `IM001` for the authorization-code
+  flow (the sidecar-owned `OAuth2RedirectUri` key is `IM001`). The
+  `8-remove-oauth-custom-scheme` task removes the implementation, the
   `flex-odbc-oauth-callback` helper, the named pipe, and the setup
   registration surface.
 - **`8-oauth-sidecar-discovery-contract` — frozen; implemented.** Decisions 4,
@@ -1279,15 +1448,18 @@ There is no SQL Server capture for this phase; the frozen host contract is
   fetching, issuer matching, the `IM001`/`HY000`/`08001` mapping, the discovery
   cache key, and echo redaction of `OAuth2AccessToken`, `OAuth2RefreshToken`,
   and `OAuth2ClientSecret`. No wire version bump. The lane-1 task
-  `8-oauth-sidecar-discovery` landed the implementation.
+  `8-oauth-sidecar-discovery` landed the implementation. The explicit
+  `OAuth2DiscoveryUrl` key and explicit-key precedence are superseded by
+  `8-oauth-sidecar-config`: the sidecar provider `discovery_url` and the
+  discovery cache/issuer rules carry forward, and the explicit key is rejected
+  `IM001`.
 - **`8-oauth-token-response-fields-contract` — frozen; implemented.** Decisions 4 and 6
   and `docs/test-specs/phase-8/auth-wire.md` and `oauth-flows.md` freeze the
   optional `OAuth2Provider.token_response_fields` map (field 9,
   `OAuth2TokenResponseFields`) with `access_token`, `token_type`,
   `expires_in`, `refresh_token`, and `scope` names, each defaulting to the
   RFC 6749 name, plus `expiry_mode` (`relative_seconds` default,
-  `absolute_unix_seconds`). The map applies to every token response; explicit
-  connection-string values win; the sidecar fills only absent values and never
+  `absolute_unix_seconds`). The map applies to every token response and never
   supplies a token, secret, refresh token, or scope value; a non-empty name is
   bounded and free of control characters; a missing `expires_in` keeps
   `expires_at = 0`; a missing `refresh_token` keeps the fresh/interactive
@@ -1295,7 +1467,21 @@ There is no SQL Server capture for this phase; the frozen host contract is
   gated by `supports_auth_config`. The follow-up lane-1 task
   `8-oauth-token-response-fields` landed it (`proto/auth.proto` field 9,
   `sdk/src/oauth/config.rs`, and `test-harness/tests/oauth_flows.rs`); no code
-  is part of this contract task.
+  is part of this contract task. The explicit-key precedence is superseded by
+  `8-oauth-sidecar-config` (sidecar-only map plus the reserved cross-name
+  rule).
+- **`8-oauth-sidecar-config` — frozen (docs-only).** Decisions 1, 2, 4-6, 8,
+  10, and 12 and `docs/test-specs/phase-8/auth-wire.md`, `oauth-flows.md`, and
+  `README.md`
+  make the sidecar the admin-configured source of truth for OAuth2 provider and
+  client configuration: additive `OAuth2Provider` fields 10-14 and
+  `OAUTH2_FLOW_DEVICE_CODE`/`OAuth2ClientAuth`; rejection of the 13
+  sidecar-owned connection-string/DSN provider keys as `IM001`; both
+  capability bits and a present provider for OAuth2; fail-closed provider
+  validation including the reserved cross-name `token_response_fields` check;
+  the new `MOCK_SIDECAR_AUTH_OAUTH2_*` mock env vars; and the named host, ABI,
+  and SDK-conformance tests. No wire version bump; `PROTOCOL_VERSION` stays 1.
+  Implementation follows in the lane-1 coder task.
 
 Tests of record: unit tests in `sdk/src/odbc/auth.rs`, `sdk/src/oauth/**`, and
 the DPAPI adapter in `sdk/src/platform.rs`;
@@ -1314,12 +1500,12 @@ and certificate data-source authentication (contract proposed in ADR 0011),
 encrypted client secrets and the
 Windows Credential Manager (ADR 0013 keeps both out of v1), OAuth2 proxy
 authentication, external PEM trust
-roots (the Windows system store is the only source), an `https://` proxy,
-sidecar-supplied token-response field names (contract frozen in decisions 4 and
-6; the lane-1 task `8-oauth-token-response-fields` is landed), and
+roots (the Windows system store is the only source), an `https://` proxy, and
 sidecar-owned authorization policy (landed for gRPC per ADR 0007 §4a) and
 remote audit shipping. The device authorization grant,
 cancel-during-connect, reactive mid-session refresh, the persistent protected
-cache, the bare-value surface, sidecar-driven discovery, and the
-discovery-metadata TTL are implemented; custom-scheme redirects are removed
-(owner decision 2026-12-17).
+cache, the bare-value surface, sidecar-driven discovery, the
+discovery-metadata TTL, and sidecar-supplied token-response field names are
+implemented; custom-scheme redirects are removed (owner decision 2026-12-17);
+the sidecar-authoritative provider configuration contract is frozen by
+`8-oauth-sidecar-config` and its implementation follows.

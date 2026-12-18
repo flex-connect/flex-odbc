@@ -305,17 +305,23 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Disposition.** `10-secrets-auth` Part 1: `wire_connection_string()` at
   `connect.rs:440,597`; ADR 0009 amendment; sentinel ABI test.
 
-### G6-2 — accepted — High — sidecar can remap token-response field names
+### G6-2 — resolved by contract — High — sidecar can remap token-response field names
 - **Evidence.** `from_provider` adopts the sidecar's names
   (`sdk/src/oauth/config.rs:82-115`); `validate` (`:117-143`) rejects only
   empty, >128 bytes, control characters, `"error"`, and duplicates, so
   `access_token = "refresh_token"` passes and `token.rs:219-234` sends the IdP
   refresh token as `OAuth2Auth.access_token`.
 - **Correction.** None material; the review is correct.
-- **Disposition.** `10-secrets-auth` Part 2: reserved cross-name check in
-  `validate`; unit matrix.
+- **Disposition.** Resolved by contract in `8-oauth-sidecar-config` (owner
+  decision 2026-12-17): the sidecar is the only source of
+  `token_response_fields`, and an effective name may not reuse another slot's
+  reserved RFC 6749 default name (`access_token`, `token_type`, `expires_in`,
+  `refresh_token`, `scope`), so `access_token="refresh_token"` is `IM001`
+  before any token request (ADR 0009 decision 4; `oauth-flows.md` §1/§3;
+  `auth-wire.md` §4). Implementation follow-up: the reserved cross-name check
+  in `validate` and the unit matrix.
 
-### G6-3 — accepted-partial — Medium — sidecar-chosen endpoints, scope, and discovery URL (SSRF)
+### G6-3 — by-design — Medium — sidecar-chosen endpoints, scope, and discovery URL (SSRF)
 - **Evidence.** `merge_provider_defaults` fills endpoints, client id,
   `OAuth2Scope` (`sdk/src/odbc/auth.rs:1009-1050,1030`), and `discovery_url`
   (`:1041-1044`) when the app omitted them; the only check is `require_https`
@@ -327,9 +333,20 @@ and never dismisses or un-dismisses a CodeQL alert.
   sidecar-chosen host from inside the BI process), scope widening, and POSTing
   an app client secret to a sidecar-chosen URL. Medium; the review's High
   over-rates a recorded decision.
-- **Disposition.** `10-secrets-auth` Part 2: reject sidecar endpoints beside an
-  app secret; same-origin/issuer checks; scope-widening rejection; ADR 0009
-  amendment.
+- **Disposition.** Accepted by design under the sidecar-authoritative owner
+  decision (2026-12-17, `8-oauth-sidecar-config`): the sidecar is the
+  admin-configured source of truth for OAuth2 provider and client
+  configuration, so the host must use its endpoints, discovery URL, scope, and
+  client id. The connection-string/DSN provider keys are rejected `IM001` by
+  presence, so an application cannot override or widen the admin configuration;
+  every provided provider value is validated fail-closed (`IM001`), endpoints
+  and `discovery_url` must be `https`, the fetched document's endpoints must be
+  `https` (`HY000`), and the issuer must match (`IM001`). Secrets stay
+  host-side: the sidecar never supplies a client secret, refresh token, or
+  access token, and the host posts the application's `OAuth2ClientSecret` only
+  to the admin-configured token endpoint. The residual SSRF surface is the
+  admin-configured sidecar itself, which is the trust boundary (ADR 0009
+  decision 4; `docs/sidecar-guide.md` §5).
 
 ### G6-4 — accepted — Medium — WinHTTP redirect policy is not pinned
 - **Evidence.** `sdk/src/platform/winhttp.rs:126-136` sets only
@@ -570,7 +587,8 @@ and never dismisses or un-dismisses a CodeQL alert.
 ### Queue mapping
 | G6 | Task |
 |---|---|
-| G6-1, G6-2, G6-3, G6-4, G6-5, G6-6, G6-7, G6-20, G6-22 | `10-secrets-auth` (new, lane 2) |
+| G6-1, G6-4, G6-5, G6-6, G6-7, G6-20, G6-22 | `10-secrets-auth` (new, lane 2) |
+| G6-2, G6-3 | `8-oauth-sidecar-config` (owner decision 2026-12-17: G6-2 resolved by the reserved cross-name check contract; G6-3 accepted by design under sidecar-authoritative provider configuration) |
 | G6-14, G6-15, G6-16, G6-18 | `10-sql-rewrite-safety` (new, lane 2; absorbs the held `10-normalizer-bracket-context`) |
 | G6-9, G6-11, G6-12 | `10-server-resource-bounds` (extend: hello repeat, RPC-drop guard, per-call deadline, envelope version) |
 | G6-10 | `10-transport-runtime` (extend) and `10-server-resource-bounds` (server half) |
@@ -586,6 +604,7 @@ claim unimplemented scope. Both pending tasks run after the claimed ones.
 The custom-scheme parts of G6-7, G6-19, and G6-20 are superseded by
 `8-remove-oauth-custom-scheme` (owner decision 2026-12-17).
 
-Counts: **10 accepted** (G6-2, 4, 6, 7, 10, 12, 13, 14, 18, 20), **7
-accepted-partial** (G6-1, 3, 5, 15, 16, 19, 22), **2 by-design** (G6-17, 21),
-**1 already-fixed** (G6-8), **2 already-queued** (G6-9, 11).
+Counts: **9 accepted** (G6-4, 6, 7, 10, 12, 13, 14, 18, 20), **1 resolved by
+contract** (G6-2, `8-oauth-sidecar-config`), **6 accepted-partial** (G6-1, 5,
+15, 16, 19, 22), **3 by-design** (G6-3, 17, 21), **1 already-fixed** (G6-8),
+**2 already-queued** (G6-9, 11).
