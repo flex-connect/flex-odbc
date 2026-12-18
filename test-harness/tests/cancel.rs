@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used, clippy::panic)]
+
 //! SDK conformance: statement-level cancellation (Phase 7).
 //!
 //! `SQLCancel` and `SQLCancelHandle(SQL_HANDLE_STMT, ...)` share one path: a
@@ -540,7 +544,7 @@ fn connection_cancel_before_connect_request_never_sends_connect() {
     let thread = std::thread::spawn(move || {
         let dbc = dbc_token as SQLHDBC;
         let result = complete_connect(dbc, &text);
-        let _ = sender.send(result);
+        sender.send(result).unwrap_or(());
     });
 
     wait_for_launch(&browser);

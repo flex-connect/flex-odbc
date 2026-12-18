@@ -27,5 +27,5 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_Shell",
 ] }
 
-# This crate has no production unsafe code and does not inherit the host lints.
 [lints]
+workspace = true

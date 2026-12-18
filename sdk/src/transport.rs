@@ -893,7 +893,7 @@ mod tests {
             write(dir, "client.key", identity.client_key.as_bytes());
         }
 
-        fn assert_im001(error: ConfigError) {
+        fn assert_im001(error: &ConfigError) {
             assert_eq!(error.sql_state(), "IM001", "{error}");
         }
 
@@ -921,7 +921,7 @@ mod tests {
                 "{message}"
             );
             assert!(message.contains("TransportTokenFile"), "{message}");
-            assert_im001(error);
+            assert_im001(&error);
         }
 
         #[test]
@@ -971,7 +971,7 @@ mod tests {
                 .grpc_client_plan(temp.path())
                 .expect_err("remote without a credential");
             assert!(matches!(error, ConfigError::CredentialRequired { .. }));
-            assert_im001(error);
+            assert_im001(&error);
         }
 
         #[test]
@@ -1116,7 +1116,7 @@ mod tests {
             let message = error.to_string();
             assert!(message.contains("bad.pem"), "{message}");
             assert!(!message.contains("not a pem file"), "{message}");
-            assert_im001(error);
+            assert_im001(&error);
         }
 
         #[test]
@@ -1183,7 +1183,7 @@ mod tests {
                 !message.contains(key_identity.client_key.as_str()),
                 "{message}"
             );
-            assert_im001(error);
+            assert_im001(&error);
         }
 
         #[test]
@@ -1237,7 +1237,7 @@ mod tests {
                 .grpc_client_plan(temp.path())
                 .expect_err("the leaf does not match the key");
             assert!(matches!(&error, ConfigError::TlsIdentityMismatch { .. }));
-            assert_im001(error);
+            assert_im001(&error);
         }
 
         #[test]

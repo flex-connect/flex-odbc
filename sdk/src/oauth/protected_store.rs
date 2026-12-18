@@ -733,7 +733,7 @@ mod tests {
         assert_eq!(written, 20_000, "the rotation stamps the refresh's now");
 
         // A load inside the cap from the last write still succeeds.
-        let restarted = crate::oauth::cache::TokenCache::with_store(store.clone());
+        let restarted = crate::oauth::cache::TokenCache::with_store(store);
         let entry = restarted
             .acquire(
                 &key,

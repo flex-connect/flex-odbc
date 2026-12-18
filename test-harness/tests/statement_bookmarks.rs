@@ -1,3 +1,8 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`, and the DLL
+// calls are raw C ABI.
+#![allow(clippy::undocumented_unsafe_blocks)]
+
 //! SDK conformance: static-cursor bookmarks (ADR 0010 decision 12).
 //!
 //! The replay tier covers the capture scenarios whose outcome matches flex.

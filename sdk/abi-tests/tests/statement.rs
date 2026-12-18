@@ -1,4 +1,7 @@
 #![allow(non_snake_case)]
+// ABI test binaries are test-only; clippy's test allowances do not cover
+// helper functions outside `#[test]`, and the DLL calls are raw C ABI.
+#![allow(clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks)]
 
 mod common;
 

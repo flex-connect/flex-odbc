@@ -130,7 +130,7 @@ mod tests {
             "flex-odbc-client-simulator-{name}-{}",
             std::process::id()
         ));
-        let _ = std::fs::remove_dir_all(&directory);
+        drop(std::fs::remove_dir_all(&directory));
         std::fs::create_dir_all(&directory).expect("create temp dir");
         directory
     }

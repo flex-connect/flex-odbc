@@ -1109,10 +1109,9 @@ fn scan_segment(completed: &str, start: usize) -> Segment<'_> {
                     break;
                 }
             } else {
-                let character = completed[index..]
-                    .chars()
-                    .next()
-                    .expect("index is on a character boundary");
+                let Some(character) = completed[index..].chars().next() else {
+                    break;
+                };
                 decoded.push(character);
                 index += character.len_utf8();
             }
@@ -1452,7 +1451,7 @@ pub(crate) fn acquire_oauth2(
     now: u64,
     uid: Option<&str>,
     allow_interactive: bool,
-    seams: AcquisitionSeams<'_>,
+    seams: &AcquisitionSeams<'_>,
 ) -> Result<TokenAcquisition, AuthError> {
     // A pre-acquired access token skips discovery and acquisition entirely.
     if let Some(access_token) = &config.access_token {
@@ -1607,7 +1606,7 @@ pub(crate) fn acquire_oauth2(
                             transport,
                             &token_endpoint,
                             &authorization,
-                            device::DeviceRunner {
+                            &device::DeviceRunner {
                                 presenter: device_seams.presenter,
                                 clock: device_seams.clock,
                                 browser: device_seams.browser,
@@ -1660,7 +1659,7 @@ pub(crate) fn acquire_oauth2(
             } else {
                 entry.scope.clone()
             },
-            issuer: issuer.clone().unwrap_or_default(),
+            issuer: issuer.unwrap_or_default(),
         },
         cache_key: Some(key),
         config: config.clone(),
@@ -1926,13 +1925,15 @@ impl RetryPolicy {
     {
         let retry_possible = context.is_some() && supports_refresh;
         // Keep the original for a retry only when one is possible; otherwise
-        // the first send moves it. The original stays in an `Option` so the
-        // retry path can move it after the first send borrowed it.
-        let mut body = Some(body);
+        // the first send moves it and the call returns without a retry.
         let first_body = if retry_possible {
-            body.as_ref().expect("the original body is present").clone()
+            body.clone()
         } else {
-            body.take().expect("the original body is present")
+            let first = match send(body, false) {
+                Ok(first) => first,
+                Err(error) => return (Err(error), false),
+            };
+            return (Ok(first), false);
         };
         let first = match send(first_body, false) {
             Ok(first) => first,
@@ -1957,8 +1958,7 @@ impl RetryPolicy {
             Err(error) if error.sql_state == STATE_TIMEOUT => {
                 return (
                     Ok(failure_body(
-                        body.as_ref()
-                            .expect("the retry path keeps the original body"),
+                        &body,
                         Self::sql_state(RefreshFailure::AcquisitionTimeout, ""),
                         "Operation canceled",
                     )),
@@ -1968,8 +1968,7 @@ impl RetryPolicy {
             Err(error) => {
                 return (
                     Ok(failure_body(
-                        body.as_ref()
-                            .expect("the retry path keeps the original body"),
+                        &body,
                         Self::sql_state(RefreshFailure::AcquisitionFailure, ""),
                         &refresh_failure_message(&error),
                     )),
@@ -1983,8 +1982,7 @@ impl RetryPolicy {
         if context.close_host_work() {
             return (
                 Ok(failure_body(
-                    body.as_ref()
-                        .expect("the retry path keeps the original body"),
+                    &body,
                     Self::sql_state(RefreshFailure::Cancelled, ""),
                     "Operation canceled",
                 )),
@@ -2012,8 +2010,7 @@ impl RetryPolicy {
             Err(IpcError::Cancelled) => {
                 return (
                     Ok(failure_body(
-                        body.as_ref()
-                            .expect("the retry path keeps the original body"),
+                        &body,
                         Self::sql_state(RefreshFailure::Cancelled, ""),
                         "Operation canceled",
                     )),
@@ -2027,8 +2024,7 @@ impl RetryPolicy {
                 shutdown();
                 return (
                     Ok(failure_body(
-                        body.as_ref()
-                            .expect("the retry path keeps the original body"),
+                        &body,
                         Self::sql_state(RefreshFailure::Transport, ""),
                         &format!("Sidecar communication failed during refresh_auth: {error}"),
                     )),
@@ -2045,8 +2041,7 @@ impl RetryPolicy {
                 if context.close_host_work() {
                     return (
                         Ok(failure_body(
-                            body.as_ref()
-                                .expect("the retry path keeps the original body"),
+                            &body,
                             Self::sql_state(RefreshFailure::Cancelled, ""),
                             "Operation canceled",
                         )),
@@ -2056,15 +2051,8 @@ impl RetryPolicy {
                 drop(window);
                 // The retry moves the original body, so its operation shape is
                 // captured first for a failure reply.
-                let get_info = matches!(
-                    body.as_ref()
-                        .expect("the retry path keeps the original body"),
-                    request::Body::GetInfo(_)
-                );
-                match send(
-                    body.take().expect("the retry path keeps the original body"),
-                    true,
-                ) {
+                let get_info = matches!(&body, request::Body::GetInfo(_));
+                match send(body, true) {
                     Ok(reply) => (Ok(reply), retry_possible),
                     Err(IpcError::Cancelled) => (
                         Ok(failure_body_for(
@@ -2095,8 +2083,7 @@ impl RetryPolicy {
                 diagnostics,
             } => (
                 Ok(failure_body_with(
-                    body.as_ref()
-                        .expect("the retry path keeps the original body"),
+                    &body,
                     Self::sql_state(RefreshFailure::Rejected, &sql_state),
                     &message,
                     diagnostics,
@@ -2105,8 +2092,7 @@ impl RetryPolicy {
             ),
             RefreshReply::Malformed => (
                 Ok(failure_body(
-                    body.as_ref()
-                        .expect("the retry path keeps the original body"),
+                    &body,
                     Self::sql_state(RefreshFailure::Malformed, ""),
                     "The sidecar returned an unexpected response to refresh_auth",
                 )),
@@ -2114,8 +2100,7 @@ impl RetryPolicy {
             ),
             RefreshReply::Cancelled => (
                 Ok(failure_body(
-                    body.as_ref()
-                        .expect("the retry path keeps the original body"),
+                    &body,
                     Self::sql_state(RefreshFailure::Cancelled, ""),
                     "Operation canceled",
                 )),
@@ -2255,7 +2240,7 @@ pub(crate) fn refresh_oauth2(context: &RefreshContext) -> Result<RefreshedToken,
             };
             let refresh_token = refresh_token.expose();
             let token = refresh(refresh_token)?;
-            return Ok(finish_refresh(context, token, now, refresh_token));
+            return Ok(finish_refresh(context, &token, now, refresh_token));
         }
     };
 
@@ -2276,7 +2261,7 @@ pub(crate) fn refresh_oauth2(context: &RefreshContext) -> Result<RefreshedToken,
 
 fn finish_refresh(
     context: &RefreshContext,
-    token: token::AccessToken,
+    token: &token::AccessToken,
     now: u64,
     used_refresh: &str,
 ) -> RefreshedToken {
@@ -2345,7 +2330,7 @@ pub(crate) fn oauth2_material(
         unix_now(),
         uid,
         allow_interactive,
-        AcquisitionSeams {
+        &AcquisitionSeams {
             interactive: Some(&*consent),
             device: Some(seams),
             cancel,
@@ -3781,7 +3766,7 @@ mod tests {
             0,
             None,
             false,
-            AcquisitionSeams {
+            &AcquisitionSeams {
                 interactive: None,
                 device: None,
                 cancel: None,
@@ -4858,7 +4843,7 @@ mod tests {
             0,
             None,
             false,
-            AcquisitionSeams {
+            &AcquisitionSeams {
                 interactive: None,
                 device: None,
                 cancel: None,
@@ -5071,7 +5056,7 @@ mod tests {
             0,
             None,
             true,
-            AcquisitionSeams {
+            &AcquisitionSeams {
                 interactive: Some(&consent),
                 device: None,
                 cancel: None,

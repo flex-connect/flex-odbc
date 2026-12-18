@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used, clippy::panic)]
+
 //! Unified harness run, hidden deprecated aliases, and `--scenario`.
 //! See `docs/test-specs/phase-0/harness-one-run.md`.
 //!

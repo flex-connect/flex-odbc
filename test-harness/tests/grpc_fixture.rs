@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used)]
+
 //! The gRPC mock mode and the gRPC driver-config fixture (Phase 7, slice 4).
 
 use std::io::{BufRead, BufReader};
@@ -78,7 +82,7 @@ impl MockGrpc {
             for line in reader.lines() {
                 let Ok(line) = line else { break };
                 if line.contains("grpc listening on ") {
-                    let _ = sender.send(line.clone());
+                    drop(sender.send(line.clone()));
                 }
                 thread_lines
                     .lock()
@@ -127,8 +131,8 @@ impl MockGrpc {
 
 impl Drop for MockGrpc {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        drop(self.child.kill());
+        drop(self.child.wait());
     }
 }
 
@@ -164,10 +168,7 @@ fn mock_serves_the_lifecycle_with_report_and_pid() {
 
     let mock = MockGrpc::start();
     let _config = mock.config();
-    let files = Files {
-        report: report.clone(),
-        pidfile: pidfile.clone(),
-    };
+    let files = Files { report, pidfile };
     run_ok_path(
         &LibraryDriver::default(),
         &files,
@@ -425,10 +426,7 @@ fn a_stale_transport_tls_ca_is_ignored() {
     let stale = temp.path().join("stale-ca.pem");
     config.set("TransportTlsCa", &stale.display().to_string());
 
-    let files = Files {
-        report: report.clone(),
-        pidfile: pidfile.clone(),
-    };
+    let files = Files { report, pidfile };
     run_ok_path(
         &LibraryDriver::default(),
         &files,

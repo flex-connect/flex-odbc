@@ -638,35 +638,36 @@ impl ScriptedTransport {
             "expires_in": 3600,
             "interval": 5,
         });
-        let object = body.as_object_mut().expect("a JSON object");
-        match self.device_authorization {
-            DeviceAuthorizationMode::Success => {}
-            DeviceAuthorizationMode::Minimal => {
-                object.remove("verification_uri_complete");
-                object.remove("interval");
+        if let Some(object) = body.as_object_mut() {
+            match self.device_authorization {
+                DeviceAuthorizationMode::Success => {}
+                DeviceAuthorizationMode::Minimal => {
+                    object.remove("verification_uri_complete");
+                    object.remove("interval");
+                }
+                DeviceAuthorizationMode::MissingDeviceCode => {
+                    object.remove("device_code");
+                }
+                DeviceAuthorizationMode::MissingUserCode => {
+                    object.remove("user_code");
+                }
+                DeviceAuthorizationMode::MissingVerificationUri => {
+                    object.remove("verification_uri");
+                }
+                DeviceAuthorizationMode::MissingExpiresIn => {
+                    object.remove("expires_in");
+                }
+                DeviceAuthorizationMode::Malformed => {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: Vec::new(),
+                        body: b"{ this is not JSON".to_vec(),
+                    });
+                }
+                DeviceAuthorizationMode::HttpError
+                | DeviceAuthorizationMode::OAuthError
+                | DeviceAuthorizationMode::Timeout => unreachable!("handled above"),
             }
-            DeviceAuthorizationMode::MissingDeviceCode => {
-                object.remove("device_code");
-            }
-            DeviceAuthorizationMode::MissingUserCode => {
-                object.remove("user_code");
-            }
-            DeviceAuthorizationMode::MissingVerificationUri => {
-                object.remove("verification_uri");
-            }
-            DeviceAuthorizationMode::MissingExpiresIn => {
-                object.remove("expires_in");
-            }
-            DeviceAuthorizationMode::Malformed => {
-                return Ok(HttpResponse {
-                    status: 200,
-                    headers: Vec::new(),
-                    body: b"{ this is not JSON".to_vec(),
-                });
-            }
-            DeviceAuthorizationMode::HttpError
-            | DeviceAuthorizationMode::OAuthError
-            | DeviceAuthorizationMode::Timeout => unreachable!("handled above"),
         }
         Ok(HttpResponse {
             status: 200,

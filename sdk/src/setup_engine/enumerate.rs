@@ -286,7 +286,7 @@ fn probe_connection(
     match reply {
         Ok(response::Body::Enumerate(reply)) => reply_outcome(reply, limits.max_items),
         Ok(_) => unexpected_reply(),
-        Err(error) => transport_outcome(env, error),
+        Err(error) => transport_outcome(env, &error),
     }
 }
 
@@ -354,7 +354,7 @@ fn effective_max_items(max_items: u32) -> usize {
 }
 
 /// A transport, protocol, or malformed-frame failure before an envelope reply.
-fn transport_outcome(env: &Environment, error: IpcError) -> EnumerateOutcome {
+fn transport_outcome(env: &Environment, error: &IpcError) -> EnumerateOutcome {
     if matches!(error, IpcError::Timeout { .. }) {
         return state_failure(
             "HYT00",

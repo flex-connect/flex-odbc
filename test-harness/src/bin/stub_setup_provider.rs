@@ -45,36 +45,30 @@ fn main() {
             } else {
                 values.remove("__invalid");
             }
-            write_stdout(&ok_response(values, request.dsn.clone()));
+            write_stdout(&ok_response(&values, request.dsn.as_deref()));
         }
         "always-invalid" => {
             let request = parse_request(&input, args.expect_hwnd);
             let mut values = request.values.clone();
             values.insert("__invalid".to_owned(), "x".to_owned());
-            write_stdout(&ok_response(values, request.dsn.clone()));
+            write_stdout(&ok_response(&values, request.dsn.as_deref()));
         }
         "rename" => {
             let request = parse_request(&input, args.expect_hwnd);
             let dsn = request.dsn.as_ref().map(|dsn| format!("{dsn}-new"));
-            write_stdout(&ok_response(request.values.clone(), dsn));
+            write_stdout(&ok_response(&request.values, dsn.as_deref()));
         }
         "malformed" => write_stdout(b"{not json"),
-        "wrong-contract" => write_stdout(
-            &serde_json::to_vec(&serde_json::json!({
-                "contract": "flex-odbc-setup/2",
-                "action": "ok",
-                "diagnostics": [],
-            }))
-            .expect("serialize the stub response"),
-        ),
-        "unknown-action" => write_stdout(
-            &serde_json::to_vec(&serde_json::json!({
-                "contract": SETUP_CONTRACT,
-                "action": "explode",
-                "diagnostics": [],
-            }))
-            .expect("serialize the stub response"),
-        ),
+        "wrong-contract" => write_stdout(&to_json(serde_json::json!({
+            "contract": "flex-odbc-setup/2",
+            "action": "ok",
+            "diagnostics": [],
+        }))),
+        "unknown-action" => write_stdout(&to_json(serde_json::json!({
+            "contract": SETUP_CONTRACT,
+            "action": "explode",
+            "diagnostics": [],
+        }))),
         "exit-3" => {
             write_stdout(&plain_ok());
             std::process::exit(3);
@@ -220,67 +214,68 @@ fn parse_request(input: &[u8], expect_hwnd: Option<u64>) -> SetupRequest {
     request
 }
 
+// Serializing a JSON literal cannot fail; the stub is a test fixture. The
+// value is taken by value so callers can pass a `json!` literal directly.
+#[allow(clippy::expect_used, clippy::needless_pass_by_value)]
+fn to_json(value: serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(&value).expect("serialize the stub response")
+}
+
 fn echo_response(request: &SetupRequest, action: &str) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+    to_json(serde_json::json!({
         "contract": SETUP_CONTRACT,
         "action": action,
         "dsn": request.dsn,
         "values": request.values,
         "diagnostics": [],
     }))
-    .expect("serialize the stub response")
 }
 
-fn ok_response(values: BTreeMap<String, String>, dsn: Option<String>) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+fn ok_response(values: &BTreeMap<String, String>, dsn: Option<&str>) -> Vec<u8> {
+    to_json(serde_json::json!({
         "contract": SETUP_CONTRACT,
         "action": "ok",
         "dsn": dsn,
         "values": values,
         "diagnostics": [],
     }))
-    .expect("serialize the stub response")
 }
 
 fn plain_ok() -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+    to_json(serde_json::json!({
         "contract": SETUP_CONTRACT,
         "action": "ok",
         "diagnostics": [],
     }))
-    .expect("serialize the stub response")
 }
 
 /// The provider's request for a list instead of `ok`/`cancel`.
 fn enumerate_action(scope: &str) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+    to_json(serde_json::json!({
         "contract": SETUP_CONTRACT,
         "action": "enumerate",
         "enumeration": { "scope": scope },
     }))
-    .expect("serialize the stub response")
 }
 
 /// A malformed enumerate action: the action carries no scope.
 fn enumerate_without_scope() -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+    to_json(serde_json::json!({
         "contract": SETUP_CONTRACT,
         "action": "enumerate",
     }))
-    .expect("serialize the stub response")
 }
 
 /// The re-invocation answer: `ok`, with the received enumeration echoed as one
 /// diagnostic so the test can assert what the host carried.
 fn enumerate_echo_response(request: &SetupRequest, enumeration: &serde_json::Value) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+    to_json(serde_json::json!({
         "contract": SETUP_CONTRACT,
         "action": "ok",
         "dsn": request.dsn,
         "values": request.values,
         "diagnostics": [{ "severity": "info", "message": enumeration.to_string() }],
     }))
-    .expect("serialize the stub response")
 }
 
 /// Append one line per invocation so a test can prove how many times the engine

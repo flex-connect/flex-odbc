@@ -1419,7 +1419,7 @@ mod tests {
             0,
             None,
             false,
-            AcquisitionSeams {
+            &AcquisitionSeams {
                 interactive: None,
                 device: None,
                 cancel: None,

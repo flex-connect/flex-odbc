@@ -96,8 +96,9 @@ pub fn is_single_field_target(target: i16) -> bool {
 
 /// Convert an interval literal to the matching C interval structure.
 pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError> {
-    let expected =
-        interval_type(target).expect("interval conversion is only called for interval targets");
+    let Some(expected) = interval_type(target) else {
+        return Err(invalid(text));
+    };
     let parsed = parse(text).ok_or_else(|| invalid(text))?;
     if parsed.type_code != expected {
         return Err(invalid(text));

@@ -284,9 +284,9 @@ mod tests {
     use crate::setup_engine::dsn::ConnectionString;
     use flex_odbc_proto::{OAuth2ClientAuth, OAuth2Flow, OAuth2Provider};
 
-    fn config(provider: OAuth2Provider, host: &str) -> OAuth2Config {
+    fn config(provider: &OAuth2Provider, host: &str) -> OAuth2Config {
         OAuth2Config::from_provider(
-            &provider,
+            provider,
             &ConnectionString::parse(host).expect("connection string"),
         )
         .expect("config")
@@ -327,7 +327,7 @@ mod tests {
     #[test]
     fn client_credentials_posts_grant_type_scope_and_client_auth() {
         let basic = config(
-            OAuth2Provider {
+            &OAuth2Provider {
                 default_scope: "read write".to_owned(),
                 ..client_credentials_provider()
             },
@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(decode_basic(&authorization), "client:secret");
 
         let post = config(
-            OAuth2Provider {
+            &OAuth2Provider {
                 client_auth: OAuth2ClientAuth::Oauth2ClientAuthPost as i32,
                 ..client_credentials_provider()
             },
@@ -361,7 +361,7 @@ mod tests {
         assert!(request.basic_authorization.is_none());
 
         // A public client has no secret; only the client id is sent.
-        let mut public = config(client_credentials_provider(), "OAuth2ClientSecret=secret");
+        let mut public = config(&client_credentials_provider(), "OAuth2ClientSecret=secret");
         public.client_secret = None;
         let request =
             client_credentials_request(&public, "https://issuer/token").expect("public request");
@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn basic_client_authentication_uses_form_urlencoded_credentials() {
         let config = config(
-            OAuth2Provider {
+            &OAuth2Provider {
                 default_client_id: "id with space+colon:tilde~percent%".to_owned(),
                 ..client_credentials_provider()
             },
@@ -396,7 +396,7 @@ mod tests {
     #[test]
     fn authorization_code_exchanges_code_with_verifier_and_configured_secret() {
         let config = config(
-            OAuth2Provider {
+            &OAuth2Provider {
                 client_auth: OAuth2ClientAuth::Oauth2ClientAuthPost as i32,
                 default_scope: "openid".to_owned(),
                 ..authorization_code_provider()
@@ -512,7 +512,7 @@ mod tests {
 
     #[test]
     fn token_response_renamed_fields_are_parsed_for_every_grant() {
-        let config = config(authorization_code_provider(), "OAuth2ClientSecret=secret");
+        let config = config(&authorization_code_provider(), "OAuth2ClientSecret=secret");
         let body = r#"{"renamed_access_token":"access","renamed_token_type":"Bearer","renamed_expires_in":3600,"renamed_refresh_token":"refresh","renamed_scope":"read"}"#;
         let fields = renamed_fields();
         let requests = [
@@ -649,7 +649,7 @@ mod tests {
             http_timeout_ms: 50,
             ..client_credentials_provider()
         };
-        let bounded = config(provider, "OAuth2ClientSecret=secret");
+        let bounded = config(&provider, "OAuth2ClientSecret=secret");
         assert_eq!(bounded.http_timeout, Duration::from_millis(50));
         let mut request =
             client_credentials_request(&bounded, "https://issuer/token").expect("request");
@@ -678,7 +678,7 @@ mod tests {
             http_timeout_ms: 0,
             ..client_credentials_provider()
         };
-        let defaulted = config(provider, "OAuth2ClientSecret=secret");
+        let defaulted = config(&provider, "OAuth2ClientSecret=secret");
         assert_eq!(defaulted.http_timeout, Duration::from_millis(30000));
         let mut request =
             client_credentials_request(&defaulted, "https://issuer/token").expect("request");
@@ -723,7 +723,7 @@ mod tests {
         }
 
         let config = config(
-            OAuth2Provider {
+            &OAuth2Provider {
                 client_auth: OAuth2ClientAuth::Oauth2ClientAuthPost as i32,
                 ..authorization_code_provider()
             },

@@ -76,14 +76,25 @@ pub(crate) fn parse_timestamp(value: &str, what: &str) -> Result<Timestamp, Stri
         ));
     }
 
-    let validated = |number: Option<u32>| number.expect("the timestamp shape was validated");
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        year,
+        month,
+        day,
+        number(11, 13),
+        number(14, 16),
+        number(17, 19),
+    ) else {
+        return Err(format!(
+            "invalid {what} {value:?}; expected YYYY-MM-DDTHH:MM:SSZ"
+        ));
+    };
     Ok(Timestamp {
-        year: i32::try_from(validated(year)).expect("a four-digit year fits i32"),
-        month: validated(month),
-        day: validated(day),
-        hour: validated(number(11, 13)),
-        minute: validated(number(14, 16)),
-        second: validated(number(17, 19)),
+        year: i32::try_from(year).map_err(|_| format!("invalid {what} {value:?}"))?,
+        month,
+        day,
+        hour,
+        minute,
+        second,
         nanosecond: 0,
     })
 }

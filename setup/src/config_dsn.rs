@@ -363,7 +363,7 @@ mod tests {
 
     impl Drop for TestRoot {
         fn drop(&mut self) {
-            let _ = platform_registry::delete(platform_registry::Root::CurrentUser, &self.0);
+            platform_registry::delete(platform_registry::Root::CurrentUser, &self.0).unwrap_or(());
         }
     }
 

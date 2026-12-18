@@ -90,6 +90,9 @@ mod dsn_fixture {
     }
 
     impl Fixture {
+        // Test fixture setup: a failure to seed the throwaway DSN means the
+        // test environment is broken, so panicking is the intended report.
+        #[allow(clippy::expect_used)]
         pub fn install() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let root = format!(
@@ -112,7 +115,7 @@ mod dsn_fixture {
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            let _ = registry::delete(Root::CurrentUser, &self.root);
+            registry::delete(Root::CurrentUser, &self.root).unwrap_or(());
             // SAFETY: as in `install`.
             unsafe {
                 match self.previous.take() {
@@ -2926,7 +2929,7 @@ fn expected_output_parameters(step: &Step) -> Option<Vec<SQLUSMALLINT>> {
 fn hex_lower(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut text, byte| {
-        let _ = write!(text, "{byte:02x}");
+        write!(text, "{byte:02x}").unwrap_or(());
         text
     })
 }
@@ -3545,7 +3548,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
 
     let mut text = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
-        let _ = write!(text, "{byte:02x}");
+        write!(text, "{byte:02x}").unwrap_or(());
     }
     text
 }

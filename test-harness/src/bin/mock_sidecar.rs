@@ -1653,6 +1653,9 @@ struct DirectQueryColumn {
 static DIRECT_QUERY_CASES: OnceLock<DirectQueryCases> = OnceLock::new();
 
 /// Parse the checked-in cases file once.
+// The checked-in fixture is valid JSON; a parse failure means the repository
+// fixture is broken, so panicking is the intended report.
+#[allow(clippy::expect_used)]
 fn direct_query_cases() -> &'static DirectQueryCases {
     DIRECT_QUERY_CASES.get_or_init(|| {
         serde_json::from_str(include_str!(
@@ -1737,11 +1740,13 @@ fn env_var(name: &str) -> Option<String> {
 /// Append one diagnostic line to the report file when one is configured.
 fn report_line(line: &str) {
     if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-        let _ = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(report)
-            .and_then(|mut file| writeln!(file, "{line}"));
+        drop(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(report)
+                .and_then(|mut file| writeln!(file, "{line}")),
+        );
     }
 }
 
@@ -1749,11 +1754,13 @@ fn report_line(line: &str) {
 /// named by `MOCK_SIDECAR_RECORD_CONNECTION_STRING`.
 fn record_connection_string(kind: &str, text: &str) {
     if let Some(path) = env_var("MOCK_SIDECAR_RECORD_CONNECTION_STRING") {
-        let _ = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .and_then(|mut file| writeln!(file, "connection_string {kind} {text}"));
+        drop(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut file| writeln!(file, "connection_string {kind} {text}")),
+        );
     }
 }
 
@@ -2637,6 +2644,8 @@ fn optional_integer(value: Option<i64>) -> Cell {
 }
 
 /// One `SQLColumns` row for a catalog column.
+// Fixture column sizes and buffer lengths fit in an i64.
+#[allow(clippy::expect_used)]
 fn column_row(column: &SampleColumn, ordinal: i64) -> Row {
     let nullable = if column.nullable { 1 } else { 0 };
     Row {
@@ -4031,6 +4040,9 @@ fn bench_entry(query: &str, page_bound: u32) -> BenchEntry {
     entry
 }
 
+// Fixture cell text is valid for its declared type; a malformed fixture
+// panics with the offending value.
+#[allow(clippy::panic)]
 fn typed_cell(type_code: i32, decimal_digits: i32, text: &str) -> Cell {
     let kind = match type_code {
         SQL_INTEGER => value::Kind::Integer(
@@ -4061,6 +4073,8 @@ fn typed_cell(type_code: i32, decimal_digits: i32, text: &str) -> Cell {
 /// Decode a lowercase hex literal into the raw bytes a binary or GUID cell
 /// carries. A GUID is the canonical 16 bytes (the host reorders them into the
 /// SQLGUID layout); a binary value is the byte string itself.
+// Fixture hex literals are valid; a malformed fixture panics with the value.
+#[allow(clippy::panic)]
 fn parse_hex_bytes(text: &str) -> Vec<u8> {
     assert!(
         text.len() % 2 == 0,
@@ -4075,6 +4089,8 @@ fn parse_hex_bytes(text: &str) -> Vec<u8> {
         .collect()
 }
 
+// Fixture decimals are valid; a malformed fixture panics with the value.
+#[allow(clippy::expect_used, clippy::panic)]
 fn parse_decimal_unscaled(text: &str, scale: i32) -> i128 {
     let text = text.trim();
     let (sign, rest) = match text.strip_prefix('-') {
@@ -4164,6 +4180,8 @@ fn wire_decimal(unscaled: i128, scale: i32) -> DecimalValue {
     }
 }
 
+// Fixture timestamps are valid; a malformed fixture panics with the value.
+#[allow(clippy::panic)]
 fn parse_timestamp(text: &str) -> TimestampValue {
     let rest = text
         .strip_suffix('Z')
@@ -4194,6 +4212,9 @@ fn parse_timestamp(text: &str) -> TimestampValue {
     }
 }
 
+// Fixture timestamp fields are valid; a malformed fixture panics with the
+// offending field.
+#[allow(clippy::panic)]
 fn parse_field<T: std::str::FromStr>(field: Option<&str>, what: &str) -> T
 where
     <T as std::str::FromStr>::Err: std::fmt::Display,
@@ -6609,16 +6630,18 @@ fn record_auth(material: &AuthMaterial) {
         }
         None => return,
     }
-    let _ = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(report)
-        .and_then(|mut file| {
-            for line in &lines {
-                writeln!(file, "{line}")?;
-            }
-            Ok::<(), std::io::Error>(())
-        });
+    drop(
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(report)
+            .and_then(|mut file| {
+                for line in &lines {
+                    writeln!(file, "{line}")?;
+                }
+                Ok::<(), std::io::Error>(())
+            }),
+    );
 }
 
 /// Validate a received `RefreshAuthRequest` exactly as the spec's wire-shape
@@ -6912,11 +6935,13 @@ impl MockState {
         let mut held_operation = self.held_operation;
 
         if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-            let _ = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(report)
-                .and_then(|mut file| writeln!(file, "request {}", request_name(&body)));
+            drop(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(report)
+                    .and_then(|mut file| writeln!(file, "request {}", request_name(&body))),
+            );
         }
 
         // A function the mock advertises as unimplemented answers its mapped
@@ -7171,11 +7196,13 @@ impl MockState {
                     if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
                         // Never record a password or token, whatever the mode.
                         let logged = redact_connection_string(&connect.connection_string);
-                        let _ = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(report)
-                            .and_then(|mut file| writeln!(file, "{logged}"));
+                        drop(
+                            std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(report)
+                                .and_then(|mut file| writeln!(file, "{logged}")),
+                        );
                     }
 
                     // Auth modes validate the received material and, when
@@ -8157,17 +8184,21 @@ impl MockState {
                     }
                     Some(true) => {
                         if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                            let _ = std::fs::OpenOptions::new()
-                                .create(true)
-                                .append(true)
-                                .open(report)
-                                .and_then(|mut file| {
-                                    writeln!(
-                                        file,
-                                        "prepare {} {} {}",
-                                        prepare.connection_id, prepare.statement_id, prepare.query
-                                    )
-                                });
+                            drop(
+                                std::fs::OpenOptions::new()
+                                    .create(true)
+                                    .append(true)
+                                    .open(report)
+                                    .and_then(|mut file| {
+                                        writeln!(
+                                            file,
+                                            "prepare {} {} {}",
+                                            prepare.connection_id,
+                                            prepare.statement_id,
+                                            prepare.query
+                                        )
+                                    }),
+                            );
                         }
                         // `bench` returns the same metadata the cache holds; the
                         // null-result control carries none.
@@ -8448,17 +8479,19 @@ impl MockState {
                     .remove(&(free.connection_id, free.statement_id));
                 session.deactivate(free.connection_id, free.statement_id);
                 if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                    let _ = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(report)
-                        .and_then(|mut file| {
-                            writeln!(
-                                file,
-                                "free_stmt {} {}",
-                                free.connection_id, free.statement_id
-                            )
-                        });
+                    drop(
+                        std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(report)
+                            .and_then(|mut file| {
+                                writeln!(
+                                    file,
+                                    "free_stmt {} {}",
+                                    free.connection_id, free.statement_id
+                                )
+                            }),
+                    );
                 }
                 if mode == "free-stmt-fail" {
                     operation(
@@ -8475,17 +8508,19 @@ impl MockState {
             }
             request::Body::FreeCursor(free) => {
                 if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                    let _ = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(report)
-                        .and_then(|mut file| {
-                            writeln!(
-                                file,
-                                "free_cursor {} {}",
-                                free.connection_id, free.statement_id
-                            )
-                        });
+                    drop(
+                        std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(report)
+                            .and_then(|mut file| {
+                                writeln!(
+                                    file,
+                                    "free_cursor {} {}",
+                                    free.connection_id, free.statement_id
+                                )
+                            }),
+                    );
                 }
                 if mode == "free-cursor-fail" {
                     operation(
@@ -8779,7 +8814,7 @@ mod grpc_mode {
         };
 
         if let Some(pidfile) = env_var("MOCK_SIDECAR_PIDFILE") {
-            let _ = std::fs::write(pidfile, std::process::id().to_string());
+            drop(std::fs::write(pidfile, std::process::id().to_string()));
         }
 
         // The host writes the launch material to the child's stdin and closes
@@ -8964,6 +8999,9 @@ mod grpc_mode {
 
     /// A freshly minted self-signed identity for the impostor listener. The
     /// host's pin rejects it; the payload token still guards the calls.
+    // Test-only impostor identity: a certificate failure means the test
+    // environment is broken, so panicking is the intended report.
+    #[allow(clippy::expect_used)]
     fn impostor_identity() -> TlsIdentity {
         use std::net::{IpAddr, Ipv4Addr};
 
@@ -9088,7 +9126,7 @@ mod grpc_mode {
             Ok(Self {
                 tls_cert,
                 tls_key,
-                bind: bind.unwrap_or_else(|| "127.0.0.1:0".parse().expect("loopback address")),
+                bind: bind.unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
                 token_file,
                 client_ca,
                 idle_timeout,

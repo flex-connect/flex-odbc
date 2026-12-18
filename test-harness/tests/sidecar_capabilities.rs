@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used)]
+
 //! SDK conformance: the host records the sidecar's advertised capabilities.
 //!
 //! `HelloResponse.unimplemented_functions` is an additive version-1 field

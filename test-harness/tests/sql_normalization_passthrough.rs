@@ -1,3 +1,8 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`, and the DLL
+// calls are raw C ABI.
+#![allow(clippy::unwrap_used, clippy::undocumented_unsafe_blocks)]
+
 //! SDK conformance: formerly rejected T-SQL passes through the host.
 //!
 //! Every SQL-bearing entrypoint forwards the application text per ADR 0017 §2;

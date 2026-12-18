@@ -82,7 +82,7 @@ pub(crate) mod token_store {
             let path = entry_path(&root, key);
             let len = std::fs::metadata(&path).ok()?.len();
             if len > MAX_ENTRY_BYTES {
-                let _ = std::fs::remove_file(&path);
+                drop(std::fs::remove_file(&path));
                 return None;
             }
             #[cfg(test)]
@@ -93,14 +93,14 @@ pub(crate) mod token_store {
             let plaintext = match unprotect(&protected) {
                 Some(plaintext) => plaintext,
                 None => {
-                    let _ = std::fs::remove_file(&path);
+                    drop(std::fs::remove_file(&path));
                     return None;
                 }
             };
             match protected_store::parse(key, plaintext.bytes(), now) {
                 Some(entry) => Some(entry),
                 None => {
-                    let _ = std::fs::remove_file(&path);
+                    drop(std::fs::remove_file(&path));
                     None
                 }
             }
@@ -131,7 +131,7 @@ pub(crate) mod token_store {
             let Some(root) = cache_root() else {
                 return;
             };
-            let _ = std::fs::remove_file(entry_path(&root, key));
+            drop(std::fs::remove_file(entry_path(&root, key)));
         }
     }
 
@@ -351,7 +351,7 @@ pub(crate) mod token_store {
             )
         };
         if moved == 0 {
-            let _ = std::fs::remove_file(&temporary);
+            drop(std::fs::remove_file(&temporary));
             return Err(std::io::Error::last_os_error());
         }
         Ok(())
@@ -385,7 +385,7 @@ pub(crate) mod token_store {
                 continue;
             };
             if now.saturating_sub(modified) >= MAX_AGE_SECONDS {
-                let _ = std::fs::remove_file(&path);
+                drop(std::fs::remove_file(&path));
             } else {
                 remaining.push((path, modified));
             }
@@ -393,7 +393,7 @@ pub(crate) mod token_store {
         if remaining.len() > MAX_ENTRIES {
             remaining.sort_by_key(|(_, modified)| *modified);
             for (path, _) in remaining.iter().take(remaining.len() - MAX_ENTRIES) {
-                let _ = std::fs::remove_file(path);
+                drop(std::fs::remove_file(path));
             }
         }
     }
@@ -513,7 +513,7 @@ pub(crate) mod token_store {
             let override_root = PathBuf::from(r"C:\throwaway\oauth2-cache");
             // SAFETY: as above.
             unsafe { std::env::set_var(CACHE_ROOT_ENV, &override_root) };
-            assert_eq!(cache_root(), Some(override_root.clone()));
+            assert_eq!(cache_root(), Some(override_root));
 
             // SAFETY: as above.
             unsafe { std::env::set_var(CACHE_ROOT_ENV, "") };
@@ -534,7 +534,7 @@ pub(crate) mod token_store {
             store.save(&key, &entry, 900);
 
             let expected_name = format!("{}.bin", hex(key.digest()));
-            assert_eq!(store_paths(&root), vec![expected_name.clone()]);
+            assert_eq!(store_paths(&root), vec![expected_name]);
 
             let loaded = store.load(&key, 950).expect("the entry loads");
             assert_eq!(loaded.access_token.expose(), "access-token");
@@ -1739,10 +1739,10 @@ pub fn spawn_child(
         program: program.display().to_string(),
         source,
     })?;
-    let stdin = child
-        .stdin
-        .take()
-        .expect("a child spawned with a piped stdin has a write end");
+    let stdin = child.stdin.take().ok_or_else(|| PlatformError::Spawn {
+        program: program.display().to_string(),
+        source: std::io::Error::other("the child has no piped stdin"),
+    })?;
     Ok((child, stdin))
 }
 
@@ -1767,17 +1767,17 @@ pub fn spawn_child(
         program: program.display().to_string(),
         source,
     })?;
-    let stdin = child
-        .stdin
-        .take()
-        .expect("a child spawned with a piped stdin has a write end");
+    let stdin = child.stdin.take().ok_or_else(|| PlatformError::Spawn {
+        program: program.display().to_string(),
+        source: std::io::Error::other("the child has no piped stdin"),
+    })?;
     Ok((child, stdin))
 }
 
 /// Terminate and reap a launched child. Idempotent; every error is swallowed.
 pub fn terminate_child(child: &mut std::process::Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child.kill());
+    drop(child.wait());
 }
 
 /// Whether a launched child has exited, reaping it when it has.
@@ -2063,7 +2063,7 @@ pub(crate) mod device_prompt {
                 return;
             };
             if let Some(release) = prompt.release {
-                let _ = release.send(());
+                release.send(()).unwrap_or(());
             }
             if let Some(thread_id) = prompt.thread_id {
                 let id = thread_id.load(Ordering::SeqCst);
@@ -2081,7 +2081,7 @@ pub(crate) mod device_prompt {
                 thread::sleep(std::time::Duration::from_millis(5));
             }
             if prompt.handle.is_finished() {
-                let _ = prompt.handle.join();
+                drop(prompt.handle.join());
             }
         }
     }
@@ -2130,7 +2130,10 @@ mod tests {
         // Read the piped stdin to EOF so a spawn test can prove the host's
         // write end accepts a payload and closes.
         let mut stdin_bytes = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut stdin_bytes);
+        drop(std::io::Read::read_to_end(
+            &mut std::io::stdin(),
+            &mut stdin_bytes,
+        ));
         output.push_str(&format!("stdin_bytes={}\n", stdin_bytes.len()));
         for arg in std::env::args_os() {
             output.push_str(&format!("arg={}\n", arg.to_string_lossy()));
@@ -2549,8 +2552,8 @@ mod tests {
             .spawn()
             .expect("spawn a long-lived child");
         let result = keep_child_on_host_exit(&child);
-        let _ = child.kill();
-        let _ = child.wait();
+        drop(child.kill());
+        drop(child.wait());
         result.expect("the child should join the host job");
     }
 
@@ -2687,7 +2690,7 @@ mod tests {
         use std::time::Duration;
 
         let presenter = device_prompt::Presenter::with_body_for_test(|release| {
-            let _ = release.recv_timeout(Duration::from_secs(2));
+            release.recv_timeout(Duration::from_secs(2)).unwrap_or(());
         });
         presenter.present("text", "caption").expect("present");
         assert!(

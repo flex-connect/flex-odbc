@@ -673,7 +673,7 @@ impl Session {
         };
         self.clear_in_flight_if(request_id);
         if let Some(sender) = lock(&self.pending).remove(&request_id) {
-            let _ = sender.send(Err(error));
+            drop(sender.send(Err(error)));
         }
     }
 
@@ -773,7 +773,7 @@ fn wait_for(
 /// and the next request may have registered by then.
 fn dispatch_response(waiters: &mut HashMap<u64, Waiter>, response: Response) {
     if let Some(sender) = waiters.remove(&response.request_id) {
-        let _ = sender.send(Ok(response));
+        drop(sender.send(Ok(response)));
     }
 }
 
@@ -1115,11 +1115,11 @@ mod tests {
             // Longer than any small test deadline, so a default deadline would
             // have failed this wait.
             std::thread::sleep(Duration::from_millis(100));
-            let _ = sender.send(Ok(Response {
+            drop(sender.send(Ok(Response {
                 protocol_version: PROTOCOL_VERSION,
                 request_id: 7,
                 body: Some(response::Body::Operation(Default::default())),
-            }));
+            })));
         });
 
         let response = wait_for(&receiver, None).expect("no deadline waits for the reply");

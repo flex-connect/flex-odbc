@@ -54,5 +54,5 @@ windows-sys = { workspace = true, features = [
 flex-odbc-setup = { path = "../setup" }
 
 
-# This crate has no production unsafe code and does not inherit the host lints.
 [lints]
+workspace = true

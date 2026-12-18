@@ -1,3 +1,8 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`, and the DLL
+// calls are raw C ABI.
+#![allow(clippy::expect_used, clippy::undocumented_unsafe_blocks)]
+
 //! SDK conformance: the out-of-process setup provider contract.
 //!
 //! Every test drives the stub provider binary through `SetupProvider`, so the
@@ -300,7 +305,7 @@ fn a_timeout_kills_the_inherited_stdout_helper_and_joins_the_reader() {
     let provider = helper_provider("helper-hold", &pid_file, Duration::from_secs(2));
     let (result_tx, result_rx) = mpsc::channel();
     let worker = thread::spawn(move || {
-        let _ = result_tx.send(provider.invoke(&request()));
+        drop(result_tx.send(provider.invoke(&request())));
     });
 
     let result = result_rx
@@ -337,7 +342,7 @@ fn an_oversize_response_kills_the_inherited_stdout_helper_and_joins_the_reader()
     let provider = helper_provider("helper-oversize", &pid_file, Duration::from_secs(10));
     let (result_tx, result_rx) = mpsc::channel();
     let worker = thread::spawn(move || {
-        let _ = result_tx.send(provider.invoke(&request()));
+        drop(result_tx.send(provider.invoke(&request())));
     });
 
     let result = result_rx

@@ -69,6 +69,9 @@ const DISPATCH_CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// Four worker threads, named `flex-odbc-grpc`. The runtime is never shut
 /// down: a transport close drops its channel and ends its dispatch task, so
 /// `SQLFreeHandle(ENV)` still returns after the peer sees the close.
+#[allow(clippy::expect_used)]
+// The process-wide runtime is built once; a build failure is unrecoverable and
+// has no caller to report to.
 pub(crate) fn shared_runtime() -> &'static Runtime {
     static RUNTIME: std::sync::OnceLock<Runtime> = std::sync::OnceLock::new();
     RUNTIME.get_or_init(|| {
@@ -155,7 +158,7 @@ impl GrpcTransport {
     pub fn connect(plan: &GrpcClientPlan) -> Result<Self, SidecarError> {
         let endpoint = tls_endpoint(plan)?;
         let token = token_metadata(plan)?;
-        Self::start(endpoint, token).map_err(SidecarError::Connect)
+        Self::start(&endpoint, token).map_err(SidecarError::Connect)
     }
 
     /// A plaintext in-process channel for the transport tests. Production
@@ -167,10 +170,10 @@ impl GrpcTransport {
                 .map_err(|error| IpcError::Protocol(format!("invalid gRPC endpoint: {error}")))?
                 .connect_timeout(CONNECT_TIMEOUT),
         );
-        Self::start(endpoint, None)
+        Self::start(&endpoint, None)
     }
 
-    fn start(endpoint: Endpoint, token: Option<AsciiMetadataValue>) -> Result<Self, IpcError> {
+    fn start(endpoint: &Endpoint, token: Option<AsciiMetadataValue>) -> Result<Self, IpcError> {
         // Pin the module before the first runtime thread can outlive an
         // unloaded DLL.
         if let Err(error) = crate::platform::pin_module(crate::platform::PinSite::Transport) {
@@ -433,7 +436,7 @@ impl Shared {
                 self.dead.store(true, Ordering::Release);
             }
         }
-        let _ = self.results_tx.send(result);
+        drop(self.results_tx.send(result));
     }
 }
 
@@ -463,7 +466,7 @@ impl SessionSender for GrpcSender {
 
         if self.state.request_tx.send((request, deadline)).is_err() {
             shared.dead.store(true, Ordering::Release);
-            let _ = shared.results_tx.send(Err(IpcError::Closed));
+            drop(shared.results_tx.send(Err(IpcError::Closed)));
             return Err(IpcError::Closed);
         }
         Ok(())
@@ -521,7 +524,7 @@ impl SessionAbort for GrpcAbort {
         }
 
         cancel_in_flight(shared);
-        let _ = shared.results_tx.send(Err(IpcError::Aborted));
+        drop(shared.results_tx.send(Err(IpcError::Aborted)));
     }
 
     fn close(&self) {
@@ -537,7 +540,7 @@ impl SessionAbort for GrpcAbort {
         shared.dead.store(true, Ordering::Release);
         shared.abort_sent.store(true, Ordering::Release);
         cancel_in_flight(shared);
-        let _ = shared.results_tx.send(Err(IpcError::Closed));
+        drop(shared.results_tx.send(Err(IpcError::Closed)));
 
         // End the dispatch task, which drops the client and channel, so the
         // peer observes the connection close before `SQLFreeHandle(ENV)`
@@ -558,7 +561,7 @@ impl SessionAbort for GrpcAbort {
             // Reap the finished task's result. A finished task has already
             // dropped its channel; never block a runtime worker on its own
             // runtime.
-            let _ = shared_runtime().block_on(dispatch);
+            drop(shared_runtime().block_on(dispatch));
         }
     }
 }
@@ -695,7 +698,7 @@ async fn run_call(
                 shared.record(Ok(response));
             }
         }
-        Some(Err(status)) => shared.record(Err(map_status(status, request_id))),
+        Some(Err(status)) => shared.record(Err(map_status(&status, request_id))),
     }
 }
 
@@ -716,7 +719,7 @@ const MESSAGE_LIMIT_MESSAGE: &str = "message length too large";
 /// per-request failures that leave the channel usable; they name the request
 /// they failed so the session can route them by id. Every other status is a
 /// protocol error carrying the code and message.
-fn map_status(status: Status, request_id: u64) -> IpcError {
+fn map_status(status: &Status, request_id: u64) -> IpcError {
     match status.code() {
         Code::Cancelled => IpcError::Aborted,
         Code::Unavailable => IpcError::Closed,
@@ -741,7 +744,7 @@ fn map_status(status: Status, request_id: u64) -> IpcError {
 ///
 /// The peer controls the message text, so it is bounded and stripped of control
 /// characters before it reaches a diagnostic.
-fn server_failure(status: Status, request_id: u64) -> IpcError {
+fn server_failure(status: &Status, request_id: u64) -> IpcError {
     IpcError::Server {
         request_id,
         code: format!("{:?}", status.code()),
@@ -865,7 +868,7 @@ pub(crate) mod test_support {
                 builder
                     .add_service(service)
                     .serve_with_incoming_shutdown(incoming, async {
-                        let _ = shutdown_rx.await;
+                        shutdown_rx.await.unwrap_or(());
                     })
                     .await
                     .expect("serve gRPC");
@@ -901,7 +904,7 @@ pub(crate) mod test_support {
 
         fn stop(&mut self) {
             if let Some(shutdown) = self.shutdown.take() {
-                let _ = shutdown.send(());
+                shutdown.send(()).unwrap_or(());
             }
             if let Some(runtime) = self.runtime.take() {
                 runtime.shutdown_timeout(WAIT);
@@ -1067,7 +1070,7 @@ mod tests {
             _request: TonicRequest<Request>,
         ) -> Result<TonicResponse<Response>, Status> {
             let _flag = DropFlag(Arc::clone(&self.dropped));
-            let _ = self.started.send(());
+            self.started.send(()).unwrap_or(());
             std::future::pending::<()>().await;
             unreachable!("the pending future never resolves")
         }
@@ -1110,7 +1113,7 @@ mod tests {
         std::thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             scope.spawn(move || {
-                let _ = tx.send(receiver.recv());
+                drop(tx.send(receiver.recv()));
             });
             rx.recv_timeout(wait)
                 .expect("recv did not return within the bound")
@@ -1260,7 +1263,7 @@ mod tests {
         let result = std::thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             scope.spawn(move || {
-                let _ = tx.send(GrpcTransport::connect_plaintext(&endpoint));
+                drop(tx.send(GrpcTransport::connect_plaintext(&endpoint)));
             });
             rx.recv_timeout(WAIT)
                 .expect("connect did not return within the bound")
@@ -1433,7 +1436,7 @@ mod tests {
                     Ok(cancel_reply(request.request_id, cancel.target_request_id))
                 }
                 _ => {
-                    let _ = self.started.send(());
+                    self.started.send(()).unwrap_or(());
                     std::future::pending::<()>().await;
                     unreachable!("the pending future never resolves")
                 }
@@ -1760,7 +1763,7 @@ mod tests {
     #[test]
     fn server_failure_bounds_and_sanitizes_the_message() {
         let message = format!("{}\u{1}", "z".repeat(10_000));
-        let error = server_failure(Status::internal(message), 9);
+        let error = server_failure(&Status::internal(message), 9);
         match error {
             IpcError::Server {
                 request_id,
@@ -1797,28 +1800,28 @@ mod tests {
     fn status_mapping_is_explicit() {
         const REQUEST_ID: u64 = 41;
         assert!(matches!(
-            map_status(Status::cancelled("cancelled"), REQUEST_ID),
+            map_status(&Status::cancelled("cancelled"), REQUEST_ID),
             IpcError::Aborted
         ));
         assert!(matches!(
-            map_status(Status::unavailable("unavailable"), REQUEST_ID),
+            map_status(&Status::unavailable("unavailable"), REQUEST_ID),
             IpcError::Closed
         ));
         assert!(matches!(
-            map_status(Status::unauthenticated("no token"), REQUEST_ID),
+            map_status(&Status::unauthenticated("no token"), REQUEST_ID),
             IpcError::Unauthenticated
         ));
         assert!(matches!(
-            map_status(Status::permission_denied("forbidden"), REQUEST_ID),
+            map_status(&Status::permission_denied("forbidden"), REQUEST_ID),
             IpcError::Unauthenticated
         ));
         assert_eq!(
-            map_status(Status::unauthenticated("no token"), REQUEST_ID).to_string(),
+            map_status(&Status::unauthenticated("no token"), REQUEST_ID).to_string(),
             "the sidecar rejected the client credentials"
         );
 
         match map_status(
-            Status::failed_precondition("the session is closed"),
+            &Status::failed_precondition("the session is closed"),
             REQUEST_ID,
         ) {
             IpcError::Server {
@@ -1833,21 +1836,21 @@ mod tests {
             other => panic!("expected a server failure, got {other:?}"),
         }
         assert!(
-            map_status(Status::failed_precondition("closed"), REQUEST_ID).is_server_failure(),
+            map_status(&Status::failed_precondition("closed"), REQUEST_ID).is_server_failure(),
             "a failed precondition is per-request"
         );
         assert!(
-            map_status(Status::internal(HANDLER_PANIC_MESSAGE), REQUEST_ID).is_server_failure(),
+            map_status(&Status::internal(HANDLER_PANIC_MESSAGE), REQUEST_ID).is_server_failure(),
             "the pinned panic containment status is per-request"
         );
         assert!(
-            map_status(Status::internal(HANDLER_PANIC_MESSAGE), REQUEST_ID)
+            map_status(&Status::internal(HANDLER_PANIC_MESSAGE), REQUEST_ID)
                 .transport_applied_fate(),
             "a server failure must not tear the session down"
         );
         assert!(
             map_status(
-                Status::internal(
+                &Status::internal(
                     "Error, decoded message length too large: found 67108865 bytes, the limit is: 67108864 bytes"
                 ),
                 REQUEST_ID
@@ -1857,7 +1860,7 @@ mod tests {
         );
 
         // Any other `Internal` stays a fatal protocol error.
-        match map_status(Status::internal("some other message"), REQUEST_ID) {
+        match map_status(&Status::internal("some other message"), REQUEST_ID) {
             IpcError::Protocol(message) => {
                 assert!(message.contains("Internal"), "message: {message}");
                 assert!(message.contains("some other message"), "message: {message}");
@@ -1865,7 +1868,7 @@ mod tests {
             other => panic!("expected a protocol error, got {other:?}"),
         }
 
-        match map_status(Status::invalid_argument("bad argument"), REQUEST_ID) {
+        match map_status(&Status::invalid_argument("bad argument"), REQUEST_ID) {
             IpcError::Protocol(message) => {
                 assert!(message.contains("InvalidArgument"), "message: {message}");
                 assert!(message.contains("bad argument"), "message: {message}");

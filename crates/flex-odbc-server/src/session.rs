@@ -11,7 +11,9 @@ use tokio::sync::Notify;
 
 /// The reply to one routed envelope. `close` marks a routed `free_env`.
 pub struct SessionReply {
+    /// The envelope to send back to the client.
     pub response: Response,
+    /// Whether the session should close after this reply.
     pub close: bool,
 }
 
@@ -61,6 +63,7 @@ pub trait SessionHandler: Send + 'static {
 /// Creates one application session per accepted channel. Sessions are never
 /// shared across channels and there is no pooling.
 pub trait SessionFactory: Send + Sync + 'static {
+    /// The per-channel handler this factory creates.
     type Session: SessionHandler;
 
     /// The error is logged to stderr and rejects the connection; it never
@@ -388,7 +391,7 @@ impl SessionSlot {
         };
         call.token.cancel();
         if let Some(sender) = lock(&call.signal).take() {
-            let _ = sender.send(());
+            sender.send(()).unwrap_or(());
         }
         true
     }
@@ -413,7 +416,9 @@ impl SessionSlot {
                 self.connected
                     .store(session.connected_count(), Ordering::Release);
                 if reply.close {
-                    let mut session = guard.take().expect("the session is still present");
+                    let Some(mut session) = guard.take() else {
+                        unreachable!("the session is still present");
+                    };
                     self.closed.store(true, Ordering::Release);
                     session.close();
                 }

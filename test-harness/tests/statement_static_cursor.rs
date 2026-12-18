@@ -130,7 +130,7 @@ fn free_all(env: SQLHENV, dbc: SQLHDBC, stmt: SQLHSTMT) {
 /// Discard the report lines written so far so each section asserts on its own
 /// sidecar traffic.
 fn clear_report(config: &SidecarConfig) {
-    let _ = std::fs::remove_file(&config.report);
+    drop(std::fs::remove_file(&config.report));
 }
 
 #[test]

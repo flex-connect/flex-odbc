@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used)]
+
 //! SDK conformance: the headless `ConfigDSN` path.
 //!
 //! Every test drives `flex_odbc_setup::config_dsn::config_dsn` (the safe path
@@ -73,7 +77,7 @@ impl TestRoot {
 
 impl Drop for TestRoot {
     fn drop(&mut self) {
-        let _ = platform_registry::delete(platform_registry::Root::CurrentUser, &self.0);
+        platform_registry::delete(platform_registry::Root::CurrentUser, &self.0).unwrap_or(());
     }
 }
 
@@ -133,7 +137,7 @@ fn dropping_the_fixture_restores_the_odbc_ini_root() {
     let fixture = build_fixture("user", None, None);
     let injected = std::env::var(ODBCINI_ROOT_ENV).expect("the fixture sets the ODBC.INI root");
     assert!(injected.starts_with(r"SOFTWARE\FlexOdbcTests\"));
-    assert_ne!(Some(injected.clone().into()), prior);
+    assert_ne!(Some(injected.into()), prior);
     drop(fixture);
     assert_eq!(std::env::var_os(ODBCINI_ROOT_ENV), prior);
 }
@@ -1258,7 +1262,7 @@ fn provider_enumerate_round_trip_cap_is_installer_error_for_configdsn() {
         "eight round trips service the provider, the ninth fails ConfigDSN"
     );
     assert_nothing_written(&fixture.ini);
-    let _ = std::fs::remove_file(&log);
+    drop(std::fs::remove_file(&log));
 }
 
 #[test]

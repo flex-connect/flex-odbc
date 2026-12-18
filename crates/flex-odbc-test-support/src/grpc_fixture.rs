@@ -363,7 +363,9 @@ fn read_listening(
                     .and_then(|(_, addr)| addr.trim().parse().ok())
                 {
                     sent = true;
-                    let _ = sender.send(Some(addr));
+                    if sender.send(Some(addr)).is_err() {
+                        break;
+                    }
                 }
             }
             if !sent {
@@ -371,7 +373,7 @@ fn read_listening(
                     "grpc fixture: {thread_label} exited before its listening line; stderr:\n{}",
                     thread_tail.snapshot()
                 );
-                let _ = sender.send(None);
+                sender.send(None).unwrap_or(());
             }
         })
         .ok()?;
@@ -400,8 +402,8 @@ fn kill_pid(pid: u32) {
 }
 
 fn kill_child(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child.kill());
+    drop(child.wait());
 }
 
 fn forget_pid(children: &Mutex<Vec<u32>>, pid: u32) {
@@ -453,21 +455,21 @@ fn proxy(client: TcpStream, server: TcpStream, child: &mut Child) {
     let first = done.clone();
     let client_to_server = std::thread::spawn(move || {
         pump(client_read, server_write);
-        let _ = first.send(());
+        first.send(()).unwrap_or(());
     });
     let server_to_client = std::thread::spawn(move || {
         pump(server_read, client_write);
-        let _ = done.send(());
+        done.send(()).unwrap_or(());
     });
 
     // Either direction ending ends the channel.
-    let _ = finished.recv();
+    finished.recv().unwrap_or(());
     kill_child(child);
-    let _ = client.shutdown(Shutdown::Write);
-    let _ = client.shutdown(Shutdown::Read);
-    let _ = server.shutdown(Shutdown::Both);
-    let _ = client_to_server.join();
-    let _ = server_to_client.join();
+    drop(client.shutdown(Shutdown::Write));
+    drop(client.shutdown(Shutdown::Read));
+    drop(server.shutdown(Shutdown::Both));
+    drop(client_to_server.join());
+    drop(server_to_client.join());
     // Keep the original streams alive until both directions have finished.
     drop(client);
     drop(server);
@@ -512,21 +514,21 @@ impl GrpcForwarder {
         let ca_path = paths.cert.clone();
         let cert = paths.cert;
         let key = paths.key;
-        let token = paths.token.clone();
+        let token = paths.token;
         let accept_token = token.clone();
         let accept = std::thread::Builder::new()
             .name("grpc-fixture-forwarder".to_owned())
             .spawn(move || {
                 accept_loop(
-                    listener,
-                    command,
-                    cert,
-                    key,
-                    accept_token,
+                    &listener,
+                    &command,
+                    &cert,
+                    &key,
+                    &accept_token,
                     exit_on_free_env,
-                    accept_stop,
-                    accept_children,
-                    accept_stderr,
+                    &accept_stop,
+                    &accept_children,
+                    &accept_stderr,
                 );
             })
             .map_err(|error| format!("spawn the forwarder thread: {error}"))?;
@@ -576,33 +578,33 @@ impl Drop for GrpcForwarder {
             kill_pid(pid);
         }
         if let Some(accept) = self.accept.take() {
-            let _ = accept.join();
+            drop(accept.join());
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn accept_loop(
-    listener: TcpListener,
-    command: String,
-    cert: PathBuf,
-    key: PathBuf,
-    token: PathBuf,
+    listener: &TcpListener,
+    command: &str,
+    cert: &Path,
+    key: &Path,
+    token: &Path,
     exit_on_free_env: bool,
-    stop: Arc<AtomicBool>,
-    children: Arc<Mutex<Vec<u32>>>,
-    stderr: StderrTail,
+    stop: &Arc<AtomicBool>,
+    children: &Arc<Mutex<Vec<u32>>>,
+    stderr: &StderrTail,
 ) {
     let mut handlers = Vec::new();
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((client, _)) => {
-                let command = command.clone();
-                let cert = cert.clone();
-                let key = key.clone();
-                let token = token.clone();
-                let stop = Arc::clone(&stop);
-                let children = Arc::clone(&children);
+                let command = command.to_owned();
+                let cert = cert.to_path_buf();
+                let key = key.to_path_buf();
+                let token = token.to_path_buf();
+                let stop = Arc::clone(stop);
+                let children = Arc::clone(children);
                 let stderr = stderr.clone();
                 handlers.push(std::thread::spawn(move || {
                     handle_connection(
@@ -625,7 +627,7 @@ fn accept_loop(
         }
     }
     for handler in handlers {
-        let _ = handler.join();
+        drop(handler.join());
     }
 }
 

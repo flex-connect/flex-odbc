@@ -1501,7 +1501,7 @@ impl Descriptor {
     fn set_bookmark_field(
         &self,
         field: SQLUSMALLINT,
-        value: DescriptorFieldValue,
+        value: &DescriptorFieldValue,
     ) -> Result<(), DescriptorSetError> {
         if !matches!(self.kind, Some(DescriptorKind::Ard) | None) {
             return Err(DescriptorSetError::InvalidIndex);
@@ -1511,11 +1511,11 @@ impl Descriptor {
                 let mut stored = lock(&self.bookmark);
                 match field {
                     SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
-                        stored.concise_type = Some(narrow_type_code(value));
+                        stored.concise_type = Some(narrow_type_code(*value));
                     }
-                    SQL_DESC_OCTET_LENGTH => stored.octet_length = Some(value),
-                    SQL_DESC_PRECISION => stored.precision = Some(value),
-                    SQL_DESC_SCALE => stored.scale = Some(value),
+                    SQL_DESC_OCTET_LENGTH => stored.octet_length = Some(*value),
+                    SQL_DESC_PRECISION => stored.precision = Some(*value),
+                    SQL_DESC_SCALE => stored.scale = Some(*value),
                     _ => return Err(DescriptorSetError::InvalidIdentifier),
                 }
             }
@@ -1525,9 +1525,9 @@ impl Descriptor {
                 }
                 let mut stored = lock(&self.bookmark);
                 match field {
-                    SQL_DESC_DATA_PTR => stored.data_ptr = pointer,
-                    SQL_DESC_INDICATOR_PTR => stored.indicator_ptr = pointer,
-                    SQL_DESC_OCTET_LENGTH_PTR => stored.octet_length_ptr = pointer,
+                    SQL_DESC_DATA_PTR => stored.data_ptr = *pointer,
+                    SQL_DESC_INDICATOR_PTR => stored.indicator_ptr = *pointer,
+                    SQL_DESC_OCTET_LENGTH_PTR => stored.octet_length_ptr = *pointer,
                     _ => return Err(DescriptorSetError::InvalidIdentifier),
                 }
             }
@@ -1971,7 +1971,7 @@ impl Descriptor {
         }
 
         if is_header_field(field) {
-            return self.set_header_field(field, value);
+            return self.set_header_field(field, &value);
         }
 
         if rec_number < 0 {
@@ -1979,7 +1979,7 @@ impl Descriptor {
         }
         // Record 0 is the bookmark record of an application descriptor.
         if rec_number == 0 {
-            return self.set_bookmark_field(field, value);
+            return self.set_bookmark_field(field, &value);
         }
         let index = (rec_number as usize) - 1;
         // Every `SQL_DESC_DATA_PTR` write runs the consistency check after the
@@ -2002,7 +2002,7 @@ impl Descriptor {
     fn set_header_field(
         &self,
         field: SQLUSMALLINT,
-        value: DescriptorFieldValue,
+        value: &DescriptorFieldValue,
     ) -> Result<(), DescriptorSetError> {
         match field {
             SQL_DESC_ALLOC_TYPE => Err(DescriptorSetError::ReadOnly),
@@ -2010,12 +2010,12 @@ impl Descriptor {
                 let DescriptorFieldValue::Integer(count) = value else {
                     return Err(DescriptorSetError::InvalidIdentifier);
                 };
-                if count < 0 {
+                if *count < 0 {
                     return Err(DescriptorSetError::InvalidIndex);
                 }
                 // SQL_DESC_COUNT is a SQLSMALLINT; bound the record list so a
                 // malformed value cannot allocate an unbounded vector.
-                let count = count.min(SQLLEN::from(SQLSMALLINT::MAX)) as usize;
+                let count = (*count).min(SQLLEN::from(SQLSMALLINT::MAX)) as usize;
                 let mut records = lock(&self.records);
                 records.resize_with(count, || DescriptorRecord::metadata(Column::default()));
                 Ok(())
@@ -2030,10 +2030,10 @@ impl Descriptor {
                 };
                 // The fetch rowset size is host-capped so the per-fetch row
                 // status array cannot grow without bound.
-                if size > MAX_ROW_ARRAY_SIZE as SQLLEN {
+                if *size > MAX_ROW_ARRAY_SIZE as SQLLEN {
                     return Err(DescriptorSetError::InvalidValue);
                 }
-                lock(&self.header).array_size = size;
+                lock(&self.header).array_size = *size;
                 Ok(())
             }
             SQL_DESC_BIND_TYPE => {
@@ -2043,14 +2043,14 @@ impl Descriptor {
                 let DescriptorFieldValue::Integer(bind_type) = value else {
                     return Err(DescriptorSetError::InvalidIdentifier);
                 };
-                lock(&self.header).bind_type = bind_type;
+                lock(&self.header).bind_type = *bind_type;
                 Ok(())
             }
             SQL_DESC_ARRAY_STATUS_PTR => {
                 let DescriptorFieldValue::Pointer(pointer) = value else {
                     return Err(DescriptorSetError::InvalidIdentifier);
                 };
-                lock(&self.header).array_status_ptr = pointer;
+                lock(&self.header).array_status_ptr = *pointer;
                 Ok(())
             }
             SQL_DESC_BIND_OFFSET_PTR => {
@@ -2060,14 +2060,14 @@ impl Descriptor {
                 let DescriptorFieldValue::Pointer(pointer) = value else {
                     return Err(DescriptorSetError::InvalidIdentifier);
                 };
-                lock(&self.header).bind_offset_ptr = pointer;
+                lock(&self.header).bind_offset_ptr = *pointer;
                 Ok(())
             }
             SQL_DESC_ROWS_PROCESSED_PTR => {
                 let DescriptorFieldValue::Pointer(pointer) = value else {
                     return Err(DescriptorSetError::InvalidIdentifier);
                 };
-                lock(&self.header).rows_processed_ptr = Some(pointer);
+                lock(&self.header).rows_processed_ptr = Some(*pointer);
                 Ok(())
             }
             _ => Err(DescriptorSetError::InvalidIdentifier),
@@ -2628,7 +2628,7 @@ mod tests {
         assert_eq!(ird.records().len(), 1);
         assert_eq!(ird.records()[0].column.name, "customer_id");
 
-        ird.materialize(&[second.clone(), first]);
+        ird.materialize(&[second, first]);
         let records = ird.records();
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].column.name, "name");

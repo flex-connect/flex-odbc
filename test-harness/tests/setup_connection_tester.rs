@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used)]
+
 //! SDK conformance: the setup dialog's production connection tester.
 //!
 //! `HostConnectionTester` runs the host's in-process environment -> connect
@@ -54,7 +58,7 @@ impl TestRoot {
 
 impl Drop for TestRoot {
     fn drop(&mut self) {
-        let _ = platform_registry::delete(platform_registry::Root::CurrentUser, &self.0);
+        platform_registry::delete(platform_registry::Root::CurrentUser, &self.0).unwrap_or(());
     }
 }
 

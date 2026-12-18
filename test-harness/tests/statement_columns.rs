@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used, clippy::panic)]
+
 //! SDK conformance: the sidecar-backed `SQLColumns` catalog.
 //!
 //! The captured `sql_columns_*` scenarios replay through the golden suite and

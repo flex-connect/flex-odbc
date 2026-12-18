@@ -3288,7 +3288,7 @@ mod win32 {
             set_show_message_hook(move |text| {
                 // SAFETY: state and hwnd outlive the synchronous submit call.
                 let state = unsafe { &*(pointer as *const DialogState<'_>) };
-                let _ = state.model.borrow().problems().len();
+                let _problems = state.model.borrow().problems().len();
                 // SAFETY: hwnd is live; WM_SIZE re-enters window_proc.
                 unsafe {
                     SendMessageW(hwnd, WM_SIZE, 0, 0);

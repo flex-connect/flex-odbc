@@ -3,6 +3,10 @@
 //! The setup DLL is loaded as an external artifact, so the exports, their
 //! signatures, and the installer error post are verified at the C ABI boundary.
 
+// ABI test binaries are test-only; clippy's test allowances do not cover
+// helper functions outside `#[test]`, and the DLL calls are raw C ABI.
+#![allow(clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks)]
+
 mod common;
 
 use std::ffi::c_void;

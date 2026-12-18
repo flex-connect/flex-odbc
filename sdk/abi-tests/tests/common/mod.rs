@@ -8,6 +8,9 @@
 
 #![allow(dead_code)]
 #![allow(unused_imports)]
+// ABI test helpers are test-only; clippy's test allowances do not cover
+// helper functions outside `#[test]`, and the DLL calls are raw C ABI.
+#![allow(clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks)]
 
 pub use std::collections::BTreeMap;
 pub use std::ffi::c_void;

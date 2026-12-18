@@ -1,3 +1,8 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`, and the DLL
+// calls are raw C ABI.
+#![allow(clippy::undocumented_unsafe_blocks)]
+
 //! SDK conformance: the host's `SQLGetFunctions` surface and array shapes.
 //!
 //! The captured `get_functions_*` scenarios replay through the golden suite and

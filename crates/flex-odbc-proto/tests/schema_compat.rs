@@ -11,6 +11,10 @@
 //! reserved. Adding a message, field, enum value, reserved range, or file
 //! passes.
 
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,7 +48,7 @@ fn temp_dir(label: &str) -> PathBuf {
         "flex-odbc-proto-compat-{}-{label}-{unique}",
         std::process::id()
     ));
-    let _ = fs::remove_dir_all(&dir);
+    drop(fs::remove_dir_all(&dir));
     fs::create_dir_all(&dir).expect("temporary directory");
     dir
 }
@@ -81,7 +85,7 @@ fn compile(dir: &Path) -> FileDescriptorSet {
     let status = command.status().expect("run protoc");
     assert!(status.success(), "protoc failed for {}", dir.display());
     let bytes = fs::read(&descriptor).expect("read descriptor set");
-    let _ = fs::remove_dir_all(&output_dir);
+    drop(fs::remove_dir_all(&output_dir));
     FileDescriptorSet::decode(bytes.as_slice()).expect("decode descriptor set")
 }
 
@@ -318,7 +322,7 @@ fn the_checked_in_proto_matches_the_configured_merge_base() {
     let base_dir = materialize_base(&merge_base);
     let base_set = compile(&base_dir);
     let head_set = compile(&proto_dir());
-    let _ = fs::remove_dir_all(&base_dir);
+    drop(fs::remove_dir_all(&base_dir));
 
     compare(&base_set, &head_set).unwrap_or_else(|error| {
         panic!("proto schema is incompatible with {base} ({merge_base}): {error}")

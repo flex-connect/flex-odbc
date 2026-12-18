@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::unwrap_used)]
+
 //! SDK conformance: column-wise `SQLBindCol`.
 //!
 //! The golden replay covers the captured outcomes; this file pins the host

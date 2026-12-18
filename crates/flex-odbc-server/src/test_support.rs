@@ -78,7 +78,7 @@ where
                 .build()
                 .expect("server runtime");
             runtime.block_on(bound.serve(async move {
-                let _ = shutdown_rx.await;
+                shutdown_rx.await.unwrap_or(());
             }))
         });
 
@@ -88,7 +88,7 @@ where
         impl Drop for SendOnDrop {
             fn drop(&mut self) {
                 if let Some(sender) = self.0.take() {
-                    let _ = sender.send(());
+                    sender.send(()).unwrap_or(());
                 }
             }
         }

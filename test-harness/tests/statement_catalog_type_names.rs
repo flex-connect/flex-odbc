@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::panic)]
+
 //! SDK conformance: `SQLColumns` `TYPE_NAME` parity with `SQLGetTypeInfo`.
 //!
 //! `SQLColumns` is sidecar-backed, so its `TYPE_NAME` is data-source-dependent;

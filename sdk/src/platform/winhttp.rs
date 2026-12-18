@@ -193,7 +193,7 @@ pub(crate) fn https_request(
     // close can never race the next operation.
     let result = std::thread::scope(|scope| {
         let watchdog_request = Arc::clone(&request_handle);
-        scope.spawn(move || watchdog(watchdog_request, deadline, cancel, stop_rx));
+        scope.spawn(move || watchdog(&watchdog_request, deadline, cancel, &stop_rx));
         // SAFETY: the request is live; the body pointer is valid for
         // `body_length` bytes; the header string is NUL-terminated.
         let sent = unsafe {
@@ -208,7 +208,7 @@ pub(crate) fn https_request(
             )
         };
         if sent == 0 {
-            let _ = stop_tx.send(());
+            stop_tx.send(()).unwrap_or(());
             return Err(last_error("sending the request"));
         }
 
@@ -216,13 +216,13 @@ pub(crate) fn https_request(
         // SAFETY: the request is live.
         let received = unsafe { WinHttpReceiveResponse(request.raw(), ptr::null_mut()) };
         if received == 0 {
-            let _ = stop_tx.send(());
+            stop_tx.send(()).unwrap_or(());
             return Err(last_error("receiving the response"));
         }
         // The watchdog may have closed the request handle between the receive
         // returning and this point. Never query or read a closed handle.
         if request_handle.aborted() {
-            let _ = stop_tx.send(());
+            stop_tx.send(()).unwrap_or(());
             return Err(HttpsError::new(
                 "the request exceeded its whole-exchange deadline or was canceled",
             ));
@@ -231,7 +231,7 @@ pub(crate) fn https_request(
         let status = query_status(request.raw())?;
         set_remaining_timeouts(session.raw(), deadline);
         let body = read_body(request.raw())?;
-        let _ = stop_tx.send(());
+        stop_tx.send(()).unwrap_or(());
         Ok(HttpsResponse {
             status,
             headers: Vec::new(),
@@ -250,10 +250,10 @@ pub(crate) fn https_request(
 /// the host-side cancel window is signalled. Closing the request handle is the
 /// documented way to abort a synchronous WinHTTP call.
 fn watchdog(
-    request: Arc<AbortableRequest>,
+    request: &Arc<AbortableRequest>,
     deadline: Instant,
     cancel: Option<&dyn ExchangeCancel>,
-    stop: mpsc::Receiver<()>,
+    stop: &mpsc::Receiver<()>,
 ) {
     loop {
         let now = Instant::now();
@@ -552,14 +552,14 @@ mod tests {
             let Ok((mut stream, _)) = listener.accept() else {
                 return;
             };
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            drop(stream.set_read_timeout(Some(Duration::from_secs(5))));
             let mut buffer = [0_u8; 4096];
-            let _ = stream.read(&mut buffer);
+            drop(stream.read(&mut buffer));
             if let Some(delay) = answer_after {
                 std::thread::sleep(delay);
-                let _ = stream.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
+                drop(stream.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n"));
                 // Consume the TLS client hello and never reply.
-                let _ = stream.read(&mut buffer);
+                drop(stream.read(&mut buffer));
             }
             // Hold the connection until the client aborts.
             let mut sink = [0_u8; 1024];

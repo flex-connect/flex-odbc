@@ -82,6 +82,9 @@ impl Pki {
     }
 }
 
+// Test fixture setup: a certificate failure means the test environment is
+// broken, so panicking is the intended report.
+#[allow(clippy::expect_used)]
 fn mint(names: &[&str]) -> (String, String) {
     let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
     let rcgen::CertifiedKey { cert, signing_key } =
@@ -115,6 +118,9 @@ pub struct GrpcConfig {
 }
 
 impl GrpcConfig {
+    // Test fixture setup: a trust-root failure means the test environment is
+    // broken, so panicking is the intended report.
+    #[allow(clippy::expect_used)]
     pub fn new(endpoint: SocketAddr, options: GrpcConfigOptions<'_>) -> Self {
         let roots = TrustRootsGuard::install(options.ca_pem.as_bytes())
             .expect("install the in-process test trust roots");
@@ -149,6 +155,9 @@ impl GrpcConfig {
         self._config.set(name, value);
     }
 
+    // The options struct is a small Copy bundle; taking it by value keeps the
+    // public constructors ergonomic.
+    #[allow(clippy::needless_pass_by_value)]
     fn build(
         endpoint: SocketAddr,
         options: GrpcConfigOptions<'_>,
@@ -195,6 +204,9 @@ impl LifecycleConfig for GrpcConfig {
     }
 }
 
+// Test fixture setup: a write failure means the test environment is broken,
+// so panicking is the intended report.
+#[allow(clippy::expect_used)]
 fn write(dir: &Path, name: &str, contents: &[u8]) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, contents).expect("write test material");
@@ -213,6 +225,9 @@ pub struct GrpcServer {
 }
 
 impl GrpcServer {
+    // Test fixture setup: a bind or thread failure means the test environment
+    // is broken, so panicking is the intended report.
+    #[allow(clippy::expect_used)]
     pub fn start(config: ServerConfig, factory: impl SessionFactory) -> Self {
         let bound = Arc::new(bind(config, factory).expect("bind the in-process server"));
         let serving = Arc::clone(&bound);
@@ -225,7 +240,7 @@ impl GrpcServer {
                     .build()
                     .expect("server runtime");
                 runtime.block_on(serving.serve(async move {
-                    let _ = receiver.await;
+                    receiver.await.unwrap_or(());
                 }))
             })
             .expect("spawn the server thread");
@@ -246,9 +261,12 @@ impl GrpcServer {
     }
 
     /// Signal shutdown and join the serve thread.
+    // A failed in-process server is a test failure, so panicking is the
+    // intended report.
+    #[allow(clippy::panic)]
     pub fn stop(&mut self) {
         if let Some(shutdown) = self.shutdown.take() {
-            let _ = shutdown.send(());
+            shutdown.send(()).unwrap_or(());
         }
         if let Some(thread) = self.thread.take() {
             match thread.join() {
@@ -267,6 +285,8 @@ impl Drop for GrpcServer {
 }
 
 /// A validated TLS server configuration on an ephemeral loopback port.
+// The loopback literal is a compile-time constant, so the parse cannot fail.
+#[allow(clippy::expect_used)]
 pub fn server_config(pki: &Pki, token: Option<&str>, client_ca_pem: Option<&str>) -> ServerConfig {
     ServerConfig {
         bind: "127.0.0.1:0".parse().expect("loopback address"),
@@ -584,6 +604,9 @@ pub struct StubSession {
 }
 
 impl SessionHandler for StubSession {
+    // `StubAction::Panic` deliberately panics to exercise the server's panic
+    // containment.
+    #[allow(clippy::panic)]
     fn call(&mut self, request: Request, _token: CancelToken) -> SessionReply {
         let call = StubCall::of(&request.body);
         let action = call.and_then(|call| self.state.take(call));
@@ -637,13 +660,13 @@ impl SessionHandler for StubSession {
                 ..
             }) => {
                 std::thread::sleep(duration);
-                let _ = completed.send(());
+                completed.send(()).unwrap_or(());
             }
             Some(StubAction::Block {
                 started, release, ..
             }) => {
-                let _ = started.send(());
-                let _ = release.recv();
+                started.send(()).unwrap_or(());
+                release.recv().unwrap_or(());
             }
             Some(StubAction::MismatchedId { .. }) => {
                 request_id = request_id.wrapping_add(1);
@@ -696,6 +719,9 @@ pub struct DelayControl {
 }
 
 impl DelayControl {
+    // Test helper: a missed stub call is a test failure, so panicking is the
+    // intended report.
+    #[allow(clippy::expect_used)]
     pub fn wait(&self) {
         self.completed
             .recv_timeout(WAIT)
@@ -710,6 +736,9 @@ pub struct BlockControl {
 }
 
 impl BlockControl {
+    // Test helper: a missed stub call is a test failure, so panicking is the
+    // intended report.
+    #[allow(clippy::expect_used)]
     pub fn wait_started(&self) {
         self.started
             .recv_timeout(WAIT)
@@ -718,7 +747,7 @@ impl BlockControl {
 
     pub fn release(&mut self) {
         if let Some(release) = self.release.take() {
-            let _ = release.send(());
+            release.send(()).unwrap_or(());
         }
     }
 }

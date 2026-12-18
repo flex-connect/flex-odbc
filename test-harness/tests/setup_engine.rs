@@ -1,3 +1,7 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::expect_used, clippy::panic)]
+
 //! SDK conformance: the shared setup engine through the stub provider.
 //!
 //! Every test drives `flex-odbc-stub-provider` through `SetupEngine`, so the
@@ -83,7 +87,7 @@ impl TestRoot {
 
 impl Drop for TestRoot {
     fn drop(&mut self) {
-        let _ = platform_registry::delete(platform_registry::Root::CurrentUser, &self.0);
+        platform_registry::delete(platform_registry::Root::CurrentUser, &self.0).unwrap_or(());
     }
 }
 
@@ -539,7 +543,7 @@ fn provider_without_enumerate_action_is_unchanged() {
         "the pre-change request shape plus the optional enumeration field"
     );
     assert_eq!(request["enumeration"], serde_json::Value::Null);
-    let _ = std::fs::remove_file(&recorded);
+    drop(std::fs::remove_file(&recorded));
 }
 
 #[test]

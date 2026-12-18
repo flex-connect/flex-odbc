@@ -421,7 +421,13 @@ impl<'a> TokenFailureRefetch<'a> {
             && let Err(error) = &token
             && error.is_transport()
         {
-            let _ = refetch_with_cache(self.cache, point, self.transport, self.timeout, self.clock);
+            drop(refetch_with_cache(
+                self.cache,
+                point,
+                self.transport,
+                self.timeout,
+                self.clock,
+            ));
         }
         token
     }
@@ -1100,13 +1106,13 @@ mod tests {
             let cache = Arc::clone(&cache);
             let transport = Arc::clone(&transport);
             std::thread::spawn(move || {
-                let _ = discover_with_cache(
+                drop(discover_with_cache(
                     &cache,
                     ISSUER,
                     &*transport,
                     TIMEOUT,
                     &constant(Duration::ZERO),
-                );
+                ));
             })
         };
         // The leader inserts its flight before its first GET; wait for that GET

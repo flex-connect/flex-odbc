@@ -1,3 +1,8 @@
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`, and the DLL
+// calls are raw C ABI.
+#![allow(clippy::expect_used, clippy::undocumented_unsafe_blocks)]
+
 //! SDK conformance: static data-source authentication over the wire.
 //!
 //! These tests drive the linked SDK against the mock sidecar's auth modes

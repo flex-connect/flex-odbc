@@ -33,11 +33,15 @@ impl AuthMethod {
 /// The authenticated identity and the governed request a policy decides.
 #[derive(Clone, Copy)]
 pub struct RequestContext<'a> {
+    /// How the listener authenticated the channel.
     pub method: AuthMethod,
+    /// The authenticated principal's name.
     pub principal: &'a str,
     /// The frozen `driver.proto` entry name.
     pub operation: &'static str,
+    /// The connection the request targets, when it names one.
     pub connection_id: Option<u64>,
+    /// The statement the request targets, when it names one.
     pub statement_id: Option<u64>,
     /// The redacted connection string; present for `connect` only.
     pub connection_string: Option<&'a str>,
@@ -95,6 +99,7 @@ impl Decision {
 
 /// One listener's authorization policy. It must be cheap and non-blocking.
 pub trait AuthorizationPolicy: Send + Sync + 'static {
+    /// Decide whether the authenticated caller may make the governed request.
     fn decide(&self, context: &RequestContext<'_>) -> Decision;
 }
 

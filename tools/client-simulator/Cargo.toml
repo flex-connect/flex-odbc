@@ -22,5 +22,5 @@ libloading.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-# This crate has no production unsafe code and does not inherit the host lints.
 [lints]
+workspace = true
