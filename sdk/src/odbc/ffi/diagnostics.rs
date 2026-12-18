@@ -45,7 +45,7 @@ fn class_origin(record: &crate::odbc::diag::DiagRecord) -> &str {
         .unwrap_or_else(|| default_class_origin(record.state_str()))
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetDiagRec(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
@@ -94,7 +94,7 @@ pub unsafe extern "system" fn SQLGetDiagRec(
     })
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetDiagRecW(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
@@ -140,7 +140,7 @@ pub unsafe extern "system" fn SQLGetDiagRecW(
     })
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetDiagField(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
@@ -280,7 +280,7 @@ pub unsafe extern "system" fn SQLGetDiagField(
     })
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetDiagFieldW(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,

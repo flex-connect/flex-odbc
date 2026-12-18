@@ -186,7 +186,7 @@ pub type DescribeParamFn = unsafe extern "system" fn(
 pub type FreeStmtFn = unsafe extern "system" fn(SqlHandle, u16) -> SqlReturn;
 pub type CloseCursorFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 pub type FetchScrollFn = unsafe extern "system" fn(SqlHandle, i16, isize) -> SqlReturn;
-pub type SetPosFn = unsafe extern "system" fn(SqlHandle, u16, u16, u16) -> SqlReturn;
+pub type SetPosFn = unsafe extern "system" fn(SqlHandle, usize, u16, u16) -> SqlReturn;
 pub type ExtendedFetchFn =
     unsafe extern "system" fn(SqlHandle, u16, isize, *mut usize, *mut u16) -> SqlReturn;
 pub type SetCursorNameFn = unsafe extern "system" fn(SqlHandle, *mut u8, i16) -> SqlReturn;
@@ -440,9 +440,12 @@ pub const SQL_ROWSET_SIZE: i32 = 9;
 pub const SQL_ATTR_ROW_STATUS_PTR: i32 = 25;
 pub const SQL_ATTR_ROWS_FETCHED_PTR: i32 = 26;
 pub const SQL_ROW_SUCCESS: u16 = 0;
+pub const SQL_ROW_DELETED: u16 = 1;
 pub const SQL_ROW_SUCCESS_WITH_INFO: u16 = 6;
 pub const SQL_ROW_ERROR: u16 = 5;
 pub const SQL_ROW_NOROW: u16 = 3;
+pub const SQL_DELETE: u16 = 3;
+pub const SQL_LOCK_NO_CHANGE: u16 = 0;
 pub const SQL_ATTR_APP_ROW_DESC: i32 = 10010;
 pub const SQL_ATTR_APP_PARAM_DESC: i32 = 10011;
 pub const SQL_ATTR_IMP_ROW_DESC: i32 = 10012;
@@ -573,7 +576,9 @@ pub const SQL_FALSE: u16 = 0;
 /// `cargo build -p flex-odbc` is tested instead of a stale `--release` build.
 /// Loading the older of two existing DLLs silently tests the wrong binary; if
 /// that is what the search settles on, it prints which file won so the cause is
-/// visible rather than a confusing missing export.
+/// visible rather than a confusing missing export. Only the direct build
+/// artifacts are considered: `target/<profile>/build/` outputs are excluded
+/// because feature unification in a dependency build can change their exports.
 pub fn dll_path() -> PathBuf {
     if let Some(path) = std::env::var_os("FLEX_ODBC_DLL") {
         return PathBuf::from(path);
@@ -589,18 +594,6 @@ pub fn dll_path() -> PathBuf {
         let candidate = target_dir.join(profile).join("flex_odbc.dll");
         if candidate.is_file() {
             candidates.push(candidate);
-            continue;
-        }
-
-        // Some toolchains place final artifacts in the build-script output dir.
-        let build_dir = target_dir.join(profile).join("build").join("flex-odbc");
-        if let Ok(entries) = std::fs::read_dir(&build_dir) {
-            for entry in entries.flatten() {
-                let candidate = entry.path().join("out").join("flex_odbc.dll");
-                if candidate.is_file() {
-                    candidates.push(candidate);
-                }
-            }
         }
     }
 
@@ -777,6 +770,157 @@ pub fn driver_connect(library: &Library, dbc: SqlHandle, text: &str) -> SqlRetur
             SQL_DRIVER_NOPROMPT,
         )
     }
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, String> {
+    let slice = bytes
+        .get(offset..offset + 2)
+        .ok_or_else(|| format!("PE file is truncated at offset {offset}"))?;
+    Ok(u16::from_le_bytes([slice[0], slice[1]]))
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, String> {
+    let slice = bytes
+        .get(offset..offset + 4)
+        .ok_or_else(|| format!("PE file is truncated at offset {offset}"))?;
+    Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+/// Enumerate the names in a PE image's export directory by reading the file
+/// bytes. Handles both PE32 and PE32+; libloading alone cannot report extras.
+pub fn pe_export_names(bytes: &[u8]) -> Result<Vec<String>, String> {
+    if bytes.get(0..2) != Some(b"MZ") {
+        return Err("missing MZ signature".to_string());
+    }
+    let pe_offset = read_u32(bytes, 0x3C)? as usize;
+    if bytes.get(pe_offset..pe_offset + 4) != Some(b"PE\0\0") {
+        return Err("missing PE signature".to_string());
+    }
+
+    let coff = pe_offset + 4;
+    let number_of_sections = read_u16(bytes, coff + 2)? as usize;
+    let optional_size = read_u16(bytes, coff + 16)? as usize;
+    let optional = coff + 20;
+
+    // The data directories sit after different-sized fixed optional headers in
+    // PE32 and PE32+.
+    let (directories, number_of_directories) = match read_u16(bytes, optional)? {
+        0x10B => (96, 92),
+        0x20B => (112, 108),
+        magic => return Err(format!("unknown PE optional header magic 0x{magic:04X}")),
+    };
+    if read_u32(bytes, optional + number_of_directories)? == 0 {
+        return Ok(Vec::new());
+    }
+    let export_rva = read_u32(bytes, optional + directories)? as usize;
+    let export_size = read_u32(bytes, optional + directories + 4)? as usize;
+    if export_rva == 0 || export_size == 0 {
+        return Ok(Vec::new());
+    }
+
+    let sections = optional + optional_size;
+    let mut section_ranges = Vec::with_capacity(number_of_sections);
+    for index in 0..number_of_sections {
+        let header = sections + index * 40;
+        let virtual_address = read_u32(bytes, header + 12)? as usize;
+        let raw_size = read_u32(bytes, header + 16)? as usize;
+        let raw_pointer = read_u32(bytes, header + 20)? as usize;
+        section_ranges.push((virtual_address, raw_size, raw_pointer));
+    }
+    let rva_to_offset = |rva: usize| -> Result<usize, String> {
+        for &(virtual_address, raw_size, raw_pointer) in &section_ranges {
+            if rva >= virtual_address && rva < virtual_address + raw_size {
+                return Ok(raw_pointer + (rva - virtual_address));
+            }
+        }
+        Err(format!("RVA 0x{rva:X} is not in any section"))
+    };
+
+    let export = rva_to_offset(export_rva)?;
+    let ordinal_base = read_u32(bytes, export + 16)? as usize;
+    let number_of_functions = read_u32(bytes, export + 20)? as usize;
+    let number_of_names = read_u32(bytes, export + 24)? as usize;
+    let address_of_functions = rva_to_offset(read_u32(bytes, export + 28)? as usize)?;
+    let address_of_names = rva_to_offset(read_u32(bytes, export + 32)? as usize)?;
+    let address_of_name_ordinals = rva_to_offset(read_u32(bytes, export + 36)? as usize)?;
+    if number_of_functions > bytes.len() / 4 || number_of_names > bytes.len() / 4 {
+        return Err(format!(
+            "export directory claims {number_of_functions} functions and {number_of_names} names, larger than the file"
+        ));
+    }
+
+    let mut named = vec![false; number_of_functions];
+    let mut names = Vec::new();
+    for index in 0..number_of_names {
+        let name_rva = read_u32(bytes, address_of_names + index * 4)? as usize;
+        let name_offset = rva_to_offset(name_rva)?;
+        let rest = bytes
+            .get(name_offset..)
+            .ok_or_else(|| format!("export name at offset {name_offset} is out of bounds"))?;
+        let length = rest
+            .iter()
+            .position(|&byte| byte == 0)
+            .ok_or_else(|| format!("export name at offset {name_offset} is unterminated"))?;
+        let name = std::str::from_utf8(&rest[..length])
+            .map_err(|error| format!("export name is not UTF-8: {error}"))?;
+        names.push(name.to_string());
+        let ordinal_index = read_u16(bytes, address_of_name_ordinals + index * 2)? as usize;
+        let slot = named
+            .get_mut(ordinal_index)
+            .ok_or_else(|| format!("export name {name} has an out-of-range ordinal index"))?;
+        *slot = true;
+    }
+
+    for (index, is_named) in named.iter().enumerate() {
+        if *is_named {
+            continue;
+        }
+        let function_rva = read_u32(bytes, address_of_functions + index * 4)?;
+        if function_rva != 0 {
+            return Err(format!(
+                "ordinal-only export {} has no name",
+                ordinal_base + index
+            ));
+        }
+    }
+    Ok(names)
+}
+
+/// The test-only exports a `test-trust-roots` driver DLL may add.
+pub const TEST_SEAM_EXPORTS: [&str; 2] =
+    ["FlexOdbcTestSetTrustRoots", "FlexOdbcTestClearTrustRoots"];
+
+/// Whether `path` names the test driver DLL: a path under `test-dll` or a file
+/// stem ending in `_test`.
+pub fn is_test_dll_path(path: &Path) -> bool {
+    let text = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if text.contains("test-dll") {
+        return true;
+    }
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.to_ascii_lowercase().ends_with("_test"))
+}
+
+/// The export names in `actual` that are not in `expected`. A test DLL may
+/// additionally export exactly the two known test seams; a release DLL may not.
+pub fn unexpected_export_names(test_dll: bool, expected: &[&str], actual: &[&str]) -> Vec<String> {
+    actual
+        .iter()
+        .filter(|name| {
+            if expected.contains(name) {
+                return false;
+            }
+            if test_dll && TEST_SEAM_EXPORTS.contains(name) {
+                return false;
+            }
+            true
+        })
+        .map(|name| (*name).to_string())
+        .collect()
 }
 
 /// The SQLSTATE of the first diagnostic record on `handle`.

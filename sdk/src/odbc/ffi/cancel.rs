@@ -17,7 +17,7 @@ use super::common::guard_with_handle;
 /// `SQLCancel`: cancel the statement's in-flight operation.
 ///
 /// Delegates to the statement form of `SQLCancelHandle`.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLCancel(statement_handle: SQLHSTMT) -> SQLRETURN {
     // SAFETY: the handle is an opaque token; `SQLCancelHandle` validates it and
     // never dereferences it.
@@ -54,7 +54,7 @@ pub unsafe extern "system" fn SQLCancel(statement_handle: SQLHSTMT) -> SQLRETURN
 /// operation returns `SQL_ERROR`/`HY008` and sends no `refresh_auth` frame or
 /// retry (ADR 0009 decision 6). Once the refresh or retry frame is in flight,
 /// the ordinary connection-cancel rules above apply.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLCancelHandle(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,

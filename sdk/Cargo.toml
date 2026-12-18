@@ -14,6 +14,10 @@ crate-type = ["cdylib", "rlib"]
 workspace = true
 
 [features]
+default = ["driver-exports"]
+# The ODBC C ABI export attributes. On by default; the setup DLL disables
+# default features so the shared rlib adds no driver exports to its PE table.
+driver-exports = []
 # The ADR 0008 decision 11 test-only trust-root seam. Off by default; the
 # release DLL and every shipped artifact are built without it.
 test-trust-roots = []

@@ -47,6 +47,16 @@ cargo build --release -p flex-odbc-setup
 # -> target\release\flex_odbc_setup.dll (stage beside flex_odbc.dll)
 ```
 
+`setup/build.rs` passes `setup/flex_odbc_setup.def` to the linker so
+`flex_odbc_setup.dll` exports exactly `ConfigDSN` and `ConfigDSNW`; the build
+command is unchanged.
+
+Use the per-crate `-p` builds above when you need the exact PE export tables:
+`cargo build --release` (workspace-wide) or `--all-features` unifies the
+driver's default `driver-exports` feature into the setup DLL's copy of the
+library, so `flex_odbc_setup.dll`'s export table is exact only under
+`cargo build --release -p flex-odbc-setup`.
+
 or use the helper, which also builds the Rust sample sidecar, builds and stages
 the setup DLL beside the driver DLL, and stages a configuration pointing at the
 sidecar:

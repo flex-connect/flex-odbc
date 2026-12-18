@@ -238,7 +238,8 @@ Export / ABI:
 - `sdk/src/odbc/functions.rs`: change `SQL_API_SQLSETPOS = 68` from
   unsupported (`false`) to supported (`true`).
 - Constants to add to `sdk/src/odbc/mod.rs` (values from the Windows SDK
-  `sqlext.h`; `SQLSETPOSIROW` is `SQLUSMALLINT`):
+  `sqlext.h`; `SQLSETPOSIROW` is `SQLULEN` (`UINT64` on `_WIN64`) — this spec
+  supersedes the earlier `SQLUSMALLINT` parenthetical):
   `SQL_POSITION` 0, `SQL_REFRESH` 1, `SQL_UPDATE` 2, `SQL_DELETE` 3,
   `SQL_ADD` 4; `SQL_LOCK_NO_CHANGE` 0, `SQL_LOCK_EXCLUSIVE` 1,
   `SQL_LOCK_UNLOCK` 2; `SQL_ROW_DELETED` 1, `SQL_ROW_UPDATED` 2,
