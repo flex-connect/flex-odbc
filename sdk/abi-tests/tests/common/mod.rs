@@ -576,7 +576,9 @@ pub const SQL_FALSE: u16 = 0;
 /// `cargo build -p flex-odbc` is tested instead of a stale `--release` build.
 /// Loading the older of two existing DLLs silently tests the wrong binary; if
 /// that is what the search settles on, it prints which file won so the cause is
-/// visible rather than a confusing missing export.
+/// visible rather than a confusing missing export. Only the direct build
+/// artifacts are considered: `target/<profile>/build/` outputs are excluded
+/// because feature unification in a dependency build can change their exports.
 pub fn dll_path() -> PathBuf {
     if let Some(path) = std::env::var_os("FLEX_ODBC_DLL") {
         return PathBuf::from(path);
@@ -592,18 +594,6 @@ pub fn dll_path() -> PathBuf {
         let candidate = target_dir.join(profile).join("flex_odbc.dll");
         if candidate.is_file() {
             candidates.push(candidate);
-            continue;
-        }
-
-        // Some toolchains place final artifacts in the build-script output dir.
-        let build_dir = target_dir.join(profile).join("build").join("flex-odbc");
-        if let Ok(entries) = std::fs::read_dir(&build_dir) {
-            for entry in entries.flatten() {
-                let candidate = entry.path().join("out").join("flex_odbc.dll");
-                if candidate.is_file() {
-                    candidates.push(candidate);
-                }
-            }
         }
     }
 
