@@ -30,8 +30,8 @@ resolves `link` to coreutils' `/usr/bin/link`, so the MSVC linker fails);
 subagents inherit this. Always pass `--test-threads=1`: conformance and config
 tests mutate `FLEX_ODBC_ODBCINST_ROOT` and `MOCK_SIDECAR_*`.
 
-Once, before handoff, run `.\scripts\gate.ps1`.
-It skips the Rust gate for a docs-only diff; otherwise it runs
+Before handoff, run `.\scripts\gate.ps1`.
+Skips the Rust gate for a docs-only diff; otherwise it runs
 `cargo fmt --all -- --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`, and
 `.\scripts\test.ps1 -Parallel` (`-Sequential` for a parallel failure).
@@ -96,8 +96,8 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
 ## Roles and role boundary
 
 Roles: scheduler, `task-architect`, `queue-proposer`, `task-tester`,
-`task-coder`, `task-reviewer`, `task-triage`, `task-pr-watcher`, and
-`adr-griller` (architect-dispatched leaves). Every change
+`task-coder`, `task-reviewer`, `task-triage`, `task-pr-watcher`,
+`adr-griller`. Every change
 under `sdk/`, `proto/`, the mock, and `samples/` is implemented by `task-coder`,
 not the architect. Detail: `docs/ai-assisted-development.md` §3,
 `docs/roadmap.md`.
