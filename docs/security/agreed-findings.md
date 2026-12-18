@@ -624,3 +624,30 @@ rejection in Rust, C#, and Java). Part 2(a) is already satisfied on main by
 `3fdd0ef6`; Part 2(b) is removed under the sidecar-authoritative model (G6-3 by
 design). The custom-scheme helper and OAuth named pipe are removed and are not
 part of the task.
+
+**`10-sql-rewrite-safety` implementation scope.** The task closes G6-14, G6-15,
+G6-16, and G6-18 to the extent frozen in
+`docs/test-specs/phase-10/sql-rewrite-safety.md`:
+- G6-15 (bracket context): a `[` starts a bracketed identifier only when the
+  immediately preceding code unit is start-of-input, whitespace, or one of
+  `( , . ; + - * / % = < > ! & | ^ ~ { } :`; otherwise it is a subscript and
+  passes through unchanged. `ARRAY[1,2]`, `arr[1]`, `m['k']`, and nested
+  subscripts stay unchanged; existing bracket goldens stay green.
+- G6-14 (recursion and rescans): `MAX_ESCAPE_DEPTH` (64) with verbatim
+  pass-through at depth 64 and deeper; one O(n) brace/paren match table so
+  `escape_span` and `find_matching_paren` are O(1); no `scan_units(content)`
+  rescan in `map_escape`; an unterminated-`COUNT_BIG(` guard; a 10,000-nesting
+  regression, an unterminated-`{fn` timing bound, and a `sql_normalize` fuzz
+  target wired into `fuzz/Cargo.toml` and the fuzz workflow.
+- G6-16 (encoding): ANSI entrypoints decode `CP_ACP` once with
+  `MB_ERR_INVALID_CHARS` and post `SQL_ERROR`/`22018` on invalid input with no
+  request; `SQLExecDirect`/`SQLPrepare` send the normalized `String` directly;
+  `SQLNativeSql` re-encodes `CP_ACP`; wide wire entrypoints convert with
+  `String::from_utf16` and post `SQL_ERROR`/`22018` on a lone surrogate with no
+  request; `SQLNativeSqlW` stays host-local and preserves lone surrogates.
+- G6-18 (TOP disqualifiers): the `TOP` rewrite is disqualified by a top-level
+  `OFFSET`, `FETCH`, `LIMIT`, or a second top-level `TOP`, in addition to the
+  existing disqualifiers; `SELECT TOP 5 ... OFFSET 10 ROWS FETCH NEXT 5 ROWS
+  ONLY` passes through unchanged.
+The `.claude/rules/wire-protocol.md` edit is operator-owned and recorded in
+`docs/deferred.md` (2026-12-18).

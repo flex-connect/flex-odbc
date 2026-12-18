@@ -40,3 +40,6 @@ jobs:
 
       - name: Fuzz the config parsers
         run: cargo fuzz run config -- -max_total_time=120 -rss_limit_mb=2048
+
+      - name: Fuzz the SQL normalizer
+        run: cargo fuzz run sql_normalize -- -max_total_time=120 -rss_limit_mb=2048 -timeout=5

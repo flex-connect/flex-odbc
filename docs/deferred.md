@@ -499,10 +499,43 @@ driver behavior to resolve an item silently.
   host-generated `HYC00` to a backend, and an undeclared `HYC00` fails even
   under `--allow-unsupported`; the mock and Java declare nothing and reject the
   flag (ADR 0015). The rule should also note that normalized SQL stays a UTF-8
-  `string`: ANSI entrypoints normalize decoded `CP_ACP` characters and wide
-  entrypoints preserve lone surrogates.
+  `string`: ANSI entrypoints decode `CP_ACP` once with `MB_ERR_INVALID_CHARS`
+  and post `SQL_ERROR`/`22018` on invalid input with no request; wide wire
+  entrypoints (`SQLExecDirectW`, `SQLPrepareW`) convert with
+  `String::from_utf16` and post `SQL_ERROR`/`22018` on a lone surrogate with no
+  request; `SQLNativeSqlW` stays host-local and preserves lone surrogates. A
+  `[` starts a bracketed identifier only when the immediately preceding code
+  unit is start-of-input, whitespace, or one of
+  `( , . ; + - * / % = < > ! & | ^ ~ { } :`; otherwise it is a subscript and
+  passes through unchanged.
 - Needed: an operator allow for `.claude/rules/wire-protocol.md`, or a manual
   edit by the operator; this is documentation only, not a behavior change.
+
+### 2026-12-18 — Wire rule needs the rewrite-safety amendments — open
+- Found by: tester, while `10-sql-rewrite-safety`
+- Observed: `.claude/rules/wire-protocol.md` is operator-owned and the lane
+  cannot write under `.claude/`. Its SQL-normalization bullet still says "wide
+  entrypoints preserve lone surrogates" and omits the bracket-context,
+  strict-decode, depth-cap, and TOP-disqualifier rules.
+- Expected: the operator updates the SQL-normalization bullet in
+  `.claude/rules/wire-protocol.md` to match ADR 0017 §2/§3 and
+  `docs/sidecar-guide.md` §5b:
+  - ANSI entrypoints decode `CP_ACP` once with `MB_ERR_INVALID_CHARS`; invalid
+    input is `SQL_ERROR`/`22018` with no request. `SQLExecDirect`/`SQLPrepare`
+    send the normalized `String` directly; `SQLNativeSql` re-encodes `CP_ACP`.
+  - Wide wire entrypoints (`SQLExecDirectW`, `SQLPrepareW`) convert with
+    `String::from_utf16`; a lone surrogate is `SQL_ERROR`/`22018` with no
+    request. `SQLNativeSqlW` stays host-local and preserves lone surrogates.
+  - A `[` starts a bracketed identifier only when the immediately preceding
+    code unit is start-of-input, whitespace, or one of
+    `( , . ; + - * / % = < > ! & | ^ ~ { } :`; otherwise it is a subscript and
+    passes through unchanged.
+  - Recursive rewrites are capped at `MAX_ESCAPE_DEPTH` (64); the outermost 64
+    apply and the 65th and deeper pass through verbatim. The TOP rewrite is
+    disqualified by a top-level `OFFSET`, `FETCH`, `LIMIT`, or a second
+    top-level `TOP`.
+- Needed: an operator edit to `.claude/rules/wire-protocol.md`; documentation
+  only, no behavior change.
 
 ### 2026-12-12 — Dialect default flip: normalized SQL becomes unconditional — resolved 2026-12-13
 - Found by: architect, while `0-adr-migration-sections` (ADR 0017 amendment)

@@ -26,6 +26,15 @@ const QUESTION: u16 = b'?' as u16;
 const DOT: u16 = b'.' as u16;
 const SPACE: u16 = b' ' as u16;
 
+/// The maximum nesting depth of recursive rewrites.
+///
+/// The outermost 64 nested constructs rewrite; the 65th and deeper pass
+/// through verbatim as their whole original span.
+const MAX_ESCAPE_DEPTH: usize = 64;
+
+/// The match-table sentinel for an unmatched brace or parenthesis.
+const NO_MATCH: usize = usize::MAX;
+
 /// The explicit `{fn CONVERT(expr, sql_type)}` type map, matched
 /// case-insensitively (ADR 0017 section 3).
 const CONVERT_TYPES: &[(&str, &str)] = &[
@@ -61,22 +70,21 @@ const CONVERT_TYPES: &[(&str, &str)] = &[
 pub fn normalize_units(units: &[u16]) -> Vec<u16> {
     match top_rewrite(units) {
         Some(rewritten) => rewritten,
-        None => normalize_core(units),
+        None => normalize_core(units, 0),
     }
 }
 
 /// Normalize SQL text supplied through an ANSI entrypoint.
 ///
-/// The input is decoded from the active code page, normalized, and re-encoded
-/// to the active code page. The decode/encode wrapper is the only difference
-/// from [`normalize_units`], so text that is not a mapping fixed point still
-/// round-trips through `CP_ACP` exactly.
-pub fn normalize_ansi(bytes: &[u8]) -> Vec<u8> {
-    let text = crate::platform::decode_ansi(bytes);
+/// The input is decoded strictly from the active code page and normalized
+/// once; the decoded `String` is returned directly, with no re-encode/decode
+/// round trip. Returns `None` when the bytes are not valid in the active code
+/// page.
+pub fn normalize_ansi(bytes: &[u8]) -> Option<String> {
+    let text = crate::platform::decode_ansi_strict(bytes)?;
     let units: Vec<u16> = text.encode_utf16().collect();
     let normalized = normalize_units(&units);
-    let text = String::from_utf16_lossy(&normalized);
-    crate::platform::encode_ansi(&text)
+    String::from_utf16(&normalized).ok()
 }
 
 /// Rewrite a plain `SELECT TOP n` / `SELECT TOP (n)` to append
@@ -85,10 +93,11 @@ pub fn normalize_ansi(bytes: &[u8]) -> Vec<u8> {
 /// Only an integer-literal operand in the outermost `SELECT` is rewritten. A
 /// `PERCENT`, `WITH TIES`, parameter, or expression operand, a top-level
 /// `UNION`/`EXCEPT`/`INTERSECT`, a semicolon batch, a trailing line comment, a
-/// top-level `OPTION` or `FOR` clause, and any leading keyword other than
-/// `SELECT` leave the text alone. The host never invents an `ORDER BY`, and the
-/// appended clause never lands inside a line comment or after a trailing
-/// clause that must stay last (ADR 0017 section 2).
+/// top-level `OPTION` or `FOR` clause, a top-level `OFFSET`/`FETCH`/`LIMIT`,
+/// a second top-level `TOP`, and any leading keyword other than `SELECT` leave
+/// the text alone. The host never invents an `ORDER BY`, and the appended
+/// clause never lands inside a line comment or after a trailing clause that
+/// must stay last (ADR 0017 section 2).
 fn top_rewrite(units: &[u16]) -> Option<Vec<u16>> {
     let after_select = skip_space(units, 0);
     let (select_start, select_end) = word_at(units, after_select);
@@ -162,7 +171,7 @@ fn top_rewrite(units: &[u16]) -> Option<Vec<u16>> {
     middle.extend_from_slice(&units[..top_start]);
     middle.extend_from_slice(&units[remove_end..]);
 
-    let mut output = normalize_core(&middle);
+    let mut output = normalize_core(&middle, 0);
     while matches!(output.last(), Some(&unit) if is_space(unit)) {
         output.pop();
     }
@@ -174,8 +183,13 @@ fn top_rewrite(units: &[u16]) -> Option<Vec<u16>> {
 }
 
 /// Apply the escape and bracket mappings without the `TOP` rewrite.
-fn normalize_core(units: &[u16]) -> Vec<u16> {
+///
+/// `depth` counts the enclosing recursive rewrites. At
+/// [`MAX_ESCAPE_DEPTH`] and deeper, a construct is emitted verbatim as its
+/// whole original span with no inner normalization.
+fn normalize_core(units: &[u16], depth: usize) -> Vec<u16> {
     let tokens = scan_units(units);
+    let table = build_match_table(units, &tokens);
     let mut output = Vec::with_capacity(units.len());
     let mut token_index = 0usize;
     let mut index = 0usize;
@@ -192,11 +206,15 @@ fn normalize_core(units: &[u16]) -> Vec<u16> {
             }
             index = token.end;
         } else if units[index] == OPEN_BRACE {
-            match escape_span(units, &tokens, index) {
+            match escape_span(units, &table, index) {
                 Some(after) => {
-                    match map_escape(units, index, after) {
-                        Some(replacement) => output.extend_from_slice(&replacement),
-                        None => output.extend_from_slice(&units[index..after]),
+                    if depth >= MAX_ESCAPE_DEPTH {
+                        output.extend_from_slice(&units[index..after]);
+                    } else {
+                        match map_escape(units, &tokens, &table, index, after, token_index, depth) {
+                            Some(replacement) => output.extend_from_slice(&replacement),
+                            None => output.extend_from_slice(&units[index..after]),
+                        }
                     }
                     index = after;
                 }
@@ -207,7 +225,8 @@ fn normalize_core(units: &[u16]) -> Vec<u16> {
             }
         } else if is_ascii_letter(units[index])
             && (index == 0 || !is_word_unit(units[index - 1]))
-            && let Some((after, replacement)) = rewrite_count_big(units, &tokens, index)
+            && let Some((after, replacement)) =
+                rewrite_count_big(units, &tokens, &table, index, token_index, depth)
         {
             output.extend_from_slice(&replacement);
             index = after;
@@ -219,6 +238,48 @@ fn normalize_core(units: &[u16]) -> Vec<u16> {
     output
 }
 
+/// Build the brace and parenthesis match table in one pass.
+///
+/// `table[open]` is the index of the balanced closing unit for a `{` or `(`,
+/// or [`NO_MATCH`]. Preserved constructs are skipped, so a brace or parenthesis
+/// inside a literal, identifier, comment, or marker never participates.
+fn build_match_table(units: &[u16], tokens: &[Token]) -> Vec<usize> {
+    let mut table = vec![NO_MATCH; units.len()];
+    let mut braces: Vec<usize> = Vec::new();
+    let mut parens: Vec<usize> = Vec::new();
+    let mut token_index = 0usize;
+    let mut index = 0usize;
+    while index < units.len() {
+        while token_index < tokens.len() && tokens[token_index].end <= index {
+            token_index += 1;
+        }
+        if let Some(token) = tokens.get(token_index)
+            && index == token.start
+            && token.kind != TokenKind::Text
+        {
+            index = token.end;
+            continue;
+        }
+        match units[index] {
+            OPEN_BRACE => braces.push(index),
+            CLOSE_BRACE => {
+                if let Some(open) = braces.pop() {
+                    table[open] = index;
+                }
+            }
+            OPEN_PAREN => parens.push(index),
+            CLOSE_PAREN => {
+                if let Some(open) = parens.pop() {
+                    table[open] = index;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    table
+}
+
 /// Rewrite the aggregate `COUNT_BIG(<arg>)` starting at `start` to
 /// `CAST(COUNT(<arg>) AS BIGINT)`, or return `None` to pass the text through.
 ///
@@ -227,41 +288,61 @@ fn normalize_core(units: &[u16]) -> Vec<u16> {
 /// qualified name, an analytic form (a following `OVER`), an empty argument,
 /// and an unterminated call are left unchanged. The qualification and `OVER`
 /// checks skip whitespace and comments; only the whitespace before `(` is
-/// optional.
-fn rewrite_count_big(units: &[u16], tokens: &[Token], start: usize) -> Option<(usize, Vec<u16>)> {
+/// optional. At [`MAX_ESCAPE_DEPTH`] and deeper the whole original span is
+/// returned verbatim.
+fn rewrite_count_big(
+    units: &[u16],
+    tokens: &[Token],
+    table: &[usize],
+    start: usize,
+    token_index: usize,
+    depth: usize,
+) -> Option<(usize, Vec<u16>)> {
     let (_, word_end) = word_at(units, start);
     if !word_eq(&units[start..word_end], "count_big") {
-        return None;
-    }
-    if is_qualified_name(units, tokens, start) {
         return None;
     }
     let open = skip_space(units, word_end);
     if units.get(open) != Some(&OPEN_PAREN) {
         return None;
     }
-    let after = find_matching_paren(units, tokens, open)?;
-    let (inner_start, inner_end) = trim(units, open + 1, after - 1);
+    let close = table.get(open).copied().unwrap_or(NO_MATCH);
+    if close == NO_MATCH {
+        return None;
+    }
+    if is_qualified_name(units, tokens, start, token_index) {
+        return None;
+    }
+    let after = close + 1;
+    let (inner_start, inner_end) = trim(units, open + 1, close);
     if inner_start >= inner_end {
         return None;
     }
-    let next = skip_space_and_comments(units, tokens, after);
+    let mut cursor = token_index;
+    while cursor < tokens.len() && tokens[cursor].end <= after {
+        cursor += 1;
+    }
+    let next = skip_space_and_comments(units, tokens, after, cursor);
     let (next_start, next_end) = word_at(units, next);
     if next_start == next && word_eq(&units[next_start..next_end], "over") {
         return None;
     }
+    if depth >= MAX_ESCAPE_DEPTH {
+        return Some((after, units[start..after].to_vec()));
+    }
 
     let mut output = Vec::new();
     push_ascii(&mut output, "CAST(COUNT(");
-    output.extend_from_slice(&normalize_core(&units[inner_start..inner_end]));
+    output.extend_from_slice(&normalize_core(&units[inner_start..inner_end], depth + 1));
     push_ascii(&mut output, ") AS BIGINT)");
     Some((after, output))
 }
 
 /// Whether the word at `start` carries a `.` qualifier before it, allowing
 /// whitespace and comments around the dot.
-fn is_qualified_name(units: &[u16], tokens: &[Token], start: usize) -> bool {
+fn is_qualified_name(units: &[u16], tokens: &[Token], start: usize, token_index: usize) -> bool {
     let mut index = start;
+    let mut position = token_index;
     loop {
         while index > 0 && is_space(units[index - 1]) {
             index -= 1;
@@ -269,7 +350,9 @@ fn is_qualified_name(units: &[u16], tokens: &[Token], start: usize) -> bool {
         if index == 0 {
             return false;
         }
-        let position = tokens.partition_point(|token| token.end < index);
+        while position > 0 && tokens[position - 1].end >= index {
+            position -= 1;
+        }
         if let Some(token) = tokens.get(position)
             && token.start < index
             && matches!(token.kind, TokenKind::LineComment | TokenKind::BlockComment)
@@ -283,47 +366,40 @@ fn is_qualified_name(units: &[u16], tokens: &[Token], start: usize) -> bool {
 
 /// The index just past the `}` matching the `{` at `open`, when `open` starts a
 /// recognized escape whose braces balance outside preserved constructs.
-fn escape_span(units: &[u16], tokens: &[Token], open: usize) -> Option<usize> {
+fn escape_span(units: &[u16], table: &[usize], open: usize) -> Option<usize> {
     let keyword_start = skip_space(units, open + 1);
     let assignment_call = units.get(keyword_start) == Some(&QUESTION);
     if !assignment_call && !is_escape_keyword(units, keyword_start) {
         return None;
     }
-
-    let mut depth = 0usize;
-    let mut index = open;
-    while index < units.len() {
-        if let Some(token) = token_at(tokens, index)
-            && token.kind != TokenKind::Text
-        {
-            index = token.end;
-            continue;
-        }
-        match units[index] {
-            OPEN_BRACE => depth += 1,
-            CLOSE_BRACE => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(index + 1);
-                }
-            }
-            _ => {}
-        }
-        index += 1;
+    let close = table.get(open).copied().unwrap_or(NO_MATCH);
+    if close == NO_MATCH {
+        return None;
     }
-    None
+    Some(close + 1)
 }
 
 /// Map one braced escape, or return `None` to emit its original span verbatim.
-fn map_escape(units: &[u16], open: usize, after: usize) -> Option<Vec<u16>> {
-    let content = &units[open + 1..after - 1];
-    let tokens = scan_units(content);
-    let keyword_start = skip_space(content, 0);
-    if content.get(keyword_start) == Some(&QUESTION) {
+///
+/// The outer scan's token list and match table are reused with absolute
+/// indices, so the escape content is never rescanned.
+fn map_escape(
+    units: &[u16],
+    tokens: &[Token],
+    table: &[usize],
+    open: usize,
+    after: usize,
+    token_index: usize,
+    depth: usize,
+) -> Option<Vec<u16>> {
+    let start = open + 1;
+    let end = after - 1;
+    let keyword_start = skip_space(units, start);
+    if keyword_start < end && units[keyword_start] == QUESTION {
         return None;
     }
-    let (_, keyword_end) = word_at(content, keyword_start);
-    let keyword = &content[keyword_start..keyword_end];
+    let (_, keyword_end) = word_at(units, keyword_start);
+    let keyword = &units[keyword_start..keyword_end];
 
     if word_eq(keyword, "d") || word_eq(keyword, "t") || word_eq(keyword, "ts") {
         let ansi_type = if word_eq(keyword, "d") {
@@ -333,85 +409,97 @@ fn map_escape(units: &[u16], open: usize, after: usize) -> Option<Vec<u16>> {
         } else {
             "TIMESTAMP"
         };
-        let literal_start = skip_space(content, keyword_end);
-        let token = token_at(&tokens, literal_start)?;
-        if token.kind != TokenKind::StringLiteral || !token.terminated {
+        let literal_start = skip_space(units, keyword_end);
+        let token = token_at_from(tokens, token_index, literal_start)?;
+        if token.kind != TokenKind::StringLiteral || !token.terminated || token.end > end {
             return None;
         }
-        if skip_space(content, token.end) != content.len() {
+        if skip_space(units, token.end) != end {
             return None;
         }
         let mut output = Vec::new();
         push_ascii(&mut output, ansi_type);
         output.push(SPACE);
-        output.extend_from_slice(&content[literal_start..token.end]);
+        output.extend_from_slice(&units[literal_start..token.end]);
         return Some(output);
     }
 
     if word_eq(keyword, "interval") {
-        let value_start = skip_space(content, keyword_end);
-        let token = token_at(&tokens, value_start)?;
-        if token.kind != TokenKind::StringLiteral || !token.terminated {
+        let value_start = skip_space(units, keyword_end);
+        let token = token_at_from(tokens, token_index, value_start)?;
+        if token.kind != TokenKind::StringLiteral || !token.terminated || token.end > end {
             return None;
         }
-        let qualifier = skip_space(content, token.end);
-        if qualifier >= content.len() {
+        let qualifier = skip_space(units, token.end);
+        if qualifier >= end {
             return None;
         }
-        let (body_start, body_end) = trim(content, value_start, content.len());
+        let (body_start, body_end) = trim(units, value_start, end);
         let mut output = Vec::new();
         push_ascii(&mut output, "INTERVAL");
         output.push(SPACE);
-        output.extend_from_slice(&normalize_core(&content[body_start..body_end]));
+        output.extend_from_slice(&normalize_core(&units[body_start..body_end], depth + 1));
         return Some(output);
     }
 
     if word_eq(keyword, "oj") {
-        let (body_start, body_end) = trim(content, keyword_end, content.len());
+        let (body_start, body_end) = trim(units, keyword_end, end);
         if body_start >= body_end {
             return None;
         }
-        return Some(normalize_core(&content[body_start..body_end]));
+        return Some(normalize_core(&units[body_start..body_end], depth + 1));
     }
 
     if word_eq(keyword, "fn") {
-        let function_start = skip_space(content, keyword_end);
-        let (name_start, name_end) = word_at(content, function_start);
+        let function_start = skip_space(units, keyword_end);
+        let (name_start, name_end) = word_at(units, function_start);
         if name_start != function_start || name_start == name_end {
             return None;
         }
-        let paren = skip_space(content, name_end);
-        if content.get(paren) != Some(&OPEN_PAREN) {
+        let paren = skip_space(units, name_end);
+        if units.get(paren) != Some(&OPEN_PAREN) {
             return None;
         }
-        let close = find_matching_paren(content, &tokens, paren)?;
-        if skip_space(content, close) != content.len() {
+        let close = find_matching_paren(table, paren)?;
+        if close > end {
             return None;
         }
-        let name = &content[name_start..name_end];
+        if skip_space(units, close) != end {
+            return None;
+        }
+        let name = &units[name_start..name_end];
         if !word_eq(name, "convert") {
             // Any other scalar function: drop `{ fn ` and the trailing `}` and
             // normalize the arguments in this same pass, so brackets and nested
             // escapes reach the fixed point in one call.
-            return Some(normalize_core(&content[function_start..close]));
+            return Some(normalize_core(&units[function_start..close], depth + 1));
         }
 
-        let args = &content[paren + 1..close - 1];
-        let arg_tokens = scan_units(args);
-        let comma = find_top_level_comma(args, &arg_tokens, 0)?;
-        if find_top_level_comma(args, &arg_tokens, comma + 1).is_some() {
+        let args_start = paren + 1;
+        let args_end = close - 1;
+        let mut cursor = token_index;
+        while cursor < tokens.len() && tokens[cursor].end <= args_start {
+            cursor += 1;
+        }
+        let comma = find_top_level_comma(units, tokens, table, args_start, args_end, cursor)?;
+        let mut second_cursor = cursor;
+        while second_cursor < tokens.len() && tokens[second_cursor].end <= comma + 1 {
+            second_cursor += 1;
+        }
+        if find_top_level_comma(units, tokens, table, comma + 1, args_end, second_cursor).is_some()
+        {
             return None;
         }
-        let (expr_start, expr_end) = trim(args, 0, comma);
-        let (type_start, type_end) = trim(args, comma + 1, args.len());
+        let (expr_start, expr_end) = trim(units, args_start, comma);
+        let (type_start, type_end) = trim(units, comma + 1, args_end);
         if expr_start >= expr_end || type_start >= type_end {
             return None;
         }
-        let ansi_type = convert_type(&args[type_start..type_end])?;
+        let ansi_type = convert_type(&units[type_start..type_end])?;
 
         let mut output = Vec::new();
         push_ascii(&mut output, "CAST(");
-        output.extend_from_slice(&normalize_core(&args[expr_start..expr_end]));
+        output.extend_from_slice(&normalize_core(&units[expr_start..expr_end], depth + 1));
         push_ascii(&mut output, " AS ");
         push_ascii(&mut output, ansi_type);
         output.push(CLOSE_PAREN);
@@ -444,74 +532,77 @@ fn convert_type(sql_type: &[u16]) -> Option<&'static str> {
         .map(|(_, ansi)| *ansi)
 }
 
-/// The token that starts exactly at `index`, if one does.
-fn token_at(tokens: &[Token], index: usize) -> Option<&Token> {
-    let position = tokens.partition_point(|token| token.end <= index);
+/// The token that starts exactly at `index`, searching from `position`.
+fn token_at_from(tokens: &[Token], mut position: usize, index: usize) -> Option<&Token> {
+    while position < tokens.len() && tokens[position].end <= index {
+        position += 1;
+    }
     tokens.get(position).filter(|token| token.start == index)
 }
 
 /// The index just past the `)` matching the `(` at `open`.
-fn find_matching_paren(units: &[u16], tokens: &[Token], open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut index = open;
-    while index < units.len() {
-        if let Some(token) = token_at(tokens, index)
-            && token.kind != TokenKind::Text
-        {
-            index = token.end;
-            continue;
-        }
-        match units[index] {
-            OPEN_PAREN => depth += 1,
-            CLOSE_PAREN => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(index + 1);
-                }
-            }
-            _ => {}
-        }
-        index += 1;
+fn find_matching_paren(table: &[usize], open: usize) -> Option<usize> {
+    let close = table.get(open).copied().unwrap_or(NO_MATCH);
+    if close == NO_MATCH {
+        None
+    } else {
+        Some(close + 1)
     }
-    None
 }
 
-/// The first comma at parenthesis depth zero at or after `start`.
-fn find_top_level_comma(units: &[u16], tokens: &[Token], start: usize) -> Option<usize> {
-    let mut depth = 0usize;
+/// The first comma at parenthesis depth zero within `start..end`.
+fn find_top_level_comma(
+    units: &[u16],
+    tokens: &[Token],
+    table: &[usize],
+    start: usize,
+    end: usize,
+    mut token_index: usize,
+) -> Option<usize> {
     let mut index = start;
-    while index < units.len() {
-        if let Some(token) = token_at(tokens, index)
+    while index < end {
+        while token_index < tokens.len() && tokens[token_index].end <= index {
+            token_index += 1;
+        }
+        if let Some(token) = tokens.get(token_index)
+            && index == token.start
             && token.kind != TokenKind::Text
         {
-            index = token.end;
+            index = token.end.min(end);
             continue;
         }
         match units[index] {
-            OPEN_PAREN => depth += 1,
-            CLOSE_PAREN => {
-                if depth == 0 {
+            OPEN_PAREN => {
+                let close = table.get(index).copied().unwrap_or(NO_MATCH);
+                if close == NO_MATCH || close >= end {
                     return None;
                 }
-                depth -= 1;
+                index = close + 1;
             }
-            COMMA if depth == 0 => return Some(index),
-            _ => {}
+            CLOSE_PAREN => return None,
+            COMMA => return Some(index),
+            _ => index += 1,
         }
-        index += 1;
     }
     None
 }
 
 /// Whether the text contains something at the top level that disqualifies the
 /// `TOP` rewrite: a `;` batch separator, one of the set operators
-/// `UNION`/`EXCEPT`/`INTERSECT`, or a trailing `OPTION`/`FOR` clause.
+/// `UNION`/`EXCEPT`/`INTERSECT`, a trailing `OPTION`/`FOR` clause, a top-level
+/// `OFFSET`/`FETCH`/`LIMIT`, or a second top-level `TOP`.
 fn has_top_level_disqualifier(units: &[u16]) -> bool {
     let tokens = scan_units(units);
     let mut depth = 0usize;
+    let mut top_count = 0usize;
+    let mut token_index = 0usize;
     let mut index = 0usize;
     while index < units.len() {
-        if let Some(token) = token_at(&tokens, index)
+        while token_index < tokens.len() && tokens[token_index].end <= index {
+            token_index += 1;
+        }
+        if let Some(token) = tokens.get(token_index)
+            && index == token.start
             && token.kind != TokenKind::Text
         {
             index = token.end;
@@ -527,12 +618,28 @@ fn has_top_level_disqualifier(units: &[u16]) -> bool {
         } else if is_ascii_letter(unit) {
             let (word_start, word_end) = word_at(units, index);
             let word = &units[word_start..word_end];
-            if depth == 0
-                && ["union", "except", "intersect", "option", "for"]
-                    .iter()
-                    .any(|keyword| word_eq(word, keyword))
-            {
-                return true;
+            if depth == 0 {
+                if [
+                    "union",
+                    "except",
+                    "intersect",
+                    "option",
+                    "for",
+                    "offset",
+                    "fetch",
+                    "limit",
+                ]
+                .iter()
+                .any(|keyword| word_eq(word, keyword))
+                {
+                    return true;
+                }
+                if word_eq(word, "top") {
+                    top_count += 1;
+                    if top_count >= 2 {
+                        return true;
+                    }
+                }
             }
             index = word_end;
             continue;
@@ -573,13 +680,22 @@ fn skip_space(units: &[u16], start: usize) -> usize {
 
 /// The index of the first unit at or after `start` that is neither whitespace
 /// nor part of a `--`/`/* */` comment.
-fn skip_space_and_comments(units: &[u16], tokens: &[Token], start: usize) -> usize {
+fn skip_space_and_comments(
+    units: &[u16],
+    tokens: &[Token],
+    start: usize,
+    mut token_index: usize,
+) -> usize {
     let mut index = start;
     loop {
         index = skip_space(units, index);
-        match token_at(tokens, index) {
+        while token_index < tokens.len() && tokens[token_index].end <= index {
+            token_index += 1;
+        }
+        match tokens.get(token_index) {
             Some(token)
-                if matches!(token.kind, TokenKind::LineComment | TokenKind::BlockComment) =>
+                if index == token.start
+                    && matches!(token.kind, TokenKind::LineComment | TokenKind::BlockComment) =>
             {
                 index = token.end;
             }
@@ -674,8 +790,14 @@ mod tests {
     /// Round-trip a character string through `CP_ACP` like an ANSI entrypoint.
     fn ansi_roundtrip(input: &str) -> String {
         let bytes = crate::platform::encode_ansi(input);
-        let normalized = normalize_ansi(&bytes);
-        crate::platform::decode_ansi(&normalized)
+        normalize_ansi(&bytes).expect("valid CP_ACP input")
+    }
+
+    /// Normalize a character string through the wide entry point.
+    fn normalize_str(input: &str) -> String {
+        let units: Vec<u16> = input.encode_utf16().collect();
+        let output = normalize_units(&units);
+        String::from_utf16(&output).expect("valid UTF-16")
     }
 
     fn string_cases<'a>(golden: &'a Value, group: &str) -> &'a [Value] {
@@ -828,6 +950,144 @@ mod tests {
             let once = ansi_roundtrip(input);
             assert_eq!(once, expected, "{input}");
             assert_eq!(ansi_roundtrip(&once), expected, "{input} idempotent");
+        }
+    }
+
+    #[test]
+    fn ansi_normalizer_returns_decoded_string() {
+        let bytes = crate::platform::encode_ansi("SELECT [café] FROM t");
+        assert_eq!(
+            normalize_ansi(&bytes).as_deref(),
+            Some("SELECT \"café\" FROM t")
+        );
+    }
+
+    #[test]
+    fn deeply_nested_fn_escapes_are_capped_at_max_escape_depth() {
+        let depth = 10_000usize;
+        let mut input = String::new();
+        for _ in 0..depth {
+            input.push_str("{fn UCASE(");
+        }
+        input.push('x');
+        for _ in 0..depth {
+            input.push_str(")}");
+        }
+
+        let mut expected = String::new();
+        for _ in 0..MAX_ESCAPE_DEPTH {
+            expected.push_str("UCASE(");
+        }
+        for _ in 0..(depth - MAX_ESCAPE_DEPTH) {
+            expected.push_str("{fn UCASE(");
+        }
+        expected.push('x');
+        for _ in 0..(depth - MAX_ESCAPE_DEPTH) {
+            expected.push_str(")}");
+        }
+        for _ in 0..MAX_ESCAPE_DEPTH {
+            expected.push(')');
+        }
+
+        assert_eq!(normalize_str(&input), expected);
+    }
+
+    #[test]
+    fn deeply_nested_count_big_is_capped_at_max_escape_depth() {
+        let depth = 10_000usize;
+        let mut input = String::new();
+        for _ in 0..depth {
+            input.push_str("COUNT_BIG(");
+        }
+        input.push('x');
+        for _ in 0..depth {
+            input.push(')');
+        }
+
+        let mut expected = String::new();
+        for _ in 0..MAX_ESCAPE_DEPTH {
+            expected.push_str("CAST(COUNT(");
+        }
+        for _ in 0..(depth - MAX_ESCAPE_DEPTH) {
+            expected.push_str("COUNT_BIG(");
+        }
+        expected.push('x');
+        for _ in 0..(depth - MAX_ESCAPE_DEPTH) {
+            expected.push(')');
+        }
+        for _ in 0..MAX_ESCAPE_DEPTH {
+            expected.push_str(") AS BIGINT)");
+        }
+
+        assert_eq!(normalize_str(&input), expected);
+    }
+
+    #[test]
+    fn unterminated_fn_escape_is_linear_and_unchanged() {
+        let input = "{fn UCASE(".repeat(10_000);
+        let units: Vec<u16> = input.encode_utf16().collect();
+        let started = std::time::Instant::now();
+        let output = normalize_units(&units);
+        let elapsed = started.elapsed();
+        assert_eq!(String::from_utf16(&output).expect("valid UTF-16"), input);
+        assert!(
+            elapsed <= std::time::Duration::from_secs(5),
+            "elapsed {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn unterminated_count_big_is_linear_and_unchanged() {
+        let input = "COUNT_BIG(".repeat(10_000);
+        let units: Vec<u16> = input.encode_utf16().collect();
+        let started = std::time::Instant::now();
+        let output = normalize_units(&units);
+        let elapsed = started.elapsed();
+        assert_eq!(String::from_utf16(&output).expect("valid UTF-16"), input);
+        assert!(
+            elapsed <= std::time::Duration::from_secs(5),
+            "elapsed {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn top_rewrite_disqualifies_offset_fetch_limit_and_second_top() {
+        let disqualifiers = [
+            "SELECT TOP 5 a FROM t ORDER BY a OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY",
+            "SELECT TOP 5 a FROM t ORDER BY a OFFSET 10 ROWS",
+            "SELECT TOP 5 a FROM t FETCH FIRST 5 ROWS ONLY",
+            "SELECT TOP 5 a FROM t LIMIT 10",
+            "SELECT TOP 5 TOP 3 a FROM t",
+            "SELECT TOP 5 a FROM t WHERE top = 1",
+        ];
+        for input in disqualifiers {
+            assert_eq!(ansi_roundtrip(input), input, "{input}");
+        }
+
+        let rewritten = [
+            (
+                "SELECT TOP 5 a FROM t WHERE x = 'OFFSET'",
+                "SELECT a FROM t WHERE x = 'OFFSET' FETCH FIRST 5 ROWS ONLY",
+            ),
+            (
+                "SELECT TOP 5 a FROM t WHERE x = \"LIMIT\"",
+                "SELECT a FROM t WHERE x = \"LIMIT\" FETCH FIRST 5 ROWS ONLY",
+            ),
+            (
+                "SELECT TOP 5 a FROM t WHERE x = [FETCH]",
+                "SELECT a FROM t WHERE x = \"FETCH\" FETCH FIRST 5 ROWS ONLY",
+            ),
+            (
+                "SELECT TOP 5 a FROM t WHERE x = 1 /* OFFSET */",
+                "SELECT a FROM t WHERE x = 1 /* OFFSET */ FETCH FIRST 5 ROWS ONLY",
+            ),
+            (
+                "SELECT TOP 5 a FROM t WHERE x = (SELECT TOP 2 b FROM u)",
+                "SELECT a FROM t WHERE x = (SELECT TOP 2 b FROM u) FETCH FIRST 5 ROWS ONLY",
+            ),
+        ];
+        for (input, expected) in rewritten {
+            assert_eq!(ansi_roundtrip(input), expected, "{input}");
         }
     }
 }

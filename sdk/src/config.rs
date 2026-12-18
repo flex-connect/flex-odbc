@@ -1874,12 +1874,26 @@ mod tests {
     mod launch {
         use super::*;
 
-        /// An absolute path that exists and is a file.
+        /// An absolute path that exists and is a file, with a protected DACL
+        /// granting full access to the object owner (OWNER RIGHTS), which the
+        /// launch check accepts. The temp directory stays alive for the test
+        /// process, and every call returns the same path.
         fn executable() -> String {
-            std::env::current_exe()
-                .expect("current executable")
-                .display()
-                .to_string()
+            static EXECUTABLE: std::sync::OnceLock<(tempfile::TempDir, String)> =
+                std::sync::OnceLock::new();
+            EXECUTABLE
+                .get_or_init(|| {
+                    let temp = tempfile::tempdir().expect("tempdir");
+                    let path = temp.path().join("sidecar.exe");
+                    std::fs::write(&path, b"").expect("write");
+                    assert!(crate::platform::security::set_test_dacl(
+                        &path,
+                        "D:P(A;;FA;;;OW)"
+                    ));
+                    (temp, path.display().to_string())
+                })
+                .1
+                .clone()
         }
 
         /// A launch-mode key with a token credential and the standard args. It

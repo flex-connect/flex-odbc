@@ -17,6 +17,7 @@ use crate::odbc::handles::{self, Connection};
 use crate::odbc::info::{self, InfoError, InfoValue};
 use crate::odbc::sql_normalize::mappings;
 use crate::odbc::*;
+use crate::platform::encode_ansi;
 use crate::sidecar::NotifyOutcome;
 
 use super::common::{
@@ -1187,9 +1188,10 @@ unsafe fn get_connect_attr(
 
 /// `SQLNativeSql`: return the SQL text the host would put on the wire.
 ///
-/// The validated `CP_ACP` bytes are normalized to ANSI (ADR 0017 §7); the
-/// result is host-local ANSI bytes (the active code page; no conversion).
-/// Validation order: the handle
+/// The validated `CP_ACP` bytes are decoded strictly, normalized, and
+/// re-encoded to the active code page for the output buffer (ADR 0017 §7).
+/// Invalid `CP_ACP` input is `SQL_ERROR`/`22018` and writes neither
+/// `OutStatementText` nor `TextLength2Ptr`. Validation order: the handle
 /// (`SQL_INVALID_HANDLE`), the open connection (`08003`), then the arguments
 /// (null input `HY009`, negative `TextLength1` other than `SQL_NTS` `HY090`,
 /// negative `BufferLength` only when `OutStatementText` is non-null `HY090`).
@@ -1246,8 +1248,17 @@ pub unsafe extern "system" fn SQLNativeSql(
             }
         };
         // Return the text the host would put on the wire: the normalized ANSI
-        // form of the application's CP_ACP bytes (ADR 0017 §2, §7).
-        let text = mappings::normalize_ansi(&text);
+        // form of the application's CP_ACP bytes (ADR 0017 §2, §7). Invalid
+        // input is `22018` and writes neither output nor length.
+        let text = match mappings::normalize_ansi(&text) {
+            Some(text) => text,
+            None => {
+                dbc.diags
+                    .set("22018", 0, "Invalid character value for cast specification");
+                return SQL_ERROR;
+            }
+        };
+        let text = encode_ansi(&text);
 
         let full_length = text.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
         if !text_length_2.is_null() {

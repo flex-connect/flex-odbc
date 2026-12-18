@@ -515,19 +515,30 @@ The normalizer is conservative, not a translator or validator:
   inside `[...]` denotes a literal `]`, written as `""` inside the ANSI
   double-quoted identifier, and an embedded `"` in an already double-quoted
   identifier is doubled.
-- The ANSI entrypoints normalize decoded characters: `SQLExecDirect` and
-  `SQLPrepare` text is in the process ANSI code page, so the host decodes it,
-  normalizes, and re-encodes `CP_ACP`. The wide entrypoints normalize on the
-  UTF-16 code-unit sequence and preserve lone surrogates; they never round-trip
-  through a Rust `String`.
+- The ANSI entrypoints decode `CP_ACP` once with `MB_ERR_INVALID_CHARS`. An
+  invalid byte sequence is `SQL_ERROR`/`22018` with no request (a host
+  decision; the reference is silent on statement-text encoding).
+  `SQLExecDirect` and `SQLPrepare` normalize the decoded `String` and send it
+  directly; `SQLNativeSql` re-encodes `CP_ACP` for its output buffer.
+- The wide wire entrypoints (`SQLExecDirectW`, `SQLPrepareW`) normalize the
+  UTF-16 code-unit sequence and convert with `String::from_utf16`; a lone
+  surrogate is `SQL_ERROR`/`22018` with no request. `SQLNativeSqlW` stays
+  host-local and preserves lone surrogates; it never round-trips through a
+  Rust `String`.
+- Recursive rewrites are capped at `MAX_ESCAPE_DEPTH` (64). The outermost 64
+  nested rewrites apply; the 65th and deeper pass through verbatim (the whole
+  original span, no inner normalization). One O(n) brace/paren match table
+  makes `escape_span` and `find_matching_paren` O(1); `map_escape` does not
+  rescan the escape content; an unterminated `COUNT_BIG(` passes through
+  unchanged without scanning past the `(`.
 
 Rewrites:
 
 | Input | Output | Notes |
 |---|---|---|
-| `SELECT TOP n ...`, `SELECT TOP (n) ...` | `... FETCH FIRST n ROWS ONLY` | Only a plain `TOP` whose operand is an integer literal in the outermost `SELECT`. Appended to that query; the host never invents an `ORDER BY`. |
-| `[identifier]` | `"identifier"` | ANSI delimited identifier; see the escaping rules above. |
-| `COUNT_BIG(<arg>)` | `CAST(COUNT(<arg>) AS BIGINT)` | T-SQL-only aggregate; `COUNT_BIG` returns `bigint`, so the cast preserves the value and type. Name matched case-insensitively with optional whitespace before `(`; `<arg>` is trimmed and normalized recursively. A schema-qualified name, an `OVER (...)` window, an empty argument list, or an unterminated argument passes through unchanged; comments count as whitespace in the qualification and `OVER` checks, but not before `(`. |
+| `SELECT TOP n ...`, `SELECT TOP (n) ...` | `... FETCH FIRST n ROWS ONLY` | Only a plain `TOP` whose operand is an integer literal in the outermost `SELECT`. Appended to that query; the host never invents an `ORDER BY`. Disqualified by a top-level `OFFSET`, `FETCH`, `LIMIT`, or a second top-level `TOP` (conservative case-insensitive word match), in addition to `;`, set operators, `OPTION`, `FOR`, and a trailing line comment. |
+| `[identifier]` | `"identifier"` | ANSI delimited identifier; see the escaping rules above. A `[` starts a bracketed identifier only when the immediately preceding code unit is start-of-input, whitespace, or one of `( , . ; + - * / % = < > ! & | ^ ~ { } :`; otherwise it is a subscript and passes through unchanged. |
+| `COUNT_BIG(<arg>)` | `CAST(COUNT(<arg>) AS BIGINT)` | T-SQL-only aggregate; `COUNT_BIG` returns `bigint`, so the cast preserves the value and type. Name matched case-insensitively with optional whitespace before `(`; `<arg>` is trimmed and normalized recursively. A schema-qualified name, an `OVER (...)` window, an empty argument list, or an unterminated argument passes through unchanged; comments count as whitespace in the qualification and `OVER` checks, but not before `(`. An unterminated `COUNT_BIG(` passes through unchanged without scanning past the `(`. |
 | `{ fn CONVERT(expr, sql_type) }` | `CAST(expr AS <ANSI type>)` | Explicit type map below. |
 | `{ fn name(args) }` (any other function) | `name(args)` | Braces and the `fn` keyword dropped; name and arguments unchanged. |
 | `{ d 'yyyy-mm-dd' }` | `DATE 'yyyy-mm-dd'` | |
@@ -536,6 +547,13 @@ Rewrites:
 | `{ oj <joined-table> }` | `<joined-table>` | Braces unwrapped; the join syntax is already ANSI. |
 | `{ interval '...' <qualifier> }` | `INTERVAL '...' <qualifier>` | The braced form is the ODBC interval escape; the unbraced interval literal is ANSI. |
 | `catalog.schema.table` | Unchanged | Already ANSI. |
+
+Recursive rewrites (`COUNT_BIG`, `{interval}`, `{oj}`, generic `{fn}`, and
+`{fn CONVERT}`) are capped at `MAX_ESCAPE_DEPTH` (64). The outermost 64 nested
+rewrites apply; the 65th and deeper pass through verbatim (the whole original
+span, no inner normalization). The normalizer builds one O(n) brace/paren match
+table per statement, so `escape_span` and `find_matching_paren` are O(1) and
+`map_escape` does not rescan the escape content.
 
 `{fn CONVERT}` uses this type map, matched case-insensitively:
 
