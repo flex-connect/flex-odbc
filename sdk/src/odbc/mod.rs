@@ -12,6 +12,7 @@ pub mod connect;
 pub mod convert;
 pub mod descriptor;
 pub mod diag;
+pub mod enumerate;
 pub mod ffi;
 pub mod functions;
 pub mod handles;
@@ -19,6 +20,7 @@ pub mod info;
 pub mod parameters;
 pub mod response;
 pub mod result_set;
+mod setup_glue;
 pub mod sql_normalize;
 pub mod type_info;
 

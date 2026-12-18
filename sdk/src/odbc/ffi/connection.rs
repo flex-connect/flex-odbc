@@ -7,6 +7,7 @@ use flex_odbc_proto::{
     attribute_response, request, set_attribute_request,
 };
 
+use crate::connstr::ConnectionString;
 use crate::error::IpcError;
 use crate::odbc::attributes::AttributeValue;
 use crate::odbc::auth;
@@ -254,7 +255,8 @@ pub unsafe extern "system" fn SQLDriverConnect(
         if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
             return return_code;
         }
-        let echo = auth::echo_connection_string(completed.as_deref().unwrap_or(&connection_string));
+        let echo_source = completed.as_deref().unwrap_or(&connection_string);
+        let echo = auth::echo_connection_string(&ConnectionString::parse_lenient(echo_source));
 
         // SAFETY: the caller owns the output buffer; null is tolerated.
         let write_return = unsafe {
@@ -354,7 +356,8 @@ pub unsafe extern "system" fn SQLDriverConnectW(
         if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
             return return_code;
         }
-        let echo = auth::echo_connection_string(completed.as_deref().unwrap_or(&connection_string));
+        let echo_source = completed.as_deref().unwrap_or(&connection_string);
+        let echo = auth::echo_connection_string(&ConnectionString::parse_lenient(echo_source));
 
         // SAFETY: the caller owns the output buffer; null is tolerated.
         let write_return = unsafe {

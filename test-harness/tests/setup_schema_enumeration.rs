@@ -18,8 +18,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use flex_odbc::config::DriverConfig;
+use flex_odbc::odbc::enumerate::enumerate;
 use flex_odbc::setup_engine::enumerate::{
-    DEFAULT_MAX_ITEMS, EnumerateLimits, EnumerateOutcome, EnumerateScope, enumerate,
+    DEFAULT_MAX_ITEMS, EnumerateLimits, EnumerateOutcome, EnumerateScope,
 };
 use flex_odbc_test_harness::*;
 

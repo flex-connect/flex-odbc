@@ -117,11 +117,11 @@ pub(super) unsafe fn read_wide_string(
 
 /// Quote a connection-string value when ODBC's grammar requires it.
 ///
-/// Delegates to [`crate::setup_engine::dsn::quote_value`] so the entrypoints that
+/// Delegates to [`crate::connstr::quote_value`] so the entrypoints that
 /// build a `DSN`/`UID`/`PWD` string and the DSN completion helper share one
 /// rule: the full reference brace set plus leading/trailing blanks.
 pub(super) fn quote_value(value: &str) -> String {
-    crate::setup_engine::dsn::quote_value(value)
+    crate::connstr::quote_value(value)
 }
 
 /// Copy a byte string into an ODBC output buffer, NUL-terminating it.

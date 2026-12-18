@@ -23,6 +23,7 @@ compile_error!(
 );
 
 pub mod config;
+pub mod connstr;
 pub mod error;
 pub mod ipc;
 pub(crate) mod launcher;
