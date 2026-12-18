@@ -15,9 +15,8 @@ use std::ptr;
 use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
-    ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetLengthSid,
-    GetTokenInformation, MapGenericMask, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetLengthSid, GetTokenInformation,
+    MapGenericMask, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
@@ -138,34 +137,23 @@ fn walk_dacl(dacl: *const ACL, current_user: &[u8], owner: PSID) -> Result<(), &
     if ace_count > MAX_ACES || acl_size < ACL_HEADER_SIZE {
         return Err(UNVERIFIABLE);
     }
-    let dacl = dacl as *const ACL;
-    let acl_start = dacl as usize;
-    let acl_end = acl_start.checked_add(acl_size).ok_or(UNVERIFIABLE)?;
-    for index in 0..ace_count {
-        let mut ace: *mut c_void = ptr::null_mut();
-        // SAFETY: `dacl` is live and belongs to the descriptor; `ace` is
-        // written only on success.
-        if unsafe { GetAce(dacl, index, &mut ace) } == 0 || ace.is_null() {
+    // SAFETY: `dacl` is a live reference to an ACL header followed by
+    // `acl_size` bytes within the descriptor.
+    let bytes = unsafe { std::slice::from_raw_parts(dacl as *const ACL as *const u8, acl_size) };
+    let mut offset = ACL_HEADER_SIZE;
+    for _ in 0..ace_count {
+        if offset + ACE_HEADER_SIZE > bytes.len() {
             return Err(UNVERIFIABLE);
         }
-        // GetAce walks by AceSize without validating the result against
-        // AclSize, so verify the returned ACE lies inside the DACL before
-        // reading it.
-        let ace_addr = ace as usize;
-        if ace_addr < acl_start + ACL_HEADER_SIZE || ace_addr > acl_end {
+        let header = &bytes[offset..offset + ACE_HEADER_SIZE];
+        let kind_byte = header[0];
+        let size = u16::from_le_bytes([header[2], header[3]]) as usize;
+        if size < ACE_HEADER_SIZE || offset + size > bytes.len() {
             return Err(UNVERIFIABLE);
         }
-        let remaining = acl_end - ace_addr;
-        if remaining < ACE_HEADER_SIZE {
-            return Err(UNVERIFIABLE);
-        }
-        // SAFETY: at least an ACE_HEADER lies within the DACL at `ace`.
-        let header = unsafe { ptr::read_unaligned(ace as *const ACE_HEADER) };
-        let size = header.AceSize as usize;
-        if size < ACE_HEADER_SIZE || size > remaining {
-            return Err(UNVERIFIABLE);
-        }
-        let kind = match header.AceType {
+        let ace = &bytes[offset..offset + size];
+        offset += size;
+        let kind = match kind_byte {
             ACCESS_ALLOWED_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_ACE_TYPE => AllowedAce::Plain,
             ACCESS_ALLOWED_OBJECT_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE => {
                 AllowedAce::Object
@@ -187,11 +175,10 @@ fn walk_dacl(dacl: *const ACL, current_user: &[u8], owner: PSID) -> Result<(), &
             _ => return Err(UNVERIFIABLE),
         };
         // Every access-allowed ACE type carries its mask at offset 4.
-        if size < 8 {
+        if ace.len() < 8 {
             return Err(UNVERIFIABLE);
         }
-        // SAFETY: the ACE is at least 8 bytes, so the mask is in bounds.
-        let mut mask = unsafe { ptr::read_unaligned(ace.add(4) as *const u32) };
+        let mut mask = u32::from_le_bytes([ace[4], ace[5], ace[6], ace[7]]);
         let mapping = file_generic_mapping();
         // SAFETY: `mask` and `mapping` are valid for the call.
         unsafe { MapGenericMask(&mut mask, &mapping) };
@@ -201,12 +188,10 @@ fn walk_dacl(dacl: *const ACL, current_user: &[u8], owner: PSID) -> Result<(), &
         let sid_offset = match kind {
             AllowedAce::Plain => 8,
             AllowedAce::Object => {
-                if size < 12 {
+                if ace.len() < 12 {
                     return Err(UNVERIFIABLE);
                 }
-                // SAFETY: the ACE is at least 12 bytes, so the flags are in
-                // bounds.
-                let flags = unsafe { ptr::read_unaligned(ace.add(8) as *const u32) };
+                let flags = u32::from_le_bytes([ace[8], ace[9], ace[10], ace[11]]);
                 let mut offset = 12;
                 if flags & ACE_OBJECT_TYPE_PRESENT != 0 {
                     offset += 16;
@@ -218,14 +203,13 @@ fn walk_dacl(dacl: *const ACL, current_user: &[u8], owner: PSID) -> Result<(), &
             }
         };
         // A SID is at least its 8-byte header.
-        if size < sid_offset + 8 {
+        if ace.len() < sid_offset + 8 {
             return Err(UNVERIFIABLE);
         }
-        // SAFETY: the SID header lies within the ACE.
-        let sid = unsafe { ace.add(sid_offset) as PSID };
+        let sid = ace[sid_offset..].as_ptr() as PSID;
         // SAFETY: `sid` points at the SID header within the ACE.
         let sid_length = unsafe { GetLengthSid(sid) } as usize;
-        if sid_length < 8 || sid_offset + sid_length > size {
+        if sid_length < 8 || sid_offset + sid_length > ace.len() {
             return Err(UNVERIFIABLE);
         }
         if !is_accepted_principal(sid, current_user, owner) {
@@ -285,9 +269,9 @@ struct SecurityDescriptor {
 
 impl SecurityDescriptor {
     fn read(handle: HANDLE) -> Option<Self> {
-        let mut owner: PSID = ptr::null_mut();
-        let mut dacl: *mut ACL = ptr::null_mut();
-        let mut raw: *mut c_void = ptr::null_mut();
+        let mut owner = std::mem::MaybeUninit::<PSID>::uninit();
+        let mut dacl = std::mem::MaybeUninit::<*mut ACL>::uninit();
+        let mut raw = std::mem::MaybeUninit::<*mut c_void>::uninit();
         // SAFETY: `handle` is live; the out-pointers receive the descriptor
         // and its owner/DACL pointers, all freed together below.
         let status = unsafe {
@@ -295,14 +279,21 @@ impl SecurityDescriptor {
                 handle,
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION,
-                &mut owner,
+                owner.as_mut_ptr(),
                 ptr::null_mut(),
-                &mut dacl,
+                dacl.as_mut_ptr(),
                 ptr::null_mut(),
-                &mut raw,
+                raw.as_mut_ptr(),
             )
         };
-        if status != 0 || raw.is_null() {
+        if status != 0 {
+            return None;
+        }
+        // SAFETY: GetSecurityInfo succeeded and initialized all three
+        // out-pointers.
+        let (owner, dacl, raw) =
+            unsafe { (owner.assume_init(), dacl.assume_init(), raw.assume_init()) };
+        if raw.is_null() {
             return None;
         }
         Some(Self { raw, owner, dacl })
