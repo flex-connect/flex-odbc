@@ -932,8 +932,9 @@ fn cli_rejects_the_retired_grpc_flag() {
 fn cli_lifecycle_and_query_waves_pass() {
     // A base invocation is the unified run; the in-process CSV server is a
     // reduced starter, so the lifecycle passes as step 0 while the replay tier
-    // fails overall. Only the lifecycle is asserted here.
-    let (_, output) = run_cli(&["--library"]);
+    // fails overall. Only the lifecycle is asserted here, so filter the replay
+    // to one scenario; the full wave is covered by function_baseline_replay.rs.
+    let (_, output) = run_cli(&["--library", "--scenario", "get_data_by_column"]);
     assert!(
         output.contains("PASS  grpc lifecycle"),
         "the in-process lifecycle should pass: {output}"
@@ -1277,7 +1278,19 @@ fn sidecar_without_the_capability_stays_usable() {
 fn cli_starts_each_sidecar_once_over_grpc() {
     let mock = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
     let sidecar = format!("\"{mock}\"");
-    let (success, output) = run_cli(&["--library", "--sidecar", &sidecar, "--replay", "--queries"]);
+    // One scenario and one query case keep both waves; the sidecar count does
+    // not depend on the wave size.
+    let (success, output) = run_cli(&[
+        "--library",
+        "--sidecar",
+        &sidecar,
+        "--replay",
+        "--queries",
+        "--scenario",
+        "get_data_by_column",
+        "--case",
+        "customer_types",
+    ]);
     assert!(success, "the sidecar wave failed: {output}");
     assert!(
         output.contains(&format!("PASS  {sidecar}")),
@@ -1474,6 +1487,8 @@ fn cli_declared_function_hyc00_skips_and_reports_coverage() {
             &sidecar,
             "--replay",
             "--allow-unsupported",
+            "--scenario",
+            "sql_columns_table",
         ],
         &[("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS", "SQLColumns")],
     );
@@ -1517,6 +1532,8 @@ fn cli_declared_host_local_function_is_stale() {
             &sidecar,
             "--replay",
             "--allow-unsupported",
+            "--scenario",
+            "get_data_by_column",
         ],
         &[("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS", "SQLGetData")],
     );
@@ -1545,6 +1562,8 @@ fn cli_stale_declaration_for_an_unexercised_function_fails() {
             &sidecar,
             "--replay",
             "--allow-unsupported",
+            "--scenario",
+            "get_data_by_column",
         ],
         &[("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS", "SQLSetConnectAttr")],
     );
@@ -1569,6 +1588,10 @@ fn cli_undeclared_hyc00_fails_even_with_the_flag() {
             &sidecar,
             "--replay",
             "--allow-unsupported",
+            "--scenario",
+            "sql_columns_table",
+            "--scenario",
+            "exec_direct_valid_select",
         ],
         &[
             ("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS", "SQLColumns"),
