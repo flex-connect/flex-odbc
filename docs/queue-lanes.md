@@ -767,6 +767,18 @@ The runner applies the verdict:
 The follow-up child cannot edit files, push, create/merge/comment on the PR,
 rewrite the branch, or mutate the queue. The runner still performs the merge.
 
+## ADR grill
+
+For an ADR task, the task architect runs `.claude/skills/adr-grill/SKILL.md`
+and may spawn up to three read-only `adr-griller` children in parallel, one per
+lens (`reference`, `code-impact`, `adversarial`). This is the one exception to
+the one-child-at-a-time rule; the grillers are leaves and never edit, commit,
+push, or merge. The architect answers the challenges, runs one counter-round,
+writes `docs/adr/NNNN-...-grill-notes.md`, and runs
+`.\scripts\check-adr-grill.ps1 -BaselineRef origin/main`. An `open` challenge
+is reported to the owner; it never blocks the task or the lane. The rule is
+`.claude/rules/adr-process.md`.
+
 ## Triage and first response on block
 
 Triage is on by default; `-NoTriageOnBlock` opts out for a deterministic run.

@@ -99,11 +99,15 @@ Rules:
 - Work only in the task's lane worktree (`.worktrees\lane<N>`); never use the
   primary checkout.
 - Spawn one child at a time and do not continue until its completion
-  notification arrives. Do not spawn a child in the background and exit.
-- Spawn only `task-tester`, `task-coder`, `task-reviewer`, `task-triage`, and
-  `task-pr-watcher`. Do not spawn research, planning, or other architect
-  agents, and never a grand-subagent: `task-triage` and `task-pr-watcher` are
-  leaves, so the depth stops one level below you.
+  notification arrives. Do not spawn a child in the background and exit. The
+  one exception is the ADR grill's read-only fan-out: for an ADR task, spawn
+  up to three `adr-griller` children in parallel, one per lens, per
+  `.claude/skills/adr-grill/SKILL.md`.
+- Spawn only `task-tester`, `task-coder`, `task-reviewer`, `task-triage`,
+  `task-pr-watcher`, and (for an ADR task) `adr-griller`. Do not spawn
+  research, planning, or other architect agents, and never a grand-subagent:
+  `task-triage`, `task-pr-watcher`, and `adr-griller` are leaves, so the depth
+  stops one level below you.
 - Keep your context small: use the agents' 40-line reports and artifacts on
   disk. Never paste full logs, diffs, or baseline JSON into your context.
 - You may read, test, and commit on the feature branch. You may not push,

@@ -2431,7 +2431,7 @@ Do not write under .claude/; the harness guards it.
 Stop at stage 'reviewed'; the runner delivers (push, PR, checks, merge).
 The runner submits the PR automatically when you checkpoint stage 'implemented'; do not push or open a PR yourself.
 Review gate policy: if the coder's gate-done is green and you commit exactly the gated tree with no later change, the reviewer need not re-run the full D3 gate; after any review fix, run the full gate again before 'reviewed'. Record which case applied in the task's notes.
-Spawn only task-tester, task-coder, and task-reviewer; do not spawn any other agents.
+Spawn only task-tester, task-coder, and task-reviewer; for an ADR task you may also spawn adr-griller (read-only, up to three lenses in parallel) per .claude/skills/adr-grill/SKILL.md. Do not spawn any other agents.
 "@
 }
 

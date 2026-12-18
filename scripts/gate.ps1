@@ -114,6 +114,18 @@ try {
         Write-StageTiming 'audit-ledger' $auditTimer
     }
 
+    # A new ADR must declare whether it needs a grill, and a required grill
+    # must carry valid notes. This runs for docs-only changes too.
+    $adrGrillTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        & (Join-Path $PSScriptRoot 'check-adr-grill.ps1') -BaselineRef $mergeBase
+        if ($LASTEXITCODE -ne 0) {
+            throw "an ADR is missing its grill line or grill notes"
+        }
+    } finally {
+        Write-StageTiming 'adr-grill' $adrGrillTimer
+    }
+
     # Agent-facing docs must agree with the scripts, paths, and CI jobs. This
     # runs for docs-only changes too, because the docs are the change.
     $agentDocsTimer = [System.Diagnostics.Stopwatch]::StartNew()

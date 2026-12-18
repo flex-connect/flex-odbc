@@ -324,6 +324,12 @@ jobs:
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      - name: ADR grill notes
+        shell: pwsh
+        run: |
+          .\scripts\check-adr-grill.ps1 -BaselineRef origin/main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Docs export surface
         shell: pwsh
         run: |
