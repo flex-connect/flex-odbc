@@ -1022,6 +1022,48 @@ fn set_pos_concurrency_with_capability() {
 }
 
 #[test]
+fn authorization_deny_on_set_pos_returns_42000() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    sidecar.set_mode("set-pos");
+    sidecar.set_env("MOCK_SIDECAR_AUTHZ_DENY", "set_pos");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
+
+    static_cursor(stmt);
+    assert_eq!(exec_query(stmt), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+    assert_eq!(
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "42000", "set_pos denied");
+    let diagnostic = diagnostics(SQL_HANDLE_STMT, stmt);
+    assert!(
+        diagnostic.contains("Request denied by the server authorization policy"),
+        "{diagnostic}"
+    );
+
+    assert_eq!(
+        fetch(stmt),
+        SQL_SUCCESS,
+        "the session stays usable: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    teardown(env, dbc, stmt);
+}
+
+#[test]
 fn set_pos_concurrency_without_capability() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"

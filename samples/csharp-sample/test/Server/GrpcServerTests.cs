@@ -636,6 +636,161 @@ public sealed class GrpcServerTests
     }
 
     [Fact]
+    public async Task PolicyDeniesSetPosWith42000()
+    {
+        using TestPki pki = TestPki.Generate();
+        RecordingPolicy policy = RecordingPolicy.DenyAll();
+        TextWriter original = Console.Error;
+        var captured = new StringWriter();
+        Console.SetError(captured);
+        Response response;
+        try
+        {
+            List<Response> responses = await RunWithPolicy(
+                pki,
+                GrpcTestSupport.Token,
+                policy,
+                mutualTls: false,
+                "sidecar",
+                RequestSetPos(12, 5, 6));
+            response = responses[0];
+        }
+        finally
+        {
+            Console.SetError(original);
+        }
+
+        OperationResponse operation = response.Operation;
+        Assert.False(operation.Success);
+        Assert.Equal(OperationStatus.Error, operation.Status);
+        Assert.Equal("42000", operation.SqlState);
+        Assert.Equal(Denied, operation.ErrorMessage);
+        RequestContext context = policy.Contexts[0];
+        Assert.Equal("set_pos", context.Operation);
+        Assert.Equal(5UL, context.ConnectionId!.Value);
+        Assert.Equal(6UL, context.StatementId!.Value);
+        string audit = captured.ToString();
+        Assert.Contains("operation=set_pos", audit);
+        Assert.Contains("connection_id=5", audit);
+        Assert.Contains("statement_id=6", audit);
+    }
+
+    [Fact]
+    public async Task PolicyDeniesMoreResultsWith42000()
+    {
+        using TestPki pki = TestPki.Generate();
+        RecordingPolicy policy = RecordingPolicy.DenyAll();
+        TextWriter original = Console.Error;
+        var captured = new StringWriter();
+        Console.SetError(captured);
+        Response response;
+        try
+        {
+            List<Response> responses = await RunWithPolicy(
+                pki,
+                GrpcTestSupport.Token,
+                policy,
+                mutualTls: false,
+                "sidecar",
+                RequestMoreResults(13, 5, 6));
+            response = responses[0];
+        }
+        finally
+        {
+            Console.SetError(original);
+        }
+
+        OperationResponse operation = response.Operation;
+        Assert.False(operation.Success);
+        Assert.Equal(OperationStatus.Error, operation.Status);
+        Assert.Equal("42000", operation.SqlState);
+        Assert.Equal(Denied, operation.ErrorMessage);
+        RequestContext context = policy.Contexts[0];
+        Assert.Equal("more_results", context.Operation);
+        Assert.Equal(5UL, context.ConnectionId!.Value);
+        Assert.Equal(6UL, context.StatementId!.Value);
+        string audit = captured.ToString();
+        Assert.Contains("operation=more_results", audit);
+        Assert.Contains("connection_id=5", audit);
+        Assert.Contains("statement_id=6", audit);
+    }
+
+    [Fact]
+    public async Task PolicyDeniesEnumerateWith42000()
+    {
+        using TestPki pki = TestPki.Generate();
+        RecordingPolicy policy = RecordingPolicy.DenyAll();
+        TextWriter original = Console.Error;
+        var captured = new StringWriter();
+        Console.SetError(captured);
+        Response response;
+        try
+        {
+            List<Response> responses = await RunWithPolicy(
+                pki,
+                GrpcTestSupport.Token,
+                policy,
+                mutualTls: false,
+                "sidecar",
+                RequestEnumerate(14, 5));
+            response = responses[0];
+        }
+        finally
+        {
+            Console.SetError(original);
+        }
+
+        EnumerateResponse enumerate = response.Enumerate;
+        Assert.True(enumerate.Supported);
+        Assert.False(enumerate.Success);
+        Assert.Equal("42000", enumerate.SqlState);
+        Assert.Equal(Denied, enumerate.ErrorMessage);
+        Assert.Empty(enumerate.Names);
+        Assert.False(enumerate.Truncated);
+        RequestContext context = policy.Contexts[0];
+        Assert.Equal("enumerate", context.Operation);
+        Assert.Equal(5UL, context.ConnectionId!.Value);
+        Assert.Null(context.StatementId);
+        string audit = captured.ToString();
+        Assert.Contains("operation=enumerate", audit);
+        Assert.Contains("connection_id=5", audit);
+        Assert.Contains("statement_id=-", audit);
+    }
+
+    [Fact]
+    public async Task PolicyRejectsANoneBodyWithInvalidArgument()
+    {
+        using TestPki pki = TestPki.Generate();
+        RecordingPolicy policy = RecordingPolicy.AllowAll();
+        var factory = new TestSessionFactory();
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token, policy: policy),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+        var empty = new Request { ProtocolVersion = 1, RequestId = 15 };
+
+        TextWriter original = Console.Error;
+        var captured = new StringWriter();
+        Console.SetError(captured);
+        RpcException error;
+        try
+        {
+            error = await Assert.ThrowsAsync<RpcException>(
+                () => GrpcTestSupport.Call(
+                    connection.Client, empty, GrpcTestSupport.Token));
+        }
+        finally
+        {
+            Console.SetError(original);
+        }
+
+        Assert.Equal(StatusCode.InvalidArgument, error.StatusCode);
+        Assert.Equal(0, factory.Metrics.Calls);
+        Assert.Equal(0, policy.Consultations);
+        Assert.DoesNotContain("authorization decision", captured.ToString());
+    }
+
+    [Fact]
     public async Task PolicyDenyLeavesTheSessionUsable()
     {
         using TestPki pki = TestPki.Generate();
@@ -988,6 +1143,56 @@ public sealed class GrpcServerTests
             RefreshAuth = new RefreshAuthRequest
             {
                 ConnectionId = connectionId,
+            },
+        };
+    }
+
+    private static Request RequestSetPos(
+        ulong requestId,
+        ulong connectionId,
+        ulong statementId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            SetPos = new SetPosRequest
+            {
+                ConnectionId = connectionId,
+                StatementId = statementId,
+                RowNumber = 1,
+                Operation = SetPosOperation.Refresh,
+            },
+        };
+    }
+
+    private static Request RequestMoreResults(
+        ulong requestId,
+        ulong connectionId,
+        ulong statementId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            MoreResults = new MoreResultsRequest
+            {
+                ConnectionId = connectionId,
+                StatementId = statementId,
+            },
+        };
+    }
+
+    private static Request RequestEnumerate(ulong requestId, ulong connectionId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            Enumerate = new EnumerateRequest
+            {
+                ConnectionId = connectionId,
+                Scope = EnumerateScope.Databases,
             },
         };
     }

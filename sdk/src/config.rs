@@ -594,7 +594,8 @@ impl DriverConfig {
     }
 }
 
-/// Validate a `SidecarLaunch` executable: absolute, existing, and a file.
+/// Validate a `SidecarLaunch` executable: absolute, existing, a file, and
+/// writable only by accepted principals.
 fn validate_launch_path(raw: &str) -> Result<PathBuf, ConfigError> {
     let path = PathBuf::from(raw);
     let invalid = |reason: &'static str| ConfigError::InvalidLaunchPath {
@@ -610,26 +611,88 @@ fn validate_launch_path(raw: &str) -> Result<PathBuf, ConfigError> {
     if !path.is_file() {
         return Err(invalid("the path is not a file"));
     }
+    #[cfg(windows)]
+    crate::platform::security::check_launch_path_dacl(&path).map_err(invalid)?;
     Ok(path)
 }
 
-/// Validate `SidecarLaunchArgs` in launch mode: required, non-blank, and must
-/// contain the literal `{port}` token the host replaces. The text is kept
-/// verbatim; the only transformation is that substitution.
+/// Re-run the launch-path access-control check immediately before a spawn.
+pub(crate) fn recheck_launch_path(path: &Path) -> Result<(), ConfigError> {
+    let invalid = |reason: &'static str| ConfigError::InvalidLaunchPath {
+        value: path.display().to_string(),
+        reason,
+    };
+    #[cfg(windows)]
+    crate::platform::security::check_launch_path_dacl(path).map_err(invalid)?;
+    Ok(())
+}
+
+/// Validate `SidecarLaunchArgs` in launch mode: required, non-blank, contains
+/// the literal `{port}` token the host replaces, and binds only loopback. The
+/// text is kept verbatim; the only transformation is that substitution.
 fn validate_launch_args(raw: Option<&str>) -> Result<String, ConfigError> {
+    let invalid = |value: &str, reason: &'static str| ConfigError::InvalidLaunchArgs {
+        value: value.to_owned(),
+        reason,
+    };
     let Some(args) = raw.filter(|args| !args.trim().is_empty()) else {
-        return Err(ConfigError::InvalidLaunchArgs {
-            value: raw.unwrap_or_default().to_owned(),
-            reason: "SidecarLaunchArgs is required in launch mode",
-        });
+        return Err(invalid(
+            raw.unwrap_or_default(),
+            "SidecarLaunchArgs is required in launch mode",
+        ));
     };
     if !args.contains("{port}") {
-        return Err(ConfigError::InvalidLaunchArgs {
-            value: args.to_owned(),
-            reason: "SidecarLaunchArgs must contain the {port} token",
-        });
+        return Err(invalid(
+            args,
+            "SidecarLaunchArgs must contain the {port} token",
+        ));
+    }
+    let tokens: Vec<&str> = args.split_ascii_whitespace().collect();
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = tokens[index];
+        let value = if let Some(value) = token
+            .strip_prefix("--bind=")
+            .or_else(|| token.strip_prefix("-bind="))
+        {
+            Some(value)
+        } else if token == "--bind" || token == "-bind" {
+            index += 1;
+            let Some(next) = tokens.get(index) else {
+                return Err(invalid(args, "the bind option has no value"));
+            };
+            Some(*next)
+        } else {
+            None
+        };
+        if let Some(value) = value {
+            if !bind_is_loopback(value) {
+                return Err(invalid(args, "the bind address must be loopback"));
+            }
+        }
+        index += 1;
     }
     Ok(args.to_owned())
+}
+
+/// Whether a bind value names a loopback host.
+fn bind_is_loopback(value: &str) -> bool {
+    let host = if let Some(rest) = value.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((host, _)) => host,
+            None => value,
+        }
+    } else if let Some((host, port)) = value.rsplit_once(':') {
+        if !port.is_empty() && (port.bytes().all(|byte| byte.is_ascii_digit()) || port == "{port}")
+        {
+            host
+        } else {
+            value
+        }
+    } else {
+        value
+    };
+    host == "127.0.0.1" || host == "::1" || host.eq_ignore_ascii_case("localhost")
 }
 
 /// Parse a launch timeout: decimal milliseconds, absent or empty is `default`,
@@ -1946,6 +2009,129 @@ mod tests {
                 let loaded = load(&key).expect("load");
                 assert_eq!(loaded.config.sidecar_launch_args.as_deref(), Some(args));
             }
+        }
+
+        #[test]
+        fn launch_path_accepts_an_own_user_write_ace() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let path = temp.path().join("sidecar.exe");
+            std::fs::write(&path, b"").expect("write");
+            assert!(crate::platform::security::set_test_dacl(
+                &path,
+                "D:P(A;;FA;;;OW)"
+            ));
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH, &path.display().to_string());
+            let loaded = load(&key).expect("own-user DACL accepted");
+            assert_eq!(loaded.config.sidecar_launch, Some(path));
+        }
+
+        #[test]
+        fn launch_path_refuses_another_principals_write_ace() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let path = temp.path().join("sidecar.exe");
+            std::fs::write(&path, b"").expect("write");
+            assert!(crate::platform::security::set_test_dacl(
+                &path,
+                "D:P(A;;FA;;;OW)(A;;FA;;;WD)"
+            ));
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH, &path.display().to_string());
+            let error = load(&key).expect_err("another principal's write ACE");
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::InvalidLaunchPath { reason, .. }
+                        if *reason == "the file grants write access to another principal"
+                ),
+                "{error}"
+            );
+            assert_im001(error);
+        }
+
+        #[test]
+        fn launch_path_refuses_a_null_dacl() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let path = temp.path().join("sidecar.exe");
+            std::fs::write(&path, b"").expect("write");
+            assert!(crate::platform::security::set_test_dacl(
+                &path,
+                "D:NO_ACCESS_CONTROL"
+            ));
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH, &path.display().to_string());
+            let error = load(&key).expect_err("null DACL");
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::InvalidLaunchPath { reason, .. }
+                        if *reason == "the file's access control could not be verified"
+                ),
+                "{error}"
+            );
+            assert_im001(error);
+        }
+
+        #[test]
+        fn launch_args_accept_loopback_binds() {
+            for args in [
+                "--bind 127.0.0.1:{port}",
+                "--bind=[::1]:{port}",
+                "-bind localhost:{port}",
+            ] {
+                let key = launch_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, args);
+                let loaded = load(&key).expect(args);
+                assert_eq!(loaded.config.sidecar_launch_args.as_deref(), Some(args));
+            }
+        }
+
+        #[test]
+        fn launch_args_reject_non_loopback_binds() {
+            for bind in [
+                "0.0.0.0:{port}",
+                "[::]:{port}",
+                "example.com:{port}",
+                "*:{port}",
+            ] {
+                let args = format!("--bind {bind}");
+                let key = launch_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, &args);
+                let error = load(&key).expect_err(&args);
+                assert!(
+                    matches!(
+                        &error,
+                        ConfigError::InvalidLaunchArgs { reason, .. }
+                            if *reason == "the bind address must be loopback"
+                    ),
+                    "{args}: {error}"
+                );
+                assert_im001(error);
+            }
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--bind=0.0.0.0:{port}");
+            let error = load(&key).expect_err("--bind=");
+            assert!(matches!(error, ConfigError::InvalidLaunchArgs { .. }));
+            assert_im001(error);
+
+            for args in ["--bind", "--flag {port} --bind"] {
+                let key = launch_key();
+                key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, args);
+                let error = load(&key).expect_err(args);
+                assert!(matches!(error, ConfigError::InvalidLaunchArgs { .. }));
+                assert_im001(error);
+            }
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH_ARGS, "--flag {port} --bind");
+            let error = load(&key).expect_err("missing bind value");
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::InvalidLaunchArgs { reason, .. }
+                        if *reason == "the bind option has no value"
+                ),
+                "{error}"
+            );
         }
 
         #[test]

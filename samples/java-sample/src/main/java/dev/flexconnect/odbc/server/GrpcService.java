@@ -73,6 +73,11 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
         if (request.getBodyCase() == Request.BodyCase.CANCEL) {
             return cancel(slot, request);
         }
+        if (policy != null && request.getBodyCase() == Request.BodyCase.BODY_NOT_SET) {
+            throw Status.INVALID_ARGUMENT
+                .withDescription("the request carries no operation")
+                .asRuntimeException();
+        }
 
         long requestId = request.getRequestId();
         boolean isHello = request.getBodyCase() == Request.BodyCase.HELLO;
@@ -188,6 +193,11 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
                     requestId,
                     ResponseFactory.refreshAuthFailure(
                         "HY008", "the operation was cancelled"));
+            case ENUMERATE:
+                return ResponseFactory.enumerate(
+                    requestId,
+                    ResponseFactory.enumerateFailure(
+                        "HY008", "the operation was cancelled"));
             default:
                 return ResponseFactory.response(
                     requestId,
@@ -213,6 +223,10 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
                 return ResponseFactory.refreshAuth(
                     requestId,
                     ResponseFactory.refreshAuthFailure("42000", DENIED_MESSAGE));
+            case ENUMERATE:
+                return ResponseFactory.enumerate(
+                    requestId,
+                    ResponseFactory.enumerateFailure("42000", DENIED_MESSAGE));
             default:
                 return ResponseFactory.response(
                     requestId,
@@ -263,6 +277,12 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
                 return "get_attribute";
             case REFRESH_AUTH:
                 return "refresh_auth";
+            case SET_POS:
+                return "set_pos";
+            case MORE_RESULTS:
+                return "more_results";
+            case ENUMERATE:
+                return "enumerate";
             default:
                 return null;
         }
@@ -355,6 +375,13 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
             case REFRESH_AUTH:
                 connectionId = id(request.getRefreshAuth().getConnectionId());
                 break;
+            case MORE_RESULTS:
+                connectionId = id(request.getMoreResults().getConnectionId());
+                statementId = id(request.getMoreResults().getStatementId());
+                break;
+            case ENUMERATE:
+                connectionId = id(request.getEnumerate().getConnectionId());
+                break;
             default:
                 break;
         }
@@ -377,6 +404,8 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
                 return ReplyShape.ATTRIBUTE;
             case REFRESH_AUTH:
                 return ReplyShape.REFRESH_AUTH;
+            case ENUMERATE:
+                return ReplyShape.ENUMERATE;
             default:
                 return ReplyShape.OPERATION;
         }
@@ -403,6 +432,7 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
         DESCRIBE_PARAM,
         ATTRIBUTE,
         REFRESH_AUTH,
+        ENUMERATE,
     }
 
     /** Authenticates and attaches the channel's session before dispatch. */

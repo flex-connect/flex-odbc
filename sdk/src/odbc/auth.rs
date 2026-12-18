@@ -1194,6 +1194,51 @@ fn connection_string_value(completed: &str, name: &str) -> Option<String> {
     None
 }
 
+/// The connection-string text the sidecar receives: secret segments removed.
+///
+/// Every `OAuth2ClientSecret`, `OAuth2RefreshToken`, `OAuth2AccessToken`, and
+/// `CertificatePassword` segment is dropped. `PWD`, `ApiKey`, and `AccessToken`
+/// are dropped when `auth_is_structured` is true, because the credential then
+/// crosses the wire only as structured authentication material. A dropped pair
+/// removes its key, `=`, value (including braces), and its own trailing `;`;
+/// every other pair and bare segment keeps its original text, order, and
+/// separator (ADR 0009 decision 9).
+pub fn wire_connection_string(completed: &str, auth_is_structured: bool) -> String {
+    const ALWAYS_DROPPED: [&str; 4] = [
+        "OAuth2ClientSecret",
+        "OAuth2RefreshToken",
+        "OAuth2AccessToken",
+        "CertificatePassword",
+    ];
+    const CONDITIONAL_DROPPED: [&str; 3] = ["PWD", "ApiKey", "AccessToken"];
+
+    let mut wire = String::with_capacity(completed.len());
+    let mut index = 0;
+    while index < completed.len() {
+        let segment = scan_segment(completed, index);
+        index = segment.next;
+        if !segment.pair {
+            wire.push_str(segment.verbatim);
+            continue;
+        }
+        let dropped = ALWAYS_DROPPED
+            .iter()
+            .any(|key| segment.key.eq_ignore_ascii_case(key))
+            || (auth_is_structured
+                && CONDITIONAL_DROPPED
+                    .iter()
+                    .any(|key| segment.key.eq_ignore_ascii_case(key)));
+        if dropped {
+            continue;
+        }
+        wire.push_str(segment.verbatim);
+        if segment.separator {
+            wire.push(';');
+        }
+    }
+    wire
+}
+
 /// The connection string echoed to the application after connect.
 ///
 /// The host never adds a resolved or sidecar-supplied secret to the echo: the
@@ -1463,7 +1508,7 @@ pub(crate) fn acquire_oauth2(
         allow_interactive,
         || {
             if let Some(refresh_token) = &config.refresh_token {
-                let request =
+                let mut request =
                     token::refresh_request(config, &token_endpoint, refresh_token.expose())?;
                 return refetch.guard(
                     token_discovered,
@@ -1471,7 +1516,7 @@ pub(crate) fn acquire_oauth2(
                         cancel,
                         token::exchange(
                             transport,
-                            &request,
+                            &mut request,
                             config.http_timeout,
                             &config.token_response_fields,
                             cancel,
@@ -1481,14 +1526,14 @@ pub(crate) fn acquire_oauth2(
             }
             match config.flow {
                 Flow::ClientCredentials => {
-                    let request = token::client_credentials_request(config, &token_endpoint)?;
+                    let mut request = token::client_credentials_request(config, &token_endpoint)?;
                     refetch.guard(
                         token_discovered,
                         cancelled_acquisition(
                             cancel,
                             token::exchange(
                                 transport,
-                                &request,
+                                &mut request,
                                 config.http_timeout,
                                 &config.token_response_fields,
                                 cancel,
@@ -1515,7 +1560,7 @@ pub(crate) fn acquire_oauth2(
                     let grant = interactive.authorize(&url, &state, &verifier)?;
                     let mut exchange_config = config.clone();
                     exchange_config.redirect_uri = grant.redirect_uri;
-                    let request = token::authorization_code_request(
+                    let mut request = token::authorization_code_request(
                         &exchange_config,
                         &token_endpoint,
                         &grant.code,
@@ -1527,7 +1572,7 @@ pub(crate) fn acquire_oauth2(
                             cancel,
                             token::exchange(
                                 transport,
-                                &request,
+                                &mut request,
                                 config.http_timeout,
                                 &config.token_response_fields,
                                 cancel,
@@ -1576,12 +1621,12 @@ pub(crate) fn acquire_oauth2(
         },
         |refresh_token| {
             let token = token::refresh_request(config, &token_endpoint, refresh_token).and_then(
-                |request| {
+                |mut request| {
                     cancelled_acquisition(
                         cancel,
                         token::exchange(
                             transport,
-                            &request,
+                            &mut request,
                             config.http_timeout,
                             &config.token_response_fields,
                             cancel,
@@ -2174,12 +2219,12 @@ pub(crate) fn refresh_oauth2(context: &RefreshContext) -> Result<RefreshedToken,
                 "the OAuth2 access token was rejected and no token endpoint is available to refresh it",
             ));
         };
-        let request = token::refresh_request(&context.config, endpoint, refresh_token)?;
+        let mut request = token::refresh_request(&context.config, endpoint, refresh_token)?;
         // The POST observes the same window, so a cancel aborts the blocking
         // request instead of waiting for the one whole-exchange deadline.
         let result = token::exchange(
             &*transport,
-            &request,
+            &mut request,
             context.config.http_timeout,
             &context.config.token_response_fields,
             Some(context.cancel_signal()),
@@ -4368,6 +4413,77 @@ mod tests {
     }
 
     #[test]
+    fn wire_connection_string_drops_always_secret_keys() {
+        assert_eq!(wire_connection_string("OAuth2ClientSecret=s", true), "");
+        assert_eq!(wire_connection_string("OAuth2RefreshToken=s", true), "");
+        assert_eq!(wire_connection_string("OAuth2AccessToken=s", true), "");
+        assert_eq!(wire_connection_string("CertificatePassword=s", true), "");
+        assert_eq!(wire_connection_string("OAuth2ClientSecret=s", false), "");
+        assert_eq!(
+            wire_connection_string("OAuth2AccessToken={a;b};DSN=d", true),
+            "DSN=d"
+        );
+    }
+
+    #[test]
+    fn wire_connection_string_drops_conditional_keys_only_when_structured() {
+        for key in ["PWD", "ApiKey", "AccessToken"] {
+            let text = format!("{key}=s");
+            assert_eq!(wire_connection_string(&text, true), "", "{text}");
+            assert_eq!(wire_connection_string(&text, false), text);
+        }
+    }
+
+    #[test]
+    fn wire_connection_string_key_match_is_ascii_case_insensitive() {
+        assert_eq!(wire_connection_string("pWd=s;Pwd=s;PWD=s", true), "");
+        assert_eq!(wire_connection_string("oAuTh2ClIeNtSeCrEt=s", true), "");
+    }
+
+    #[test]
+    fn wire_connection_string_preserves_order_and_separators() {
+        assert_eq!(
+            wire_connection_string("DRIVER=x;PWD=s;UID=u", true),
+            "DRIVER=x;UID=u"
+        );
+        assert_eq!(wire_connection_string("PWD=s;UID=u", true), "UID=u");
+        assert_eq!(wire_connection_string("UID=u;PWD=s", true), "UID=u;");
+        assert_eq!(wire_connection_string(" PWD = s ;UID=u", true), "UID=u");
+        assert_eq!(
+            wire_connection_string("DSN=d;Database=app;UID=u", true),
+            "DSN=d;Database=app;UID=u"
+        );
+        assert_eq!(
+            wire_connection_string("bare text;UID=u", true),
+            "bare text;UID=u"
+        );
+    }
+
+    #[test]
+    fn wire_connection_string_preserves_brace_quoted_segments() {
+        assert_eq!(wire_connection_string("PWD={a;b};UID=u", true), "UID=u");
+        assert_eq!(wire_connection_string("PWD={a}}b};UID=u", true), "UID=u");
+        assert_eq!(
+            wire_connection_string("OAuth2AccessToken={a;b};DSN=d", true),
+            "DSN=d"
+        );
+    }
+
+    #[test]
+    fn wire_connection_string_empty_and_no_match() {
+        assert_eq!(wire_connection_string("", true), "");
+        assert_eq!(
+            wire_connection_string("bare text;UID=u", true),
+            "bare text;UID=u"
+        );
+    }
+
+    #[test]
+    fn wire_connection_string_duplicate_key_drops_every_occurrence() {
+        assert_eq!(wire_connection_string("PWD=s;PWD=t", true), "");
+    }
+
+    #[test]
     fn trusted_connection_and_integrated_security_may_appear_in_a_trace() {
         let completed = "DSN=mock;Trusted_Connection=yes;Integrated Security=sspi;UID=u;PWD=p;";
         let echo = echo_connection_string(completed);
@@ -4789,7 +4905,11 @@ mod tests {
             panic!("an authorization-code exchange must not GET");
         }
 
-        fn post_form(&self, request: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+        fn post_form(
+            &self,
+            request: &mut FormRequest,
+            _: Duration,
+        ) -> Result<HttpResponse, HttpError> {
             *self.request.lock().expect("request") = Some(FormRequest {
                 url: request.url.clone(),
                 fields: request.fields.clone(),
@@ -4882,7 +5002,7 @@ mod tests {
             panic!("complete endpoints must not run discovery")
         }
 
-        fn post_form(&self, _: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+        fn post_form(&self, _: &mut FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
             panic!("endpoint resolution must not POST")
         }
     }
@@ -4897,7 +5017,7 @@ mod tests {
             })
         }
 
-        fn post_form(&self, _: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+        fn post_form(&self, _: &mut FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
             panic!("endpoint resolution must not POST");
         }
     }

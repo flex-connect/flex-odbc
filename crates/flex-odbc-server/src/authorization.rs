@@ -31,7 +31,7 @@ impl AuthMethod {
 }
 
 /// The authenticated identity and the governed request a policy decides.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct RequestContext<'a> {
     pub method: AuthMethod,
     pub principal: &'a str,
@@ -39,8 +39,25 @@ pub struct RequestContext<'a> {
     pub operation: &'static str,
     pub connection_id: Option<u64>,
     pub statement_id: Option<u64>,
-    /// The raw connection string; present for `connect` only.
+    /// The redacted connection string; present for `connect` only.
     pub connection_string: Option<&'a str>,
+}
+
+impl std::fmt::Debug for RequestContext<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RequestContext")
+            .field("method", &self.method)
+            .field("principal", &self.principal)
+            .field("operation", &self.operation)
+            .field("connection_id", &self.connection_id)
+            .field("statement_id", &self.statement_id)
+            .field(
+                "connection_string",
+                &self.connection_string.map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 /// A policy's verdict. The reason is audit-only and never crosses the wire.
@@ -99,31 +116,57 @@ pub(crate) fn decide(policy: &dyn AuthorizationPolicy, context: &RequestContext<
     }
 }
 
-/// The `driver.proto` entry name when the request is governed, else `None`.
-pub(crate) fn governed_operation(request: &Request) -> Option<&'static str> {
-    Some(match request.body.as_ref()? {
-        request::Body::Connect(_) => "connect",
-        request::Body::Prepare(_) => "prepare",
-        request::Body::Execute(_) => "execute",
-        request::Body::ExecDirect(_) => "exec_direct",
-        request::Body::Fetch(_) => "fetch",
-        request::Body::GetInfo(_) => "get_info",
-        request::Body::GetTables(_) => "get_tables",
-        request::Body::GetColumns(_) => "get_columns",
-        request::Body::GetPrimaryKeys(_) => "get_primary_keys",
-        request::Body::GetForeignKeys(_) => "get_foreign_keys",
-        request::Body::GetStatistics(_) => "get_statistics",
-        request::Body::GetProcedures(_) => "get_procedures",
-        request::Body::GetProcedureColumns(_) => "get_procedure_columns",
-        request::Body::GetTablePrivileges(_) => "get_table_privileges",
-        request::Body::GetColumnPrivileges(_) => "get_column_privileges",
-        request::Body::GetSpecialColumns(_) => "get_special_columns",
-        request::Body::DescribeParam(_) => "describe_param",
-        request::Body::SetAttribute(_) => "set_attribute",
-        request::Body::GetAttribute(_) => "get_attribute",
-        request::Body::RefreshAuth(_) => "refresh_auth",
-        _ => return None,
-    })
+/// Whether a request body is governed, exempt, or absent.
+pub(crate) enum Operation {
+    /// A governed request with its frozen `driver.proto` entry name.
+    Governed(&'static str),
+    /// A lifecycle, handshake, or control frame the policy does not decide.
+    Exempt,
+    /// A request with no body.
+    Unknown,
+}
+
+/// Classify every `driver.proto` request body.
+pub(crate) fn governed_operation(request: &Request) -> Operation {
+    let Some(body) = request.body.as_ref() else {
+        return Operation::Unknown;
+    };
+    match body {
+        request::Body::Connect(_) => Operation::Governed("connect"),
+        request::Body::Prepare(_) => Operation::Governed("prepare"),
+        request::Body::Execute(_) => Operation::Governed("execute"),
+        request::Body::ExecDirect(_) => Operation::Governed("exec_direct"),
+        request::Body::Fetch(_) => Operation::Governed("fetch"),
+        request::Body::GetInfo(_) => Operation::Governed("get_info"),
+        request::Body::GetTables(_) => Operation::Governed("get_tables"),
+        request::Body::GetColumns(_) => Operation::Governed("get_columns"),
+        request::Body::GetPrimaryKeys(_) => Operation::Governed("get_primary_keys"),
+        request::Body::GetForeignKeys(_) => Operation::Governed("get_foreign_keys"),
+        request::Body::GetStatistics(_) => Operation::Governed("get_statistics"),
+        request::Body::GetProcedures(_) => Operation::Governed("get_procedures"),
+        request::Body::GetProcedureColumns(_) => Operation::Governed("get_procedure_columns"),
+        request::Body::GetTablePrivileges(_) => Operation::Governed("get_table_privileges"),
+        request::Body::GetColumnPrivileges(_) => Operation::Governed("get_column_privileges"),
+        request::Body::GetSpecialColumns(_) => Operation::Governed("get_special_columns"),
+        request::Body::DescribeParam(_) => Operation::Governed("describe_param"),
+        request::Body::SetAttribute(_) => Operation::Governed("set_attribute"),
+        request::Body::GetAttribute(_) => Operation::Governed("get_attribute"),
+        request::Body::RefreshAuth(_) => Operation::Governed("refresh_auth"),
+        request::Body::SetPos(_) => Operation::Governed("set_pos"),
+        request::Body::MoreResults(_) => Operation::Governed("more_results"),
+        request::Body::Enumerate(_) => Operation::Governed("enumerate"),
+        request::Body::Hello(_)
+        | request::Body::AllocEnv(_)
+        | request::Body::FreeEnv(_)
+        | request::Body::SetEnvAttr(_)
+        | request::Body::AllocConnect(_)
+        | request::Body::Disconnect(_)
+        | request::Body::FreeConnect(_)
+        | request::Body::FreeStmt(_)
+        | request::Body::FreeCursor(_)
+        | request::Body::AuthConfig(_)
+        | request::Body::Cancel(_) => Operation::Exempt,
+    }
 }
 
 /// Build the context for one governed request.
@@ -198,6 +241,15 @@ pub(crate) fn request_context<'a>(
             None,
         ),
         Some(request::Body::RefreshAuth(refresh)) => (id(refresh.connection_id), None, None),
+        Some(request::Body::SetPos(set_pos)) => {
+            (id(set_pos.connection_id), id(set_pos.statement_id), None)
+        }
+        Some(request::Body::MoreResults(more_results)) => (
+            id(more_results.connection_id),
+            id(more_results.statement_id),
+            None,
+        ),
+        Some(request::Body::Enumerate(enumerate)) => (id(enumerate.connection_id), None, None),
         _ => (None, None, None),
     };
     RequestContext {

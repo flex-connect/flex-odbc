@@ -13,7 +13,9 @@ use flex_odbc_proto::{
     Request, Response, request, response,
 };
 
-use crate::authorization::{AuthMethod, format_audit_line, governed_operation, request_context};
+use crate::authorization::{
+    AuthMethod, Operation, format_audit_line, governed_operation, request_context,
+};
 use crate::config::ServerConfig;
 use crate::session::{BeginCallError, CallOutcome, EnsureSessionError, SessionSlot};
 
@@ -105,14 +107,21 @@ impl SidecarService {
             )
         );
         let shape = reply_shape(&request);
-        if let (Some(operation), Some(policy)) = (governed_operation(&request), &self.config.policy)
-        {
-            let context =
-                request_context(self.method(), &self.config.principal, operation, &request);
-            let decision = crate::authorization::decide(policy.as_ref(), &context);
-            eprintln!("{}", format_audit_line(&decision, &context));
-            if !decision.is_allow() {
-                return Ok(error_response(request_id, shape, "42000", DENIED_MESSAGE));
+        if let Some(policy) = &self.config.policy {
+            match governed_operation(&request) {
+                Operation::Unknown => {
+                    return Err(Status::invalid_argument("the request carries no operation"));
+                }
+                Operation::Exempt => {}
+                Operation::Governed(operation) => {
+                    let context =
+                        request_context(self.method(), &self.config.principal, operation, &request);
+                    let decision = crate::authorization::decide(policy.as_ref(), &context);
+                    eprintln!("{}", format_audit_line(&decision, &context));
+                    if !decision.is_allow() {
+                        return Ok(error_response(request_id, shape, "42000", DENIED_MESSAGE));
+                    }
+                }
             }
         }
 

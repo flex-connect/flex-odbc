@@ -18,9 +18,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use sha2::{Digest, Sha256};
+use zeroize::Zeroize;
 
 use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::odbc::handles::Channel;
@@ -59,9 +61,13 @@ const READINESS_SETTLE: Duration = Duration::from_secs(2);
 /// child reads its authentication material from stdin (ADR 0021 decision 9).
 const LAUNCH_MATERIAL_FLAG: &str = "--launch-material-stdin";
 
-/// The printable-ASCII range a minted token byte maps into: `!` through `~`.
-const TOKEN_FIRST: u8 = b'!';
-const TOKEN_LAST: u8 = b'~';
+/// Encode 32 CSPRNG bytes as an unpadded base64url launch token and wipe the
+/// entropy buffer.
+fn encode_token(bytes: &mut [u8; 32]) -> String {
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes[..]);
+    bytes.zeroize();
+    token
+}
 
 /// Host-minted launch material: a fresh token, a self-signed loopback leaf, and
 /// its PKCS#8 key (ADR 0021 decision 9). The private key is dropped after the
@@ -81,11 +87,7 @@ impl LaunchMaterial {
         getrandom::fill(&mut token_bytes).map_err(|error| {
             launch_material_error(format!("the token could not be minted: {error}"))
         })?;
-        let span = u16::from(TOKEN_LAST - TOKEN_FIRST + 1);
-        let token: String = token_bytes
-            .iter()
-            .map(|byte| char::from(TOKEN_FIRST + (u16::from(*byte) % span) as u8))
-            .collect();
+        let token = encode_token(&mut token_bytes);
 
         let mut params = rcgen::CertificateParams::new(Vec::new()).map_err(|error| {
             launch_material_error(format!(
@@ -669,6 +671,7 @@ impl Entry {
 /// write; only the token and pin remain in the returned material. A nesting
 /// refusal is reported and is not fatal.
 fn spawn(spec: &LaunchSpec, port: u16) -> Result<(Child, Arc<LaunchMaterial>), SidecarError> {
+    crate::config::recheck_launch_path(&spec.executable)?;
     let mut args = spec
         .args
         .as_deref()
@@ -941,6 +944,67 @@ mod tests {
     }
 
     #[test]
+    fn launch_token_is_base64url_without_padding() {
+        const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        const LAST_CHARS: [char; 16] = [
+            'A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w', '0', '4', '8',
+        ];
+        for _ in 0..256 {
+            let material = LaunchMaterial::mint().expect("mint");
+            let token = material.token().expose();
+            assert_eq!(token.len(), 43, "{token}");
+            assert!(!token.contains('='), "{token}");
+            assert!(
+                token.chars().all(|character| ALPHABET.contains(character)),
+                "{token}"
+            );
+            let last = token.chars().last().expect("a token is non-empty");
+            assert!(LAST_CHARS.contains(&last), "{token}");
+        }
+    }
+
+    #[test]
+    fn launch_rechecks_the_path_dacl_at_spawn() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("sidecar.exe");
+        std::fs::write(&path, b"").expect("write");
+        assert!(crate::platform::security::set_test_dacl(
+            &path,
+            "D:P(A;;FA;;;OW)"
+        ));
+        crate::config::recheck_launch_path(&path).expect("initial check accepts the path");
+        assert!(crate::platform::security::set_test_dacl(
+            &path,
+            "D:P(A;;FA;;;OW)(A;;FA;;;WD)"
+        ));
+        let spec = LaunchSpec {
+            executable: path,
+            args: None,
+            launch_timeout: None,
+            idle_timeout: None,
+        };
+        let error = spawn(&spec, 0)
+            .err()
+            .expect("spawn refuses the changed DACL");
+        assert!(
+            matches!(
+                error,
+                SidecarError::Config(ConfigError::InvalidLaunchPath { reason, .. })
+                    if reason == "the file grants write access to another principal"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn launch_token_encoding_zeroizes_the_entropy_buffer() {
+        let mut bytes = [0xAB_u8; 32];
+        let token = encode_token(&mut bytes);
+        assert_eq!(token.len(), 43);
+        assert_eq!(bytes, [0_u8; 32]);
+    }
+
+    #[test]
     fn starting_the_idle_thread_pins_the_module_first() {
         let entry = entry();
         entry.start_idle_thread();
@@ -1001,7 +1065,21 @@ mod tests {
             .join("cmd.exe")
     }
 
-    fn plan(driver: &str, args: String, launch_timeout: Option<Duration>) -> GrpcClientPlan {
+    /// Copy `cmd.exe` into `dir` so its DACL grants write only to the current
+    /// user, Administrators, and SYSTEM (System32's copy is writable by
+    /// TrustedInstaller, which the launch check does not accept).
+    fn launchable_cmd(dir: &std::path::Path) -> PathBuf {
+        let target = dir.join("cmd.exe");
+        std::fs::copy(cmd(), &target).expect("copy cmd.exe");
+        target
+    }
+
+    fn plan(
+        executable: PathBuf,
+        driver: &str,
+        args: String,
+        launch_timeout: Option<Duration>,
+    ) -> GrpcClientPlan {
         GrpcClientPlan {
             uri_host: "127.0.0.1".to_owned(),
             port: 0,
@@ -1018,7 +1096,7 @@ mod tests {
                 key: LaunchKey {
                     driver: driver.to_owned(),
                 },
-                executable: cmd(),
+                executable,
                 args: Some(args),
                 launch_timeout,
                 idle_timeout: None,
@@ -1083,6 +1161,7 @@ mod tests {
             log.display()
         );
         let plan = plan(
+            launchable_cmd(temp.path()),
             "lost_port_retries_three_distinct_ports_then_fails",
             args,
             Some(Duration::from_secs(10)),
@@ -1117,6 +1196,7 @@ mod tests {
             log.display()
         );
         let plan = plan(
+            launchable_cmd(temp.path()),
             "readiness_deadline_expiry_does_not_respawn",
             args,
             Some(Duration::from_millis(300)),
@@ -1152,7 +1232,7 @@ mod tests {
             log.display()
         );
         let entry = Arc::new(Entry::new(LaunchSpec {
-            executable: cmd(),
+            executable: launchable_cmd(temp.path()),
             args: Some(args),
             launch_timeout: None,
             idle_timeout: None,
@@ -1176,7 +1256,12 @@ mod tests {
         let listener =
             std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind a loopback listener");
         let port = listener.local_addr().expect("local address").port();
-        let base = plan("endpoint_accepts_uses_the_dial_port", String::new(), None);
+        let base = plan(
+            cmd(),
+            "endpoint_accepts_uses_the_dial_port",
+            String::new(),
+            None,
+        );
         assert_eq!(base.port, 0);
         let dial = base.for_launch_dial(
             port,
@@ -1209,9 +1294,9 @@ mod tests {
             "/c ping -n 30 127.0.0.1 >nul".to_owned()
         }
 
-        fn entry() -> Arc<Entry> {
+        fn entry(executable: PathBuf) -> Arc<Entry> {
             Arc::new(Entry::new(LaunchSpec {
-                executable: cmd(),
+                executable,
                 args: Some(lingering_args()),
                 launch_timeout: None,
                 idle_timeout: None,
@@ -1328,7 +1413,8 @@ mod tests {
 
         #[test]
         fn relaunch_mints_fresh_material() {
-            let entry = entry();
+            let temp = tempfile::tempdir().expect("tempdir");
+            let entry = entry(launchable_cmd(temp.path()));
             let (_, first_port, first) = entry.ensure_running(&[]).expect("the first spawn");
             entry.fail_launch();
             let (_, second_port, second) = entry.ensure_running(&[]).expect("the relaunch");

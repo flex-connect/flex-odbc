@@ -11,6 +11,10 @@ use crate::error::PlatformError;
 #[cfg(windows)]
 pub(crate) mod winhttp;
 
+/// The launch-path access-control check.
+#[cfg(windows)]
+pub(crate) mod security;
+
 /// The protected OAuth2 token cache: a per-user DPAPI file store under
 /// `%LOCALAPPDATA%\flex-odbc\oauth2-token-cache\` (ADR 0009 decision 6).
 ///

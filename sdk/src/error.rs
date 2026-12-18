@@ -57,7 +57,7 @@ pub enum ConfigError {
         value: String,
     },
 
-    #[error("invalid SidecarLaunchArgs '{value}': {reason}")]
+    #[error("invalid SidecarLaunchArgs: {reason}")]
     InvalidLaunchArgs { value: String, reason: &'static str },
 
     #[error("could not choose a loopback port for the launched sidecar: {reason}")]
@@ -475,6 +475,32 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "the sidecar reported a server failure (Internal): sidecar handler panicked"
+        );
+    }
+
+    #[test]
+    fn invalid_launch_args_diagnostic_omits_the_value() {
+        let error = ConfigError::InvalidLaunchArgs {
+            value: "launch-args-sentinel".to_owned(),
+            reason: "the bind address must be loopback",
+        };
+        let rendered = error.to_string();
+        assert!(
+            !rendered.contains("launch-args-sentinel"),
+            "the registry text is not echoed: {rendered}"
+        );
+        assert_eq!(
+            rendered,
+            "invalid SidecarLaunchArgs: the bind address must be loopback"
+        );
+
+        let path = ConfigError::InvalidLaunchPath {
+            value: r"C:\sidecar\launch-path-sentinel.exe".to_owned(),
+            reason: "the file does not exist",
+        };
+        assert!(
+            path.to_string()
+                .contains(r"C:\sidecar\launch-path-sentinel.exe")
         );
     }
 

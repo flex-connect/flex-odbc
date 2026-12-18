@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
-use crate::oauth::http::HttpTransport;
+use crate::oauth::http::{HttpTransport, reject_redirect};
 use crate::odbc::auth::AuthError;
 
 /// The fixed metadata lifetime, measured from fetch completion (ADR 0009
@@ -367,6 +367,7 @@ fn fetch(
             error.message
         ))
     })?;
+    reject_redirect(response.status)?;
     if !(200..300).contains(&response.status) {
         return Err(AuthError::connection(format!(
             "the OIDC discovery endpoint returned HTTP {}",
@@ -664,7 +665,7 @@ mod tests {
                 .unwrap_or_else(|| replies.last().expect("a discovery reply").clone())
         }
 
-        fn post_form(&self, _: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+        fn post_form(&self, _: &mut FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
             self.posts.fetch_add(1, Ordering::SeqCst);
             self.post_reply.lock().expect("post reply").clone()
         }
@@ -695,15 +696,28 @@ mod tests {
     }
 
     fn token_attempt(transport: &FakeTransport) -> Result<(), AuthError> {
-        let request = FormRequest {
+        let mut request = FormRequest {
             url: "https://issuer.example/token".to_owned(),
             fields: vec![("grant_type".to_owned(), "client_credentials".to_owned())],
             basic_authorization: None,
         };
         transport
-            .post_form(&request, TIMEOUT)
+            .post_form(&mut request, TIMEOUT)
             .map(|_| ())
             .map_err(|error| AuthError::transport(error.message))
+    }
+
+    #[test]
+    fn redirect_status_is_protocol_error() {
+        let transport = FakeTransport::sequence(vec![Ok(HttpResponse {
+            status: 307,
+            headers: Vec::new(),
+            body: br#"{"issuer":"https://issuer.example"}"#.to_vec(),
+        })]);
+        let error = discover(&transport, "https://issuer.example")
+            .expect_err("a redirect is a protocol error");
+        assert_eq!(error.sql_state, "HY000");
+        assert_eq!(transport.gets(), 1, "exactly one discovery GET is recorded");
     }
 
     #[test]
@@ -1002,7 +1016,7 @@ mod tests {
             network_failure()
         }
 
-        fn post_form(&self, _: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+        fn post_form(&self, _: &mut FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
             panic!("discovery must not POST")
         }
     }
@@ -1068,7 +1082,7 @@ mod tests {
             network_failure()
         }
 
-        fn post_form(&self, _: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+        fn post_form(&self, _: &mut FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
             panic!("discovery must not POST")
         }
     }

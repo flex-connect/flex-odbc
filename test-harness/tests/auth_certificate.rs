@@ -439,7 +439,7 @@ fn empty_methods_list_uses_host_certificate_inference() {
 }
 
 #[test]
-fn connection_string_is_forwarded_unchanged() {
+fn connection_string_forwarding_omits_pwd() {
     // A certificate string with no secret reaches the sidecar verbatim.
     let sidecar = config();
     sidecar.set_mode("auth-record");
@@ -456,13 +456,13 @@ fn connection_string_is_forwarded_unchanged() {
     assert_eq!(line_count(&report, &text), 1, "{report}");
     free_pair(env, dbc);
 
-    // An ignored PWD is still forwarded, but the mock never logs its value
-    // (ADR 0011 §9): the report carries the redacted form only.
+    // Structured certificate auth removes an ignored PWD from the wire, and the
+    // mock never logs its value (ADR 0011 §9).
     let sidecar = config();
     sidecar.set_mode("auth-record");
     let ignored_pwd = "ignored-pwd-sentinel-7f3a";
     let text = format!("DSN=mock;CertificateThumbprint={THUMBPRINT};PWD={ignored_pwd};Encrypt=yes");
-    let redacted = format!("DSN=mock;CertificateThumbprint={THUMBPRINT};PWD=***;Encrypt=yes");
+    let expected = format!("DSN=mock;CertificateThumbprint={THUMBPRINT};Encrypt=yes");
     let env = alloc_env();
     let dbc = alloc_connect(env);
     assert_eq!(
@@ -472,7 +472,8 @@ fn connection_string_is_forwarded_unchanged() {
         diagnostics(SQL_HANDLE_DBC, dbc)
     );
     let report = sidecar.reported();
-    assert_eq!(line_count(&report, &redacted), 1, "{report}");
+    assert_eq!(line_count(&report, &expected), 1, "{report}");
+    assert!(!report.contains("PWD="), "{report}");
     assert!(
         !report.contains(ignored_pwd),
         "the report leaked PWD: {report}"

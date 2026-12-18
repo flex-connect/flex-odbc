@@ -433,10 +433,12 @@ fn connect_forwarded_with_deadline(
             dbc.diags.set("HY008", 0, "Operation canceled");
             return SQL_ERROR;
         }
+        let auth_is_structured = capabilities.sends_connect_auth() && parsed.is_some();
+        let wire_string = auth::wire_connection_string(forwarded, auth_is_structured);
         match env.request_with_connection(
             dbc,
             |connection_id| {
-                request::Body::AuthConfig(auth::auth_config_request(connection_id, forwarded))
+                request::Body::AuthConfig(auth::auth_config_request(connection_id, &wire_string))
             },
             login_deadline,
         ) {
@@ -572,12 +574,13 @@ fn connect_forwarded_with_deadline(
         return SQL_ERROR;
     }
 
+    let wire_string = auth::wire_connection_string(forwarded, auth.is_some());
     match env.request_with_connection_then(
         dbc,
         |connection_id| {
             request::Body::Connect(ConnectRequest {
                 connection_id,
-                connection_string: forwarded.to_owned(),
+                connection_string: wire_string,
                 auth,
             })
         },
@@ -1347,13 +1350,16 @@ mod tests {
     }
 
     #[test]
-    fn connection_string_is_forwarded_unchanged_and_never_logged() {
+    fn connection_string_is_redacted_and_never_logged() {
         let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
         let text = "Trusted_Connection=yes;PWD=forward-sentinel;Server=db";
         let (return_code, _) = connect(&fixture.dbc, text, false);
         assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
         let state = fixture.state.lock().expect("state");
-        assert_eq!(state.connection_strings[0], text);
+        assert_eq!(
+            state.connection_strings[0], "Trusted_Connection=yes;Server=db",
+            "structured auth removes PWD from the wire"
+        );
         let debug = format!("{:?}", state.auths[0]);
         assert!(!debug.contains("forward-sentinel"), "{debug}");
         drop(state);
