@@ -807,10 +807,10 @@ path is under `docs/` or ends in `.md`. Paths under `.claude/`, `config/`,
 an all-zero `before`, a diff that cannot be computed, and any other path also
 count as code. `build`, `test`, `conformance`, the client simulator, ABI, and
 sample jobs all skip through a job-level `if:` on that output.
-`test`, `conformance`, `client-simulator`, `abi-test`, and the three sample
-jobs use `if: !cancelled()` so that a failed prerequisite still reports their
-required check instead of leaving it unreported; for the artifact consumers the
-download then fails and the check goes red.
+`test`, `client-simulator`, `abi-test`, and the three sample jobs use
+`if: !cancelled()` so that a failed prerequisite still reports their required
+check instead of leaving it unreported; for the artifact consumers the download
+then fails and the check goes red.
 The
 workflow trigger is never filtered: a skipped job is reported as skipped and
 satisfies branch protection, while a `paths-ignore` trigger would leave the
