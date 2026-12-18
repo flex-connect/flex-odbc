@@ -155,6 +155,7 @@ impl SidecarConfig {
             "MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL",
             "MOCK_SIDECAR_WITHHOLD_CANCEL",
             "MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS",
+            "MOCK_SIDECAR_CALL_TIMEOUT_MS",
         ] {
             env.remove(name);
         }

@@ -5,7 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
+use flex_odbc_proto::grpc::sidecar_server::Sidecar;
 use flex_odbc_proto::tonic::Code;
+use flex_odbc_proto::tonic::Request as TonicRequest;
+use flex_odbc_proto::tonic::transport::Channel;
 use flex_odbc_proto::{
     AttributeResponse, CancelRequest, ConnectRequest, DescribeParamRequest, DescribeParamResponse,
     DisconnectRequest, FreeConnectRequest, GetInfoRequest, GetInfoResponse, HelloRequest,
@@ -15,11 +18,18 @@ use flex_odbc_proto::{
 use prost::Message;
 
 use crate::authorization::{AUDIT_FORMAT_CALLS, format_audit_line};
-use crate::test_support::{TestPki, WAIT, call, client_runtime, connect, try_connect, with_server};
+use crate::service::SidecarService;
+use crate::session::{BeginCallError, EnsureSessionError, SessionSlot};
+use crate::test_support::{
+    TestPki, WAIT, call, call_with_grpc_timeout, client_runtime, connect, try_connect, with_server,
+};
 use crate::{
-    AuthMethod, AuthToken, AuthorizationPolicy, BoundServer, CancelToken, DEFAULT_IDLE_TIMEOUT,
-    Decision, MAX_MESSAGE_SIZE, RequestContext, ServerConfig, ServerError, SessionFactory,
-    SessionHandler, SessionReply, TlsIdentity, bind,
+    AuthMethod, AuthToken, AuthorizationPolicy, BoundServer, CancelToken, DEFAULT_CALL_TIMEOUT,
+    DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION, DEFAULT_CONNECTED_IDLE_TIMEOUT,
+    DEFAULT_HTTP2_KEEPALIVE_INTERVAL, DEFAULT_HTTP2_KEEPALIVE_TIMEOUT, DEFAULT_IDLE_TIMEOUT,
+    DEFAULT_MAX_CONCURRENT_STREAMS, DEFAULT_MAX_CONNECTIONS, DEFAULT_TCP_KEEPALIVE, Decision,
+    MAX_MESSAGE_SIZE, RequestContext, ServerConfig, ServerError, SessionFactory, SessionHandler,
+    SessionReply, TlsIdentity, bind,
 };
 
 const TOKEN: &str = "test-token";
@@ -49,6 +59,8 @@ enum Mode {
     Echo,
     PanicOnce,
     BlockOperations,
+    BlockHello,
+    BlockGetInfo,
     ObserveToken,
     CloseOnFreeEnv,
 }
@@ -147,6 +159,9 @@ impl SessionHandler for TestSession {
         let request_id = request.request_id;
 
         if matches!(request.body, Some(request::Body::Hello(_))) {
+            if self.mode == Mode::BlockHello {
+                self.gate.wait();
+            }
             return SessionReply {
                 response: reply(
                     request_id,
@@ -196,7 +211,10 @@ impl SessionHandler for TestSession {
             panic!("test handler panic");
         }
 
-        if self.mode == Mode::BlockOperations {
+        if self.mode == Mode::BlockOperations
+            || (self.mode == Mode::BlockGetInfo
+                && matches!(request.body, Some(request::Body::GetInfo(_))))
+        {
             self.gate.wait();
         }
 
@@ -360,6 +378,14 @@ fn config(pki: &TestPki, token: Option<&str>, idle_timeout: Duration) -> ServerC
         principal: "sidecar".to_owned(),
         policy: None,
         advertise_cancel: true,
+        max_connections: DEFAULT_MAX_CONNECTIONS,
+        max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,
+        concurrency_limit_per_connection: DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+        tcp_keepalive: DEFAULT_TCP_KEEPALIVE,
+        http2_keepalive_interval: DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+        http2_keepalive_timeout: DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
+        connected_idle_timeout: DEFAULT_CONNECTED_IDLE_TIMEOUT,
+        call_timeout: DEFAULT_CALL_TIMEOUT,
     }
 }
 
@@ -373,6 +399,18 @@ async fn wait_live(bound: &BoundServer, expected: usize) {
         expected,
         "expected {expected} live connection(s)"
     );
+}
+
+/// Like [`call`], bounded by [`WAIT`] so a hung server fails the test instead
+/// of wedging the binary.
+async fn call_bounded(
+    client: &mut SidecarClient<Channel>,
+    request: Request,
+    token: Option<&str>,
+) -> Result<Response, flex_odbc_proto::tonic::Status> {
+    tokio::time::timeout(WAIT, call(client, request, token))
+        .await
+        .expect("the call did not answer within WAIT")
 }
 
 // --- tests ----------------------------------------------------------------
@@ -1246,6 +1284,14 @@ fn no_credential_configuration_is_rejected() {
         principal: "sidecar".to_owned(),
         policy: None,
         advertise_cancel: true,
+        max_connections: DEFAULT_MAX_CONNECTIONS,
+        max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,
+        concurrency_limit_per_connection: DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+        tcp_keepalive: DEFAULT_TCP_KEEPALIVE,
+        http2_keepalive_interval: DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+        http2_keepalive_timeout: DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
+        connected_idle_timeout: DEFAULT_CONNECTED_IDLE_TIMEOUT,
+        call_timeout: DEFAULT_CALL_TIMEOUT,
     };
     assert!(matches!(anonymous.validate(), Err(ServerError::Config(_))));
     assert!(
@@ -1270,6 +1316,14 @@ fn no_credential_configuration_is_rejected() {
         principal: "sidecar".to_owned(),
         policy: None,
         advertise_cancel: true,
+        max_connections: DEFAULT_MAX_CONNECTIONS,
+        max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,
+        concurrency_limit_per_connection: DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+        tcp_keepalive: DEFAULT_TCP_KEEPALIVE,
+        http2_keepalive_interval: DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+        http2_keepalive_timeout: DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
+        connected_idle_timeout: DEFAULT_CONNECTED_IDLE_TIMEOUT,
+        call_timeout: DEFAULT_CALL_TIMEOUT,
     };
     let error = config
         .validate()
@@ -1370,6 +1424,14 @@ fn auth_token_debug_and_errors_redact_the_secret() {
         principal: "sidecar".to_owned(),
         policy: None,
         advertise_cancel: true,
+        max_connections: DEFAULT_MAX_CONNECTIONS,
+        max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,
+        concurrency_limit_per_connection: DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+        tcp_keepalive: DEFAULT_TCP_KEEPALIVE,
+        http2_keepalive_interval: DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+        http2_keepalive_timeout: DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
+        connected_idle_timeout: DEFAULT_CONNECTED_IDLE_TIMEOUT,
+        call_timeout: DEFAULT_CALL_TIMEOUT,
     };
     assert!(!format!("{config:?}").contains("s3cret-token"));
     let error = config.validate().expect_err("broken PEM");
@@ -1468,6 +1530,14 @@ fn policy_config(
         principal: principal.to_owned(),
         policy: Some(policy),
         advertise_cancel: true,
+        max_connections: DEFAULT_MAX_CONNECTIONS,
+        max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,
+        concurrency_limit_per_connection: DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+        tcp_keepalive: DEFAULT_TCP_KEEPALIVE,
+        http2_keepalive_interval: DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+        http2_keepalive_timeout: DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
+        connected_idle_timeout: DEFAULT_CONNECTED_IDLE_TIMEOUT,
+        call_timeout: DEFAULT_CALL_TIMEOUT,
     }
 }
 
@@ -1953,6 +2023,770 @@ fn unauthenticated_call_never_reaches_the_policy() {
                 .expect("the authenticated call dispatches");
             assert!(operation(&allowed).success);
             assert_eq!(policy.consultations(), 1);
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+// --- resource bounds ------------------------------------------------------
+
+#[test]
+fn server_config_defaults_are_pinned() {
+    assert_eq!(DEFAULT_MAX_CONNECTIONS, 64);
+    assert_eq!(DEFAULT_MAX_CONCURRENT_STREAMS, 16);
+    assert_eq!(DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION, 8);
+    assert_eq!(DEFAULT_TCP_KEEPALIVE, Duration::from_secs(60));
+    assert_eq!(DEFAULT_HTTP2_KEEPALIVE_INTERVAL, Duration::from_secs(30));
+    assert_eq!(DEFAULT_HTTP2_KEEPALIVE_TIMEOUT, Duration::from_secs(10));
+    assert_eq!(DEFAULT_CONNECTED_IDLE_TIMEOUT, Duration::from_secs(3600));
+    assert_eq!(DEFAULT_CALL_TIMEOUT, Duration::from_secs(300));
+}
+
+#[test]
+fn unsupported_protocol_version_is_rejected_before_dispatch() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::new(&metrics, Mode::Echo),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            for version in [0u32, 2] {
+                let mut request = alloc_env(1);
+                request.protocol_version = version;
+                let error = call_bounded(&mut client, request, Some(TOKEN))
+                    .await
+                    .expect_err("an unsupported protocol version is a protocol error");
+                assert_eq!(error.code(), Code::FailedPrecondition);
+                assert!(
+                    error.message().contains("unsupported protocol_version"),
+                    "unexpected message: {}",
+                    error.message()
+                );
+            }
+            assert_eq!(
+                metrics.calls.load(Ordering::SeqCst),
+                0,
+                "the handler must not run for an unsupported protocol version"
+            );
+
+            let ok = call_bounded(&mut client, alloc_env(2), Some(TOKEN))
+                .await
+                .expect("version 1 dispatches");
+            assert!(operation(&ok).success);
+            assert_eq!(metrics.calls.load(Ordering::SeqCst), 1);
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn repeated_hello_on_the_same_channel_is_rejected() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::new(&metrics, Mode::Echo),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            let first = call_bounded(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("the first hello succeeds");
+            assert!(matches!(first.body, Some(response::Body::Hello(_))));
+
+            let repeated = call_bounded(&mut client, hello(2), Some(TOKEN))
+                .await
+                .expect_err("a repeated hello is rejected");
+            assert_eq!(repeated.code(), Code::FailedPrecondition);
+            assert_eq!(
+                metrics.calls.load(Ordering::SeqCst),
+                1,
+                "the repeated hello must not reach the handler"
+            );
+
+            let later = call_bounded(&mut client, alloc_env(3), Some(TOKEN))
+                .await
+                .expect("the session stays usable");
+            assert!(operation(&later).success);
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn concurrent_hello_burst_runs_at_most_one_hello() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::with_gate(&metrics, Mode::BlockHello, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let first =
+                tokio::spawn(async move { call_bounded(&mut worker, hello(1), Some(TOKEN)).await });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the first hello did not start");
+
+            let second = tokio::time::timeout(WAIT, call(&mut client, hello(2), Some(TOKEN))).await;
+            let calls_while_gated = metrics.calls.load(Ordering::SeqCst);
+            gate.release();
+            let first = first
+                .await
+                .expect("the first hello task")
+                .expect("the first hello succeeds");
+            assert!(matches!(first.body, Some(response::Body::Hello(_))));
+
+            let second = second.expect("a concurrent hello must be rejected promptly");
+            let error = second.expect_err("a concurrent hello must not reach the handler");
+            assert_eq!(error.code(), Code::FailedPrecondition);
+            assert_eq!(calls_while_gated, 1, "at most one hello may run");
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn max_connections_caps_live_sessions() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.max_connections = 1;
+    let bound = bind(cfg, Factory::new(&metrics, Mode::Echo)).expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut first = connect(addr, &pki, false).await;
+            let first_hello = call_bounded(&mut first, hello(1), Some(TOKEN))
+                .await
+                .expect("the first client hello succeeds");
+            assert!(matches!(first_hello.body, Some(response::Body::Hello(_))));
+            wait_live(&bound, 1).await;
+            assert_eq!(metrics.creates.load(Ordering::SeqCst), 1);
+
+            let mut second = connect(addr, &pki, false).await;
+            let refused = call_bounded(&mut second, hello(2), Some(TOKEN))
+                .await
+                .expect_err("a second session over the cap is refused");
+            assert_eq!(refused.code(), Code::ResourceExhausted);
+            assert_eq!(
+                metrics.creates.load(Ordering::SeqCst),
+                1,
+                "create_session must not run over the cap"
+            );
+            assert_eq!(bound.live_connections(), 1);
+
+            drop(first);
+            wait_live(&bound, 0).await;
+
+            let mut third = connect(addr, &pki, false).await;
+            let third_hello = call_bounded(&mut third, hello(3), Some(TOKEN))
+                .await
+                .expect("a new client succeeds after the first closes");
+            assert!(matches!(third_hello.body, Some(response::Body::Hello(_))));
+            wait_live(&bound, 1).await;
+            assert_eq!(metrics.creates.load(Ordering::SeqCst), 2);
+
+            drop(second);
+            drop(third);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn zero_max_connections_is_unlimited() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.max_connections = 0;
+    let bound = bind(cfg, Factory::new(&metrics, Mode::Echo)).expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut first = connect(addr, &pki, false).await;
+            let mut second = connect(addr, &pki, false).await;
+            call_bounded(&mut first, hello(1), Some(TOKEN))
+                .await
+                .expect("first hello");
+            call_bounded(&mut second, hello(2), Some(TOKEN))
+                .await
+                .expect("second hello");
+            wait_live(&bound, 2).await;
+            drop(first);
+            drop(second);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn unauthenticated_call_creates_no_session() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::new(&metrics, Mode::Echo),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            let missing = call_bounded(&mut client, hello(1), None)
+                .await
+                .expect_err("a missing token is unauthenticated");
+            assert_eq!(missing.code(), Code::Unauthenticated);
+            let wrong = call_bounded(&mut client, hello(2), Some("wrong-token"))
+                .await
+                .expect_err("a wrong token is unauthenticated");
+            assert_eq!(wrong.code(), Code::Unauthenticated);
+            assert_eq!(
+                metrics.creates.load(Ordering::SeqCst),
+                0,
+                "no session before authentication"
+            );
+            assert_eq!(bound.live_connections(), 0);
+
+            let ok = call_bounded(&mut client, hello(3), Some(TOKEN))
+                .await
+                .expect("the authenticated hello creates the session");
+            assert!(matches!(ok.body, Some(response::Body::Hello(_))));
+            wait_live(&bound, 1).await;
+            assert_eq!(metrics.creates.load(Ordering::SeqCst), 1);
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn failed_tls_handshake_creates_no_session() {
+    let pki = TestPki::generate().with_mutual_tls();
+    let metrics = Arc::new(Metrics::default());
+    let bound = bind(
+        config(&pki, None, Duration::ZERO),
+        Factory::new(&metrics, Mode::Echo),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            match try_connect(addr, &pki, false).await {
+                Err(_) => {}
+                Ok(mut client) => {
+                    let result = tokio::time::timeout(
+                        WAIT,
+                        client.call(flex_odbc_proto::tonic::Request::new(hello(1))),
+                    )
+                    .await;
+                    if let Ok(Ok(_)) = result {
+                        panic!("a client without a certificate must not dispatch");
+                    }
+                }
+            }
+            assert_eq!(
+                metrics.creates.load(Ordering::SeqCst),
+                0,
+                "a failed TLS handshake creates no session"
+            );
+            assert_eq!(bound.live_connections(), 0);
+
+            let mut client = connect(addr, &pki, true).await;
+            call_bounded(&mut client, hello(2), None)
+                .await
+                .expect("the minted client certificate dispatches");
+            wait_live(&bound, 1).await;
+            assert_eq!(metrics.creates.load(Ordering::SeqCst), 1);
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+fn run_concurrency_limit_case(pki: &TestPki, cfg: ServerConfig) {
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let bound = bind(
+        cfg,
+        Factory::with_gate(&metrics, Mode::BlockOperations, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, pki, false).await;
+            call_bounded(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+            // Count only the data calls below; hello already reached the handler.
+            metrics.calls.store(0, Ordering::SeqCst);
+
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let first = tokio::spawn(async move {
+                call_bounded(&mut worker, prepare_request(2, 1, 1), Some(TOKEN)).await
+            });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the first call did not start");
+
+            let mut second_client = client.clone();
+            let second = tokio::spawn(async move {
+                call_bounded(&mut second_client, prepare_request(3, 1, 1), Some(TOKEN)).await
+            });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let finished_early = second.is_finished();
+            let calls_while_gated = metrics.calls.load(Ordering::SeqCst);
+            gate.release();
+
+            let first = first
+                .await
+                .expect("the first call task")
+                .expect("the first call answers");
+            assert!(operation(&first).success);
+            let second = tokio::time::timeout(WAIT, second)
+                .await
+                .expect("the second call completes after the first")
+                .expect("the second call task");
+            assert_eq!(
+                calls_while_gated, 1,
+                "the second call must not reach the handler while the first is in flight"
+            );
+            if finished_early {
+                let status = second.expect_err("a transport refusal is a gRPC status");
+                assert_eq!(status.code(), Code::ResourceExhausted);
+            } else {
+                let response = second.expect("the queued second call answers");
+                assert!(
+                    operation(&response).success,
+                    "the queued second call runs after the first completes"
+                );
+                assert_eq!(metrics.calls.load(Ordering::SeqCst), 2);
+            }
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn concurrency_limit_per_connection_serializes_calls() {
+    let pki = TestPki::generate();
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.concurrency_limit_per_connection = 1;
+    run_concurrency_limit_case(&pki, cfg);
+}
+
+#[test]
+fn max_concurrent_streams_serializes_calls() {
+    let pki = TestPki::generate();
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.max_concurrent_streams = 1;
+    run_concurrency_limit_case(&pki, cfg);
+}
+
+#[test]
+fn keepalive_settings_are_accepted() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.tcp_keepalive = Duration::ZERO;
+    cfg.http2_keepalive_interval = Duration::ZERO;
+    cfg.http2_keepalive_timeout = Duration::ZERO;
+    let bound = bind(cfg, Factory::new(&metrics, Mode::Echo)).expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            let reply = call_bounded(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+            assert!(matches!(reply.body, Some(response::Body::Hello(_))));
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn connected_session_is_reaped_after_the_connected_idle_timeout() {
+    let cap = Duration::from_millis(100);
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.connected_idle_timeout = cap;
+    let bound = bind(cfg, Factory::new(&metrics, Mode::Echo)).expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call_bounded(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+            call_bounded(&mut client, alloc_connect(2), Some(TOKEN))
+                .await
+                .expect("alloc_connect");
+            call_bounded(&mut client, connect_request(3, 1, "csv"), Some(TOKEN))
+                .await
+                .expect("connect");
+            wait_live(&bound, 1).await;
+
+            wait_live(&bound, 0).await;
+        });
+    });
+    assert_eq!(metrics.closes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn connected_session_activity_resets_the_connected_idle_timer() {
+    let cap = Duration::from_millis(200);
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.connected_idle_timeout = cap;
+    let bound = bind(cfg, Factory::new(&metrics, Mode::Echo)).expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call_bounded(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+            call_bounded(&mut client, alloc_connect(2), Some(TOKEN))
+                .await
+                .expect("alloc_connect");
+            call_bounded(&mut client, connect_request(3, 1, "csv"), Some(TOKEN))
+                .await
+                .expect("connect");
+            wait_live(&bound, 1).await;
+
+            tokio::time::sleep(cap / 2).await;
+            call_bounded(&mut client, get_info_request(4, 1), Some(TOKEN))
+                .await
+                .expect("activity");
+            tokio::time::sleep(cap / 2).await;
+            assert_eq!(
+                bound.live_connections(),
+                1,
+                "activity resets the connected idle timer"
+            );
+            assert_eq!(metrics.closes.load(Ordering::SeqCst), 0);
+
+            wait_live(&bound, 0).await;
+        });
+    });
+    assert_eq!(metrics.closes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn connected_session_is_not_reaped_while_a_call_is_in_flight() {
+    let cap = Duration::from_millis(100);
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.connected_idle_timeout = cap;
+    let bound = bind(cfg, Factory::with_gate(&metrics, Mode::BlockGetInfo, &gate)).expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call_bounded(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+            call_bounded(&mut client, alloc_connect(2), Some(TOKEN))
+                .await
+                .expect("alloc_connect");
+            call_bounded(&mut client, connect_request(3, 1, "csv"), Some(TOKEN))
+                .await
+                .expect("connect");
+            wait_live(&bound, 1).await;
+
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let task = tokio::spawn(async move {
+                call_bounded(&mut worker, get_info_request(4, 1), Some(TOKEN)).await
+            });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the handler did not start");
+
+            tokio::time::sleep(cap * 3).await;
+            let live_while_gated = bound.live_connections();
+            let closes_while_gated = metrics.closes.load(Ordering::SeqCst);
+
+            gate.release();
+            task.await
+                .expect("the in-flight task")
+                .expect("the in-flight call");
+            assert_eq!(live_while_gated, 1, "an in-flight call must not be reaped");
+            assert_eq!(closes_while_gated, 0);
+            wait_live(&bound, 0).await;
+        });
+    });
+    assert_eq!(metrics.closes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn closing_slot_rejects_new_calls_and_dispatch() {
+    let metrics = Arc::new(Metrics::default());
+    let slot = Arc::new(SessionSlot::new(Box::new(TestSession {
+        id: 1,
+        metrics: Arc::clone(&metrics),
+        mode: Mode::Echo,
+        gate: Gate::new(),
+        panicked: false,
+        pending_token: None,
+        connected: 0,
+    })));
+
+    // Age the slot past a 1 ms idle limit so the reaper can claim it. The
+    // bounded sleep only advances the activity timestamp.
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(
+        slot.begin_idle_close(Duration::from_millis(1), Duration::ZERO),
+        "the idle reaper claims the idle slot"
+    );
+    assert!(
+        matches!(slot.begin_call(1, true), Err(BeginCallError::Closing)),
+        "a call after the idle-close claim is rejected as closing"
+    );
+    assert!(
+        matches!(slot.ensure_session(), Err(EnsureSessionError::Closed)),
+        "a lazy session is not created on a closing slot"
+    );
+
+    let config = Arc::new(ServerConfig {
+        bind: "127.0.0.1:0".parse().expect("loopback address"),
+        tls: TlsIdentity {
+            cert_pem: Vec::new(),
+            key_pem: Vec::new(),
+            client_ca_pem: None,
+        },
+        token: None,
+        idle_timeout: Duration::ZERO,
+        principal: "test".to_owned(),
+        policy: None,
+        advertise_cancel: false,
+        max_connections: 0,
+        max_concurrent_streams: 0,
+        concurrency_limit_per_connection: 0,
+        tcp_keepalive: Duration::ZERO,
+        http2_keepalive_interval: Duration::ZERO,
+        http2_keepalive_timeout: Duration::ZERO,
+        connected_idle_timeout: Duration::ZERO,
+        call_timeout: Duration::ZERO,
+    });
+    let service = SidecarService::new(Arc::clone(&slot), config);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the test runtime");
+    let status = runtime.block_on(async {
+        tokio::time::timeout(WAIT, service.call(TonicRequest::new(hello(1))))
+            .await
+            .expect("dispatch on a closing slot answers within WAIT")
+            .expect_err("dispatch on a closing slot is rejected")
+    });
+    assert_eq!(status.code(), Code::FailedPrecondition);
+    assert_eq!(status.message(), "the sidecar session is closed");
+    assert_eq!(
+        metrics.calls.load(Ordering::SeqCst),
+        0,
+        "the handler never runs on a closing slot"
+    );
+}
+
+#[test]
+fn server_call_deadline_answers_hyt00_and_keeps_the_slot_busy() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.call_timeout = Duration::from_millis(100);
+    let bound = bind(
+        cfg,
+        Factory::with_gate(&metrics, Mode::BlockOperations, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call_bounded(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let first = tokio::spawn(async move {
+                call_bounded(&mut worker, prepare_request(2, 1, 1), Some(TOKEN)).await
+            });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the handler did not start");
+
+            let first = tokio::time::timeout(Duration::from_millis(800), first).await;
+
+            let second = tokio::time::timeout(
+                WAIT,
+                call(&mut client, prepare_request(3, 1, 1), Some(TOKEN)),
+            )
+            .await;
+            gate.release();
+            let first = first
+                .expect("the server deadline did not answer within 800 ms")
+                .expect("the first call task")
+                .expect("the first call answers");
+            let second = second
+                .expect("a second data request must answer while the handler runs")
+                .expect("the second data request answers");
+            let first_operation = operation(&first);
+            assert!(!first_operation.success);
+            assert_eq!(first_operation.sql_state, "HYT00");
+            assert_eq!(operation(&second).sql_state, "HY010");
+
+            let later = tokio::time::timeout(WAIT, async {
+                let mut request_id = 4;
+                loop {
+                    let reply = call(&mut client, alloc_env(request_id), Some(TOKEN))
+                        .await
+                        .expect("alloc_env answers");
+                    if operation(&reply).success {
+                        break reply;
+                    }
+                    request_id += 1;
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the session stays usable");
+            assert!(operation(&later).success);
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn server_call_deadline_wins_over_a_longer_grpc_timeout() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.call_timeout = Duration::from_millis(100);
+    let bound = bind(
+        cfg,
+        Factory::with_gate(&metrics, Mode::BlockOperations, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call_bounded(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let first = tokio::spawn(async move {
+                call_with_grpc_timeout(&mut worker, prepare_request(2, 1, 1), Some(TOKEN), "10S")
+                    .await
+            });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the handler did not start");
+
+            let first = tokio::time::timeout(Duration::from_millis(800), first).await;
+            gate.release();
+            let first = first
+                .expect("the server deadline did not win over the longer grpc-timeout")
+                .expect("the first call task")
+                .expect("the first call answers");
+            assert_eq!(operation(&first).sql_state, "HYT00");
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn zero_call_timeout_disables_the_server_deadline() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
+    cfg.call_timeout = Duration::ZERO;
+    let bound = bind(
+        cfg,
+        Factory::with_gate(&metrics, Mode::BlockOperations, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call_bounded(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let first = tokio::spawn(async move {
+                call_bounded(&mut worker, prepare_request(2, 1, 1), Some(TOKEN)).await
+            });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the handler did not start");
+
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let finished_early = first.is_finished();
+            gate.release();
+            let first = first
+                .await
+                .expect("the first call task")
+                .expect("the first call answers");
+            assert!(
+                !finished_early,
+                "a zero call timeout disables the server deadline"
+            );
+            assert!(operation(&first).success);
 
             drop(client);
             wait_live(&bound, 0).await;

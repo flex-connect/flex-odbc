@@ -118,13 +118,17 @@ frees its local handle. `SQLDisconnect` posts `01002` with
 `SQL_ATTR_CONNECTION_TIMEOUT` expiry stays `HYT01` and leaves the connection
 active.
 
-The server side creates one application session per accepted channel. There is
-no pooling and no session reuse across channels. The session ends exactly
-once, on whichever event arrives first:
+The server side creates one application session per accepted channel, lazily
+on the first authorized call after TLS and authentication (not on TCP accept).
+There is no pooling and no session reuse across channels. `max_connections`
+(default 64, `0` unlimited) caps live authenticated sessions; a call over the
+cap is refused with `ResourceExhausted` before the session factory runs. The
+session ends exactly once, on whichever event arrives first:
 
 - the reply to a routed `free_env` (the handler marks the reply to close);
 - the channel closing for any reason;
 - the idle policy closing a quiet channel;
+- the connected-session hard cap closing a connected session;
 - server shutdown.
 
 The Rust server SDK (`SessionHandler::close`), the C# server
@@ -133,7 +137,11 @@ run that cleanup exactly once. Load per-channel state in the session factory,
 not in process-global mutable state, so a closed channel releases it.
 
 The idle close defaults to 300 seconds without activity and never fires while
-a call is in flight. Setting the idle timeout to zero disables it.
+a call is in flight. Setting the idle timeout to zero disables it. A connected
+session is also closed after `connected_idle_timeout` (default 3600 seconds,
+`0` disables it) without activity; any call resets the timer, and the cap
+never fires while a call is in flight. The Rust server SDK's `ServerConfig`
+carries both timeouts.
 
 The host applies a matching policy from its side. Outside launch mode,
 `TransportIdleTimeoutMs` is a driver-key `REG_SZ` decimal millisecond count read
@@ -175,6 +183,10 @@ Rules every sidecar must honor:
   `protocol_version`. A mismatch, or a reply with no body, is an envelope-level
   protocol failure: the host reports `08S01` and shuts the session down.
 - Set `protocol_version` to 1. The host rejects another version with `08S01`.
+  The Rust server SDK rejects a request whose `protocol_version` is not 1 with
+  `FailedPrecondition("unsupported protocol_version")` before dispatch, and
+  accepts at most one `hello` per channel: a repeated or concurrent `hello`
+  returns `FailedPrecondition` and never reaches the handler.
 - Send exactly one reply per call. The generated service enforces one
   response. A well-formed envelope that carries an unrelated `oneof` body is a
   reply-shape error (`HY000`), not a transport failure.
@@ -190,6 +202,17 @@ Rules every sidecar must honor:
   under a supervisor.
 - Do not put secrets in `error_message`. The host never logs a token, key
   bytes, or PEM contents, and a sidecar should follow the same rule.
+
+The Rust server SDK applies resource bounds to the tonic `Server::builder()`:
+`max_concurrent_streams` (default 16), `concurrency_limit_per_connection`
+(default 8), `http2_keepalive_interval` (default 30 s), and
+`http2_keepalive_timeout` (default 10 s), and sets TCP keepalive on each
+accepted socket (`tcp_keepalive`, default 60 s). A zero value disables
+`max_concurrent_streams`, `concurrency_limit_per_connection`,
+`http2_keepalive_interval`, or `tcp_keepalive`. A zero
+`http2_keepalive_timeout` leaves tonic's 20-second default, which takes effect
+only while `http2_keepalive_interval` is enabled. The TLS configuration and
+`ServerConfig` are built once and shared across connections.
 
 The client imposes an internal one-second connect timeout so an unreachable
 endpoint fails fast. That internal bound is not an ODBC session deadline.
@@ -803,6 +826,16 @@ and the diagnostic names the configured backstop period. The backstop is a
 transport setting, not an ODBC attribute, so it does not change what `0` means
 to the application. Keepalive detects a dead peer; the backstop bounds a peer
 that stays connected but never answers.
+
+The Rust server SDK also bounds each call with `call_timeout` (default 300
+seconds, `0` disables it), the only source of the server's per-call deadline.
+The server does not parse the incoming `grpc-timeout` metadata value; tonic's
+`GrpcTimeout` layer keeps enforcing that header unchanged. On expiry of
+`call_timeout` the server trips the call's `CancelToken` and answers with the
+normal envelope error reply carrying `HYT00` (not a gRPC `DeadlineExceeded`
+status); the data slot stays busy until the handler returns, so a second data
+call gets `HY010` until then. A zero `call_timeout` leaves the call unbounded.
+
 `SQLDisconnect` tears the connection down locally and treats the `disconnect`
 notice as notification-only: a transport or sidecar failure posts `01002` with
 `SQL_SUCCESS_WITH_INFO` (the disconnect still succeeded locally), while a
@@ -1139,10 +1172,13 @@ The Rust sample is the reference implementation:
   `src/view/` builds responses.
 
 The `flex-odbc-server` surface is `ServerConfig` (bind address, `TlsIdentity`,
-optional `AuthToken`, idle timeout), `TlsIdentity` (certificate chain,
-unencrypted key, optional client CA), `AuthToken`, `SessionFactory` and
-`SessionHandler` (per-channel application state, `SessionReply`, and the
-cloneable `CancelToken`), `bind`, `BoundServer`, and `serve_blocking`.
+optional `AuthToken`, idle timeout, `connected_idle_timeout`, `call_timeout`,
+`max_connections`, `max_concurrent_streams`,
+`concurrency_limit_per_connection`, and the TCP/HTTP2 keepalive settings),
+`TlsIdentity` (certificate chain, unencrypted key, optional client CA),
+`AuthToken`, `SessionFactory` and `SessionHandler` (per-channel application
+state, `SessionReply`, and the cloneable `CancelToken`), `bind`, `BoundServer`,
+and `serve_blocking`.
 `SessionHandler::call(request, token)` is the single required method: a handler
 that ignores cancellation ignores the token, and a handler that scans rows
 clones the token into its work and checks `CancelToken::is_cancelled` between

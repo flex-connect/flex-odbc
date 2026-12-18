@@ -8633,8 +8633,11 @@ mod grpc_mode {
     use std::time::Duration;
 
     use flex_odbc_server::{
-        AuthToken, CancelToken, DEFAULT_IDLE_TIMEOUT, ServerConfig, SessionFactory, SessionHandler,
-        SessionReply, TlsIdentity,
+        AuthToken, CancelToken, DEFAULT_CALL_TIMEOUT, DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+        DEFAULT_CONNECTED_IDLE_TIMEOUT, DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+        DEFAULT_HTTP2_KEEPALIVE_TIMEOUT, DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_CONCURRENT_STREAMS,
+        DEFAULT_MAX_CONNECTIONS, DEFAULT_TCP_KEEPALIVE, ServerConfig, SessionFactory,
+        SessionHandler, SessionReply, TlsIdentity,
     };
 
     use super::{
@@ -8745,6 +8748,15 @@ mod grpc_mode {
             }
         };
 
+        let call_timeout = match env_var("MOCK_SIDECAR_CALL_TIMEOUT_MS") {
+            Some(value) => match value.parse::<u64>() {
+                Ok(millis) => Duration::from_millis(millis),
+                Err(error) => {
+                    usage_error(&format!("MOCK_SIDECAR_CALL_TIMEOUT_MS {value:?}: {error}"))
+                }
+            },
+            None => DEFAULT_CALL_TIMEOUT,
+        };
         let config = ServerConfig {
             bind: options.bind,
             tls,
@@ -8753,6 +8765,14 @@ mod grpc_mode {
             principal: "sidecar".to_owned(),
             policy: None,
             advertise_cancel: !env_flag("MOCK_SIDECAR_WITHHOLD_CANCEL"),
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,
+            concurrency_limit_per_connection: DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+            tcp_keepalive: DEFAULT_TCP_KEEPALIVE,
+            http2_keepalive_interval: DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+            http2_keepalive_timeout: DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
+            connected_idle_timeout: DEFAULT_CONNECTED_IDLE_TIMEOUT,
+            call_timeout,
         };
         let bound = match flex_odbc_server::bind(
             config,

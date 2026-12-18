@@ -176,3 +176,21 @@ pub(crate) async fn call(
         .await
         .map(|response| response.into_inner())
 }
+
+/// Like [`call`], with an incoming `grpc-timeout` metadata value.
+pub(crate) async fn call_with_grpc_timeout(
+    client: &mut SidecarClient<Channel>,
+    request: Request,
+    token: Option<&str>,
+    timeout: &str,
+) -> Result<Response, flex_odbc_proto::tonic::Status> {
+    let mut tonic_request = authorized(TonicRequest::new(request), token);
+    tonic_request.metadata_mut().insert(
+        "grpc-timeout",
+        timeout.parse().expect("an ASCII grpc-timeout value"),
+    );
+    client
+        .call(tonic_request)
+        .await
+        .map(|response| response.into_inner())
+}
