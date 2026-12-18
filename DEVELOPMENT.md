@@ -530,14 +530,14 @@ validation and the skip/fail SQLSTATE classification are ordinary `cargo test
 --workspace` cases, and a real connect is never attempted there.
 
 Unit tests by file: `config.rs` (77), `odbc/convert/` (253),
-`setup_engine/` (200: dsn 32, dialog 65, registry 35, schema 13, provider 8, engine 27, enumerate 20),
+`setup_engine/` (202: dsn 32, dialog 67, registry 35, schema 13, provider 8, engine 27, enumerate 20),
 `odbc/attributes.rs` (25), `odbc/descriptor.rs` (85), `odbc/diag.rs` (16),
 `odbc/functions.rs` (8), `odbc/info.rs` (20), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (7), `odbc/ffi/` (125: allocation 8, cancel 11, common 2,
 connection 11, diagnostics 8, env 28, statement 22, strings 33, test_trust 2),
 `odbc/handles/` (48: channel 5, connection 1, env 5, registry 13, statement 24),
 `odbc/result_set.rs` (61), `platform.rs` (26), `sidecar.rs` (33),
-`session.rs` (21). The `dialog.rs` count includes 18 headless Win32 tests
+`session.rs` (21). The `dialog.rs` count includes 20 headless Win32 tests
 (`win32::tests`) that never show a window: panic containment, `WM_QUIT`,
 per-module class registration, and loop-body unwinds.
 The `flex-odbc-setup` crate adds 9: `attributes.rs` 5, `scope.rs` 4.
