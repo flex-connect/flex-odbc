@@ -72,7 +72,7 @@ jobs:
               case "$path" in
                 docs/*) ;;
                 # Tooling and configuration are code even when they hold markdown.
-                .claude/* | config/* | scripts/* | .github/*)
+                .claude/* | CLAUDE.md | config/* | scripts/* | .github/*)
                   docs_only=false
                   break
                   ;;
@@ -340,6 +340,18 @@ jobs:
         shell: pwsh
         run: |
           .\scripts\check-agent-docs.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Secret scan
+        shell: pwsh
+        run: |
+          .\scripts\check-secrets.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Rust line budget
+        shell: pwsh
+        run: |
+          .\scripts\check-rs-line-budget.ps1 -BaselineRef origin/main
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   client-simulator:

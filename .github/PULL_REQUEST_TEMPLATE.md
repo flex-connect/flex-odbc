@@ -4,7 +4,7 @@
 
 ## Checklist
 
-- [ ] One ODBC function per branch and PR.
+- [ ] One ODBC function per branch and PR (D18); an intake batch may bundle at most 5 functions in one PR, with one commit pair and one reviewer pass per function.
 - [ ] The fixture commit (scenarios, captured JSON, spec) precedes the implementation commit and is frozen once coding starts.
 - [ ] `.\scripts\gate.ps1` is green.
 - [ ] Review findings are resolved or explicitly deferred in `docs/deferred.md`.
