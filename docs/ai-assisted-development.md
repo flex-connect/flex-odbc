@@ -68,9 +68,12 @@ recover a blocked task (where it may spawn `task-triage` or `task-coder`) or
 follow up a submitted PR (where it spawns `task-pr-watcher`). For an ADR task
 it also runs the ADR grill, spawning up to three read-only `adr-griller`
 children in parallel, one per lens.
-Conflict repair is a delivery mode of `task-coder`, not a separate role. The
-runner performs every push, PR, and merge, so no model ever delivers its own
-work.
+Conflict repair is a delivery mode of `task-coder`, not a separate role. Under
+the task queue, the runner performs every push, PR, and merge, so no model ever
+delivers its own work. Outside the queue, the agent that opened the PR opens it
+and watches its checks; it does not merge. A human merges PRs that touch
+CODEOWNERS paths; the runner still auto-merges everything else (queued tasks
+not touching CODEOWNERS paths).
 
 | Role | Responsibility | May it edit implementation? |
 |---|---|---|
@@ -143,7 +146,7 @@ Rules:
 
 Status: the operator created the three presets and mapped the aliases; the
 agents are wired to them. The six-ledger benchmark is still pending
-(`docs/deferred.md`).
+(`docs/deferred/open.md`).
 
 ## 4. The pipeline
 
@@ -182,7 +185,11 @@ The last two steps matter. The architect finishes implementation at
 `reviewed`, and the runner delivers. After the PR is opened, the runner hands
 the PR number back to the architect, which spawns `task-pr-watcher` and
 returns a verdict. The runner re-verifies every check and performs the merge.
-A model never pushes, merges, or approves its own work.
+Under the task queue, a model never pushes, merges, or approves its own work.
+
+Outside the queue, the agent that opened the PR opens it and watches its checks;
+it does not merge. A human merges PRs that touch CODEOWNERS paths; the runner
+still auto-merges everything else (queued tasks not touching CODEOWNERS paths).
 
 ![Agent pipeline: human → queue → runner → model agents → CI](assets/agent-pipeline.svg)
 
@@ -194,21 +201,34 @@ group, the architect spawns every peer, and the tester ↔ coder and
 coder ↔ reviewer exchanges are drawn directly because they are the tightest
 loops. The runner submits the PR and then starts the architect again with the
 PR number; the architect watches through `task-pr-watcher` and returns a
-verdict, and the runner executes the merge. No model pushes or merges.
+verdict, and the runner executes the merge. Under the task queue, no model
+pushes or merges. Outside the queue, the agent that opened the PR opens it and
+watches its checks; it does not merge. A human merges PRs that touch CODEOWNERS
+paths; the runner still auto-merges everything else (queued tasks not touching
+CODEOWNERS paths).
 
 The runner is the only **automated** actor that pushes, opens or merges a PR,
 or mutates `tasks.json`; the human operator is the other authority and may do
-any of these deliberately. Agents act only inside the lane worktree and only
-within the brief the runner gives them. The runner brief is the operational
-contract: where it overrides an agent file's role text (for example, allowing
-the architect to apply a minimal repair), the brief wins.
+any of these deliberately. Outside the queue, the agent that opened the PR
+opens it and watches its checks; it does not merge. A human merges PRs that
+touch CODEOWNERS paths; the runner still auto-merges everything else (queued
+tasks not touching CODEOWNERS paths). Agents act only inside the lane worktree
+and only within the brief the runner gives them. The runner brief is the
+operational contract: where it overrides an agent file's role text (for example,
+allowing the architect to apply a minimal repair), the brief wins.
+
+**Sample follow-up split.** The coder lands the host, mock, and tests in the
+function PR; the Rust sample stays in the function PR. The runner queues
+per-sample follow-up tasks `sample-csharp-<fn>` and `sample-java-<fn>` that
+depend on the function task, so the C# and Java samples follow without widening
+the function PR.
 
 ### 4.1 Boundaries and permissions
 
 | Actor | May write | May run | Push / PR / merge | Queue mutation | Explicitly denied |
 |---|---|---|---|---|---|
 | Human operator | Anything, including `.claude/**`, settings, and policy | Anything | Yes | All `queue-control` commands | Nothing except changing a documented invariant without an ADR |
-| Runner | No code edits | `git`, `gh`, the gate, the test tiers | **Yes — the only actor** | **Yes — the only actor** | Editing task code or bypassing the gate |
+| Runner | No code edits | `git`, `gh`, the gate, the test tiers | **Yes — the only actor under the task queue** | **Yes — the only actor** | Editing task code or bypassing the gate |
 | `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`task-triage`/`task-pr-watcher`, and (for an ADR task) `adr-griller` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**`; direct repair outside `scripts/`, `docs/`, and configuration (`sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`) |
 | `task-triage` | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `scripts/` outside the task's declared `touches`, and driver, mock, or sample code (mechanical/tooling diagnosis only) |
 | `task-coder` (delivery repair) | Replay commits; at most one fix commit on top | Cherry-pick, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
@@ -279,7 +299,7 @@ The tester's output is the contract:
 Tests read the JSON baselines, never the generated CSV views. Nobody
 hand-edits a baseline to make a test pass; a wrong expectation is fixed by
 changing a scenario and re-capturing. If a capture contradicts the reference,
-the deviation is recorded in `docs/deferred.md` and may appear as an explicit
+the deviation is recorded in `docs/deferred/open.md` and may appear as an explicit
 `PENDING_REPLAY` entry, but it never silently becomes the host expectation.
 
 Once implementation starts, the fixture is frozen unless a real defect
@@ -458,11 +478,15 @@ iteration are documented in `CLAUDE.md`.
 The repository is public and the workflow has to be safe by construction.
 
 - **`main` is protected.** Every change goes through a feature branch and a
-  pull request. One function per branch and PR. Direct pushes to `main` are
-  forbidden even when an agent asks.
+  pull request. One function per branch and PR; an intake batch may bundle at
+  most 5 functions in one PR, with one commit pair and one reviewer pass per
+  function. Direct pushes to `main` are forbidden even when an agent asks.
 - **The merge condition is explicit.** The runner merges only after the task
   reaches `stage: reviewed`, the gate is green, and the review findings are
-  resolved or explicitly deferred. The model never merges its own work.
+  resolved or explicitly deferred. Outside the queue, the agent that opened the
+  PR opens it and watches its checks; it does not merge. A human merges PRs that
+  touch CODEOWNERS paths; the runner still auto-merges everything else (queued
+  tasks not touching CODEOWNERS paths).
 - **Permissions are an allowlist.** A `claude -p` process may use only the
   tools allowed in `.claude/settings.local.json`: `Agent`, `Skill`,
   repo-scoped `Write`/`Edit`, `git add`/`commit`/`checkout`/`fetch`/`pull`, and
@@ -471,7 +495,10 @@ The repository is public and the workflow has to be safe by construction.
   commands, `git reset`, branch rewrites, worktrees, and queue mutations from
   `task-triage` or the coder's delivery repair, is denied. The runner, in the
   user shell, is the only process that pushes, opens or merges a PR, or mutates
-  the queue.
+  the queue. Outside the queue, the agent that opened the PR opens it and
+  watches its checks; it does not merge. A human merges PRs that touch
+  CODEOWNERS paths; the runner still auto-merges everything else (queued tasks
+  not touching CODEOWNERS paths).
 - **The runner is the gate authority.** A triage `fix` or a combined
   replay-plus-fix is not trusted on the child's word: the runner validates the
   commit, tree, paths, ancestry, and worktree, then runs the path-scoped gate on
@@ -485,13 +512,16 @@ The repository is public and the workflow has to be safe by construction.
 - **A denied action is not laundered.** If one agent is denied an operation,
   it comes back to me as a question. It is never forwarded to another agent or
   another session to perform on its behalf.
-- **Public-repository hygiene.** DSNs, connection strings, captured baselines,
-  and secrets stay local. They are never printed, committed, or uploaded, and
-  they are not placed in prompts.
-- **Path-scoped rules.** `.claude/rules/odbc-behavior.md` and
-  `.claude/rules/wire-protocol.md` load automatically when a matching file is
-  read, so the per-function SQLSTATE rules travel with the code instead of
-  being restated in a prompt.
+- **Public-repository hygiene.** Sanitized baselines in
+  `test-data/expected/*.json` and scenario sources in
+  `tools/sqlserver-baseline/Scenarios/` are committed. Raw captures, DSNs,
+  connection strings, `.env`, and `SQL.LOG` files stay local; they are never
+  printed, committed, or uploaded, and they are not placed in prompts.
+- **Path-scoped rules.** The path-scoped `.claude/rules/odbc-*.md`, the config
+  rule (operator-applied draft in `docs/agent-changes/rules-split.md`), and
+  `.claude/rules/wire-protocol.md` files load automatically when a matching
+  file is read, so the per-function SQLSTATE rules travel with the code instead
+  of being restated in a prompt.
 
 ## 9. Failure handling
 
@@ -530,7 +560,7 @@ action:
 | `retry` | Reset to `pending`, attempts zero, replay the delivery. | 2 per task; refused on an identical failure at an unchanged tip |
 | `repair` | Route to the architect repair brief (`pending` at stage `implemented`, one trailing `architect-repair` event); the same transition serves a PR follow-up `repair` after its mechanical check wait. | One per distinct fingerprint, hard cap 3; same fingerprint refused |
 | `tooling` | Queue one `fix/` task for the runner or its helpers; the original stays blocked until that fix merges. | 1 per task |
-| `skip` / `defer` / `escalate` | Keep the task blocked. `defer` prints a ready-to-paste `docs/deferred.md` entry; `escalate` records an operator note and the lane continues. | n/a |
+| `skip` / `defer` / `escalate` | Keep the task blocked. `defer` prints a ready-to-paste `docs/deferred/open.md` entry; `escalate` records an operator note and the lane continues. | n/a |
 
 An operator block (`operator block:`) is never triaged; only `-Unblock`
 returns it to the queue. A `.claude/` task is an operator block by design.
@@ -587,11 +617,16 @@ in the cumulative ledger [docs/workflow/agreed-findings.md](./workflow/agreed-fi
 
 ### 10.1 Invariants
 
-1. The runner is the only actor that pushes, opens or merges a PR, or mutates
-   `tasks.json`.
+1. Under the task queue, the runner is the only actor that pushes, opens or
+   merges a PR, or mutates `tasks.json`. Outside the queue, the agent that
+   opened the PR opens it and watches its checks; it does not merge. A human
+   merges PRs that touch CODEOWNERS paths; the runner still auto-merges
+   everything else (queued tasks not touching CODEOWNERS paths).
 2. Models stop at `reviewed`; delivery is mechanical and happens in the user
    shell.
-3. One task, one branch (`feat/` or `fix/`), one PR.
+3. One task, one branch (`feat/` or `fix/`), one PR; an intake batch may bundle
+   at most 5 functions in one PR, with one commit pair and one reviewer pass per
+   function.
 4. Specs, baselines, and expectations are never edited to make a test pass. A
    changed fixture is a new fixture commit.
 5. `.claude/**` is operator-only. A `.claude/` task is rejected at intake and
@@ -648,7 +683,10 @@ Run these before merging a workflow change; all must exit 0.
 ### 10.4 Change checklist
 
 - [ ] Change the runner/control code; keep the runner the sole queue mutator
-      and the only push/PR/merge actor.
+      and the only push/PR/merge actor under the task queue; outside the queue
+      the agent that opened the PR opens it and watches its checks and does not
+      merge; a human merges PRs that touch CODEOWNERS paths; the runner still
+      auto-merges everything else (queued tasks not touching CODEOWNERS paths).
 - [ ] Add or update a self-test for the new behavior, including a negative case.
 - [ ] Update `docs/queue-lanes.md`, `docs/queue-progress.md`, the agent file
       and runner brief if a role's write scope changed, and this guide's
@@ -663,7 +701,7 @@ Run these before merging a workflow change; all must exit 0.
 
 Treat any of these as a bug, not a workaround opportunity:
 
-- a model pushes, opens a PR, or merges;
+- under the task queue, a model pushes, opens a PR, or merges;
 - a queue write happens outside `queue-control` or the runner;
 - a task id contains `/`;
 - a baseline or expectation is edited to make a test pass;
@@ -719,7 +757,7 @@ done.
    decides; the capture fills the gaps.
 8. If you change behavior, update the current-facing docs. History belongs in
    the ADR and git, not in a code comment.
-9. If a finding is real but out of scope, record it in `docs/deferred.md`.
+9. If a finding is real but out of scope, record it in `docs/deferred/open.md`.
    Do not widen a PR to absorb it.
 10. If an agent is denied an action, ask. Do not route it around the permission
     boundary.
@@ -757,16 +795,94 @@ Rust or a test. It is the system around the model:
   code pass.
 - **Separated judgment from execution**: the model stops at `reviewed`; humans
   own ADRs, invariants, and trade-offs; the runner owns push, PR, checks, and
-  merge.
+  merge under the task queue; outside the queue the agent that opened the PR
+  opens it and watches its checks and does not merge; a human merges PRs that
+  touch CODEOWNERS paths; the runner still auto-merges everything else (queued
+  tasks not touching CODEOWNERS paths).
 - **Engineered for failure**: context resets are expected, every stage is
   checkpointed, a stale claim is reclaimed, a blocked task never stalls the
   queue, and each failure leaves a log and a queue event behind.
 - **Kept the trust boundary explicit** in a public repository: allowlisted
-  agent permissions, no self-merge, no hand-edited baselines or queue state,
-  no credential or captured-data leakage, and no permission laundering between
-  agents.
+  agent permissions, no self-merge under the task queue; outside the queue the
+  agent that opened the PR opens it and watches its checks and does not merge; a
+  human merges PRs that touch CODEOWNERS paths; the runner still auto-merges
+  everything else (queued tasks not touching CODEOWNERS paths), no hand-edited
+  baselines or queue state, no credential or captured-data leakage, and no
+  permission laundering between agents.
 - **Documented the operating model** in `CLAUDE.md`, eighteen ADRs, path-scoped
   rules, eight project skills, and this guide, so the workflow is reproducible
   by someone other than its author.
 
 *Last updated: 2026-12-15.*
+
+## 14. Repository map
+
+See `DEVELOPMENT.md` for the tree. `tools/client-simulator/` builds a
+credential-free fixture from a Driver Manager `SQL.LOG` and replays it (direct
+library/DLL, or opt-in `--dm`). Power BI scenarios live in
+`test-data/power-bi/scenarios.json`: Import
+(`test-data/power-bi/import/power-bi-import.json`) and DirectQuery
+(`test-data/power-bi/direct-query/power-bi-directquery.json`, modeled for the
+mock by `direct-query-cases.json`), specified by
+`docs/test-specs/phase-4/power-bi-import-trace.md` and
+`docs/test-specs/phase-4/power-bi-directquery-trace.md`. Samples share `model` /
+`data` / `view` / `backend` / `controller` / `server`. Rust is a
+`src/lib.rs` plus `src/main.rs` (`Program.cs` and the Java `Main` are the other
+entry points); the harness CLI drives the compiled Rust sample. C# tests are in
+`samples/csharp-sample/test`; Java tests are in `samples/java-sample/src/test`.
+
+## 15. Working conventions
+
+### Shell commands
+
+The interactive shell is **PowerShell 7 (`pwsh`)** on 64-bit Windows. The Bash
+tool and a user's `!` prefix run Git Bash, which is a different language: a
+command that works in one often fails in the other.
+
+- Match the syntax to where the command runs, and label every code fence
+  `powershell` or `bash` so the reader knows which shell it is for. Give
+  PowerShell syntax for the user's prompt; give Bash syntax for a block you run
+  with the Bash tool or that the user will run with `!`.
+- PowerShell: backtick for continuation, `$env:NAME` for environment
+  variables, `.\script.ps1` for a local script, backslash paths. Git Bash:
+  backslash at end of line for continuation, `$NAME` environment variables,
+  `./script.sh`, forward-slash paths; a backtick starts command substitution
+  and is not a continuation.
+- Never paste a multi-line PowerShell command into `!` or the Bash tool.
+- Run `cargo`, `dotnet`, and `mvn` through the PowerShell tool. Git Bash
+  resolves `link` to coreutils' `/usr/bin/link`, so the MSVC linker fails with
+  a misleading error.
+- Use `pwsh` in any command shown to the user. Do not hand out
+  `powershell.exe` (Windows PowerShell 5.1) commands unless 5.1 is the target.
+
+- Never `Read` a file over ~300 lines whole. Search first (`Grep`, or
+  `Select-String -Context`), then `Read` with `offset` and `limit`. Query
+  baseline JSON by scenario name; never print the whole file.
+- Rust edition 2024. Follow ODBC names. Wrappers drop the `SQL` prefix
+  (`SQLDriverConnect` → `driver_connect`, `SQLAllocHandle` → `alloc_handle`).
+  Do not invent `try_` or `_raw`.
+  Other helpers are named for what they do. `cargo fmt` and
+  `cargo clippy --workspace --all-targets -- -D warnings` must pass.
+- Place host code by object and domain, not by function (ADR 0003):
+  `sdk/src/odbc/ffi/` is a thin C-ABI adapter; `Env`/`Dbc`/`Stmt`/`Desc` own
+  identity, lifetime, and diagnostics; a statement owns its query lifecycle and
+  `ResultSet`/`Cursor` own result behavior; conversion is
+  `sdk/src/odbc/convert/`. No module per entrypoint
+  and no object per function — add a method on the owning object and a thin
+  FFI adapter. Tests stay flat and domain-named (D16).
+- Do not add the mapped ODBC 2.x alloc/free exports (`SQLAllocEnv`,
+  `SQLAllocConnect`, `SQLAllocStmt`, `SQLFreeEnv`, `SQLFreeConnect`); the
+  Driver Manager maps them to `SQLAllocHandle` / `SQLFreeHandle`. `SQLFreeStmt`
+  stays exported: only `SQL_DROP` is mapped (D10). The existing 2.x exports
+  stay for back-compat; removing them is a separate change.
+- Comments describe current behavior. No history comments ("legacy",
+  "formerly", "used to"); history belongs in the ADR and git. Add tests for
+  new behavior, and update `BUILD.md` / `DEVELOPMENT.md` when behavior or
+  commands change.
+- Expectations come from the reference, and from the SQL Server capture only
+  where the reference is silent or explicitly driver-defined; never a guess.
+  Regenerate
+  with `dotnet run --project tools\sqlserver-baseline -c Release -- all`
+  after editing `Scenarios/<Domain>Scenarios.cs` or a query case's `# name:` /
+  `# query:` lines. The mock's rows mirror the query baselines; the SDK query
+  tier fails if they drift.
