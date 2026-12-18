@@ -11,8 +11,9 @@
 - Contract: `docs/queue-lanes.md` ("Queue proposer", "Proposals") and
   `scripts/queue-proposer.ps1`.
 - Why: the planner writes the live queue directly and takes the lock. The
-  proposer reads it without a lock and writes one proposal file; the main
-  session applies the proposal with `scripts/queue-control.ps1 -ApplyProposal`.
+  proposer reads the queue without a lock and prints one proposal; the wrapper
+  writes the proposal file, and the main session applies the proposal with
+  `scripts/queue-control.ps1 -ApplyProposal`.
 
 ## Apply step
 

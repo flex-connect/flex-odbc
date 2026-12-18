@@ -21,19 +21,19 @@ $script:Findings = New-Object System.Collections.Generic.List[object]
 
 $PendingOperatorChanges = @(
     @{ File = '.claude/agents/task-coder.md'; Token = '-Checkpoint'; Draft = 'docs/agent-changes/queue-checkpoint-command.md' },
+    @{ File = '.claude/agents/task-coder.md'; Token = '-Event'; Draft = 'docs/agent-changes/queue-checkpoint-command.md' },
+    @{ File = '.claude/agents/task-coder.md'; Token = '-Detail'; Draft = 'docs/agent-changes/queue-checkpoint-command.md' },
     @{ File = '.claude/agents/architecture-evaluator.md'; Token = 'sdk/src/setup/dialog.rs'; Draft = 'docs/agent-changes/architecture-evaluator-setup-path.md' },
     @{ File = 'docs/queue-lanes.md'; Token = '.claude/agents/queue-proposer.md'; Draft = 'docs/agent-changes/queue-proposer-agent.md' },
     @{ File = 'docs/queue-progress.md'; Token = '.claude/agents/queue-proposer.md'; Draft = 'docs/agent-changes/queue-proposer-agent.md' }
 )
 
 function Add-Finding {
-    param([string]$File, [int]$Line, [string]$Message, [string]$Token, [string]$LineText = '')
+    param([string]$File, [int]$Line, [string]$Message, [string]$Token)
 
     foreach ($entry in $PendingOperatorChanges) {
         if ($entry.File -ne $File) { continue }
-        $tokenMatch = ($entry.Token -eq $Token) -or
-            ($LineText -and $LineText.IndexOf($entry.Token, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
-        if ($tokenMatch -and (Test-Path -LiteralPath (Join-Path $RepoRoot $entry.Draft))) {
+        if ($entry.Token -eq $Token -and (Test-Path -LiteralPath (Join-Path $RepoRoot $entry.Draft))) {
             return
         }
     }
@@ -167,16 +167,16 @@ function Test-GitIgnored {
 }
 
 function Test-Flag {
-    param([string]$File, [int]$Line, [string]$Script, [string]$Flag, [string]$LineText = '')
+    param([string]$File, [int]$Line, [string]$Script, [string]$Flag)
 
     $info = Get-ScriptParameters -ScriptPath (Join-Path $RepoRoot $Script)
     $name = $Flag.Substring(1)
     if ($info.Params.Contains($name)) { return }
-    Add-Finding -File $File -Line $Line -Message ("unknown parameter {0} for {1}" -f $Flag, $Script) -Token $Flag -LineText $LineText
+    Add-Finding -File $File -Line $Line -Message ("unknown parameter {0} for {1}" -f $Flag, $Script) -Token $Flag
 }
 
 function Test-BacktickedPath {
-    param([string]$File, [int]$Line, [string]$Token, [string]$LineText = '')
+    param([string]$File, [int]$Line, [string]$Token)
 
     $normalized = $Token -replace '\\', '/'
     if ($normalized.StartsWith('./')) {
@@ -214,7 +214,7 @@ function Test-BacktickedPath {
     if (-not $hasShape) { return }
 
     if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot $normalized))) {
-        Add-Finding -File $File -Line $Line -Message ("path not found: {0}" -f $normalized) -Token $normalized -LineText $LineText
+        Add-Finding -File $File -Line $Line -Message ("path not found: {0}" -f $normalized) -Token $normalized
     }
 }
 
@@ -254,7 +254,7 @@ function Invoke-Scan {
                     $normalized = $normalized.Substring(2)
                 }
                 if (-not (Test-Path -LiteralPath (Join-Path $Root $normalized) -PathType Leaf)) {
-                    Add-Finding -File $relative -Line $lineNumber -Message ("script not found: {0}" -f $normalized) -Token $normalized -LineText $line
+                    Add-Finding -File $relative -Line $lineNumber -Message ("script not found: {0}" -f $normalized) -Token $normalized
                     continue
                 }
 
@@ -264,6 +264,9 @@ function Invoke-Scan {
                     foreach ($spanMatch in $inlineSpans) {
                         if ($match.Index -ge $spanMatch.Index -and
                             $match.Index -lt ($spanMatch.Index + $spanMatch.Length)) {
+                            # Stop at the closing backtick of the span holding the script path:
+                            # flags in a later backtick span on the same line (for example
+                            # `claude -p`) are not parameters of this script.
                             $afterEnd = $spanMatch.Index + $spanMatch.Length - 1
                             break
                         }
@@ -277,7 +280,7 @@ function Invoke-Scan {
                     if ($afterEnd -gt $afterStart) {
                         $after = $line.Substring($afterStart, $afterEnd - $afterStart)
                         foreach ($flagMatch in [regex]::Matches($after, '(?<![\w-])-[A-Za-z][A-Za-z0-9]*')) {
-                            Test-Flag -File $relative -Line $lineNumber -Script $normalized -Flag $flagMatch.Value -LineText $line
+                            Test-Flag -File $relative -Line $lineNumber -Script $normalized -Flag $flagMatch.Value
                         }
                     }
                 }
@@ -290,7 +293,7 @@ function Invoke-Scan {
                         if ($continuation.TrimStart() -match '^(```|~~~)') { break }
                         if (-not $continuation.TrimStart().StartsWith('#')) {
                             foreach ($flagMatch in [regex]::Matches($continuation, '(?<![\w-])-[A-Za-z][A-Za-z0-9]*')) {
-                                Test-Flag -File $relative -Line ($nextIndex + 1) -Script $normalized -Flag $flagMatch.Value -LineText $continuation
+                                Test-Flag -File $relative -Line ($nextIndex + 1) -Script $normalized -Flag $flagMatch.Value
                             }
                         }
                         $previous = $continuation
@@ -306,7 +309,7 @@ function Invoke-Scan {
                 $span = $spanMatch.Groups[1].Value
                 foreach ($token in ($span -split '\s+')) {
                     if (-not $token) { continue }
-                    Test-BacktickedPath -File $relative -Line $lineNumber -Token $token -LineText $line
+                    Test-BacktickedPath -File $relative -Line $lineNumber -Token $token
                 }
             }
 
@@ -314,7 +317,7 @@ function Invoke-Scan {
             foreach ($jobMatch in [regex]::Matches($line, '`([^`]+)`\s+jobs?\b')) {
                 $name = $jobMatch.Groups[1].Value
                 if (-not $workflowJobs.Contains($name)) {
-                    Add-Finding -File $relative -Line $lineNumber -Message ("unknown CI job: {0}" -f $name) -Token $name -LineText $line
+                    Add-Finding -File $relative -Line $lineNumber -Message ("unknown CI job: {0}" -f $name) -Token $name
                 }
             }
         }
@@ -501,6 +504,15 @@ The `unit_tests` job runs.
         $result = Invoke-Check $dir
         Assert-Case 'allowlisted-draft-missing' ($result.Code -eq 1 -and $result.Output -match 'unknown parameter -Checkpoint for scripts/queue-runner\.ps1') $result.Output
 
+        # allowlist suppresses only the matching token, not other flags on the line
+        $dir = New-CaseRepo @{
+            '.claude/agents/task-coder.md' = 'Run `.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Bogus`.'
+            'scripts/queue-runner.ps1' = $plainRunner
+            'docs/agent-changes/queue-checkpoint-command.md' = 'draft'
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'allowlist-strict-token' ($result.Code -eq 1 -and $result.Output -match 'unknown parameter -Bogus for scripts/queue-runner\.ps1' -and $result.Output -notmatch '-Checkpoint') $result.Output
+
         # non-candidate relative fragment
         $dir = New-CaseRepo @{ 'CLAUDE.md' = 'See `convert/parameter.rs`.' }
         $result = Invoke-Check $dir
@@ -537,6 +549,14 @@ The `unit_tests` job runs.
         }
         $result = Invoke-Check $dir
         Assert-Case 'flag-in-backticked-span' ($result.Code -eq 1 -and $result.Output -match 'unknown parameter -Bogus for scripts/with-params\.ps1') $result.Output
+
+        # flag in a later backtick span on the same line is not a parameter of the script
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = 'Run `.\scripts\with-params.ps1` and `claude -p` now.'
+            'scripts/with-params.ps1' = $withParams
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'flag-in-later-span' ($result.Code -eq 0) $result.Output
     } finally {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
