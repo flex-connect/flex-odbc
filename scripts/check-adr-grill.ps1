@@ -188,7 +188,10 @@ function Invoke-AdrGrillCheck {
             $notesRelative = "docs/adr/$name"
             $notesText = Get-Content -Raw -LiteralPath (Join-Path $adrDir $name)
             $notesBaseline = Get-BaselineText -Root $Root -Ref $Baseline -RelativePath $notesRelative
-            if ($null -ne $notesBaseline -and ($notesBaseline.Trim() -eq $notesText.Trim())) { continue }
+            # Compare with normalized line endings: git show returns the stored
+            # LF bytes while a Windows checkout may hold CRLF.
+            if ($null -ne $notesBaseline -and
+                (($notesBaseline -replace "`r`n", "`n").Trim() -eq ($notesText -replace "`r`n", "`n").Trim())) { continue }
             [void]$validatedNotes.Add($name)
             $notesValidated++
             foreach ($message in (Test-GrillNotes $notesText)) {
@@ -330,6 +333,11 @@ function Invoke-SelfTest {
         $clean = Invoke-AdrGrillCheck -Root $tempRoot -Baseline 'HEAD'
         $cleanMessages = @($clean.Findings | ForEach-Object { $_.Message })
         Assert-Findings 'scan-clean-with-baseline' $cleanMessages ''
+        # A working tree checked out with CRLF must still match an LF baseline.
+        Set-Content -LiteralPath (Join-Path $adrDir $notesName) -Value ($validNotes -replace "`n", "`r`n") -NoNewline
+        $crlf = Invoke-AdrGrillCheck -Root $tempRoot -Baseline 'HEAD'
+        $crlfMessages = @($crlf.Findings | ForEach-Object { $_.Message })
+        Assert-Findings 'scan-unchanged-notes-crlf-skipped' $crlfMessages ''
         Set-Content -LiteralPath (Join-Path $adrDir '0023-new.md') -Value "# 0023 — New`n`n## Context" -NoNewline
         $dirty = Invoke-AdrGrillCheck -Root $tempRoot -Baseline 'HEAD'
         $dirtyMessages = @($dirty.Findings | ForEach-Object { $_.Message })
