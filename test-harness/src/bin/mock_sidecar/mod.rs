@@ -5327,7 +5327,11 @@ mod grpc_mode {
 
     impl AuthorizationPolicy for DenyPolicy {
         fn decide(&self, context: &RequestContext<'_>) -> Decision {
-            if self.denied.iter().any(|name| name == context.operation) {
+            if self
+                .denied
+                .iter()
+                .any(|name| name == context.operation.as_str())
+            {
                 Decision::deny("test")
             } else {
                 Decision::allow()

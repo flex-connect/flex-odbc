@@ -6,7 +6,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use flex_odbc_proto::{Request, request};
+use flex_odbc_proto::{Operation, Request, request};
 
 /// How the listener authenticated the channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,8 +37,8 @@ pub struct RequestContext<'a> {
     pub method: AuthMethod,
     /// The authenticated principal's name.
     pub principal: &'a str,
-    /// The frozen `driver.proto` entry name.
-    pub operation: &'static str,
+    /// The generated `driver.proto` operation.
+    pub operation: Operation,
     /// The connection the request targets, when it names one.
     pub connection_id: Option<u64>,
     /// The statement the request targets, when it names one.
@@ -122,9 +122,9 @@ pub(crate) fn decide(policy: &dyn AuthorizationPolicy, context: &RequestContext<
 }
 
 /// Whether a request body is governed, exempt, or absent.
-pub(crate) enum Operation {
-    /// A governed request with its frozen `driver.proto` entry name.
-    Governed(&'static str),
+pub(crate) enum OperationClass {
+    /// A governed request with its generated operation.
+    Governed(Operation),
     /// A lifecycle, handshake, or control frame the policy does not decide.
     Exempt,
     /// A request with no body.
@@ -132,45 +132,15 @@ pub(crate) enum Operation {
 }
 
 /// Classify every `driver.proto` request body.
-pub(crate) fn governed_operation(request: &Request) -> Operation {
+pub(crate) fn governed_operation(request: &Request) -> OperationClass {
     let Some(body) = request.body.as_ref() else {
-        return Operation::Unknown;
+        return OperationClass::Unknown;
     };
-    match body {
-        request::Body::Connect(_) => Operation::Governed("connect"),
-        request::Body::Prepare(_) => Operation::Governed("prepare"),
-        request::Body::Execute(_) => Operation::Governed("execute"),
-        request::Body::ExecDirect(_) => Operation::Governed("exec_direct"),
-        request::Body::Fetch(_) => Operation::Governed("fetch"),
-        request::Body::GetInfo(_) => Operation::Governed("get_info"),
-        request::Body::GetTables(_) => Operation::Governed("get_tables"),
-        request::Body::GetColumns(_) => Operation::Governed("get_columns"),
-        request::Body::GetPrimaryKeys(_) => Operation::Governed("get_primary_keys"),
-        request::Body::GetForeignKeys(_) => Operation::Governed("get_foreign_keys"),
-        request::Body::GetStatistics(_) => Operation::Governed("get_statistics"),
-        request::Body::GetProcedures(_) => Operation::Governed("get_procedures"),
-        request::Body::GetProcedureColumns(_) => Operation::Governed("get_procedure_columns"),
-        request::Body::GetTablePrivileges(_) => Operation::Governed("get_table_privileges"),
-        request::Body::GetColumnPrivileges(_) => Operation::Governed("get_column_privileges"),
-        request::Body::GetSpecialColumns(_) => Operation::Governed("get_special_columns"),
-        request::Body::DescribeParam(_) => Operation::Governed("describe_param"),
-        request::Body::SetAttribute(_) => Operation::Governed("set_attribute"),
-        request::Body::GetAttribute(_) => Operation::Governed("get_attribute"),
-        request::Body::RefreshAuth(_) => Operation::Governed("refresh_auth"),
-        request::Body::SetPos(_) => Operation::Governed("set_pos"),
-        request::Body::MoreResults(_) => Operation::Governed("more_results"),
-        request::Body::Enumerate(_) => Operation::Governed("enumerate"),
-        request::Body::Hello(_)
-        | request::Body::AllocEnv(_)
-        | request::Body::FreeEnv(_)
-        | request::Body::SetEnvAttr(_)
-        | request::Body::AllocConnect(_)
-        | request::Body::Disconnect(_)
-        | request::Body::FreeConnect(_)
-        | request::Body::FreeStmt(_)
-        | request::Body::FreeCursor(_)
-        | request::Body::AuthConfig(_)
-        | request::Body::Cancel(_) => Operation::Exempt,
+    let operation = Operation::of(body);
+    if operation.governed() {
+        OperationClass::Governed(operation)
+    } else {
+        OperationClass::Exempt
     }
 }
 
@@ -178,7 +148,7 @@ pub(crate) fn governed_operation(request: &Request) -> Operation {
 pub(crate) fn request_context<'a>(
     method: AuthMethod,
     principal: &'a str,
-    operation: &'static str,
+    operation: Operation,
     request: &'a Request,
 ) -> RequestContext<'a> {
     let (connection_id, statement_id, connection_string) = match request.body.as_ref() {
@@ -255,7 +225,18 @@ pub(crate) fn request_context<'a>(
             None,
         ),
         Some(request::Body::Enumerate(enumerate)) => (id(enumerate.connection_id), None, None),
-        _ => (None, None, None),
+        Some(request::Body::Hello(_))
+        | Some(request::Body::AllocEnv(_))
+        | Some(request::Body::FreeEnv(_))
+        | Some(request::Body::SetEnvAttr(_))
+        | Some(request::Body::AllocConnect(_))
+        | Some(request::Body::Disconnect(_))
+        | Some(request::Body::FreeConnect(_))
+        | Some(request::Body::FreeStmt(_))
+        | Some(request::Body::FreeCursor(_))
+        | Some(request::Body::AuthConfig(_))
+        | Some(request::Body::Cancel(_))
+        | None => (None, None, None),
     };
     RequestContext {
         method,
@@ -298,7 +279,7 @@ pub(crate) fn format_audit_line(decision: &Decision, context: &RequestContext<'_
     format!(
         "{AUDIT_PREFIX} authorization decision={verdict} principal={principal} method={} operation={} connection_id={} statement_id={} reason={reason}",
         context.method.as_str(),
-        context.operation,
+        context.operation.as_str(),
         format_id(context.connection_id),
         format_id(context.statement_id),
     )

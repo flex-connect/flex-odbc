@@ -236,56 +236,43 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
 
     /** The frozen entry name when the request is governed. */
     private static String governedOperation(Request request) {
-        switch (request.getBodyCase()) {
-            case CONNECT:
-                return "connect";
-            case PREPARE:
-                return "prepare";
-            case EXECUTE:
-                return "execute";
-            case EXEC_DIRECT:
-                return "exec_direct";
-            case FETCH:
-                return "fetch";
-            case GET_INFO:
-                return "get_info";
-            case GET_TABLES:
-                return "get_tables";
-            case GET_COLUMNS:
-                return "get_columns";
-            case GET_PRIMARY_KEYS:
-                return "get_primary_keys";
-            case GET_FOREIGN_KEYS:
-                return "get_foreign_keys";
-            case GET_STATISTICS:
-                return "get_statistics";
-            case GET_PROCEDURES:
-                return "get_procedures";
-            case GET_PROCEDURE_COLUMNS:
-                return "get_procedure_columns";
-            case GET_TABLE_PRIVILEGES:
-                return "get_table_privileges";
-            case GET_COLUMN_PRIVILEGES:
-                return "get_column_privileges";
-            case GET_SPECIAL_COLUMNS:
-                return "get_special_columns";
-            case DESCRIBE_PARAM:
-                return "describe_param";
-            case SET_ATTRIBUTE:
-                return "set_attribute";
-            case GET_ATTRIBUTE:
-                return "get_attribute";
-            case REFRESH_AUTH:
-                return "refresh_auth";
-            case SET_POS:
-                return "set_pos";
-            case MORE_RESULTS:
-                return "more_results";
-            case ENUMERATE:
-                return "enumerate";
-            default:
-                return null;
-        }
+        return switch (request.getBodyCase()) {
+            case CONNECT -> "connect";
+            case PREPARE -> "prepare";
+            case EXECUTE -> "execute";
+            case EXEC_DIRECT -> "exec_direct";
+            case FETCH -> "fetch";
+            case GET_INFO -> "get_info";
+            case GET_TABLES -> "get_tables";
+            case GET_COLUMNS -> "get_columns";
+            case GET_PRIMARY_KEYS -> "get_primary_keys";
+            case GET_FOREIGN_KEYS -> "get_foreign_keys";
+            case GET_STATISTICS -> "get_statistics";
+            case GET_PROCEDURES -> "get_procedures";
+            case GET_PROCEDURE_COLUMNS -> "get_procedure_columns";
+            case GET_TABLE_PRIVILEGES -> "get_table_privileges";
+            case GET_COLUMN_PRIVILEGES -> "get_column_privileges";
+            case GET_SPECIAL_COLUMNS -> "get_special_columns";
+            case DESCRIBE_PARAM -> "describe_param";
+            case SET_ATTRIBUTE -> "set_attribute";
+            case GET_ATTRIBUTE -> "get_attribute";
+            case REFRESH_AUTH -> "refresh_auth";
+            case SET_POS -> "set_pos";
+            case MORE_RESULTS -> "more_results";
+            case ENUMERATE -> "enumerate";
+            case HELLO -> null;
+            case ALLOC_ENV -> null;
+            case FREE_ENV -> null;
+            case SET_ENV_ATTR -> null;
+            case ALLOC_CONNECT -> null;
+            case DISCONNECT -> null;
+            case FREE_CONNECT -> null;
+            case FREE_STMT -> null;
+            case FREE_CURSOR -> null;
+            case AUTH_CONFIG -> null;
+            case CANCEL -> null;
+            case BODY_NOT_SET -> null;
+        };
     }
 
     private RequestContext buildContext(Request request, String operation) {

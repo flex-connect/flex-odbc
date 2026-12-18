@@ -29,8 +29,8 @@ use crate::{
     DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION, DEFAULT_CONNECTED_IDLE_TIMEOUT,
     DEFAULT_HTTP2_KEEPALIVE_INTERVAL, DEFAULT_HTTP2_KEEPALIVE_TIMEOUT, DEFAULT_IDLE_TIMEOUT,
     DEFAULT_MAX_CONCURRENT_STREAMS, DEFAULT_MAX_CONNECTIONS, DEFAULT_TCP_KEEPALIVE, Decision,
-    MAX_MESSAGE_SIZE, RequestContext, ServerConfig, ServerError, SessionFactory, SessionHandler,
-    SessionReply, TlsIdentity, bind,
+    MAX_MESSAGE_SIZE, Operation, RequestContext, ServerConfig, ServerError, SessionFactory,
+    SessionHandler, SessionReply, TlsIdentity, bind,
 };
 
 const TOKEN: &str = "test-token";
@@ -1445,7 +1445,7 @@ fn auth_token_debug_and_errors_redact_the_secret() {
 struct RecordedContext {
     method: AuthMethod,
     principal: String,
-    operation: &'static str,
+    operation: Operation,
     connection_id: Option<u64>,
     statement_id: Option<u64>,
     connection_string: Option<String>,
@@ -1506,10 +1506,10 @@ impl AuthorizationPolicy for TestPolicy {
             statement_id: context.statement_id,
             connection_string: context.connection_string.map(str::to_owned),
         });
-        if self.panic_on.contains(&context.operation) {
+        if self.panic_on.contains(&context.operation.as_str()) {
             panic!("test policy panic");
         }
-        if self.deny_all || self.deny.contains(&context.operation) {
+        if self.deny_all || self.deny.contains(&context.operation.as_str()) {
             Decision::deny("policy denial")
         } else {
             Decision::allow()
@@ -1739,18 +1739,18 @@ fn policy_allow_observes_identity_and_context() {
     assert_eq!(contexts.len(), 3);
     assert_eq!(contexts[0].method, AuthMethod::BearerToken);
     assert_eq!(contexts[0].principal, "service-a");
-    assert_eq!(contexts[0].operation, "connect");
+    assert_eq!(contexts[0].operation, Operation::Connect);
     assert_eq!(contexts[0].connection_id, Some(5));
     assert_eq!(contexts[0].statement_id, None);
     assert_eq!(
         contexts[0].connection_string.as_deref(),
         Some("DSN=sentinel;UID=u;PWD=secret")
     );
-    assert_eq!(contexts[1].operation, "prepare");
+    assert_eq!(contexts[1].operation, Operation::Prepare);
     assert_eq!(contexts[1].connection_id, Some(5));
     assert_eq!(contexts[1].statement_id, Some(9));
     assert_eq!(contexts[1].connection_string, None);
-    assert_eq!(contexts[2].operation, "get_info");
+    assert_eq!(contexts[2].operation, Operation::GetInfo);
     assert_eq!(contexts[2].connection_id, Some(5));
     assert_eq!(contexts[2].statement_id, None);
 
@@ -1770,7 +1770,7 @@ fn policy_allow_observes_identity_and_context() {
     assert_eq!(contexts[0].method, AuthMethod::MutualTls);
     assert_eq!(contexts[0].principal, "sidecar");
     assert_eq!(contexts[0].connection_id, Some(6));
-    assert_eq!(contexts[1].operation, "get_info");
+    assert_eq!(contexts[1].operation, Operation::GetInfo);
 
     // Both credentials.
     let both_pki = TestPki::generate().with_mutual_tls();
@@ -1787,7 +1787,7 @@ fn policy_allow_observes_identity_and_context() {
     assert_eq!(contexts.len(), 1);
     assert_eq!(contexts[0].method, AuthMethod::BearerTokenAndMutualTls);
     assert_eq!(contexts[0].principal, "both");
-    assert_eq!(contexts[0].operation, "prepare");
+    assert_eq!(contexts[0].operation, Operation::Prepare);
     assert_eq!(contexts[0].connection_id, Some(7));
     assert_eq!(contexts[0].statement_id, Some(8));
     assert_eq!(contexts[0].connection_string, None);
@@ -1998,13 +1998,13 @@ fn new_governed_operations_carry_their_context() {
     assert!(responses.iter().all(|response| operation(response).success));
     let contexts = policy.contexts();
     assert_eq!(contexts.len(), 3);
-    assert_eq!(contexts[0].operation, "set_pos");
+    assert_eq!(contexts[0].operation, Operation::SetPos);
     assert_eq!(contexts[0].connection_id, Some(5));
     assert_eq!(contexts[0].statement_id, Some(9));
-    assert_eq!(contexts[1].operation, "more_results");
+    assert_eq!(contexts[1].operation, Operation::MoreResults);
     assert_eq!(contexts[1].connection_id, Some(5));
     assert_eq!(contexts[1].statement_id, Some(9));
-    assert_eq!(contexts[2].operation, "enumerate");
+    assert_eq!(contexts[2].operation, Operation::Enumerate);
     assert_eq!(contexts[2].connection_id, Some(6));
     assert_eq!(contexts[2].statement_id, None);
 }
@@ -2014,7 +2014,7 @@ fn request_context_debug_redacts_connection_string() {
     let connect = RequestContext {
         method: AuthMethod::BearerToken,
         principal: "sidecar",
-        operation: "connect",
+        operation: Operation::Connect,
         connection_id: Some(7),
         statement_id: None,
         connection_string: Some("DSN=x;PWD=debug-sentinel"),
@@ -2022,21 +2022,21 @@ fn request_context_debug_redacts_connection_string() {
     let rendered = format!("{connect:?}");
     assert_eq!(
         rendered,
-        "RequestContext { method: BearerToken, principal: \"sidecar\", operation: \"connect\", connection_id: Some(7), statement_id: None, connection_string: Some(\"<redacted>\") }"
+        "RequestContext { method: BearerToken, principal: \"sidecar\", operation: Connect, connection_id: Some(7), statement_id: None, connection_string: Some(\"<redacted>\") }"
     );
     assert!(!rendered.contains("debug-sentinel"));
 
     let fetch = RequestContext {
         method: AuthMethod::MutualTls,
         principal: "sidecar",
-        operation: "fetch",
+        operation: Operation::Fetch,
         connection_id: Some(7),
         statement_id: Some(9),
         connection_string: None,
     };
     assert_eq!(
         format!("{fetch:?}"),
-        "RequestContext { method: MutualTls, principal: \"sidecar\", operation: \"fetch\", connection_id: Some(7), statement_id: Some(9), connection_string: None }"
+        "RequestContext { method: MutualTls, principal: \"sidecar\", operation: Fetch, connection_id: Some(7), statement_id: Some(9), connection_string: None }"
     );
 }
 
@@ -2158,7 +2158,7 @@ fn policy_audit_line_is_fixed_and_redacts_secrets() {
     let context = RequestContext {
         method: AuthMethod::BearerTokenAndMutualTls,
         principal: "cli ent\nname",
-        operation: "connect",
+        operation: Operation::Connect,
         connection_id: Some(7),
         statement_id: None,
         connection_string: Some("DSN=sentinel;PWD=pem-key-bytes"),
@@ -2186,7 +2186,7 @@ fn policy_audit_line_is_fixed_and_redacts_secrets() {
     let empty = RequestContext {
         method: AuthMethod::BearerToken,
         principal: "",
-        operation: "get_info",
+        operation: Operation::GetInfo,
         connection_id: None,
         statement_id: None,
         connection_string: None,
@@ -2201,7 +2201,7 @@ fn policy_audit_line_is_fixed_and_redacts_secrets() {
     let long_context = RequestContext {
         method: AuthMethod::MutualTls,
         principal: &long_principal,
-        operation: "get_info",
+        operation: Operation::GetInfo,
         connection_id: None,
         statement_id: None,
         connection_string: None,
