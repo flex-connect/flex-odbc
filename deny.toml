@@ -1,5 +1,5 @@
 # cargo-deny configuration. Run locally with `cargo deny check`, or with
-# `.\scripts\gate.ps1 -Security`; CI runs the `security` job.
+# `.\scripts\gate.ps1 -Security`; CI runs the `dependency_scan` job.
 #
 # The allow list is an allow list on purpose: a license not named here fails
 # the check, so GPL, AGPL, and any other copyleft license stays out unless a

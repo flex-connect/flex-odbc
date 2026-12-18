@@ -6,7 +6,7 @@ Written for Song. Simple words on purpose.
 ## What the OpenRouter log shows (Dec 7, 2026, 5:01 AM to 6:58 PM ET)
 
 - 6,047 calls in one day. Total cost: **$4.27**.
-- One model only: `deepseek/deepseek-v4.1-flash`. So the Opus/Sonnet/Haiku lines in the agent files do nothing today. Every role runs on the same model.
+- The Dec 7 log showed one model only: `deepseek/deepseek-v4.1-flash`, so the Opus/Sonnet/Haiku lines in the agent files did nothing then. The frontmatter is now tiered: `task-tester`, `task-coder`, `task-triage` = `sonnet`; `task-architect`, `task-reviewer`, the six `*-evaluator` agents = `opus`; the six `*-cartographer` agents, `task-pr-watcher`, `queue-planner` = `haiku`. The aliases map to the operator's presets.
 - Prompt tokens: **766M**. Cached: 742M (**97%**). Uncached: 24M. Output: 4.6M, and 63% of that is reasoning.
 - Cost is low because the model is cheap and the cache works. The real problem is volume: each step re-sends a big context.
 - A session starts at about **22k tokens** (system prompt, tools, `CLAUDE.md`, agent list).
@@ -20,7 +20,7 @@ Written for Song. Simple words on purpose.
 ### What this changes in the list below
 
 1. **Fewer steps and a smaller context is the main lever.** Cost tracks steps times context size. Items 1, 2, 7, 8, 9 and 11 matter most.
-2. **Item 3 (cheaper architect model) and item 10 (reviewer routing) do nothing today**, because all roles use one model. They matter only if you move to real Claude models.
+2. **Item 3 (cheaper architect model) and item 10 (reviewer routing) are now addressed by the tiered frontmatter**, subject to the operator's alias mapping. The Dec 7 log showed one model only; the frontmatter now tiers the roles.
 3. **Item 5 (caching) works already, at 97%.** Just pin one provider in OpenRouter (provider order, `allow_fallbacks: false`) so the cache stays warm.
 4. **New item:** in interactive sessions, run `/compact` or `/clear` between tasks. Or lower the auto-compact point. The 952k session shows that auto-compact did not fire.
 5. **New item:** turn down reasoning effort for the tester and coder. Reasoning is 63% of output.
@@ -35,7 +35,7 @@ Good news first. Much is already tuned:
 - Tests run quiet (`cargo test -q`).
 - The reviewer runs the full gate once.
 - Each task starts a fresh `claude -p`, so context resets.
-- Models are split: tester = haiku, coder = sonnet, reviewer = opus.
+- Models are split: tester = sonnet, coder = sonnet, reviewer = opus, architect = opus, cartographers = haiku, evaluators = opus, queue-planner = haiku, task-pr-watcher = haiku, task-triage = sonnet.
 - Reports are capped at 40 lines.
 
 So the big wins are not "more rules". They are the few places that still load
@@ -78,10 +78,10 @@ Facts found:
    the git-ignored `.claude/settings.local.json`, which I cannot see. I cannot
    tell which models the queue really uses. The log will show it.
 8. `task-reviewer` is `opus`. `architecture-evaluator` is `opus`. The
-   `task-architect` has **no `model:` line**, so it uses the main session's
-   model. Since `claude -p` starts it, that is whatever `model` is in your
-   settings (the DEVELOPMENT.md example uses `"model": "opus"`). The architect
-   only orchestrates. It does not need Opus.
+   `task-architect` has `model: opus`. Since `claude -p` starts it, that is
+   whatever `model` is in your settings (the DEVELOPMENT.md example uses
+   `"model": "opus"`). The architect only orchestrates. It does not need Opus
+   (a tuning suggestion, not the current setting).
 
 ---
 

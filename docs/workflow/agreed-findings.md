@@ -72,7 +72,7 @@ through the normal roles; this task does not queue follow-ups (the dependent
   `git reset|checkout -B|branch -f`, worktree, queue-control/queue-runner) for
   the normal architect too, and add a self-test assertion for it.
 - Scope: one PR in `scripts/queue-runner.ps1` plus its self-test.
-- Status: open (new, W1).
+- Status: resolved (fixed; `scripts/queue-runner.ps1:8871` passes `@(Get-BaseDeniedTools)`, defined at `:3894`, with self-test `normal-mode-denylist` at `:7691`).
 - Queued as: `wf-w1-normal-mode-denylist` (branch `fix/normal-mode-denylist`,
   lane 1).
 

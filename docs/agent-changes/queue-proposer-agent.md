@@ -3,12 +3,17 @@
 - Target: `.claude/agents/queue-proposer.md` (new) and
   `.claude/agents/queue-planner.md` (delete)
 - Status: open; apply after this PR merges and both lanes are quiet
-  (`docs/deferred.md`, task queue tooling, 2026-12-12).
+  (`docs/deferred.md`, task queue tooling, 2026-12-12). Refreshed against the
+  current tree on 2026-12-18: the wrapper contract matches
+  `scripts/queue-proposer.ps1` (the agent prints one fenced `json` proposal and
+  writes no file; the wrapper writes the proposal under
+  `.local/queue/proposals/`).
 - Contract: `docs/queue-lanes.md` ("Queue proposer", "Proposals") and
   `scripts/queue-proposer.ps1`.
 - Why: the planner writes the live queue directly and takes the lock. The
-  proposer reads it without a lock and writes one proposal file; the main
-  session applies the proposal with `scripts/queue-control.ps1 -ApplyProposal`.
+  proposer reads the queue without a lock and prints one proposal; the wrapper
+  writes the proposal file, and the main session applies the proposal with
+  `scripts/queue-control.ps1 -ApplyProposal`.
 
 ## Apply step
 
@@ -48,8 +53,9 @@ not write the live queue, implement, commit, build, or run tests.
   already makes it one delivery boundary.
 - Prefer the next unlanded work in the roadmap's Phase 5 list. Do not queue
   finished work; dependency on finished work is already satisfied.
-- Write exactly one proposal file at the path the wrapper gives (normally under
-  `target/queue/proposals/`). Write no other file, including no queue file.
+- The wrapper writes the proposal file. Print the proposal JSON as your final
+  answer in one fenced `json` block and write no file, including no queue file
+  (`scripts/queue-proposer.ps1` overrides any instruction to write a file).
 - Proposal shape:
 
   {"version":1,"created_at":"<ISO-8601 Z>","mode":"full",
