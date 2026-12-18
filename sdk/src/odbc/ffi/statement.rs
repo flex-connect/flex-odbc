@@ -652,7 +652,7 @@ fn run_exec_direct(
     }
 }
 
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLExecDirect(
     statement_handle: SQLHSTMT,
     statement_text: *mut SQLCHAR,
@@ -718,7 +718,7 @@ pub unsafe extern "system" fn SQLExecDirect(
 /// prepare+execute path as the ANSI entrypoint. A null text pointer is
 /// `HY009` before the length check, and a length that is zero or negative other
 /// than `SQL_NTS` is `HY090`. There are no output arguments.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLExecDirectW(
     statement_handle: SQLHSTMT,
     statement_text: *mut SQLWCHAR,
@@ -868,7 +868,7 @@ fn prepare(
 /// cursor before preparing again. Otherwise a successful prepare replaces the
 /// prior query and execution state (but not the ARD bindings) with the query
 /// and its IRD; it opens no cursor and caches no row count.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLPrepare(
     statement_handle: SQLHSTMT,
     statement_text: *mut SQLCHAR,
@@ -947,7 +947,7 @@ pub unsafe extern "system" fn SQLPrepare(
 /// `SQL_NTS` is `HY090`. An open cursor is `24000` before any request, and a
 /// successful prepare installs the IRD without opening a cursor or caching a
 /// row count. There are no output arguments.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLPrepareW(
     statement_handle: SQLHSTMT,
     statement_text: *mut SQLWCHAR,
@@ -1060,7 +1060,7 @@ fn parameter_metadata(parameter: flex_odbc_proto::ParameterMetadata) -> Option<P
 /// page, and `-1` otherwise. A sidecar failure is mapped from the operation
 /// reply, an unexpected response is `HY000`, and a transport failure is
 /// `08S01` with the sidecar shut down.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
@@ -1359,7 +1359,7 @@ fn run_execute(
 /// prepared execution path, returning its code (`SQL_NO_DATA` for a zero-row
 /// searched DML). The session is cleared whether that execution succeeds or
 /// fails.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLParamData(
     statement_handle: SQLHSTMT,
     value_ptr_ptr: *mut SQLPOINTER,
@@ -1677,7 +1677,7 @@ unsafe fn read_nul_terminated(
 /// call with no active data-at-execution session, or before the parameter's
 /// token was reported by `SQLParamData`, is `SQL_ERROR`/`HY010`. The chunk rules
 /// are in [`put_data_chunk`]; an accepted chunk returns `SQL_SUCCESS`.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLPutData(
     statement_handle: SQLHSTMT,
     data_ptr: SQLPOINTER,
@@ -1846,7 +1846,7 @@ fn more_results(
 }
 
 /// `SQLMoreResults`: advance to the next result set or row count of a batch.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
@@ -1896,7 +1896,7 @@ pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLR
 /// neither the APD nor the IPD record list grows. The streamed kinds are
 /// `SQL_ERROR`/`HYC00`. The binding is stored on the APD; a failed bind leaves
 /// the earlier binding unchanged.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "system" fn SQLBindParameter(
     statement_handle: SQLHSTMT,
@@ -2176,7 +2176,7 @@ fn decimal_digits_is_mapped(parameter_type: SQLSMALLINT) -> bool {
 /// count. A statement that has not completed a successful prepare is
 /// `SQL_ERROR`/`HY010`. A stale handle or disconnected connection is
 /// `SQL_INVALID_HANDLE`, and a null `ParameterCountPtr` is guarded.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLNumParams(
     statement_handle: SQLHSTMT,
     parameter_count_ptr: *mut SQLSMALLINT,
@@ -2228,7 +2228,7 @@ pub unsafe extern "system" fn SQLNumParams(
 /// sidecar does not report is mapped from its reply. A stale handle or
 /// disconnected connection is `SQL_INVALID_HANDLE`, and null output pointers
 /// are guarded.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLDescribeParam(
     statement_handle: SQLHSTMT,
     parameter_number: SQLUSMALLINT,
@@ -2380,7 +2380,7 @@ pub unsafe extern "system" fn SQLDescribeParam(
 /// successfully; their conversions remain deferred to the fetch. Before an
 /// execute the column count is unknown, so the binding is stored and the
 /// column check deferred.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLBindCol(
     statement_handle: SQLHSTMT,
     column_number: SQLUSMALLINT,
@@ -3137,7 +3137,7 @@ unsafe fn set_pos(
     }
 }
 
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 /// `SQLSetPos`: position, refresh, update, or delete one row of a static
 /// snapshot cursor (ADR 0010 decision 13). ANSI only; it carries no text.
 pub unsafe extern "system" fn SQLSetPos(
@@ -3483,7 +3483,7 @@ unsafe fn fetch_forward_only(
 }
 
 /// `SQLFetch`: `SQLFetchScroll(SQL_FETCH_NEXT)` for an open cursor.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
@@ -3498,7 +3498,7 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
 /// its static snapshot by absolute row. A non-NEXT orientation on a
 /// forward-only or non-scrollable cursor, `SQL_FETCH_BOOKMARK` with bookmarks
 /// off, `SQL_FETCH_RESUME`, and any undefined orientation are `HY106`.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLFetchScroll(
     statement_handle: SQLHSTMT,
     fetch_orientation: SQLSMALLINT,
@@ -3523,7 +3523,7 @@ pub unsafe extern "system" fn SQLFetchScroll(
 /// `RowCountPtr`, the row statuses in `RowStatusArray`, ignores
 /// `SQL_ATTR_ROW_BIND_OFFSET_PTR`, and applies the 2.x error-handling rules. It
 /// cannot be mixed with `SQLFetch`/`SQLFetchScroll` on the same cursor.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLExtendedFetch(
     statement_handle: SQLHSTMT,
     fetch_orientation: SQLUSMALLINT,
@@ -4083,7 +4083,7 @@ unsafe fn fetch_static(
 /// application requested. `SQLBindCol` and wide entrypoints are not
 /// implemented; the ANSI entrypoint supports the character and fixed C
 /// targets listed in `docs/test-specs/phase-2/sql-get-data-c-data-types.md`.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetData(
     statement_handle: SQLHSTMT,
     column_number: SQLUSMALLINT,
@@ -4219,7 +4219,7 @@ pub unsafe extern "system" fn SQLGetData(
 /// count and no request is sent to the sidecar. A statement that has not
 /// completed a successful execute, or whose cursor was closed, is
 /// `SQL_ERROR`/`HY010`; a successful non-query execute reports 0.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLNumResultCols(
     statement_handle: SQLHSTMT,
     column_count_ptr: *mut SQLSMALLINT,
@@ -4270,7 +4270,7 @@ pub unsafe extern "system" fn SQLNumResultCols(
 /// `SQL_ERROR`/`HY010`; a successful non-query execute is `SQL_ERROR`/`07005`
 /// (no result set); column 0 (bookmarks off) and numbers past the end are
 /// `SQL_ERROR`/`07009`; a negative `BufferLength` is `SQL_ERROR`/`HY090`.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLDescribeCol(
     statement_handle: SQLHSTMT,
     column_number: SQLUSMALLINT,
@@ -4309,7 +4309,7 @@ pub unsafe extern "system" fn SQLDescribeCol(
 /// Every other argument and the validation order are the ANSI entrypoint's;
 /// `ColumnSizePtr` remains a character count. Truncation is pair-safe and
 /// returns `SQL_SUCCESS_WITH_INFO`/`01004`.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLDescribeColW(
     statement_handle: SQLHSTMT,
     column_number: SQLUSMALLINT,
@@ -4493,7 +4493,7 @@ fn narrow(value: i32) -> SQLSMALLINT {
 /// (including `SQL_NTS`, for which the reference defines no other outcome) is
 /// `SQL_ERROR`/`HY090` (a numeric field ignores the character arguments). The
 /// unused output pointer and length arguments are ignored.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLColAttribute(
     statement_handle: SQLHSTMT,
     column_number: SQLUSMALLINT,
@@ -4531,7 +4531,7 @@ pub unsafe extern "system" fn SQLColAttribute(
 /// entirely. The validation order and the remaining behavior are the ANSI
 /// entrypoint's; truncation is pair-safe and returns
 /// `SQL_SUCCESS_WITH_INFO`/`01004`. `"customer_id"` reports a 22-byte length.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLColAttributeW(
     statement_handle: SQLHSTMT,
     column_number: SQLUSMALLINT,
@@ -4731,7 +4731,7 @@ unsafe fn col_attribute(
 /// non-query, and `0` for an empty initial page or a prepared non-query. A
 /// statement that has not completed a successful execute, or whose cursor was
 /// closed, is `SQL_ERROR`/`HY010`.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLRowCount(
     statement_handle: SQLHSTMT,
     row_count_ptr: *mut SQLLEN,
@@ -4896,7 +4896,7 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
 /// Return information about the SQL data types the driver supports.
 ///
 /// See [`get_type_info`] for the behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetTypeInfo(
     statement_handle: SQLHSTMT,
     data_type: SQLSMALLINT,
@@ -4912,7 +4912,7 @@ pub unsafe extern "system" fn SQLGetTypeInfo(
 /// form: there is no `SQLWCHAR` argument, and it installs the identical
 /// 19-column catalog. Unicode access to the text is a `SQL_C_WCHAR` target in
 /// `SQLGetData`/`SQLBindCol`. See [`get_type_info`] for the behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetTypeInfoW(
     statement_handle: SQLHSTMT,
     data_type: SQLSMALLINT,
@@ -5115,7 +5115,7 @@ unsafe fn tables(
 ///
 /// The four name pointers are `SQLCHAR *` and `NameLength1..4` count bytes in
 /// the active code page. See [`tables`] for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLTables(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLCHAR,
@@ -5148,7 +5148,7 @@ pub unsafe extern "system" fn SQLTables(
 ///
 /// The four name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..4`
 /// count `SQLWCHAR` units, not bytes. See [`tables`] for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLTablesW(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLWCHAR,
@@ -5327,7 +5327,7 @@ unsafe fn columns(
 /// The four name pointers are `SQLCHAR *` and `NameLength1..4` count bytes in
 /// the active code page. `CatalogName` is a literal value; the other three are
 /// string search patterns. See [`columns`] for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLColumns(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLCHAR,
@@ -5362,7 +5362,7 @@ pub unsafe extern "system" fn SQLColumns(
 /// count `SQLWCHAR` units, not bytes. `CatalogName` is a literal value; the
 /// other three are string search patterns. See [`columns`] for the shared
 /// behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLColumnsW(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLWCHAR,
@@ -5577,7 +5577,7 @@ unsafe fn primary_keys(
 /// the active code page. All three are literal value arguments, not search
 /// patterns; `TableName` is required. See [`primary_keys`] for the shared
 /// behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLPrimaryKeys(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLCHAR,
@@ -5609,7 +5609,7 @@ pub unsafe extern "system" fn SQLPrimaryKeys(
 /// count `SQLWCHAR` units, not bytes. All three are literal value arguments,
 /// not search patterns; `TableName` is required. See [`primary_keys`] for the
 /// shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLPrimaryKeysW(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLWCHAR,
@@ -5806,7 +5806,7 @@ unsafe fn statistics(
 /// patterns; `TableName` is required. `Unique` is `SQL_INDEX_UNIQUE` or
 /// `SQL_INDEX_ALL` and `Reserved` is `SQL_QUICK` or `SQL_ENSURE`. See
 /// [`statistics`] for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLStatistics(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLCHAR,
@@ -5843,7 +5843,7 @@ pub unsafe extern "system" fn SQLStatistics(
 /// not search patterns; `TableName` is required. `Unique` is
 /// `SQL_INDEX_UNIQUE` or `SQL_INDEX_ALL` and `Reserved` is `SQL_QUICK` or
 /// `SQL_ENSURE`. See [`statistics`] for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLStatisticsW(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLWCHAR,
@@ -6061,7 +6061,7 @@ unsafe fn special_columns(
 /// and `Scope`/`Nullable` carry their reference values. All three names are
 /// literal value arguments, not search patterns; `TableName` is required. See
 /// [`special_columns`] for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLSpecialColumns(
     statement_handle: SQLHSTMT,
     identifier_type: SQLSMALLINT,
@@ -6100,7 +6100,7 @@ pub unsafe extern "system" fn SQLSpecialColumns(
 /// `SQL_ROWVER`, and `Scope`/`Nullable` carry their reference values. All three
 /// names are literal value arguments, not search patterns; `TableName` is
 /// required. See [`special_columns`] for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLSpecialColumnsW(
     statement_handle: SQLHSTMT,
     identifier_type: SQLSMALLINT,
@@ -6298,7 +6298,7 @@ unsafe fn foreign_keys(
 /// the active code page. All six are literal value arguments, not search
 /// patterns; at least one table name is required. See [`foreign_keys`] for the
 /// shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLForeignKeys(
     statement_handle: SQLHSTMT,
     pk_catalog_name: *mut SQLCHAR,
@@ -6339,7 +6339,7 @@ pub unsafe extern "system" fn SQLForeignKeys(
 /// count `SQLWCHAR` units, not bytes. All six are literal value arguments, not
 /// search patterns; at least one table name is required. See [`foreign_keys`]
 /// for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLForeignKeysW(
     statement_handle: SQLHSTMT,
     pk_catalog_name: *mut SQLWCHAR,
@@ -6526,7 +6526,7 @@ unsafe fn procedures(
 /// the active code page. `CatalogName` is a literal value and
 /// `SchemaName`/`ProcName` are string search patterns; a null pointer leaves
 /// that dimension unconstrained. See [`procedures`] for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLProcedures(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLCHAR,
@@ -6559,7 +6559,7 @@ pub unsafe extern "system" fn SQLProcedures(
 /// `SchemaName`/`ProcName` are string search patterns; a null pointer leaves
 /// that dimension unconstrained and its length is ignored. See [`procedures`]
 /// for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLProceduresW(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLWCHAR,
@@ -6741,7 +6741,7 @@ unsafe fn table_privileges(
 /// `SchemaName`/`TableName` are string search patterns; a null pointer leaves
 /// that dimension unconstrained. See [`table_privileges`] for the shared
 /// behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLTablePrivileges(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLCHAR,
@@ -6774,7 +6774,7 @@ pub unsafe extern "system" fn SQLTablePrivileges(
 /// `SchemaName`/`TableName` are string search patterns; a null pointer leaves
 /// that dimension unconstrained and its length is ignored. See
 /// [`table_privileges`] for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLTablePrivilegesW(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLWCHAR,
@@ -6983,7 +6983,7 @@ unsafe fn column_privileges(
 /// literal value arguments and `TableName` is required; `ColumnName` is a
 /// string search pattern. A null catalog, schema, or column pointer leaves that
 /// dimension unconstrained. See [`column_privileges`] for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLColumnPrivileges(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLCHAR,
@@ -7020,7 +7020,7 @@ pub unsafe extern "system" fn SQLColumnPrivileges(
 /// `ColumnName` is a string search pattern. A null catalog, schema, or column
 /// pointer leaves that dimension unconstrained and its length is ignored. See
 /// [`column_privileges`] for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLColumnPrivilegesW(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLWCHAR,
@@ -7209,7 +7209,7 @@ unsafe fn procedure_columns(
 /// `SchemaName`/`ProcName`/`ColumnName` are string search patterns; a null
 /// pointer leaves that dimension unconstrained. See [`procedure_columns`] for
 /// the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLProcedureColumns(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLCHAR,
@@ -7245,7 +7245,7 @@ pub unsafe extern "system" fn SQLProcedureColumns(
 /// `SchemaName`/`ProcName`/`ColumnName` are string search patterns; a null
 /// pointer leaves that dimension unconstrained and its length is ignored. See
 /// [`procedure_columns`] for the shared behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLProcedureColumnsW(
     statement_handle: SQLHSTMT,
     catalog_name: *mut SQLWCHAR,
@@ -7290,7 +7290,7 @@ pub unsafe extern "system" fn SQLProcedureColumnsW(
 /// replaces the stored name; a failed call leaves it unchanged. The name
 /// survives prepare, execute, and cursor close and is released when the
 /// statement is freed.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLSetCursorName(
     statement_handle: SQLHSTMT,
     cursor_name: *mut SQLCHAR,
@@ -7353,7 +7353,7 @@ pub unsafe extern "system" fn SQLSetCursorName(
 /// selects that unit prefix. The name content and state rules are
 /// [`handles::Statement::set_cursor_name_wide`]'s: the 128-unit maximum counts
 /// `SQLWCHAR` units, and the rest matches the ANSI form.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLSetCursorNameW(
     statement_handle: SQLHSTMT,
     cursor_name: *mut SQLWCHAR,
@@ -7505,7 +7505,7 @@ unsafe fn write_wide_cursor_name(
 /// name survives prepare, execute, and cursor close; when the application never
 /// called `SQLSetCursorName`, the statement's generated name (beginning
 /// `SQL_CUR`) is reported.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetCursorName(
     statement_handle: SQLHSTMT,
     cursor_name: *mut SQLCHAR,
@@ -7573,7 +7573,7 @@ pub unsafe extern "system" fn SQLGetCursorName(
 /// including `BufferLength` 0 and 1. The stored name survives prepare, execute,
 /// and cursor close; when the application never called `SQLSetCursorNameW`, the
 /// statement's generated name (beginning `SQL_CUR`) is reported.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetCursorNameW(
     statement_handle: SQLHSTMT,
     cursor_name: *mut SQLWCHAR,
@@ -7633,7 +7633,7 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
 /// is open stays host-local: `SQL_ERROR`/`24000` and no request. That
 /// distinguishes it from `SQLFreeStmt(SQL_CLOSE)` (that option succeeds with
 /// no cursor).
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
@@ -7678,7 +7678,7 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
 /// `SQL_CLOSE` with an open cursor sends `free_cursor` and clears the buffer
 /// only after the sidecar releases it; with no cursor it succeeds with no
 /// effect and sends nothing.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLFreeStmt(
     statement_handle: SQLHSTMT,
     option: SQLUSMALLINT,
@@ -7745,7 +7745,7 @@ pub unsafe extern "system" fn SQLFreeStmt(
 // -------------------------------------------------------------------------
 
 /// `SQLSetStmtAttr`: record one host-local statement attribute.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLSetStmtAttr(
     statement_handle: SQLHSTMT,
     attribute: SQLINTEGER,
@@ -7764,7 +7764,7 @@ pub unsafe extern "system" fn SQLSetStmtAttr(
 /// the wide form is behaviorally identical to ANSI: `ValuePtr` is passed by
 /// value and `StringLength` is ignored. There is no character path and
 /// therefore no `HY009`/`HY090`/`01004` through an accepted attribute.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLSetStmtAttrW(
     statement_handle: SQLHSTMT,
     attribute: SQLINTEGER,
@@ -8072,7 +8072,7 @@ unsafe fn set_stmt_attr(
 }
 
 /// `SQLGetStmtAttr`: read one host-local statement attribute.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetStmtAttr(
     statement_handle: SQLHSTMT,
     attribute: SQLINTEGER,
@@ -8100,7 +8100,7 @@ pub unsafe extern "system" fn SQLGetStmtAttr(
 /// behaviorally identical to ANSI: it writes the ANSI C width and ignores
 /// `BufferLength` and `StringLengthPtr`. There is no character path and
 /// therefore no `01004`.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetStmtAttrW(
     statement_handle: SQLHSTMT,
     attribute: SQLINTEGER,
@@ -8219,7 +8219,7 @@ unsafe fn get_stmt_attr(
 /// decision 14). Diagnostics post on the parent statement handle for an
 /// implicit descriptor and on the descriptor handle for a standalone explicit
 /// descriptor.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetDescField(
     descriptor_handle: SQLHDESC,
     rec_number: SQLSMALLINT,
@@ -8254,7 +8254,7 @@ pub unsafe extern "system" fn SQLGetDescField(
 /// count. Numeric and pointer fields ignore `BufferLength`. Diagnostics post on
 /// the parent statement handle for an implicit descriptor and on the descriptor
 /// handle for a standalone explicit descriptor.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetDescFieldW(
     descriptor_handle: SQLHDESC,
     rec_number: SQLSMALLINT,
@@ -8489,7 +8489,7 @@ unsafe fn get_desc_field(
 ///
 /// Each output pointer must be null or writable for its documented width, and
 /// `Name` must be null or writable for `BufferLength` bytes.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "system" fn SQLGetDescRec(
     descriptor_handle: SQLHDESC,
@@ -8538,7 +8538,7 @@ pub unsafe extern "system" fn SQLGetDescRec(
 ///
 /// Each output pointer must be null or writable for its documented width, and
 /// `Name` must be null or writable for `BufferLength` units.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "system" fn SQLGetDescRecW(
     descriptor_handle: SQLHDESC,
@@ -8746,7 +8746,7 @@ unsafe fn get_desc_rec(
 ///
 /// The three pointer arguments are stored as addresses; the caller owns any
 /// buffer they refer to.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "system" fn SQLSetDescRec(
     descriptor_handle: SQLHDESC,
@@ -8829,7 +8829,7 @@ fn set_desc_rec(
 /// `BufferLength` is ignored. A character field reads `BufferLength` ANSI bytes
 /// from `ValuePtr`; a null `ValuePtr` is an empty string. Diagnostics are posted
 /// on the descriptor handle.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLSetDescField(
     descriptor_handle: SQLHDESC,
     rec_number: SQLSMALLINT,
@@ -8860,7 +8860,7 @@ pub unsafe extern "system" fn SQLSetDescField(
 /// byte count: an odd byte count floors to whole units, `SQL_NTS` scans to the
 /// NUL unit, and any other negative length is `HY090`. Diagnostics post on the
 /// descriptor handle.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLSetDescFieldW(
     descriptor_handle: SQLHDESC,
     rec_number: SQLSMALLINT,
@@ -8893,7 +8893,7 @@ pub unsafe extern "system" fn SQLSetDescFieldW(
 /// unknown, stale, or wrong-type source or target handle is
 /// `SQL_INVALID_HANDLE` with no diagnostic. Diagnostics post on the target
 /// descriptor handle.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLCopyDesc(
     source_desc_handle: SQLHDESC,
     target_desc_handle: SQLHDESC,

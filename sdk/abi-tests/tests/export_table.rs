@@ -83,8 +83,9 @@ fn exports_match_the_checked_in_list() {
     });
     let actual: Vec<&str> = actual.iter().map(String::as_str).collect();
 
+    let test_dll = is_test_dll_path(&path);
     let (missing, _) = compare_exports(&expected, &actual);
-    let unexpected = unexpected_export_names(is_test_dll_path(&path), &expected, &actual);
+    let unexpected = unexpected_export_names(test_dll, &expected, &actual);
     assert!(
         missing.is_empty(),
         "missing exports: {}",
@@ -95,6 +96,18 @@ fn exports_match_the_checked_in_list() {
         "unexpected exports: {}",
         unexpected.join(", ")
     );
+    if test_dll {
+        let missing_seams: Vec<&str> = TEST_SEAM_EXPORTS
+            .iter()
+            .copied()
+            .filter(|name| !actual.contains(name))
+            .collect();
+        assert!(
+            missing_seams.is_empty(),
+            "test DLL is missing the test seam exports: {}",
+            missing_seams.join(", ")
+        );
+    }
     eprintln!("abi tests: {} driver exports match", expected.len());
 }
 

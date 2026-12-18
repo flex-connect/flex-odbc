@@ -847,10 +847,20 @@ pub fn pe_export_names(bytes: &[u8]) -> Result<Vec<String>, String> {
     };
 
     let export = rva_to_offset(export_rva)?;
+    let ordinal_base = read_u32(bytes, export + 16)? as usize;
+    let number_of_functions = read_u32(bytes, export + 20)? as usize;
     let number_of_names = read_u32(bytes, export + 24)? as usize;
+    let address_of_functions = rva_to_offset(read_u32(bytes, export + 28)? as usize)?;
     let address_of_names = rva_to_offset(read_u32(bytes, export + 32)? as usize)?;
+    let address_of_name_ordinals = rva_to_offset(read_u32(bytes, export + 36)? as usize)?;
+    if number_of_functions > bytes.len() / 4 || number_of_names > bytes.len() / 4 {
+        return Err(format!(
+            "export directory claims {number_of_functions} functions and {number_of_names} names, larger than the file"
+        ));
+    }
 
-    let mut names = Vec::with_capacity(number_of_names);
+    let mut named = vec![false; number_of_functions];
+    let mut names = Vec::new();
     for index in 0..number_of_names {
         let name_rva = read_u32(bytes, address_of_names + index * 4)? as usize;
         let name_offset = rva_to_offset(name_rva)?;
@@ -864,6 +874,24 @@ pub fn pe_export_names(bytes: &[u8]) -> Result<Vec<String>, String> {
         let name = std::str::from_utf8(&rest[..length])
             .map_err(|error| format!("export name is not UTF-8: {error}"))?;
         names.push(name.to_string());
+        let ordinal_index = read_u16(bytes, address_of_name_ordinals + index * 2)? as usize;
+        let slot = named
+            .get_mut(ordinal_index)
+            .ok_or_else(|| format!("export name {name} has an out-of-range ordinal index"))?;
+        *slot = true;
+    }
+
+    for (index, is_named) in named.iter().enumerate() {
+        if *is_named {
+            continue;
+        }
+        let function_rva = read_u32(bytes, address_of_functions + index * 4)?;
+        if function_rva != 0 {
+            return Err(format!(
+                "ordinal-only export {} has no name",
+                ordinal_base + index
+            ));
+        }
     }
     Ok(names)
 }

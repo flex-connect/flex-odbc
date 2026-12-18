@@ -18,7 +18,7 @@ use super::common::{guard_unit, guard_value};
 ///
 /// When `roots` is non-null and `length` is non-zero, it must point to `length`
 /// readable bytes.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn FlexOdbcTestSetTrustRoots(roots: *const u8, length: usize) -> i32 {
     guard_value(1, || {
         // SAFETY: forwarded from the caller; the seam validates the pointer and
@@ -34,7 +34,7 @@ pub unsafe extern "system" fn FlexOdbcTestSetTrustRoots(roots: *const u8, length
 }
 
 /// Remove a previously injected PEM server-trust bundle.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn FlexOdbcTestClearTrustRoots() {
     guard_unit(trust_roots::clear);
 }

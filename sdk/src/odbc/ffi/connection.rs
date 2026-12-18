@@ -28,7 +28,7 @@ use super::strings::{
     write_wide_output_string, write_wide_output_string_bytes,
 };
 
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLConnect(
     connection_handle: SQLHDBC,
     server_name: *mut SQLCHAR,
@@ -108,7 +108,7 @@ pub unsafe extern "system" fn SQLConnect(
 /// `SQLWCHAR` (16-bit unit) counts. The entrypoint decodes them, builds the same
 /// `DSN`/`UID`/`PWD` connection string as the ANSI form, and uses the shared
 /// `connect` path. There are no output arguments.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLConnectW(
     connection_handle: SQLHDBC,
     server_name: *mut SQLWCHAR,
@@ -182,7 +182,7 @@ pub unsafe extern "system" fn SQLConnectW(
     })
 }
 
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLDriverConnect(
     connection_handle: SQLHDBC,
     window_handle: SQLHWND,
@@ -282,7 +282,7 @@ pub unsafe extern "system" fn SQLDriverConnect(
 /// the echo, re-encoded as UTF-16LE. Length arguments and `BufferLength` are
 /// `SQLWCHAR` (16-bit unit) counts. The completion and window-handle rules are
 /// identical to the ANSI entrypoint.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLDriverConnectW(
     connection_handle: SQLHDBC,
     window_handle: SQLHWND,
@@ -375,7 +375,7 @@ pub unsafe extern "system" fn SQLDriverConnectW(
     })
 }
 
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetInfo(
     connection_handle: SQLHDBC,
     info_type: SQLUSMALLINT,
@@ -410,7 +410,7 @@ pub unsafe extern "system" fn SQLGetInfo(
 /// `BufferLength` and reports the untruncated byte count, mirroring ANSI.
 /// Numeric InfoTypes keep the ANSI ABI: `InfoValuePtr` points at the C width,
 /// `BufferLength` is ignored, and `StringLengthPtr` receives that width.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetInfoW(
     connection_handle: SQLHDBC,
     info_type: SQLUSMALLINT,
@@ -629,7 +629,7 @@ unsafe fn write_number(
     SQL_SUCCESS
 }
 
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetFunctions(
     connection_handle: SQLHDBC,
     function_id: SQLUSMALLINT,
@@ -694,7 +694,7 @@ pub unsafe extern "system" fn SQLGetFunctions(
     })
 }
 
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
@@ -773,7 +773,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
 /// The host is autocommit-only and keeps no transaction, so a valid call is a
 /// host-local no-op. The validation order is pinned by the test spec: handle
 /// resolution, `HandleType`, token kind, `CompletionType`, connection state.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLEndTran(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
@@ -808,7 +808,7 @@ pub unsafe extern "system" fn SQLEndTran(
 // ODBC 2.x compatibility wrappers
 // -------------------------------------------------------------------------
 
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLAllocConnect(
     environment_handle: SQLHENV,
     connection_handle: *mut SQLHDBC,
@@ -820,7 +820,7 @@ pub unsafe extern "system" fn SQLAllocConnect(
     })
 }
 
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLFreeConnect(connection_handle: SQLHDBC) -> SQLRETURN {
     // SAFETY: the handle is only used as an opaque token and never dereferenced.
     guard(|| unsafe { super::allocation::SQLFreeHandle(SQL_HANDLE_DBC, connection_handle) })
@@ -854,7 +854,7 @@ fn has_pending_result_set(dbc: &Connection) -> bool {
 /// A live connection handle accepts the forwarded attributes before or after
 /// `SQLConnect`; the reference's `08003` applies to attributes whose behavior
 /// needs an open connection, and none of the recorded ones do.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLSetConnectAttr(
     connection_handle: SQLHDBC,
     attribute: SQLINTEGER,
@@ -885,7 +885,7 @@ pub unsafe extern "system" fn SQLSetConnectAttr(
 /// reference gives no even-length rule for this function, so that rejection is
 /// a documented host gap, not a reference rule. The integer attributes keep
 /// the ANSI behavior.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLSetConnectAttrW(
     connection_handle: SQLHDBC,
     attribute: SQLINTEGER,
@@ -1038,7 +1038,7 @@ unsafe fn set_connect_attr(
 }
 
 /// `SQLGetConnectAttr`: read one connection attribute from the sidecar.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetConnectAttr(
     connection_handle: SQLHDBC,
     attribute: SQLINTEGER,
@@ -1071,7 +1071,7 @@ pub unsafe extern "system" fn SQLGetConnectAttr(
 /// `StringLengthPtr` still receives the untruncated byte count. A null
 /// `ValuePtr` writes no text but still sets `StringLengthPtr`. Integer
 /// attributes ignore `BufferLength` and keep the ANSI widths.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetConnectAttrW(
     connection_handle: SQLHDBC,
     attribute: SQLINTEGER,
@@ -1200,7 +1200,7 @@ unsafe fn get_connect_attr(
 /// are copied; `TextLength2Ptr` always receives the untruncated byte length of
 /// the returned text, and a buffer too small for the text plus its terminator
 /// warns `01004`.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLNativeSql(
     connection_handle: SQLHDBC,
     in_statement_text: *mut SQLCHAR,
@@ -1300,7 +1300,7 @@ pub unsafe extern "system" fn SQLNativeSql(
 /// a NUL terminator are copied; the copy follows the captured unit boundary even
 /// when it splits a surrogate pair. A buffer whose untruncated length is at
 /// least `BufferLength` (including 0) warns `01004`.
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLNativeSqlW(
     connection_handle: SQLHDBC,
     in_statement_text: *mut SQLWCHAR,

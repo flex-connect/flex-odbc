@@ -82,7 +82,10 @@ function Get-DumpbinExports {
     param([string]$Dumpbin, [string]$Dll)
     $names = @()
     foreach ($line in (& $Dumpbin /nologo /exports $Dll)) {
-        if ($line -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)') {
+        if ($line -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+(?:\s+(\S+))?') {
+            if (-not $Matches[1]) {
+                throw "Ordinal-only export without a name in ${Dll}: $line"
+            }
             $names += $Matches[1]
         }
     }

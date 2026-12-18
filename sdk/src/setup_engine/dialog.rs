@@ -1282,18 +1282,34 @@ mod win32 {
     }
 
     /// RAII owner of the dialog window and its class registration.
-    struct DialogWindowGuard {
+    struct DialogWindowGuard<'state, 'inner> {
         hwnd: HWND,
         class: Option<ClassRegistration>,
         armed: bool,
+        state: Option<&'state DialogState<'inner>>,
     }
 
-    impl DialogWindowGuard {
+    impl<'state, 'inner> DialogWindowGuard<'state, 'inner> {
+        #[cfg(test)]
         fn new(hwnd: HWND, class: ClassRegistration) -> Self {
             Self {
                 hwnd,
                 class: Some(class),
                 armed: true,
+                state: None,
+            }
+        }
+
+        fn with_state(
+            hwnd: HWND,
+            class: ClassRegistration,
+            state: &'state DialogState<'inner>,
+        ) -> Self {
+            Self {
+                hwnd,
+                class: Some(class),
+                armed: true,
+                state: Some(state),
             }
         }
 
@@ -1321,9 +1337,12 @@ mod win32 {
         }
     }
 
-    impl Drop for DialogWindowGuard {
+    impl Drop for DialogWindowGuard<'_, '_> {
         fn drop(&mut self) {
             self.cleanup();
+            if let Some(state) = self.state {
+                release_font(state);
+            }
         }
     }
 
@@ -1435,7 +1454,7 @@ mod win32 {
         }
         let state_box = StateBox::new(state);
         let state_ref = state_box.as_ref();
-        let mut guard = DialogWindowGuard::new(hwnd, class);
+        let mut guard = DialogWindowGuard::with_state(hwnd, class, state_ref);
         // SAFETY: hwnd is live and state_box owns the state until teardown.
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_box.raw() as isize);
@@ -1501,6 +1520,7 @@ mod win32 {
             unsafe {
                 finish_internal_error(hwnd, state_ref, &mut guard);
             }
+            drop(guard);
             drop(state_box.take());
             return DialogOutcome::Cancel;
         }
@@ -1530,6 +1550,7 @@ mod win32 {
         // selected into a live control.
         release_font(state_ref);
         guard.cleanup();
+        drop(guard);
         drop(state_box.take());
         outcome
     }
@@ -1591,15 +1612,15 @@ mod win32 {
             return;
         }
 
-        #[cfg(test)]
-        maybe_panic(TestPanic::LoopBody);
-
         // SAFETY: message was filled by GetMessageW and the dispatch target is
         // this thread's window whose user data is state.
         unsafe {
             TranslateMessage(message);
             DispatchMessageW(message);
         }
+
+        #[cfg(test)]
+        maybe_panic(TestPanic::LoopBody);
     }
 
     // SAFETY: hwnd is the dialog window or already destroyed; state outlives the
@@ -1614,7 +1635,10 @@ mod win32 {
         state.model.borrow_mut().mark_internal_error();
         let text = state.model.borrow().test_status_text();
         let status = state.status.get();
-        if !status.is_null() {
+        // SAFETY: a non-null status handle is a child of hwnd; IsWindow
+        // validates it after a post-dispatch panic destroyed the window.
+        let status_live = !status.is_null() && unsafe { IsWindow(status) } != 0;
+        if status_live {
             let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
             // SAFETY: status is a live control and wide is NUL-terminated.
             unsafe {
@@ -3093,6 +3117,35 @@ mod win32 {
         }
 
         #[test]
+        fn dialog_guard_releases_the_font_on_unwind() {
+            let _reset = SeamReset::new();
+            let hinstance = dialog_module_handle();
+            let name = test_class_name("guard_font");
+            let class = register_test_class(&name, hinstance, recording_window_proc);
+            let hwnd = create_hidden_window(&name, hinstance);
+            let dialog_plan = plan(Mode::Add, Some("Sales"));
+            let (mut tester, mut enumerator) = scripted();
+            let state = DialogState::new(&dialog_plan, &mut tester, &mut enumerator);
+            let (font, is_stock) = ui_font();
+            state.font.set(font);
+            state.font_is_stock.set(is_stock);
+            // SAFETY: hwnd is live.
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_pointer(&state));
+            }
+            let guard = DialogWindowGuard::with_state(hwnd, class, &state);
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let _guard = guard;
+                panic!("guard font unwind");
+            }));
+            assert!(result.is_err());
+            assert!(state.font.get().is_null());
+            // SAFETY: IsWindow validates the handle.
+            assert_eq!(unsafe { IsWindow(hwnd) }, 0);
+            assert!(!class_exists(hinstance, &name));
+        }
+
+        #[test]
         fn run_returns_cancel_and_clears_user_data_after_wm_close() {
             let _reset = SeamReset::new();
             set_headless(true);
@@ -3327,6 +3380,25 @@ mod win32 {
             let outcome = run(0, &dialog_plan, &mut tester, &mut enumerator);
             assert_eq!(outcome, DialogOutcome::Cancel);
             assert_eq!(last_run_probe().window, 0);
+        }
+
+        #[test]
+        fn dialog_class_registration_reports_a_register_class_error() {
+            let _reset = SeamReset::new();
+            let hinstance = dialog_module_handle();
+            let long_name: Vec<u16> = format!("FlexOdbcDialogTest_{}\0", "A".repeat(300))
+                .encode_utf16()
+                .collect();
+            match register_dialog_class(&long_name, hinstance) {
+                Err(()) => {}
+                Ok(registration) => {
+                    // SAFETY: the registration reports it owns the class.
+                    unsafe {
+                        registration.unregister();
+                    }
+                    panic!("RegisterClassW unexpectedly accepted an over-long class name");
+                }
+            }
         }
 
         #[test]

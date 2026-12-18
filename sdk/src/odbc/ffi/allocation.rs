@@ -54,7 +54,7 @@ impl Drop for EnvRollback {
     }
 }
 
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLAllocHandle(
     handle_type: SQLSMALLINT,
     input_handle: SQLHANDLE,
@@ -146,7 +146,7 @@ pub unsafe extern "system" fn SQLAllocHandle(
     })
 }
 
-#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLFreeHandle(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
