@@ -827,6 +827,7 @@ unchanged and never contains a secret.
 | Java unit `.../server/GrpcServerTest.java` | `policyDeniesSetPosWith42000`, `policyDeniesMoreResultsWith42000`, `policyDeniesEnumerateWith42000` | same shapes; enumerate uses `EnumerateResponse`; audit context carries the ids |
 | Java unit | `policyRejectsABodyNotSetWithInvalidArgument` | `INVALID_ARGUMENT`, handler not reached |
 | SDK conformance `test-harness/tests/statement_set_pos.rs` | `authorization_deny_on_set_pos_returns_42000` | `MOCK_SIDECAR_MODE=set-pos` and `MOCK_SIDECAR_AUTHZ_DENY=set_pos`: `SQLSetPos` is `SQL_ERROR`/`42000` with the fixed message; a following `SQLFetch`/execute succeeds |
+| SDK conformance `test-harness/tests/grpc_fixture.rs` | `mock_rejects_an_unknown_authz_deny_operation` | an unrecognized `MOCK_SIDECAR_AUTHZ_DENY` name exits with code 2 and stderr naming the unknown governed operation |
 
 `MOCK_SIDECAR_AUTHZ_DENY` is a comma list of governed operation names; the
 mock installs an `AuthorizationPolicy` denying exactly those with reason
@@ -845,7 +846,8 @@ startup usage error (stderr + non-zero), so a typo cannot silently allow.
 `samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcService.java`,
 `samples/java-sample/src/test/java/dev/flexconnect/odbc/server/GrpcServerTest.java`,
 `test-harness/src/bin/mock_sidecar.rs`,
-`test-harness/tests/statement_set_pos.rs`. ADR 0007 §4a and
+`test-harness/tests/statement_set_pos.rs`,
+`test-harness/tests/grpc_fixture.rs`. ADR 0007 §4a and
 `docs/test-specs/phase-7/authorization-policy.md` are already amended (governed
 list, `EnumerateResponse` denial family, `body: None` rejection).
 

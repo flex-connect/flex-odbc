@@ -92,6 +92,12 @@ const UNVERIFIABLE: &str = "the file's access control could not be verified";
 /// The longest DACL walk accepted before the DACL is treated as unreadable.
 const MAX_ACES: u32 = 4096;
 
+/// The size of the `ACL` header; ACEs start immediately after it.
+const ACL_HEADER_SIZE: usize = 8;
+
+/// The size of an `ACE_HEADER`.
+const ACE_HEADER_SIZE: usize = std::mem::size_of::<ACE_HEADER>();
+
 /// The largest token-information buffer accepted for the current user SID.
 const MAX_TOKEN_INFO: u32 = 4096;
 
@@ -124,10 +130,12 @@ enum AllowedAce {
 /// and failing closed on any ACL that cannot be fully interpreted.
 fn walk_dacl(dacl: *const ACL, current_user: &[u8], owner: PSID) -> Result<(), &'static str> {
     // SAFETY: `dacl` points at a live ACL header.
-    let ace_count = unsafe { (*dacl).AceCount } as u32;
-    if ace_count > MAX_ACES {
+    let (ace_count, acl_size) = unsafe { ((*dacl).AceCount as u32, (*dacl).AclSize as usize) };
+    if ace_count > MAX_ACES || acl_size < ACL_HEADER_SIZE {
         return Err(UNVERIFIABLE);
     }
+    let acl_start = dacl as usize;
+    let acl_end = acl_start.checked_add(acl_size).ok_or(UNVERIFIABLE)?;
     for index in 0..ace_count {
         let mut ace: *mut c_void = ptr::null_mut();
         // SAFETY: `dacl` is live and belongs to the descriptor; `ace` is
@@ -135,9 +143,23 @@ fn walk_dacl(dacl: *const ACL, current_user: &[u8], owner: PSID) -> Result<(), &
         if unsafe { GetAce(dacl, index, &mut ace) } == 0 || ace.is_null() {
             return Err(UNVERIFIABLE);
         }
-        // SAFETY: GetAce returned a pointer to an ACE header within the DACL.
-        let header = unsafe { ptr::read(ace as *const ACE_HEADER) };
+        // GetAce walks by AceSize without validating the result against
+        // AclSize, so verify the returned ACE lies inside the DACL before
+        // reading it.
+        let ace_addr = ace as usize;
+        if ace_addr < acl_start + ACL_HEADER_SIZE || ace_addr > acl_end {
+            return Err(UNVERIFIABLE);
+        }
+        let remaining = acl_end - ace_addr;
+        if remaining < ACE_HEADER_SIZE {
+            return Err(UNVERIFIABLE);
+        }
+        // SAFETY: at least an ACE_HEADER lies within the DACL at `ace`.
+        let header = unsafe { ptr::read_unaligned(ace as *const ACE_HEADER) };
         let size = header.AceSize as usize;
+        if size < ACE_HEADER_SIZE || size > remaining {
+            return Err(UNVERIFIABLE);
+        }
         let kind = match header.AceType {
             ACCESS_ALLOWED_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_ACE_TYPE => AllowedAce::Plain,
             ACCESS_ALLOWED_OBJECT_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE => {
@@ -475,6 +497,36 @@ mod tests {
         ace
     }
 
+    /// An ACE with `kind`, its mask at 4, `extra` at 8, and `sid` after it.
+    fn ace_with_sid(kind: u8, extra: &[u8], mask: u32, sid: &[u8]) -> Vec<u8> {
+        let size = (8 + extra.len() + sid.len()) as u16;
+        let mut ace = vec![0_u8; 8 + extra.len() + sid.len()];
+        ace[0] = kind;
+        ace[2..4].copy_from_slice(&size.to_le_bytes());
+        ace[4..8].copy_from_slice(&mask.to_le_bytes());
+        ace[8..8 + extra.len()].copy_from_slice(extra);
+        ace[8 + extra.len()..].copy_from_slice(sid);
+        ace
+    }
+
+    /// An object ACE with its flags and any present GUIDs before the SID.
+    fn object_ace(kind: u8, flags: u32, mask: u32, sid: &[u8]) -> Vec<u8> {
+        let mut extra = flags.to_le_bytes().to_vec();
+        if flags & ACE_OBJECT_TYPE_PRESENT != 0 {
+            extra.extend_from_slice(&[0xA5; 16]);
+        }
+        if flags & ACE_INHERITED_OBJECT_TYPE_PRESENT != 0 {
+            extra.extend_from_slice(&[0x5A; 16]);
+        }
+        ace_with_sid(kind, &extra, mask, sid)
+    }
+
+    fn walk(ace: &[u8], current: &[u8]) -> Result<(), &'static str> {
+        let acl = raw_acl(1, ace);
+        // SAFETY: `acl` holds a complete ACL header and `ace` bytes.
+        walk_dacl(acl.as_ptr() as *const ACL, current, ptr::null_mut())
+    }
+
     #[test]
     fn dacl_walk_fails_closed_when_the_acl_cannot_be_enumerated() {
         let current = current_user();
@@ -485,14 +537,82 @@ mod tests {
             Err(UNVERIFIABLE)
         );
 
-        // One valid ACE, but AceCount claims a second one: GetAce cannot reach
-        // it before the count.
+        // One valid ACE, but AceCount claims a second one: GetAce returns a
+        // pointer at the end of the ACL, which the bounds check rejects.
         let ace = allowed_ace(0, &[1, 0, 0, 0, 0, 0, 0, 0]);
         let truncated = raw_acl(2, &ace);
         // SAFETY: the buffer holds a complete ACL header and one ACE.
         assert_eq!(
             walk_dacl(truncated.as_ptr() as *const ACL, &current, ptr::null_mut()),
             Err(UNVERIFIABLE)
+        );
+
+        // The second ACE's declared AceSize runs past AclSize.
+        let mut overrun = allowed_ace(0, &[1, 0, 0, 0, 0, 0, 0, 0]);
+        let second = overrun.len();
+        overrun.extend_from_slice(&[0u8; 4]);
+        overrun[second] = ACCESS_ALLOWED_ACE_TYPE;
+        overrun[second + 2..second + 4].copy_from_slice(&4096_u16.to_le_bytes());
+        let acl = raw_acl(2, &overrun);
+        // SAFETY: `acl` holds a complete ACL header and the two ACE headers.
+        assert_eq!(
+            walk_dacl(acl.as_ptr() as *const ACL, &current, ptr::null_mut()),
+            Err(UNVERIFIABLE)
+        );
+
+        // An ACE smaller than its own header is rejected.
+        let mut tiny = allowed_ace(0, &[1, 0, 0, 0, 0, 0, 0, 0]);
+        tiny[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        assert_eq!(walk(&tiny, &current), Err(UNVERIFIABLE));
+
+        // A zero AceSize is rejected.
+        let mut zero = allowed_ace(0, &[1, 0, 0, 0, 0, 0, 0, 0]);
+        zero[2..4].copy_from_slice(&0_u16.to_le_bytes());
+        assert_eq!(walk(&zero, &current), Err(UNVERIFIABLE));
+    }
+
+    #[test]
+    fn object_ace_sid_offset_accounts_for_present_guids() {
+        let current = current_user();
+        let foreign = build_sid(1, &[0]);
+        let foreign = &foreign.0[..12];
+        for kind in [
+            ACCESS_ALLOWED_OBJECT_ACE_TYPE,
+            ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE,
+        ] {
+            for flags in [
+                0,
+                ACE_OBJECT_TYPE_PRESENT,
+                ACE_INHERITED_OBJECT_TYPE_PRESENT,
+                ACE_OBJECT_TYPE_PRESENT | ACE_INHERITED_OBJECT_TYPE_PRESENT,
+            ] {
+                let accepted = object_ace(kind, flags, WRITE_MASK, &current);
+                assert_eq!(
+                    walk(&accepted, &current),
+                    Ok(()),
+                    "kind {kind:#x} flags {flags}"
+                );
+                let refused = object_ace(kind, flags, WRITE_MASK, foreign);
+                assert_eq!(
+                    walk(&refused, &current),
+                    Err("the file grants write access to another principal"),
+                    "kind {kind:#x} flags {flags}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn callback_allowed_aces_are_checked_at_their_sid_offset() {
+        let current = current_user();
+        let foreign = build_sid(1, &[0]);
+        let foreign = &foreign.0[..12];
+        let accepted = ace_with_sid(ACCESS_ALLOWED_CALLBACK_ACE_TYPE, &[], WRITE_MASK, &current);
+        assert_eq!(walk(&accepted, &current), Ok(()));
+        let refused = ace_with_sid(ACCESS_ALLOWED_CALLBACK_ACE_TYPE, &[], WRITE_MASK, foreign);
+        assert_eq!(
+            walk(&refused, &current),
+            Err("the file grants write access to another principal")
         );
     }
 
