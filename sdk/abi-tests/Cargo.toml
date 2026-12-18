@@ -11,7 +11,7 @@ description = "Loads flex_odbc.dll through libloading and verifies its C ABI"
 flex-odbc-test-support = { path = "../../crates/flex-odbc-test-support" }
 
 [dev-dependencies]
-flex-odbc = { path = "../../sdk" }
+flex-odbc = { path = "../../sdk", default-features = false }
 flex-odbc-setup = { path = "../../setup" }
 libloading.workspace = true
 tempfile.workspace = true

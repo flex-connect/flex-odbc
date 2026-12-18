@@ -33,7 +33,10 @@ type InstallerError = unsafe extern "system" fn(u16, *mut u32, *mut u8, i16, *mu
 /// `FLEX_ODBC_SETUP_DLL` overrides everything. Otherwise both profiles are
 /// searched and the most recently modified candidate wins, so a plain
 /// `cargo build -p flex-odbc-setup` is tested instead of a stale release build.
-/// The chosen file is printed for visibility.
+/// Only the direct build artifacts are considered: `target/<profile>/build/`
+/// outputs are excluded because feature unification in a dependency build can
+/// enable `driver-exports` on the shared rlib and add driver exports to the
+/// setup DLL. The chosen file is printed for visibility.
 fn dll_path() -> PathBuf {
     if let Some(path) = std::env::var_os("FLEX_ODBC_SETUP_DLL") {
         return PathBuf::from(path);
@@ -49,20 +52,6 @@ fn dll_path() -> PathBuf {
         let candidate = target_dir.join(profile).join("flex_odbc_setup.dll");
         if candidate.is_file() {
             candidates.push(candidate);
-            continue;
-        }
-
-        let build_dir = target_dir
-            .join(profile)
-            .join("build")
-            .join("flex-odbc-setup");
-        if let Ok(entries) = std::fs::read_dir(&build_dir) {
-            for entry in entries.flatten() {
-                let candidate = entry.path().join("out").join("flex_odbc_setup.dll");
-                if candidate.is_file() {
-                    candidates.push(candidate);
-                }
-            }
         }
     }
 
