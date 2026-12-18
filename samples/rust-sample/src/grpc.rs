@@ -13,7 +13,10 @@ use std::time::Duration;
 
 use flex_odbc_proto::Request;
 use flex_odbc_server::{
-    AuthToken, CancelToken, LaunchMaterial, ServerConfig, ServerError, SessionFactory,
+    AuthToken, CancelToken, DEFAULT_CALL_TIMEOUT, DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+    DEFAULT_CONNECTED_IDLE_TIMEOUT, DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+    DEFAULT_HTTP2_KEEPALIVE_TIMEOUT, DEFAULT_MAX_CONCURRENT_STREAMS, DEFAULT_MAX_CONNECTIONS,
+    DEFAULT_TCP_KEEPALIVE, LaunchMaterial, ServerConfig, ServerError, SessionFactory,
     SessionHandler, SessionReply, TlsIdentity, bind,
 };
 
@@ -51,6 +54,14 @@ pub(crate) fn run(args: &[String]) -> io::Result<()> {
             principal: options.principal,
             policy: None,
             advertise_cancel: true,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,
+            concurrency_limit_per_connection: DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+            tcp_keepalive: DEFAULT_TCP_KEEPALIVE,
+            http2_keepalive_interval: DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+            http2_keepalive_timeout: DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
+            connected_idle_timeout: DEFAULT_CONNECTED_IDLE_TIMEOUT,
+            call_timeout: DEFAULT_CALL_TIMEOUT,
         }
     } else {
         let cert_path = options.tls_cert.as_deref().expect("--tls-cert is required");
@@ -80,6 +91,14 @@ pub(crate) fn run(args: &[String]) -> io::Result<()> {
             principal: options.principal,
             policy: None,
             advertise_cancel: true,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,
+            concurrency_limit_per_connection: DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+            tcp_keepalive: DEFAULT_TCP_KEEPALIVE,
+            http2_keepalive_interval: DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+            http2_keepalive_timeout: DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
+            connected_idle_timeout: DEFAULT_CONNECTED_IDLE_TIMEOUT,
+            call_timeout: DEFAULT_CALL_TIMEOUT,
         }
     };
 
@@ -286,8 +305,11 @@ mod tests {
     use flex_odbc_proto::tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
     use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response, request, response};
     use flex_odbc_server::{
-        AuthToken, BoundServer, CancelToken, ServerConfig, SessionFactory, SessionHandler,
-        TlsIdentity, bind,
+        AuthToken, BoundServer, CancelToken, DEFAULT_CALL_TIMEOUT,
+        DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION, DEFAULT_CONNECTED_IDLE_TIMEOUT,
+        DEFAULT_HTTP2_KEEPALIVE_INTERVAL, DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
+        DEFAULT_MAX_CONCURRENT_STREAMS, DEFAULT_MAX_CONNECTIONS, DEFAULT_TCP_KEEPALIVE,
+        ServerConfig, SessionFactory, SessionHandler, TlsIdentity, bind,
     };
 
     use super::{CsvSessionFactory, Options, parse_args};
@@ -555,6 +577,14 @@ mod tests {
             principal: "sidecar".to_owned(),
             policy: None,
             advertise_cancel: true,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,
+            concurrency_limit_per_connection: DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+            tcp_keepalive: DEFAULT_TCP_KEEPALIVE,
+            http2_keepalive_interval: DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+            http2_keepalive_timeout: DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
+            connected_idle_timeout: DEFAULT_CONNECTED_IDLE_TIMEOUT,
+            call_timeout: DEFAULT_CALL_TIMEOUT,
         };
         let bound = bind(config, CsvSessionFactory::from_dir(data_dir())).expect("bind");
 
