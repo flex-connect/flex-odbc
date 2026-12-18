@@ -26,6 +26,23 @@ entry, never the host expectation. Record the deviation and proceed; escalate
 only when the reference is genuinely ambiguous. Never change a capture or
 driver behavior to resolve an item silently.
 
+## Secrets and auth hardening (Phase 10)
+
+### 2026-12-18 — OAuth token/device response buffers and Basic client-secret copies are not zeroized — open
+- Found by: reviewer, while reviewing phase-10 secrets/auth hardening (Part 4).
+- Observed: `sdk/src/oauth/token.rs:190` (also `device.rs:409`, `http.rs:30`)
+  hold token/device response bodies in plain `Vec<u8>` and parsed
+  `serde_json::Value` strings; `sdk/src/oauth/http.rs:1058` (also
+  `sdk/src/platform/winhttp.rs:172-179`) clone the Basic client-secret
+  `Authorization` header into plain `String`/UTF-16 buffers; and
+  `sdk/src/oauth/mod.rs:31` `ConsentGrant.code` is a plain `String` that lives
+  across the exchange until the closure returns.
+- Expected: security-review checklist point 2 (key material buffers) and
+  spec Part 4 item 6 ("no copy outlives the exchange").
+- Needed: wrap response bodies in `Zeroizing`, parse without retaining secret
+  `Value` strings, make `ConsentGrant.code` a `Secret<String>`, and zeroize
+  header strings; scope as a follow-up task.
+
 ## Documentation and specifications
 
 ### 2026-12-16 — `.claude/rules/odbc-behavior.md` diagnostics bullet omits the phase-10 fields — open
@@ -1278,7 +1295,7 @@ The v1 implementation landed in Phase 8 (ADR 0009; `sdk/src/odbc/auth.rs`,
 `sdk/src/oauth/`, and the connect wiring). The entries below are the remaining
 v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
-### 2026-12-17 — Sidecar-authoritative OAuth2 provider configuration — contract frozen; implementation pending
+### 2026-12-17 — Sidecar-authoritative OAuth2 provider configuration — implemented (`3fdd0ef6`)
 - Found by: owner decision (2026-12-17), reconciling
   `docs/security/agreed-findings.md` G6-2 and G6-3 (10-secrets-auth Part 2)
 - Observed: the host merged connection-string/DSN OAuth2 provider keys over
@@ -1306,11 +1323,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   adds the reserved cross-name check (G6-2 resolved); discovery uses the
   provider `discovery_url` else `issuer`; G6-3 is accepted by design under the
   sidecar-authoritative decision.
-- Needed: the docs-only task `8-oauth-sidecar-config` amends ADR 0009
+- Needed: the docs-only task `8-oauth-sidecar-config` amended ADR 0009
   decisions 1, 2, 4-6, 8, 10, 12, `oauth-flows.md`, `auth-wire.md`, the phase-8
   README, `docs/sidecar-guide.md` §5, and `docs/security/agreed-findings.md`.
-  Implementation follows in a coder task; no capture deviation and no baseline
-  change.
+  The lane-1 task `3fdd0ef6` implemented it, including the reserved cross-name
+  check in `TokenResponseFields::validate`; no capture deviation and no
+  baseline change. The accepted residual for G6-3 is recorded in ADR 0009
+  decision 4.
 
 ### 2026-12-10 — Auth-config deadline reports `HYT00`, frozen spec says `08001` — resolved (deviation)
 - Found by: task-reviewer on lane-1 task `8-auth-bare-value-impl`, folded in
@@ -7069,3 +7088,41 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: if a stronger guarantee is wanted, add a one-shot flush at slot
   release that records the failure on the environment, or a session-level
   teardown report.
+
+### 2026-12-17 — Secrets/auth hardening accepted limitations — accepted
+- Found by: security intake G6-1..G6-7, G6-20, G6-22; task `10-secrets-auth`.
+- Accepted: the session-lifetime bearer `AsciiMetadataValue` has no `Zeroize`
+  in tonic; it is marked `set_sensitive(true)` and the `String` it came from
+  is wiped (#595). `PWD`, `ApiKey`, and `AccessToken` still cross the wire
+  when no structured auth is sent (the sidecar does not advertise
+  `supports_auth_material`, the config bit is absent, or the string does not
+  parse); the family then fails `IM001` before `connect` or the legacy path
+  needs the keys (ADR 0009 decision 9). The keys are dropped whenever
+  structured auth is present; the always-drop keys (`OAuth2ClientSecret`,
+  `OAuth2RefreshToken`, `OAuth2AccessToken`, `CertificatePassword`) are
+  removed in every case. The server principal stays the fixed listener string
+  (ADR 0007 §4a). The custom-scheme helper, the deterministic OAuth named
+  pipe, and the sidecar-filled endpoint rule were removed with
+  `8-remove-oauth-custom-scheme` and `3fdd0ef6`.
+
+### 2026-12-17 — Launch executable signature pin — deferred
+- Found by: security intake G6-20; task `10-secrets-auth`.
+- Observed: the spawn path now checks the launch path's owner and DACL, but it
+  does not verify an Authenticode signature or a `SidecarLaunchSha256` value.
+- Needed: a separate change adds a signature or hash pin; the per-child SPKI
+  pin and token are the current authentication (ADR 0021 §5, decision 9).
+
+### 2026-12-17 — End-to-end 30x no-resend over a real HTTPS listener — deferred
+- Found by: security intake G6-4; task `10-secrets-auth`.
+- Observed: the default gate proves the 3xx status mapping and the
+  `WINHTTP_DISABLE_REDIRECTS` option at the seam; it does not drive a real
+  HTTPS listener.
+- Needed: the GH-runner-only real-TLS tier already recorded (2026-12-07,
+  2026-12-08) adds the listener that answers 307 and asserts one request and
+  one body. Do not add a skip-verify or plaintext seam.
+
+### 2026-12-17 — `.claude/rules/wire-protocol.md` still says the raw connection string crosses the wire — open
+- Found by: architect, task `10-secrets-auth`.
+- Observed: the rule file describes the `auth_config`/`connect` connection
+  string as raw; the host now sends the redacted form (ADR 0009 decision 9).
+- Needed: the operator updates the rule text; the lane cannot write `.claude/`.

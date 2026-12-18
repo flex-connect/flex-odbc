@@ -11,9 +11,10 @@ use flex_odbc_proto::tonic::Request as TonicRequest;
 use flex_odbc_proto::tonic::transport::Channel;
 use flex_odbc_proto::{
     AttributeResponse, CancelRequest, ConnectRequest, DescribeParamRequest, DescribeParamResponse,
-    DisconnectRequest, FreeConnectRequest, GetInfoRequest, GetInfoResponse, HelloRequest,
-    HelloResponse, OperationResponse, OperationStatus, PrepareRequest, RefreshAuthRequest,
-    RefreshAuthResponse, Request, Response, SetAttributeRequest, request, response,
+    DisconnectRequest, EnumerateRequest, EnumerateResponse, FreeConnectRequest, GetInfoRequest,
+    GetInfoResponse, HelloRequest, HelloResponse, MoreResultsRequest, OperationResponse,
+    OperationStatus, PrepareRequest, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
+    SetAttributeRequest, SetPosRequest, request, response,
 };
 use prost::Message;
 
@@ -1635,6 +1636,45 @@ fn refresh_auth_request(request_id: u64, connection_id: u64) -> Request {
     )
 }
 
+fn set_pos_request(request_id: u64, connection_id: u64, statement_id: u64) -> Request {
+    request(
+        request_id,
+        request::Body::SetPos(SetPosRequest {
+            connection_id,
+            statement_id,
+            ..SetPosRequest::default()
+        }),
+    )
+}
+
+fn more_results_request(request_id: u64, connection_id: u64, statement_id: u64) -> Request {
+    request(
+        request_id,
+        request::Body::MoreResults(MoreResultsRequest {
+            connection_id,
+            statement_id,
+            ..MoreResultsRequest::default()
+        }),
+    )
+}
+
+fn enumerate_request(request_id: u64, connection_id: u64) -> Request {
+    request(
+        request_id,
+        request::Body::Enumerate(EnumerateRequest {
+            connection_id,
+            ..EnumerateRequest::default()
+        }),
+    )
+}
+
+fn enumerate_reply(response: &Response) -> &EnumerateResponse {
+    match &response.body {
+        Some(response::Body::Enumerate(enumerate)) => enumerate,
+        other => panic!("expected an enumerate reply, got {other:?}"),
+    }
+}
+
 fn get_info_reply(response: &Response) -> &GetInfoResponse {
     match &response.body {
         Some(response::Body::GetInfo(info)) => info,
@@ -1812,6 +1852,192 @@ fn policy_deny_refresh_auth_returns_42000_refresh_auth_reply() {
     assert!(!refresh.success);
     assert_eq!(refresh.sql_state, "42000");
     assert_eq!(refresh.error_message, DENIED);
+}
+
+#[test]
+fn policy_denies_set_pos_with_42000() {
+    let pki = TestPki::generate();
+    let policy = TestPolicy::denying(&["set_pos"]);
+    let responses = run_with_policy(
+        &pki,
+        Some(TOKEN),
+        "sidecar",
+        Arc::clone(&policy),
+        false,
+        vec![set_pos_request(5, 5, 9), prepare_request(5, 5, 9)],
+    );
+    let denied = operation(&responses[0]);
+    assert!(!denied.success);
+    assert_eq!(denied.status, OperationStatus::Error as i32);
+    assert_eq!(denied.sql_state, "42000");
+    assert_eq!(denied.error_message, DENIED);
+    assert!(
+        operation(&responses[1]).success,
+        "the session stays usable after a denied set_pos"
+    );
+    assert_eq!(policy.consultations(), 2);
+}
+
+#[test]
+fn policy_denies_more_results_with_42000() {
+    let pki = TestPki::generate();
+    let response = run_denied(&pki, more_results_request(12, 5, 6));
+    assert_eq!(response.request_id, 12);
+    let operation = operation(&response);
+    assert!(!operation.success);
+    assert_eq!(operation.status, OperationStatus::Error as i32);
+    assert_eq!(operation.sql_state, "42000");
+    assert_eq!(operation.error_message, DENIED);
+    assert!(operation.result.is_none());
+    assert!(operation.page.is_none());
+}
+
+#[test]
+fn policy_denies_enumerate_with_42000() {
+    let pki = TestPki::generate();
+    let response = run_denied(&pki, enumerate_request(13, 5));
+    let enumerate = enumerate_reply(&response);
+    assert!(enumerate.supported);
+    assert!(!enumerate.success);
+    assert_eq!(enumerate.sql_state, "42000");
+    assert_eq!(enumerate.error_message, DENIED);
+    assert!(enumerate.names.is_empty());
+    assert!(!enumerate.truncated);
+}
+
+#[test]
+fn policy_rejects_a_none_body_with_invalid_argument() {
+    let pki = TestPki::generate();
+    let policy = TestPolicy::allow_all();
+    let metrics = Arc::new(Metrics::default());
+    let bound = bind(
+        policy_config(&pki, Some(TOKEN), "sidecar", Arc::clone(&policy)),
+        Factory::new(&metrics, Mode::Echo),
+    )
+    .expect("bind");
+    let before = AUDIT_FORMAT_CALLS.load(Ordering::SeqCst);
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            let error = call(
+                &mut client,
+                Request {
+                    protocol_version: 1,
+                    request_id: 1,
+                    body: None,
+                },
+                Some(TOKEN),
+            )
+            .await
+            .expect_err("a body-less request is rejected with a policy");
+            assert_eq!(error.code(), Code::InvalidArgument);
+            assert_eq!(error.message(), "the request carries no operation");
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+
+    assert_eq!(
+        metrics.calls.load(Ordering::SeqCst),
+        0,
+        "the handler is not reached"
+    );
+    assert_eq!(policy.consultations(), 0);
+    assert_eq!(AUDIT_FORMAT_CALLS.load(Ordering::SeqCst), before);
+}
+
+#[test]
+fn without_policy_a_none_body_still_dispatches() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::new(&metrics, Mode::Echo),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            let response = call(
+                &mut client,
+                Request {
+                    protocol_version: 1,
+                    request_id: 1,
+                    body: None,
+                },
+                Some(TOKEN),
+            )
+            .await
+            .expect("without a policy the request dispatches");
+            assert!(operation(&response).success);
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+    assert_eq!(metrics.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn new_governed_operations_carry_their_context() {
+    let pki = TestPki::generate();
+    let policy = TestPolicy::allow_all();
+    let responses = run_with_policy(
+        &pki,
+        Some(TOKEN),
+        "sidecar",
+        Arc::clone(&policy),
+        false,
+        vec![
+            set_pos_request(1, 5, 9),
+            more_results_request(2, 5, 9),
+            enumerate_request(3, 6),
+        ],
+    );
+    assert!(responses.iter().all(|response| operation(response).success));
+    let contexts = policy.contexts();
+    assert_eq!(contexts.len(), 3);
+    assert_eq!(contexts[0].operation, "set_pos");
+    assert_eq!(contexts[0].connection_id, Some(5));
+    assert_eq!(contexts[0].statement_id, Some(9));
+    assert_eq!(contexts[1].operation, "more_results");
+    assert_eq!(contexts[1].connection_id, Some(5));
+    assert_eq!(contexts[1].statement_id, Some(9));
+    assert_eq!(contexts[2].operation, "enumerate");
+    assert_eq!(contexts[2].connection_id, Some(6));
+    assert_eq!(contexts[2].statement_id, None);
+}
+
+#[test]
+fn request_context_debug_redacts_connection_string() {
+    let connect = RequestContext {
+        method: AuthMethod::BearerToken,
+        principal: "sidecar",
+        operation: "connect",
+        connection_id: Some(7),
+        statement_id: None,
+        connection_string: Some("DSN=x;PWD=debug-sentinel"),
+    };
+    let rendered = format!("{connect:?}");
+    assert_eq!(
+        rendered,
+        "RequestContext { method: BearerToken, principal: \"sidecar\", operation: \"connect\", connection_id: Some(7), statement_id: None, connection_string: Some(\"<redacted>\") }"
+    );
+    assert!(!rendered.contains("debug-sentinel"));
+
+    let fetch = RequestContext {
+        method: AuthMethod::MutualTls,
+        principal: "sidecar",
+        operation: "fetch",
+        connection_id: Some(7),
+        statement_id: Some(9),
+        connection_string: None,
+    };
+    assert_eq!(
+        format!("{fetch:?}"),
+        "RequestContext { method: MutualTls, principal: \"sidecar\", operation: \"fetch\", connection_id: Some(7), statement_id: Some(9), connection_string: None }"
+    );
 }
 
 #[test]

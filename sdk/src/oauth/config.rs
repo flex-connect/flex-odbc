@@ -781,7 +781,7 @@ mod tests {
 
         fn post_form(
             &self,
-            _: &crate::oauth::http::FormRequest,
+            _: &mut crate::oauth::http::FormRequest,
             _: Duration,
         ) -> Result<crate::oauth::http::HttpResponse, HttpError> {
             panic!("a pre-acquired token must not make an HTTP request")

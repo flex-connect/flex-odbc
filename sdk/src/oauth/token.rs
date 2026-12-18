@@ -14,7 +14,9 @@ use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
 use crate::oauth::config::{ClientAuth, ExpiryMode, OAuth2Config, TokenResponseFields};
-use crate::oauth::http::{ExchangeCancel, FormRequest, HttpResponse, HttpTransport};
+use crate::oauth::http::{
+    ExchangeCancel, FormRequest, HttpResponse, HttpTransport, reject_redirect,
+};
 use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
 
@@ -127,10 +129,12 @@ fn apply_client_auth(
     };
     match config.client_auth {
         ClientAuth::Basic => {
+            let encoded_client_id = Zeroizing::new(form_urlencode_component(client_id));
+            let encoded_secret = Zeroizing::new(form_urlencode_component(secret.expose()));
             let credentials = Zeroizing::new(format!(
                 "{}:{}",
-                form_urlencode_component(client_id),
-                form_urlencode_component(secret.expose())
+                encoded_client_id.as_str(),
+                encoded_secret.as_str()
             ));
             let encoded = Zeroizing::new(STANDARD.encode(credentials.as_bytes()));
             Ok(Some(Secret::new(format!("Basic {}", encoded.as_str()))))
@@ -152,7 +156,7 @@ fn apply_client_auth(
 /// deadline.
 pub(crate) fn exchange(
     transport: &dyn HttpTransport,
-    request: &FormRequest,
+    request: &mut FormRequest,
     timeout: Duration,
     fields: &TokenResponseFields,
     cancel: Option<&dyn ExchangeCancel>,
@@ -174,6 +178,7 @@ pub(crate) fn parse_token_response(
     response: &HttpResponse,
     fields: &TokenResponseFields,
 ) -> Result<AccessToken, AuthError> {
+    reject_redirect(response.status)?;
     if !(200..300).contains(&response.status) {
         if let Some(code) = oauth_error(&response.body) {
             return Err(classify(&code));
@@ -399,7 +404,7 @@ mod tests {
             "OAuth2ClientSecret=secret",
         );
         let verifier = crate::oauth::pkce::CodeVerifier::generate().expect("verifier");
-        let request = authorization_code_request(
+        let mut request = authorization_code_request(
             &config,
             "https://issuer/token",
             "authorization-code",
@@ -422,7 +427,7 @@ mod tests {
         );
         let token = exchange(
             &transport,
-            &request,
+            &mut request,
             Duration::from_secs(5),
             &TokenResponseFields::default(),
             None,
@@ -516,10 +521,16 @@ mod tests {
                 .expect("authorization request"),
             refresh_request(&config, "https://issuer/token", "seed").expect("refresh request"),
         ];
-        for request in requests {
+        for mut request in requests {
             let transport = FakeTransport::responding(200, body);
-            let token = exchange(&transport, &request, Duration::from_secs(5), &fields, None)
-                .expect("renamed response");
+            let token = exchange(
+                &transport,
+                &mut request,
+                Duration::from_secs(5),
+                &fields,
+                None,
+            )
+            .expect("renamed response");
             assert_eq!(token.access_token.expose(), "access");
             assert_eq!(token.token_type, "Bearer");
             assert_eq!(token.expires_in, Some(3600));
@@ -538,10 +549,16 @@ mod tests {
             200,
             r#"{"access_token":"a","token_type":"Bearer","expires_in":60}"#,
         );
-        let request =
+        let mut request =
             client_credentials_request(&config, "https://issuer/token").expect("client request");
-        let error = exchange(&transport, &request, Duration::from_secs(5), &fields, None)
-            .expect_err("standard names are ignored");
+        let error = exchange(
+            &transport,
+            &mut request,
+            Duration::from_secs(5),
+            &fields,
+            None,
+        )
+        .expect_err("standard names are ignored");
         assert_eq!(error.sql_state, "HY000");
     }
 
@@ -634,13 +651,13 @@ mod tests {
         };
         let bounded = config(provider, "OAuth2ClientSecret=secret");
         assert_eq!(bounded.http_timeout, Duration::from_millis(50));
-        let request =
+        let mut request =
             client_credentials_request(&bounded, "https://issuer/token").expect("request");
         let transport = ScriptedTransport::new().token(TokenMode::Stalled);
         let started = Instant::now();
         let error = exchange(
             &transport,
-            &request,
+            &mut request,
             bounded.http_timeout,
             &TokenResponseFields::default(),
             None,
@@ -663,12 +680,12 @@ mod tests {
         };
         let defaulted = config(provider, "OAuth2ClientSecret=secret");
         assert_eq!(defaulted.http_timeout, Duration::from_millis(30000));
-        let request =
+        let mut request =
             client_credentials_request(&defaulted, "https://issuer/token").expect("request");
         let transport = ScriptedTransport::new();
         exchange(
             &transport,
-            &request,
+            &mut request,
             defaulted.http_timeout,
             &TokenResponseFields::default(),
             None,
@@ -677,6 +694,64 @@ mod tests {
         let recorded = transport.token_requests();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].timeout, Duration::from_millis(30000));
+    }
+
+    #[test]
+    fn redirect_status_is_protocol_error() {
+        struct RedirectRecordingTransport {
+            bodies: Mutex<Vec<String>>,
+        }
+
+        impl HttpTransport for RedirectRecordingTransport {
+            fn get_json(&self, _: &str, _: Duration) -> Result<HttpResponse, HttpError> {
+                panic!("a token exchange must not GET")
+            }
+
+            fn post_form(
+                &self,
+                request: &mut FormRequest,
+                _: Duration,
+            ) -> Result<HttpResponse, HttpError> {
+                let body = crate::oauth::http::encode_form(request);
+                self.bodies.lock().expect("bodies").push(body.to_string());
+                Ok(HttpResponse {
+                    status: 307,
+                    headers: Vec::new(),
+                    body: br#"{"error":"invalid_grant"}"#.to_vec(),
+                })
+            }
+        }
+
+        let config = config(
+            OAuth2Provider {
+                client_auth: OAuth2ClientAuth::Oauth2ClientAuthPost as i32,
+                ..authorization_code_provider()
+            },
+            "OAuth2ClientSecret=client-secret-sentinel",
+        );
+        let mut request = refresh_request(&config, "https://issuer/token", "refresh-sentinel")
+            .expect("refresh request");
+        let transport = RedirectRecordingTransport {
+            bodies: Mutex::new(Vec::new()),
+        };
+        let error = exchange(
+            &transport,
+            &mut request,
+            Duration::from_secs(5),
+            &TokenResponseFields::default(),
+            None,
+        )
+        .expect_err("a redirect is a protocol error");
+        assert_eq!(error.sql_state, "HY000");
+        let bodies = transport.bodies.lock().expect("bodies");
+        assert_eq!(bodies.len(), 1, "exactly one request is recorded");
+        assert_eq!(bodies[0].matches("refresh-sentinel").count(), 1);
+        assert_eq!(bodies[0].matches("client-secret-sentinel").count(), 1);
+        for (name, value) in &request.fields {
+            if matches!(name.as_str(), "refresh_token" | "client_secret") {
+                assert!(value.is_empty(), "{name} is zeroized after encoding");
+            }
+        }
     }
 
     struct FakeTransport {
@@ -704,7 +779,11 @@ mod tests {
             panic!("a token exchange must not GET")
         }
 
-        fn post_form(&self, request: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+        fn post_form(
+            &self,
+            request: &mut FormRequest,
+            _: Duration,
+        ) -> Result<HttpResponse, HttpError> {
             let copy = FormRequest {
                 url: request.url.clone(),
                 fields: request.fields.clone(),

@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
 
 /// One HTTP response. `body` is the raw bytes; callers parse it. The OAuth2
@@ -173,7 +176,7 @@ pub(crate) trait HttpTransport: Send + Sync {
 
     fn post_form(
         &self,
-        request: &FormRequest,
+        request: &mut FormRequest,
         timeout: Duration,
     ) -> Result<HttpResponse, HttpError>;
 
@@ -183,7 +186,7 @@ pub(crate) trait HttpTransport: Send + Sync {
     /// [`HttpTransport::post_form`].
     fn post_form_with_cancel(
         &self,
-        request: &FormRequest,
+        request: &mut FormRequest,
         timeout: Duration,
         cancel: Option<&dyn ExchangeCancel>,
     ) -> Result<HttpResponse, HttpError> {
@@ -211,18 +214,48 @@ pub(crate) fn percent_encode(value: &str) -> String {
     encoded
 }
 
-/// Encode `fields` as `application/x-www-form-urlencoded`.
-pub(crate) fn encode_form(fields: &[(String, String)]) -> String {
-    let mut encoded = String::new();
-    for (index, (name, value)) in fields.iter().enumerate() {
+/// Encode `request.fields` as `application/x-www-form-urlencoded`.
+///
+/// The secret form fields (`client_secret`, `code`, `code_verifier`,
+/// `refresh_token`, and `device_code`) are zeroized in `request` after they
+/// are written into the returned body, so no copy outlives the exchange.
+pub(crate) fn encode_form(request: &mut FormRequest) -> Zeroizing<String> {
+    const SECRET_FIELDS: [&str; 5] = [
+        "client_secret",
+        "code",
+        "code_verifier",
+        "refresh_token",
+        "device_code",
+    ];
+    let mut encoded = Zeroizing::new(String::new());
+    for (index, (name, value)) in request.fields.iter().enumerate() {
         if index != 0 {
             encoded.push('&');
         }
-        encoded.push_str(&percent_encode(name));
+        let encoded_name = Zeroizing::new(percent_encode(name));
+        encoded.push_str(encoded_name.as_str());
         encoded.push('=');
-        encoded.push_str(&percent_encode(value));
+        let encoded_value = Zeroizing::new(percent_encode(value));
+        encoded.push_str(encoded_value.as_str());
+    }
+    for (name, value) in &mut request.fields {
+        if SECRET_FIELDS.contains(&name.as_str()) {
+            value.zeroize();
+        }
     }
     encoded
+}
+
+/// Map a 3xx response status to a protocol error before parsing its body.
+///
+/// Redirects are never followed; the message names the status only.
+pub(crate) fn reject_redirect(status: u16) -> Result<(), AuthError> {
+    if (300..=399).contains(&status) {
+        return Err(AuthError::protocol(format!(
+            "the OAuth2 endpoint returned HTTP status {status}; redirects are not followed"
+        )));
+    }
+    Ok(())
 }
 
 /// A deterministic discovery response for the scripted transport.
@@ -865,7 +898,7 @@ impl HttpTransport for ScriptedTransport {
 
     fn post_form(
         &self,
-        request: &FormRequest,
+        request: &mut FormRequest,
         timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
         self.post_form_with_policy(request, &HttpPolicy::default(), timeout, None)
@@ -873,7 +906,7 @@ impl HttpTransport for ScriptedTransport {
 
     fn post_form_with_cancel(
         &self,
-        request: &FormRequest,
+        request: &mut FormRequest,
         timeout: Duration,
         cancel: Option<&dyn ExchangeCancel>,
     ) -> Result<HttpResponse, HttpError> {
@@ -888,7 +921,7 @@ impl HttpTransport for Arc<ScriptedTransport> {
 
     fn post_form(
         &self,
-        request: &FormRequest,
+        request: &mut FormRequest,
         timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
         (**self).post_form(request, timeout)
@@ -896,7 +929,7 @@ impl HttpTransport for Arc<ScriptedTransport> {
 
     fn post_form_with_cancel(
         &self,
-        request: &FormRequest,
+        request: &mut FormRequest,
         timeout: Duration,
         cancel: Option<&dyn ExchangeCancel>,
     ) -> Result<HttpResponse, HttpError> {
@@ -918,7 +951,7 @@ impl HttpTransport for PolicyTransport {
 
     fn post_form(
         &self,
-        request: &FormRequest,
+        request: &mut FormRequest,
         timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
         self.inner
@@ -927,7 +960,7 @@ impl HttpTransport for PolicyTransport {
 
     fn post_form_with_cancel(
         &self,
-        request: &FormRequest,
+        request: &mut FormRequest,
         timeout: Duration,
         cancel: Option<&dyn ExchangeCancel>,
     ) -> Result<HttpResponse, HttpError> {
@@ -1006,7 +1039,7 @@ impl HttpTransport for WinHttpTransport {
 
     fn post_form(
         &self,
-        request: &FormRequest,
+        request: &mut FormRequest,
         timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
         self.post_form_with_cancel(request, timeout, None)
@@ -1014,11 +1047,11 @@ impl HttpTransport for WinHttpTransport {
 
     fn post_form_with_cancel(
         &self,
-        request: &FormRequest,
+        request: &mut FormRequest,
         timeout: Duration,
         cancel: Option<&dyn ExchangeCancel>,
     ) -> Result<HttpResponse, HttpError> {
-        let body = encode_form(&request.fields);
+        let body = encode_form(request);
         let mut headers = vec![(
             "Content-Type".to_owned(),
             "application/x-www-form-urlencoded".to_owned(),
@@ -1058,7 +1091,7 @@ impl HttpTransport for WinHttpTransport {
 
     fn post_form(
         &self,
-        _request: &FormRequest,
+        _request: &mut FormRequest,
         _timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
         let _ = &self.policy;
@@ -1137,6 +1170,44 @@ mod tests {
                 assert!(!printed.contains(forbidden), "{printed}");
             }
         }
+    }
+
+    #[test]
+    fn oauth_form_secret_fields_are_zeroized_after_encoding() {
+        let secrets = [
+            ("client_secret", "client-secret-value"),
+            ("code", "authorization-code-value"),
+            ("code_verifier", "verifier-value"),
+            ("refresh_token", "refresh-value"),
+            ("device_code", "device-value"),
+        ];
+        let mut fields = vec![
+            ("grant_type".to_owned(), "authorization_code".to_owned()),
+            ("client_id".to_owned(), "client".to_owned()),
+        ];
+        for (name, value) in secrets {
+            fields.push((name.to_owned(), value.to_owned()));
+        }
+        let mut request = FormRequest {
+            url: "https://token.flex-odbc.test/token".to_owned(),
+            fields,
+            basic_authorization: None,
+        };
+        let body = encode_form(&mut request);
+        for (name, value) in secrets {
+            let stored = request
+                .fields
+                .iter()
+                .find(|(field, _)| field == name)
+                .map(|(_, stored)| stored.as_str());
+            assert_eq!(stored, Some(""), "{name} is zeroized");
+            assert_eq!(
+                body.matches(value).count(),
+                1,
+                "{name} appears once in the encoded body"
+            );
+        }
+        assert!(body.contains("grant_type=authorization_code"));
     }
 
     #[test]

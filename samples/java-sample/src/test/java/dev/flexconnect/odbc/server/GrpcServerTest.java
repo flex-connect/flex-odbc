@@ -14,11 +14,15 @@ import dev.flexconnect.odbc.proto.ConnectRequest;
 import dev.flexconnect.odbc.proto.DescribeParamRequest;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.DisconnectRequest;
+import dev.flexconnect.odbc.proto.EnumerateRequest;
+import dev.flexconnect.odbc.proto.EnumerateResponse;
+import dev.flexconnect.odbc.proto.EnumerateScope;
 import dev.flexconnect.odbc.proto.FreeConnectRequest;
 import dev.flexconnect.odbc.proto.FreeCursorRequest;
 import dev.flexconnect.odbc.proto.FreeStmtRequest;
 import dev.flexconnect.odbc.proto.GetInfoRequest;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
+import dev.flexconnect.odbc.proto.MoreResultsRequest;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.OperationStatus;
 import dev.flexconnect.odbc.proto.PrepareRequest;
@@ -28,6 +32,8 @@ import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
 import dev.flexconnect.odbc.proto.SetAttributeRequest;
 import dev.flexconnect.odbc.proto.SetEnvAttrRequest;
+import dev.flexconnect.odbc.proto.SetPosOperation;
+import dev.flexconnect.odbc.proto.SetPosRequest;
 import dev.flexconnect.odbc.proto.SidecarGrpc;
 import dev.flexconnect.odbc.server.GrpcConfig.AuthToken;
 import dev.flexconnect.odbc.server.GrpcConfig.GrpcConfigException;
@@ -605,6 +611,130 @@ final class GrpcServerTest {
     }
 
     @Test
+    void policyDeniesSetPosWith42000() throws Exception {
+        RecordingPolicy policy = RecordingPolicy.denyAll();
+        PrintStream original = System.err;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        Response response;
+        try {
+            response = runWithPolicy(
+                TOKEN, policy, false, "sidecar",
+                setPosRequest(12, 5, 6)).get(0);
+        } finally {
+            System.setErr(original);
+        }
+        OperationResponse operation = response.getOperation();
+        assertFalse(operation.getSuccess());
+        assertEquals(OperationStatus.OPERATION_STATUS_ERROR, operation.getStatus());
+        assertEquals("42000", operation.getSqlState());
+        assertEquals(DENIED, operation.getErrorMessage());
+        RequestContext context = policy.contexts().get(0);
+        assertEquals("set_pos", context.operation());
+        assertEquals(5L, context.connectionId());
+        assertEquals(6L, context.statementId());
+        String audit = captured.toString(StandardCharsets.UTF_8);
+        assertTrue(audit.contains("operation=set_pos"));
+        assertTrue(audit.contains("connection_id=5"));
+        assertTrue(audit.contains("statement_id=6"));
+    }
+
+    @Test
+    void policyDeniesMoreResultsWith42000() throws Exception {
+        RecordingPolicy policy = RecordingPolicy.denyAll();
+        PrintStream original = System.err;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        Response response;
+        try {
+            response = runWithPolicy(
+                TOKEN, policy, false, "sidecar",
+                moreResultsRequest(13, 5, 6)).get(0);
+        } finally {
+            System.setErr(original);
+        }
+        OperationResponse operation = response.getOperation();
+        assertFalse(operation.getSuccess());
+        assertEquals(OperationStatus.OPERATION_STATUS_ERROR, operation.getStatus());
+        assertEquals("42000", operation.getSqlState());
+        assertEquals(DENIED, operation.getErrorMessage());
+        RequestContext context = policy.contexts().get(0);
+        assertEquals("more_results", context.operation());
+        assertEquals(5L, context.connectionId());
+        assertEquals(6L, context.statementId());
+        String audit = captured.toString(StandardCharsets.UTF_8);
+        assertTrue(audit.contains("operation=more_results"));
+        assertTrue(audit.contains("connection_id=5"));
+        assertTrue(audit.contains("statement_id=6"));
+    }
+
+    @Test
+    void policyDeniesEnumerateWith42000() throws Exception {
+        RecordingPolicy policy = RecordingPolicy.denyAll();
+        PrintStream original = System.err;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        Response response;
+        try {
+            response = runWithPolicy(
+                TOKEN, policy, false, "sidecar",
+                enumerateRequest(14, 5)).get(0);
+        } finally {
+            System.setErr(original);
+        }
+        EnumerateResponse enumerate = response.getEnumerate();
+        assertTrue(enumerate.getSupported());
+        assertFalse(enumerate.getSuccess());
+        assertEquals("42000", enumerate.getSqlState());
+        assertEquals(DENIED, enumerate.getErrorMessage());
+        assertTrue(enumerate.getNamesList().isEmpty());
+        assertFalse(enumerate.getTruncated());
+        RequestContext context = policy.contexts().get(0);
+        assertEquals("enumerate", context.operation());
+        assertEquals(5L, context.connectionId());
+        assertNull(context.statementId());
+        String audit = captured.toString(StandardCharsets.UTF_8);
+        assertTrue(audit.contains("operation=enumerate"));
+        assertTrue(audit.contains("connection_id=5"));
+        assertTrue(audit.contains("statement_id=-"));
+    }
+
+    @Test
+    void policyRejectsABodyNotSetWithInvalidArgument() throws Exception {
+        RecordingPolicy policy = RecordingPolicy.allowAll();
+        GrpcTestSupport.TestSessionFactory factory =
+            new GrpcTestSupport.TestSessionFactory();
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki();
+                GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN, null, 0L, policy, "sidecar"),
+                    factory);
+                GrpcTestSupport.TestChannel channel =
+                    GrpcTestSupport.channel(bound, pki)) {
+            SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+            Request empty = Request.newBuilder()
+                .setProtocolVersion(1)
+                .setRequestId(15)
+                .build();
+            PrintStream original = System.err;
+            ByteArrayOutputStream captured = new ByteArrayOutputStream();
+            System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            StatusRuntimeException error;
+            try {
+                error = assertThrows(
+                    StatusRuntimeException.class, () -> client.call(empty));
+            } finally {
+                System.setErr(original);
+            }
+            assertEquals(
+                Status.Code.INVALID_ARGUMENT, error.getStatus().getCode());
+            assertEquals(0, factory.metrics.calls.get());
+            assertEquals(0, policy.consultations());
+            assertFalse(captured.toString(StandardCharsets.UTF_8)
+                .contains("authorization decision"));
+        }
+    }
+
+    @Test
     void policyDenyLeavesTheSessionUsable() throws Exception {
         RecordingPolicy policy = RecordingPolicy.denying("connect");
         List<Response> responses = runWithPolicy(
@@ -903,6 +1033,40 @@ final class GrpcServerTest {
             .setRequestId(requestId)
             .setRefreshAuth(RefreshAuthRequest.newBuilder()
                 .setConnectionId(connectionId))
+            .build();
+    }
+
+    private static Request setPosRequest(
+            long requestId, long connectionId, long statementId) {
+        return Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(requestId)
+            .setSetPos(SetPosRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setStatementId(statementId)
+                .setRowNumber(1)
+                .setOperation(SetPosOperation.SET_POS_OPERATION_REFRESH))
+            .build();
+    }
+
+    private static Request moreResultsRequest(
+            long requestId, long connectionId, long statementId) {
+        return Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(requestId)
+            .setMoreResults(MoreResultsRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setStatementId(statementId))
+            .build();
+    }
+
+    private static Request enumerateRequest(long requestId, long connectionId) {
+        return Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(requestId)
+            .setEnumerate(EnumerateRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setScope(EnumerateScope.ENUMERATE_SCOPE_DATABASES))
             .build();
     }
 

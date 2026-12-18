@@ -1,0 +1,696 @@
+//! Launch-path DACL verification.
+//!
+//! The host launches a sidecar only when the executable cannot be rewritten by
+//! another principal between configuration discovery and the spawn. The check
+//! opens the file with read-only sharing, reads its DACL and owner, and accepts
+//! a write-granting access-allowed ACE only for the current user, Administrators,
+//! or SYSTEM, or for OWNER RIGHTS when the object's owner is the current user,
+//! Administrators, or SYSTEM.
+
+use std::ffi::c_void;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use std::ptr;
+
+use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE, LocalFree};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::{
+    ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetLengthSid, GetTokenInformation,
+    MapGenericMask, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_SHARE_READ, OPEN_EXISTING,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+/// `DELETE` standard access right.
+const DELETE: u32 = 0x0001_0000;
+/// `WRITE_DAC` standard access right.
+const WRITE_DAC: u32 = 0x0004_0000;
+/// `WRITE_OWNER` standard access right.
+const WRITE_OWNER: u32 = 0x0008_0000;
+/// `FILE_WRITE_DATA` file access right.
+const FILE_WRITE_DATA: u32 = 0x0000_0002;
+/// `FILE_APPEND_DATA` file access right.
+const FILE_APPEND_DATA: u32 = 0x0000_0004;
+/// `FILE_WRITE_EA` file access right.
+const FILE_WRITE_EA: u32 = 0x0000_0010;
+/// `FILE_WRITE_ATTRIBUTES` file access right.
+const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+
+/// The write-specific rights; `READ_CONTROL` and `SYNCHRONIZE`, which
+/// `FILE_GENERIC_WRITE` also carries, are not write rights.
+const WRITE_MASK: u32 = FILE_WRITE_DATA
+    | FILE_APPEND_DATA
+    | FILE_WRITE_EA
+    | FILE_WRITE_ATTRIBUTES
+    | DELETE
+    | WRITE_DAC
+    | WRITE_OWNER;
+
+/// `ACCESS_ALLOWED_ACE_TYPE`.
+const ACCESS_ALLOWED_ACE_TYPE: u8 = 0x0;
+/// `ACCESS_DENIED_ACE_TYPE`.
+const ACCESS_DENIED_ACE_TYPE: u8 = 0x1;
+/// `SYSTEM_AUDIT_ACE_TYPE`.
+const SYSTEM_AUDIT_ACE_TYPE: u8 = 0x2;
+/// `SYSTEM_ALARM_ACE_TYPE`.
+const SYSTEM_ALARM_ACE_TYPE: u8 = 0x3;
+/// `ACCESS_ALLOWED_OBJECT_ACE_TYPE`.
+const ACCESS_ALLOWED_OBJECT_ACE_TYPE: u8 = 0x5;
+/// `ACCESS_DENIED_OBJECT_ACE_TYPE`.
+const ACCESS_DENIED_OBJECT_ACE_TYPE: u8 = 0x6;
+/// `SYSTEM_AUDIT_OBJECT_ACE_TYPE`.
+const SYSTEM_AUDIT_OBJECT_ACE_TYPE: u8 = 0x7;
+/// `SYSTEM_ALARM_OBJECT_ACE_TYPE`.
+const SYSTEM_ALARM_OBJECT_ACE_TYPE: u8 = 0x8;
+/// `ACCESS_ALLOWED_CALLBACK_ACE_TYPE`.
+const ACCESS_ALLOWED_CALLBACK_ACE_TYPE: u8 = 0x9;
+/// `ACCESS_DENIED_CALLBACK_ACE_TYPE`.
+const ACCESS_DENIED_CALLBACK_ACE_TYPE: u8 = 0xA;
+/// `ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE`.
+const ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: u8 = 0xB;
+/// `ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE`.
+const ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE: u8 = 0xC;
+/// `SYSTEM_AUDIT_CALLBACK_ACE_TYPE`.
+const SYSTEM_AUDIT_CALLBACK_ACE_TYPE: u8 = 0xD;
+/// `SYSTEM_ALARM_CALLBACK_ACE_TYPE`.
+const SYSTEM_ALARM_CALLBACK_ACE_TYPE: u8 = 0xE;
+/// `SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE`.
+const SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE: u8 = 0xF;
+/// `SYSTEM_ALARM_CALLBACK_OBJECT_ACE_TYPE`.
+const SYSTEM_ALARM_CALLBACK_OBJECT_ACE_TYPE: u8 = 0x10;
+/// `ACE_OBJECT_TYPE_PRESENT` object-ACE flag.
+const ACE_OBJECT_TYPE_PRESENT: u32 = 0x1;
+/// `ACE_INHERITED_OBJECT_TYPE_PRESENT` object-ACE flag.
+const ACE_INHERITED_OBJECT_TYPE_PRESENT: u32 = 0x2;
+
+/// The fixed diagnostic for an ACL that cannot be fully interpreted.
+const UNVERIFIABLE: &str = "the file's access control could not be verified";
+
+/// The longest DACL walk accepted before the DACL is treated as unreadable.
+const MAX_ACES: u32 = 4096;
+
+/// The size of the `ACL` header; ACEs start immediately after it.
+const ACL_HEADER_SIZE: usize = 8;
+
+/// The size of an `ACE_HEADER`.
+const ACE_HEADER_SIZE: usize = std::mem::size_of::<ACE_HEADER>();
+
+/// The largest token-information buffer accepted for the current user SID.
+const MAX_TOKEN_INFO: u32 = 4096;
+
+/// Check that `path` grants write access only to accepted principals.
+///
+/// The returned reason is a fixed diagnostic fragment; it never contains a
+/// SID, ACE, or path text.
+pub(crate) fn check_launch_path_dacl(path: &Path) -> Result<(), &'static str> {
+    let handle =
+        open_for_check(path).ok_or("the file could not be opened for a write-sharing check")?;
+    let descriptor = SecurityDescriptor::read(handle.raw()).ok_or(UNVERIFIABLE)?;
+    let dacl = descriptor.dacl;
+    if dacl.is_null() {
+        return Err(UNVERIFIABLE);
+    }
+    let current_user = current_user_sid().ok_or(UNVERIFIABLE)?;
+    walk_dacl(dacl, &current_user, descriptor.owner)
+}
+
+/// The SID location within an access-allowed ACE.
+enum AllowedAce {
+    /// A plain or callback access-allowed ACE: mask at 4, SID at 8.
+    Plain,
+    /// An object or callback-object access-allowed ACE: mask at 4, flags at
+    /// 8, optional object GUIDs, then the SID.
+    Object,
+}
+
+/// Walk every ACE of `dacl`, refusing write grants to unaccepted principals
+/// and failing closed on any ACL that cannot be fully interpreted.
+fn walk_dacl(dacl: *const ACL, current_user: &[u8], owner: PSID) -> Result<(), &'static str> {
+    // SAFETY: `dacl` is null or points at a live ACL header.
+    let Some(dacl) = (unsafe { dacl.as_ref() }) else {
+        return Err(UNVERIFIABLE);
+    };
+    let (ace_count, acl_size) = (dacl.AceCount as u32, dacl.AclSize as usize);
+    if ace_count > MAX_ACES || acl_size < ACL_HEADER_SIZE {
+        return Err(UNVERIFIABLE);
+    }
+    // SAFETY: `dacl` is a live reference to an ACL header followed by
+    // `acl_size` bytes within the descriptor.
+    let bytes = unsafe { std::slice::from_raw_parts(dacl as *const ACL as *const u8, acl_size) };
+    let mut offset = ACL_HEADER_SIZE;
+    for _ in 0..ace_count {
+        if offset + ACE_HEADER_SIZE > bytes.len() {
+            return Err(UNVERIFIABLE);
+        }
+        let header = &bytes[offset..offset + ACE_HEADER_SIZE];
+        let kind_byte = header[0];
+        let size = u16::from_le_bytes([header[2], header[3]]) as usize;
+        if size < ACE_HEADER_SIZE || offset + size > bytes.len() {
+            return Err(UNVERIFIABLE);
+        }
+        let ace = &bytes[offset..offset + size];
+        offset += size;
+        let kind = match kind_byte {
+            ACCESS_ALLOWED_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_ACE_TYPE => AllowedAce::Plain,
+            ACCESS_ALLOWED_OBJECT_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE => {
+                AllowedAce::Object
+            }
+            // Deny, audit, and alarm ACEs never grant access.
+            ACCESS_DENIED_ACE_TYPE
+            | ACCESS_DENIED_OBJECT_ACE_TYPE
+            | ACCESS_DENIED_CALLBACK_ACE_TYPE
+            | ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE
+            | SYSTEM_AUDIT_ACE_TYPE
+            | SYSTEM_ALARM_ACE_TYPE
+            | SYSTEM_AUDIT_OBJECT_ACE_TYPE
+            | SYSTEM_ALARM_OBJECT_ACE_TYPE
+            | SYSTEM_AUDIT_CALLBACK_ACE_TYPE
+            | SYSTEM_ALARM_CALLBACK_ACE_TYPE
+            | SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE
+            | SYSTEM_ALARM_CALLBACK_OBJECT_ACE_TYPE => continue,
+            // An unknown type might grant access; fail closed.
+            _ => return Err(UNVERIFIABLE),
+        };
+        // Every access-allowed ACE type carries its mask at offset 4.
+        if ace.len() < 8 {
+            return Err(UNVERIFIABLE);
+        }
+        let mut mask = u32::from_le_bytes([ace[4], ace[5], ace[6], ace[7]]);
+        let mapping = file_generic_mapping();
+        // SAFETY: `mask` and `mapping` are valid for the call.
+        unsafe { MapGenericMask(&mut mask, &mapping) };
+        if mask & WRITE_MASK == 0 {
+            continue;
+        }
+        let sid_offset = match kind {
+            AllowedAce::Plain => 8,
+            AllowedAce::Object => {
+                if ace.len() < 12 {
+                    return Err(UNVERIFIABLE);
+                }
+                let flags = u32::from_le_bytes([ace[8], ace[9], ace[10], ace[11]]);
+                let mut offset = 12;
+                if flags & ACE_OBJECT_TYPE_PRESENT != 0 {
+                    offset += 16;
+                }
+                if flags & ACE_INHERITED_OBJECT_TYPE_PRESENT != 0 {
+                    offset += 16;
+                }
+                offset
+            }
+        };
+        // A SID is at least its 8-byte header.
+        if ace.len() < sid_offset + 8 {
+            return Err(UNVERIFIABLE);
+        }
+        let sid = ace[sid_offset..].as_ptr() as PSID;
+        // SAFETY: `sid` points at the SID header within the ACE.
+        let sid_length = unsafe { GetLengthSid(sid) } as usize;
+        if sid_length < 8 || sid_offset + sid_length > ace.len() {
+            return Err(UNVERIFIABLE);
+        }
+        if !is_accepted_principal(sid, current_user, owner) {
+            return Err("the file grants write access to another principal");
+        }
+    }
+    Ok(())
+}
+
+/// A WinHTTP-style file handle closed on drop.
+struct FileHandle(HANDLE);
+
+impl FileHandle {
+    fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for FileHandle {
+    fn drop(&mut self) {
+        // SAFETY: the handle was returned by CreateFileW and is closed once.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn open_for_check(path: &Path) -> Option<FileHandle> {
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is NUL-terminated and the remaining arguments are
+    // documented constants or null defaults.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            ptr::null_mut(),
+        )
+    };
+    if raw.is_null() || raw == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+        return None;
+    }
+    Some(FileHandle(raw))
+}
+
+/// The security descriptor returned by GetSecurityInfo, freed on drop.
+struct SecurityDescriptor {
+    raw: *mut c_void,
+    owner: PSID,
+    dacl: *mut ACL,
+}
+
+impl SecurityDescriptor {
+    fn read(handle: HANDLE) -> Option<Self> {
+        let mut owner = std::mem::MaybeUninit::<PSID>::uninit();
+        let mut dacl = std::mem::MaybeUninit::<*mut ACL>::uninit();
+        let mut raw = std::mem::MaybeUninit::<*mut c_void>::uninit();
+        // SAFETY: `handle` is live; the out-pointers receive the descriptor
+        // and its owner/DACL pointers, all freed together below.
+        let status = unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION,
+                owner.as_mut_ptr(),
+                ptr::null_mut(),
+                dacl.as_mut_ptr(),
+                ptr::null_mut(),
+                raw.as_mut_ptr(),
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        // SAFETY: GetSecurityInfo succeeded and initialized all three
+        // out-pointers.
+        let (owner, dacl, raw) =
+            unsafe { (owner.assume_init(), dacl.assume_init(), raw.assume_init()) };
+        if raw.is_null() {
+            return None;
+        }
+        Some(Self { raw, owner, dacl })
+    }
+}
+
+impl Drop for SecurityDescriptor {
+    fn drop(&mut self) {
+        // SAFETY: GetSecurityInfo allocated the descriptor with LocalAlloc.
+        unsafe { LocalFree(self.raw) };
+    }
+}
+
+fn file_generic_mapping() -> windows_sys::Win32::Security::GENERIC_MAPPING {
+    windows_sys::Win32::Security::GENERIC_MAPPING {
+        GenericRead: FILE_GENERIC_READ,
+        GenericWrite: FILE_GENERIC_WRITE,
+        GenericExecute: FILE_GENERIC_EXECUTE,
+        GenericAll: windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS,
+    }
+}
+
+/// The current process user's SID as owned bytes.
+fn current_user_sid() -> Option<Vec<u8>> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: GetCurrentProcess returns a pseudo handle; `token` receives a
+    // real handle closed by the guard below.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0
+        || token.is_null()
+    {
+        return None;
+    }
+    let token = FileHandle(token);
+    let mut needed: u32 = 0;
+    // SAFETY: a null buffer with zero length asks for the required size.
+    unsafe { GetTokenInformation(token.raw(), TokenUser, ptr::null_mut(), 0, &mut needed) };
+    if needed == 0 || needed > MAX_TOKEN_INFO {
+        return None;
+    }
+    let mut buffer = vec![0_u8; needed as usize];
+    // SAFETY: `buffer` is writable for `needed` bytes and stays alive until
+    // the SID is copied out.
+    if unsafe {
+        GetTokenInformation(
+            token.raw(),
+            TokenUser,
+            buffer.as_mut_ptr() as *mut c_void,
+            needed,
+            &mut needed,
+        )
+    } == 0
+    {
+        return None;
+    }
+    // GetTokenInformation filled a TOKEN_USER at the buffer start.
+    let user = buffer.as_ptr() as *const TOKEN_USER;
+    // SAFETY: `user` points at the TOKEN_USER GetTokenInformation filled.
+    let sid = unsafe { (*user).User.Sid };
+    if sid.is_null() {
+        return None;
+    }
+    // SAFETY: `sid` points into `buffer`.
+    let length = unsafe { GetLengthSid(sid) } as usize;
+    if length == 0 || length > buffer.len() {
+        return None;
+    }
+    // SAFETY: the SID is `length` bytes within `buffer`.
+    Some(unsafe { std::slice::from_raw_parts(sid as *const u8, length) }.to_vec())
+}
+
+/// A small SID buffer aligned for the 32-bit sub-authority fields.
+#[repr(C, align(4))]
+struct SidBuffer([u8; 16]);
+
+fn build_sid(authority: u8, subauthorities: &[u32]) -> SidBuffer {
+    let mut bytes = [0_u8; 16];
+    bytes[0] = 1;
+    bytes[1] = subauthorities.len() as u8;
+    // The six-byte identifier authority is big-endian at offsets 2..8.
+    bytes[7] = authority;
+    for (index, subauthority) in subauthorities.iter().enumerate() {
+        let offset = 8 + index * 4;
+        bytes[offset..offset + 4].copy_from_slice(&subauthority.to_le_bytes());
+    }
+    SidBuffer(bytes)
+}
+
+fn sid_equals(sid: PSID, buffer: &SidBuffer) -> bool {
+    // SAFETY: both pointers reference valid SIDs.
+    unsafe { EqualSid(sid, buffer.0.as_ptr() as PSID) != 0 }
+}
+
+fn is_accepted_sid(sid: PSID, current_user: &[u8]) -> bool {
+    let current = current_user.as_ptr() as PSID;
+    // SAFETY: both pointers reference valid SIDs.
+    if unsafe { EqualSid(sid, current) != 0 } {
+        return true;
+    }
+    let administrators = build_sid(5, &[32, 544]);
+    if sid_equals(sid, &administrators) {
+        return true;
+    }
+    let system = build_sid(5, &[18]);
+    sid_equals(sid, &system)
+}
+
+fn is_accepted_principal(sid: PSID, current_user: &[u8], owner: PSID) -> bool {
+    let owner_rights = build_sid(3, &[4]);
+    if sid_equals(sid, &owner_rights) {
+        // OWNER RIGHTS resolves to the object's owner; a null owner or an
+        // owner that is itself OWNER RIGHTS is refused.
+        if owner.is_null() || sid_equals(owner, &owner_rights) {
+            return false;
+        }
+        return is_accepted_sid(owner, current_user);
+    }
+    is_accepted_sid(sid, current_user)
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_dacl(path: &Path, sddl: &str) -> bool {
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        SetNamedSecurityInfoW,
+    };
+    use windows_sys::Win32::Security::GetSecurityDescriptorDacl;
+    let sddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut descriptor: PSID = ptr::null_mut();
+    // SAFETY: `sddl` is NUL-terminated and `descriptor` receives an allocated
+    // security descriptor.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            ptr::null_mut(),
+        )
+    } == 0
+        || descriptor.is_null()
+    {
+        return false;
+    }
+    let mut present = 0;
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut defaulted = 0;
+    // SAFETY: `descriptor` is a valid security descriptor and the out-pointers
+    // receive its DACL.
+    let read =
+        unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) };
+    let mut wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let applied = read != 0
+        // SAFETY: `wide` is NUL-terminated and `dacl` is null or valid.
+        && unsafe {
+            SetNamedSecurityInfoW(
+                wide.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                dacl,
+                ptr::null_mut(),
+            )
+        } == 0;
+    // SAFETY: the descriptor was allocated by ConvertStringSecurityDescriptor.
+    unsafe { LocalFree(descriptor) };
+    applied
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    fn current_user() -> Vec<u8> {
+        current_user_sid().expect("the current user SID")
+    }
+
+    fn raw_acl(ace_count: u16, ace: &[u8]) -> Vec<u32> {
+        let total = 8 + ace.len();
+        let mut words = vec![0_u32; total.div_ceil(4)];
+        // SAFETY: `words` is a zeroed buffer of at least `total` bytes.
+        unsafe {
+            let bytes = words.as_mut_ptr() as *mut u8;
+            *bytes = 2;
+            std::ptr::copy_nonoverlapping((total as u16).to_le_bytes().as_ptr(), bytes.add(2), 2);
+            std::ptr::copy_nonoverlapping(ace_count.to_le_bytes().as_ptr(), bytes.add(4), 2);
+            if !ace.is_empty() {
+                std::ptr::copy_nonoverlapping(ace.as_ptr(), bytes.add(8), ace.len());
+            }
+        }
+        words
+    }
+
+    fn allowed_ace(mask: u32, sid: &[u8]) -> Vec<u8> {
+        let size = (8 + sid.len()) as u16;
+        let mut ace = vec![0_u8; 8 + sid.len()];
+        ace[0] = ACCESS_ALLOWED_ACE_TYPE;
+        ace[2..4].copy_from_slice(&size.to_le_bytes());
+        ace[4..8].copy_from_slice(&mask.to_le_bytes());
+        ace[8..].copy_from_slice(sid);
+        ace
+    }
+
+    /// An ACE with `kind`, its mask at 4, `extra` at 8, and `sid` after it.
+    fn ace_with_sid(kind: u8, extra: &[u8], mask: u32, sid: &[u8]) -> Vec<u8> {
+        let size = (8 + extra.len() + sid.len()) as u16;
+        let mut ace = vec![0_u8; 8 + extra.len() + sid.len()];
+        ace[0] = kind;
+        ace[2..4].copy_from_slice(&size.to_le_bytes());
+        ace[4..8].copy_from_slice(&mask.to_le_bytes());
+        ace[8..8 + extra.len()].copy_from_slice(extra);
+        ace[8 + extra.len()..].copy_from_slice(sid);
+        ace
+    }
+
+    /// An object ACE with its flags and any present GUIDs before the SID.
+    fn object_ace(kind: u8, flags: u32, mask: u32, sid: &[u8]) -> Vec<u8> {
+        let mut extra = flags.to_le_bytes().to_vec();
+        if flags & ACE_OBJECT_TYPE_PRESENT != 0 {
+            extra.extend_from_slice(&[0xA5; 16]);
+        }
+        if flags & ACE_INHERITED_OBJECT_TYPE_PRESENT != 0 {
+            extra.extend_from_slice(&[0x5A; 16]);
+        }
+        ace_with_sid(kind, &extra, mask, sid)
+    }
+
+    fn walk(ace: &[u8], current: &[u8]) -> Result<(), &'static str> {
+        let acl = raw_acl(1, ace);
+        // SAFETY: `acl` holds a complete ACL header and `ace` bytes.
+        walk_dacl(acl.as_ptr() as *const ACL, current, ptr::null_mut())
+    }
+
+    #[test]
+    fn dacl_walk_fails_closed_when_the_acl_cannot_be_enumerated() {
+        let current = current_user();
+        let over_cap = raw_acl(MAX_ACES as u16 + 1, &[]);
+        // SAFETY: the buffer holds a complete ACL header.
+        assert_eq!(
+            walk_dacl(over_cap.as_ptr() as *const ACL, &current, ptr::null_mut()),
+            Err(UNVERIFIABLE)
+        );
+
+        // One valid ACE, but AceCount claims a second one: GetAce returns a
+        // pointer at the end of the ACL, which the bounds check rejects.
+        let ace = allowed_ace(0, &[1, 0, 0, 0, 0, 0, 0, 0]);
+        let truncated = raw_acl(2, &ace);
+        // SAFETY: the buffer holds a complete ACL header and one ACE.
+        assert_eq!(
+            walk_dacl(truncated.as_ptr() as *const ACL, &current, ptr::null_mut()),
+            Err(UNVERIFIABLE)
+        );
+
+        // The second ACE's declared AceSize runs past AclSize.
+        let mut overrun = allowed_ace(0, &[1, 0, 0, 0, 0, 0, 0, 0]);
+        let second = overrun.len();
+        overrun.extend_from_slice(&[0u8; 4]);
+        overrun[second] = ACCESS_ALLOWED_ACE_TYPE;
+        overrun[second + 2..second + 4].copy_from_slice(&4096_u16.to_le_bytes());
+        let acl = raw_acl(2, &overrun);
+        // SAFETY: `acl` holds a complete ACL header and the two ACE headers.
+        assert_eq!(
+            walk_dacl(acl.as_ptr() as *const ACL, &current, ptr::null_mut()),
+            Err(UNVERIFIABLE)
+        );
+
+        // An ACE smaller than its own header is rejected.
+        let mut tiny = allowed_ace(0, &[1, 0, 0, 0, 0, 0, 0, 0]);
+        tiny[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        assert_eq!(walk(&tiny, &current), Err(UNVERIFIABLE));
+
+        // A zero AceSize is rejected.
+        let mut zero = allowed_ace(0, &[1, 0, 0, 0, 0, 0, 0, 0]);
+        zero[2..4].copy_from_slice(&0_u16.to_le_bytes());
+        assert_eq!(walk(&zero, &current), Err(UNVERIFIABLE));
+
+        // An AclSize smaller than the ACL header is rejected.
+        let mut short = raw_acl(0, &[]);
+        // SAFETY: `short` holds a complete ACL header.
+        unsafe {
+            let bytes = short.as_mut_ptr() as *mut u8;
+            std::ptr::copy_nonoverlapping(4_u16.to_le_bytes().as_ptr(), bytes.add(2), 2);
+        }
+        // SAFETY: the buffer holds a complete ACL header.
+        assert_eq!(
+            walk_dacl(short.as_ptr() as *const ACL, &current, ptr::null_mut()),
+            Err(UNVERIFIABLE)
+        );
+    }
+
+    #[test]
+    fn object_ace_sid_offset_accounts_for_present_guids() {
+        let current = current_user();
+        let foreign = build_sid(1, &[0]);
+        let foreign = &foreign.0[..12];
+        for kind in [
+            ACCESS_ALLOWED_OBJECT_ACE_TYPE,
+            ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE,
+        ] {
+            for flags in [
+                0,
+                ACE_OBJECT_TYPE_PRESENT,
+                ACE_INHERITED_OBJECT_TYPE_PRESENT,
+                ACE_OBJECT_TYPE_PRESENT | ACE_INHERITED_OBJECT_TYPE_PRESENT,
+            ] {
+                let accepted = object_ace(kind, flags, WRITE_MASK, &current);
+                assert_eq!(
+                    walk(&accepted, &current),
+                    Ok(()),
+                    "kind {kind:#x} flags {flags}"
+                );
+                let refused = object_ace(kind, flags, WRITE_MASK, foreign);
+                assert_eq!(
+                    walk(&refused, &current),
+                    Err("the file grants write access to another principal"),
+                    "kind {kind:#x} flags {flags}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn callback_allowed_aces_are_checked_at_their_sid_offset() {
+        let current = current_user();
+        let foreign = build_sid(1, &[0]);
+        let foreign = &foreign.0[..12];
+        let accepted = ace_with_sid(ACCESS_ALLOWED_CALLBACK_ACE_TYPE, &[], WRITE_MASK, &current);
+        assert_eq!(walk(&accepted, &current), Ok(()));
+        let refused = ace_with_sid(ACCESS_ALLOWED_CALLBACK_ACE_TYPE, &[], WRITE_MASK, foreign);
+        assert_eq!(
+            walk(&refused, &current),
+            Err("the file grants write access to another principal")
+        );
+    }
+
+    #[test]
+    fn owner_rights_is_admitted_for_an_accepted_owner() {
+        let current = current_user();
+        let owner_rights = build_sid(3, &[4]);
+        let sid = owner_rights.0.as_ptr() as PSID;
+        // SAFETY: `current` holds a valid SID.
+        assert!(is_accepted_principal(
+            sid,
+            &current,
+            current.as_ptr() as PSID
+        ));
+        for owner in [build_sid(5, &[32, 544]), build_sid(5, &[18])] {
+            // SAFETY: `owner` holds a valid SID.
+            assert!(is_accepted_principal(
+                sid,
+                &current,
+                owner.0.as_ptr() as PSID
+            ));
+        }
+        let foreign = build_sid(1, &[0]);
+        // SAFETY: `foreign` holds a valid SID.
+        assert!(!is_accepted_principal(
+            sid,
+            &current,
+            foreign.0.as_ptr() as PSID
+        ));
+        assert!(!is_accepted_principal(sid, &current, ptr::null_mut()));
+        // An owner that is itself OWNER RIGHTS is refused.
+        assert!(!is_accepted_principal(sid, &current, sid));
+    }
+
+    #[test]
+    fn administrators_and_system_are_accepted_principals() {
+        let current = current_user();
+        for sid in [build_sid(5, &[32, 544]), build_sid(5, &[18])] {
+            // SAFETY: the SID buffer holds a valid SID.
+            assert!(is_accepted_principal(
+                sid.0.as_ptr() as PSID,
+                &current,
+                ptr::null_mut()
+            ));
+        }
+    }
+
+    #[test]
+    fn open_for_check_failure_is_reported() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("sidecar.exe");
+        std::fs::write(&path, b"").expect("write");
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path)
+            .expect("hold the file without sharing");
+        assert_eq!(
+            check_launch_path_dacl(&path),
+            Err("the file could not be opened for a write-sharing check")
+        );
+    }
+}

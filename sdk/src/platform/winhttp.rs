@@ -25,7 +25,8 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NAMED_PROXY,
-    WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_PROXY, WINHTTP_PROXY_INFO,
+    WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_PROXY, WINHTTP_PROXY_INFO,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
     WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
     WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
@@ -166,6 +167,7 @@ pub(crate) fn https_request(
         },
         "opening the request",
     )?;
+    disable_redirects(request.raw())?;
 
     let mut header_text = String::new();
     for (name, value) in headers {
@@ -270,6 +272,35 @@ fn watchdog(
             }
         }
     }
+}
+
+/// Disable WinHTTP's automatic redirect following on `request`.
+///
+/// A 30x is returned to the caller instead of being followed, so a redirect
+/// target is never contacted and no request body is re-sent.
+fn disable_redirects(request: *mut c_void) -> Result<(), HttpsError> {
+    disable_redirects_with(request, |handle, option, value, length| {
+        // SAFETY: `handle` is a live WinHTTP request handle and `value` points
+        // at a `u32` constant for the duration of the call.
+        unsafe { WinHttpSetOption(handle, option, value, length) }
+    })
+}
+
+fn disable_redirects_with(
+    request: *mut c_void,
+    set_option: impl FnOnce(*mut c_void, u32, *const c_void, u32) -> i32,
+) -> Result<(), HttpsError> {
+    let value = WINHTTP_DISABLE_REDIRECTS;
+    let configured = set_option(
+        request,
+        WINHTTP_OPTION_DISABLE_FEATURE,
+        &value as *const u32 as *const c_void,
+        size_of::<u32>() as u32,
+    );
+    if configured == 0 {
+        return Err(last_error("disabling redirects"));
+    }
+    Ok(())
 }
 
 /// Re-arm the four WinHTTP phase timeouts to the time left in the one
@@ -549,6 +580,36 @@ mod tests {
                 port,
             },
         }
+    }
+
+    #[test]
+    fn winhttp_sets_disable_redirects_before_send() {
+        let request = 0x1234_usize as *mut c_void;
+        let mut observed: Option<(usize, u32, u32, u32)> = None;
+        disable_redirects_with(request, |handle, option, value, length| {
+            // SAFETY: `value` is the helper's live `u32` option value.
+            let value = unsafe { *(value as *const u32) };
+            observed = Some((handle as usize, option, value, length));
+            1
+        })
+        .expect("the option step succeeds");
+        assert_eq!(
+            observed,
+            Some((
+                request as usize,
+                WINHTTP_OPTION_DISABLE_FEATURE,
+                WINHTTP_DISABLE_REDIRECTS,
+                size_of::<u32>() as u32,
+            ))
+        );
+
+        let error = disable_redirects_with(request, |_, _, _, _| 0)
+            .expect_err("a zero return is a transport failure");
+        assert!(
+            error.message.contains("disabling redirects"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]

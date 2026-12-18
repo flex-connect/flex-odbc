@@ -1,0 +1,967 @@
+# Secrets and authorization hardening (phase-10)
+
+Task: `10-secrets-auth` (findings G6-1, G6-4, G6-5, G6-6, G6-7, G6-20,
+G6-22; G6-2 is already resolved on main and G6-3 is accepted by design under
+the sidecar-authoritative provider configuration). Branch: `feat/secrets-auth`.
+Frozen test contract for the coder; the architect owns this file and commits
+it as the fixture.
+
+The sidecar-authoritative OAuth2 provider configuration landed on main in
+commit `3fdd0ef6` (`8-oauth-sidecar-config`), and the custom-scheme OAuth2
+helper and named pipe were removed by `8-remove-oauth-custom-scheme`; this
+fixture is revised on top of both. Part 2(a) is already satisfied by main's
+`TokenResponseFields::validate`; Part 2(b) is removed (superseded by the
+sidecar-authoritative model). Parts 1, 3, 4, 5, 6, and 7 remain this task's
+contract. Part 4's send-by-value change already landed in `fdbaccda`; the
+remaining Part 4 items are listed below.
+
+There are **no SQL Server baseline scenarios and no capture** for this task.
+Every part is host, server-SDK, proto, or sample behavior with no ODBC
+function and no server row. `test-data/expected/*`,
+`tools/sqlserver-baseline/`, `REQUIRED_SCENARIOS`, and
+`test-data/expected/function-baselines.json` / `query-baselines.json` are
+unchanged. No scenario carries SQL, so the ANSI/ODBC captured-SQL rule does not
+apply: nothing is captured and no pass-through statement is introduced.
+
+The oracle is the named tests below plus ADR 0009, ADR 0007 §4a, and ADR 0021
+§5. Where the ODBC reference and an ADR differ, the reference decides ODBC
+behavior and SQLSTATE meaning; the ADR decides the host's configuration
+policy. This task invents no new SQLSTATE.
+
+## Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/windows/win32/winhttp/option-flags
+- https://www.rfc-editor.org/rfc/rfc6749#section-5.1
+- https://openid.net/specs/openid-connect-core-1_0.html#IDToken
+- ADR 0009 `docs/adr/0009-data-source-auth.md`: decisions 2, 4, and 5
+  (sidecar-authoritative provider metadata, the auth-config exchange, the
+  redacted wire connection string, and token-response field names), decision 6
+  (discovery and issuer matching), decision 8 (SQLSTATE mapping), and
+  decision 9 (secret handling and launch trust). Decision 12 (custom-scheme
+  redirects and the one-shot pipe) is superseded and removed.
+- ADR 0007 `docs/adr/0007-grpc-transport.md` §4a (server-side authorization
+  decision point).
+- ADR 0021 `docs/adr/0021-sidecar-launch.md` §5 (launch security boundaries),
+  decision 9 (launch material).
+- `docs/test-specs/phase-7/authorization-policy.md` (the frozen authorization
+  contract this task extends).
+- `docs/test-specs/phase-8/README.md` (the frozen auth/redaction rules and mock
+  auth modes this task reuses) and `docs/test-specs/phase-8/oauth-flows.md`
+  (system-only trust; no relax-validation flag).
+
+## Reference digest
+
+The two Microsoft pages were fetched once in this session. The RFC 6749 and
+OpenID Connect pages are outside this session's WebFetch allowlist
+(`.claude/settings.json` allows `learn.microsoft.com` only), so the digest
+below reproduces the clauses the repository already freezes verbatim in ADR
+0009 decision 4 and `docs/test-specs/phase-8/README.md`, and cites the external
+section numbers. No behavior in this spec depends on a clause the ADRs do not
+already state.
+
+### SQLDriverConnect — Returns
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_NO\_DATA, SQL\_ERROR,
+> SQL\_INVALID\_HANDLE, or SQL\_STILL\_EXECUTING.
+
+### SQLDriverConnect — connection-string grammar (Comments)
+
+> A connection string has the following syntax:
+>
+> *connection-string* ::= *empty-string*[;] | *attribute*[;] |
+> *attribute*; *connection-string*
+>
+> *attribute* ::= *attribute-keyword*=*attribute-value* |
+> DRIVER=[{]*attribute-value*[}]
+>
+> *attribute-keyword* ::= DSN | UID | PWD | *driver-defined-attribute-keyword*
+>
+> where *character-string* has zero or more characters; *identifier* has one
+> or more characters; *attribute-keyword* is not case-sensitive;
+> *attribute-value* may be case-sensitive; and the value of the **DSN**
+> keyword does not consist solely of blanks.
+
+> Applications do not have to add braces around the attribute value after the
+> **DRIVER** keyword unless the attribute contains a semicolon (;), in which
+> case the braces are required. If the attribute value that the driver
+> receives includes braces, the driver should not remove them but they should
+> be part of the returned connection string.
+
+> A DSN or connection string value enclosed with braces ({}) containing any of
+> the characters **[]{}(),;?\*=!@** is passed intact to the driver.
+
+> If any keywords are repeated in the connection string, the driver uses the
+> value associated with the first occurrence of the keyword.
+
+> | **PWD** | The password corresponding to the user ID, or an empty string if
+> there is no password for the user ID (PWD=;). |
+> | **SAVEFILE** | The file name of a .dsn file in which the attribute values
+> of keywords used in making the present, successful connection should be
+> saved. |
+
+> If the **SAVEFILE** keyword is used, the attribute values of keywords used in
+> making the present, successful connection will be saved as a .dsn file with
+> the name of the attribute value of the **SAVEFILE** keyword. The **SAVEFILE**
+> keyword must be used in conjunction with the **DRIVER** keyword, the
+> **FILEDSN** keyword, or both, or the function returns
+> SQL\_SUCCESS\_WITH\_INFO with SQLSTATE 01S09 (Invalid keyword).
+
+### SQLDriverConnect — SQLSTATE rows used by this task
+
+> | 08001 | Client unable to establish connection | The driver was unable to
+> establish a connection with the data source. |
+> | 28000 | Invalid authorization specification | Either the user identifier
+> or the authorization string, or both, as specified in the connection string
+> (*InConnectionString*), violated restrictions defined by the data source. |
+> | 01S09 | Invalid keyword | (DM) The string in \**InConnectionString*
+> contained a **SAVEFILE** keyword but not a **DRIVER** or a **FILEDSN**
+> keyword. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+> | HY000 | General error | An error occurred for which there was no specific
+> SQLSTATE and for which no implementation-specific SQLSTATE was defined. The
+> error message returned by **SQLGetDiagRec** in the \***szMessageText* buffer
+> describes the error and its cause. |
+> | HY090 | Invalid string or buffer length | (DM) The value specified for
+> argument *StringLength1* was less than 0 and was not equal to SQL\_NTS. (DM)
+> The value specified for argument *BufferLength* was less than 0. |
+> | IM001 | Driver does not support this function | (DM) The driver
+> corresponding to the specified data source name does not support the
+> function. |
+> | IM002 | Data source not found and no default driver specified | (DM) The
+> data source name specified in the connection string (*InConnectionString*)
+> was not found in the system information, and there was no default driver
+> specification. |
+
+Reference-gap notes (ADR 0009 decides; not conflicts):
+
+- The reference defines `IM001` as a Driver Manager state. ADR 0009 decision 8
+  reuses it for a host-side auth configuration defect, including the existing
+  provider/token-response checks (Part 2(a)) and the launch-configuration
+  rejections in Parts 5 and 6 of this task.
+- The reference defines `42000` outside this page; ADR 0007 §4a defines the
+  server policy denial as `42000` (ODBC "syntax error or access violation")
+  and never `28000`, because the host treats `28000` as an OAuth2 token
+  rejection.
+
+### WinHTTP option flags — verbatim
+
+> **WINHTTP\_OPTION\_DISABLE\_FEATURE**
+>
+> Sets an unsigned long integer value that specifies which features are
+> disabled with one or more of the following flags. Be aware that this feature
+> should only be passed to **WinHttpSetOption** on request handles after the
+> request handle is created with **WinHttpOpenRequest**, and before the request
+> is sent with **WinHttpSendRequest**.
+
+> | WINHTTP\_DISABLE\_REDIRECTS | Automatic redirection is disabled when
+> sending requests with **WinHttpSendRequest**. If automatic redirection is
+> disabled, an application must register a callback function in order for
+> Passport authentication to succeed. |
+
+> **WINHTTP\_OPTION\_REDIRECT\_POLICY**
+>
+> Sets the behavior of WinHTTP regarding the handling of a 30x HTTP redirect
+> status code.
+
+> | WINHTTP\_OPTION\_REDIRECT\_POLICY\_DISALLOW\_HTTPS\_TO\_HTTP | All
+> redirects are followed, except those that originate from a secure (https)
+> URL to an unsecure (http) URL. This is the default setting. |
+> | WINHTTP\_OPTION\_REDIRECT\_POLICY\_NEVER | Redirects are never followed.
+> The 30x status is returned to the application. |
+
+### RFC 6749 §5.1 / §5.2 and OpenID Connect Core §2 — governing clauses
+
+Repository-verbatim (ADR 0009 decision 4, "Sidecar-supplied token-response
+field names"):
+
+> The five names default to `access_token`, `token_type`, `expires_in`,
+> `refresh_token`, and `scope`.
+
+> The five effective names are distinct and none is `error`, which is reserved
+> for the OAuth error object. An effective name may not reuse another slot's
+> reserved RFC 6749 default name (`access_token`, `token_type`, `expires_in`,
+> `refresh_token`, `scope`), so the host can never read the IdP's
+> `refresh_token` as the access token or otherwise cross-map slots; for
+> example, `access_token = "refresh_token"` is `IM001`.
+
+RFC 6749 §5.1 (Successful Response) parameter definitions, cited by section:
+`access_token` and `token_type` are REQUIRED; `expires_in` is RECOMMENDED;
+`refresh_token` is OPTIONAL; `scope` is OPTIONAL when identical to the request
+scope and REQUIRED otherwise. RFC 6749 §5.2 (Error Response): `error` is
+REQUIRED and is a single ASCII error code. `id_token` is the OpenID Connect
+Core §2 ID Token response key; it is not one of the five RFC 6749 defaults
+and is not part of the cross-name rule.
+
+OpenID Connect Core 1.0 §2 ("ID Token Validation") requires the Issuer
+Identifier to match the `iss` Claim exactly. This match is existing behavior
+in `sdk/src/oauth/discovery.rs` (already implemented on main; not changed by
+this task). Repository-verbatim (`sdk/src/oauth/discovery.rs` module
+documentation, ADR 0009 decision 6):
+
+> When an issuer is supplied (explicit or sidecar) the document's `issuer`
+> must match it after exactly one trailing slash is removed from each side;
+> with no supplied issuer the document's issuer is adopted.
+
+## Shared definitions
+
+- **Segment.** One `key=value` pair or bare text in a completed connection
+  string, as `scan_segment` (`sdk/src/odbc/auth.rs`) reads it: a pair is the
+  key, `=`, and value, including a brace-quoted value that contains `;` and a
+  doubled `}}` escape; its trailing `;`, when present, is the segment's
+  separator. Bare text (no `=`) is a non-pair segment.
+- **Structured auth.** `ConnectRequest.auth` is present. The host sends it
+  exactly when `AuthCapabilities::sends_connect_auth()` is true (the sidecar
+  advertised `supports_auth_material`).
+- **Sentinel.** A unique high-entropy literal (`SENTINEL-<part>-<key>` in
+  tests) that must never appear in a place the test inspects.
+- **Mock request text.** The text the mock sidecar actually received, exposed
+  only by the test knob `MOCK_SIDECAR_RECORD_CONNECTION_STRING=<file>`: the
+  mock appends one line `connection_string <auth_config|connect> <text>` per
+  received frame. The knob is unset in production, the file lives in a test
+  temp directory, and the test deletes it. If redaction regresses, a sentinel
+  lands in that temp file and the test fails; it is never a log.
+
+## Part 1 — Wire and `RequestContext` redaction (G6-1, G6-6)
+
+### Contract
+
+Add to `sdk/src/odbc/auth.rs`:
+
+```rust
+/// The connection-string text the sidecar receives: secret segments removed.
+pub fn wire_connection_string(completed: &str, auth_is_structured: bool) -> String
+```
+
+It walks `completed` with the existing `scan_segment` and copies it segment by
+segment. For a pair segment whose key matches (ASCII case-insensitive):
+
+| Key | Dropped when |
+|---|---|
+| `OAuth2ClientSecret` | always |
+| `OAuth2RefreshToken` | always |
+| `OAuth2AccessToken` | always |
+| `CertificatePassword` | always |
+| `PWD` | `auth_is_structured` |
+| `ApiKey` | `auth_is_structured` |
+| `AccessToken` | `auth_is_structured` |
+
+- A dropped segment removes its key, `=`, value (including braces), and its
+  own trailing `;`. Every other pair and bare segment keeps its original
+  text, order, and separator. A dropped last segment that had no trailing `;`
+  therefore leaves the preceding segment's `;` in place (grammar-valid:
+  `attribute[;]`); do not remove it, because kept segments keep their own
+  separators.
+- Every occurrence of a dropped key is dropped (the reference's
+  first-occurrence rule does not apply: no occurrence may cross the wire).
+- Key matching trims surrounding blanks and is ASCII case-insensitive. A
+  brace-quoted value is one segment even when it contains `;`.
+- An empty input yields an empty string. A string with no matching key is
+  returned unchanged. A missing key is not an error.
+- No other key is inspected. Unknown keys and bare text are copied verbatim.
+
+Both send sites use it with `auth_is_structured` equal to "structured auth is
+in play": `capabilities.sends_connect_auth() && parsed.is_some()` at the
+`auth_config` site (an unparseable string selects Anonymous and sends no
+material) and `auth.is_some()` at the `connect` site. They agree for every
+connect that carries material; if a later host-side validation fails after
+`auth_config`, that frame is already redacted (harmless). The connect site can
+use the material it built.
+
+- `sdk/src/odbc/connect.rs` `auth_config` exchange (line 439): the
+  `auth_config_request` call receives `wire_connection_string(forwarded, ...)`.
+- `sdk/src/odbc/connect.rs` `ConnectRequest.connection_string` (line 580):
+  the field is `wire_connection_string(forwarded, ...)`.
+
+`auth_config_request` keeps its signature and copies whatever text it is
+given. `echo_connection_string` and `resolved_connection_string` are
+unchanged: the application still gets the completed string with `***`
+substitutions and the `SAVEFILE` omission rules.
+
+Replace the derived `Debug` on `RequestContext`
+(`crates/flex-odbc-server/src/authorization.rs`) with a hand-written impl, and
+change the `connection_string` field doc comment from "raw" to "redacted". The
+rendering is the derive-style field list in declaration order
+(`method`, `principal`, `operation`, `connection_id`, `statement_id`,
+`connection_string`), with `connection_string` rendered as
+`Some("<redacted>")` when present and `None` when absent. Exact expected
+renderings:
+
+```text
+RequestContext { method: BearerToken, principal: "sidecar", operation: "connect", connection_id: Some(7), statement_id: None, connection_string: Some("<redacted>") }
+RequestContext { method: MutualTls, principal: "sidecar", operation: "fetch", connection_id: Some(7), statement_id: Some(9), connection_string: None }
+```
+
+`format_audit_line` is unchanged: it already omits the connection string.
+
+### Behavior matrix (unit redactor)
+
+| # | Input (structured = true unless noted) | Output |
+|---|---|---|
+| 1 | `OAuth2ClientSecret=s` | `` (empty) |
+| 2 | `OAuth2RefreshToken=s` | `` |
+| 3 | `OAuth2AccessToken=s` | `` |
+| 4 | `CertificatePassword=s` | `` |
+| 5 | `PWD=s` | `` |
+| 6 | `ApiKey=s` | `` |
+| 7 | `AccessToken=s` | `` |
+| 8 | `PWD=s`, structured = false | `PWD=s` |
+| 9 | `ApiKey=s`, structured = false | `ApiKey=s` |
+| 10 | `AccessToken=s`, structured = false | `AccessToken=s` |
+| 11 | `OAuth2ClientSecret=s`, structured = false | `` (always dropped) |
+| 12 | `pWd=s`, `Pwd=s`, `PWD=s` (structured) | `` |
+| 13 | `oAuTh2ClIeNtSeCrEt=s` | `` |
+| 14 | `DRIVER=x;PWD=s;UID=u` | `DRIVER=x;UID=u` |
+| 15 | `PWD=s;UID=u` | `UID=u` (no leading `;`) |
+| 16 | `UID=u;PWD=s` | `UID=u;` (kept separator; grammar-valid) |
+| 17 | `PWD={a;b};UID=u` | `UID=u` |
+| 18 | `PWD={a}}b};UID=u` | `UID=u` |
+| 19 | ` PWD = s ;UID=u` | `UID=u` (key trimmed) |
+| 20 | `DSN=d;Database=app;UID=u` | unchanged |
+| 21 | `` | `` |
+| 22 | `bare text;UID=u` | `bare text;UID=u` |
+| 23 | `PWD=s;PWD=t` | `` |
+| 24 | `OAuth2AccessToken={a;b};DSN=d` | `DSN=d` |
+
+### Test contract
+
+| Tier | Test | Assertion |
+|---|---|---|
+| unit `sdk/src/odbc/auth.rs` | `wire_connection_string_drops_always_secret_keys` | rows 1-4, 11, 24 |
+| unit | `wire_connection_string_drops_conditional_keys_only_when_structured` | rows 5-10 |
+| unit | `wire_connection_string_key_match_is_ascii_case_insensitive` | rows 12-13 |
+| unit | `wire_connection_string_preserves_order_and_separators` | rows 14-16, 20, 22 |
+| unit | `wire_connection_string_preserves_brace_quoted_segments` | rows 17-18, 24 |
+| unit | `wire_connection_string_empty_and_no_match` | rows 21-22 |
+| unit | `wire_connection_string_duplicate_key_drops_every_occurrence` | row 23 |
+| unit `crates/flex-odbc-server` | `request_context_debug_redacts_connection_string` | both exact renderings above; a sentinel in the `Some` string is absent |
+| ABI `sdk/abi-tests/tests/wire_redaction.rs` (new) | `oauth2_client_secret_sentinel_never_reaches_the_sidecar` | `auth-both` mock; `MOCK_SIDECAR_RECORD_CONNECTION_STRING`; the `auth_config` line exists and contains no sentinel (the sidecar supplies no provider metadata, so the connect may fail `IM001` and the `connect` line may be absent) |
+| ABI | `oauth2_refresh_token_sentinel_never_reaches_the_sidecar` | same; the `auth_config` line exists and contains no sentinel; no token request is made |
+| ABI | `oauth2_access_token_sentinel_never_reaches_the_sidecar` | `auth-both`; configure a minimal mock provider (`MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_ENDPOINT=https://token.invalid/token`) so the sidecar-authoritative model accepts the family and sends `connect`; `OAuth2AccessToken=<sentinel>`; both `auth_config` and `connect` lines present; sentinel absent from both |
+| ABI | `certificate_password_sentinel_never_reaches_the_sidecar` | `auth-both` (it advertises the certificate bit) + `CertificateFile=C:\temp\x.pfx;CertificatePassword=<sentinel>`; the `auth_config` line exists and contains no sentinel; the connect outcome is not asserted |
+| ABI | `pwd_sentinel_never_reaches_the_sidecar` | same, Basic family |
+| ABI | `api_key_sentinel_never_reaches_the_sidecar` | same, API-key family |
+| ABI | `access_token_sentinel_never_reaches_the_sidecar` | same, Bearer family |
+| SDK conformance `test-harness/tests/auth_wire.rs` | `auth_config_and_connect_carry_the_redacted_connection_string` | `auth-both` + record knob; one certificate-family connect (`CertificateFile=C:\temp\x.pfx`) whose connection string also carries `DRIVER`, `DSN`, `UID`, a kept non-secret key (`Database=app`), and all seven secret keys; both `auth_config` and `connect` lines exist and keep the non-secret keys; none of the seven sentinels appears |
+
+The `auth_is_structured = false` branch is unit-only. `sends_auth_config()`
+requires both capability bits (`supports_auth_material` and
+`supports_auth_config`), and every family that uses `PWD`, `ApiKey`, or
+`AccessToken` requires the material bit before `connect`; an unparseable
+string selects Anonymous and sends no material, and an anonymous string
+carries none of them. The branch is still frozen and unit-tested so a future
+legacy path cannot regress it.
+
+### Files the coder may touch
+
+`sdk/src/odbc/auth.rs`, `sdk/src/odbc/connect.rs`,
+`crates/flex-odbc-server/src/authorization.rs`,
+`crates/flex-odbc-server/src/tests.rs`,
+`sdk/abi-tests/tests/wire_redaction.rs` (new),
+`test-harness/src/bin/mock_sidecar.rs` (record knob),
+`test-harness/tests/auth_wire.rs`. ADR 0009 is amended in this fixture
+revision.
+
+### Security-review checklist points
+
+Items 1 (no secret in a request that does not need it; sentinel test) and 5
+(the completed connection string is untrusted input parsed by `scan_segment`;
+validate before use, never log). Item 2 applies to the conditional-key rule:
+the credential still crosses only as structured material.
+
+## Part 2 — Sidecar-supplied OAuth names (G6-2, G6-3)
+
+### (a) Token-response field names — already satisfied on main
+
+This requirement is already implemented on main (commit `3fdd0ef6`, task
+`8-oauth-sidecar-config`) and needs no code change in this task.
+`TokenResponseFields::validate` (`sdk/src/oauth/config.rs`) enforces:
+
+- The five effective names default to `access_token`, `token_type`,
+  `expires_in`, `refresh_token`, and `scope`; an absent or empty sidecar name
+  falls back to its RFC 6749 §5.1 default.
+- A non-empty name is 1 to 128 UTF-8 bytes and contains no C0 control
+  character or DEL; an over-long or control-character name is `IM001`.
+- `error` is rejected for every field (`IM001`, message
+  `the sidecar token-response {category} field name is reserved for the OAuth error object`).
+- Two effective names that are equal are rejected (`IM001`, message
+  `the sidecar token-response {category} field name duplicates another effective name`).
+- An effective name may not equal another slot's reserved RFC 6749 default
+  (`access_token`, `token_type`, `expires_in`, `refresh_token`, `scope`); a
+  match is `IM001` with the frozen message:
+
+  ```text
+  the sidecar token-response {category} field name reuses another slot's reserved RFC 6749 default name
+  ```
+
+  An effective name equal to the field's own default is accepted. `{category}`
+  is one of `access-token`, `token-type`, `expires-in`, `refresh-token`,
+  `scope`. Diagnostics name the category only, never the supplied name value.
+- An unknown expiry mode is `IM001`. The map is validated whenever the
+  sidecar provider is consumed, even when a literal `OAuth2AccessToken` means
+  no token response is parsed, so a defect is `IM001` before any token
+  request.
+
+The rule covers every ordered pair of the five slots, not a four-name subset;
+`id_token` is not one of the reserved RFC 6749 defaults and is not part of the
+rule. Existing tests of record (keep them green; no new test name is frozen
+for Part 2(a)):
+
+| Tier | Existing test | Covers |
+|---|---|---|
+| unit `sdk/src/oauth/config.rs` | `token_response_field_map_defaults_to_the_standard_names` | defaults and expiry modes |
+| unit | `invalid_token_response_field_name_is_im001` | over-length, C0, DEL |
+| unit | `reserved_or_duplicate_token_response_field_name_is_im001` | `error`, duplicate; diagnostic omits the value |
+| unit | `reserved_cross_name_token_response_field_name_is_im001` | five cross-mapped slots; diagnostic omits the name |
+| unit | `token_response_field_map_is_validated_without_a_token_request` | validation with a literal access token |
+| SDK conformance `test-harness/tests/auth_wire.rs` and `test-harness/tests/oauth_flows.rs` | `provider_validation_failures_are_im001_end_to_end` | the `"reserved cross-name token_response_fields"` case: `auth-both`, installed provider, `MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_ACCESS_TOKEN=refresh_token`, `OAuth2AccessToken=literal`; `SQL_ERROR`/`IM001`, `auth_config` sent, no `connect`, no HTTP request |
+| SDK conformance `test-harness/tests/oauth_flows.rs` | `sidecar_token_response_field_names_drive_the_connect`, `invalid_sidecar_token_response_field_map_is_im001_end_to_end` | a valid map drives parsing; an invalid map is `IM001` |
+
+### (b) Endpoint, discovery, scope, and issuer trust — superseded; not part of this task
+
+The owner decision of 2026-12-17 makes the sidecar the admin-configured source
+of truth for OAuth2 provider and client configuration (commit `3fdd0ef6`;
+ADR 0009 decisions 2, 4, 5). The 13 provider keys (`OAuth2Preset`,
+`OAuth2Flow`, `OAuth2ClientId`, `OAuth2ClientAuth`, `OAuth2DiscoveryUrl`,
+`OAuth2Issuer`, `OAuth2AuthorizationEndpoint`, `OAuth2TokenEndpoint`,
+`OAuth2DeviceAuthorizationEndpoint`, `OAuth2Scope`, `OAuth2RedirectUri`,
+`OAuth2HttpTimeoutMs`, `OAuth2InteractiveTimeoutMs`) are rejected `IM001` by
+presence before inference, `auth_config`, or `connect`. There is therefore no
+application-supplied endpoint, discovery point, or scope to compare against
+the sidecar, and the earlier "app secret with no app endpoint", "same origin",
+and "scope widening" rules are removed: they would require changing main's
+sidecar-authoritative code. G6-3 is accepted by design under the
+sidecar-authoritative model; the accepted residual is recorded in ADR 0009
+decision 4 (**Accepted residual: sidecar-authoritative provider trust**).
+
+Discovery issuer matching is existing behavior and unchanged:
+`sdk/src/oauth/discovery.rs` compares the document's `issuer` with a configured
+issuer after removing exactly one trailing `/` from each side, and a mismatch
+is `IM001` with `the OIDC discovery issuer does not match the configured
+sidecar provider issuer`; with no configured issuer the document's issuer is
+adopted. Existing tests: `discovery_issuer_must_match_exactly_with_trailing_slash_normalized`,
+`discovery_url_issuer_must_match_when_supplied`, and the adoption test in
+`sdk/src/oauth/discovery.rs`. The provider `issuer` itself is not an endpoint
+and is not https-validated at config time; non-empty `authorization_endpoint`,
+`token_endpoint`, `device_authorization_endpoint`, and `discovery_url` must be
+absolute `https` URLs (`IM001` otherwise), and a fetched document's endpoints
+must be `https` (`HY000`). No new endpoint-origin, scope-subset, or issuer
+check is part of this task.
+
+### Files the coder may touch
+
+No Part 2 code change is required. ADR 0009 decision 4 is amended in this
+fixture revision. If a coder run touches `sdk/src/oauth/config.rs`,
+`sdk/src/odbc/auth.rs`, `sdk/src/oauth/discovery.rs`,
+`test-harness/tests/auth_wire.rs`, or `test-harness/tests/oauth_flows.rs`, it
+must keep the existing Part 2(a) tests green; no new mock mode is needed.
+
+### Security-review checklist points
+
+Items 1 (diagnostics name the category, never the supplied name value) and 5
+(sidecar provider metadata is untrusted input; the existing fail-closed
+validation stays). Item 3 is unaffected: TLS verification is never relaxed.
+
+## Part 3 — WinHTTP redirect policy (G6-4)
+
+### Contract
+
+In `sdk/src/platform/winhttp.rs`, immediately after the successful
+`WinHttpOpenRequest` and before `WinHttpSendRequest`:
+
+```rust
+WinHttpSetOption(
+    request,
+    WINHTTP_OPTION_DISABLE_FEATURE,
+    &WINHTTP_DISABLE_REDIRECTS as *const u32 as *const c_void,
+    size_of::<u32>() as u32,
+)
+```
+
+A zero return is the existing `last_error` transport failure (its current
+mapping is unchanged). With redirects disabled, WinHTTP returns the 30x to the
+caller. Every OAuth HTTP consumer — the token exchange and refresh in
+`sdk/src/oauth/token.rs`, discovery in `sdk/src/oauth/discovery.rs`, and device
+authorization and device token poll in `sdk/src/oauth/device.rs` — maps a
+response status in `300..=399` to `AuthError::protocol` (`SQL_ERROR`/`HY000`)
+before parsing any body or OAuth `error` code; a shared helper in
+`sdk/src/oauth/http.rs` is fine. In particular the device token poll's existing
+body-first `authorization_pending`/`slow_down` handling must not run for a
+3xx. The message names the status only, never a `Location` header or a body.
+No request is retried, so no form body is re-sent.
+
+`WINHTTP_OPTION_REDIRECT_POLICY` is not used; the frozen contract is the
+stronger "never follow" (`WINHTTP_DISABLE_REDIRECTS`), and the Microsoft page
+documents the default as `DISALLOW_HTTPS_TO_HTTP`, which still follows
+https-to-https redirects.
+
+### Test contract
+
+| Tier | Test | Assertion |
+|---|---|---|
+| unit `sdk/src/oauth/token.rs` | `redirect_status_is_protocol_error` | a scripted transport answering `307` to a token POST (body `{"error":"invalid_grant"}`, which would otherwise be `28000`) yields `AuthError::protocol`/`HY000`; exactly one request recorded; the recorded body is the original form body once |
+| unit `sdk/src/oauth/discovery.rs` | `redirect_status_is_protocol_error` | a scripted transport answering `307` to the discovery GET yields `AuthError::protocol`/`HY000`; exactly one request recorded |
+| unit `sdk/src/oauth/device.rs` | `redirect_status_is_protocol_error` | a scripted transport answering `307` with `{"error":"authorization_pending"}` to the device authorization POST and to a device token poll yields `AuthError::protocol`/`HY000` (not `Pending`); one request per exchange |
+| unit `sdk/src/platform/winhttp.rs` (`#[cfg(windows)]`) | `winhttp_sets_disable_redirects_before_send` | the option step sets `WINHTTP_OPTION_DISABLE_FEATURE` to `WINHTTP_DISABLE_REDIRECTS` on the request handle after `WinHttpOpenRequest` and before `WinHttpSendRequest`; the test calls the factored option helper or a test observer, not the live network |
+| GH-runner-only real-TLS tier `sdk/src/platform/winhttp.rs` (ignored by default) | `winhttp_does_not_follow_a_307` | a loopback HTTPS listener with a certificate signed by the provisioned test CA answers the first request with `307 Temporary Redirect` and a `Location` to a second path; the request returns status 307; the listener accepted exactly one request and the body sentinel appears exactly once; bounded accept/read deadline and a drop guard that closes the listener and joins the thread |
+
+The end-to-end 307 test needs a real HTTPS listener. The repository has no
+custom-root seam for WinHTTP, and a real-TLS tier with a provisioned test CA is
+deferred (`docs/deferred.md`, 2026-12-07 and 2026-12-08); the frozen rule is
+that the host must never set `SECURITY_FLAG_IGNORE_UNKNOWN_CA` or any other
+relax-validation flag (`docs/test-specs/phase-8/oauth-flows.md`, conflicts).
+The end-to-end test therefore belongs to that deferred GH-runner-only tier and
+is not part of this task's default gate. The default gate carries the status
+mapping and the option assertion, which together prove the chain hermetically
+without a real network or a trust-store change. No test contacts an external
+host.
+
+### Files the coder may touch
+
+`sdk/src/platform/winhttp.rs`, `sdk/src/oauth/http.rs`,
+`sdk/src/oauth/token.rs`, `sdk/src/oauth/discovery.rs`,
+`sdk/src/oauth/device.rs`. No mock change.
+
+### Security-review checklist points
+
+Items 1 (a redirect target is never contacted; no body re-sent), 3 (TLS
+verification and the TLS floor are untouched), and 5 (a 30x is untrusted
+server output; parse nothing from it).
+
+## Part 4 — Zeroize on every token path (G6-5)
+
+### Contract
+
+1. **Send by value — already satisfied on main.** Commit `fdbaccda` (#753)
+   already changed `SessionSender::send` to
+   `fn send(&mut self, request: Request, deadline: Option<Instant>) -> Result<(), IpcError>`,
+   made `GrpcSender::send` encode `request.encoded_len()` and move the request
+   into `request_tx.send((request, deadline))`, and updated the `sidecar.rs`
+   call sites and test sender. No whole-`Request` clone remains on the send
+   path; `is_fatal`/routing behavior is unchanged. No change is needed for this
+   item; keep the reviewer grep below.
+2. **Bearer metadata.** The `AsciiMetadataValue` built from the token calls
+   `set_sensitive(true)` before it is stored in `Shared.token`. The
+   per-connect `String` zeroize (#595) stays. The session-lifetime
+   `AsciiMetadataValue` remains an accepted limitation (no `Zeroize` in tonic).
+3. **Token file and PEM buffers.** `read_token_file` stays `Secret<String>`
+   (#740). `read_material` returns `Zeroizing<Vec<u8>>` (or the caller wraps
+   it in `Zeroizing`) so certificate and key bytes are wiped when dropped.
+4. **WinHTTP body buffer.** The request body is a `Zeroizing<Vec<u8>>` owned by
+   the caller and passed as `&[u8]`; it is wiped when dropped after
+   `WinHttpSendRequest`/`WinHttpReceiveResponse`.
+5. **Generated auth messages.** `crates/flex-odbc-proto/build.rs` adds
+   `skip_debug` for `.dev.flexconnect.odbc.BasicAuth`,
+   `.BearerAuth`, `.ApiKeyAuth`, `.OAuth2Auth`, `.FileCertificate`,
+   `.ConnectRequest`, `.AuthConfigRequest`. `crates/flex-odbc-proto` then
+   provides hand-written redacting `Debug` impls for those seven types so a
+   parent message's derived `Debug` still compiles. Exact renderings:
+
+   ```text
+   BasicAuth { user: "u", password: "<redacted>" }
+   BearerAuth { token: "<redacted>" }
+   ApiKeyAuth { name: "n", value: "<redacted>" }
+   OAuth2Auth { access_token: "<redacted>", token_type: "Bearer", expires_at_unix_seconds: 0, scope: "s", issuer: "i" }
+   FileCertificate { certificate_file: "C:\\c.pfx", key_file: "C:\\k.pem", password: "<redacted>" }
+   ConnectRequest { connection_string: "<redacted>", connection_id: 7, auth: None }
+   AuthConfigRequest { connection_id: 7, connection_string: "<redacted>" }
+   ```
+
+   The manual impls render non-secret fields normally and replace each secret
+   field with `"<redacted>"`; `ConnectRequest.auth` renders through
+   `AuthMaterial`'s derived `Debug` (the redacted leaves above), and the
+   example below uses `auth: None`. No SDK type adds a `Debug` that prints a
+   secret. `AuthMaterial`, `CertificateAuth`, and `Request` keep their derived
+   `Debug`, which now calls the redacting impls.
+6. **OAuth form.** The URL-encoded form body is built in a
+   `Zeroizing<Vec<u8>>` (or `Zeroizing<String>`). The encoder takes the
+   `FormRequest` mutably and zeroizes `client_secret`, `code`, `code_verifier`,
+   `refresh_token`, and `device_code` after writing them into the body. The
+   fields are `Zeroizing<String>`/`Secret<String>` where owned; no copy
+   outlives the exchange. (`device_code` is a secret under RFC 8628 and is
+   carried in the device token poll form; the fixture's earlier list omitted
+   it.)
+
+### Test contract
+
+| Tier | Test | Assertion |
+|---|---|---|
+| unit `crates/flex-odbc-proto` | `basic_auth_debug_redacts_the_password` | exact rendering; sentinel absent |
+| unit | `bearer_auth_debug_redacts_the_token` | exact rendering; sentinel absent |
+| unit | `api_key_auth_debug_redacts_the_value` | exact rendering; sentinel absent |
+| unit | `oauth2_auth_debug_redacts_the_access_token` | exact rendering; sentinel absent |
+| unit | `file_certificate_debug_redacts_the_password` | exact rendering; sentinel absent |
+| unit | `connect_request_debug_redacts_the_connection_string` | exact rendering; sentinel absent |
+| unit | `auth_config_request_debug_redacts_the_connection_string` | exact rendering; sentinel absent |
+| unit `sdk/src/ipc/grpc.rs` | `bearer_metadata_is_marked_sensitive` | the built `AsciiMetadataValue::is_sensitive()` is true |
+| unit `sdk/src/transport.rs` | `read_material_returns_a_zeroizing_buffer` | returned type is `Zeroizing<Vec<u8>>`; bytes match the file |
+| unit `sdk/src/oauth/http.rs` | `oauth_form_secret_fields_are_zeroized_after_encoding` | after encoding, `client_secret`/`code`/`code_verifier`/`refresh_token`/`device_code` are empty; the body (before drop) contains each value exactly once |
+| ABI `sdk/abi-tests/tests/wire_redaction.rs` | `auth_material_sentinel_never_appears_in_diagnostics_or_report` | one sentinel per family (Basic password, Bearer token, API-key value, OAuth2 access token with the minimal mock provider configured, certificate password, connection string) is absent from every `SQLGetDiagRec` text and every mock report line |
+
+The send-by-value change is already in place and compile-checked; the reviewer
+greps `sdk/src/ipc/grpc.rs` for `request.clone()` and requires none on the
+send path.
+
+### Files the coder may touch
+
+`sdk/src/ipc/mod.rs`, `sdk/src/ipc/grpc.rs`, `sdk/src/sidecar.rs`,
+`sdk/src/transport.rs`, `sdk/src/platform/winhttp.rs`,
+`sdk/src/oauth/http.rs`, `sdk/src/oauth/token.rs`, `sdk/src/oauth/device.rs`,
+`crates/flex-odbc-proto/build.rs`,
+`crates/flex-odbc-proto/src/lib.rs` (manual `Debug` impls),
+`sdk/abi-tests/tests/wire_redaction.rs`. No proto field changes.
+
+### Security-review checklist points
+
+Items 1 (no secret in a `Debug`, log, diagnostic, or report) and 2 (zeroize on
+token paths; no token copied into a longer-lived `String`). The prost
+`skip_debug` change is the compile-time guard for item 1.
+
+## Part 5 — Launch token and launch-argument diagnostics (G6-7)
+
+### Contract
+
+- **Token mint.** `LaunchMaterial::mint` mints the token as the unpadded
+  base64url encoding of the 32 CSPRNG bytes: alphabet `A-Z a-z 0-9 - _`, length
+  43, no `=`. Encoding takes `&mut [u8; 32]`, builds the string, and calls
+  `zeroize()` on the array before returning. Base64 maps six bits per
+  character with no modulo reduction, so there is no modulo bias. The 42nd
+  character carries bits 0-251 and the 43rd carries the last four bits plus two
+  zero bits, so it is one of the sixteen base64url indices 0, 4, 8, ..., 60:
+  `A E I M Q U Y c g k o s w 0 4 8`. The token stays a `Secret<String>` and is
+  a legal gRPC metadata value.
+  The old `TOKEN_FIRST + byte % 94` mapping is removed.
+- **Diagnostics.** `ConfigError::InvalidLaunchArgs` renders the reason only:
+  `invalid SidecarLaunchArgs: <reason>`. The `value` field may stay in the
+  variant for internal use but is not rendered. `InvalidLaunchPath` keeps its
+  `value` (a path is not a secret) and is unchanged.
+
+The custom-scheme callback helper and its one-shot pipe are removed by
+`8-remove-oauth-custom-scheme` (owner decision 2026-12-17; ADR 0009 decision
+12 superseded); the former helper-argv accepted limitation is withdrawn and
+is not part of this task.
+
+### Test contract
+
+| Tier | Test | Assertion |
+|---|---|---|
+| unit `sdk/src/launcher.rs` | `launch_token_is_base64url_without_padding` | over 256 mints: length 43, every char in the base64url alphabet, no `=`, last char in `{A, E, I, M, Q, U, Y, c, g, k, o, s, w, 0, 4, 8}` |
+| unit | `launch_token_encoding_zeroizes_the_entropy_buffer` | the `&mut [u8; 32]` passed to the encoder is all zeros after the call |
+| unit `sdk/src/error.rs` | `invalid_launch_args_diagnostic_omits_the_value` | a sentinel `value` is absent from `to_string()`; the reason is present; the `InvalidLaunchPath` rendering still contains its path |
+
+### Files the coder may touch
+
+`sdk/src/launcher.rs`, `sdk/src/error.rs` (and tests in those modules).
+`docs/deferred.md` is the architect's.
+
+### Security-review checklist points
+
+Items 1 (the diagnostic must not echo the registry text) and 2 (the entropy
+buffer is wiped).
+
+## Part 6 — Launch trust (G6-20)
+
+### Contract
+
+**A. Spawn-time launch-path DACL check.** `validate_launch_path`
+(`sdk/src/config.rs`) keeps its absolute/exists/is_file checks and adds a
+DACL decision; the launcher re-runs the same check immediately before every
+spawn and relaunch, so a DACL changed after configuration discovery is
+caught. The check:
+
+1. Open the file with `CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)`. An open failure (including a
+   writer holding the file without sharing) is `InvalidLaunchPath` with reason
+   `the file could not be opened for a write-sharing check`.
+2. Read the DACL with `GetSecurityInfo(handle, SE_FILE_OBJECT,
+   DACL_SECURITY_INFORMATION, ...)`. A failure or a NULL DACL (which grants
+   everyone full control) is `InvalidLaunchPath` with reason `the file's
+   access control could not be verified`.
+3. Walk every ACE in the DACL. "Write" means the write-specific bits only,
+   after mapping the mask through `MapGenericMask` with the file generic
+   mapping: the mask intersects `FILE_WRITE_DATA` (0x2) |
+   `FILE_APPEND_DATA` (0x4) | `FILE_WRITE_EA` (0x10) |
+   `FILE_WRITE_ATTRIBUTES` (0x100) | `DELETE` (0x10000) | `WRITE_DAC`
+   (0x40000) | `WRITE_OWNER` (0x80000). Read and execute rights, including
+   `READ_CONTROL` (0x20000) and `SYNCHRONIZE` (0x100000) that
+   `FILE_GENERIC_WRITE` also carries, are not write rights, so an ACE granting
+   a foreign principal only read/execute (for example `Users:(RX)` or
+   `Everyone:(FRFX)`) is accepted. Deny ACEs are ignored (they restrict, never
+   grant); inherited ACEs count. The walk fails closed: if the ACL cannot be
+   fully enumerated (walk all `AceCount` entries; a `GetAce` failure before
+   that count is reached), if `AceCount` exceeds a bounded cap, or if the DACL
+   contains an access-allowed ACE type whose mask cannot be interpreted, the
+   check is `InvalidLaunchPath` with reason `the file's access control could
+   not be verified`. An empty DACL (`AceCount` zero) grants nothing and is
+   accepted. Every access-allowed ACE type that carries an access mask,
+   including object ACE types (`ACCESS_ALLOWED_OBJECT_ACE_TYPE` and the
+   callback variants), must be checked, not skipped.
+4. A write ACE whose SID is the current process user, the object owner when
+   the ACE uses the OWNER RIGHTS SID (`S-1-3-4`) and the object's owner is the
+   current user, the built-in Administrators group (`S-1-5-32-544`), or SYSTEM
+   (`S-1-5-18`) is accepted. A write ACE for any other principal is
+   `InvalidLaunchPath` with reason `the file grants write access to another
+   principal`. Read the owner with `OWNER_SECURITY_INFORMATION` to resolve
+   `S-1-3-4`.
+5. The handle and descriptor are closed with drop guards.
+
+**B. Non-loopback bind rejection.** `validate_launch_args` (`sdk/src/config.rs`)
+keeps the required/`{port}` checks and rejects a non-loopback bind. Tokenize
+the args on ASCII whitespace. For `--bind=<v>` / `-bind=<v>`, the value is
+`<v>`; for `--bind` / `-bind`, the value is the next token, and a missing next
+token is `InvalidLaunchArgs` with reason `the bind option has no value`.
+Extract the host: a bracketed `[<host>]:<port>` host is inside the brackets;
+otherwise the host is the text before the last `:` when the suffix is all
+digits or `{port}`, else the whole value. Accept `127.0.0.1`, `::1`, and
+`localhost` (ASCII case-insensitive). Reject everything else (`0.0.0.0`,
+`[::]`, `*`, a hostname, an empty host) with reason
+`the bind address must be loopback`. The check is on launch mode only.
+
+The former OAuth named-pipe hardening (deterministic pipe name, pipe DACL) was
+withdrawn with the pipe transport by `8-remove-oauth-custom-scheme`; ADR 0009
+decision 12 is superseded and removed. It is not part of this task.
+
+### Test contract
+
+| Tier | Test | Assertion |
+|---|---|---|
+| unit `sdk/src/config.rs` | `launch_path_accepts_an_own_user_write_ace` | temp file with a protected DACL granting full access to `OW` only → accepted |
+| unit | `launch_path_accepts_a_foreign_read_execute_ace` | temp file whose protected DACL grants `OW` full access and `WD` (Everyone) read/execute only (`FRFX`, or `RX`) → accepted |
+| unit | `launch_path_refuses_another_principals_write_ace` | a DACL adding full access for `WD` (Everyone) → `IM001` with `the file grants write access to another principal` |
+| unit | `launch_path_refuses_a_foreign_object_ace` | a protected DACL granting `WD` write through an object ACE (`(OA;;FA;;;WD)`) → `IM001` with `the file grants write access to another principal` |
+| unit | `launch_path_refuses_a_null_dacl` | a NULL DACL → `IM001` with `the file's access control could not be verified` |
+| unit `sdk/src/platform/security.rs` | `dacl_walk_fails_closed_when_the_acl_cannot_be_enumerated` | an ACL over the bounded ACE cap, or one whose `GetAce` enumeration fails before `AceCount`, returns `the file's access control could not be verified` (not accepted) |
+| unit `sdk/src/launcher.rs` | `launch_rechecks_the_path_dacl_at_spawn` | a DACL changed after configuration validation makes the spawn fail with `InvalidLaunchPath`; no process is created |
+| unit `sdk/src/config.rs` | `launch_args_accept_loopback_binds` | `--bind 127.0.0.1:{port}`, `--bind=[::1]:{port}`, `-bind localhost:{port}` accepted |
+| unit | `launch_args_reject_non_loopback_binds` | `0.0.0.0:{port}`, `[::]:{port}`, `example.com:{port}`, `*:{port}`, `--bind=0.0.0.0:{port}`, and `--bind` with no value rejected with `IM001` |
+
+### Files the coder may touch
+
+`sdk/src/config.rs`, `sdk/src/launcher.rs`, `sdk/src/platform.rs` and
+`sdk/src/platform/security.rs` (helper and its unit tests), and tests in those
+modules.
+ADR 0009 decision 9 (Administrators and SYSTEM admitted to the launch-path
+DACL) is amended in this fixture revision.
+
+### Security-review checklist points
+
+Items 2 (key material buffers), 4 (validate lengths before allocating or
+reading; bound the DACL walk and fail closed on an unreadable or oversized
+ACL), and 5 (registry values and the launch path are untrusted; fail closed
+with `IM001`).
+
+## Part 7 — Authorization coverage (G6-22)
+
+### Contract
+
+**Rust (`crates/flex-odbc-server`).** Replace the `Option<&'static str>` return
+with an exhaustive classification and add no `_` arm:
+
+```rust
+pub(crate) enum Operation { Governed(&'static str), Exempt, Unknown }
+pub(crate) fn governed_operation(request: &Request) -> Operation
+```
+
+- Governed: the existing twenty plus `set_pos`, `more_results`, `enumerate`.
+- Exempt: `hello`, `alloc_env`, `free_env`, `set_env_attr`, `alloc_connect`,
+  `disconnect`, `free_connect`, `free_stmt`, `free_cursor`, `auth_config`,
+  `cancel`.
+- `body: None` → `Unknown`. Every `request::Body` variant is listed; a new
+  variant is a compile error until it is classified.
+- Dispatch: with a policy configured, `Unknown` returns the gRPC
+  `Status::invalid_argument("the request carries no operation")` before the
+  handler, with no audit line (there is no operation name). `Exempt` dispatches
+  as today. `Governed` builds the context, decides, audits, and either
+  dispatches or denies. Without a policy, `Unknown` dispatches as today
+  (pre-authorization behavior preserved).
+- `RequestContext` mapping for the new operations: `set_pos` and
+  `more_results` carry `connection_id` and `statement_id`; `enumerate` carries
+  `connection_id` and `statement_id: None` (its request has no statement id).
+- Denial shapes: `set_pos` and `more_results` use `OperationResponse`
+  (`success = false`, `status = ERROR`, `sql_state = "42000"`, fixed message
+  `Request denied by the server authorization policy`). `enumerate` uses
+  `EnumerateResponse { supported: true, success: false, sql_state: "42000",
+  error_message: <fixed> }` (no items) so the host reports the denial rather
+  than "not offered". `reply_shape` and `error_response` already map `enumerate`
+  to that reply on main; keep them.
+
+**C# (`samples/csharp-sample/src/Server/GrpcService.cs`).**
+`GovernedOperation` adds `SetPos => "set_pos"`, `MoreResults =>
+"more_results"`, `Enumerate => "enumerate"`. `BuildContext` maps `MoreResults`
+to its `ConnectionId`/`StatementId` and `Enumerate` to its `ConnectionId` with
+`statementId = null` (`SetPos` already maps both ids). `Shape`/`ReplyShape`
+gain `Enumerate`; `DeniedResponse` and `CancelledResponse` map `Enumerate` to
+an `EnumerateResponse` (`supported = true`, `success = false`, `sql_state`
+`"42000"`/`"HY008"`, fixed message, no items), constructed in `GrpcService` or
+through a new helper in `samples/csharp-sample/src/View/ResponseFactory.cs`.
+With a policy, a request whose `BodyCase` is `None` returns
+`Status.InvalidArgument` before the handler. The C# oneof is closed, so `None`
+is the only unknown case.
+
+**Java (`samples/java-sample/.../server/GrpcService.java`).**
+`governedOperation` adds `SET_POS`, `MORE_RESULTS`, `ENUMERATE`. `buildContext`
+maps `MORE_RESULTS` to its connection and statement ids and `ENUMERATE` to its
+connection id with `statementId = null` (`SET_POS` already maps both ids).
+`shape`/`ReplyShape` gain `ENUMERATE`; `deniedResponse` and `cancelledResponse`
+map `ENUMERATE` through the existing `ResponseFactory.enumerate(requestId,
+ResponseFactory.enumerateFailure(...))` (`enumerateFailure` sets
+`supported = true`, `success = false`, and the SQLSTATE/message; no items). With
+a policy, `BODY_NOT_SET` returns `Status.INVALID_ARGUMENT` before the handler. The Java
+oneof is closed, so `BODY_NOT_SET` is the only unknown case.
+
+The recorded exemptions stay, and the principal stays the fixed listener
+string (no mTLS peer identity; one listener per principal). The audit line is
+unchanged and never contains a secret.
+
+### Test contract
+
+| Tier | Test | Assertion |
+|---|---|---|
+| Rust unit `crates/flex-odbc-server/src/tests.rs` | `policy_denies_set_pos_with_42000` | `OperationResponse` 42000, fixed message, session usable afterwards |
+| Rust unit | `policy_denies_more_results_with_42000` | `OperationResponse` 42000 |
+| Rust unit | `policy_denies_enumerate_with_42000` | `EnumerateResponse { supported: true, success: false, sql_state: "42000" }` |
+| Rust unit | `policy_rejects_a_none_body_with_invalid_argument` | gRPC `InvalidArgument`, handler not reached, no audit line |
+| Rust unit | `without_policy_a_none_body_still_dispatches` | pre-authorization behavior preserved |
+| Rust unit | `new_governed_operations_carry_their_context` | set_pos/more_results ids; enumerate `statement_id: None` |
+| C# unit `samples/csharp-sample/test/Server/GrpcServerTests.cs` | `PolicyDeniesSetPosWith42000`, `PolicyDeniesMoreResultsWith42000`, `PolicyDeniesEnumerateWith42000` | same shapes; enumerate uses `EnumerateResponse`; audit context carries the ids |
+| C# unit | `PolicyRejectsANoneBodyWithInvalidArgument` | `InvalidArgument`, handler not reached |
+| Java unit `.../server/GrpcServerTest.java` | `policyDeniesSetPosWith42000`, `policyDeniesMoreResultsWith42000`, `policyDeniesEnumerateWith42000` | same shapes; enumerate uses `EnumerateResponse`; audit context carries the ids |
+| Java unit | `policyRejectsABodyNotSetWithInvalidArgument` | `INVALID_ARGUMENT`, handler not reached |
+| SDK conformance `test-harness/tests/statement_set_pos.rs` | `authorization_deny_on_set_pos_returns_42000` | `MOCK_SIDECAR_MODE=set-pos` and `MOCK_SIDECAR_AUTHZ_DENY=set_pos`: `SQLSetPos` is `SQL_ERROR`/`42000` with the fixed message; a following `SQLFetch`/execute succeeds |
+| SDK conformance `test-harness/tests/grpc_fixture.rs` | `mock_rejects_an_unknown_authz_deny_operation` | an unrecognized `MOCK_SIDECAR_AUTHZ_DENY` name exits with code 2 and stderr naming the unknown governed operation |
+
+`MOCK_SIDECAR_AUTHZ_DENY` is a comma list of governed operation names; the
+mock installs an `AuthorizationPolicy` denying exactly those with reason
+`test` and passes it to `flex_odbc_server::bind`. An unrecognized name is a
+startup usage error (stderr + non-zero), so a typo cannot silently allow.
+
+### Files the coder may touch
+
+`crates/flex-odbc-server/src/authorization.rs`,
+`crates/flex-odbc-server/src/service.rs`,
+`crates/flex-odbc-server/src/tests.rs`,
+`samples/csharp-sample/src/Server/GrpcService.cs`,
+`samples/csharp-sample/src/View/ResponseFactory.cs` (only if it gains the
+`Enumerate` helper),
+`samples/csharp-sample/test/Server/GrpcServerTests.cs`,
+`samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcService.java`,
+`samples/java-sample/src/test/java/dev/flexconnect/odbc/server/GrpcServerTest.java`,
+`test-harness/src/bin/mock_sidecar.rs`,
+`test-harness/tests/statement_set_pos.rs`,
+`test-harness/tests/grpc_fixture.rs`. ADR 0007 §4a and
+`docs/test-specs/phase-7/authorization-policy.md` are already amended (governed
+list, `EnumerateResponse` denial family, `body: None` rejection).
+
+### Security-review checklist points
+
+Items 1 (the audit line and the denial message never carry a secret or the
+policy reason across the wire) and 5 (an unclassified request is untrusted
+input; fail closed with `InvalidArgument` when a policy is configured).
+
+## Expected outcomes
+
+No SQL Server capture exists; every value below is from the reference digest,
+an ADR decision, or the frozen contract above. `Match` is exact unless stated.
+
+| Call / case | Return | SQLSTATE | Match |
+|---|---|---|---|
+| Connect, material bit advertised, `OAuth2AccessToken` sentinel with minimal mock provider endpoint | `SQL_SUCCESS` | — | `auth_config` and `connect` texts contain no sentinel |
+| Connect, material bit advertised, `OAuth2ClientSecret`/`OAuth2RefreshToken`/`CertificatePassword` sentinel | `SQL_SUCCESS` or `SQL_ERROR` | `IM001` when the OAuth2 family has no endpoint | the `auth_config` text (and any `connect` text) contains no sentinel |
+| Connect, material bit advertised, `PWD`/`ApiKey`/`AccessToken` sentinel | `SQL_SUCCESS` | — | no sentinel on the wire |
+| Connect, no material bit, `PWD`/`ApiKey`/`AccessToken` sentinel | `SQL_ERROR` | `IM001` | no `auth_config` and no `connect` frame (the family requires the material bit); the redactor's false branch is unit-only |
+| Cross-mapped token-response name (already satisfied on main) | `SQL_ERROR` | `IM001` | no `connect`, no token request; message names the category |
+| OAuth endpoint answers `307` | `SQL_ERROR` | `HY000` | exactly one request; body not re-sent (seam in the default gate; real-listener row deferred) |
+| Any auth `Debug` rendering with a sentinel | — | — | `<redacted>`; sentinel absent |
+| Launch token | — | — | 43 chars, base64url, no `=`, last char in the sixteen-char set above; entropy buffer zeroed |
+| `InvalidLaunchArgs` with a sentinel value | `SQL_ERROR` | `IM001` | reason only; sentinel absent |
+| Launch path with a foreign write ACE or NULL DACL | `SQL_ERROR` | `IM001` | refused before spawn |
+| Non-loopback `--bind` | `SQL_ERROR` | `IM001` | refused before spawn |
+| Policy deny on `set_pos`/`more_results` | `SQL_ERROR` | `42000` | `OperationResponse`, fixed message; session usable |
+| Policy deny on `enumerate` | `SQL_ERROR` | `42000` | `EnumerateResponse`, `supported = true`, no items |
+| Policy configured, `body: None` | gRPC `InvalidArgument` | — | handler not reached; no audit line |
+
+## Replay plan
+
+- `DriverApi` methods needed: none new. The SDK-conformance cases use
+  `SQLDriverConnect`/`SQLConnect`, `SQLSetPos`, `SQLFetch`, `SQLMoreResults`,
+  and `SQLExecDirect` as they exist.
+- Replay test location and scenario filter: **no `function_baselines.json`
+  scenario is added**, so no `PENDING_REPLAY` entry, no golden-list change, and
+  no `REQUIRED_SCENARIOS` change. The new coverage lives in `sdk/` unit tests,
+  `sdk/abi-tests/tests/wire_redaction.rs`,
+  `crates/flex-odbc-proto` unit tests, `crates/flex-odbc-server` unit tests,
+  `test-harness/tests/auth_wire.rs`, `test-harness/tests/statement_set_pos.rs`,
+  and the C#/Java sample suites.
+- Scenario outcomes: not applicable (zero scenarios); there is no flex/portable
+  scenario to replay green or mark pending. State this in the PR body so a
+  reviewer does not look for a baseline diff.
+- Assertions: exact SQLSTATE and return code; sentinel absence; exact `Debug`
+  renderings; exact token alphabet/length; exact gRPC status for the
+  `body: None` case. No server message text is matched.
+
+## Accepted limitations / deferrals
+
+The architect records these rows in `docs/deferred.md` and files them in the
+next approved batch.
+
+| # | Item | Status | Owner / note |
+|---|---|---|---|
+| 1 | Authenticode signature / `SidecarLaunchSha256` pin of the launch executable | deferred | The per-child SPKI pin and token are the current authentication (ADR 0021 §5, decision 9). A binary signature check is a separate change. |
+| 2 | Server principal is the fixed listener string; no mTLS peer identity | accepted | ADR 0007 §4a: deployments needing per-caller identity run one listener per principal. |
+| 3 | The session-lifetime `AsciiMetadataValue` cannot be zeroized | accepted | Third-party tonic type has no `Zeroize`; `set_sensitive(true)` marks it, and the `String` it came from is wiped (#595). |
+| 4 | Conditional keys (`PWD`, `ApiKey`, `AccessToken`) stay on the wire when the sidecar does not advertise `supports_auth_material` | accepted | Those families then fail `IM001` before `connect`; the host also leaves them in an unparseable string or when the config bit is absent, where no structured auth is sent. The keys are dropped whenever structured auth is present; the always-drop keys are removed in every case. |
+| 5 | `.claude/rules/wire-protocol.md` still describes the raw connection string on `auth_config`/`connect` | open | Operator-owned file (the lane cannot write `.claude/`); the architect records it for the operator. |
+| 6 | End-to-end 30x no-resend over a real HTTPS listener | deferred | Needs the GH-runner-only real-TLS tier with a provisioned test CA already recorded in `docs/deferred.md` (2026-12-07, 2026-12-08). The default gate proves the status mapping and the option setting at the seam. |
+
+## Conflicts / pending
+
+- **ADR 0009 decisions 3, 4, 9 vs Part 1.** Resolved by this fixture
+  amendment: the ADR now specifies the redacted wire connection string (the
+  always-drop and conditional keys above) at both send sites, and the
+  sidecar-authoritative residual (G6-3 accepted by design; host endpoint
+  validation unchanged). This spec and the amended ADR agree; the coder
+  implements both.
+- **ADR 0007 §4a vs Part 7.** Resolved on main and by this fixture amendment:
+  §4a and the phase-7 authorization spec already list `set_pos`,
+  `more_results`, and `enumerate` as governed, carry the `EnumerateResponse`
+  denial family, and require the `body: None` `InvalidArgument` rejection.
+  C# and Java need the context mapping and `EnumerateResponse` shape named in
+  Part 7.
+- **Part 2(b) removed by `3fdd0ef6`.** The earlier endpoint/discovery/scope
+  origin and scope-subset rules and the sidecar-filled endpoint rule are
+  superseded by the sidecar-authoritative model (13 provider keys rejected
+  `IM001` by presence; G6-3 accepted by design). Part 2(a) is already
+  satisfied on main. No new provider-trust check is part of this task.
+- **RFC 6749 / OIDC pages are outside the WebFetch allowlist.** The digest
+  above uses the repository's verbatim clauses plus the external section
+  numbers. No frozen behavior depends on an unfetched sentence; if the
+  architect wants a literal RFC/OIDC quote in the ADR, the operator must widen
+  the allowlist or paste the clause.
+- **No capture conflict.** There is no SQL Server capture for any part, so no
+  capture can contradict the reference and no `PENDING_REPLAY` entry exists.
+
+## Acceptance criteria
+
+- Part 1: no always-drop key and no conditional key (with structured auth)
+  reaches the mock; `RequestContext` `Debug` prints `Some("<redacted>")`.
+- Part 2: Part 2(a) is already satisfied on main (no new code); G6-3 is
+  accepted by design and no new provider-trust check is added.
+- Part 3: a 30x from a token, discovery, or device endpoint is `HY000` with
+  exactly one request; no body is re-sent. The default gate proves the status
+  mapping and the `WINHTTP_DISABLE_REDIRECTS` setting at the seam; the
+  real-listener assertion is the deferred GH-runner-only real-TLS tier.
+- Part 4: no whole-`Request` clone on the send path (already landed in
+  `fdbaccda`); the bearer metadata is sensitive; every listed `Debug` prints
+  `<redacted>`; the form secret fields, including `device_code`, are zeroized
+  after encoding.
+- Part 5: the launch token is 43 base64url characters from 32 CSPRNG bytes and
+  the entropy buffer is zeroed; `InvalidLaunchArgs` prints the reason only.
+- Part 6: a foreign write ACE (including one carried by an object ACE) or a
+  NULL or unenumerable DACL refuses the launch at config time and at every
+  spawn; a foreign read/execute-only ACE is accepted; a non-loopback bind is
+  refused.
+- Part 7: `set_pos`, `more_results`, and `enumerate` are governed in Rust, C#,
+  and Java; the Rust match is exhaustive; a configured policy rejects
+  `body: None` with `InvalidArgument`; a `set_pos` deny is `42000`; an
+  `enumerate` deny returns `EnumerateResponse`.
+- No `test-data/expected/*`, `tools/sqlserver-baseline/`, or
+  `REQUIRED_SCENARIOS` change; gate green; one PR.

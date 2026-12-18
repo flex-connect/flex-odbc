@@ -34,3 +34,181 @@ pub mod grpc {
 /// Re-export of the gRPC runtime so callers can name generated request,
 /// response, and stream types without adding a second dependency.
 pub use tonic;
+
+impl std::fmt::Debug for BasicAuth {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BasicAuth")
+            .field("user", &self.user)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for BearerAuth {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BearerAuth")
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ApiKeyAuth {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ApiKeyAuth")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for OAuth2Auth {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OAuth2Auth")
+            .field("access_token", &"<redacted>")
+            .field("token_type", &self.token_type)
+            .field("expires_at_unix_seconds", &self.expires_at_unix_seconds)
+            .field("scope", &self.scope)
+            .field("issuer", &self.issuer)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for FileCertificate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FileCertificate")
+            .field("certificate_file", &self.certificate_file)
+            .field("key_file", &self.key_file)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ConnectRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ConnectRequest")
+            .field("connection_string", &"<redacted>")
+            .field("connection_id", &self.connection_id)
+            .field("auth", &self.auth)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for AuthConfigRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuthConfigRequest")
+            .field("connection_id", &self.connection_id)
+            .field("connection_string", &"<redacted>")
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn basic_auth_debug_redacts_the_password() {
+        let message = BasicAuth {
+            user: "u".to_owned(),
+            password: "basic-sentinel".to_owned(),
+        };
+        let rendered = format!("{message:?}");
+        assert_eq!(
+            rendered,
+            "BasicAuth { user: \"u\", password: \"<redacted>\" }"
+        );
+        assert!(!rendered.contains("basic-sentinel"));
+    }
+
+    #[test]
+    fn bearer_auth_debug_redacts_the_token() {
+        let message = BearerAuth {
+            token: "bearer-sentinel".to_owned(),
+        };
+        let rendered = format!("{message:?}");
+        assert_eq!(rendered, "BearerAuth { token: \"<redacted>\" }");
+        assert!(!rendered.contains("bearer-sentinel"));
+    }
+
+    #[test]
+    fn api_key_auth_debug_redacts_the_value() {
+        let message = ApiKeyAuth {
+            name: "n".to_owned(),
+            value: "api-key-sentinel".to_owned(),
+        };
+        let rendered = format!("{message:?}");
+        assert_eq!(
+            rendered,
+            "ApiKeyAuth { name: \"n\", value: \"<redacted>\" }"
+        );
+        assert!(!rendered.contains("api-key-sentinel"));
+    }
+
+    #[test]
+    fn oauth2_auth_debug_redacts_the_access_token() {
+        let message = OAuth2Auth {
+            access_token: "oauth2-sentinel".to_owned(),
+            token_type: "Bearer".to_owned(),
+            expires_at_unix_seconds: 0,
+            scope: "s".to_owned(),
+            issuer: "i".to_owned(),
+        };
+        let rendered = format!("{message:?}");
+        assert_eq!(
+            rendered,
+            "OAuth2Auth { access_token: \"<redacted>\", token_type: \"Bearer\", expires_at_unix_seconds: 0, scope: \"s\", issuer: \"i\" }"
+        );
+        assert!(!rendered.contains("oauth2-sentinel"));
+    }
+
+    #[test]
+    fn file_certificate_debug_redacts_the_password() {
+        let message = FileCertificate {
+            certificate_file: "C:\\c.pfx".to_owned(),
+            key_file: "C:\\k.pem".to_owned(),
+            password: "certificate-sentinel".to_owned(),
+        };
+        let rendered = format!("{message:?}");
+        assert_eq!(
+            rendered,
+            "FileCertificate { certificate_file: \"C:\\\\c.pfx\", key_file: \"C:\\\\k.pem\", password: \"<redacted>\" }"
+        );
+        assert!(!rendered.contains("certificate-sentinel"));
+    }
+
+    #[test]
+    fn connect_request_debug_redacts_the_connection_string() {
+        let message = ConnectRequest {
+            connection_string: "DSN=x;PWD=connect-sentinel".to_owned(),
+            connection_id: 7,
+            auth: None,
+        };
+        let rendered = format!("{message:?}");
+        assert_eq!(
+            rendered,
+            "ConnectRequest { connection_string: \"<redacted>\", connection_id: 7, auth: None }"
+        );
+        assert!(!rendered.contains("connect-sentinel"));
+    }
+
+    #[test]
+    fn auth_config_request_debug_redacts_the_connection_string() {
+        let message = AuthConfigRequest {
+            connection_id: 7,
+            connection_string: "DSN=x;PWD=auth-config-sentinel".to_owned(),
+        };
+        let rendered = format!("{message:?}");
+        assert_eq!(
+            rendered,
+            "AuthConfigRequest { connection_id: 7, connection_string: \"<redacted>\" }"
+        );
+        assert!(!rendered.contains("auth-config-sentinel"));
+    }
+}

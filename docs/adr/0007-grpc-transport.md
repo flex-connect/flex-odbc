@@ -317,20 +317,30 @@ authentication and before the application session sees the request.
   not adopted in v1.
 - **Request context.** The decision point receives the operation name (the
   frozen `driver.proto` entry name), the connection and statement ids when the
-  request carries them, and, for `connect` only, the raw connection string.
-  The connection string is the data-source context and may contain credentials;
-  it is passed to the in-process policy and never logged. Later calls carry ids
-  because the data source was decided at `connect`.
+  request carries them, and, for `connect` only, the redacted connection
+  string (ADR 0009 decision 4: secret segments are removed before the wire).
+  The text is the data-source context; it is passed to the in-process policy,
+  never logged, and its `Debug` renders `Some("<redacted>")` so a policy that
+  logs the context cannot print it. Later calls carry ids because the data
+  source was decided at `connect`.
 - **Governed and exempt requests.** The decision point governs `connect`,
   `prepare`, `execute`, `exec_direct`, `fetch`, `get_info`, the catalog
-  requests, `describe_param`, `set_attribute`, `get_attribute`, and
-  `refresh_auth`. Session lifecycle, teardown, and control entries are always
-  dispatched so a deny can never strand a session: `hello`, `alloc_env`,
-  `free_env`, `alloc_connect`, `set_env_attr`, `disconnect`, `free_connect`,
-  `free_stmt`, `free_cursor`, `auth_config`, and `cancel`.
+  requests, `describe_param`, `set_attribute`, `get_attribute`,
+  `refresh_auth`, `set_pos`, `more_results`, and `enumerate`. Session
+  lifecycle, teardown, and control entries are always dispatched so a deny can
+  never strand a session: `hello`, `alloc_env`, `free_env`, `alloc_connect`,
+  `set_env_attr`, `disconnect`, `free_connect`, `free_stmt`, `free_cursor`,
+  `auth_config`, and `cancel`. The classification is exhaustive — every
+  `Request` body variant is governed or exempt, with no catch-all — and a
+  request with no body, or an unclassified body, is rejected with gRPC
+  `InvalidArgument` when a policy is configured (without a policy it dispatches
+  as before).
 - **Denial.** A deny synthesizes the request's ordinary reply shape
-  (`OperationResponse`, `GetInfoResponse`, `DescribeParamResponse`,
-  `AttributeResponse`, or `RefreshAuthResponse` for `refresh_auth`) with
+  (`OperationResponse` for `connect`, `prepare`, `execute`, `exec_direct`,
+  `fetch`, the catalog requests, `set_pos`, and `more_results`;
+  `GetInfoResponse`, `DescribeParamResponse`, `AttributeResponse`,
+  `RefreshAuthResponse` for `refresh_auth`, and `EnumerateResponse` with
+  `supported = true` and no items for `enumerate`) with
   `success = false`, `status = ERROR` where the message has one,
   `sql_state = "42000"`, and a fixed message
   (`Request denied by the server authorization policy`). The policy's reason is

@@ -39,7 +39,17 @@ fn main() {
         }
     }
 
-    prost_build::Config::new()
+    let mut config = prost_build::Config::new();
+    config.skip_debug([
+        ".dev.flexconnect.odbc.BasicAuth",
+        ".dev.flexconnect.odbc.BearerAuth",
+        ".dev.flexconnect.odbc.ApiKeyAuth",
+        ".dev.flexconnect.odbc.OAuth2Auth",
+        ".dev.flexconnect.odbc.FileCertificate",
+        ".dev.flexconnect.odbc.ConnectRequest",
+        ".dev.flexconnect.odbc.AuthConfigRequest",
+    ]);
+    config
         .compile_protos(&protos, std::slice::from_ref(&proto_dir))
         .expect("failed to compile proto/*.proto");
 

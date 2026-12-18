@@ -368,13 +368,17 @@ fn token_metadata(plan: &GrpcClientPlan) -> Result<Option<AsciiMetadataValue>, S
     let mut value = format!("Bearer {}", token.expose());
     let parsed = AsciiMetadataValue::from_str(&value);
     value.zeroize();
-    parsed.map(Some).map_err(|_| {
-        SidecarError::Config(ConfigError::InvalidTokenValue {
+    match parsed {
+        Ok(mut metadata) => {
+            metadata.set_sensitive(true);
+            Ok(Some(metadata))
+        }
+        Err(_) => Err(SidecarError::Config(ConfigError::InvalidTokenValue {
             property: plan
                 .token_property
                 .unwrap_or(crate::config::PROPERTY_TRANSPORT_TOKEN_FILE),
-        })
-    })
+        })),
+    }
 }
 
 impl SessionTransport for GrpcTransport {
@@ -1454,6 +1458,22 @@ mod tests {
             metadata.to_str().expect("the header is ASCII"),
             "Bearer test-token"
         );
+    }
+
+    #[test]
+    fn bearer_metadata_is_marked_sensitive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let token = write(dir.path(), "token", b"test-token\n");
+        let auth = GrpcAuthKeys {
+            token_file: Some(token),
+            ..GrpcAuthKeys::default()
+        };
+        let plan = plan_for("https://localhost:443", dir.path(), auth);
+
+        let metadata = token_metadata(&plan)
+            .expect("the token is a valid header value")
+            .expect("a token file yields metadata");
+        assert!(metadata.is_sensitive());
     }
 
     #[test]

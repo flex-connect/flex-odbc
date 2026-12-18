@@ -17,7 +17,7 @@ use crate::oauth::ConnectCancel;
 use crate::oauth::browser::BrowserLauncher;
 use crate::oauth::config::{OAuth2Config, TokenResponseFields};
 use crate::oauth::http::{
-    DEVICE_GRANT_TYPE, ExchangeCancel, FormRequest, HttpResponse, HttpTransport,
+    DEVICE_GRANT_TYPE, ExchangeCancel, FormRequest, HttpResponse, HttpTransport, reject_redirect,
 };
 use crate::oauth::token::{self, AccessToken};
 use crate::odbc::auth::AuthError;
@@ -184,13 +184,13 @@ pub(crate) fn request_authorization(
     if let Some(scope) = config.scope.as_deref().filter(|scope| !scope.is_empty()) {
         fields.push(("scope".to_owned(), scope.to_owned()));
     }
-    let request = FormRequest {
+    let mut request = FormRequest {
         url: device_endpoint.to_owned(),
         fields,
         basic_authorization: None,
     };
     let response = transport
-        .post_form(&request, config.http_timeout)
+        .post_form(&mut request, config.http_timeout)
         .map_err(|error| {
             AuthError::connection(format!(
                 "the OAuth2 device authorization request failed: {}",
@@ -294,7 +294,7 @@ fn poll_until_token(
             return Err(cancelled_wait());
         }
 
-        let request = FormRequest {
+        let mut request = FormRequest {
             url: token_endpoint.to_owned(),
             fields: vec![
                 ("grant_type".to_owned(), DEVICE_GRANT_TYPE.to_owned()),
@@ -310,7 +310,7 @@ fn poll_until_token(
         // leaving the poll to wait out the whole-exchange deadline.
         let response = transport
             .post_form_with_cancel(
-                &request,
+                &mut request,
                 config.http_timeout,
                 cancel.map(|cancel| cancel as &dyn ExchangeCancel),
             )
@@ -347,6 +347,7 @@ fn parse_poll_response(
     response: &HttpResponse,
     fields: &TokenResponseFields,
 ) -> Result<PollOutcome, AuthError> {
+    reject_redirect(response.status)?;
     let error_code = serde_json::from_slice::<Value>(&response.body)
         .ok()
         .and_then(|value| {
@@ -392,6 +393,7 @@ fn cancelled_wait() -> AuthError {
 }
 
 fn parse_authorization_response(response: &HttpResponse) -> Result<DeviceAuthorization, AuthError> {
+    reject_redirect(response.status)?;
     if !(200..300).contains(&response.status) {
         if let Ok(value) = serde_json::from_slice::<Value>(&response.body)
             && let Some(code) = value.get("error").and_then(Value::as_str)
@@ -674,7 +676,7 @@ mod tests {
     use crate::oauth::browser::ScriptedBrowser;
     use crate::oauth::cache::{CacheEntry, CacheKey, TokenCache};
     use crate::oauth::config::Flow;
-    use crate::oauth::http::{DeviceAuthorizationMode, ScriptedTransport, TokenMode};
+    use crate::oauth::http::{DeviceAuthorizationMode, HttpError, ScriptedTransport, TokenMode};
     use crate::odbc::auth::{DeviceFlowSeams, acquire_oauth2};
     use crate::setup_engine::dsn::ConnectionString;
     use flex_odbc_proto::{OAuth2Flow, OAuth2Provider};
@@ -859,6 +861,79 @@ mod tests {
             error.message.contains("invalid_client"),
             "{}",
             error.message
+        );
+    }
+
+    #[test]
+    fn redirect_status_is_protocol_error() {
+        struct RedirectTransport {
+            requests: Mutex<Vec<String>>,
+        }
+
+        impl HttpTransport for RedirectTransport {
+            fn get_json(&self, _: &str, _: Duration) -> Result<HttpResponse, HttpError> {
+                panic!("the device flow must not GET")
+            }
+
+            fn post_form(
+                &self,
+                request: &mut FormRequest,
+                _: Duration,
+            ) -> Result<HttpResponse, HttpError> {
+                self.requests
+                    .lock()
+                    .expect("requests")
+                    .push(request.url.clone());
+                Ok(HttpResponse {
+                    status: 307,
+                    headers: Vec::new(),
+                    body: br#"{"error":"authorization_pending"}"#.to_vec(),
+                })
+            }
+        }
+
+        let config = device_config(300_000);
+        let transport = RedirectTransport {
+            requests: Mutex::new(Vec::new()),
+        };
+        let error = request_authorization(&config, &transport, "https://device.example/device")
+            .expect_err("a redirect to the device authorization POST is a protocol error");
+        assert_eq!(error.sql_state, "HY000");
+        assert_eq!(
+            transport.requests.lock().expect("requests").len(),
+            1,
+            "one device authorization request"
+        );
+
+        let transport = RedirectTransport {
+            requests: Mutex::new(Vec::new()),
+        };
+        let authorization = DeviceAuthorization {
+            device_code: Secret::new("device-code-sentinel".to_owned()),
+            user_code: Secret::new("ABCD-1234".to_owned()),
+            verification_uri: Secret::new("https://verify.example/device".to_owned()),
+            verification_uri_complete: None,
+            expires_in: Duration::from_secs(3600),
+            interval: Duration::from_secs(5),
+        };
+        let (presenter, clock, browser) = (
+            ScriptedDeviceCodePresenter::new(),
+            ScriptedDeviceCodeClock::new(),
+            ScriptedBrowser::new(),
+        );
+        let error = poll(
+            &config,
+            &transport,
+            "https://token.example/token",
+            &authorization,
+            runner(&presenter, &clock, &browser),
+        )
+        .expect_err("a redirect to the device token poll is a protocol error");
+        assert_eq!(error.sql_state, "HY000");
+        assert_eq!(
+            transport.requests.lock().expect("requests").len(),
+            1,
+            "one device token poll"
         );
     }
 

@@ -420,6 +420,31 @@ public static class ResponseFactory
     }
 
     /// <summary>
+    /// A refused <c>enumerate</c> reply: the scope is offered, so the failure
+    /// is reported instead of "not supported", and no names are returned.
+    /// </summary>
+    public static EnumerateResponse EnumerateFailure(string sqlState, string message)
+    {
+        return new EnumerateResponse
+        {
+            Supported = true,
+            Success = false,
+            SqlState = sqlState,
+            ErrorMessage = message,
+        };
+    }
+
+    public static Response Enumerate(ulong requestId, EnumerateResponse reply)
+    {
+        return new Response
+        {
+            ProtocolVersion = ProtocolVersion,
+            RequestId = requestId,
+            Enumerate = reply,
+        };
+    }
+
+    /// <summary>
     /// A refusal for a <c>CancelRequest</c> that arrived despite the
     /// handshake advertising no support (no worker exists in this sample).
     /// </summary>

@@ -334,6 +334,7 @@ mod plan {
 
     use rustls_pki_types::pem::PemObject;
     use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+    use zeroize::Zeroizing;
 
     use crate::config::{
         DriverConfig, GrpcAuthKeys, PROPERTY_TRANSPORT_ENDPOINT, PROPERTY_TRANSPORT_TOKEN_FILE,
@@ -615,11 +616,13 @@ mod plan {
         }
     }
 
-    fn read_material(path: &Path) -> Result<Vec<u8>, ConfigError> {
-        std::fs::read(path).map_err(|source| ConfigError::UnreadableMaterial {
-            path: path.to_owned(),
-            source,
-        })
+    pub(super) fn read_material(path: &Path) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
+        std::fs::read(path)
+            .map(Zeroizing::new)
+            .map_err(|source| ConfigError::UnreadableMaterial {
+                path: path.to_owned(),
+                source,
+            })
     }
 
     fn read_pem_certs(path: &Path) -> Result<Secret<Vec<u8>>, ConfigError> {
@@ -630,7 +633,7 @@ mod plan {
             });
         }
         let mut found = false;
-        for certificate in CertificateDer::pem_slice_iter(&bytes) {
+        for certificate in CertificateDer::pem_slice_iter(&bytes[..]) {
             certificate.map_err(|_| ConfigError::InvalidTlsMaterial {
                 path: path.to_owned(),
             })?;
@@ -641,7 +644,7 @@ mod plan {
                 path: path.to_owned(),
             });
         }
-        Ok(Secret::new(bytes))
+        Ok(Secret::new(bytes.to_vec()))
     }
 
     fn read_pem_key(path: &Path) -> Result<Secret<Vec<u8>>, ConfigError> {
@@ -651,8 +654,8 @@ mod plan {
                 path: path.to_owned(),
             });
         }
-        match PrivateKeyDer::from_pem_slice(&bytes) {
-            Ok(_) => Ok(Secret::new(bytes)),
+        match PrivateKeyDer::from_pem_slice(&bytes[..]) {
+            Ok(_) => Ok(Secret::new(bytes.to_vec())),
             _ => Err(ConfigError::InvalidTlsMaterial {
                 path: path.to_owned(),
             }),
@@ -892,6 +895,15 @@ mod tests {
 
         fn assert_im001(error: ConfigError) {
             assert_eq!(error.sql_state(), "IM001", "{error}");
+        }
+
+        #[test]
+        fn read_material_returns_a_zeroizing_buffer() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let path = write(temp.path(), "material.pem", b"material-sentinel");
+            let bytes: zeroize::Zeroizing<Vec<u8>> =
+                super::super::plan::read_material(&path).expect("read material");
+            assert_eq!(bytes.as_slice(), b"material-sentinel");
         }
 
         #[test]

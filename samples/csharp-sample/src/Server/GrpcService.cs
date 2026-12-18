@@ -82,6 +82,13 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
             return Cancel(slot, request);
         }
 
+        if (policy is not null && request.BodyCase == Request.BodyOneofCase.None)
+        {
+            throw new RpcException(new Status(
+                StatusCode.InvalidArgument,
+                "the request carries no operation"));
+        }
+
         ulong requestId = request.RequestId;
         bool isHello = request.BodyCase == Request.BodyOneofCase.Hello;
         ReplyShape shape = Shape(request);
@@ -207,6 +214,13 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
                         "HY008",
                         "the operation was cancelled"));
                 break;
+            case ReplyShape.Enumerate:
+                response = ResponseFactory.Enumerate(
+                    requestId,
+                    ResponseFactory.EnumerateFailure(
+                        "HY008",
+                        "the operation was cancelled"));
+                break;
             default:
                 response = ResponseFactory.Operation(
                     requestId,
@@ -234,6 +248,9 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
             ReplyShape.RefreshAuth => ResponseFactory.RefreshAuth(
                 requestId,
                 ResponseFactory.RefreshAuthFailure("42000", DeniedMessage)),
+            ReplyShape.Enumerate => ResponseFactory.Enumerate(
+                requestId,
+                ResponseFactory.EnumerateFailure("42000", DeniedMessage)),
             _ => ResponseFactory.Operation(
                 requestId,
                 ResponseFactory.Failure("42000", DeniedMessage)),
@@ -265,6 +282,9 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
             Request.BodyOneofCase.SetAttribute => "set_attribute",
             Request.BodyOneofCase.GetAttribute => "get_attribute",
             Request.BodyOneofCase.RefreshAuth => "refresh_auth",
+            Request.BodyOneofCase.SetPos => "set_pos",
+            Request.BodyOneofCase.MoreResults => "more_results",
+            Request.BodyOneofCase.Enumerate => "enumerate",
             _ => null,
         };
     }
@@ -358,6 +378,13 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
             case Request.BodyOneofCase.RefreshAuth:
                 connectionId = Id(request.RefreshAuth.ConnectionId);
                 break;
+            case Request.BodyOneofCase.MoreResults:
+                connectionId = Id(request.MoreResults.ConnectionId);
+                statementId = Id(request.MoreResults.StatementId);
+                break;
+            case Request.BodyOneofCase.Enumerate:
+                connectionId = Id(request.Enumerate.ConnectionId);
+                break;
         }
         return new RequestContext(
             method,
@@ -389,6 +416,7 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
             Request.BodyOneofCase.SetAttribute => ReplyShape.Attribute,
             Request.BodyOneofCase.GetAttribute => ReplyShape.Attribute,
             Request.BodyOneofCase.RefreshAuth => ReplyShape.RefreshAuth,
+            Request.BodyOneofCase.Enumerate => ReplyShape.Enumerate,
             _ => ReplyShape.Operation,
         };
     }
@@ -400,5 +428,6 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
         DescribeParam,
         Attribute,
         RefreshAuth,
+        Enumerate,
     }
 }

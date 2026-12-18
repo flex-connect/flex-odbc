@@ -1745,6 +1745,18 @@ fn report_line(line: &str) {
     }
 }
 
+/// Append the received connection-string text to the test-only record file
+/// named by `MOCK_SIDECAR_RECORD_CONNECTION_STRING`.
+fn record_connection_string(kind: &str, text: &str) {
+    if let Some(path) = env_var("MOCK_SIDECAR_RECORD_CONNECTION_STRING") {
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut file| writeln!(file, "connection_string {kind} {text}"));
+    }
+}
+
 /// The operation name of a request body, logged as `request <name>` in the
 /// report file so a host-local test can observe every frame that reached the
 /// sidecar.
@@ -7099,7 +7111,8 @@ impl MockState {
                     .insert(connection_id, ConnectionAttributeStore::default());
                 operation(request_id, true, "", "", connection_id, None)
             }
-            request::Body::AuthConfig(_) => {
+            request::Body::AuthConfig(auth_config) => {
+                record_connection_string("auth_config", &auth_config.connection_string);
                 if mode == "auth-config-hang" {
                     // The pipe's deadline kills the process; a gRPC session is
                     // kept, so bound the hold and answer the abandoned call.
@@ -7130,6 +7143,7 @@ impl MockState {
                 }
             }
             request::Body::Connect(connect) => {
+                record_connection_string("connect", &connect.connection_string);
                 if mode == "cancel-hang" {
                     // Hold one connect without replying so the read loop stays
                     // free to take its cancel. A second connect is an
@@ -8700,20 +8714,63 @@ fn hold(hang: HangMode) {
 mod grpc_mode {
     use std::net::SocketAddr;
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use flex_odbc_server::{
-        AuthToken, CancelToken, DEFAULT_CALL_TIMEOUT, DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
-        DEFAULT_CONNECTED_IDLE_TIMEOUT, DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
-        DEFAULT_HTTP2_KEEPALIVE_TIMEOUT, DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_CONCURRENT_STREAMS,
-        DEFAULT_MAX_CONNECTIONS, DEFAULT_TCP_KEEPALIVE, ServerConfig, SessionFactory,
-        SessionHandler, SessionReply, TlsIdentity,
+        AuthToken, AuthorizationPolicy, CancelToken, DEFAULT_CALL_TIMEOUT,
+        DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION, DEFAULT_CONNECTED_IDLE_TIMEOUT,
+        DEFAULT_HTTP2_KEEPALIVE_INTERVAL, DEFAULT_HTTP2_KEEPALIVE_TIMEOUT, DEFAULT_IDLE_TIMEOUT,
+        DEFAULT_MAX_CONCURRENT_STREAMS, DEFAULT_MAX_CONNECTIONS, DEFAULT_TCP_KEEPALIVE, Decision,
+        RequestContext, ServerConfig, SessionFactory, SessionHandler, SessionReply, TlsIdentity,
     };
 
     use super::{
-        GRPC_USAGE, HangMode, MockState, Request, env_flag, env_var, hold, operation, report_line,
-        request,
+        GRPC_USAGE, HangMode, MockState, Request, env_flag, env_list, env_var, hold, operation,
+        report_line, request,
     };
+
+    /// Every governed operation name the authorization policy can deny.
+    const GOVERNED_OPERATIONS: [&str; 23] = [
+        "connect",
+        "prepare",
+        "execute",
+        "exec_direct",
+        "fetch",
+        "get_info",
+        "get_tables",
+        "get_columns",
+        "get_primary_keys",
+        "get_foreign_keys",
+        "get_statistics",
+        "get_procedures",
+        "get_procedure_columns",
+        "get_table_privileges",
+        "get_column_privileges",
+        "get_special_columns",
+        "describe_param",
+        "set_attribute",
+        "get_attribute",
+        "refresh_auth",
+        "set_pos",
+        "more_results",
+        "enumerate",
+    ];
+
+    /// A test policy denying exactly the named governed operations.
+    struct DenyPolicy {
+        denied: Vec<String>,
+    }
+
+    impl AuthorizationPolicy for DenyPolicy {
+        fn decide(&self, context: &RequestContext<'_>) -> Decision {
+            if self.denied.iter().any(|name| name == context.operation) {
+                Decision::deny("test")
+            } else {
+                Decision::allow()
+            }
+        }
+    }
 
     pub(super) fn run(args: &[String]) {
         let options = match Options::parse(args) {
@@ -8827,13 +8884,26 @@ mod grpc_mode {
             },
             None => DEFAULT_CALL_TIMEOUT,
         };
+        let denied = env_list("MOCK_SIDECAR_AUTHZ_DENY");
+        for name in &denied {
+            if !GOVERNED_OPERATIONS.contains(&name.as_str()) {
+                usage_error(&format!(
+                    "MOCK_SIDECAR_AUTHZ_DENY names an unknown governed operation {name:?}"
+                ));
+            }
+        }
+        let policy: Option<Arc<dyn AuthorizationPolicy>> = if denied.is_empty() {
+            None
+        } else {
+            Some(Arc::new(DenyPolicy { denied }))
+        };
         let config = ServerConfig {
             bind: options.bind,
             tls,
             token,
             idle_timeout: options.idle_timeout,
             principal: "sidecar".to_owned(),
-            policy: None,
+            policy,
             advertise_cancel: !env_flag("MOCK_SIDECAR_WITHHOLD_CANCEL"),
             max_connections: DEFAULT_MAX_CONNECTIONS,
             max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,

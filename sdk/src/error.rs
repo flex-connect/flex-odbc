@@ -3,9 +3,10 @@
 //! Nothing here crosses the C ABI: an error is converted to an `SQLRETURN` plus a
 //! diagnostic record at the ODBC boundary.
 
+use std::fmt;
 use std::path::PathBuf;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 pub enum ConfigError {
     #[error("could not find a usable driver configuration at registry key {key}")]
     NotFound { key: String },
@@ -57,7 +58,7 @@ pub enum ConfigError {
         value: String,
     },
 
-    #[error("invalid SidecarLaunchArgs '{value}': {reason}")]
+    #[error("invalid SidecarLaunchArgs: {reason}")]
     InvalidLaunchArgs { value: String, reason: &'static str },
 
     #[error("could not choose a loopback port for the launched sidecar: {reason}")]
@@ -102,6 +103,124 @@ pub enum ConfigError {
 
     #[error("could not load the system trust store")]
     SystemTrustRoots,
+}
+
+impl fmt::Debug for ConfigError {
+    /// Debug never renders the untrusted launch values; `Display` renders the
+    /// launch path because a path is not a secret.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound { key } => f.debug_struct("NotFound").field("key", key).finish(),
+            Self::MissingRegistryValue { property, key } => f
+                .debug_struct("MissingRegistryValue")
+                .field("property", property)
+                .field("key", key)
+                .finish(),
+            Self::MissingProperty(property) => {
+                f.debug_tuple("MissingProperty").field(property).finish()
+            }
+            Self::UnsupportedProtocol(protocol) => f
+                .debug_tuple("UnsupportedProtocol")
+                .field(protocol)
+                .finish(),
+            Self::RegistryOpen { key, code } => f
+                .debug_struct("RegistryOpen")
+                .field("key", key)
+                .field("code", code)
+                .finish(),
+            Self::RegistryEnum { key, code } => f
+                .debug_struct("RegistryEnum")
+                .field("key", key)
+                .field("code", code)
+                .finish(),
+            Self::RegistryRead { key, value, code } => f
+                .debug_struct("RegistryRead")
+                .field("key", key)
+                .field("value", value)
+                .field("code", code)
+                .finish(),
+            Self::RegistryType { key, value, kind } => f
+                .debug_struct("RegistryType")
+                .field("key", key)
+                .field("value", value)
+                .field("kind", kind)
+                .finish(),
+            Self::InvalidEndpoint { value, reason } => f
+                .debug_struct("InvalidEndpoint")
+                .field("value", value)
+                .field("reason", reason)
+                .finish(),
+            Self::InvalidIdleTimeout { value } => f
+                .debug_struct("InvalidIdleTimeout")
+                .field("value", value)
+                .finish(),
+            Self::InvalidMaxCall { value } => f
+                .debug_struct("InvalidMaxCall")
+                .field("value", value)
+                .finish(),
+            Self::InvalidLaunchPath { reason, .. } => f
+                .debug_struct("InvalidLaunchPath")
+                .field("reason", reason)
+                .finish(),
+            Self::InvalidLaunchTimeout { property, value } => f
+                .debug_struct("InvalidLaunchTimeout")
+                .field("property", property)
+                .field("value", value)
+                .finish(),
+            Self::InvalidLaunchArgs { reason, .. } => f
+                .debug_struct("InvalidLaunchArgs")
+                .field("reason", reason)
+                .finish(),
+            Self::LaunchPortUnavailable { reason } => f
+                .debug_struct("LaunchPortUnavailable")
+                .field("reason", reason)
+                .finish(),
+            Self::IncompleteTlsIdentity => f.write_str("IncompleteTlsIdentity"),
+            Self::InvalidServerName { value } => f
+                .debug_struct("InvalidServerName")
+                .field("value", value)
+                .finish(),
+            Self::CredentialRequired { endpoint } => f
+                .debug_struct("CredentialRequired")
+                .field("endpoint", endpoint)
+                .finish(),
+            Self::LaunchMaterial { reason } => f
+                .debug_struct("LaunchMaterial")
+                .field("reason", reason)
+                .finish(),
+            Self::UnreadableMaterial { path, source } => f
+                .debug_struct("UnreadableMaterial")
+                .field("path", path)
+                .field("source", source)
+                .finish(),
+            Self::EmptyMaterialFile { path } => f
+                .debug_struct("EmptyMaterialFile")
+                .field("path", path)
+                .finish(),
+            Self::EmptyTokenFile { path } => f
+                .debug_struct("EmptyTokenFile")
+                .field("path", path)
+                .finish(),
+            Self::InvalidTokenValue { property } => f
+                .debug_struct("InvalidTokenValue")
+                .field("property", property)
+                .finish(),
+            Self::InvalidTlsMaterial { path } => f
+                .debug_struct("InvalidTlsMaterial")
+                .field("path", path)
+                .finish(),
+            Self::TlsIdentityMismatch { cert, key } => f
+                .debug_struct("TlsIdentityMismatch")
+                .field("cert", cert)
+                .field("key", key)
+                .finish(),
+            Self::EndpointResolution { host } => f
+                .debug_struct("EndpointResolution")
+                .field("host", host)
+                .finish(),
+            Self::SystemTrustRoots => f.write_str("SystemTrustRoots"),
+        }
+    }
 }
 
 impl ConfigError {
@@ -476,6 +595,62 @@ mod tests {
             error.to_string(),
             "the sidecar reported a server failure (Internal): sidecar handler panicked"
         );
+    }
+
+    #[test]
+    fn invalid_launch_args_diagnostic_omits_the_value() {
+        let error = ConfigError::InvalidLaunchArgs {
+            value: "launch-args-sentinel".to_owned(),
+            reason: "the bind address must be loopback",
+        };
+        let rendered = error.to_string();
+        assert!(
+            !rendered.contains("launch-args-sentinel"),
+            "the registry text is not echoed: {rendered}"
+        );
+        assert_eq!(
+            rendered,
+            "invalid SidecarLaunchArgs: the bind address must be loopback"
+        );
+
+        let path = ConfigError::InvalidLaunchPath {
+            value: r"C:\sidecar\launch-path-sentinel.exe".to_owned(),
+            reason: "the file does not exist",
+        };
+        assert!(
+            path.to_string()
+                .contains(r"C:\sidecar\launch-path-sentinel.exe")
+        );
+    }
+
+    #[test]
+    fn invalid_launch_values_are_redacted_in_debug() {
+        let args = ConfigError::InvalidLaunchArgs {
+            value: "launch-args-sentinel".to_owned(),
+            reason: "the bind address must be loopback",
+        };
+        let rendered = format!("{args:?}");
+        assert!(
+            !rendered.contains("launch-args-sentinel"),
+            "the registry text is not echoed: {rendered}"
+        );
+        assert!(rendered.contains("InvalidLaunchArgs"), "{rendered}");
+        assert!(
+            rendered.contains("the bind address must be loopback"),
+            "{rendered}"
+        );
+
+        let path = ConfigError::InvalidLaunchPath {
+            value: r"C:\sidecar\launch-path-sentinel.exe".to_owned(),
+            reason: "the file does not exist",
+        };
+        let rendered = format!("{path:?}");
+        assert!(
+            !rendered.contains("launch-path-sentinel"),
+            "the registry path is not echoed: {rendered}"
+        );
+        assert!(rendered.contains("InvalidLaunchPath"), "{rendered}");
+        assert!(rendered.contains("the file does not exist"), "{rendered}");
     }
 
     #[test]

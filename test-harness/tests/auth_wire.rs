@@ -287,14 +287,14 @@ fn auth_material_suppresses_connection_string_credential_parsing() {
 
     let report = sidecar.reported();
     assert!(report.lines().any(|line| line == "auth basic"), "{report}");
-    // The connection string is still forwarded; the report redacts only its
-    // secret value.
+    // The connection string keeps its non-secret keys; structured auth removes
+    // PWD from the wire.
     assert!(
-        report
-            .lines()
-            .any(|line| line.contains("UID=user") && line.contains("PWD=***")),
+        report.lines().any(|line| line == "DSN=mock;UID=user;"),
         "{report}"
     );
+    assert!(!report.contains("PWD="), "{report}");
+    assert!(!report.contains("password"), "{report}");
     free(env, dbc);
 }
 
@@ -642,6 +642,71 @@ fn savefile_omits_secret_values_from_the_echo() {
     );
     for secret in ["pwd-sentinel", "api-sentinel", "bearer-sentinel"] {
         assert!(!echoed.contains(secret), "leaked {secret}: {echoed}");
+    }
+    free(env, dbc);
+}
+
+#[test]
+fn auth_config_and_connect_carry_the_redacted_connection_string() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let record = temp.path().join("connection-strings.txt");
+    let sidecar = plain_config();
+    sidecar.set_mode("auth-both");
+    sidecar.set_env(
+        "MOCK_SIDECAR_RECORD_CONNECTION_STRING",
+        &record.display().to_string(),
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    let input = r"DRIVER=flex-odbc;DSN=mock;UID=app;Database=app;CertificateFile=C:\temp\x.pfx;CertificatePassword=SENTINEL-certificate-password;OAuth2ClientSecret=SENTINEL-oauth2-client-secret;OAuth2RefreshToken=SENTINEL-oauth2-refresh-token;OAuth2AccessToken=SENTINEL-oauth2-access-token;PWD=SENTINEL-pwd;ApiKey=SENTINEL-api-key;AccessToken=SENTINEL-access-token";
+    let (return_code, _) = connect_ansi(dbc, input);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let recorded = std::fs::read_to_string(&record).expect("record file");
+    let lines: Vec<&str> = recorded.lines().collect();
+    for kind in ["auth_config", "connect"] {
+        let prefix = format!("connection_string {kind} ");
+        let line = lines
+            .iter()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("no {kind} line: {recorded}"));
+        for kept in [
+            "DRIVER=flex-odbc",
+            "DSN=mock",
+            "UID=app",
+            "Database=app",
+            r"CertificateFile=C:\temp\x.pfx",
+        ] {
+            assert!(line.contains(kept), "{kind} missing {kept}: {line}");
+        }
+        for secret in [
+            "SENTINEL-certificate-password",
+            "SENTINEL-oauth2-client-secret",
+            "SENTINEL-oauth2-refresh-token",
+            "SENTINEL-oauth2-access-token",
+            "SENTINEL-pwd",
+            "SENTINEL-api-key",
+            "SENTINEL-access-token",
+        ] {
+            assert!(!line.contains(secret), "{kind} leaked {secret}: {line}");
+        }
+        for key in [
+            "CertificatePassword",
+            "OAuth2ClientSecret",
+            "OAuth2RefreshToken",
+            "OAuth2AccessToken",
+            "PWD",
+            "ApiKey",
+            "AccessToken",
+        ] {
+            assert!(!line.contains(key), "{kind} kept the key {key}: {line}");
+        }
     }
     free(env, dbc);
 }
