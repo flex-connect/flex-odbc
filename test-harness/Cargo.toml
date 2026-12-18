@@ -17,7 +17,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "flex-odbc-mock-sidecar"
-path = "src/bin/mock_sidecar.rs"
+path = "src/bin/mock_sidecar/mod.rs"
 
 [[bin]]
 name = "flex-odbc-stub-provider"

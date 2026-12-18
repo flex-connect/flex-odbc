@@ -62,7 +62,7 @@ Test tiers:
 
 - unit — `#[cfg(test)]` in `sdk/src/**`, plus `samples/rust-sample` backend tests
 - ABI — `sdk/abi-tests` loads the DLL with `libloading`; `FLEX_ODBC_ODBCINST_ROOT` points at a throwaway driver key for the mock
-- SDK conformance — `test-harness/tests/` against `test-harness/src/bin/mock_sidecar.rs`,
+- SDK conformance — `test-harness/tests/` against `test-harness/src/bin/mock_sidecar/mod.rs`,
   including the golden tiers. Fault-injection and host-only tests stay here.
 - cross-implementation — `flex-odbc-test-harness` with `--library` or `--dll <path>` and
   `FLEX_ODBC_CONFORMANCE_SIDECARS`. Samples compile first and never depend on the harness.

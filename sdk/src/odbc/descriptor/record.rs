@@ -1,0 +1,572 @@
+use super::*;
+/// Record fields an application wrote through `SQLSetDescField`. A `None`
+/// leaves the field derived from the column metadata or the binding; a set
+/// value takes precedence over both.
+#[derive(Debug, Clone, Default)]
+pub struct RecordOverrides {
+    /// `SQL_DESC_CONCISE_TYPE`/`SQL_DESC_TYPE`; the pair shares one value.
+    pub concise_type: Option<SQLSMALLINT>,
+    /// `SQL_DESC_OCTET_LENGTH`.
+    pub octet_length: Option<SQLLEN>,
+    /// `SQL_DESC_PRECISION`.
+    pub precision: Option<SQLLEN>,
+    /// `SQL_DESC_SCALE`.
+    pub scale: Option<SQLLEN>,
+    /// `SQL_DESC_NUM_PREC_RADIX`.
+    pub num_prec_radix: Option<SQLLEN>,
+    /// `SQL_DESC_LENGTH`.
+    pub length: Option<SQLLEN>,
+    /// `SQL_DESC_DATETIME_INTERVAL_CODE`.
+    pub datetime_interval_code: Option<SQLLEN>,
+    /// `SQL_DESC_PARAMETER_TYPE` for an IPD record.
+    pub parameter_type: Option<SQLLEN>,
+    /// `SQL_DESC_UNNAMED` for an IPD record.
+    pub unnamed: Option<SQLLEN>,
+    /// `SQL_DESC_NAME` for an IPD parameter name.
+    pub name: Option<String>,
+    /// `SQL_DESC_DATA_PTR`.
+    pub data_ptr: Option<usize>,
+    /// `SQL_DESC_INDICATOR_PTR`.
+    pub indicator_ptr: Option<usize>,
+    /// `SQL_DESC_OCTET_LENGTH_PTR`.
+    pub octet_length_ptr: Option<usize>,
+}
+
+impl RecordOverrides {
+    /// Clear the record fields an application buffer binding owns:
+    /// `SQL_DESC_CONCISE_TYPE`, `SQL_DESC_OCTET_LENGTH`,
+    /// `SQL_DESC_DATA_PTR`, `SQL_DESC_INDICATOR_PTR`, and
+    /// `SQL_DESC_OCTET_LENGTH_PTR`. Metadata overrides (precision, scale, and
+    /// the rest) stay. A `SQLBindCol` binding or a null-target unbind replaces
+    /// the whole binding, so a stale descriptor write cannot keep the record
+    /// effectively bound or override the new type and buffer.
+    pub(super) fn clear_binding(&mut self) {
+        self.concise_type = None;
+        self.octet_length = None;
+        self.data_ptr = None;
+        self.indicator_ptr = None;
+        self.octet_length_ptr = None;
+    }
+}
+/// One descriptor record. The wire `Column` payload is the metadata source;
+/// the derived descriptor fields are computed from it on demand. A record for
+/// an application-buffer descriptor also carries the binding the application
+/// supplied, so the descriptor is the single store for both column metadata
+/// and application buffers. Fields written through `SQLSetDescField` are kept
+/// in `overrides` and win over the derived values.
+#[derive(Debug, Clone)]
+pub struct DescriptorRecord {
+    pub column: Column,
+    /// The ARD application-buffer binding for this column, when one exists.
+    /// The IRD never sets this; the ARD sets it through `bind_column`.
+    pub binding: Option<ColumnBinding>,
+    /// The APD parameter binding for this parameter, when one exists. The IRD,
+    /// IPD, and ARD never set this; the APD sets it through `bind_parameter`.
+    pub parameter: Option<ParameterBinding>,
+    /// Fields the application set directly with `SQLSetDescField`.
+    pub overrides: RecordOverrides,
+}
+
+/// The ODBC nullability a wire `Column` carries, or `None` when field 6 is
+/// present with a value outside `SQL_NO_NULLS`/`SQL_NULLABLE`/
+/// `SQL_NULLABLE_UNKNOWN` (a malformed reply). An absent field 6 derives
+/// `SQL_NULLABLE` from the legacy bool and `SQL_NO_NULLS` otherwise, so every
+/// column a sidecar sent before field 6 existed keeps its exact meaning.
+pub fn column_nullability(column: &Column) -> Option<SQLSMALLINT> {
+    match column.nullability {
+        Some(value) => SQLSMALLINT::try_from(value)
+            .ok()
+            .filter(|value| matches!(*value, SQL_NO_NULLS | SQL_NULLABLE | SQL_NULLABLE_UNKNOWN)),
+        None if column.nullable => Some(SQL_NULLABLE),
+        None => Some(SQL_NO_NULLS),
+    }
+}
+
+impl DescriptorRecord {
+    /// A record with no application binding (the IRD's shape).
+    pub fn metadata(column: Column) -> Self {
+        Self {
+            column,
+            binding: None,
+            parameter: None,
+            overrides: RecordOverrides::default(),
+        }
+    }
+
+    /// `SQL_DESC_NULLABLE` for this record: the wire column's validated
+    /// tri-state, materialized when the result was installed. Records the
+    /// application created without wire metadata report `SQL_NO_NULLS`.
+    pub fn nullability(&self) -> SQLSMALLINT {
+        column_nullability(&self.column).unwrap_or(SQL_NO_NULLS)
+    }
+}
+impl DescriptorRecord {
+    /// Attach an application binding to this record. `SQLBindCol` and
+    /// `SQLBindParameter` write the binding into the descriptor record so the
+    /// ARD/APD record is the single store for a bound column.
+    pub fn with_binding(mut self, binding: ColumnBinding) -> Self {
+        self.binding = Some(binding);
+        self
+    }
+
+    /// The fetch binding this ARD record describes, or `None` when the record
+    /// has no application data pointer. A direct `SQL_DESC_DATA_PTR` write
+    /// synthesizes a binding; per-record type and pointer overrides win over
+    /// the `SQLBindCol` binding.
+    pub(super) fn effective_column_binding(&self) -> Option<ColumnBinding> {
+        let data_ptr = self
+            .overrides
+            .data_ptr
+            .or_else(|| self.binding.map(|binding| binding.target_value))?;
+        if data_ptr == 0 {
+            return None;
+        }
+        let binding = self.binding;
+        Some(ColumnBinding {
+            target_type: self
+                .overrides
+                .concise_type
+                .unwrap_or_else(|| binding.map_or(SQL_C_DEFAULT, |binding| binding.target_type)),
+            target_value: data_ptr,
+            buffer_length: self
+                .overrides
+                .octet_length
+                .unwrap_or_else(|| binding.map_or(0, |binding| binding.buffer_length)),
+            indicator: self
+                .overrides
+                .indicator_ptr
+                .unwrap_or_else(|| binding.map_or(0, |binding| binding.indicator)),
+            octet_length: self
+                .overrides
+                .octet_length_ptr
+                .unwrap_or_else(|| binding.map_or(0, |binding| binding.octet_length)),
+        })
+    }
+
+    /// Whether the application wrote any state on this record: an ARD/APD
+    /// binding or a field override. A record with none carries only metadata,
+    /// so releasing an application record can trim the trailing empty ones.
+    pub(super) fn has_application_state(&self) -> bool {
+        self.binding.is_some()
+            || self.parameter.is_some()
+            || self.overrides.concise_type.is_some()
+            || self.overrides.octet_length.is_some()
+            || self.overrides.precision.is_some()
+            || self.overrides.scale.is_some()
+            || self.overrides.num_prec_radix.is_some()
+            || self.overrides.length.is_some()
+            || self.overrides.datetime_interval_code.is_some()
+            || self.overrides.parameter_type.is_some()
+            || self.overrides.unnamed.is_some()
+            || self.overrides.name.is_some()
+            || self.overrides.data_ptr.is_some()
+            || self.overrides.indicator_ptr.is_some()
+            || self.overrides.octet_length_ptr.is_some()
+    }
+
+    /// The numeric `SQL_DESC_*` field value, or `None` when `field` is not a
+    /// numeric descriptor field. `SQL_DESC_COUNT` is a header field on the
+    /// descriptor, not a record field.
+    pub fn numeric_attribute(&self, field: SQLUSMALLINT) -> Option<SQLLEN> {
+        let type_code = concise_type(self.column.type_code);
+        let family = ColumnFamily::of(type_code);
+        Some(match field {
+            SQL_DESC_CONCISE_TYPE => SQLLEN::from(type_code),
+            // Date, time, and timestamp report the SQL_DATETIME family and the
+            // interval types report SQL_INTERVAL.
+            SQL_DESC_TYPE => SQLLEN::from(verbose_type(type_code)),
+            SQL_DESC_NULLABLE => SQLLEN::from(self.nullability()),
+            SQL_DESC_PRECISION => self.precision(type_code, family),
+            SQL_COLUMN_PRECISION => self.column_precision(type_code, family),
+            SQL_DESC_SCALE | SQL_COLUMN_SCALE => self.scale(type_code),
+            SQL_DESC_LENGTH => self.length(type_code, family),
+            SQL_COLUMN_LENGTH | SQL_DESC_OCTET_LENGTH => self.octet_length(type_code, family),
+            SQL_DESC_DISPLAY_SIZE => self.display_size(type_code, family),
+            // Unsigned applies to nonnumeric types; the signed numeric types
+            // this driver reports are SQL_FALSE.
+            SQL_DESC_UNSIGNED => {
+                if matches!(
+                    family,
+                    ColumnFamily::ExactNumeric | ColumnFamily::ApproximateNumeric
+                ) {
+                    0
+                } else {
+                    1
+                }
+            }
+            // A simple base-column select is `SQL_ATTR_READWRITE_UNKNOWN`; the
+            // wire carries no updatability information.
+            SQL_DESC_UPDATABLE => 2,
+            SQL_DESC_SEARCHABLE => {
+                if family.is_character() {
+                    3
+                } else {
+                    2
+                }
+            }
+            // The fixture's collation is case-insensitive and the wire carries
+            // no collation information.
+            SQL_DESC_CASE_SENSITIVE => 0,
+            SQL_DESC_AUTO_UNIQUE_VALUE => 0,
+            // SQL_BIT is grouped with the exact numeric types by the column
+            // size appendix and SQL Server reports radix 10 for it.
+            SQL_DESC_NUM_PREC_RADIX => match family {
+                ColumnFamily::ApproximateNumeric => 2,
+                ColumnFamily::ExactNumeric | ColumnFamily::Bit => 10,
+                _ => 0,
+            },
+            SQL_DESC_FIXED_PREC_SCALE => 0,
+            SQL_DESC_UNNAMED => {
+                if self.column.name.is_empty() {
+                    1
+                } else {
+                    0
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// The character `SQL_DESC_*` field value, or `None` when `field` is not a
+    /// character descriptor field.
+    pub fn character_attribute(&self, field: SQLUSMALLINT) -> Option<String> {
+        let type_code = concise_type(self.column.type_code);
+        let family = ColumnFamily::of(type_code);
+        let value = match field {
+            SQL_DESC_NAME => self
+                .overrides
+                .name
+                .clone()
+                .unwrap_or_else(|| self.column.name.clone()),
+            SQL_DESC_LABEL => self.column.name.clone(),
+            SQL_DESC_TYPE_NAME | SQL_DESC_LOCAL_TYPE_NAME => type_name(type_code).to_owned(),
+            // The wire carries no source names for a simple column select, so
+            // the reference's "cannot be determined" fallback is empty.
+            SQL_DESC_TABLE_NAME
+            | SQL_DESC_BASE_COLUMN_NAME
+            | SQL_DESC_BASE_TABLE_NAME
+            | SQL_DESC_SCHEMA_NAME
+            | SQL_DESC_CATALOG_NAME => String::new(),
+            SQL_DESC_LITERAL_PREFIX => literal_prefix(family).to_owned(),
+            SQL_DESC_LITERAL_SUFFIX => literal_suffix(family).to_owned(),
+            _ => return None,
+        };
+        Some(value)
+    }
+
+    /// The numeric value a descriptor field read reports for this record,
+    /// including the ARD/APD/IPD binding-derived fields. `kind` selects the
+    /// role: an ARD record overrides `CONCISE_TYPE`/`TYPE` and `OCTET_LENGTH`
+    /// from its application binding, an APD record from its parameter binding,
+    /// and an IPD record reports `PARAMETER_TYPE`. A field the record does not
+    /// represent falls through to the column-derived metadata.
+    pub fn descriptor_numeric(
+        &self,
+        kind: Option<DescriptorKind>,
+        field: SQLUSMALLINT,
+    ) -> Option<SQLLEN> {
+        // An application write through `SQLSetDescField` wins over the
+        // binding-derived and column-derived values.
+        if matches!(field, SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE) {
+            if let Some(type_code) = self.overrides.concise_type {
+                return Some(SQLLEN::from(if field == SQL_DESC_TYPE {
+                    verbose_type(type_code)
+                } else {
+                    type_code
+                }));
+            }
+        }
+        if field == SQL_DESC_OCTET_LENGTH {
+            if let Some(value) = self.overrides.octet_length {
+                return Some(value);
+            }
+        }
+        if matches!(field, SQL_DESC_PRECISION | SQL_COLUMN_PRECISION) {
+            if let Some(value) = self.overrides.precision {
+                return Some(value);
+            }
+        }
+        if matches!(field, SQL_DESC_SCALE | SQL_COLUMN_SCALE) {
+            if let Some(value) = self.overrides.scale {
+                return Some(value);
+            }
+        }
+        if field == SQL_DESC_NUM_PREC_RADIX {
+            if let Some(value) = self.overrides.num_prec_radix {
+                return Some(value);
+            }
+        }
+        if field == SQL_DESC_LENGTH {
+            if let Some(value) = self.overrides.length {
+                return Some(value);
+            }
+        }
+        if field == SQL_DESC_DATETIME_INTERVAL_CODE {
+            if let Some(value) = self.overrides.datetime_interval_code {
+                return Some(value);
+            }
+        }
+        if field == SQL_DESC_PARAMETER_TYPE {
+            if let Some(value) = self.overrides.parameter_type {
+                return Some(value);
+            }
+        }
+        if field == SQL_DESC_UNNAMED {
+            if let Some(value) = self.overrides.unnamed {
+                return Some(value);
+            }
+        }
+        match kind {
+            Some(DescriptorKind::Ard) => {
+                if let Some(binding) = self.binding {
+                    match field {
+                        SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
+                            return Some(SQLLEN::from(binding.target_type));
+                        }
+                        SQL_DESC_OCTET_LENGTH => {
+                            let size = descriptor_c_type_size(binding.target_type)
+                                .map_or(binding.buffer_length, |size| size as SQLLEN);
+                            return Some(size);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some(DescriptorKind::Apd) => {
+                if let Some(parameter) = self.parameter {
+                    match field {
+                        SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
+                            return Some(SQLLEN::from(parameter.value_type));
+                        }
+                        SQL_DESC_OCTET_LENGTH => {
+                            let size = descriptor_c_type_size(parameter.value_type)
+                                .map_or(parameter.buffer_length, |size| size as SQLLEN);
+                            return Some(size);
+                        }
+                        SQL_DESC_PARAMETER_TYPE => {
+                            return Some(SQLLEN::from(parameter.parameter_kind));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some(DescriptorKind::Ipd) => {
+                if let Some(parameter) = self.parameter {
+                    match field {
+                        SQL_DESC_PARAMETER_TYPE => {
+                            return Some(SQLLEN::from(parameter.parameter_kind));
+                        }
+                        SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
+                            return Some(SQLLEN::from(parameter.parameter_type));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            None | Some(DescriptorKind::Ird) => {}
+        }
+        self.numeric_attribute(field)
+    }
+
+    /// The pointer value a descriptor field read reports for this record. Only
+    /// the application descriptors carry application buffers; a field that is
+    /// not a pointer record field is `None`.
+    pub fn descriptor_pointer(
+        &self,
+        kind: Option<DescriptorKind>,
+        field: SQLUSMALLINT,
+    ) -> Option<usize> {
+        // An application write through `SQLSetDescField` wins over the binding;
+        // an explicit descriptor has no binding and reports only its overrides.
+        if matches!(
+            kind,
+            Some(DescriptorKind::Ard) | Some(DescriptorKind::Apd) | None
+        ) {
+            let overridden = match field {
+                SQL_DESC_DATA_PTR => self.overrides.data_ptr,
+                SQL_DESC_INDICATOR_PTR => self.overrides.indicator_ptr,
+                SQL_DESC_OCTET_LENGTH_PTR => self.overrides.octet_length_ptr,
+                _ => None,
+            };
+            if overridden.is_some() {
+                return overridden;
+            }
+        }
+        let (value, indicator, octet_length) = match kind {
+            Some(DescriptorKind::Ard) => {
+                let binding = self.binding?;
+                (
+                    binding.target_value,
+                    binding.indicator,
+                    binding.octet_length,
+                )
+            }
+            Some(DescriptorKind::Apd) => {
+                let parameter = self.parameter?;
+                (parameter.value, parameter.indicator, parameter.indicator)
+            }
+            _ => return None,
+        };
+        match field {
+            SQL_DESC_DATA_PTR => Some(value),
+            SQL_DESC_INDICATOR_PTR => Some(indicator),
+            SQL_DESC_OCTET_LENGTH_PTR => Some(octet_length),
+            _ => None,
+        }
+    }
+
+    /// The pointer a descriptor field read reports, including the null default
+    /// of an application descriptor record with no stored pointer. The three
+    /// pointer record fields are valid on the ARD, APD, and an explicitly
+    /// allocated descriptor and default to null, so a released binding reads
+    /// back as a null pointer with `SQL_SUCCESS` rather than `HY091`. The IRD
+    /// and IPD carry no application buffers and report `None`.
+    pub fn pointer_attribute(
+        &self,
+        kind: Option<DescriptorKind>,
+        field: SQLUSMALLINT,
+    ) -> Option<usize> {
+        if let Some(pointer) = self.descriptor_pointer(kind, field) {
+            return Some(pointer);
+        }
+        let application_descriptor = matches!(
+            kind,
+            Some(DescriptorKind::Ard) | Some(DescriptorKind::Apd) | None
+        );
+        let pointer_field = matches!(
+            field,
+            SQL_DESC_DATA_PTR | SQL_DESC_INDICATOR_PTR | SQL_DESC_OCTET_LENGTH_PTR
+        );
+        (application_descriptor && pointer_field).then_some(0)
+    }
+
+    /// The effective `SQL_DESC_PRECISION` of an APD record for a
+    /// `SQL_C_NUMERIC` source value: an application override, or the driver
+    /// default ([`NUMERIC_SOURCE_PRECISION_DEFAULT`]) when unset. A precision
+    /// of 0 is the C API's unset value.
+    pub fn source_precision(&self) -> SQLLEN {
+        match self.overrides.precision {
+            Some(precision) if precision > 0 => precision,
+            _ => NUMERIC_SOURCE_PRECISION_DEFAULT,
+        }
+    }
+
+    /// The effective `SQL_DESC_SCALE` of an APD record for a `SQL_C_NUMERIC`
+    /// source value (default 0).
+    pub fn source_scale(&self) -> SQLLEN {
+        self.overrides.scale.unwrap_or(0)
+    }
+
+    /// `SQL_DESC_PRECISION`: the column size for character and numeric types,
+    /// the fractional seconds for datetime types.
+    pub(super) fn precision(&self, _type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+        match family {
+            ColumnFamily::NarrowCharacter
+            | ColumnFamily::WideCharacter
+            | ColumnFamily::ExactNumeric
+            | ColumnFamily::ApproximateNumeric
+            | ColumnFamily::Bit => column_size(&self.column),
+            ColumnFamily::DateTime => decimal_digits(&self.column),
+            ColumnFamily::Binary | ColumnFamily::Other => 0,
+        }
+    }
+
+    /// `SQL_COLUMN_PRECISION` (ODBC 2.x): the column size for character and
+    /// exact numeric types, the decimal precision for approximate numerics, and
+    /// the display length for datetime types.
+    pub(super) fn column_precision(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+        match family {
+            ColumnFamily::NarrowCharacter
+            | ColumnFamily::WideCharacter
+            | ColumnFamily::ExactNumeric
+            | ColumnFamily::Bit => column_size(&self.column),
+            ColumnFamily::ApproximateNumeric => match type_code {
+                SQL_REAL => 7,
+                _ => 15,
+            },
+            ColumnFamily::DateTime => datetime_length(type_code, decimal_digits(&self.column)),
+            ColumnFamily::Binary | ColumnFamily::Other => column_size(&self.column),
+        }
+    }
+
+    /// `SQL_DESC_SCALE`: the decimal digits for exact and datetime types, 0
+    /// otherwise.
+    pub(super) fn scale(&self, type_code: SQLSMALLINT) -> SQLLEN {
+        match type_code {
+            SQL_NUMERIC | SQL_DECIMAL | SQL_TYPE_DATE | SQL_TYPE_TIME | SQL_TYPE_TIMESTAMP => {
+                decimal_digits(&self.column)
+            }
+            _ => 0,
+        }
+    }
+
+    /// `SQL_DESC_LENGTH`: the column size for character and numeric types and
+    /// the display length for datetime types.
+    pub(super) fn length(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+        match family {
+            ColumnFamily::DateTime => datetime_length(type_code, decimal_digits(&self.column)),
+            _ => column_size(&self.column),
+        }
+    }
+
+    /// `SQL_DESC_OCTET_LENGTH` and the ODBC 2.x `SQL_COLUMN_LENGTH`: the byte
+    /// length of the column's data.
+    pub(super) fn octet_length(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+        let size = column_size(&self.column);
+        match family {
+            ColumnFamily::NarrowCharacter => size,
+            ColumnFamily::WideCharacter => size.saturating_mul(2),
+            ColumnFamily::ExactNumeric => match type_code {
+                SQL_NUMERIC | SQL_DECIMAL => size.saturating_add(2),
+                SQL_INTEGER => 4,
+                SQL_SMALLINT => 2,
+                SQL_TINYINT => 1,
+                SQL_BIGINT => 8,
+                _ => size,
+            },
+            ColumnFamily::ApproximateNumeric => match type_code {
+                SQL_REAL => 4,
+                _ => 8,
+            },
+            ColumnFamily::Bit => 1,
+            ColumnFamily::DateTime => match type_code {
+                SQL_TYPE_TIMESTAMP => 16,
+                _ => 6,
+            },
+            ColumnFamily::Binary | ColumnFamily::Other => size,
+        }
+    }
+
+    /// `SQL_DESC_DISPLAY_SIZE`: the maximum characters needed to display the
+    /// value in character form.
+    pub(super) fn display_size(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+        let size = column_size(&self.column);
+        match family {
+            ColumnFamily::NarrowCharacter | ColumnFamily::WideCharacter => size,
+            ColumnFamily::ExactNumeric => match type_code {
+                SQL_NUMERIC | SQL_DECIMAL => size.saturating_add(2),
+                SQL_INTEGER => 11,
+                SQL_SMALLINT => 6,
+                SQL_TINYINT => 4,
+                SQL_BIGINT => 20,
+                _ => size,
+            },
+            ColumnFamily::ApproximateNumeric => match type_code {
+                SQL_REAL => 14,
+                _ => 24,
+            },
+            ColumnFamily::Bit => 1,
+            ColumnFamily::DateTime => datetime_length(type_code, decimal_digits(&self.column)),
+            // A binary value is displayed as two hex digits per byte.
+            ColumnFamily::Binary => size.saturating_mul(2),
+            ColumnFamily::Other => size,
+        }
+    }
+}
+/// Grow the record list so `index` exists, filling new records with default
+/// metadata. An application write to record N extends `SQL_DESC_COUNT` to N.
+pub(super) fn grow_records(records: &mut Vec<DescriptorRecord>, index: usize) {
+    while records.len() <= index {
+        records.push(DescriptorRecord::metadata(Column::default()));
+    }
+}
