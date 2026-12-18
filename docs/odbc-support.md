@@ -35,7 +35,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | Entrypoint | Status | Notes |
 |---|---|---|
 | `SQLConnect`, `SQLConnectW` | Supported | Empty DSN is `IM002`; a registered `DSN` is resolved from HKCU then HKLM ODBC.INI and explicit `UID`/`PWD` values win. |
-| `SQLDriverConnect`, `SQLDriverConnectW` | Supported | Full connection string, DSN merge, `OutConnectionString` echo, and prompting. The Driver Manager tier runs in the CI `abi-test` job (`scripts/test-dm.ps1`), and the `E2E tests` job replays the Power BI fixture over the DM; the required `dm-tier` check name is a gate that depends on `changes`, `build`, `test`, and `abi_test`. |
+| `SQLDriverConnect`, `SQLDriverConnectW` | Supported | Full connection string, DSN merge, `OutConnectionString` echo, and prompting. The Driver Manager tier runs in the CI `abi-test` job (`scripts/test-dm.ps1`), and the `E2E tests` job replays the Power BI fixture over the DM. |
 | `SQLDisconnect` | Supported | Closes the connection and invalidates its statements and explicit descriptors; the session stays up. A `SQL_ATTR_CONNECTION_TIMEOUT` expiry posts `HYT01` and leaves the connection active: the DBC stays connected and its statements and explicit descriptors survive so the application can retry. A transport or sidecar failure after the local teardown posts `01002` with `SQL_SUCCESS_WITH_INFO` (the disconnect still succeeded locally). |
 | `SQLEndTran` | Partial | Autocommit-only no-op. `SQL_COMMIT`/`SQL_ROLLBACK` succeed but there is no transaction support; no wire message. |
 | `SQLGetDiagRec`, `SQLGetDiagRecW` | Supported | Per-handle records starting at 1; `SQL_NO_DATA` past the end; truncation is `SQL_SUCCESS_WITH_INFO`. |

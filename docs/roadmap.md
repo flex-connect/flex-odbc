@@ -562,8 +562,7 @@ Prerequisites: the Phase 4 catalog/info functions (`SQLGetInfo`,
 `SQLPrimaryKeys`) have
 landed, and the ANSI statement/connection attributes have landed; the wide
 entrypoints and array binding have since landed as well. The DM tier runs in the
-`abi-test` job, with `dm-tier` as the required check name, and the `E2E tests`
-job replays the Power BI fixture over the DM.
+`abi-test` job, and the `E2E tests` job replays the Power BI fixture over the DM.
 
 **Resolved (2026-12-08): the DM 3.x classification path.** The Windows DM probes
 `SQLGetInfo(SQL_DRIVER_ODBC_VER)` on the allocated-but-unconnected DBC. The host
