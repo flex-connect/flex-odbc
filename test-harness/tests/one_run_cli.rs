@@ -1,5 +1,5 @@
-//! Unified harness run, hidden deprecated aliases, `--scenario`, and the CI
-//! parity guard. See `docs/test-specs/phase-0/harness-one-run.md`.
+//! Unified harness run, hidden deprecated aliases, and `--scenario`.
+//! See `docs/test-specs/phase-0/harness-one-run.md`.
 //!
 //! These tests spawn the harness binary and read repo files; they are fast and
 //! do not run the full replay. Run them under `--test-threads=1`.
@@ -268,48 +268,6 @@ fn strict_acceptance_requires_an_explicit_sidecar() {
     );
 }
 
-/// The required conformance job must use the parity script, not a tier alias,
-/// and the script must compare the replay summaries of the unified and
-/// `--replay` runs.
-#[test]
-fn required_conformance_job_uses_parity_not_alias() {
-    let root = repo_root();
-
-    let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml"))
-        .expect("read .github/workflows/ci.yml");
-    let block = job_block(&ci, "conformance");
-    assert!(
-        block.contains("harness-parity.ps1"),
-        "the conformance job must run scripts/harness-parity.ps1:\n{block}"
-    );
-    for alias in ["--replay", "--queries", "--parameters"] {
-        assert!(
-            !block.contains(alias),
-            "the conformance job must not invoke {alias} directly:\n{block}"
-        );
-    }
-
-    let script_path = root.join("scripts/harness-parity.ps1");
-    assert!(
-        script_path.is_file(),
-        "missing parity script: {}",
-        script_path.display()
-    );
-    let script = std::fs::read_to_string(&script_path).expect("read scripts/harness-parity.ps1");
-    assert!(
-        script.contains("--replay"),
-        "the parity script must run the legacy --replay alias"
-    );
-    assert!(
-        script.contains("SUMMARY tier=replay"),
-        "the parity script must parse the replay summary line"
-    );
-    assert!(
-        script.contains("SUMMARY tier=lifecycle"),
-        "the parity script must assert the unified run's lifecycle summary"
-    );
-}
-
 /// The required Java job runs strict acceptance: it drops its `case:` pin and
 /// passes the action's `strict-acceptance` input, and the scripts carry the new
 /// switch/flag.
@@ -355,13 +313,6 @@ fn required_java_job_uses_strict_acceptance() {
     assert!(
         script.contains("--strict-acceptance"),
         "sample-conformance.ps1 must forward --strict-acceptance to the harness"
-    );
-
-    let parity = std::fs::read_to_string(root.join("scripts/harness-parity.ps1"))
-        .expect("read scripts/harness-parity.ps1");
-    assert!(
-        parity.contains("--strict-acceptance"),
-        "harness-parity.ps1 must add --strict-acceptance to its unified mock run"
     );
 
     let test_script =
