@@ -4,6 +4,42 @@ The task queue can run in two parallel lanes so a Phase 5 ODBC function and a
 Phase 6 setup or Driver Manager task make progress at the same time. A lane is
 a number on each task record; a lane runner claims only its own lane.
 
+## Task queue
+
+`.local/queue/tasks.json` is local, git-ignored scheduler state under the
+repository-root `.local/` directory (outside `target/`, so `cargo clean` and
+`cleanup-local.ps1` leave it alone). One task is
+one function (D18) and one branch/PR, except an intake batch of at most 5
+functions in one PR (D18 exception); the branch is `feat/<slug>` for feature
+work or `fix/<slug>` for a tooling hotfix, and the runner refuses any other
+prefix. The main session never implements: it proposes with
+`.\scripts\queue-proposer.ps1`, applies the proposal and every mutation with
+`.\scripts\queue-control.ps1`, and runs lanes with `.\scripts\queue-runner.ps1`
+(`/queue init|next|status|unblock`), relaying the result. The runner starts a
+fresh `claude -p` process per task with `--agent task-architect`, so
+the model context resets every task; that process is the task's architect and
+spawns only `task-tester`, `task-coder`, `task-reviewer`, `task-triage`,
+`task-pr-watcher`, and (for an ADR task) `adr-griller`. Depth stops there —
+`task-triage`, `task-pr-watcher`, and `adr-griller` are leaves. The architect
+stops at `stage: reviewed`; the runner performs the
+mechanical push, PR, checks, and squash merge, and after PR submission starts
+the architect again with the PR number to direct follow-up. Every stage
+is checkpointed to the queue, a stale claim is reclaimed after
+`lease_minutes`, a task is killed after `task_timeout_minutes` (default 150),
+a stage with no queue checkpoint for `stage_timeout_minutes` (default 60) is
+killed and retried, and a `blocked` task never stops the queue; resume one
+with `scripts\queue-control.ps1 -Unblock <id>` or `/queue unblock <id>`. Each
+attempt logs to `.local/queue/logs/`. The per-machine, git-ignored
+`.claude/settings.local.json` must allow `Agent`, `Skill`, repo-scoped
+`Write`/`Edit`, `git add`/`commit`/`checkout`/`fetch`/`pull`, and the queue
+scripts each process calls, named in both spellings Claude Code matches
+literally: `PowerShell(.\scripts\queue-control.ps1:*)` and
+`PowerShell(scripts\queue-control.ps1:*)` for the architect's checkpoints, and
+the primary checkout's rules also list those two plus
+`PowerShell(.\scripts\queue-proposer.ps1:*)` and
+`PowerShell(scripts\queue-proposer.ps1:*)` for proposals; `claude -p` denies
+anything else.
+
 ## Lane model
 
 Every task record carries an integer `queue` field. Its value is `1` or `2`;
@@ -89,7 +125,7 @@ grant, custom CA and proxy, cancel-during-connect) repeats the same split:
 
 - lane 2 — one docs/contract task per follow-up, which owns the ADR
   amendment, the frozen spec under `docs/test-specs/phase-8/`, the phase
-  README index, this file, and the `docs/deferred.md` entry;
+  README index, this file, and the `docs/deferred/open.md` entry;
 - lane 1 — the matching implementation task, which owns `proto/`, `sdk/`, the
   mock, and the samples and must not edit `docs/`;
 - the lane-1 task `depends_on` the lane-2 contract, so the contract is `done`
@@ -862,8 +898,8 @@ detected conflicting paths.
 - `skip` — keep the task blocked, set `last_error` to `triage skip: <reason>`,
   and record the verdict. A skipped task does not satisfy dependents.
 - `defer` — leave it blocked, record `triage defer: <reason>`, and print a
-  ready-to-paste `docs/deferred.md` entry (title, body, rationale) to stdout
-  and the attempt log. The runner does not edit `docs/deferred.md`.
+  ready-to-paste `docs/deferred/open.md` entry (title, body, rationale) to stdout
+  and the attempt log. The runner does not edit `docs/deferred/open.md`.
 - `escalate` — leave it blocked, record the verdict, and print an operator
   note. The lane keeps running on the other queued tasks; the escalated task
   stays blocked until an operator unblocks it with `-Unblock <id>`. An
@@ -1059,6 +1095,11 @@ worktrees can deliver without contending for local `main`. Nothing in the
 runner needs local `main` to be current; the next task branches from the
 freshly fetched `origin/main`.
 
+The runner auto-merges everything else (queued tasks not touching
+CODEOWNERS paths); a PR that touches a CODEOWNERS path waits for a human merge.
+Outside the queue, the agent that opened the PR opens it and watches its checks
+and does not merge; a human merges PRs that touch CODEOWNERS paths.
+
 ## Delivery overlap
 
 The runner polls the task record every 10 seconds during the architect's run.
@@ -1096,4 +1137,4 @@ remaining progress, lane/worktree, and `/queue next <lane>` edits are in
 `-AddTask`, and `-Unblock` retargeting is in
 `docs/agent-changes/queue-checkpoint-command.md`. A main session applies them
 under `.claude/`. The runner briefs and this file carry the contract until
-then, and `docs/deferred.md` keeps the entries open.
+then, and `docs/deferred/open.md` keeps the entries open.

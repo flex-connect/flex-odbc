@@ -269,7 +269,9 @@ statement-scoped request and keys cursor state by
 `(connection_id, statement_id)`. Statement ids may repeat across processes;
 they are scoped to their connection in every message.
 
-**D2 — one PR per function, one commit pair per function.** Shared files
+**D2 — one PR per function, one commit pair per function.** An intake batch may
+bundle at most 5 functions in one PR (D18 exception); each function keeps its
+own fixture commit, implementation commit, and reviewer pass. Shared files
 (`proto/*.proto`, the dispatch `match`, `ffi/`, the export list
 `sdk/abi-tests/exported-symbols.txt` (read by `sdk/abi-tests/tests/export_table.rs`
 and `scripts/test.ps1`), `tools/sqlserver-baseline/`, and the three sample
@@ -282,11 +284,14 @@ D18 makes the function the branch/PR boundary; implementation is sequential
 within a phase and review fans out.
 
 **D18 — one ODBC function per branch and PR.** Each function gets its own
-branch and PR; a second function is never bundled into a function branch/PR. If
-work on the function reveals a minor defect in an already-implemented function,
-land a separate fix PR first and base the new function PR on it. A major defect
-is recorded in `docs/deferred.md`, filed as a GitHub issue in the next approved
-batch (D4), and deferred rather than blocking the function.
+branch and PR; a second function is never bundled into a function branch/PR.
+Intake-batch exception: an intake batch may bundle at most 5 functions in one
+PR when they are one intake batch; each function gets its own commit pair
+(fixture commit then implementation commit) and its own reviewer pass. If work
+on the function reveals a minor defect in an already-implemented function, land
+a separate fix PR first and base the new function PR on it. A major defect is
+recorded in `docs/deferred/open.md`, filed as a GitHub issue in the next
+approved batch (D4), and deferred rather than blocking the function.
 
 **D19 — one narrow vertical slice first, then horizontal expansion.** The driver
 grows by making a single end-to-end query path work with the smallest possible
@@ -311,7 +316,7 @@ the architect) already ran green on the same tree when review changes nothing.
 Any review fix starts a new commit, so it gets a fresh full gate before
 `reviewed`.
 
-**D4 — deferred findings** are recorded in `docs/deferred.md` in the phase PR.
+**D4 — deferred findings** are recorded in `docs/deferred/open.md` in the phase PR.
 The driver files them as GitHub issues only in a batch the user approves.
 
 **D5 — every agent works in its own worktree on its own branch.** The primary
@@ -452,7 +457,9 @@ value.
    validation, `SAFETY` comments, and diagnostics.
 2. Proto messages, `Request`/`Response` oneof entries, and Rust dispatch.
 3. Mock sidecar handler plus failure modes.
-4. Rust, C#, and Java sample dispatchers (all three implement protocol v1).
+4. Rust sample dispatcher in the function PR; the runner queues per-sample
+   follow-up tasks `sample-csharp-<fn>` and `sample-java-<fn>` that depend on
+   the function task (all three implement protocol v1).
 5. One line in `sdk/abi-tests/exported-symbols.txt` and the ABI behavior tests;
    `scripts/test.ps1` reads the same list.
 6. Conformance tests for success and error paths.
@@ -467,7 +474,7 @@ value.
    documented deviation, not the expectation.
 10. Cross-process entrypoints record their timeout and cancellation status:
     until #1 lands the per-request deadline and cancellation (ADR 0002), the
-    spec and `docs/deferred.md` note the pending timeout test (and cancel test
+    spec and `docs/deferred/open.md` note the pending timeout test (and cancel test
     for long-running operations) instead of adding it.
 11. Before implementation, the tester extends the domain scenario catalog,
     captures SQL Server responses, and writes the test spec; the coder adds the
@@ -525,7 +532,7 @@ These are not phases and have no implementation or capture today:
   `ConfigDriver` is declined for the setup DLL by ADR 0020 decision 1, and the
   no-export contract, its export-table guard, and the conditional contract are
   frozen in `docs/test-specs/phase-6/config-driver.md` (owner sign-off on the
-  ADR remains pending; `docs/deferred.md`). File DSNs and `SAVEFILE` are decided
+  ADR remains pending; `docs/deferred/open.md`). File DSNs and `SAVEFILE` are decided
   by ADR 0014: the Driver Manager and `odbccp32` own the `.dsn`, the host reads
   and writes no file, and `SAVEFILE` omits secret keywords from
   `OutConnectionString`. Save-password is out of scope per ADR 0013.
@@ -576,7 +583,7 @@ and wide `SQLExecDirect` cases through `odbc32.dll`
 (`docs/test-specs/phase-6/dm-3x-classification.md`, PR #258). The former
 pre-driver `SQLExecDirect` fault no longer reproduces; no single missing
 entrypoint can be named retroactively because no native stack was captured.
-Details: `docs/deferred.md`.
+Details: `docs/deferred/open.md`.
 
 The first real-application evidence is Power BI Desktop's Import trace,
 documented in `docs/test-specs/phase-4/power-bi-import-trace.md` and replayed by
@@ -596,7 +603,7 @@ Tracked separately, not in this plan: read timeouts and out-of-band cancellation
 Linux/unixODBC (#4), ODBC asynchronous
 execution (`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`, `SQLCompleteAsync`),
 and the remaining gRPC work (remote audit shipping and per-certificate caller
-identity; ADR 0007, ADR 0008; see `docs/deferred.md`). Idle channel
+identity; ADR 0007, ADR 0008; see `docs/deferred/open.md`). Idle channel
 reuse/shutdown (#22) landed per ADR 0007 §5, and the sample servers load the
 intermediate certificate chain from the configured PEM (2026-12-11, task
 `7-grpc-server-chain-loading`).
@@ -614,7 +621,7 @@ The setup dialog and connect prompting are implemented per ADR 0005 and
 | Driver Manager end-to-end conformance (Windows DM now, unixODBC in #4) | "Driver Manager end-to-end testing"; CI provisioning; Phases 4–5 |
 | Setup dialog and `SQLDriverConnect` prompting | ADR 0005; `docs/setup-dialog-plan.md` |
 | Database/schema enumeration (optional setup aid) | ADR 0019 (accepted 2026-12-15); frozen contract in `docs/test-specs/phase-6/schema-enumeration.md` and sample split in `docs/test-specs/phase-6/schema-enumeration-samples.md`; implemented in five slices (proto/mock, host service, dialog seam, provider exchange, sample adoption and cross-implementation probe) |
-| `ConfigDriver` install/uninstall (setup DLL) | ADR 0020 (proposed; decision 1 declines the setup-DLL export); no-export contract and export-table guard frozen in `docs/test-specs/phase-6/config-driver.md`; owner sign-off on ADR 0020 §1 pending; the conditional contract is deferred in `docs/deferred.md` |
+| `ConfigDriver` install/uninstall (setup DLL) | ADR 0020 (proposed; decision 1 declines the setup-DLL export); no-export contract and export-table guard frozen in `docs/test-specs/phase-6/config-driver.md`; owner sign-off on ADR 0020 §1 pending; the conditional contract is deferred in `docs/deferred/open.md` |
 | File DSNs and `SAVEFILE` | ADR 0014 (Driver Manager / `odbccp32` owned; no host file surface). `SAVEFILE` secret omission landed in Phase 8 (`docs/test-specs/phase-8/auth-wire.md`); the host still writes no file |
 | Save-password and persisted secrets | Out of scope per ADR 0013; a future store needs a named consumer |
 | DM 3.x classification path (pre-connect `SQLGetInfo` probe; 3.x `SQLExecDirect` fault) | resolved (2026-12-08, PR #258); the pre-connect host-owned answer is the DM-required deviation (PR #194); `docs/test-specs/phase-6/dm-3x-classification.md` |
@@ -735,7 +742,10 @@ scrollable fetch, and wide entrypoints.
   in `Odbc32.cs`/`ScenarioContext.cs` that new scenarios need — plus
   `REQUIRED_SCENARIOS` and `docs/test-specs/`; the **reviewer** edits nothing.
   A shared file changes once per PR (D2) inside the plan that needs it; the
-  architect reviews that change.
+  architect reviews that change. The coder lands the host, mock, and tests in
+  the function PR; the Rust sample stays in the function PR. The runner queues
+  per-sample follow-up tasks `sample-csharp-<fn>` and `sample-java-<fn>` that
+  depend on the function task.
 - Per function or phase, in order:
   1. **Tester** fetches the ODBC reference once, writes a verbatim Reference
      digest into the spec, adds scenarios, captures SQL Server responses,
@@ -834,12 +844,15 @@ each sub-stage completes. Pass `-QueuePath '<queue path>'` when running in a
 lane worktree:
 `.\scripts\queue-control.ps1 -Checkpoint <task-id> -Event <slug> -Detail '<one-line text>' -QueuePath '<queue path>'`.
 Slugs in order:
-`sdk-implemented`, `mock-implemented`, `sample-rust`, `sample-csharp`,
-`sample-java`, `gate-start`, `gate-done`; each marks completion, so the
-interval from the previous event is that sub-stage's duration. Host-local
-functions skip the three sample events; wide forms normally skip
-`mock-implemented` and the three sample events. Write `gate-start` right before
-the D3 gate and `gate-done` when it is green. Missing events are valid. Publish
+`sdk-implemented`, `mock-implemented`, `sample-rust`, `gate-start`,
+`gate-done`; each marks completion, so the interval from the previous event is
+that sub-stage's duration. The coder lands the host, mock, tests, and the Rust
+sample in the function PR; the runner queues `sample-csharp-<fn>` and
+`sample-java-<fn>` follow-up tasks that depend on the function task, so the
+coder does not emit `sample-csharp` or `sample-java` in the function PR.
+Host-local functions skip the sample event; wide forms normally skip
+`mock-implemented` and the sample event. Write `gate-start` right before the D3
+gate and `gate-done` when it is green. Missing events are valid. Publish
 progress only through `-Checkpoint`; never print progress to stdout.
 While iterating, run only the affected tests quietly. Run the D3 gate once
 right before handoff (`.\scripts\gate.ps1`; fmt, clippy, and
@@ -868,7 +881,7 @@ verification never disabled; validate lengths before allocating or reading;
 registry and configuration values untrusted. Report a security finding as its
 own line, `security: <severity> <file:line> — <one-line fix>`, and treat it as
 blocking until the architect fixes it or records an explicit deferral in
-docs/deferred.md. Dependency additions also run `cargo deny check` via
+docs/deferred/open.md. Dependency additions also run `cargo deny check` via
 `.\scripts\gate.ps1 -Security` against `deny.toml`.
 Run the D3 gate once with PowerShell (`.\scripts\gate.ps1`; not once per
 finding) and the replay CLI
@@ -882,7 +895,7 @@ passes. Do not edit, commit, push, or merge.
 ```
 
 The architect triages the reviewer's findings, applies or defers fixes
-(`docs/deferred.md`), and updates the ledger with the phase completion.
+(`docs/deferred/open.md`), and updates the ledger with the phase completion.
 - Test-first without a red `main`: commit the scenario, captured JSON,
   `REQUIRED_SCENARIOS`, and test spec first; that commit is green because it adds
   no replay assertion. Then commit the implementation and replay test. A PR may
@@ -924,17 +937,17 @@ not change the ledger.
 
 | Phase | Status | Branch / PR | Deferred items |
 |---|---|---|---|
-| 0a | done | `main` | replay in 0; deviations in `docs/deferred.md` |
-| 0 | done | `main` (`SQLPrepare` and `SQLExecute` landed; the statement spine is complete) | `docs/deferred.md` |
-| 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
-| 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, `SQLMoreResults`, and `SQLFreeStmt` close/reset landed; wide entrypoints have since landed) | `docs/deferred.md` (zero-row intermediate searched DML `SQLRowCount` deviation) |
-| 3 | done (bind, data-at-execution input parameters, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples; cross-implementation bound-value scenarios landed) | `main` | `docs/deferred.md` (bound-value execute capture landed, with the date/time-target SQLSRV32 deviation and the mock-modeling replay gaps; HY009 deviation, streamed parameter kinds, conversion subset) |
-| 4 | done | `main` (all six catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and `SQLPrimaryKeys`; attributes and wide entrypoints have since landed) | `docs/deferred.md` |
-| 5 | done | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSpecialColumnsW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW`, and `SQLColumnPrivilegesW` landed; the ANSI `SQLForeignKeys` catalog function landed; the ANSI `SQLSetCursorName`, `SQLGetCursorName`, and `SQLNativeSql` host-local functions landed, and the wide `SQLNativeSqlW` landed (both now gated on the sidecar normalization capability); the ANSI `SQLSetDescField` descriptor write landed host-local (sharing the `SQLGetDescField` model); the ANSI `SQLCopyDesc` descriptor copy landed host-local; the ANSI `SQLGetDescRec` descriptor record read landed host-local and the wide `SQLGetDescRecW` landed; the ANSI `SQLSetDescRec` descriptor record write landed host-local; the ANSI `SQLSetStmtAttr` explicit `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` descriptor association landed host-local; the ANSI `SQLStatistics` catalog function landed; the ANSI `SQLSpecialColumns` catalog function landed; the ANSI `SQLProcedures` catalog function landed; the ANSI `SQLProcedureColumns` catalog function landed; the ANSI `SQLTablePrivileges` catalog function landed; the ANSI `SQLColumnPrivileges` catalog function landed; the ADR 0002 slice 2a cancellation protocol, capability negotiation, in-flight record, and `SQLCancel`/`SQLCancelHandle` exports landed, including sidecar interruption (slice 2b); the reference W-list is complete, and the descriptor record form `SQLSetDescRec` has no wide form because the reference defines only the ANSI function and `odbc32.dll` exports no `SQLSetDescRecW`; row-wise binding, bind offsets, and array binding landed (`SQL_ATTR_ROW_BIND_TYPE`/`SQL_ATTR_ROW_BIND_OFFSET_PTR` store the ARD `SQL_DESC_BIND_TYPE`/`SQL_DESC_BIND_OFFSET_PTR` headers, and `SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ATTR_ROW_STATUS_PTR`/`SQL_ATTR_ROWS_FETCHED_PTR` store the ARD array size and the IRD output pointers; `SQLFetch` writes a block rowset with per-row statuses and the row-wise offset, and `SQLGetData` is `HY109` while a block rowset is positioned); the ADR 0012 statement-attribute pass-through landed (the host keeps only the attributes its own machinery needs and forwards every other statement attribute by raw `SQL_ATTR_*` id/value; the mock and the Rust, C#, and Java samples share the same store and policy; the wide forms share the ANSI path); the ADR 0012 connection-attribute pass-through landed (the ANSI and wide `SQLSetConnectAttr`/`SQLGetConnectAttr` forward every connection attribute except the host-owned `SQL_ATTR_CONNECTION_DEAD` report, the pending-result `24000`, the post-connect `SQL_ATTR_PACKET_SIZE` `HY011`, and the `SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT` deadline mirror, to a per-connection sidecar store; the mock and the three samples share the policy) | `docs/deferred.md` |
-| 6 | in progress (ADR 0005; setup dialog and prompting done, DM tier landed with the 3.x classification pinned; ADR 0019 optional database/schema enumeration accepted and implemented; ADR 0020 declines the ConfigDriver setup-DLL export and freezes the no-export contract) | `main` (setup engine: schema/DSN, ODBC.INI registry, provider contract, mode matrix; setup DLL `ConfigDSN`/`ConfigDSNW` headless path; generic Win32 dialog with tabs, scrolling, masked secrets, provider precedence, overwrite/remove confirmations, and the reference-aligned ConfigDSN Add-name read-only rule; connect-time DSN resolution and `OutConnectionString` completion; handle-bearing `IM002`/`IM001` diagnostics for a bad driver entry, reported by the four connect entrypoints on a host-only DBC). `SQLDriverConnect` prompting, the dialog Test button, and the opt-in DM smoke are implemented | `docs/deferred.md` (explicit DRIVER with DSN, ConfigDriver (ADR 0020 declines the setup-DLL export; no-export contract and guard frozen in `docs/test-specs/phase-6/config-driver.md`; owner sign-off pending), DM observation of the config-failure record, remaining ConfigDSN Configure/blank-name rules) |
-| 7 | in progress (ADR 0007, ADR 0008; gRPC is the only transport — the pipe, its configuration, the process supervisor, and the `grpc` feature are removed; session fate, TLS/token client authentication, the Rust, C#, and Java server SDKs, end-to-end gRPC conformance, the deployment guide, the server-side authorization decision point (ADR 0007 §4a), and the host idle close with transparent reopen (ADR 0007 §5) landed; the current-facing documentation pass landed (2026-12-09), and credential provisioning and rotation automation is operator-owned tooling outside this repository) | `main` | `docs/deferred.md` (remote audit shipping, per-certificate caller identity) |
-| 8 | done (ADR 0009 implemented: the wire shape and static families (#226), the OAuth2 engine (#240), the interactive flow (#242), the connect integration and SQLSTATE mapping (#243), and the follow-ups — the device authorization grant, cancel-during-connect, reactive mid-session refresh, the DPAPI-protected persistent cache, the bare-value credential surface, sidecar-driven discovery, discovery TTL, the system-trust-only HTTP policy with `OAuth2Proxy`, ABI coverage, and the docs reconciliation (custom-scheme redirects were removed by `8-remove-oauth-custom-scheme` under the owner decision of 2026-12-17: desktop loopback is the only supported OAuth2 redirect); ADR 0011 is accepted 2026-12-11 and the Windows integrated family is implemented (`8-oauth-integrated-auth`: highest-precedence `Trusted_Connection`/`Integrated Security` inference, `IntegratedAuth { allow_ui }` wire, the dual capability gate, the completion-mode policy, mock outcome modes, three-sample routing, and ABI/SDK/sample tests); the certificate-family test contract is frozen in `docs/test-specs/phase-8/certificate-auth.md` (`8-certificate-auth-spec`), and the certificate family is implemented (`8-certificate-auth`: the five-key inference and grammar matrix, the store/file `CertificateAuth` wire, the `supports_certificate_auth` gate, the auth-config merge, mock outcome modes and report lines, three-sample routing, and ABI/SDK/sample tests)) | `main` (ADR 0009 #218; test specs #220) | `docs/deferred.md` (vendor OAuth2 presets, proactive mid-session refresh, JWT/token-exchange/DPoP grants, sidecar-supplied token-response field names (contract frozen; `8-oauth-token-response-fields` not landed), certificate data-source follow-ups (a connect-time picker/enumeration, subject/issuer selection, a custom data-source CA or revocation policy, combined certificate plus user/password, rotation without a new connection, passphrase sources other than the literal key, a host→sidecar transport store, real certificate loading in a sample, and the setup-schema `secret` mark), encrypted secrets/Credential Manager (ADR 0013 keeps them out of v1), proxy authentication and an `https://` proxy, sidecar-owned remote audit shipping (authorization policy landed for gRPC per ADR 0007 §4a)) |
-| 9 | done (ADR 0010: the cursor wire, cursor attributes and `SQLGetInfo` values, `SQLFetchScroll`, `SQLExtendedFetch`, `SQL_DIAG_CURSOR_ROW_COUNT` with the CRC availability bits, and decision 12 static-cursor bookmarks — the bookmark hello bit, `Row.bookmark`, bookmark-positioned fetch, host-owned `SQL_ATTR_USE_BOOKMARKS`/`SQL_ATTR_FETCH_BOOKMARK_PTR`, `SQLBindCol(0)`/`SQLGetData(0)`, `SQL_FETCH_BOOKMARK` in both fetch entrypoints, the `SQLGetInfo` bookmark bits, mock/sample support, and decision 14's bookmark descriptor record (column 0 in the IRD and record 0 in an implicit or explicit application descriptor) — landed) | `main` | `docs/deferred.md` (keyset/dynamic/mixed and sensitive/updatable cursors, `SQL_ATTR_SIMULATE_CURSOR`, static self-update detection, eager snapshot release, per-row diagnostic ordering) |
+| 0a | done | `main` | replay in 0; deviations in `docs/deferred/open.md` |
+| 0 | done | `main` (`SQLPrepare` and `SQLExecute` landed; the statement spine is complete) | `docs/deferred/open.md` |
+| 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred/open.md` |
+| 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, `SQLMoreResults`, and `SQLFreeStmt` close/reset landed; wide entrypoints have since landed) | `docs/deferred/open.md` (zero-row intermediate searched DML `SQLRowCount` deviation) |
+| 3 | done (bind, data-at-execution input parameters, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples; cross-implementation bound-value scenarios landed) | `main` | `docs/deferred/open.md` (bound-value execute capture landed, with the date/time-target SQLSRV32 deviation and the mock-modeling replay gaps; HY009 deviation, streamed parameter kinds, conversion subset) |
+| 4 | done | `main` (all six catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and `SQLPrimaryKeys`; attributes and wide entrypoints have since landed) | `docs/deferred/open.md` |
+| 5 | done | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSpecialColumnsW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW`, and `SQLColumnPrivilegesW` landed; the ANSI `SQLForeignKeys` catalog function landed; the ANSI `SQLSetCursorName`, `SQLGetCursorName`, and `SQLNativeSql` host-local functions landed, and the wide `SQLNativeSqlW` landed (both now gated on the sidecar normalization capability); the ANSI `SQLSetDescField` descriptor write landed host-local (sharing the `SQLGetDescField` model); the ANSI `SQLCopyDesc` descriptor copy landed host-local; the ANSI `SQLGetDescRec` descriptor record read landed host-local and the wide `SQLGetDescRecW` landed; the ANSI `SQLSetDescRec` descriptor record write landed host-local; the ANSI `SQLSetStmtAttr` explicit `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` descriptor association landed host-local; the ANSI `SQLStatistics` catalog function landed; the ANSI `SQLSpecialColumns` catalog function landed; the ANSI `SQLProcedures` catalog function landed; the ANSI `SQLProcedureColumns` catalog function landed; the ANSI `SQLTablePrivileges` catalog function landed; the ANSI `SQLColumnPrivileges` catalog function landed; the ADR 0002 slice 2a cancellation protocol, capability negotiation, in-flight record, and `SQLCancel`/`SQLCancelHandle` exports landed, including sidecar interruption (slice 2b); the reference W-list is complete, and the descriptor record form `SQLSetDescRec` has no wide form because the reference defines only the ANSI function and `odbc32.dll` exports no `SQLSetDescRecW`; row-wise binding, bind offsets, and array binding landed (`SQL_ATTR_ROW_BIND_TYPE`/`SQL_ATTR_ROW_BIND_OFFSET_PTR` store the ARD `SQL_DESC_BIND_TYPE`/`SQL_DESC_BIND_OFFSET_PTR` headers, and `SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ATTR_ROW_STATUS_PTR`/`SQL_ATTR_ROWS_FETCHED_PTR` store the ARD array size and the IRD output pointers; `SQLFetch` writes a block rowset with per-row statuses and the row-wise offset, and `SQLGetData` is `HY109` while a block rowset is positioned); the ADR 0012 statement-attribute pass-through landed (the host keeps only the attributes its own machinery needs and forwards every other statement attribute by raw `SQL_ATTR_*` id/value; the mock and the Rust, C#, and Java samples share the same store and policy; the wide forms share the ANSI path); the ADR 0012 connection-attribute pass-through landed (the ANSI and wide `SQLSetConnectAttr`/`SQLGetConnectAttr` forward every connection attribute except the host-owned `SQL_ATTR_CONNECTION_DEAD` report, the pending-result `24000`, the post-connect `SQL_ATTR_PACKET_SIZE` `HY011`, and the `SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT` deadline mirror, to a per-connection sidecar store; the mock and the three samples share the policy) | `docs/deferred/open.md` |
+| 6 | in progress (ADR 0005; setup dialog and prompting done, DM tier landed with the 3.x classification pinned; ADR 0019 optional database/schema enumeration accepted and implemented; ADR 0020 declines the ConfigDriver setup-DLL export and freezes the no-export contract) | `main` (setup engine: schema/DSN, ODBC.INI registry, provider contract, mode matrix; setup DLL `ConfigDSN`/`ConfigDSNW` headless path; generic Win32 dialog with tabs, scrolling, masked secrets, provider precedence, overwrite/remove confirmations, and the reference-aligned ConfigDSN Add-name read-only rule; connect-time DSN resolution and `OutConnectionString` completion; handle-bearing `IM002`/`IM001` diagnostics for a bad driver entry, reported by the four connect entrypoints on a host-only DBC). `SQLDriverConnect` prompting, the dialog Test button, and the opt-in DM smoke are implemented | `docs/deferred/open.md` (explicit DRIVER with DSN, ConfigDriver (ADR 0020 declines the setup-DLL export; no-export contract and guard frozen in `docs/test-specs/phase-6/config-driver.md`; owner sign-off pending), DM observation of the config-failure record, remaining ConfigDSN Configure/blank-name rules) |
+| 7 | in progress (ADR 0007, ADR 0008; gRPC is the only transport — the pipe, its configuration, the process supervisor, and the `grpc` feature are removed; session fate, TLS/token client authentication, the Rust, C#, and Java server SDKs, end-to-end gRPC conformance, the deployment guide, the server-side authorization decision point (ADR 0007 §4a), and the host idle close with transparent reopen (ADR 0007 §5) landed; the current-facing documentation pass landed (2026-12-09), and credential provisioning and rotation automation is operator-owned tooling outside this repository) | `main` | `docs/deferred/open.md` (remote audit shipping, per-certificate caller identity) |
+| 8 | done (ADR 0009 implemented: the wire shape and static families (#226), the OAuth2 engine (#240), the interactive flow (#242), the connect integration and SQLSTATE mapping (#243), and the follow-ups — the device authorization grant, cancel-during-connect, reactive mid-session refresh, the DPAPI-protected persistent cache, the bare-value credential surface, sidecar-driven discovery, discovery TTL, the system-trust-only HTTP policy with `OAuth2Proxy`, ABI coverage, and the docs reconciliation (custom-scheme redirects were removed by `8-remove-oauth-custom-scheme` under the owner decision of 2026-12-17: desktop loopback is the only supported OAuth2 redirect); ADR 0011 is accepted 2026-12-11 and the Windows integrated family is implemented (`8-oauth-integrated-auth`: highest-precedence `Trusted_Connection`/`Integrated Security` inference, `IntegratedAuth { allow_ui }` wire, the dual capability gate, the completion-mode policy, mock outcome modes, three-sample routing, and ABI/SDK/sample tests); the certificate-family test contract is frozen in `docs/test-specs/phase-8/certificate-auth.md` (`8-certificate-auth-spec`), and the certificate family is implemented (`8-certificate-auth`: the five-key inference and grammar matrix, the store/file `CertificateAuth` wire, the `supports_certificate_auth` gate, the auth-config merge, mock outcome modes and report lines, three-sample routing, and ABI/SDK/sample tests)) | `main` (ADR 0009 #218; test specs #220) | `docs/deferred/open.md` (vendor OAuth2 presets, proactive mid-session refresh, JWT/token-exchange/DPoP grants, sidecar-supplied token-response field names (contract frozen; `8-oauth-token-response-fields` not landed), certificate data-source follow-ups (a connect-time picker/enumeration, subject/issuer selection, a custom data-source CA or revocation policy, combined certificate plus user/password, rotation without a new connection, passphrase sources other than the literal key, a host→sidecar transport store, real certificate loading in a sample, and the setup-schema `secret` mark), encrypted secrets/Credential Manager (ADR 0013 keeps them out of v1), proxy authentication and an `https://` proxy, sidecar-owned remote audit shipping (authorization policy landed for gRPC per ADR 0007 §4a)) |
+| 9 | done (ADR 0010: the cursor wire, cursor attributes and `SQLGetInfo` values, `SQLFetchScroll`, `SQLExtendedFetch`, `SQL_DIAG_CURSOR_ROW_COUNT` with the CRC availability bits, and decision 12 static-cursor bookmarks — the bookmark hello bit, `Row.bookmark`, bookmark-positioned fetch, host-owned `SQL_ATTR_USE_BOOKMARKS`/`SQL_ATTR_FETCH_BOOKMARK_PTR`, `SQLBindCol(0)`/`SQLGetData(0)`, `SQL_FETCH_BOOKMARK` in both fetch entrypoints, the `SQLGetInfo` bookmark bits, mock/sample support, and decision 14's bookmark descriptor record (column 0 in the IRD and record 0 in an implicit or explicit application descriptor) — landed) | `main` | `docs/deferred/open.md` (keyset/dynamic/mixed and sensitive/updatable cursors, `SQL_ATTR_SIMULATE_CURSOR`, static self-update detection, eager snapshot release, per-row diagnostic ordering) |
 
 The Phase 3 entry keeps its parameter functions in one branch and PR. That is a
 delivery-boundary exception to D18: `SQLBindParameter`, `SQLNumParams`,
