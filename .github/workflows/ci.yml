@@ -148,11 +148,10 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --exclude flex-odbc-perf -- -D warnings
 
-      # The SDK deliverable: the driver DLL, the setup DLL, the setup schema,
-      # and the OAuth2 callback helper. A driver also needs a sidecar
-      # implementation, which a developer supplies. build-sdk.ps1 builds the
-      # release binaries and stages the setup DLL, helper, and schema beside
-      # flex_odbc.dll.
+      # The SDK deliverable: the driver DLL, the setup DLL, and the setup
+      # schema. A driver also needs a sidecar implementation, which a developer
+      # supplies. build-sdk.ps1 builds the release binaries and stages the
+      # setup DLL and schema beside flex_odbc.dll.
       - name: Build SDK
         shell: pwsh
         run: .\scripts\build-sdk.ps1
@@ -190,9 +189,6 @@ jobs:
               (Join-Path $release "flex_odbc.dll"),
               (Join-Path $release "flex_odbc_setup.dll"),
               (Join-Path $release "config\setup-schema.json"),
-              # The callback helper is an SDK artifact staged beside the DLL by
-              # build-sdk.ps1, not a test fixture; upload the release copy.
-              (Join-Path $release "flex-odbc-oauth-callback.exe"),
               (Join-Path $debug "flex-odbc-test-harness.exe"),
               (Join-Path $debug "flex-odbc-mock-sidecar.exe"),
               (Join-Path $debug "rust-sidecar.exe"))) {
@@ -409,11 +405,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      # This job tests the workspace source, not the staged SDK folder, and
-      # `cargo test` does not build the separate OAuth2 callback helper that
-      # the custom-scheme cases stage from target\debug, so build both.
-      - name: Build test-harness and callback helper
-        run: cargo build -p flex-odbc-test-harness -p flex-odbc-oauth-callback
+      # This job tests the workspace source, not the staged SDK folder, so
+      # build the harness binary the parity check runs.
+      - name: Build test-harness
+        run: cargo build -p flex-odbc-test-harness
 
       - name: Unified run parity
         shell: pwsh
