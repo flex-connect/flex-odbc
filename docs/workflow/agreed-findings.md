@@ -329,3 +329,429 @@ Ranked by risk to the workflow (a broken invariant or trust boundary first):
 8. W6 — `-Unblock` can double-claim.
 9. W8 — §10.2 command-list omission.
 10. W9 — stale apply-record anchors.
+
+## Grok review intake (2026-12-18)
+
+Provenance: third-party review `.local/grok-reviews/07-agentic-ai-workflow-review.md`
+(Grok, tree `8c03bbc4`, 2026-12-17). Three independent verifiers checked every
+finding against `307f4781` (the tree after #774, #772, #773, #767, #771, #764,
+#770, #775) in two rounds; the scheduler adjudicated and all six verifiers
+agreed on every disposition and fix shape before this section was written.
+The review's 1 Critical, 7 High, 15 Medium (M1–M10, M12–M16; the review has no
+M11), and 6 Low items are adjudicated below. No source, test, spec, baseline,
+or configuration changed in this intake.
+
+| Grok | Verdict | Task |
+|---|---|---|
+| C1 | accepted (partial, high) | `11-merge-policy-codeowners`, `11-conformance-matrix-test-ids`; step 1 deferred |
+| H1 | accepted (high) | `11-ci-gate-parity` |
+| H2 | accepted (high) | `11-fixture-freeze-guard` |
+| H3 | accepted (high) | `11-deferred-split`, `11-rules-split` |
+| H4 | accepted (high) | `11-queue-selftest-ci` |
+| H5 | accepted (partial, medium) | `11-intake-batch-rule` |
+| H6 | accepted (partial, medium) | `11-workspace-lint-guardrails` |
+| H7 | accepted (partial, medium) | `11-abi-tests-split`, `11-mock-sidecar-split`, `11-convert-descriptor-split`, `11-rs-line-budget`; `ffi/statement.rs` by design (F12); `queue-runner.ps1` operator-applied |
+| M1 | already tracked — W5 | operator-applied |
+| M2 | already fixed; residual folded | `11-ci-gate-parity` |
+| M3 | accepted (medium) | `11-ci-gate-parity` |
+| M4 | accepted (medium) | operator-applied draft |
+| M5 | accepted (medium) | operator-applied draft |
+| M6 | accepted (medium) | `11-ci-gate-parity` |
+| M7 | accepted (medium) | `11-ci-gate-parity` |
+| M8 | accepted (partial, low–medium) | deferred; timeout rule in operator draft |
+| M9 | accepted (medium) | `11-agent-loop-bounds`; hooks/maxTurns operator-applied |
+| M10 | already fixed by #774 | — |
+| M12 | accepted (medium) | `11-rules-split` |
+| M13 | accepted (partial, medium) | `11-sample-followup-doc`; codegen deferred |
+| M14 | accepted (medium) | `11-baseline-trust-boundary` |
+| M15 | accepted (medium) | `11-reviewer-tree-verification`; hooks operator-applied |
+| M16 | accepted (medium) | `11-merge-policy-codeowners` |
+| Low | accepted (partial) | `11-low-docs-hygiene`; `deny.toml` bans = S5; pre-commit folded into M9 |
+
+### G7-1 — critical — one model reviews its own work, and merges are automatic
+
+- Defect: the reviewer is the coder's twin model, merges are automatic, the
+  docs disagree on whether an agent may merge its own PR, and
+  `docs/conformance-matrix.md` "supported" cells have no test IDs.
+- Evidence: `docs/claude-code-token-tuning.md:9`;
+  `docs/ai-assisted-development.md:119,419`; `CLAUDE.md:205`; PRs #747–#749
+  merged with 0 GitHub reviews; #749 fixed a Critical pyodbc bug
+  (`is_known_c_type` omitted `SQL_C_LONG`/`SQL_C_SHORT`/`SQL_C_TINYINT`).
+- Correction: the runner spawns `task-architect`, not the reviewer, and the
+  reviewer is `model: opus` in frontmatter; the "one model" claim is stale for
+  the agent files (see G7-10). Step 1 (different-family reviewer on risky
+  diffs) is already recorded in `docs/deferred.md:2055-2068` and is blocked on
+  an operator second-family preset; not tasked.
+- Disposition: accepted (partial, high). Steps 2–3 (CODEOWNERS plus required
+  owner review; fix the `CLAUDE.md:205` / `ai-assisted-development.md:419`
+  conflict) → `11-merge-policy-codeowners`. Step 4 (every supported
+  conformance-matrix cell has a test ID) → `11-conformance-matrix-test-ids`.
+
+### G7-2 — high — CI never runs the tests of three workspace crates
+
+- Defect: `.github/workflows/ci.yml` runs `cargo test -p flex-odbc --lib` and
+  other `-p` lines; it never runs `crates/flex-odbc-server` (`src/tests.rs` 32,
+  `tests/launch_material.rs` 24), `setup` (22), or
+  `crates/flex-odbc-test-support` (16).
+- Correction: 118 uncovered tests (server 80, setup 22, test-support 16), not
+  94; `flex-odbc-oauth-callback` no longer exists. `scripts/test.ps1:579` runs
+  `--workspace` locally, so the local gate covers them.
+- Fix shape: add the three crates to the CI `test` job (or switch to
+  `--workspace --exclude ...`), plus a guard that fails if a workspace member
+  appears in neither list.
+- Disposition: accepted (high) → `11-ci-gate-parity`.
+
+### G7-3 — high — the frozen-fixture rule is not enforced on the main delivery path
+
+- Defect: the coder can edit `test-data/expected/*`, `docs/test-specs/**`, or
+  `PENDING_REPLAY` to make tests pass; the only defenses are prose, a PR
+  checkbox, and a same-model reviewer. `Get-TriageFixRefusal`'s forbidden-path
+  list applies only to triage fixes; the baseline marker check near
+  `scripts/queue-runner.ps1:1894` matches words in the model's own text, not
+  the diff.
+- Fix shape: `scripts/check-fixture-freeze.ps1 -FixtureCommit <sha>` fails if
+  `git diff --name-only <fixture>..HEAD` touches `test-data/expected/`,
+  `docs/test-specs/`, or `tools/sqlserver-baseline/Scenarios/` unless the
+  commit carries a `Fixture-Revision: <reason>` trailer; call it from the
+  runner before it accepts `reviewed`. In CI, fail a PR that changes
+  `test-data/expected/*.json` without also changing a scenario under
+  `tools/sqlserver-baseline/Scenarios/` or a `# query:` line.
+- Correction: the fallback must not use the merge-base — it includes the
+  fixture commit and would false-positive; the fallback must locate the
+  fixture commit or fail closed (block) when the recorded SHA is absent.
+- Disposition: accepted (high) → `11-fixture-freeze-guard`.
+
+### G7-4 — high — agents load huge files at task start and on every domain read
+
+- Defect: `.claude/agents/task-architect.md:16` tells the architect to read
+  `docs/deferred.md` (473,717 bytes); `.claude/rules/odbc-behavior.md` is
+  46,801 bytes in one `##` section; `CLAUDE.md` is 22 KB; `DEVELOPMENT.md`
+  92 KB; `docs/roadmap.md` 68 KB. Any read under `test-harness/**` loads both
+  `odbc-behavior.md` and `wire-protocol.md` (~58 KB).
+- Correction: `CLAUDE.md` is auto-loaded, so re-reading it costs duplicate
+  tokens; `deferred.md` is an append target for every task, so two lanes edit
+  the same file.
+- Fix shape: split `docs/deferred.md` into `docs/deferred/open.md` (target
+  under 30 KB) and `docs/deferred/archive/YYYY-MM.md` with stable IDs and
+  `function:` tags, keeping `docs/deferred.md` as a short index so existing
+  references stay valid; change the architect brief to search `open.md` and
+  not re-read `CLAUDE.md`; split `odbc-behavior.md` into per-area rule files
+  with narrow `paths:`; move "Task queue" and "Configuration and lifecycle"
+  out of `CLAUDE.md` into `docs/queue-lanes.md` and a path-scoped
+  `.claude/rules/config.md`; add a CI size budget (`CLAUDE.md` ≤ 12 KB, any
+  rule file ≤ 15 KB).
+- Disposition: accepted (high), split into `11-deferred-split` (deferred log
+  and architect brief draft) and `11-rules-split` (rule split, `CLAUDE.md`
+  shrink, M12). The `.claude/` edits are operator-applied via
+  `docs/agent-changes/` drafts.
+
+### G7-5 — high — the queue runner, the only actor that pushes and merges, is untested in CI
+
+- Defect: `scripts/queue-runner.ps1` is 483 KB, 8,712 lines, 204 functions,
+  with 8 `-SelfTest*` switches; `queue-control.ps1` 46 KB; `queue-proposer.ps1`
+  29 KB; no CI job runs them; ~936 KB of PowerShell has no linter.
+- Fix shape: a required `scripts_selftest` CI job (windows-latest, pwsh 7)
+  running every `-SelfTest*` switch, `test.ps1 -SelfTestJobTimeout`, and the
+  self-tests in `queue-proposer.ps1` and `queue-control.ps1` when `scripts/**`
+  changes; `Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity
+  Error,Warning` with a checked-in `PSScriptAnalyzerSettings.psd1`;
+  `scripts/queue-*.ps1` in CODEOWNERS (G7-1).
+- Disposition: accepted (high) → `11-queue-selftest-ci`.
+
+### G7-6 — high — "one ODBC function per PR" is the rule, but recent PRs are large bundles
+
+- Defect: `CLAUDE.md:183` (D18) vs PR #747 (82 files, +5,244/−430, 7
+  commits), #749 (37 files, +3,369), #748 (31 files, +2,405), open #746
+  (36 files, +3,705).
+- Correction: the review's option (a), a CI size budget with a human
+  `size-exception` label, is not adopted (no label automation); option (b) is
+  adopted: amend D18 with an explicit intake-batch exception (at most N
+  functions, one commit per function, one reviewer pass per commit).
+- Disposition: accepted (partial, medium) → `11-intake-batch-rule` (docs-only).
+
+### G7-7 — high — lint guardrails are narrow, and 6 of 11 crates do not opt in
+
+- Defect: `Cargo.toml:26-32` sets only `unsafe_op_in_unsafe_fn` and
+  `clippy::undocumented_unsafe_blocks`; six member manifests lack
+  `[lints] workspace = true`: `crates/flex-odbc-server`,
+  `crates/flex-odbc-test-support`, `samples/rust-sample`, `sdk/abi-tests`,
+  `test-harness`, `tools/client-simulator`; no `clippy.toml`.
+- Correction: `flex-odbc-server` has 0 unsafe; the real gap is `sdk/abi-tests`
+  (1,483 unsafe) and `test-harness` (351). Adding `[lints] workspace = true`
+  to those two immediately fails `undocumented_unsafe_blocks`, so the same PR
+  adds SAFETY comments or a reasoned crate-level allow. `flex-odbc-oauth-callback`
+  no longer exists.
+- Fix shape: add `[lints] workspace = true` to the six; add `unwrap_used`,
+  `expect_used`, `panic`, `todo`, `dbg_macro`, `let_underscore_must_use`,
+  `let_underscore_future`, `mem_forget`, `redundant_clone`,
+  `needless_pass_by_value`, `large_futures`; `clippy.toml` with
+  `allow-unwrap-in-tests`, `allow-expect-in-tests`, `allow-panic-in-tests`;
+  crate-level allows with a reason where a crate cannot meet a lint yet.
+- Disposition: accepted (partial, medium) → `11-workspace-lint-guardrails`,
+  merged with G8-31 (E3) because both edit the root `[workspace.lints]` and
+  `clippy.toml`.
+
+### G7-8 — high — very large source files fight the agent's read and edit tools
+
+- Defect: `sdk/src/odbc/ffi/statement.rs` 9,917 lines;
+  `sdk/abi-tests/tests/statement.rs` 560 KB; `catalog.rs` 465 KB;
+  `test-harness/src/bin/mock_sidecar.rs` 412 KB;
+  `sdk/src/odbc/convert/parameter.rs` 253 KB; `test-harness/src/lib.rs`
+  239 KB; `function_baseline_replay.rs` 226 KB;
+  `sdk/src/odbc/descriptor.rs` 211 KB; `scripts/queue-runner.ps1` 483 KB.
+- Correction: splitting `ffi/statement.rs` is rejected by F12 (ADR 0003 §4,
+  D16 allow a per-domain FFI module); the logic-extraction parts are tasked
+  separately (G8-14, G8-15, G8-24, G8-25). `queue-runner.ps1` is executed by
+  the lane runner while a task edits it, so its split is operator-applied with
+  both lanes stopped.
+- Disposition: accepted (partial, medium) → `11-abi-tests-split`,
+  `11-mock-sidecar-split`, `11-convert-descriptor-split`,
+  `11-rs-line-budget`; `ffi/statement.rs` by design; `queue-runner.ps1`
+  operator-applied.
+
+### G7-9 — medium — the `/queue` command and the coder's checkpoint command are broken
+
+- Already W5 (`docs/workflow/agreed-findings.md:146`); operator-applied via
+  the two pending `docs/agent-changes/` records (`queue-checkpoint-command.md`,
+  `queue-proposer-agent.md`). W9 refreshes the stale anchors. No new task.
+
+### G7-10 — medium — model-routing docs contradict the agent files and each other
+
+- Correction: already fixed in the agent frontmatter (`task-tester.md:5` is
+  `sonnet`, `task-reviewer.md` `opus`, `task-coder.md` `sonnet`,
+  `task-architect.md` `opus`, cartographers `haiku`, evaluators `opus`) and
+  `docs/ai-assisted-development.md` §3.1 matches. Residual:
+  `docs/claude-code-token-tuning.md:9` still says "One model only".
+- Disposition: already fixed; the residual doc line is folded into
+  `11-ci-gate-parity`, and the G7-11 lint can compare the routing table with
+  the frontmatter.
+
+### G7-11 — medium — agent-facing docs drift, and nothing checks them
+
+- Defect: `deny.toml:2` says "CI runs the `security` job" (the job is
+  `dependency_scan`); `docs/workflow/agreed-findings.md` W1 still says
+  "Status: open" though `scripts/queue-runner.ps1:8640` passes
+  `@(Get-BaseDeniedTools)`; `scripts/test.ps1` header says the default is
+  sequential while `scripts/gate.ps1:147` defaults to `-Parallel`; W5.
+- Fix shape: `scripts/check-agent-docs.ps1` scans `CLAUDE.md`,
+  `.claude/**/*.md`, `docs/ai-assisted-development.md`, and `docs/queue-*.md`
+  for script paths, `-FlagName` parameters (parsed with
+  `[System.Management.Automation.Language.Parser]::ParseFile`), backticked
+  repo paths, and quoted CI job names; run it in `gate.ps1` (also for
+  docs-only diffs) and in CI; fix the stale items.
+- Disposition: accepted (medium) → `11-ci-gate-parity`.
+
+### G7-12 — medium — the primary-checkout guard covers only Edit/Write and fails open
+
+- Defect: `.claude/settings.json:72` matcher `Edit|Write|MultiEdit|NotebookEdit`;
+  `.claude/hooks/block-primary-checkout-edits.mjs` exits 0 on bad input,
+  missing git, or no repo (lines 49, 54, 71, 114); `PowerShell(cargo fmt:*)`
+  is allowed with no worktree check.
+- Fix shape: a `PreToolUse` hook on `Bash|PowerShell` that blocks write
+  patterns in the primary checkout (`cargo fmt` without `--check`;
+  `Set-Content|Out-File|Add-Content|New-Item|Remove-Item|Move-Item|Copy-Item`;
+  `git (checkout|restore|stash|commit|add|switch)`; `>` redirection); both
+  hooks fail closed (exit 2); a `SessionStart` hook checks `node` and `git`.
+- Disposition: accepted (medium), operator-applied draft under
+  `docs/agent-changes/` (a lane cannot write `.claude/`).
+
+### G7-13 — medium — permission deny rules are prefix-based and the committed allow list is broad
+
+- Defect: `.claude/settings.json` denies only `git merge|rebase|reset|clean`
+  and `gh issue create`; no `git push` deny; allows `PowerShell(cargo run:*)`,
+  `PowerShell(mvn:*)`, `PowerShell(dotnet run:*)`; `Get-BaseDeniedTools`
+  applies only to processes the runner launches.
+- Fix shape: deny `git push:*`, `git -C:*`, `git branch -D:*`,
+  `git worktree remove --force:*`, `gh pr merge:*`, `gh api:*`,
+  `Remove-Item -Recurse:*`; narrow `cargo run:*` to the harness and perf
+  forms and `mvn:*` to `mvn -B -f samples/java-sample/pom.xml:*`.
+- Correction: prefix denies are bypassable; the hook from G7-12 should also
+  catch `git push` to `main` patterns.
+- Disposition: accepted (medium), operator-applied draft under
+  `docs/agent-changes/`.
+
+### G7-14 — medium — the proto compatibility guard silently skips in the local gate
+
+- Defect: `crates/flex-odbc-proto/tests/schema_compat.rs:314` prints
+  "skipping the proto schema guard: PROTO_COMPAT_BASE is not set" and passes;
+  `scripts/gate.ps1` and `scripts/test.ps1` never set it; only the `ci.yml`
+  `test` job sets `origin/main`.
+- Fix shape: `gate.ps1` sets `$env:PROTO_COMPAT_BASE = $mergeBase` before
+  calling `test.ps1`; the `Invoke-ParallelJobs` job definition carries an
+  `Env` hashtable so the parallel tiers inherit it; document the fast form in
+  `.claude/rules/wire-protocol.md` (operator draft).
+- Disposition: accepted (medium) → `11-ci-gate-parity`.
+
+### G7-15 — medium — the local gate and CI check different things
+
+- Defect: `scripts/gate.ps1` runs `check-audit-deliverable.ps1` for six
+  ledgers and workspace tests through `test.ps1`; `scripts/test.ps1:588` runs
+  `check-docs-export-surface.ps1`; `.github/workflows/ci.yml` runs neither,
+  but runs Driver Manager and E2E tiers the gate does not.
+- Fix shape: a required `docs_checks` job in `ci.yml` (pwsh) running
+  `check-audit-deliverable.ps1` for each ledger against `origin/main`,
+  `check-docs-export-surface.ps1`, and `check-agent-docs.ps1`; do not skip it
+  for docs-only diffs; add one line to `CLAUDE.md` listing the CI-only tiers
+  and the local command for each.
+- Disposition: accepted (medium) → `11-ci-gate-parity`.
+
+### G7-16 — medium — process-global test state forces single-threaded, flaky tests
+
+- Defect: `CLAUDE.md:38` requires `--test-threads=1`; recent flake and hang
+  fixes #734, #736, #742, #743, #731.
+- Correction: adopting `cargo-nextest` is a large change; deferred and
+  recorded in `docs/deferred.md`. The timeout rule ("a fix that only raises a
+  timeout must name the race it closes") is folded into the operator draft
+  for `.claude/skills/odbc-test-author/SKILL.md`.
+- Disposition: accepted (partial, low–medium), deferred.
+
+### G7-17 — medium — no fast in-loop feedback and no turn budgets
+
+- Defect: `.claude/settings.json` has only `PreToolUse` hooks; no agent file
+  sets `maxTurns` or `effort`; `.claude/agents/task-pr-watcher.md` polls `gh`
+  every 15–30 s for up to 5 minutes inside model turns.
+- Fix shape: a `PostToolUse` hook (matcher `Edit|Write|MultiEdit`) running
+  `rustfmt --edition 2024 <file>` on edited `.rs` files; a `Stop` hook running
+  `cargo check -q -p <crate>` for changed crates; `maxTurns` on every agent;
+  `scripts/pr-state.ps1` using `gh pr checks --watch` and printing the same
+  JSON.
+- Disposition: accepted (medium): `scripts/pr-state.ps1` and docs in
+  `11-agent-loop-bounds`; hooks and `maxTurns` operator-applied draft under
+  `docs/agent-changes/`.
+
+### G7-18 — medium — fuzzing does not cover the SQL normalizer and escape rewriter
+
+- Correction: already fixed by #774 — `fuzz/fuzz_targets/sql_normalize.rs`
+  exists, `.github/workflows/fuzz.yml` runs it (`-max_total_time=120
+  -timeout=5`), and `MAX_ESCAPE_DEPTH = 64` bounds recursion
+  (`sdk/src/odbc/sql_normalize/mappings.rs:33`). No task.
+
+### G7-19 — medium — path-scoped rules miss two code areas they govern
+
+- Defect: `.claude/rules/wire-protocol.md` paths omit
+  `crates/flex-odbc-server/**`; `.claude/rules/odbc-behavior.md` paths omit
+  `sdk/abi-tests/**`.
+- Fix shape: add both (one line each); operator-applied via
+  `docs/agent-changes/` as part of `11-rules-split`.
+- Disposition: accepted (medium).
+
+### G7-20 — medium — each ODBC function forces edits across five layers and three languages
+
+- Correction: cross-implementation conformance is by design (ADR 0015); the
+  codegen half is deferred; the sample follow-up split is docs-only.
+- Disposition: accepted (partial, medium) → `11-sample-followup-doc`.
+
+### G7-21 — medium — the "never commit baselines" rule contradicts the committed tree
+
+- Defect: `CLAUDE.md:364` says captured baselines under `test-data/expected/`
+  and `tools/sqlserver-baseline/` stay local and are never committed; the
+  tree has `test-data/expected/function-baselines.json` (4.78 MB),
+  `query-baselines.json`, 13 files under `test-data/expected/`, and 38 under
+  `tools/sqlserver-baseline/`.
+- Fix shape: rewrite as "Sanitized baselines in `test-data/expected/*.json`
+  and scenario sources in `tools/sqlserver-baseline/Scenarios/` are committed.
+  Raw captures, DSNs, connection strings, and `SQL.LOG` files stay local."
+  Add a CI secret scan on those paths.
+- Correction: the scanner prints only `file:line` and the pattern name, never
+  the matched value, and scans only `test-data/expected/**` and raw-capture
+  patterns; `tools/sqlserver-baseline/` has 6 `Password=|PWD=` hits in C#
+  source that must not be flagged.
+- Disposition: accepted (medium) → `11-baseline-trust-boundary`.
+
+### G7-22 — medium — "read-only" roles have write-capable shells
+
+- Defect: `.claude/agents/task-reviewer.md:4` tools `Bash, PowerShell, Read,
+  Glob, Grep, WebFetch`; `.claude/agents/task-pr-watcher.md:4` `Bash,
+  PowerShell, Read, Grep`; `docs/ai-assisted-development.md` §4.1 says both
+  "May write: Nothing (read-only)".
+- Fix shape: take the shell away from `task-pr-watcher` (use
+  `scripts/pr-state.ps1` from G7-17) or add a `PreToolUse` hook keyed on agent
+  type; for `task-reviewer`, a hook denying `git (add|commit|checkout|restore|stash)`
+  and file-writing cmdlets; the runner verifies the branch tip and
+  `git status --porcelain` are unchanged after the reviewer returns.
+- Disposition: accepted (medium): the runner half is
+  `11-reviewer-tree-verification` (the checkpoint command captures the tip);
+  the hooks are an operator-applied draft.
+
+### G7-23 — medium — no server-side protection for the agent rulebook and CI
+
+- Defect: no `.github/CODEOWNERS`; PR #745 changed `.claude/agents/*` and
+  merged; the runner refuses lane tasks that touch `.claude/` but interactive
+  sessions are not bound; `ci.yml:87` classes root `*.md`, including
+  `CLAUDE.md`, as docs-only.
+- Fix shape: `.github/CODEOWNERS` covering `.claude/**`, `CLAUDE.md`,
+  `.github/workflows/**`, `scripts/queue-*.ps1`, `proto/`,
+  `sdk/src/odbc/ffi/`, `deny.toml`, and `Cargo.toml`; require code-owner
+  review on `main`; treat `CLAUDE.md` as tooling in the `changes` job.
+- Disposition: accepted (medium) → `11-merge-policy-codeowners`.
+
+### G7-24 — low — documentation and hygiene items
+
+- `AGENTS.md` pointer, `CONTRIBUTING.md` gate alignment, `.gitattributes`,
+  and MSRV pin → `11-low-docs-hygiene`.
+- Correction: `.gitattributes` is scoped to `*.ps1 text eol=lf` only
+  (renormalizes the 5 CRLF `.ps1` files, all lane-writable); the tree has 343
+  CRLF files including 18 under `.claude/`, so full-repo normalization is
+  recorded in `docs/deferred.md` as an operator item. MSRV is set to
+  `rust-version = "1.100.1"` (the pinned toolchain).
+- `deny.toml` `[bans]` is already tracked as security ledger S5.
+- The pre-commit hook is low value; folded into G7-17 (PostToolUse rustfmt).
+
+### Accepted by design
+
+- **H7 `ffi/statement.rs` split** — F12 rejected it (ADR 0003 §4, D16); see
+  `docs/architecture/agreed-findings.md:226,277`.
+- **M13 cross-implementation conformance** — ADR 0015 makes the three samples
+  a goal; only the follow-up split is tasked.
+
+### Already tracked
+
+- **M1** — W5 (`docs/workflow/agreed-findings.md:146`), operator-applied.
+- **Low `deny.toml` `[bans]`** — security ledger S5.
+
+### Deferred
+
+- **C1 step 1** — different-family reviewer on risky diffs; blocked on an
+  operator second-family preset (`docs/deferred.md:2055-2068`).
+- **M8** — `cargo-nextest` process isolation.
+- **M13 codegen** — generate sample dispatcher and mock handler stubs from
+  `proto/`.
+- **Low `.gitattributes` full-repo normalization** — operator item.
+
+### Refuted / withdrawn
+
+No finding was wholly refuted. Sub-claims corrected: (1) H1 test count is 118,
+not 94, and `flex-odbc-oauth-callback` no longer exists; (2) H6
+`flex-odbc-server` has 0 unsafe, the gap is `sdk/abi-tests` and `test-harness`;
+(3) M2 is already fixed in the agent frontmatter; (4) M10 is already fixed by
+#774; (5) H2's fallback must not use the merge-base; (6) M5 prefix denies are
+bypassable; (7) Low `.gitattributes` full-repo scope would touch 18 `.claude/`
+files.
+
+### Queue mapping
+
+- `11-ci-gate-parity` — H1, M6, M7, M3, M2 residual.
+- `11-baseline-trust-boundary` — M14.
+- `11-deferred-split` — H3 (deferred log and architect brief draft).
+- `11-rules-split` — H3 (rule split and `CLAUDE.md` shrink), M12.
+- `11-agent-loop-bounds` — M9 (script half) and the settings/hooks draft.
+- `11-merge-policy-codeowners` — C1 steps 2–3, M16.
+- `11-conformance-matrix-test-ids` — C1 step 4.
+- `11-fixture-freeze-guard` — H2.
+- `11-queue-selftest-ci` — H4.
+- `11-workspace-lint-guardrails` — H6 and G8-31 (E3).
+- `11-reviewer-tree-verification` — M15 (runner half).
+- `11-intake-batch-rule` — H5.
+- `11-abi-tests-split`, `11-mock-sidecar-split`,
+  `11-convert-descriptor-split`, `11-rs-line-budget` — H7.
+- `11-sample-followup-doc` — M13.
+- `11-low-docs-hygiene` — Low items.
+- Operator-applied: M1 (W5), M4, M5, M15 hooks, M9 hooks/maxTurns, M8
+  timeout rule, H3 rule-file edits, `queue-runner.ps1` split, full-repo
+  `.gitattributes` normalization.
+- Not queued: M10, C1 step 1, M8 nextest, M13 codegen, `deny.toml` bans (S5),
+  pre-commit hook.
+
+Counts: **20 accepted** (some partial), **2 accepted by design**, **2 already
+tracked**, **2 already fixed**, **4 deferred**, **0 wholly refuted**, **7
+sub-claims corrected**.
