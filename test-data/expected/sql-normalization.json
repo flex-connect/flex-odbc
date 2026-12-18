@@ -86,6 +86,31 @@
         "name": "ansi_cp_acp_roundtrip_non_ascii",
         "input": "SELECT [café], 'naïve €' FROM t",
         "expected": "SELECT \"café\", 'naïve €' FROM t"
+      },
+      {
+        "name": "bracket_subscript_array_literal",
+        "input": "SELECT ARRAY[1,2] FROM t",
+        "expected": "SELECT ARRAY[1,2] FROM t"
+      },
+      {
+        "name": "bracket_subscript_index",
+        "input": "SELECT arr[1] FROM t",
+        "expected": "SELECT arr[1] FROM t"
+      },
+      {
+        "name": "bracket_subscript_string_key",
+        "input": "SELECT m['k'] FROM t",
+        "expected": "SELECT m['k'] FROM t"
+      },
+      {
+        "name": "bracket_subscript_nested",
+        "input": "SELECT ARRAY[arr[1]] FROM t",
+        "expected": "SELECT ARRAY[arr[1]] FROM t"
+      },
+      {
+        "name": "bracket_identifier_and_subscript",
+        "input": "SELECT [a], ARRAY[1,2] FROM [t]",
+        "expected": "SELECT \"a\", ARRAY[1,2] FROM \"t\""
       }
     ],
     "ansi_cases": [
@@ -614,6 +639,11 @@
         "name": "count_big_comment_before_open_paren_unchanged",
         "input": "SELECT COUNT_BIG /* c */ (*) FROM t",
         "expected": "SELECT COUNT_BIG /* c */ (*) FROM t"
+      },
+      {
+        "name": "top_bracket_and_subscript_compose",
+        "input": "SELECT TOP 3 [a], ARRAY[1,2] FROM [t]",
+        "expected": "SELECT \"a\", ARRAY[1,2] FROM \"t\" FETCH FIRST 3 ROWS ONLY"
       }
     ],
     "ansi_cases": [
@@ -802,6 +832,36 @@
         "name": "fn_getdate_escape_unwrapped",
         "input": "SELECT {fn GETDATE()}",
         "expected": "SELECT GETDATE()"
+      },
+      {
+        "name": "top_offset_fetch_passthrough",
+        "input": "SELECT TOP 5 a FROM t ORDER BY a OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY",
+        "expected": "SELECT TOP 5 a FROM t ORDER BY a OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY"
+      },
+      {
+        "name": "top_offset_passthrough",
+        "input": "SELECT TOP 5 a FROM t ORDER BY a OFFSET 10 ROWS",
+        "expected": "SELECT TOP 5 a FROM t ORDER BY a OFFSET 10 ROWS"
+      },
+      {
+        "name": "top_fetch_passthrough",
+        "input": "SELECT TOP 5 a FROM t FETCH FIRST 5 ROWS ONLY",
+        "expected": "SELECT TOP 5 a FROM t FETCH FIRST 5 ROWS ONLY"
+      },
+      {
+        "name": "top_limit_passthrough",
+        "input": "SELECT TOP 5 a FROM t LIMIT 10",
+        "expected": "SELECT TOP 5 a FROM t LIMIT 10"
+      },
+      {
+        "name": "top_second_top_passthrough",
+        "input": "SELECT TOP 5 a FROM t WHERE top = 1",
+        "expected": "SELECT TOP 5 a FROM t WHERE top = 1"
+      },
+      {
+        "name": "top_offset_inside_string_literal_rewritten",
+        "input": "SELECT TOP 5 a FROM t WHERE x = 'OFFSET'",
+        "expected": "SELECT a FROM t WHERE x = 'OFFSET' FETCH FIRST 5 ROWS ONLY"
       }
     ],
     "wide_cases": [
