@@ -137,8 +137,8 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
 Roles: scheduler (main session), `task-architect` (one queued task, launched
 as a fresh process, and started again for blocked-task recovery and PR
 follow-up), `queue-proposer`, `task-tester`, `task-coder`, `task-reviewer`,
-`task-triage` and `task-pr-watcher` (architect-dispatched leaves). Conflict
-repair is a `task-coder` delivery mode, not a separate role.
+`task-triage`, `task-pr-watcher`, and `adr-griller` (architect-dispatched
+leaves). Conflict repair is a `task-coder` delivery mode, not a separate role.
 Sequence and artifacts: `docs/roadmap.md` — read the section for the target
 phase.
 
@@ -226,10 +226,11 @@ prefix. The main session never implements: it proposes with
 (`/queue init|next|status|unblock`), relaying the result. The runner starts a
 fresh `claude -p` process per task with `--agent task-architect`, so
 the model context resets every task; that process is the task's architect and
-spawns only `task-tester`, `task-coder`, `task-reviewer`, `task-triage`, and
-`task-pr-watcher`. Depth stops there — `task-triage` and `task-pr-watcher` are
-leaves. The architect stops at `stage: reviewed`; the runner performs the
-mechanical push, PR, checks, and squash merge, and after PR submission starts
+spawns only `task-tester`, `task-coder`, `task-reviewer`, `task-triage`,
+`task-pr-watcher`, and (for an ADR task) `adr-griller`. Depth stops there —
+`task-triage`, `task-pr-watcher`, and `adr-griller` are leaves. The architect
+stops at `stage: reviewed`; the runner performs the mechanical push, PR,
+checks, and squash merge, and after PR submission starts
 the architect again with the PR number to direct follow-up. Every stage
 is checkpointed to the queue, a stale claim is reclaimed after
 `lease_minutes`, a task is killed after `task_timeout_minutes` (default 150),

@@ -61,11 +61,13 @@ exists to make the model's work checkable.
 
 ## 3. Who does what
 
-The project defines nineteen agents in `.claude/agents/`. Each has a narrow tool
+The project defines twenty agents in `.claude/agents/`. Each has a narrow tool
 surface and a written boundary. `task-architect` drives the whole task: it
 spawns the tester, coder, and reviewer, and is started again by the runner to
 recover a blocked task (where it may spawn `task-triage` or `task-coder`) or
-follow up a submitted PR (where it spawns `task-pr-watcher`).
+follow up a submitted PR (where it spawns `task-pr-watcher`). For an ADR task
+it also runs the ADR grill, spawning up to three read-only `adr-griller`
+children in parallel, one per lens.
 Conflict repair is a delivery mode of `task-coder`, not a separate role. The
 runner performs every push, PR, and merge, so no model ever delivers its own
 work.
@@ -81,6 +83,7 @@ work.
 | `task-triage` (architect-dispatched) | Diagnoses a blocked task with the runner's task record, timeline, git state, and failed-CI excerpt. For a delivery-stage block it may fix a mechanical/tooling failure itself and commit it (the runner validates the commit, tree, paths, and runs the gate), or return `repair` with a diagnosis for the architect. It is a leaf: never for driver, mock, or sample code. | Yes, delivery-stage mechanical/tooling fixes only |
 | `task-coder` (delivery repair) | Replays the reviewed commits onto `origin/main` while preserving every reviewed subject. When the task also has a known deterministic failure and a bounded CI excerpt, it adds one fix commit on top of the replay; the runner validates and gates it, then force-pushes. | Yes, replay plus one known-failure fix |
 | `task-pr-watcher` (architect-dispatched) | Polls a submitted PR read-only — check states, mergeability, conflicts — and reports a strict JSON state to the architect. It never edits, pushes, or merges. | No |
+| `adr-griller` (architect-dispatched) | One independent read-only reviewer in an ADR grill, assigned one lens (`reference`, `code-impact`, or `adversarial`). Returns numbered challenges with evidence, then concedes or defends in one counter-round. It never edits, commits, pushes, or merges. | No |
 | `architecture-cartographer` / `architecture-evaluator` | Periodic architecture audit: inventory the code, evaluate anti-patterns, reconcile into one tracked findings file. | No |
 | `security-cartographer` / `security-evaluator` | Periodic security audit: re-review every dismissed CodeQL alert against the policy and the code, check `docs/security-review.md` against the implementation and tests in both directions, and reconcile into `docs/security/agreed-findings.md`. Read-only for source and policy. | No |
 | `workflow-cartographer` / `workflow-evaluator` | Periodic workflow audit: map every documented role, boundary, invariant, rule, stage, status, and log mapping to code and a self-test, find drift in both directions between this guide and the queue code, and reconcile into the cumulative ledger `docs/workflow/agreed-findings.md`. Read-only for source, tests, specs, baselines, configuration, and queue state. | No |
@@ -94,9 +97,10 @@ Two conventions make the cast work:
   repository, not a long conversation. This is deliberate: a new context cannot
   be anchored on a previous task's assumption.
 - **No grand-subagents.** The task architect spawns only the tester, coder,
-  reviewer, triage, and PR watcher. Depth stops there: `task-triage` and
-  `task-pr-watcher` are leaves. Fan-out beyond that is reserved for read-only
-  review or genuinely independent functions on separate worktrees.
+  reviewer, triage, PR watcher, and (for an ADR task) the ADR grillers. Depth
+  stops there: `task-triage`, `task-pr-watcher`, and `adr-griller` are leaves.
+  Fan-out beyond that is reserved for read-only review or genuinely
+  independent functions on separate worktrees.
 
 ### 3.1 Model presets
 
@@ -113,7 +117,7 @@ aliases in the user-scope `settings.json`:
 |---|---|---|---|
 | `haiku` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-quick` | the six `*-cartographer` agents, `task-pr-watcher`, `queue-planner` |
 | `sonnet` | `ANTHROPIC_DEFAULT_SONNET_MODEL` | `deepseek-standard` | `task-tester`, `task-coder`, `task-triage` |
-| `opus` | `ANTHROPIC_DEFAULT_OPUS_MODEL` | `deepseek-max` | `task-architect`, `task-reviewer`, the six `*-evaluator` agents, reconciliation |
+| `opus` | `ANTHROPIC_DEFAULT_OPUS_MODEL` | `deepseek-max` | `task-architect`, `task-reviewer`, `adr-griller`, the six `*-evaluator` agents, reconciliation |
 
 Each agent's `model:` frontmatter names the alias, not the preset id, so the
 mapping stays in the operator's user settings and the repository carries no
@@ -205,10 +209,11 @@ the architect to apply a minimal repair), the brief wins.
 |---|---|---|---|---|---|
 | Human operator | Anything, including `.claude/**`, settings, and policy | Anything | Yes | All `queue-control` commands | Nothing except changing a documented invariant without an ADR |
 | Runner | No code edits | `git`, `gh`, the gate, the test tiers | **Yes — the only actor** | **Yes — the only actor** | Editing task code or bypassing the gate |
-| `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`task-triage`/`task-pr-watcher` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**`; direct repair outside `scripts/`, `docs/`, and configuration (`sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`) |
+| `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`task-triage`/`task-pr-watcher`, and (for an ADR task) `adr-griller` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**`; direct repair outside `scripts/`, `docs/`, and configuration (`sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`) |
 | `task-triage` | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `scripts/` outside the task's declared `touches`, and driver, mock, or sample code (mechanical/tooling diagnosis only) |
 | `task-coder` (delivery repair) | Replay commits; at most one fix commit on top | Cherry-pick, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
 | `task-pr-watcher` | Nothing (read-only) | `gh pr view`/`checks`/`diff` | No | No | Any write, push, PR, or merge |
+| `adr-griller` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write, commit, push, PR, or merge |
 | `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
 | `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
 | `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write |
@@ -303,6 +308,34 @@ the frozen spec or ADR — is not an escalation: the architect resumes the teste
 for a spec revision, or commits a documentation-only correction itself with the
 reason recorded. `architect-blocked` is reserved for a genuine owner decision
 (an ADR sign-off, an unresolved trade-off, a spec/reference conflict).
+
+### 5.2 Decision records (ADRs)
+
+An ADR is `docs/adr/NNNN-<slug>.md` with the next free number. Its header
+carries `Status`, `Date`, `Deciders`, `Related`, `Amends` (or `Supersedes`),
+`Wire impact`, and a `Grill:` line. The owner is the only one who moves
+`Status` from `Proposed` to `Accepted`. The full rule is
+`.claude/rules/adr-process.md`.
+
+A high-impact ADR — wire protocol, public SDK or ABI surface, a guarded
+invariant, security, a cross-cutting refactor, a dependency or transport, or
+an amendment to an accepted decision — is grilled before it is accepted. The
+architect runs `.claude/skills/adr-grill/SKILL.md`: draft the ADR, spawn three
+read-only `adr-griller` agents in parallel with distinct lenses (`reference`,
+`code-impact`, `adversarial`), answer every challenge, run one counter-round,
+resolve each challenge as `resolved`, `partial`, or `open`, amend the ADR, and
+write `docs/adr/NNNN-<slug>-grill-notes.md` (or a group file
+`NNNN-MMMM-grill-notes.md` in `docs/adr/`) following the format of
+`docs/adr/0015-0017-grill-notes.md`. A small ADR records
+`Grill: not required — <reason>` and runs no reviewers.
+
+The grill is advice, not approval: an `open` challenge states the owner
+question and is reported to the owner. `scripts/check-adr-grill.ps1` enforces
+the artifact — a new ADR must carry a `Grill:` line, a required grill must
+have notes whose `## Method` names at least two lenses and whose challenge
+table gives every row a valid resolution, and an `open` row must state the
+question. The gate and the `Docs checks` CI job run it; pre-flow ADRs are
+grandfathered.
 
 ## 6. The queue is the memory
 
@@ -589,6 +622,7 @@ Run these before merging a workflow change; all must exit 0.
 .\scripts\queue-runner.ps1 -SelfTestLaneWorktree
 .\scripts\queue-runner.ps1 -SelfTestGracefulStop
 .\scripts\queue-control.ps1 -SelfTest
+.\scripts\check-adr-grill.ps1 -SelfTest
 .\scripts\gate.ps1 -Base origin/main
 ```
 
@@ -609,6 +643,7 @@ Run these before merging a workflow change; all must exit 0.
 | Workflow audit (docs to code and code to docs) | the functions in the rows above, plus `Format-LogLine`, `Get-EventLogFields`, `Get-ArchitectBlockReason`, `Add-QueueTaskRecord`, `Get-SafeTaskLogId` | `-SelfTestTooling`, `-SelfTestTriage`, `-SelfTestRepair`, `-SelfTestCheckWait`, `queue-control.ps1 -SelfTest`, `check-audit-deliverable.ps1 -Prefix W -SelfTest` | `docs/workflow/agreed-findings.md`, `docs/queue-lanes.md`, `docs/queue-progress.md`, this guide |
 | Performance audit (hot paths, benchmark protocol, and the cumulative ledger) | `tools/perf`, `scripts/perf.ps1`, `scripts/audit.ps1 -Kind performance` | `cargo test -p flex-odbc-perf`, `check-audit-deliverable.ps1 -Prefix P -SelfTest` | `docs/performance/agreed-findings.md`, `DEVELOPMENT.md` performance benchmark section, ADR 0016 |
 | Memory audit (ownership, release paths, bounds, high-water) | `scripts/audit.ps1 -Kind memory`, `.claude/skills/memory-audit`, `memory-cartographer`, `memory-evaluator` | `check-audit-deliverable.ps1 -Prefix M -SelfTest`, `audit.ps1 -Kind memory -WhatIf` | `docs/memory/agreed-findings.md`, `docs/agent-changes/memory-audit-tool.md`, `docs/memory/memory-map.md` (ignored snapshot) |
+| ADR grill (draft, three lenses, one counter-round, notes) | `.claude/skills/adr-grill/SKILL.md`, `.claude/agents/adr-griller.md`, `.claude/rules/adr-process.md`, `scripts/check-adr-grill.ps1` | `check-adr-grill.ps1 -SelfTest` | `docs/adr/0015-0017-grill-notes.md`, this guide section 5.2 |
 
 ### 10.4 Change checklist
 
@@ -618,6 +653,8 @@ Run these before merging a workflow change; all must exit 0.
 - [ ] Update `docs/queue-lanes.md`, `docs/queue-progress.md`, the agent file
       and runner brief if a role's write scope changed, and this guide's
       diagram or boundary table.
+- [ ] A new ADR carries a `Grill:` line; a required grill has its notes and
+      passes `check-adr-grill.ps1`.
 - [ ] Run every self-test in 10.2 and `gate.ps1 -Base origin/main`.
 - [ ] Open a PR; do not push to `main`.
 - [ ] After merging, restart the lane shells so they load the new script.
@@ -636,6 +673,8 @@ Treat any of these as a bug, not a workaround opportunity:
 - `task-triage`, `task-pr-watcher`, or the coder's delivery repair gains
   `git push`, a mutating `gh pr` command, or queue-control;
 - a child's claimed gate is accepted without the runner running it;
+- an ADR with `Grill: required` has no grill notes, or an `open` challenge
+  states no owner question;
 - an agent file and the runner brief disagree on a role's write scope; fix
   both in the same change.
 
