@@ -374,14 +374,15 @@ and never dismisses or un-dismisses a CodeQL alert.
 - **Evidence.** `TOKEN_FIRST + byte % 94` (`sdk/src/launcher.rs:63-64,84-88`) is
   a real bias (256 mod 94 = 68) and `token_bytes` is never wiped;
   `InvalidLaunchArgs`/`InvalidLaunchPath` render the full registry text
-  (`sdk/src/error.rs:49,57`); the helper receives the callback URI with
-  `code`/`state` on argv (`crates/flex-odbc-oauth-callback/src/main.rs:18-28`).
+  (`sdk/src/error.rs:49,57`). The custom-scheme callback helper that received
+  the callback URI with `code`/`state` on argv
+  (`crates/flex-odbc-oauth-callback/src/main.rs:18-28`) was removed by
+  `8-remove-oauth-custom-scheme` (owner decision 2026-12-17).
 - **Correction.** Entropy is ~209 bits, so the bias is not a practical break.
-  Argv is the OS scheme-handler contract and PKCE bounds it, so it is a
-  documented limitation, not a code fix.
+  The helper argv finding no longer applies: the helper is removed.
 - **Disposition.** `10-secrets-auth` Part 5: rejection sampling or base64url,
-  `token_bytes.zeroize()`, echo only the reason or redact `=`-values; record
-  argv as accepted.
+  `token_bytes.zeroize()`, echo only the reason or redact `=`-values. The
+  helper argv item is superseded by `8-remove-oauth-custom-scheme`.
 
 ### G6-8 — already-fixed / by-design — Info — constant-time length and `PWD` echo
 - **Evidence.** `constant_time_eq` folds every byte with one final test
@@ -510,36 +511,36 @@ and never dismisses or un-dismisses a CodeQL alert.
   `OFFSET`/`FETCH`/`LIMIT`/second `TOP`; golden.
 
 ### G6-19 — accepted-partial — Low — env-var seams compiled into release
-- **Evidence.** Four path-moving variables, not two: `FLEX_ODBC_ODBCINST_ROOT`
+- **Evidence.** Three path-moving variables, not two: `FLEX_ODBC_ODBCINST_ROOT`
   (`sdk/src/config.rs:35,275-283`), `FLEX_ODBC_OAUTH_CACHE_ROOT`
-  (`sdk/src/platform.rs:49,139-156`), `FLEX_ODBC_SCHEME_ROOT`
-  (`sdk/src/setup_engine/scheme.rs:26,54-59`), and `FLEX_ODBC_ODBCINI_ROOT`
-  (`sdk/src/setup_engine/registry.rs:23,92-95`).
+  (`sdk/src/platform.rs:49,139-156`), and `FLEX_ODBC_ODBCINI_ROOT`
+  (`sdk/src/setup_engine/registry.rs:23,92-95`). `FLEX_ODBC_SCHEME_ROOT` was
+  removed with the custom-scheme redirect removal
+  (`8-remove-oauth-custom-scheme`, owner decision 2026-12-17).
 - **Correction.** The code matches the documented deployment/test seam
-  (ADR 0007:141, ADR 0021:86, CLAUDE.md; ADR 0005:234 and ADR 0009:752 call the
-  other two test-only). The cache-swap detail is refuted: DPAPI user-scope blobs
+  (ADR 0007:141, ADR 0021:86, CLAUDE.md; ADR 0005:234 calls `ODBCINI_ROOT`
+  test-only). The cache-swap detail is refuted: DPAPI user-scope blobs
   cannot be decrypted by another user; only deletion/DoS is possible.
-- **Disposition.** No task (documented seam). Ledger note: `SCHEME_ROOT` and
-  `ODBCINI_ROOT` are broader than their ADRs; a future consistency change.
+- **Disposition.** No task (documented seam). Ledger note: `ODBCINI_ROOT` is
+  broader than its ADR; a future consistency change. `FLEX_ODBC_SCHEME_ROOT`
+  is removed with the custom-scheme redirect removal.
 
 ### G6-20 — accepted — Low–Medium — launch and pipe trust hardening
 - **Evidence.** `validate_launch_path` checks absolute/exists/is_file only
   (`sdk/src/config.rs:570-587`); the spawn path (`launcher.rs:666-704` →
   `platform.rs:1595-1621`) does no owner/DACL/signature check.
   `validate_launch_args` checks only for `{port}` (`config.rs:589-604`), so
-  `--bind 0.0.0.0:{port}` passes. The OAuth pipe passes null
-  `SECURITY_ATTRIBUTES` and omits `PIPE_REJECT_REMOTE_CLIENTS`/
-  `FILE_FLAG_FIRST_PIPE_INSTANCE` (`platform/oauth_pipe.rs:84-98`); the pipe
-  name is deterministic (`oauth/scheme.rs:31-38`).
+  `--bind 0.0.0.0:{port}` passes. The OAuth pipe
+  (`platform/oauth_pipe.rs:84-98`, `oauth/scheme.rs:31-38`) was removed by
+  `8-remove-oauth-custom-scheme` (owner decision 2026-12-17).
 - **Correction.** The review's "default DACL gives Everyone read" is false: the
   default admits the token user, SYSTEM, and Administrators, and a remote client
-  has no local PID. But ADR 0009 decision 12 (`:1136-1155`) requires an explicit
-  per-user DACL, so null is a real deviation. The deterministic name lets a
-  local user pre-create the pipe and abort consent; `FIRST_PIPE_INSTANCE` does
-  not fix that.
-- **Disposition.** `10-secrets-auth` Part 6: explicit SDDL DACL plus both flags;
-  spawn-time owner/DACL check rechecked on relaunch; reject a non-loopback
-  `--bind`; ADR/spec wording for SYSTEM/Administrators.
+  has no local PID. The OAuth pipe findings are superseded by
+  `8-remove-oauth-custom-scheme`; the launch-path findings remain.
+- **Disposition.** `10-secrets-auth` Part 6: spawn-time owner/DACL check
+  rechecked on relaunch; reject a non-loopback `--bind`. The OAuth pipe
+  DACL/flags and deterministic-name items are superseded by
+  `8-remove-oauth-custom-scheme`.
 
 ### G6-21 — by-design — Low — loopback listener first-connection-wins
 - **Evidence.** `serve_one` accepts one socket and drops the listener
@@ -581,6 +582,9 @@ claimed `10-call-lifetime` and `10-wire-evolution`, because the runner builds
 the PR body from the goal it read at claim time; an in-flight goal edit would
 claim unimplemented scope. Both pending tasks run after the claimed ones.
 | G6-8, G6-17, G6-19, G6-21 | No task (ledger only: fixed/by-design/documented seam) |
+
+The custom-scheme parts of G6-7, G6-19, and G6-20 are superseded by
+`8-remove-oauth-custom-scheme` (owner decision 2026-12-17).
 
 Counts: **10 accepted** (G6-2, 4, 6, 7, 10, 12, 13, 14, 18, 20), **7
 accepted-partial** (G6-1, 3, 5, 15, 16, 19, 22), **2 by-design** (G6-17, 21),

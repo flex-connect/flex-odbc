@@ -1633,6 +1633,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   the fail-closed behavior, and the `IM001`/`HY000`/`HY008`/`28000` mapping
   landed. The conformance job builds the callback helper before the harness
   tier runs.
+- Superseded (2026-12-17, task `8-remove-oauth-custom-scheme`): the owner
+  decision makes desktop loopback the only supported OAuth2 redirect.
+  Custom-scheme redirects, the per-user registration, the callback helper, and
+  the named pipe are removed; a custom-scheme `OAuth2RedirectUri` is `IM001`
+  for the authorization-code flow. ADR 0009 decision 12 is superseded and
+  removed.
 
 ### 2026-12-07 — Data-source authorization policy and audit are sidecar-owned — resolved (2026-12-11, task `7-grpc-authorization-policy`)
 - Found by: architect, while writing ADR 0009
@@ -2010,10 +2016,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   fixed by `c09e1d5`. The `build-test` and legacy sample contexts are retired
   by #304 and #346. No `checks-failed` event occurs after #357; the 13 merged
   first-run passes are #361-#370, #388, #389, and #393.
-- Expected: a fixes-only follow-up. The conformance callback helper is already
-  built by the conformance job and staged in the Build artifact; the current
-  gate exercises the DLL replay path that #246 missed; pending/no-rollup checks
-  keep waiting under the hard cap. Nothing in the historical categories
+- Expected: a fixes-only follow-up. The conformance callback helper was
+  removed by `8-remove-oauth-custom-scheme` (owner decision 2026-12-17); the
+  current gate exercises the DLL replay path that #246 missed; pending/no-rollup
+  checks keep waiting under the hard cap. Nothing in the historical categories
   reproduces on the current workflow.
 - Needed: no driver, wire, proto, CI-check, or baseline change. Keep the three
   sample jobs parallel and do not relax a required check. The follow-up was to

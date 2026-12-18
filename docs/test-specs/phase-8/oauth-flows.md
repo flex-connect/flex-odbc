@@ -47,7 +47,7 @@ connection-string/DSN attributes.
 | `OAuth2AuthorizationEndpoint` | conditional | authorization endpoint (https) |
 | `OAuth2TokenEndpoint` | conditional | token endpoint (https) |
 | `OAuth2Scope` | no | space-delimited scope string |
-| `OAuth2RedirectUri` | no | loopback redirect (default `http://127.0.0.1:<ephemeral>/callback`) or a private-use custom-scheme redirect (ADR 0009 decision 12) |
+| `OAuth2RedirectUri` | no | loopback redirect (default `http://127.0.0.1:<ephemeral>/callback`); `http` on a loopback host (`127.0.0.1`, `[::1]`, `localhost`), no query or fragment, path defaulting to `/callback`; a custom scheme is `IM001` for the authorization-code flow |
 | `OAuth2AccessToken` | no | literal pre-acquired access token (decision 2) |
 | `OAuth2RefreshToken` | no | literal pre-acquired refresh token (decision 2) |
 | `OAuth2HttpTimeoutMs` | no | HTTP deadline; default 30000 |
@@ -76,8 +76,8 @@ Presets supply only non-secret defaults:
   endpoint: HTTP Basic (default, RFC 6749 §2.3.1) or form
   `client_secret_post`. A public client sends only `client_id`.
 - An unknown preset or flow, a missing required key, a non-https endpoint
-  (including `OAuth2DiscoveryUrl`), a non-loopback redirect, or a timeout that
-  is not a positive integer is `IM001`.
+  (including `OAuth2DiscoveryUrl`), a non-loopback or custom-scheme redirect,
+  or a timeout that is not a positive integer is `IM001`.
 - `OAuth2DiscoveryUrl` is an explicit discovery point. When present it wins
   over `OAuth2Issuer`, and the host fetches exactly that URL instead of
   `<issuer>/.well-known/openid-configuration`. It is validated whenever
@@ -102,60 +102,16 @@ Presets supply only non-secret defaults:
   defaults to relative seconds.
 - There is no vendor preset catalog in v1.
 
-**Custom-scheme redirect (ADR 0009 decision 12).** The loopback default is
-unchanged; a custom scheme is opt-in through `OAuth2RedirectUri` alone, and
-there is no `OAuth2RedirectScheme` key.
-
-- The accepted form is the path-absolute private-use URI `scheme:/path`, for
-  example `myapp:/callback`. The scheme is
-  `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`, at least two ASCII characters,
-  case-insensitive, and normalized to lowercase; `http`, `https`, and `file`
-  are rejected. The path begins with `/`, has one or more non-empty segments,
-  is preserved exactly, and carries no authority, userinfo, port, query,
-  fragment, or non-ASCII character. The authority form `myapp://callback` is
-  `IM001`. The URI is at most 2048 bytes and the scheme at most 64 characters.
-- A custom-scheme redirect applies only to the authorization-code flow.
-  `client_credentials` and `device_code` ignore `OAuth2RedirectUri` as today.
-  The URI is validated whenever the authorization-code flow is selected;
-  `NOPROMPT` and `SQLConnect` still never prompt, so they validate it but never
-  run the callback path.
-- Registration is a per-user setup action: the setup UI writes
-  `HKCU\Software\Classes\<scheme>` (default `URL:<scheme>`, `URL Protocol` =
-  `""`, `shell\open\command` =
-  `"<driver dir>\flex-odbc-oauth-callback.exe" --scheme <scheme> "%1"`), never
-  `HKLM`/`HKCR`, and never elevates. A foreign key is never overwritten; setup
-  reports a conflict and the DSN cannot use that scheme. The helper is a small
-  workspace binary (`flex-odbc-oauth-callback.exe`) staged beside
-  `flex_odbc.dll`; it is not a sidecar and speaks no host protocol.
-- The configured URI is sent verbatim as `redirect_uri`; the scheme is
-  lowercased only for registration and the callback-channel identity, so the
-  authorization server's exact match sees the configured spelling.
-- Connect prechecks the `shell\open\command` value before launching the
-  browser; a missing or foreign registration is `IM001` with no browser
-  launch. Connect never writes the registry. The precheck runs only when the
-  interactive flow will actually launch the browser; under `NOPROMPT` or
-  `SQLConnect` the connect fails `28000` as today.
-- The callback is one-shot over a per-user named pipe
-  (`\\.\pipe\flex-odbc-oauth-<id>`, `<id>` a stable digest of the normalized
-  scheme) rather than a loopback listener. The helper forwards the browser's
-  invocation and keeps the URI in memory only; it never writes, logs, or
-  prints it. The host checks the pipe client is the registered helper image
-  (`GetNamedPipeClientProcessId` plus the image path), accepts exactly one
-  bounded message, validates the path and `state`, replies, closes and deletes
-  the pipe. A second callback is refused. The pipe id is deterministic per
-  scheme, so a second concurrent connect on the same scheme fails `HY000`;
-  connects on different schemes are independent. A same-user process is inside
-  the trust boundary; the DACL and the helper-image check, plus PKCE S256 and
-  the one-shot `state` check, are the defenses.
-- If another application owns or steals the scheme, the connect fails closed:
-  a foreign registration is `IM001` before launch, and a stolen callback
-  expires as `HY008`. Any callback that reaches the pipe is still subject to
-  the `state` check and the one-shot rule: a wrong or missing `state` or
-  `error=access_denied` is `28000`, and a callback with neither `code` nor
-  `error` is `HY000`.
-- Tests use a test-only `FLEX_ODBC_SCHEME_ROOT` override naming a
-  `HKCU`-relative root for scheme registration (default
-  `Software\Classes`); production never sets it.
+**Loopback redirect (ADR 0009 decision 7).** Desktop loopback is the only
+supported OAuth2 redirect (owner decision 2026-12-17). `OAuth2RedirectUri`
+accepts only `http` on a loopback host (`127.0.0.1`, `[::1]`, or `localhost`),
+with no query or fragment and a path defaulting to `/callback`. A non-loopback
+host, an `https` URI, a query or fragment, or a custom scheme (for example
+`myapp:/callback` or `myapp://callback`) is `IM001` for the authorization-code
+flow. `client_credentials` and `device_code` ignore `OAuth2RedirectUri` as
+today. The URI is validated whenever the authorization-code flow is selected;
+`NOPROMPT` and `SQLConnect` still never prompt, so they validate it but never
+run the callback path.
 
 **Enterprise HTTP keys (ADR 0009 §5-§6).**
 
@@ -329,23 +285,14 @@ there is no `OAuth2RedirectScheme` key.
   unchanged.
 - A loopback redirect URI must be `http` on a loopback host (`127.0.0.1`,
   `[::1]`, or `localhost`), have no query or fragment, and default its path to
-  `/callback`; a non-loopback or `https` redirect is `IM001`.
-- A custom-scheme redirect (`scheme:/path`) uses the one-shot named-pipe
-  callback described in §1 instead of the loopback listener. The host
-  prechecks the per-user registration before launching the browser; the helper
-  forwards exactly one callback; the host validates the path and `state` and
-  serves it once. A second callback is refused. A foreign registration is
-  `IM001` before launch; a stolen callback expires as `HY008`; a wrong or
-  missing `state` or `error=access_denied` is `28000`; a callback with neither
-  `code` nor `error` is `HY000`.
+  `/callback`; a non-loopback, `https`, or custom-scheme redirect is `IM001`.
+  Desktop loopback is the only supported OAuth2 redirect (owner decision
+  2026-12-17).
 - The consent wait is bounded by `OAuth2InteractiveTimeoutMs`. A timeout or a
-  local cancellation is `SQL_ERROR`/`HY008`; a failure to launch the browser or
-  create the custom-scheme callback channel is `SQL_ERROR`/`HY000`. A helper
-  that cannot forward is not directly observable and surfaces as the consent
-  timeout (`HY008`).
+  local cancellation is `SQL_ERROR`/`HY008`; a failure to launch the browser is
+  `SQL_ERROR`/`HY000`.
 - The browser launch is a `BrowserLauncher` seam so tests drive the callback
-  without a real browser; for the custom-scheme path the test seam invokes the
-  callback helper (or writes to the named pipe) with a synthetic URI.
+  without a real browser.
 
 ### 6. Connect integration and auth-config merge (ADR 0009 §4, §7)
 
@@ -380,7 +327,7 @@ families.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, a removed credential key naming the replacement, a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint (including a non-https `OAuth2DiscoveryUrl` or sidecar `discovery_url`), non-loopback redirect, an invalid custom-scheme redirect URI, a custom scheme not registered for the current user or registered to another application, issuer mismatch, invalid timeout, invalid `OAuth2Proxy`, an `https://` proxy, an invalid `token_response_fields` name (over-length, control character, duplicate, or reserved `error`), or an unknown expiry mode | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, a removed credential key naming the replacement, a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint (including a non-https `OAuth2DiscoveryUrl` or sidecar `discovery_url`), non-loopback or custom-scheme redirect, issuer mismatch, invalid timeout, invalid `OAuth2Proxy`, an `https://` proxy, an invalid `token_response_fields` name (over-length, control character, duplicate, or reserved `error`), or an unknown expiry mode | `IM001` |
 | Inferred OAuth2 family with no `supports_auth_material` | `IM001` |
 | Sidecar rejects the OAuth2 material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -389,8 +336,8 @@ families.
 | OAuth2 `access_denied`, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
 | OAuth2 token/discovery endpoint network or TLS failure, including a certificate that does not chain to the system store, a proxy DNS/TCP failure, and a proxy 407 or refused CONNECT | `08001` |
 | Malformed OAuth2 HTTP or JSON response, a missing/non-https required endpoint in the fetched discovery document, or a missing/non-Bearer token type | `HY000` |
-| Malformed authorization-code callback request (neither `code` nor `error`, an empty message, or an oversized message), or a custom-scheme callback channel that cannot be created | `HY000` |
-| Interactive consent timeout or local cancellation, including a custom-scheme callback consumed by another application or a helper that cannot forward | `HY008` |
+| Malformed authorization-code callback request (neither `code` nor `error`, an empty message, or an oversized message) | `HY000` |
+| Interactive consent timeout or local cancellation | `HY008` |
 | Browser launch failure | `HY000` |
 | Token rejected by the data source after connect | `28000` on that call |
 
@@ -484,7 +431,7 @@ Configuration (`sdk/src/oauth/config.rs`):
 | `unknown_preset_or_flow_is_im001` | An unknown value is a configuration defect. |
 | `endpoints_must_be_https` | An `http` endpoint is `IM001`. |
 | `endpoint_userinfo_or_fragment_is_im001` | A userinfo or fragment component is a host configuration defect; a query component is preserved. |
-| `redirect_must_be_http_loopback_without_query_or_fragment` | `https`, a non-loopback host, a query, or a fragment is `IM001`; `127.0.0.1`, `[::1]`, and `localhost` are accepted. |
+| `redirect_must_be_http_loopback_without_query_or_fragment` | `https`, a non-loopback host, a query, a fragment, or a malformed/non-loopback form (`myapp:/callback`, `myapp://callback`, `http:/cb`, `https:/cb`, `file:/cb`, a one-character scheme, non-ASCII, or an over-length URI) is `IM001`; `127.0.0.1`, `[::1]`, and `localhost` are accepted. |
 | `redirect_defaults_to_ephemeral_loopback_callback` | Absent `OAuth2RedirectUri` is `http://127.0.0.1:<ephemeral>/callback`. |
 | `timeouts_must_be_positive_integers` | Zero, negative, or non-numeric is `IM001`; defaults are 30000 and 300000. |
 | `client_auth_defaults_to_basic_and_accepts_post` | Absent is Basic; `post` is accepted; any other value is `IM001`. |
@@ -498,11 +445,8 @@ Configuration (`sdk/src/oauth/config.rs`):
 | `unknown_proxy_value_is_im001` | Any other value is a host configuration defect. |
 | `proxy_is_validated_without_an_http_request` | With a pre-acquired access token, a bad proxy value is still `IM001`. |
 | `proxy_does_not_change_the_cache_partition_key` | The key is identical with and without the proxy. |
-| `custom_scheme_redirect_accepts_path_absolute_private_scheme` | `myapp:/callback`, `com.example.app:/oauth2redirect`, and `my-app+1:/cb` are accepted; the scheme is normalized to lowercase and the path is preserved exactly. |
-| `custom_scheme_redirect_rejects_authority_reserved_and_malformed_forms` | `myapp://callback`, a query or fragment, `http:/cb`, `https:/cb`, `file:/cb`, a one-character scheme, non-ASCII, and an over-length URI are `IM001`. |
-| `custom_scheme_redirect_requires_a_matching_per_user_registration` | A missing `HKCU\Software\Classes\<scheme>` key, a foreign `shell\open\command`, or an unreadable key is `IM001` before any browser launch; the driver's helper command is accepted. |
-| `loopback_default_and_grammar_are_unchanged_with_custom_schemes` | Absent is the ephemeral loopback; loopback URIs still validate; `https` and non-loopback hosts remain `IM001`. |
-| `custom_scheme_is_ignored_for_client_credentials_and_device_code` | Those flows make no redirect request and do not reject a custom-scheme `OAuth2RedirectUri`. |
+| `loopback_default_and_grammar_are_unchanged` | Absent is the ephemeral loopback; loopback URIs still validate; `https`, non-loopback hosts, and custom schemes remain `IM001`. |
+| `redirect_uri_is_ignored_for_client_credentials_and_device_code` | Those flows make no redirect request and do not reject a non-loopback `OAuth2RedirectUri`. |
 
 Discovery (`sdk/src/oauth/discovery.rs`):
 
@@ -581,22 +525,6 @@ Interactive (`sdk/src/oauth/interactive.rs`):
 | `interactive_timeout_is_hy008` | No callback before `OAuth2InteractiveTimeoutMs` is `HY008`. |
 | `browser_launch_failure_is_hy000` | A failing launcher is `HY000`. |
 | `consent_returns_a_minimal_html_page_and_closes` | A successful callback returns a minimal HTML page and closes. |
-| `custom_scheme_callback_serves_one_pipe_request_and_validates_state` | A correct `state` is accepted once; the pipe is closed and deleted after the reply. |
-| `custom_scheme_callback_state_mismatch_is_28000` | A wrong or missing `state` is rejected. |
-| `custom_scheme_callback_malformed_request_is_hy000` | A callback with neither `code` nor `error`, an empty message, or an oversized message is `HY000`. |
-| `custom_scheme_callback_access_denied_is_28000` | A callback with `error=access_denied` is `28000`, not `HY000`. |
-| `custom_scheme_callback_timeout_is_hy008` | No callback before the consent timeout, including when another application consumes it or the helper cannot forward, is `HY008`. |
-| `custom_scheme_second_callback_is_refused` | A second connection after the first callback is refused. |
-| `custom_scheme_callback_channel_busy_is_hy000` | A second concurrent connect on the same scheme cannot create the pipe and is `HY000`. |
-
-Setup registration (`sdk/src/setup/**`):
-
-| Test | Contract |
-|---|---|
-| `scheme_registration_writes_the_per_user_url_protocol_key` | Under the `FLEX_ODBC_SCHEME_ROOT` test root, the write creates `HKCU\Software\Classes\<scheme>` with `URL:<scheme>`, `URL Protocol` = `""`, and the helper `shell\open\command`; the root is `CurrentUser`, never `LocalMachine`. |
-| `scheme_registration_is_idempotent` | A second write with the same command succeeds and leaves one key. |
-| `scheme_registration_does_not_overwrite_a_foreign_command` | A pre-existing different `shell\open\command` is left unchanged and the setup reports a conflict. |
-| `scheme_registration_removes_only_the_drivers_key` | Removal deletes a matching helper command and refuses to delete a foreign one. |
 
 Transport policy (`sdk/src/oauth/http.rs`):
 
@@ -655,12 +583,8 @@ Transport policy (`sdk/src/oauth/http.rs`):
 | `sidecar_token_response_field_names_drive_the_connect` | Mock `auth-both` sets `MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_ACCESS_TOKEN`, `_TOKEN_TYPE`, `_EXPIRES_IN`, `_REFRESH_TOKEN`, `_SCOPE`, and `_EXPIRY_MODE` (`relative_seconds` default or `absolute_unix_seconds`); the scripted token fixture emits the renamed keys (`TokenMode::RenamedFields`), and the connect parses that response and succeeds. |
 | `invalid_sidecar_token_response_field_map_is_im001_end_to_end` | Mock `auth-both` advertises a reserved, duplicate, over-length, or control-character name, or an unknown expiry mode, with a literal access token: `SQL_ERROR`/`IM001` on the DBC before any token request. |
 | `discovery_url_issuer_mismatch_is_im001_end_to_end` | A fetched document whose `issuer` differs from the supplied issuer is `SQL_ERROR`/`IM001` on the DBC. |
-| `custom_scheme_connect_completes_through_the_registered_handler` | A registered scheme plus a test launcher that invokes the callback helper with a valid URI completes the connect; the authorization request carries the exact custom-scheme `redirect_uri`. |
-| `custom_scheme_unregistered_or_foreign_is_im001_without_browser_launch` | A missing registration or another application's `shell\open\command` is `SQL_ERROR`/`IM001` on the DBC and the launcher is never called. |
-| `custom_scheme_state_mismatch_is_28000_end_to_end` | A forwarded callback with a wrong `state` is `SQL_ERROR`/`28000`. |
-| `custom_scheme_timeout_is_hy008_end_to_end` | No forwarded callback before the bound (including one consumed by another application) is `SQL_ERROR`/`HY008`. |
-| `custom_scheme_one_shot_rejects_a_second_callback` | A second forwarded callback after the first is refused and does not change the completed connect. |
-| `oauth_callback_helper_forwards_the_uri_and_prints_nothing` | The helper writes the callback request to the pipe and produces no stdout or stderr, including the authorization code. |
+| `custom_scheme_redirect_is_im001_for_authorization_code` | A custom-scheme `OAuth2RedirectUri` (`myapp:/callback`, `myapp://callback`) is `SQL_ERROR`/`IM001` at config validation with a pre-acquired token under `SQL_DRIVER_NOPROMPT` (no interactive consent), and also for the interactive authorization-code flow with no browser launch; loopback URIs still connect. |
+| `redirect_uri_is_ignored_for_client_credentials_and_device_code` | `client_credentials` and `device_code` ignore a non-loopback `OAuth2RedirectUri` and connect. |
 
 ### Real TLS and proxy (GH runner only; not in the default gate)
 
@@ -756,30 +680,14 @@ the mock sidecar and mock OIDC server:
   `Proxy-Authorization`; 407 is `08001`. Rationale: the task forbids adding
   proxy credentials in v1, and an unauthenticated proxy is the only mode that
   needs no secret-handling design.
-- **Custom schemes use the path-absolute form only.** `myapp:/callback` is
-  accepted and `myapp://callback` is `IM001`. Rationale: RFC 8252 §7.1
-  recommends the path-absolute form, and the authority form is interpreted
-  differently across platforms, which would break the authorization server's
-  exact redirect match.
-- **No `OAuth2RedirectScheme` key.** The scheme comes from
-  `OAuth2RedirectUri`. Rationale: one source of truth avoids a key that
-  disagrees with the URI and makes exact matching ambiguous.
-- **Registration is per-user and at setup, not at connect.** The setup UI
-  writes `HKCU\Software\Classes\<scheme>` and never elevates; connect only
-  prechecks it. Rationale: a connect must not mutate the machine or another
-  user's hive, and a system DSN must not require an elevated write at connect.
-- **A foreign scheme fails closed.** Setup never overwrites another
-  application's key, and connect rejects a missing or foreign registration
-  with `IM001` before launching the browser. Rationale: silently overwriting or
-  proceeding would send the authorization code to another application.
-- **The callback channel is a one-shot named pipe.** The helper forwards the
-  browser invocation to `\\.\pipe\flex-odbc-oauth-<id>` rather than a loopback
-  listener. Rationale: the custom-scheme path must not depend on a loopback
-  socket, and a one-shot per-user pipe preserves the state check and the
-  single-callback rule.
-- **The loopback default is unchanged.** Absent `OAuth2RedirectUri` is still
-  the ephemeral loopback. Rationale: the custom scheme is opt-in and must not
-  change existing DSN behavior.
+- **Loopback is the only supported OAuth2 redirect.** `OAuth2RedirectUri`
+  accepts only `http` on a loopback host (`127.0.0.1`, `[::1]`, `localhost`),
+  with no query or fragment and a path defaulting to `/callback`; a custom
+  scheme (`myapp:/callback`, `myapp://callback`) is `IM001` for the
+  authorization-code flow. Rationale: owner decision 2026-12-17; desktop
+  loopback is the only supported OAuth2 redirect, and custom-scheme redirects
+  are removed. `client_credentials` and `device_code` continue to ignore
+  `OAuth2RedirectUri`.
 
 ## Conflicts / pending (reference gaps)
 
