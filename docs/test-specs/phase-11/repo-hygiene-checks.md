@@ -19,12 +19,19 @@ and `[switch]$SelfTest`. `$ErrorActionPreference = 'Stop'`.
 1. **Expected baselines** — every file under `test-data/expected/**` (tracked
    plus untracked non-ignored files).
 2. **Raw-capture files** — any tracked or untracked non-ignored file anywhere
-   in the repository whose file name matches one of:
+   in the repository outside `tools/sqlserver-baseline/**` and `fuzz/corpus/**`
+   whose file name matches one of:
    - `SQL.LOG` or `*.SQL.LOG` (case-insensitive);
    - `*.dsn`, `*.udl`, `*.conn`, `*.connstr`, `*.connection`,
      `*.connectionstring`, `*.connection-string`;
-   - `dsn.<ext>`, `connection-string.<ext>`, `connectionstring.<ext>` for any
-     extension;
+   - `dsn.<ext>`, `connection-string.<ext>`, `connectionstring.<ext>` where
+     `<ext>` is **not** one of the source/doc extensions `.rs`, `.cs`, `.java`,
+     `.ps1`, `.psm1`, `.md`, `.json`, `.toml`, `.yml`, `.yaml`, `.xml`,
+     `.csproj`, `.sln`, `.proto`, `.lock`, `.sh`, `.bat`, `.cmd`, `.py`, `.js`,
+     `.ts`, `.mjs`, `.cjs`, `.html`, `.css`, `.sql`, `.gitignore`,
+     `.gitattributes`, `.editorconfig` (case-insensitive). So
+     `sdk/src/setup_engine/dsn.rs` is not a raw capture, while
+     `connection-string.txt`, `dsn.ini`, and `dsn.cfg` are;
    - `.env` or `.env.*`, excluding the templates `.env.example`, `.env.sample`,
      and `.env.template`.
 
@@ -39,7 +46,10 @@ and skip directories named `.git`, `target`, `.local`, `.worktrees`,
 The scan set deliberately excludes `tools/sqlserver-baseline/**` (the six
 `Password=|PWD=` hits in C# source are not flagged), `fuzz/corpus/**` (the
 tracked `fuzz/corpus/config/connection-string` corpus file is not a raw
-capture), and every other path.
+capture), and every other path. Raw-capture names are matched anywhere else in
+the repository, but the `dsn.<ext>`/`connection-string.<ext>`/
+`connectionstring.<ext>` form never matches a source or doc extension, so
+`sdk/src/setup_engine/dsn.rs` is not scanned.
 
 **Secret patterns.** Apply each pattern to every line of every scanned file.
 Pattern names are the only thing printed; the matched value is never printed.
@@ -84,6 +94,10 @@ one-line summary (`secret scan passed (N files)`).
 - tracked `foo.dsn` → `foo.dsn:1: raw-capture-file`;
 - tracked `.env` → `.env:1: raw-capture-file`;
 - tracked `connection-string.txt` → `connection-string.txt:1: raw-capture-file`;
+- tracked `dsn.ini` with `DSN=foo` → `dsn.ini:1: raw-capture-file` and
+  `dsn.ini:1: connection-string-keyword`;
+- tracked `sdk/src/setup_engine/dsn.rs` with `Password=secret` → exit 0 (a
+  source extension is not a raw capture);
 - ignored `SQL.LOG` (`.gitignore` contains `SQL.LOG`) → exit 0;
 - tracked `.env.example` → exit 0;
 - tracked `fuzz/corpus/config/connection-string` with
@@ -433,7 +447,8 @@ Run from the repository root in PowerShell 7:
 
 The reviewer also checks: `check-secrets.ps1` prints only `path:line:
 <pattern-name>` and never a matched value; the six `tools/sqlserver-baseline/`
-C# hits and `fuzz/corpus/config/connection-string` are not flagged; the C type
+C# hits, `fuzz/corpus/config/connection-string`, and
+`sdk/src/setup_engine/dsn.rs` are not flagged; the C type
 coverage table has all 41 rows and every supported row names an existing test
 ID; `check-rs-line-budget.ps1` warns on the six current files and fails only
 when an above-threshold file grows; `check-agent-docs.ps1` warns on
