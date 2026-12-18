@@ -1026,6 +1026,9 @@ cargo +nightly fuzz run config                                 # fuzz the ODBCIN
 .\scripts\build-sdk.ps1 -SelfTest                              # unprivileged self-test of the local TLS provisioning helpers
 .\scripts\cleanup-local.ps1 -WhatIf                            # preview leftover worktree/target cleanup; no destructive action
 .\scripts\cleanup-local.ps1 -Register                          # re-register from the primary main checkout, then clean up
+.\scripts\clean-targets.ps1 -WhatIf                            # preview stale cargo build-unit and incremental cleanup across worktrees
+.\scripts\clean-targets.ps1                                    # prune stale cargo build units and incremental caches
+.\scripts\clean-targets.ps1 -SelfTest                          # unprivileged selection self-test (no git, no deletion)
 .\scripts\test-dm.ps1                                          # DM lifecycle + query coverage against an already-provisioned DSN
 .\scripts\test-dm.ps1 -Persist                                 # one-time persistent provisioning for this worktree (elevated)
 .\scripts\test-dm.ps1 -RequireRun                              # non-elevated lane against the persistent registration
@@ -1073,6 +1076,18 @@ lane is live. `feat/*` branches are deleted
 only when named with `-PruneBranch`, confirmed merged, and checked out nowhere;
 `-WhatIf` previews every removal and branch delete and runs no build or registry
 write.
+
+`scripts/clean-targets.ps1` frees disk space in every worktree's `target`
+directory without touching queue state. Cargo's per-unit
+`build\<package>\<hash>` directories accumulate stale generations: every rebuild
+of the test harness leaves the previous generation of `.exe` and `.pdb` files
+behind. The script keeps the newest `-KeepGenerations` (default 1) directories
+per (package, unit key) and removes the rest, and removes
+`target\<profile>\incremental` unless `-KeepIncremental` is passed. `-Worktree`
+limits the run to named worktrees and `-WholeTarget` removes a whole target
+directory while always keeping `target\queue`. It refuses while a cargo or rustc process is running and skips a
+worktree whose target has a running executable; `-WhatIf` previews the totals
+and `-SelfTest` exercises the selection in a temporary directory.
 
 Cross-implementation conformance needs the sidecar artifacts built and their
 commands configured:

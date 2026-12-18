@@ -686,3 +686,23 @@ and a branch is deleted with `git branch -D` only after `gh` confirms a merged P
 Finally the script reports `Get-OdbcDriver`, `Get-OdbcDsn`, and the installed
 `Setup`/`SetupSchema` values, flagging any that do not point under the primary
 `target\release`.
+
+`scripts\clean-targets.ps1` frees disk space in the cargo target directories of
+every worktree. Cargo writes a new `target\<profile>\build\<package>\<hash>`
+directory when a unit's inputs change and leaves the old one behind; each
+integration test is its own unit, so every rebuild of the test harness leaves a
+generation of `.exe` and `.pdb` files. The script keeps the newest
+`-KeepGenerations` (default 1) directories per (package, unit key) and removes
+the rest, and removes `target\<profile>\incremental` unless `-KeepIncremental`
+is passed. It refuses while a cargo or rustc process is running and skips a
+worktree whose target has a running executable. `-Worktree` limits the run to
+named worktrees, `-WholeTarget` removes the whole target directory of the
+selected worktrees (always keeping `target\queue`), and `-SelfTest` exercises
+the selection logic in a temporary directory.
+
+```powershell
+.\scripts\clean-targets.ps1 -WhatIf                       # preview sizes and totals
+.\scripts\clean-targets.ps1                               # prune stale build units and incremental caches
+.\scripts\clean-targets.ps1 -KeepIncremental              # keep incremental caches
+.\scripts\clean-targets.ps1 -Worktree lane1 -WholeTarget  # drop lane1's whole target
+```
