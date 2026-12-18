@@ -4,7 +4,9 @@
 //! (ADR 0017 §7). [`mappings::normalize_units`] and [`mappings::normalize_ansi`]
 //! are the one entry point per width: they compose the [`engine`] scanner with
 //! the section 3 mappings, rewrite only the constructs they recognize, and pass
-//! everything else through byte for byte. There is no rejection path.
+//! everything else through code unit for code unit. The ANSI entry point
+//! decodes the active code page strictly and returns `None` on invalid input;
+//! the FFI maps that to `SQL_ERROR`/`22018`.
 
 pub mod engine;
 pub mod mappings;

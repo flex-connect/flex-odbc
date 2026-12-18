@@ -1451,6 +1451,71 @@ pub fn decode_ansi(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// Decode ANSI bytes strictly in the active code page.
+///
+/// Returns `None` when the bytes are not valid in the active code page. SQL
+/// statement text uses this strict decode so an invalid byte sequence is
+/// reported as `SQL_ERROR`/`22018` instead of being silently replaced.
+#[cfg(windows)]
+pub fn decode_ansi_strict(bytes: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Globalization::CP_ACP;
+
+    decode_code_page_strict(CP_ACP, bytes)
+}
+
+/// The code-page-parameterized strict decode behind [`decode_ansi_strict`].
+///
+/// Parameterized so a test can exercise the `MB_ERR_INVALID_CHARS` error path
+/// with a code page that has invalid bytes (CP1252 defines every byte).
+#[cfg(windows)]
+fn decode_code_page_strict(code_page: u32, bytes: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
+
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+
+    let length = i32::try_from(bytes.len()).ok()?;
+    // SAFETY: `bytes` is readable for `length` bytes and the output pointer is
+    // null with a zero-sized destination, which asks for the required length.
+    let needed = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if needed <= 0 {
+        return None;
+    }
+
+    let mut wide = vec![0u16; needed as usize];
+    // SAFETY: `wide` is writable for `wide.len()` UTF-16 units.
+    let written = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            length,
+            wide.as_mut_ptr(),
+            wide.len() as i32,
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    wide.truncate(written as usize);
+    String::from_utf16(&wide).ok()
+}
+
+#[cfg(not(windows))]
+pub fn decode_ansi_strict(bytes: &[u8]) -> Option<String> {
+    std::str::from_utf8(bytes).ok().map(str::to_owned)
+}
+
 /// Encode a Rust string for an ANSI ODBC output buffer.
 ///
 /// Characters that the active code page cannot represent become `?`, as ODBC
@@ -2557,6 +2622,28 @@ mod tests {
         }
         assert_eq!(decode_ansi(&[b'c', b'a', b'f', 0xE9]), "café");
         assert_eq!(encode_ansi("café"), vec![b'c', b'a', b'f', 0xE9]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn strict_decode_rejects_invalid_cp_acp() {
+        use windows_sys::Win32::Globalization::{CP_UTF8, GetACP};
+
+        // CP1252 defines every byte, so the error path is exercised through
+        // the code-page-parameterized core with UTF-8 and an invalid byte.
+        assert!(decode_code_page_strict(CP_UTF8, &[0xFF]).is_none());
+        assert_eq!(
+            decode_code_page_strict(CP_UTF8, "café".as_bytes()).as_deref(),
+            Some("café")
+        );
+
+        // SAFETY: GetACP has no preconditions.
+        if unsafe { GetACP() } == 1252 {
+            assert_eq!(
+                decode_ansi_strict(&[b'c', b'a', b'f', 0xE9]).as_deref(),
+                Some("café")
+            );
+        }
     }
 
     #[cfg(windows)]

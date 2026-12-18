@@ -36,7 +36,7 @@ use crate::odbc::result_set::{
 };
 use crate::odbc::sql_normalize::mappings;
 use crate::odbc::*;
-use crate::platform::{decode_ansi, encode_ansi};
+use crate::platform::encode_ansi;
 use prost::Message as _;
 
 use super::common::{
@@ -652,6 +652,31 @@ fn run_exec_direct(
     }
 }
 
+/// Post `SQL_ERROR`/`22018` for statement text that is not valid in the active
+/// code page or contains a lone surrogate.
+fn invalid_statement_encoding(diags: &crate::odbc::diag::DiagSink) -> SQLRETURN {
+    diags.set("22018", 0, "Invalid character value for cast specification");
+    SQL_ERROR
+}
+
+/// Normalize ANSI statement text, posting `22018` on invalid `CP_ACP` bytes.
+fn normalize_ansi_statement(
+    diags: &crate::odbc::diag::DiagSink,
+    bytes: &[u8],
+) -> Result<String, SQLRETURN> {
+    mappings::normalize_ansi(bytes).ok_or_else(|| invalid_statement_encoding(diags))
+}
+
+/// Normalize wide statement units and convert to a `String`, posting `22018`
+/// on a lone surrogate.
+fn normalize_wide_statement(
+    diags: &crate::odbc::diag::DiagSink,
+    units: &[u16],
+) -> Result<String, SQLRETURN> {
+    let normalized = mappings::normalize_units(units);
+    String::from_utf16(&normalized).map_err(|_| invalid_statement_encoding(diags))
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLExecDirect(
     statement_handle: SQLHSTMT,
@@ -702,10 +727,12 @@ pub unsafe extern "system" fn SQLExecDirect(
                 return SQL_ERROR;
             }
         };
-        // Normalize the validated CP_ACP bytes to ANSI before the wire.
-        // Normalization is unconditional and infallible (ADR 0017 §2, §7).
-        let normalized = mappings::normalize_ansi(&bytes);
-        let query = decode_ansi(&normalized);
+        // Decode the validated CP_ACP bytes strictly and normalize once before
+        // the wire (ADR 0017 §2, §7). Invalid input is `22018` with no request.
+        let query = match normalize_ansi_statement(&stmt.diags, &bytes) {
+            Ok(query) => query,
+            Err(return_code) => return return_code,
+        };
 
         exec_direct(&dbc, &stmt, stmt_id, query)
     })
@@ -768,10 +795,12 @@ pub unsafe extern "system" fn SQLExecDirectW(
                 return SQL_ERROR;
             }
         };
-        // Normalize the validated code units unconditionally before the lossy
-        // UTF-8 conversion (ADR 0017 §2, §7).
-        let normalized = mappings::normalize_units(&units);
-        let query = String::from_utf16_lossy(&normalized);
+        // Normalize the validated code units and convert strictly to UTF-8
+        // (ADR 0017 §2, §7). A lone surrogate is `22018` with no request.
+        let query = match normalize_wide_statement(&stmt.diags, &units) {
+            Ok(query) => query,
+            Err(return_code) => return return_code,
+        };
 
         exec_direct(&dbc, &stmt, stmt_id, query)
     })
@@ -929,10 +958,12 @@ pub unsafe extern "system" fn SQLPrepare(
             return SQL_ERROR;
         }
 
-        // Normalize the validated CP_ACP bytes to ANSI before the wire.
-        // Normalization is unconditional and infallible (ADR 0017 §2, §7).
-        let normalized = mappings::normalize_ansi(&bytes);
-        let query = decode_ansi(&normalized);
+        // Decode the validated CP_ACP bytes strictly and normalize once before
+        // the wire (ADR 0017 §2, §7). Invalid input is `22018` with no request.
+        let query = match normalize_ansi_statement(&stmt.diags, &bytes) {
+            Ok(query) => query,
+            Err(return_code) => return return_code,
+        };
 
         prepare(&dbc, &stmt, stmt_id, query)
     })
@@ -1008,10 +1039,12 @@ pub unsafe extern "system" fn SQLPrepareW(
             return SQL_ERROR;
         }
 
-        // Normalize the validated code units unconditionally before the lossy
-        // UTF-8 conversion (ADR 0017 §2, §7).
-        let normalized = mappings::normalize_units(&units);
-        let query = String::from_utf16_lossy(&normalized);
+        // Normalize the validated code units and convert strictly to UTF-8
+        // (ADR 0017 §2, §7). A lone surrogate is `22018` with no request.
+        let query = match normalize_wide_statement(&stmt.diags, &units) {
+            Ok(query) => query,
+            Err(return_code) => return return_code,
+        };
 
         prepare(&dbc, &stmt, stmt_id, query)
     })
@@ -10212,5 +10245,19 @@ mod tests {
         // The need-data state is still active; the registry free does not gate
         // it (the FFI `SQLFreeHandle` gate is tested in `allocation.rs`).
         free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn invalid_statement_encoding_posts_22018() {
+        let diags = crate::odbc::diag::DiagSink::new();
+        assert_eq!(invalid_statement_encoding(&diags), SQL_ERROR);
+        assert_eq!(diags.records()[0].state_str(), "22018");
+
+        let diags = crate::odbc::diag::DiagSink::new();
+        assert_eq!(
+            normalize_wide_statement(&diags, &[b'S' as u16, 0xD800]).unwrap_err(),
+            SQL_ERROR
+        );
+        assert_eq!(diags.records()[0].state_str(), "22018");
     }
 }

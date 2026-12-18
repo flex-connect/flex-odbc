@@ -75,7 +75,7 @@ pub(crate) fn scan_units(units: &[u16]) -> Vec<Token> {
                 let (end, terminated) = skip_quoted(units, start, DOUBLE_QUOTE);
                 (TokenKind::QuotedIdentifier, end, terminated)
             }
-            BRACKET_OPEN => {
+            BRACKET_OPEN if bracket_starts_identifier(units, index) => {
                 let (end, terminated) = skip_bracketed(units, start);
                 (TokenKind::BracketIdentifier, end, terminated)
             }
@@ -118,11 +118,55 @@ fn starts_with(units: &[u16], index: usize, needle: &[u16]) -> bool {
 /// Whether a preserved construct opens at `index`.
 fn starts_construct(units: &[u16], index: usize) -> bool {
     match units[index] {
-        SINGLE_QUOTE | DOUBLE_QUOTE | BRACKET_OPEN | PARAMETER_MARKER => true,
+        SINGLE_QUOTE | DOUBLE_QUOTE | PARAMETER_MARKER => true,
+        BRACKET_OPEN => bracket_starts_identifier(units, index),
         HYPHEN => starts_with(units, index, &[HYPHEN, HYPHEN]),
         SLASH => starts_with(units, index, &[SLASH, STAR]),
         _ => false,
     }
+}
+
+/// Whether a `[` at `index` starts a bracketed identifier rather than a
+/// subscript.
+///
+/// A delimited identifier can appear at start-of-input, after whitespace, or
+/// after one of the punctuation units that can precede an expression. After an
+/// identifier character, digit, `_`, `]`, `)`, quote, marker, `#`, or a
+/// non-ASCII unit, the `[` is a subscript and stays ordinary text.
+fn bracket_starts_identifier(units: &[u16], index: usize) -> bool {
+    if index == 0 {
+        return true;
+    }
+    let previous = units[index - 1];
+    if previous > u16::from(u8::MAX) {
+        return false;
+    }
+    matches!(
+        previous as u8,
+        b' ' | b'\t'
+            | b'\r'
+            | b'\n'
+            | b'('
+            | b','
+            | b'.'
+            | b';'
+            | b'+'
+            | b'-'
+            | b'*'
+            | b'/'
+            | b'%'
+            | b'='
+            | b'<'
+            | b'>'
+            | b'!'
+            | b'&'
+            | b'|'
+            | b'^'
+            | b'~'
+            | b'{'
+            | b'}'
+            | b':'
+    )
 }
 
 /// The index after a quoted construct opening at `start`, plus whether it
@@ -239,13 +283,12 @@ mod tests {
         output
     }
 
-    /// Decode `CP_ACP`, normalize the units, and re-encode `CP_ACP`.
-    fn normalize_ansi(bytes: &[u8]) -> Vec<u8> {
-        let text = crate::platform::decode_ansi(bytes);
+    /// Decode `CP_ACP` strictly and normalize the decoded units.
+    fn normalize_ansi(bytes: &[u8]) -> String {
+        let text = crate::platform::decode_ansi_strict(bytes).expect("valid CP_ACP");
         let units: Vec<u16> = text.encode_utf16().collect();
         let normalized = normalize_units(&units);
-        let text = String::from_utf16_lossy(&normalized);
-        crate::platform::encode_ansi(&text)
+        String::from_utf16(&normalized).expect("valid UTF-16")
     }
 
     /// Load the hand-authored engine golden (`test-data/expected/`).
@@ -260,8 +303,7 @@ mod tests {
     /// Round-trip a character string through `CP_ACP` like an ANSI entrypoint.
     fn ansi_roundtrip(input: &str) -> String {
         let bytes = crate::platform::encode_ansi(input);
-        let normalized = normalize_ansi(&bytes);
-        crate::platform::decode_ansi(&normalized)
+        normalize_ansi(&bytes)
     }
 
     fn string_cases<'a>(golden: &'a Value, group: &str) -> &'a [Value] {
@@ -327,6 +369,29 @@ mod tests {
             let input = case_units(case, "input_units");
             let expected = case_units(case, "expected_units");
             assert_eq!(normalize_units(&input), expected, "wide_cases/{name}");
+        }
+    }
+
+    #[test]
+    fn bracket_identifier_context_boundaries() {
+        let allowed = [
+            "", " ", "\t", "\r", "\n", "(", ",", ".", ";", "+", "-", "*", "/", "%", "=", "<", ">",
+            "!", "&", "|", "^", "~", "{", "}", ":",
+        ];
+        for prefix in allowed {
+            let input: Vec<u16> = format!("{prefix}[x]").encode_utf16().collect();
+            let expected: Vec<u16> = format!("{prefix}\"x\"").encode_utf16().collect();
+            assert_eq!(normalize_units(&input), expected, "prefix {prefix:?}");
+        }
+
+        let subscripts = ["a", "0", "_", "]", ")", "'", "\"", "?", "#", "é"];
+        for prefix in subscripts {
+            let input: Vec<u16> = format!("{prefix}[x]").encode_utf16().collect();
+            assert_eq!(
+                normalize_units(&input),
+                input,
+                "subscript prefix {prefix:?}"
+            );
         }
     }
 }
