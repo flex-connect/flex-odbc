@@ -118,12 +118,17 @@ project decisions and findings below.
    handler: the second waits for the first to complete or is refused with
    `ResourceExhausted`; it never reaches dispatch while the first is in flight.
 5. **Keepalive.** `ServerConfig::tcp_keepalive` (default
-   `DEFAULT_TCP_KEEPALIVE = 60 s`), `http2_keepalive_interval` (default
-   `DEFAULT_HTTP2_KEEPALIVE_INTERVAL = 30 s`), and `http2_keepalive_timeout`
-   (default `DEFAULT_HTTP2_KEEPALIVE_TIMEOUT = 10 s`) are applied to the tonic
-   `Server::builder()`; `Duration::ZERO` disables the corresponding setting.
-   No timing test is required; the reviewer verifies the builder calls. The
-   sidecar guide documents the defaults.
+   `DEFAULT_TCP_KEEPALIVE = 60 s`) is applied to each accepted TCP socket
+   because tonic discards its builder `tcp_keepalive` setting when serving a
+   custom incoming stream via `serve_with_incoming_shutdown`;
+   `http2_keepalive_interval` (default `DEFAULT_HTTP2_KEEPALIVE_INTERVAL = 30 s`)
+   and `http2_keepalive_timeout` (default
+   `DEFAULT_HTTP2_KEEPALIVE_TIMEOUT = 10 s`) are applied to the tonic
+   `Server::builder()`. `Duration::ZERO` disables `tcp_keepalive` and
+   `http2_keepalive_interval`; a zero `http2_keepalive_timeout` leaves tonic's
+   20-second default, which takes effect only while the interval is enabled
+   (tonic exposes no disable). No timing test is required; the reviewer verifies
+   the socket and builder calls. The sidecar guide documents the defaults.
 6. **Connected-session reaper.** `ServerConfig::connected_idle_timeout`
    (default `DEFAULT_CONNECTED_IDLE_TIMEOUT = 3600 s`; `Duration::ZERO`
    disables it) is a hard cap on a connected session's inactivity. `idle_watch`
@@ -417,7 +422,11 @@ final shape; if a name changes, the test changes with it.
   and HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` may queue or refuse; the pinned
   contract is that the second call never reaches the handler while the first is
   in flight.
-- Keepalive has no timing test; the reviewer verifies the tonic builder calls
-  and the sidecar guide documents the defaults.
+- Keepalive has no timing test; the reviewer verifies the accepted-socket TCP
+  keepalive and the tonic builder HTTP/2 calls, and the sidecar guide documents
+  the defaults. The original wording placed all three on the tonic builder;
+  review found tonic discards `tcp_keepalive` under
+  `serve_with_incoming_shutdown`, so requirement 5 was corrected to the
+  accepted-socket application and the tonic 20-second timeout default.
 - The TLS/config sharing requirement is verified by review, not by a timing or
   allocation test.
