@@ -1,21 +1,21 @@
 //! The generated `Sidecar` implementation: auth, cancel, and dispatch.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use flex_odbc_proto::grpc::sidecar_server::Sidecar;
 use flex_odbc_proto::tonic::codegen::async_trait;
 use flex_odbc_proto::tonic::metadata::MetadataMap;
 use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
 use flex_odbc_proto::{
-    AttributeResponse, CancelResponse, DescribeParamResponse, GetInfoResponse, OperationResponse,
-    OperationStatus, RefreshAuthResponse, Request, Response, request, response,
+    AttributeResponse, AuthConfigResponse, CancelResponse, DescribeParamResponse,
+    EnumerateResponse, GetInfoResponse, OperationResponse, OperationStatus, RefreshAuthResponse,
+    Request, Response, request, response,
 };
 
-use crate::AuthToken;
-use crate::authorization::{
-    AuthMethod, AuthorizationPolicy, format_audit_line, governed_operation, request_context,
-};
-use crate::session::{BeginCallError, CallOutcome, SessionSlot};
+use crate::authorization::{AuthMethod, format_audit_line, governed_operation, request_context};
+use crate::config::ServerConfig;
+use crate::session::{BeginCallError, CallOutcome, EnsureSessionError, SessionSlot};
 
 /// The protocol version the server answers with when it synthesizes a reply.
 const PROTOCOL_VERSION: u32 = 1;
@@ -26,34 +26,16 @@ const DENIED_MESSAGE: &str = "Request denied by the server authorization policy"
 /// One channel's generated service. The slot holds exactly one session.
 pub(crate) struct SidecarService {
     slot: Arc<SessionSlot>,
-    token: Option<AuthToken>,
-    method: AuthMethod,
-    principal: String,
-    policy: Option<Arc<dyn AuthorizationPolicy>>,
-    advertise_cancel: bool,
+    config: Arc<ServerConfig>,
 }
 
 impl SidecarService {
-    pub(crate) fn new(
-        slot: Arc<SessionSlot>,
-        token: Option<AuthToken>,
-        method: AuthMethod,
-        principal: String,
-        policy: Option<Arc<dyn AuthorizationPolicy>>,
-        advertise_cancel: bool,
-    ) -> Self {
-        Self {
-            slot,
-            token,
-            method,
-            principal,
-            policy,
-            advertise_cancel,
-        }
+    pub(crate) fn new(slot: Arc<SessionSlot>, config: Arc<ServerConfig>) -> Self {
+        Self { slot, config }
     }
 
     fn authorize(&self, metadata: &MetadataMap) -> Result<(), Status> {
-        let Some(expected) = &self.token else {
+        let Some(expected) = &self.config.token else {
             return Ok(());
         };
         match metadata
@@ -67,7 +49,33 @@ impl SidecarService {
         }
     }
 
+    fn method(&self) -> AuthMethod {
+        crate::authorization::auth_method(
+            self.config.token.is_some(),
+            self.config.tls.client_ca_pem.is_some(),
+        )
+    }
+
     async fn dispatch(&self, request: Request) -> Result<Response, Status> {
+        if request.protocol_version != PROTOCOL_VERSION {
+            return Err(Status::failed_precondition("unsupported protocol_version"));
+        }
+
+        match self.slot.ensure_session() {
+            Ok(()) => {}
+            Err(EnsureSessionError::Closed) => {
+                return Err(Status::failed_precondition("the sidecar session is closed"));
+            }
+            Err(EnsureSessionError::OverCap) => {
+                return Err(Status::resource_exhausted(
+                    "the server connection limit is reached",
+                ));
+            }
+            Err(EnsureSessionError::CreateFailed) => {
+                return Err(Status::internal("sidecar session creation failed"));
+            }
+        }
+
         if self.slot.is_closed() {
             return Err(Status::failed_precondition("the sidecar session is closed"));
         }
@@ -78,6 +86,11 @@ impl SidecarService {
 
         let request_id = request.request_id;
         let is_hello = matches!(request.body, Some(request::Body::Hello(_)));
+        if is_hello && !self.slot.begin_hello() {
+            return Err(Status::failed_precondition(
+                "a hello has already been handled on this channel",
+            ));
+        }
         // A handshake and the notification-only lifecycle frames are not data
         // requests (ADR 0002 decision 4), so they must not queue behind the
         // one-data-request rule; the handler mutex still serializes them.
@@ -92,8 +105,10 @@ impl SidecarService {
             )
         );
         let shape = reply_shape(&request);
-        if let (Some(operation), Some(policy)) = (governed_operation(&request), &self.policy) {
-            let context = request_context(self.method, &self.principal, operation, &request);
+        if let (Some(operation), Some(policy)) = (governed_operation(&request), &self.config.policy)
+        {
+            let context =
+                request_context(self.method(), &self.config.principal, operation, &request);
             let decision = crate::authorization::decide(policy.as_ref(), &context);
             eprintln!("{}", format_audit_line(&decision, &context));
             if !decision.is_allow() {
@@ -116,6 +131,11 @@ impl SidecarService {
                     "another data request is already in flight",
                 ));
             }
+            Err(BeginCallError::Closing) => {
+                return Err(Status::failed_precondition(
+                    "the sidecar session is closing",
+                ));
+            }
         };
         self.slot.touch();
 
@@ -133,6 +153,7 @@ impl SidecarService {
             let _ = result_tx.send(outcome);
         });
 
+        let deadline = (!self.config.call_timeout.is_zero()).then_some(self.config.call_timeout);
         // Prefer the handler's own reply when both are ready. Dropping the
         // signal sender on normal completion must not be read as a
         // cancellation (`CancelSignal::cancelled` stays pending on a dropped
@@ -140,32 +161,42 @@ impl SidecarService {
         // still running, so the result branch is pending.
         let outcome = tokio::select! {
             biased;
-            result = result_rx => Some(result),
-            _ = signal.cancelled() => None,
+            result = result_rx => WaitOutcome::Result(result),
+            _ = signal.cancelled() => WaitOutcome::Cancelled,
+            _ = wait_deadline(deadline) => WaitOutcome::Deadline,
         };
 
         self.slot.touch();
 
         match outcome {
-            None => Ok(error_response(
+            WaitOutcome::Deadline => {
+                self.slot.cancel(request_id);
+                Ok(error_response(
+                    request_id,
+                    shape,
+                    "HYT00",
+                    "the operation timed out",
+                ))
+            }
+            WaitOutcome::Cancelled => Ok(error_response(
                 request_id,
                 shape,
                 "HY008",
                 "the operation was cancelled",
             )),
-            Some(Ok(CallOutcome::Reply(reply))) => {
+            WaitOutcome::Result(Ok(CallOutcome::Reply(reply))) => {
                 let mut response = reply.response;
                 if is_hello {
                     if let Some(response::Body::Hello(hello)) = &mut response.body {
-                        hello.supports_cancel = self.advertise_cancel;
+                        hello.supports_cancel = self.config.advertise_cancel;
                     }
                 }
                 Ok(response)
             }
-            Some(Ok(CallOutcome::Closed)) => {
+            WaitOutcome::Result(Ok(CallOutcome::Closed)) => {
                 Err(Status::failed_precondition("the sidecar session is closed"))
             }
-            Some(Ok(CallOutcome::Panicked)) | Some(Err(_)) => {
+            WaitOutcome::Result(Ok(CallOutcome::Panicked)) | WaitOutcome::Result(Err(_)) => {
                 Err(Status::internal("sidecar handler panicked"))
             }
         }
@@ -204,6 +235,20 @@ impl Sidecar for SidecarService {
     }
 }
 
+/// How the service's wait for a dispatched call ended.
+enum WaitOutcome {
+    Result(Result<CallOutcome, tokio::sync::oneshot::error::RecvError>),
+    Cancelled,
+    Deadline,
+}
+
+async fn wait_deadline(deadline: Option<Duration>) {
+    match deadline {
+        Some(timeout) => tokio::time::sleep(timeout).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The reply family a call belongs to, used to shape a cancelled or denied
 /// reply.
 #[derive(Clone, Copy)]
@@ -212,7 +257,9 @@ enum ReplyShape {
     GetInfo,
     DescribeParam,
     Attribute,
+    AuthConfig,
     RefreshAuth,
+    Enumerate,
 }
 
 fn reply_shape(request: &Request) -> ReplyShape {
@@ -222,7 +269,9 @@ fn reply_shape(request: &Request) -> ReplyShape {
         Some(request::Body::SetAttribute(_)) | Some(request::Body::GetAttribute(_)) => {
             ReplyShape::Attribute
         }
+        Some(request::Body::AuthConfig(_)) => ReplyShape::AuthConfig,
         Some(request::Body::RefreshAuth(_)) => ReplyShape::RefreshAuth,
+        Some(request::Body::Enumerate(_)) => ReplyShape::Enumerate,
         _ => ReplyShape::Operation,
     }
 }
@@ -261,11 +310,24 @@ fn error_response(
             value: None,
             diagnostics: Vec::new(),
         }),
+        ReplyShape::AuthConfig => response::Body::AuthConfig(AuthConfigResponse {
+            success: false,
+            sql_state,
+            error_message,
+            ..AuthConfigResponse::default()
+        }),
         ReplyShape::RefreshAuth => response::Body::RefreshAuth(RefreshAuthResponse {
             success: false,
             sql_state,
             error_message,
             diagnostics: Vec::new(),
+        }),
+        ReplyShape::Enumerate => response::Body::Enumerate(EnumerateResponse {
+            supported: true,
+            success: false,
+            sql_state,
+            error_message,
+            ..EnumerateResponse::default()
         }),
         ReplyShape::Operation => response::Body::Operation(OperationResponse {
             success: false,
@@ -293,7 +355,32 @@ mod tests {
 
     use flex_odbc_proto::AllocConnectRequest;
 
+    use crate::config::TlsIdentity;
     use crate::session::{CancelToken, SessionHandler, SessionReply};
+
+    fn test_config() -> Arc<ServerConfig> {
+        Arc::new(ServerConfig {
+            bind: "127.0.0.1:0".parse().expect("loopback address"),
+            tls: TlsIdentity {
+                cert_pem: Vec::new(),
+                key_pem: Vec::new(),
+                client_ca_pem: None,
+            },
+            token: None,
+            idle_timeout: Duration::ZERO,
+            principal: "test".to_owned(),
+            policy: None,
+            advertise_cancel: false,
+            max_connections: 0,
+            max_concurrent_streams: 0,
+            concurrency_limit_per_connection: 0,
+            tcp_keepalive: Duration::ZERO,
+            http2_keepalive_interval: Duration::ZERO,
+            http2_keepalive_timeout: Duration::ZERO,
+            connected_idle_timeout: Duration::ZERO,
+            call_timeout: Duration::ZERO,
+        })
+    }
 
     /// A handler that reports when it starts and then blocks until released.
     struct GatedHandler {
@@ -378,14 +465,7 @@ mod tests {
             started: Some(started_tx),
             release: release_rx,
         })));
-        let service = SidecarService::new(
-            Arc::clone(&slot),
-            None,
-            AuthMethod::BearerToken,
-            "test".to_owned(),
-            None,
-            false,
-        );
+        let service = SidecarService::new(Arc::clone(&slot), test_config());
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()

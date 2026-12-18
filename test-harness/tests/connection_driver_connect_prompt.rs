@@ -1759,6 +1759,20 @@ fn connect_w_resolution_unchanged_by_driver_suppression() {
 fn oauth2_prompt_mode_launches_the_browser_once() {
     let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
     fixture.sidecar.set_mode("auth-both");
+    fixture.sidecar.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_AUTHORIZATION_ENDPOINT",
+        "https://prompt.invalid/authorize",
+    );
+    fixture.sidecar.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_ENDPOINT",
+        "https://prompt.invalid/token",
+    );
+    fixture
+        .sidecar
+        .set_env("MOCK_SIDECAR_AUTH_OAUTH2_CLIENT_ID", "prompt-client");
+    fixture
+        .sidecar
+        .set_env("MOCK_SIDECAR_AUTH_OAUTH2_HTTP_TIMEOUT_MS", "2000");
     let browser = install_scripted_browser(ScriptedBrowser::new());
     let _transport = install_scripted_transport(ScriptedTransport::new());
 
@@ -1766,10 +1780,7 @@ fn oauth2_prompt_mode_launches_the_browser_once() {
     let dbc = alloc_connect(env);
     install([submit(&[("Server", "db")])]);
     let mut out = [0u8; 4096];
-    let text = "OAuth2ClientId=prompt-client;\
-         OAuth2AuthorizationEndpoint=https://prompt.invalid/authorize;\
-         OAuth2TokenEndpoint=https://prompt.invalid/token;\
-         OAuth2HttpTimeoutMs=2000";
+    let text = "OAuth2ClientSecret=prompt-secret";
 
     let (return_code, _) = connect_ansi(dbc, window(1234), text, &mut out, SQL_DRIVER_PROMPT);
 

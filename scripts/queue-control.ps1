@@ -37,9 +37,9 @@ repeated earlier in the proposal; `update` and `remove` refuse an unknown id;
 
 .EXAMPLE
 .\scripts\queue-control.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned task-coder'
-.\scripts\queue-control.ps1 -AddTask .\target\queue\new-task.json
-.\scripts\queue-control.ps1 -ApplyProposal .\target\queue\proposals\20261212-101500.json
-.\scripts\queue-control.ps1 -ApplyProposal .\target\queue\proposals\20261212-101500.json -AddsOnly
+.\scripts\queue-control.ps1 -AddTask .\.local\queue\new-task.json
+.\scripts\queue-control.ps1 -ApplyProposal .\.local\queue\proposals\20261212-101500.json
+.\scripts\queue-control.ps1 -ApplyProposal .\.local\queue\proposals\20261212-101500.json -AddsOnly
 .\scripts\queue-control.ps1 -Block 5-sqlgetcursornamew -Reason 'waiting on a decision'
 .\scripts\queue-control.ps1 -Unblock 5-sqlgetcursornamew
 .\scripts\queue-control.ps1 -Done 5-sqlgetcursornamew
@@ -49,7 +49,7 @@ repeated earlier in the proposal; `update` and `remove` refuse an unknown id;
 #>
 [CmdletBinding()]
 param(
-    [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\queue\tasks.json'),
+    [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) '.local\queue\tasks.json'),
     [int]$QueueNumber = 0,
     [string]$AddTask,
     [string]$ApplyProposal,

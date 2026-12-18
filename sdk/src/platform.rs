@@ -11,10 +11,6 @@ use crate::error::PlatformError;
 #[cfg(windows)]
 pub(crate) mod winhttp;
 
-/// The Windows named-pipe transport for the OAuth2 custom-scheme callback.
-#[cfg(windows)]
-pub(crate) mod oauth_pipe;
-
 /// The protected OAuth2 token cache: a per-user DPAPI file store under
 /// `%LOCALAPPDATA%\flex-odbc\oauth2-token-cache\` (ADR 0009 decision 6).
 ///
@@ -702,8 +698,11 @@ pub(crate) mod token_store {
                 "OAuth2AccessToken={sentinel_access};OAuth2RefreshToken={sentinel_refresh}"
             ))
             .expect("connection string");
-            let config =
-                crate::oauth::config::OAuth2Config::parse(&connection).expect("OAuth2 config");
+            let config = crate::oauth::config::OAuth2Config::from_provider(
+                &flex_odbc_proto::OAuth2Provider::default(),
+                &connection,
+            )
+            .expect("OAuth2 config");
             let debug = format!("{config:?}");
             for sentinel in [sentinel_access, sentinel_refresh] {
                 assert!(

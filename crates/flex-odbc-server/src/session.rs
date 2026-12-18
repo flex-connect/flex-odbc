@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{Request, Response};
+use tokio::sync::Notify;
 
 /// The reply to one routed envelope. `close` marks a routed `free_env`.
 pub struct SessionReply {
@@ -79,11 +80,92 @@ pub(crate) enum CallOutcome {
 pub(crate) struct SessionSlot {
     handler: Mutex<Option<Box<dyn SessionHandler>>>,
     closed: AtomicBool,
-    in_flight: Mutex<HashMap<u64, InFlightCall>>,
+    in_flight: Mutex<InFlightState>,
     last_activity: Mutex<Instant>,
     /// The handler's connected-connection count, refreshed after every call so
     /// the idle watcher never locks the handler.
     connected: AtomicUsize,
+    /// Wakes the idle watcher when a call starts or finishes or the connected
+    /// count changes, so it sleeps until the relevant deadline instead of
+    /// polling.
+    activity: Notify,
+    /// Whether a hello has already been accepted on this channel.
+    hello_started: AtomicBool,
+    /// The listener-wide session launcher, when the session is created lazily
+    /// on the first authorized call.
+    launcher: Option<Arc<SessionLauncher>>,
+    /// Whether this slot holds a live-session slot in the launcher.
+    created: AtomicBool,
+}
+
+/// Why the channel's session could not be created.
+pub(crate) enum EnsureSessionError {
+    /// The channel is already closed.
+    Closed,
+    /// The listener's live-session cap is reached.
+    OverCap,
+    /// The application's session factory failed.
+    CreateFailed,
+}
+
+/// Creates sessions lazily for accepted channels and enforces the listener's
+/// live-session cap. Shared by every connection of one listener.
+pub(crate) struct SessionLauncher {
+    factory: Arc<dyn DynSessionFactory>,
+    live: Arc<AtomicUsize>,
+    max_connections: usize,
+}
+
+impl SessionLauncher {
+    pub(crate) fn new(
+        factory: Arc<dyn DynSessionFactory>,
+        live: Arc<AtomicUsize>,
+        max_connections: usize,
+    ) -> Self {
+        Self {
+            factory,
+            live,
+            max_connections,
+        }
+    }
+
+    pub(crate) fn live_count(&self) -> usize {
+        self.live.load(Ordering::SeqCst)
+    }
+
+    /// Reserve one live-session slot, or fail when the cap is reached. `0`
+    /// means unlimited.
+    fn reserve(&self) -> Result<(), ()> {
+        if self.max_connections == 0 {
+            self.live.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+        loop {
+            let current = self.live.load(Ordering::SeqCst);
+            if current >= self.max_connections {
+                return Err(());
+            }
+            if self
+                .live
+                .compare_exchange(current, current + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    fn release(&self) {
+        self.live.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The channel's in-flight calls and whether an idle close has claimed the
+/// slot. Both live under one lock so a call cannot start between the reaper's
+/// decision and its close signal.
+struct InFlightState {
+    calls: HashMap<u64, InFlightCall>,
+    closing: bool,
 }
 
 /// One dispatched call's cancellation handles: the async signal the service
@@ -105,16 +187,45 @@ pub(crate) enum BeginCallError {
     DuplicateId,
     /// A data request is already in flight; only one may run per session.
     Busy,
+    /// The idle reaper has claimed the channel for closing.
+    Closing,
 }
 
 impl SessionSlot {
+    #[cfg(test)]
     pub(crate) fn new(handler: Box<dyn SessionHandler>) -> Self {
         Self {
             handler: Mutex::new(Some(handler)),
             closed: AtomicBool::new(false),
-            in_flight: Mutex::new(HashMap::new()),
+            in_flight: Mutex::new(InFlightState {
+                calls: HashMap::new(),
+                closing: false,
+            }),
             last_activity: Mutex::new(Instant::now()),
             connected: AtomicUsize::new(0),
+            activity: Notify::new(),
+            hello_started: AtomicBool::new(false),
+            launcher: None,
+            created: AtomicBool::new(false),
+        }
+    }
+
+    /// A channel whose application session is created on its first authorized
+    /// call.
+    pub(crate) fn lazy(launcher: Arc<SessionLauncher>) -> Self {
+        Self {
+            handler: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            in_flight: Mutex::new(InFlightState {
+                calls: HashMap::new(),
+                closing: false,
+            }),
+            last_activity: Mutex::new(Instant::now()),
+            connected: AtomicUsize::new(0),
+            activity: Notify::new(),
+            hello_started: AtomicBool::new(false),
+            launcher: Some(launcher),
+            created: AtomicBool::new(false),
         }
     }
 
@@ -122,13 +233,98 @@ impl SessionSlot {
         self.closed.load(Ordering::Acquire)
     }
 
+    /// Whether the idle reaper has claimed the channel for closing.
+    fn is_closing(&self) -> bool {
+        lock(&self.in_flight).closing
+    }
+
+    /// Create the channel's application session on the first authorized call.
+    /// The live-session cap is checked before `create_session` runs.
+    pub(crate) fn ensure_session(&self) -> Result<(), EnsureSessionError> {
+        if self.is_closed() || self.is_closing() {
+            return Err(EnsureSessionError::Closed);
+        }
+        // Fast path: once the session exists, do not take the handler mutex.
+        // A call in flight holds it for the handler's whole duration, and a
+        // concurrent cancel or second request must reach the in-flight checks
+        // instead of blocking behind the running handler.
+        if self.created.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut guard = lock(&self.handler);
+        if guard.is_some() {
+            return Ok(());
+        }
+        if self.is_closed() || self.is_closing() {
+            return Err(EnsureSessionError::Closed);
+        }
+        let Some(launcher) = &self.launcher else {
+            return Err(EnsureSessionError::Closed);
+        };
+        launcher
+            .reserve()
+            .map_err(|()| EnsureSessionError::OverCap)?;
+        match launcher.factory.create_session() {
+            Ok(session) => {
+                if self.is_closed() {
+                    drop(guard);
+                    launcher.release();
+                    let mut session = session;
+                    session.close();
+                    return Err(EnsureSessionError::Closed);
+                }
+                *guard = Some(session);
+                self.created.store(true, Ordering::Release);
+                Ok(())
+            }
+            Err(error) => {
+                launcher.release();
+                eprintln!("flex-odbc-server: session creation failed: {error}");
+                Err(EnsureSessionError::CreateFailed)
+            }
+        }
+    }
+
+    /// Claim the channel's single hello slot. Returns `false` when a hello has
+    /// already been accepted on this channel.
+    pub(crate) fn begin_hello(&self) -> bool {
+        !self.hello_started.swap(true, Ordering::AcqRel)
+    }
+
     /// Record that a dispatched call started or finished.
     pub(crate) fn touch(&self) {
         *lock(&self.last_activity) = Instant::now();
+        self.activity.notify_one();
     }
 
+    /// A future that resolves on the next activity notification.
+    pub(crate) fn activity_notified(&self) -> impl std::future::Future<Output = ()> + '_ {
+        self.activity.notified()
+    }
+
+    #[cfg(test)]
     pub(crate) fn in_flight_count(&self) -> usize {
-        lock(&self.in_flight).len()
+        lock(&self.in_flight).calls.len()
+    }
+
+    /// Claim the channel for an idle close when no call is in flight and the
+    /// idle limit is reached. Once claimed, `begin_call` rejects new calls so
+    /// the reaper never closes a session while a call is in flight.
+    pub(crate) fn begin_idle_close(&self, timeout: Duration, connected_timeout: Duration) -> bool {
+        let mut state = lock(&self.in_flight);
+        if state.closing || !state.calls.is_empty() {
+            return false;
+        }
+        let limit = if self.connected_count() > 0 {
+            connected_timeout
+        } else {
+            timeout
+        };
+        if limit.is_zero() || self.time_since_activity() < limit {
+            return false;
+        }
+        state.closing = true;
+        true
     }
 
     /// The handler's connected-connection count as of the last completed call.
@@ -151,14 +347,17 @@ impl SessionSlot {
     ) -> Result<(InFlightGuard, CancelSignal, CancelToken), BeginCallError> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let token = CancelToken::default();
-        let mut in_flight = lock(&self.in_flight);
-        if in_flight.contains_key(&request_id) {
+        let mut state = lock(&self.in_flight);
+        if state.closing {
+            return Err(BeginCallError::Closing);
+        }
+        if state.calls.contains_key(&request_id) {
             return Err(BeginCallError::DuplicateId);
         }
-        if data && in_flight.values().any(|call| call.data) {
+        if data && state.calls.values().any(|call| call.data) {
             return Err(BeginCallError::Busy);
         }
-        in_flight.insert(
+        state.calls.insert(
             request_id,
             InFlightCall {
                 signal: Mutex::new(Some(sender)),
@@ -183,8 +382,8 @@ impl SessionSlot {
     /// request sent while the abandoned handler still runs is rejected rather
     /// than queueing on the handler mutex.
     pub(crate) fn cancel(&self, target_request_id: u64) -> bool {
-        let in_flight = lock(&self.in_flight);
-        let Some(call) = in_flight.get(&target_request_id) else {
+        let state = lock(&self.in_flight);
+        let Some(call) = state.calls.get(&target_request_id) else {
             return false;
         };
         call.token.cancel();
@@ -230,12 +429,23 @@ impl SessionSlot {
     /// Run the session's cleanup exactly once, whichever trigger arrives
     /// first: a close reply, the channel ending, an idle close, or shutdown.
     pub(crate) fn close_once(&self) {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return;
+        let first = !self.closed.swap(true, Ordering::AcqRel);
+        if first {
+            let mut guard = lock(&self.handler);
+            if let Some(mut session) = guard.take() {
+                session.close();
+            }
         }
-        let mut guard = lock(&self.handler);
-        if let Some(mut session) = guard.take() {
-            session.close();
+        self.release_live();
+    }
+
+    /// Release the listener's live-session slot once, when the session was
+    /// created.
+    fn release_live(&self) {
+        if self.created.swap(false, Ordering::AcqRel) {
+            if let Some(launcher) = &self.launcher {
+                launcher.release();
+            }
         }
     }
 }
@@ -273,8 +483,9 @@ impl Drop for InFlightGuard {
         // released: dropping it drops the call's signal sender, which wakes the
         // service's `select!`. That wakeup must not run with the in-flight lock
         // held.
-        let removed = lock(&self.slot.in_flight).remove(&self.request_id);
+        let removed = lock(&self.slot.in_flight).calls.remove(&self.request_id);
         drop(removed);
+        self.slot.activity.notify_one();
     }
 }
 

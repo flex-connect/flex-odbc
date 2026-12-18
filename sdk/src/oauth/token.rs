@@ -277,10 +277,33 @@ mod tests {
     use super::*;
     use crate::oauth::http::{HttpError, HttpResponse};
     use crate::setup_engine::dsn::ConnectionString;
+    use flex_odbc_proto::{OAuth2ClientAuth, OAuth2Flow, OAuth2Provider};
 
-    fn config(text: &str) -> OAuth2Config {
-        OAuth2Config::parse(&ConnectionString::parse(text).expect("connection string"))
-            .expect("config")
+    fn config(provider: OAuth2Provider, host: &str) -> OAuth2Config {
+        OAuth2Config::from_provider(
+            &provider,
+            &ConnectionString::parse(host).expect("connection string"),
+        )
+        .expect("config")
+    }
+
+    fn client_credentials_provider() -> OAuth2Provider {
+        OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowClientCredentials as i32,
+            token_endpoint: "https://issuer/token".to_owned(),
+            default_client_id: "client".to_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn authorization_code_provider() -> OAuth2Provider {
+        OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowAuthorizationCode as i32,
+            authorization_endpoint: "https://issuer/authorize".to_owned(),
+            token_endpoint: "https://issuer/token".to_owned(),
+            default_client_id: "client".to_owned(),
+            ..Default::default()
+        }
     }
 
     fn field<'a>(request: &'a FormRequest, name: &str) -> Option<&'a str> {
@@ -299,7 +322,11 @@ mod tests {
     #[test]
     fn client_credentials_posts_grant_type_scope_and_client_auth() {
         let basic = config(
-            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=client;OAuth2ClientSecret=secret;OAuth2Scope=read write",
+            OAuth2Provider {
+                default_scope: "read write".to_owned(),
+                ..client_credentials_provider()
+            },
+            "OAuth2ClientSecret=secret",
         );
         let request =
             client_credentials_request(&basic, "https://issuer/token").expect("basic request");
@@ -316,7 +343,11 @@ mod tests {
         assert_eq!(decode_basic(&authorization), "client:secret");
 
         let post = config(
-            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=client;OAuth2ClientSecret=secret;OAuth2ClientAuth=post",
+            OAuth2Provider {
+                client_auth: OAuth2ClientAuth::Oauth2ClientAuthPost as i32,
+                ..client_credentials_provider()
+            },
+            "OAuth2ClientSecret=secret",
         );
         let request =
             client_credentials_request(&post, "https://issuer/token").expect("post request");
@@ -325,9 +356,7 @@ mod tests {
         assert!(request.basic_authorization.is_none());
 
         // A public client has no secret; only the client id is sent.
-        let mut public = config(
-            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=client;OAuth2ClientSecret=secret",
-        );
+        let mut public = config(client_credentials_provider(), "OAuth2ClientSecret=secret");
         public.client_secret = None;
         let request =
             client_credentials_request(&public, "https://issuer/token").expect("public request");
@@ -338,7 +367,11 @@ mod tests {
     #[test]
     fn basic_client_authentication_uses_form_urlencoded_credentials() {
         let config = config(
-            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=id with space+colon:tilde~percent%;OAuth2ClientSecret=sec ret+colon:~%",
+            OAuth2Provider {
+                default_client_id: "id with space+colon:tilde~percent%".to_owned(),
+                ..client_credentials_provider()
+            },
+            "OAuth2ClientSecret=sec ret+colon:~%",
         );
         let request = client_credentials_request(&config, "https://issuer/token").expect("request");
         let authorization = request
@@ -358,7 +391,12 @@ mod tests {
     #[test]
     fn authorization_code_exchanges_code_with_verifier_and_configured_secret() {
         let config = config(
-            "OAuth2Preset=authorization_code;OAuth2AuthorizationEndpoint=https://issuer/authorize;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=client;OAuth2ClientSecret=secret;OAuth2ClientAuth=post;OAuth2Scope=openid",
+            OAuth2Provider {
+                client_auth: OAuth2ClientAuth::Oauth2ClientAuthPost as i32,
+                default_scope: "openid".to_owned(),
+                ..authorization_code_provider()
+            },
+            "OAuth2ClientSecret=secret",
         );
         let verifier = crate::oauth::pkce::CodeVerifier::generate().expect("verifier");
         let request = authorization_code_request(
@@ -469,9 +507,7 @@ mod tests {
 
     #[test]
     fn token_response_renamed_fields_are_parsed_for_every_grant() {
-        let config = config(
-            "OAuth2Preset=client_credentials;OAuth2AuthorizationEndpoint=https://issuer/authorize;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=client;OAuth2ClientSecret=secret",
-        );
+        let config = config(authorization_code_provider(), "OAuth2ClientSecret=secret");
         let body = r#"{"renamed_access_token":"access","renamed_token_type":"Bearer","renamed_expires_in":3600,"renamed_refresh_token":"refresh","renamed_scope":"read"}"#;
         let fields = renamed_fields();
         let requests = [
@@ -584,6 +620,63 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    #[test]
+    fn provider_http_timeout_bounds_the_request() {
+        use std::time::Instant;
+
+        use crate::oauth::http::{ScriptedTransport, TokenMode};
+
+        let provider = OAuth2Provider {
+            http_timeout_ms: 50,
+            ..client_credentials_provider()
+        };
+        let bounded = config(provider, "OAuth2ClientSecret=secret");
+        assert_eq!(bounded.http_timeout, Duration::from_millis(50));
+        let request =
+            client_credentials_request(&bounded, "https://issuer/token").expect("request");
+        let transport = ScriptedTransport::new().token(TokenMode::Stalled);
+        let started = Instant::now();
+        let error = exchange(
+            &transport,
+            &request,
+            bounded.http_timeout,
+            &TokenResponseFields::default(),
+            None,
+        )
+        .expect_err("the stalled request exceeds the provider timeout");
+        let elapsed = started.elapsed();
+        assert_eq!(error.sql_state, "08001");
+        assert!(
+            elapsed >= Duration::from_millis(50) && elapsed < Duration::from_secs(2),
+            "the request must be bounded by the provider timeout: {elapsed:?}"
+        );
+        let recorded = transport.token_requests();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].timeout, Duration::from_millis(50));
+
+        // Zero means the 30000 ms default.
+        let provider = OAuth2Provider {
+            http_timeout_ms: 0,
+            ..client_credentials_provider()
+        };
+        let defaulted = config(provider, "OAuth2ClientSecret=secret");
+        assert_eq!(defaulted.http_timeout, Duration::from_millis(30000));
+        let request =
+            client_credentials_request(&defaulted, "https://issuer/token").expect("request");
+        let transport = ScriptedTransport::new();
+        exchange(
+            &transport,
+            &request,
+            defaulted.http_timeout,
+            &TokenResponseFields::default(),
+            None,
+        )
+        .expect("successful token");
+        let recorded = transport.token_requests();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].timeout, Duration::from_millis(30000));
     }
 
     struct FakeTransport {

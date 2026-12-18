@@ -52,8 +52,8 @@ run `.\scripts\gate.ps1`. It skips the Rust gate when the branch diff against
 otherwise runs `cargo fmt --all -- --check`, `cargo clippy --workspace
 --all-targets -- -D warnings`, and `.\scripts\test.ps1 -Parallel`. Pass
 `-Sequential` to run the canonical sequential test gate. That script builds the
-release DLL, the mock, and the samples, runs the suite, the unified golden run,
-and the unified-versus-alias parity guard, and checks the export table. `cargo build
+release DLL, the mock, and the samples, runs the suite and the unified golden
+run, and checks the export table. `cargo build
 --release -p flex-odbc` writes `target\release\flex_odbc.dll`.
 `.\scripts\build-sdk.ps1` builds the DLL and sample sidecar and stages
 `config\setup-schema.json` beside the DLL.
@@ -214,7 +214,9 @@ Guardrails:
 
 ### Task queue
 
-`target/queue/tasks.json` is local, git-ignored scheduler state. One task is
+`.local/queue/tasks.json` is local, git-ignored scheduler state under the
+repository-root `.local/` directory (outside `target/`, so `cargo clean` and
+`cleanup-local.ps1` leave it alone). One task is
 one function (D18) and one branch/PR; the branch is `feat/<slug>` for feature
 work or `fix/<slug>` for a tooling hotfix, and the runner refuses any other
 prefix. The main session never implements: it proposes with
@@ -233,7 +235,7 @@ is checkpointed to the queue, a stale claim is reclaimed after
 a stage with no queue checkpoint for `stage_timeout_minutes` (default 60) is
 killed and retried, and a `blocked` task never stops the queue; resume one
 with `scripts\queue-control.ps1 -Unblock <id>` or `/queue unblock <id>`. Each
-attempt logs to `target/queue/logs/`. The per-machine, git-ignored
+attempt logs to `.local/queue/logs/`. The per-machine, git-ignored
 `.claude/settings.local.json` must allow `Agent`, `Skill`, repo-scoped
 `Write`/`Edit`, `git add`/`commit`/`checkout`/`fetch`/`pull`, and the queue
 scripts each process calls, named in both spellings Claude Code matches

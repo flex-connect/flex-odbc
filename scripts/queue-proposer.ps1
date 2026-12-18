@@ -17,7 +17,7 @@ JSON proposal appears on stdout. Apply the proposal with
 `scripts/queue-control.ps1 -ApplyProposal`.
 
 A missing queue file is an empty task list. The proposal directory is
-`proposals/` beside the queue (normally `target/queue/proposals/`).
+`proposals/` beside the queue (normally `.local/queue/proposals/`).
 
 Proposal schema:
 
@@ -40,14 +40,14 @@ way.
 
 .EXAMPLE
 .\scripts\queue-proposer.ps1
-.\scripts\queue-proposer.ps1 -QueuePath '.\target\queue\tasks.json'
+.\scripts\queue-proposer.ps1 -QueuePath '.\.local\queue\tasks.json'
 .\scripts\queue-proposer.ps1 -AddsOnly
 .\scripts\queue-proposer.ps1 -Lane 2 -Count 2
 .\scripts\queue-proposer.ps1 -SelfTest
 #>
 [CmdletBinding()]
 param(
-    [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\queue\tasks.json'),
+    [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) '.local\queue\tasks.json'),
     [string]$ClaudePath = '',
     [switch]$AddsOnly,
     [int]$Lane = 0,
@@ -280,8 +280,8 @@ function Invoke-ProposerSelfTests {
     New-Item -ItemType Directory -Path $testDir -Force | Out-Null
     try {
         # --- proposal-path --------------------------------------------------
-        $queuePath = Join-Path $testDir 'target\queue\tasks.json'
-        $expected = Join-Path (Join-Path $testDir 'target\queue') 'proposals'
+        $queuePath = Join-Path $testDir '.local\queue\tasks.json'
+        $expected = Join-Path (Join-Path $testDir '.local\queue') 'proposals'
         Assert-ProposalEqual (Get-ProposalDirectory $queuePath) $expected 'proposal-path' 'the proposal directory sits beside the queue'
         $candidate = New-ProposalPath $queuePath
         Assert-ProposalTrue ($candidate.StartsWith($expected, [StringComparison]::OrdinalIgnoreCase)) 'proposal-path' 'the proposal path is under the proposal directory'

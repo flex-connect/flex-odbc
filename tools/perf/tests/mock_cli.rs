@@ -38,6 +38,20 @@ fn cli_mock_matrix() {
     // Mock-only flags with `--local`.
     assert_usage_error(&["--local", "--scan-rows", "5"], "--scan-rows");
     assert_usage_error(&["--local", "--environments", "2"], "--environments");
+    assert_usage_error(&["--local", "--skip-lob"], "--skip-lob");
+
+    // `--skip-lob` is mock-only.
+    assert_usage_error(
+        &[
+            "--target",
+            "sidecar",
+            "--sidecar",
+            "x",
+            "--library",
+            "--skip-lob",
+        ],
+        "--skip-lob",
+    );
 
     // Restricted values.
     assert_usage_error(&["--target", "other"], "--target");
@@ -78,6 +92,10 @@ fn cli_mock_matrix() {
             "5",
         ],
         "--scan-rows",
+    );
+    assert_usage_error(
+        &["--target", "mock", "--library", "--skip-lob", "--skip-lob"],
+        "--skip-lob",
     );
 
     // Enforcement requires a baseline; unknown flags are named.

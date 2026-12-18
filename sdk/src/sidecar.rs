@@ -1497,14 +1497,18 @@ mod tests {
     }
 
     fn refresh_context(unique: &str, access: &str, refresh: Option<&str>) -> Arc<RefreshContext> {
-        let text = format!(
-            "OAuth2AccessToken={access};OAuth2ClientId=client-{unique};\
-             OAuth2TokenEndpoint=https://token-{unique}.invalid/token;\
-             OAuth2HttpTimeoutMs=1000"
-        );
-        let config =
-            OAuth2Config::parse(&ConnectionString::parse(&text).expect("connection string"))
-                .expect("config");
+        let text = format!("OAuth2AccessToken={access}");
+        let provider = flex_odbc_proto::OAuth2Provider {
+            default_client_id: format!("client-{unique}"),
+            token_endpoint: format!("https://token-{unique}.invalid/token"),
+            http_timeout_ms: 1000,
+            ..Default::default()
+        };
+        let config = OAuth2Config::from_provider(
+            &provider,
+            &ConnectionString::parse(&text).expect("connection string"),
+        )
+        .expect("config");
         Arc::new(RefreshContext::new(
             config,
             Some(format!("https://token-{unique}.invalid/token")),

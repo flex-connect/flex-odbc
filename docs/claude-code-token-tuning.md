@@ -143,7 +143,7 @@ Format for each: Evidence, File, Saving (estimate), Risk.
   only `-p`, the brief, `--permission-mode acceptEdits`.
 - **File:** `scripts/queue-runner.ps1`.
 - **Change:** add `--output-format json` and `--model`. Write stdout to
-  `target/queue/logs/<task>-<attempt>.json`. The JSON result carries usage and
+  `.local/queue/logs/<task>-<attempt>.json`. The JSON result carries usage and
   cost for the whole run (verify field names on your Claude Code version; I
   did not run it). Example for the arg list:
   ```powershell

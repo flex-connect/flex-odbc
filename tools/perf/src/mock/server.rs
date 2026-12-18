@@ -23,7 +23,10 @@ use flex_odbc_proto::{
     PrepareRequest, Request, Response, SetEnvAttrRequest, request, response,
 };
 use flex_odbc_server::{
-    AuthToken, CancelToken, ServerConfig, SessionFactory, SessionHandler, SessionReply, TlsIdentity,
+    AuthToken, CancelToken, DEFAULT_CALL_TIMEOUT, DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+    DEFAULT_CONNECTED_IDLE_TIMEOUT, DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+    DEFAULT_HTTP2_KEEPALIVE_TIMEOUT, DEFAULT_MAX_CONCURRENT_STREAMS, DEFAULT_MAX_CONNECTIONS,
+    DEFAULT_TCP_KEEPALIVE, ServerConfig, SessionFactory, SessionHandler, SessionReply, TlsIdentity,
 };
 
 use super::result::{self, PAGE_SIZE, SCAN_ROWS};
@@ -81,6 +84,14 @@ pub fn serve(options: &ServeOptions) -> Result<(), String> {
         principal: "perf-sidecar".to_owned(),
         policy: None,
         advertise_cancel: true,
+        max_connections: DEFAULT_MAX_CONNECTIONS,
+        max_concurrent_streams: DEFAULT_MAX_CONCURRENT_STREAMS,
+        concurrency_limit_per_connection: DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION,
+        tcp_keepalive: DEFAULT_TCP_KEEPALIVE,
+        http2_keepalive_interval: DEFAULT_HTTP2_KEEPALIVE_INTERVAL,
+        http2_keepalive_timeout: DEFAULT_HTTP2_KEEPALIVE_TIMEOUT,
+        connected_idle_timeout: DEFAULT_CONNECTED_IDLE_TIMEOUT,
+        call_timeout: DEFAULT_CALL_TIMEOUT,
     };
     // The spawned child inherits the process environment; `mock::run` does not
     // set the variable, so the default stays `ok`.

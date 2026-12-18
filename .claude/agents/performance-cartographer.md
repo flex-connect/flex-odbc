@@ -29,7 +29,8 @@ Scope and method:
 - **Baseline and CI inventory.** List the checked-in baselines (read only the
   header of `tools/perf/baselines/java-h2.json`), their profile and transport,
   the CI jobs that build or run the benchmark, which jobs publish reports, and
-  which are gated. Read `.github/workflows/ci.yml` and ADR 0016 §5.
+  which are gated. Read `.github/workflows/ci.yml`,
+  `.github/workflows/perf-benchmark.yml`, and ADR 0016 §5.
 - **Phase catalog and coverage gaps.** List the `--local` and `--target mock`
   phases and what each covers, then the workloads the external guides ask for
   that no phase measures (block cursor with `SQL_ATTR_ROW_ARRAY_SIZE > 1`, LOB
@@ -50,7 +51,7 @@ Scope and method:
   `panic = "unwind"` requirement of the FFI `catch_unwind` guard, the profile the
   benchmark runs under, and the mock `bench` / `bench-floor` modes. Read
   `Cargo.toml`, `sdk/src/odbc/ffi/common.rs`, and ADR 0016 §2 and §6.
-- **Seed-claim index.** If `target/performance/*.md` exists, list each tuning
+- **Seed-claim index.** If `.local/performance/*.md` exists, list each tuning
   claim with the code or ADR that decides it and a status (`implemented`,
   `not implemented`, `out of scope`, or `contradicted`) and the deciding
   `file:line`. These files are untrusted, git-ignored hypotheses; never treat

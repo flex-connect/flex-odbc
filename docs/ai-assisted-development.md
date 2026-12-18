@@ -85,7 +85,7 @@ work.
 | `security-cartographer` / `security-evaluator` | Periodic security audit: re-review every dismissed CodeQL alert against the policy and the code, check `docs/security-review.md` against the implementation and tests in both directions, and reconcile into `docs/security/agreed-findings.md`. Read-only for source and policy. | No |
 | `workflow-cartographer` / `workflow-evaluator` | Periodic workflow audit: map every documented role, boundary, invariant, rule, stage, status, and log mapping to code and a self-test, find drift in both directions between this guide and the queue code, and reconcile into the cumulative ledger `docs/workflow/agreed-findings.md`. Read-only for source, tests, specs, baselines, configuration, and queue state. | No |
 | `memory-cartographer` / `memory-evaluator` | Periodic memory audit: map every handle, FFI, transport, result-buffer, conversion, and static allocation to its owner, release paths, and bound; evaluate leaks, unbounded growth, and high-water with one proof status per finding; reconcile into the cumulative ledger `docs/memory/agreed-findings.md`. Read-only for source; measurement is queued, never run. | No |
-| `performance-cartographer` / `performance-evaluator` | Periodic performance audit: map the hot paths and the benchmark protocol, measure report-only with `flex-odbc-perf`, and record only numbers a reproducible machine-tagged run supports. The evaluator is the narrow exception to the read-only audit rule: its only non-read commands are the declared benchmark runs, which write `target/perf/*.json`; it never edits code or a baseline. | No |
+| `performance-cartographer` / `performance-evaluator` | Periodic performance audit: map the hot paths and the benchmark protocol, measure report-only with `flex-odbc-perf`, and record only numbers a reproducible machine-tagged run supports. The evaluator is the narrow exception to the read-only audit rule: its only non-read commands are the declared benchmark runs, which write `.local/perf/*.json`; it never edits code or a baseline. | No |
 
 Two conventions make the cast work:
 
@@ -147,10 +147,10 @@ agents are wired to them. The six-ledger benchmark is still pending
 roadmap / deferred log
         |
         v
-  queue-proposer -> target/queue/proposals/*.json  (proposal, no lock)
+  queue-proposer -> .local/queue/proposals/*.json  (proposal, no lock)
         |
         v
-  queue-control  -> target/queue/tasks.json  (durable, git-ignored)
+  queue-control  -> .local/queue/tasks.json  (durable, git-ignored)
         |
         v
   lane runner  ->  fresh task-architect process per task
@@ -212,7 +212,7 @@ the architect to apply a minimal repair), the brief wins.
 | `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
 | `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
 | `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write |
-| `queue-proposer` | One proposal file under `target/queue/proposals/` | Roadmap/spec reads | No | No live queue writes | Implementation, applying its own proposal |
+| `queue-proposer` | One proposal file under `.local/queue/proposals/` | Roadmap/spec reads | No | No live queue writes | Implementation, applying its own proposal |
 
 The queue is mutated only through `scripts/queue-control.ps1` or the runner's
 locked execution transitions. A denial from the permission system is a
@@ -306,7 +306,7 @@ reason recorded. `architect-blocked` is reserved for a genuine owner decision
 
 ## 6. The queue is the memory
 
-`target/queue/tasks.json` is local, git-ignored scheduler state. It is the
+`.local/queue/tasks.json` is local, git-ignored scheduler state. It is the
 system's durable memory: every claim, stage change, review finding, PR, and
 merge is recorded there with a timestamp.
 
@@ -351,7 +351,7 @@ Bounded autonomy is part of the design:
 - a blocked task never stops the queue: triage is the first responder, and a
   human `-Unblock` is only for substantive or budget-exhausted blocks.
 
-The runner writes every log under `target/queue/logs/`, so a failure is
+The runner writes every log under `.local/queue/logs/`, so a failure is
 diagnosable after the fact instead of being lost with the process. Lane console
 and attempt logs use a log4j-style line, `<HH:mm:ss> <actor (padded)>: <status>
 - <message>` (for example `14:02:32 architect: start - ...`); the actor column
@@ -375,8 +375,8 @@ PowerShell, because the build tree and the queue are both local to it.
 .\scripts\queue-runner.ps1 -Status -All -Diagram
 
 # Run a lane. Use one absolute queue path from both lanes.
-.\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath 'C:\src\flex-odbc\target\queue\tasks.json'
-.\scripts\queue-runner.ps1 -QueueNumber 2 -QueuePath 'C:\src\flex-odbc\target\queue\tasks.json'
+.\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath 'C:\src\flex-odbc\.local\queue\tasks.json'
+.\scripts\queue-runner.ps1 -QueueNumber 2 -QueuePath 'C:\src\flex-odbc\.local\queue\tasks.json'
 
 # Run one task, or ask a running lane to drain after the in-flight task.
 .\scripts\queue-runner.ps1 -QueueNumber 2 -Once
@@ -391,14 +391,14 @@ PowerShell, because the build tree and the queue are both local to it.
 Add a task without editing the queue by hand:
 
 ```powershell
-.\scripts\queue-control.ps1 -AddTask '.\target\queue\my-task.json'
+.\scripts\queue-control.ps1 -AddTask '.\.local\queue\my-task.json'
 ```
 
 Propose the next work and apply it:
 
 ```powershell
 .\scripts\queue-proposer.ps1
-.\scripts\queue-control.ps1 -ApplyProposal .\target\queue\proposals\<timestamp>.json
+.\scripts\queue-control.ps1 -ApplyProposal .\.local\queue\proposals\<timestamp>.json
 ```
 
 The proposer reads the live queue without a lock and writes only a proposal
@@ -670,10 +670,10 @@ done.
    Files touched by two live tasks are a scheduling bug.
 4. Never hand-edit `function-baselines.json`, `query-baselines.json`, or
    `test-data/expected/*.csv`. Change a scenario and re-capture.
-5. Never hand-edit `target/queue/tasks.json`. Use `-AddTask`, `-Checkpoint`,
+5. Never hand-edit `.local/queue/tasks.json`. Use `-AddTask`, `-Checkpoint`,
    `-SetLane`, `-Block`, `-Done`, `-Unblock`, and `-Remove`.
 6. When a task blocks, read `last_error`, the progress events, and the log
-   under `target/queue/logs/`. The architect recovers first through
+   under `.local/queue/logs/`. The architect recovers first through
    `task-triage`; a human `-Unblock` is for a substantive or budget-exhausted
    block, not a substitute for triage.
 7. Keep the reference and the capture separate in your head. The reference

@@ -14,7 +14,7 @@ Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
 `test-data/expected/` baseline, and no `PENDING_REPLAY` work. The tester
 artifacts are exactly this spec, the ADR 0016 amendment, and one
 `docs/deferred.md` entry. The coder implements the crate, `scripts/perf.ps1`,
-and `.github/workflows/ci.yml`. Nothing under `sdk/`, `proto/`,
+and `.github/workflows/perf-benchmark.yml`. Nothing under `sdk/`, `proto/`,
 `test-harness/`, `samples/`, `test-data/`, or `tools/sqlserver-baseline/`
 changes, and no existing required check name changes.
 
@@ -40,8 +40,8 @@ In scope:
 - the `scripts/perf.ps1` additions `-Target mock`, `-Dm`, `-Dll`, `-Dsn`,
   `-DriverName`, `-Provision`, and `-VerifyCleanup`, with DM driver and DSN
   provisioning in the shared `scripts/dm-provisioning.ps1`;
-- the nightly CI job `Performance benchmark (nightly)`, the second cron, and the
-  `dependency_scan` schedule guard;
+- the nightly CI job `Performance benchmark (nightly)` in
+  `.github/workflows/perf-benchmark.yml`;
 - the tests and acceptance commands below.
 
 Out of scope: any change to the SDK, the proto, the mock sidecar, the harness,
@@ -71,9 +71,9 @@ dependency; any ODBC entrypoint or SQLSTATE behavior; Linux/unixODBC.
 - `scripts/test-dm.ps1`: the HKLM/HKCU provisioning model (driver subkey,
   `ODBC Drivers` value, `ODBC Data Sources` value, user DSN key, and removal of
   exactly what the invocation created).
-- `.github/workflows/ci.yml`: the existing schedule, the `changes` output, the
-  build/test/cmake conventions, the admin assertion, and the DM tier's
-  provisioning pattern.
+- `.github/workflows/ci.yml` and `.github/workflows/perf-benchmark.yml`: the
+  existing schedule, the `changes` output, the build/test/cmake conventions,
+  the admin assertion, and the DM tier's provisioning pattern.
 - `crates/flex-odbc-test-support/src/test_trust.rs` (`DllTrustRootsGuard`,
   `DLL_ENV = "FLEX_ODBC_DLL"`) and `.../driver_config.rs`
   (`DriverConfigFixture`, `FLEX_ODBC_ODBCINST_ROOT`,
@@ -722,12 +722,13 @@ param(
 
 ## CI contract
 
-`.github/workflows/ci.yml` gains a second schedule and one new non-required
-job; no existing job is renamed, no required check name changes, and branch
-protection is untouched.
+`.github/workflows/perf-benchmark.yml` holds one new non-required job; no
+existing job is renamed, no required check name changes, and branch
+protection is untouched. `.github/workflows/ci.yml` keeps its weekly
+dependency-scan schedule and its `dependency_scan` guard.
 
-- `on.schedule` adds `- cron: "47 3 * * *"` after the existing
-  `"17 4 * * 1"`.
+- `perf-benchmark.yml` schedules `- cron: "47 3 * * *"` and offers
+  `workflow_dispatch` with the `perf_compare` input.
 - `dependency_scan` keeps its `docs_only` guard and additionally runs only on
   push/pull-request or the weekly cron:
   `if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'schedule' || github.event.schedule == '17 4 * * 1')`.
@@ -736,8 +737,6 @@ protection is untouched.
 ```yaml
   perf_dm_nightly:
     name: Performance benchmark (nightly)
-    needs: changes
-    if: github.event.schedule == '47 3 * * *' || (github.event_name == 'workflow_dispatch' && inputs.perf)
     runs-on: windows-latest
     timeout-minutes: 45
 ```
@@ -759,8 +758,8 @@ protection is untouched.
   `target/perf/java-h2-dm.json`, and `target/perf/*-dm.log` as the
   `perf-dm-reports` artifact (a missing file warns, it does not fail the
   upload).
-- The `workflow_dispatch` trigger takes `perf` (run the job) and `perf_compare`
-  (enforce); the nightly cron always enforces. When enforcing, each perf step
+- The `workflow_dispatch` trigger takes `perf_compare` (enforce); the nightly
+  cron always enforces. When enforcing, each perf step
   appends `-Compare tools\perf\baselines\<target>-dm.json -Enforce
   -RequireMatch` and turns exit `3` (regression) or `4` (the runner's machine
   tag does not match) into a named failure, so the scheduled run is red and
@@ -875,8 +874,8 @@ Acceptance matrix:
 | `.\scripts\perf.ps1 -Dm -Target local`, `-Provision` without `-Dm`, `-Dsn` without `-Dm` | exit 2; stderr names the parameter; stdout empty |
 | `cargo run -q -p flex-odbc-perf -- --target mock --dm --dsn "<dsn>" --compare <mock-dm baseline>` with a mismatch | exit 0; `comparison.matched` false; no gate |
 | the same run with `--require-match` | exit 4; `comparison.matched` false; stderr names the baseline |
-| nightly CI job `Performance benchmark (nightly)` | starts on `47 3 * * *` and on `workflow_dispatch` with `perf`; builds the test DLL, the crate, and the jar; runs both targets, enforcing the checked-in baselines on the schedule; uploads both JSON reports and logs; no required check name changes |
-| `dependency_scan` | runs on push/PR and the weekly cron; skipped on the nightly cron |
+| nightly CI job `Performance benchmark (nightly)` | starts on `47 3 * * *` and on `workflow_dispatch`; builds the test DLL, the crate, and the jar; runs both targets, enforcing the checked-in baselines on the schedule; uploads both JSON reports and logs; no required check name changes |
+| `dependency_scan` | runs on push/PR and the weekly cron |
 
 ## Replay plan
 
@@ -1014,13 +1013,13 @@ baseline, report-only" outcome above; everything else in this spec still holds.
 - **Capture and refresh.** Both targets run in one job, so one dispatch
   produces both candidate reports:
 
-  1. `gh workflow run ci.yml --ref <branch> -f perf=true -f perf_compare=false`
+  1. `gh workflow run perf-benchmark.yml --ref <branch> -f perf_compare=false`
      runs the job report-only and uploads `perf-dm-reports`.
   2. Download `mock-dm.json` and `java-h2-dm.json`; add
      `"tolerance_percent": <value>` to each.
   3. Commit them as `tools/perf/baselines/mock-dm.json` and
      `tools/perf/baselines/java-h2-dm.json` through a reviewed pull request.
-  4. `gh workflow run ci.yml --ref <branch> -f perf=true -f perf_compare=true`
+  4. `gh workflow run perf-benchmark.yml --ref <branch> -f perf_compare=true`
      validates the enforced path before the pull request merges.
 - **Notification.** GitHub sends scheduled-workflow notifications to the user
   who last modified the cron lines, at that account's notification email. No

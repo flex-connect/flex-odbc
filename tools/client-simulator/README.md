@@ -77,7 +77,7 @@ entries and exits non-zero on an invalid manifest.
 `client-simulator.exe replay --scenario <name>` once per scenario — one OS
 process per scenario. `-Parallel` starts them together, `-Scenario <name>`
 restricts the run to one entry, `-Manifest <path>` selects another registry, and
-every run writes `target\client-simulator\<name>.log`. The script exits
+every run writes `.local\client-simulator\<name>.log`. The script exits
 non-zero if any replay fails.
 
 ## CLI

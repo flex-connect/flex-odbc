@@ -45,22 +45,15 @@ cargo build --release -p flex-odbc
 
 cargo build --release -p flex-odbc-setup
 # -> target\release\flex_odbc_setup.dll (stage beside flex_odbc.dll)
-
-cargo build --release -p flex-odbc-oauth-callback
-# -> target\release\flex-odbc-oauth-callback.exe (stage beside flex_odbc.dll)
 ```
 
 or use the helper, which also builds the Rust sample sidecar, builds and stages
-the setup DLL and the custom-scheme OAuth2 callback helper beside the driver
-DLL, and stages a configuration pointing at the sidecar:
+the setup DLL beside the driver DLL, and stages a configuration pointing at the
+sidecar:
 
 ```powershell
 .\scripts\build-sdk.ps1
 ```
-
-The callback helper is part of the driver deliverable, not a test fixture: setup
-registers its path as the private-use scheme's `shell\open\command`, and connect
-prechecks the same path, so it must sit in the driver DLL's directory.
 
 `.\scripts\build-sdk.ps1 -Register` additionally registers the built 64-bit
 driver and setup DLL in `HKLM\SOFTWARE\ODBC\ODBCINST.INI`, stages
@@ -126,10 +119,8 @@ launch-timeout, launch-args-are-verbatim, launch-value-map, and
 trust-isolation helpers. The default
 build does not register; the Driver Manager steps at the end of CI's `abi` job
 run `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`, which
-provisions the driver itself. The required `dm-tier` check name is a gate that
-depends on `changes`, `build`, `test`, and `abi` and only preserves the check
-name. The registered setup DLL uses the generic DSN dialog described by the
-staged schema.
+provisions the driver itself. The registered setup DLL uses the generic DSN
+dialog described by the staged schema.
 
 The driver resolves its sidecar configuration at `SQLAllocHandle(SQL_HANDLE_ENV)`
 from the resolved registry driver entry, which is the only source:
@@ -293,8 +284,8 @@ OAuth2 uses `OAuth2Preset` (`oidc`, `authorization_code`,
 client, redirect, and timeout keys; `OAuth2Issuer` or an explicit
 `OAuth2DiscoveryUrl` enables OpenID Connect discovery, and the sidecar may
 supply either discovery point. The authorization-code flow uses PKCE (S256)
-and either a loopback redirect or a registered custom-scheme redirect; the
-device authorization flow displays a user code through the Win32 presenter.
+and a loopback redirect; the device authorization flow displays a user code
+through the Win32 presenter.
 Only `SQL_DRIVER_PROMPT`, `SQL_DRIVER_COMPLETE`, and
 `SQL_DRIVER_COMPLETE_REQUIRED` may open the system browser or display a device
 code; `SQLConnect` and `SQL_DRIVER_NOPROMPT` never prompt and require a
@@ -342,8 +333,7 @@ verifies with
 `dumpbin /exports` that all 92 ODBC entrypoints listed in
 `sdk/abi-tests/exported-symbols.txt` are exported. It then runs the harness
 golden tiers: the lifecycle plus `--queries --case customer_types` against the
-Rust starter, the strict tiers against Java, and the unified-versus-alias
-parity guard against the mock.
+Rust starter, and the strict tiers against Java.
 
 The gRPC TLS tiers need the fixture's minted CA to be trusted. The release
 driver is system-store-only (ADR 0008 decision 2), so the gate builds a
@@ -454,7 +444,7 @@ cargo run -q -p flex-odbc-perf -- --local
 
 `--local` sets up its all-types page in-process and times only host-local
 calls. `scripts/perf.ps1` is report-only by default (it writes
-`target\perf\local.json`); `-Compare`/`-Enforce` add the machine-tagged p95
+`.local\perf\local.json`); `-Compare`/`-Enforce` add the machine-tagged p95
 comparison. The CI `perf` job is the authoritative gate; local numbers never
 tune a checked-in baseline.
 
@@ -666,33 +656,49 @@ an elevated Administrator. `SetupSchema` names the property JSON and
 
 ## Local cleanup
 
-`scripts\cleanup-local.ps1` removes leftover local state from the primary
-checkout: the `.worktrees\configdsn-add` and `.worktrees\build-register`
-worktrees, `target\local-setup`, `target\arch-review-snapshot`, superseded queue
-task files, and any `target\register-*` artifacts. Only `-Register` and
-`-RegisterOnly` re-point registration at the primary `target\release`: a plain
-cleanup refuses (`-Force` warns instead) while the installed `Setup` or
-`SetupSchema` still points into a worktree it would remove, so pass `-Register`
-to re-point first.
+`scripts\cleanup-local.ps1` removes leftover local state and frees disk space:
+
+- Worktrees and paths: the `.worktrees\configdsn-add` and
+  `.worktrees\build-register` worktrees, `target\local-setup`,
+  `target\arch-review-snapshot`, and any `target\register-*` artifacts.
+- `.local\`: `.local\scratch`, and all but the newest `-KeepLogStamps` (default
+  1) `.local\test-fast-logs` stamp directories. `.local\queue` is protected by
+  the keep list.
+- Targets: across every worktree (or the ones named by `-Worktree`), stale
+  cargo build-unit directories under `target\<profile>\build\<package>\<hash>`
+  (keeping the newest `-KeepGenerations`, default 1, per package and unit key),
+  `target\<profile>\incremental` (unless `-KeepIncremental`), and stray
+  top-level `target\` entries cargo does not own. `target\queue` is removed only
+  once `.local\queue\tasks.json` exists. `-CleanTarget` removes the whole
+  target directory instead (the equivalent of `cargo clean`). Target cleanup
+  refuses while cargo or rustc is running and skips a worktree whose target is
+  in use; `-SkipTargets` skips it.
+- Branches: every local `feat/*` and `fix/*` branch that is not checked out and
+  is confirmed merged (a merged PR, or `origin/main` ancestry) is deleted with
+  `git branch -D`. `-PruneBranch` limits pruning to the named branches;
+  `-NoPruneBranches` skips it.
+
+Only `-Register` and `-RegisterOnly` re-point registration at the primary
+`target\release`: a plain cleanup refuses (`-Force` warns instead) while the
+installed `Setup` or `SetupSchema` still points into a worktree it would
+remove, so pass `-Register` to re-point first.
 
 ```powershell
 .\scripts\cleanup-local.ps1 -WhatIf        # preview even when the gate would refuse; warnings state what a real run needs
+.\scripts\cleanup-local.ps1                # clean up, prune targets, and delete merged branches
+.\scripts\cleanup-local.ps1 -CleanTarget   # remove whole target directories instead of pruning
 .\scripts\cleanup-local.ps1 -Register      # re-register from the primary root, then clean up
 .\scripts\cleanup-local.ps1 -RegisterOnly  # re-register only
-.\scripts\cleanup-local.ps1 -PruneBranch feat/name  # also delete that merged, unchecked-out branch
+.\scripts\cleanup-local.ps1 -PruneBranch feat/name  # limit branch pruning to that merged, unchecked-out branch
+.\scripts\cleanup-local.ps1 -SelfTest      # run the target-selection self-test against temporary directories
 ```
 
 The script resolves the primary worktree from `git worktree list` and refuses to
 act unless it is on `main` with a clean `git status`; `-Force` downgrades a
 refusal to a warning. A live queue runner or claimed task is reported but does
-not block cleanup of unrelated worktrees, paths, and branches; it refuses only
-`-Register`/`-RegisterOnly`, because re-pointing the machine-wide registration
-can disrupt a lane's tests. A
-hard-coded keep list always protects the active lane worktree,
-`target\queue\tasks.json` and its lock, the queue logs, and the architect
-checkpoints. Branches are never deleted by default: `-PruneBranch` names them,
-and a branch is deleted with `git branch -D` only after `gh` confirms a merged PR
-(or, without `gh`, `origin/main` ancestry) and no worktree has it checked out.
-Finally the script reports `Get-OdbcDriver`, `Get-OdbcDsn`, and the installed
-`Setup`/`SetupSchema` values, flagging any that do not point under the primary
-`target\release`.
+not block cleanup of unrelated worktrees, paths, targets, and branches; it
+refuses only `-Register`/`-RegisterOnly`, because re-pointing the machine-wide
+registration can disrupt a lane's tests. A hard-coded keep list always protects
+the active lane worktrees and `.local\queue`. Finally the script reports
+`Get-OdbcDriver`, `Get-OdbcDsn`, and the installed `Setup`/`SetupSchema` values,
+flagging any that do not point under the primary `target\release`.

@@ -37,7 +37,8 @@ SDK crate for the in-process mode and loads the built DLL with
 `cargo run -p flex-odbc-perf` works from the repository root, but it stays out
 of the default gates: `scripts/gate.ps1`, both `cargo test --workspace`
 invocations in `scripts/test.ps1`, and the CI `rust` job's clippy pass pass
-`--exclude flex-odbc-perf`, and CI builds and tests the crate explicitly.
+`--exclude flex-odbc-perf`, and CI builds the crate and runs a bounded mock
+smoke run explicitly.
 
 Targets and transports are orthogonal:
 
@@ -135,7 +136,8 @@ a reviewed pull request, and direct commits to `main` stay forbidden.
 - Per push: `--local` and `--target mock --dll`.
 - Nightly: `--target mock --dm --dsn <name>` and `--target sidecar
   --sidecar "java -jar ..." --dm --dsn <name>`, in the non-required
-  `Performance benchmark (nightly)` job. `scripts/perf.ps1 -Dm -Provision`
+  `Performance benchmark (nightly)` job in
+  `.github/workflows/perf-benchmark.yml`. `scripts/perf.ps1 -Dm -Provision`
   provisions a throwaway driver and DSN, runs both, and removes exactly what it
   created.
 - On demand: the full matrix and comparison report.
@@ -161,7 +163,8 @@ SDK, `libloading`, and `odbc32`. The mock bench mode is test-only.
 `tools/perf` is a workspace member, but the default clippy and test gates do
 not build it: `scripts/gate.ps1`, both `cargo test --workspace` invocations in
 `scripts/test.ps1`, and the CI `rust` job's clippy pass exclude it. CI builds
-and tests it explicitly.
+it and runs a bounded mock smoke run explicitly; the crate's tests run
+locally.
 
 ### 7. Driver Manager provisioning
 
@@ -235,10 +238,10 @@ nightly job in §5 and the "DM numbers are not gated" rule in §4.
   uniformly, leaves the ratios unchanged. Catching it needs a calibration
   phase that does not run through the driver; that is a recorded follow-up,
   and the absolute per-phase deltas stay in the report for a human to read.
-- Baselines are captured from a `workflow_dispatch` run of the same job
-  (`perf=true`, `perf_compare=false`) and committed through a reviewed pull
-  request. `perf_compare=true` runs the enforced path on demand, so a baseline
-  refresh can be validated before it lands.
+- Baselines are captured from a `workflow_dispatch` run of the same job in
+  `.github/workflows/perf-benchmark.yml` (`perf_compare=false`) and committed
+  through a reviewed pull request. `perf_compare=true` runs the enforced path
+  on demand, so a baseline refresh can be validated before it lands.
 - Failure notification needs no workflow code: GitHub sends scheduled-workflow
   notifications to the user who last modified the cron lines, at that account's
   notification email. A workflow-sent mail would need an Actions allowlist

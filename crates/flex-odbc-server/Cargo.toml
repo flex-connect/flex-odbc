@@ -16,6 +16,7 @@ flex-odbc-proto = { path = "../flex-odbc-proto" }
 prost.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
+socket2 = "0.6"
 thiserror.workspace = true
 tokio = { workspace = true, features = [
     "macros",

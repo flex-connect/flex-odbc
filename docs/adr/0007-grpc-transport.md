@@ -630,6 +630,18 @@ held open by the backstop alone.
   or presenter thread, so a thread that outlives the DLL cannot execute
   unmapped code. A panic in a spawned call task removes its in-flight entry and
   reports one per-request `HY000`; the session stays usable.
+- **Server resource bounds, landed (`10-server-resource-bounds`):** the Rust
+  server SDK rejects a non-v1 envelope with `FailedPrecondition`, allows at
+  most one `hello` per channel, creates sessions lazily after authentication
+  under `max_connections`, applies `max_concurrent_streams`,
+  `concurrency_limit_per_connection`, and TCP/HTTP2 keepalive to the tonic
+  builder, reaps a connected session after `connected_idle_timeout` without
+  busy-polling, and bounds each call by `call_timeout` (default 300 seconds,
+  zero disables), answering `HYT00` in the envelope reply. The server does not
+  parse the incoming `grpc-timeout` header; tonic's `GrpcTimeout` layer keeps
+  enforcing it unchanged. The TLS configuration and `ServerConfig` are shared
+  across connections. The contract is
+  `docs/test-specs/phase-10/server-resource-bounds.md`.
 - **Not implemented:** deployment automation. There is no remote endpoint
   provisioning, certificate rotation, or token-provisioning automation, and no
   full cross-language conformance matrix beyond the minimal handshake path.

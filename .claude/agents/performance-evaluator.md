@@ -12,7 +12,7 @@ specs, baselines, configuration, or queue state.
 Inputs: `docs/performance/performance-map.md`, the committed
 `docs/performance/agreed-findings.md`, and the code each finding depends on.
 Output: write exactly one file, `docs/performance/performance-review.md`, plus
-the benchmark's own report files under `target/perf/`. Nothing else. Do not
+the benchmark's own report files under `.local/perf/`. Nothing else. Do not
 commit or push.
 
 ## Cold read before the map
@@ -43,8 +43,8 @@ it). Record the adjudicated list under **Cold-read candidates** in
 read-only. This evaluator may run only the declared report-only benchmark:
 
 ```powershell
-cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out target/perf/audit-local-1.json
-cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out target/perf/audit-mock-1.json
+cargo run --locked -q -p flex-odbc-perf -- --local --iterations 30 --warmup 5 --out .local/perf/audit-local-1.json
+cargo run --locked -q -p flex-odbc-perf -- --target mock --library --iterations 30 --warmup 5 --out .local/perf/audit-mock-1.json
 ```
 
 Repeat with `-2` and `-3` in the output name for the three-run evidence rule.

@@ -124,10 +124,14 @@ pub(crate) fn authorization_url(
 mod tests {
     use super::*;
     use crate::setup_engine::dsn::ConnectionString;
+    use flex_odbc_proto::OAuth2Provider;
 
-    fn config(text: &str) -> OAuth2Config {
-        OAuth2Config::parse(&ConnectionString::parse(text).expect("connection string"))
-            .expect("config")
+    fn config(provider: OAuth2Provider, host: &str) -> OAuth2Config {
+        OAuth2Config::from_provider(
+            &provider,
+            &ConnectionString::parse(host).expect("connection string"),
+        )
+        .expect("config")
     }
 
     #[test]
@@ -158,7 +162,12 @@ mod tests {
         let state = generate_state().expect("state");
         let url = authorization_url(
             &config(
-                "OAuth2AccessToken=t;OAuth2AuthorizationEndpoint=https://issuer/authorize;OAuth2ClientId=c",
+                OAuth2Provider {
+                    authorization_endpoint: "https://issuer/authorize".to_owned(),
+                    default_client_id: "c".to_owned(),
+                    ..Default::default()
+                },
+                "OAuth2AccessToken=t",
             ),
             &verifier,
             &state,

@@ -18,7 +18,6 @@ pub(crate) mod http;
 pub(crate) mod interactive;
 pub(crate) mod pkce;
 pub(crate) mod protected_store;
-pub(crate) mod scheme;
 pub(crate) mod token;
 
 /// The authorization code and the redirect URI that the loopback listener

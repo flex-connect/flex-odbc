@@ -30,7 +30,7 @@ pub const USAGE: &str = "usage: flex-odbc-perf --local [--iterations N] [--warmu
 [--out PATH] [--compare BASELINE] [--enforce] [--require-match]
        flex-odbc-perf --target mock (--library | --dll PATH | --dm --dsn NAME) \
 [--iterations N] [--warmup N] [--out PATH] [--compare BASELINE] [--enforce] \
-[--require-match] [--scan-rows N] [--environments N]
+[--require-match] [--scan-rows N] [--environments N] [--skip-lob]
        flex-odbc-perf --target sidecar --sidecar \"<COMMAND>\" \
 (--library | --dll PATH | --dm --dsn NAME) [--iterations N] [--warmup N] \
 [--out PATH] [--compare BASELINE] [--enforce] [--require-match] [--environments N]";

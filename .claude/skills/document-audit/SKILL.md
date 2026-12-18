@@ -112,7 +112,7 @@ Before writing it:
    file:line that fixes it). If it still reproduces, carry it forward with
    refreshed file:line evidence. If it no longer reproduces and no fix is
    visible, mark it `not-reproduced` and keep the ID; never drop it.
-3. If a finding was queued, check `target/queue/tasks.json` and the task's PR:
+3. If a finding was queued, check `.local/queue/tasks.json` and the task's PR:
    a `done` or merged task marks the finding `fixed`; a pending or blocked task
    keeps it open with the task id.
 4. Add this run's new findings with the next unused IDs.
@@ -136,12 +136,12 @@ branch; it never pushes.
 Accepted **code** findings are added to the local task queue by default when
 the audit runs through `scripts/audit.ps1`; pass `-NoQueue` to print the
 commands instead. In an interactive session, do it when the user asks. The
-queue is git-ignored `target/queue/tasks.json`, and a CI run cannot write the
+queue is git-ignored `.local/queue/tasks.json`, and a CI run cannot write the
 user's queue.
 
 For each accepted code finding:
 
-1. Write one JSON task record under `target/audit-queue/<id>.json` with a
+1. Write one JSON task record under `.local/audit-queue/<id>.json` with a
    unique `id` (for example `audit-<date>-<n>`), `title`, `phase`, `goal`
    (3 lines max: the defect, the owning area, the evidence), `branch`
    (`fix/<slug>` for a defect, `feat/<slug>` for missing behavior), `queue`
@@ -149,7 +149,7 @@ For each accepted code finding:
    `depends_on: []`, `status: "pending"`, and `stage: "fixture"`.
    Use `stage: "pr_open"` only when the finding already has an open PR.
 2. Append it with
-   `.\scripts\queue-runner.ps1 -AddTask .\target\audit-queue\<id>.json`.
+   `.\scripts\queue-runner.ps1 -AddTask .\.local\audit-queue\<id>.json`.
    `-AddTask` refuses an existing id, a non-pending status, and a branch that
    is not `feat/` or `fix/`.
 3. If the queue file does not exist, do not create one; print the ready-to-run

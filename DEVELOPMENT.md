@@ -171,7 +171,7 @@ OpenID Connect discovery metadata from `OAuth2Issuer`, an explicit
 `OAuth2DiscoveryUrl`, or a sidecar-supplied discovery point; metadata is
 cached per issuer for five minutes with single-flight. The authorization-code
 flow generates a CSPRNG `state` and an S256 PKCE verifier and challenge and
-accepts a loopback or a registered custom-scheme redirect; the device flow
+accepts a loopback redirect; the device flow
 polls the token endpoint and presents the user code through a Win32
 presenter. Client credentials authenticate with HTTP Basic (the default) or
 form `client_secret_post`. The process-global token cache partitions entries
@@ -194,8 +194,8 @@ browser or display a device code. The loopback listener binds the host named
 by `OAuth2RedirectUri`
 (`127.0.0.1`, `[::1]`, or `localhost`) on the configured or an
 ephemeral port, serves exactly one callback, validates `state`, and closes; a
-custom scheme instead uses the registered `flex-odbc-oauth-callback` helper
-and its named pipe. A second thread's
+custom-scheme redirect is `IM001` for the authorization-code flow. A second
+thread's
 `SQLCancelHandle(SQL_HANDLE_DBC, ...)` wakes the consent or token-acquisition
 wait and makes the original connect `HY008` (ADR 0009 decision 11). A consent
 timeout or local cancellation is `HY008` and a browser-launch or presenter
@@ -340,7 +340,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/environment_attributes.rs` | 10 | Environment version, output NTS, and `SQL_ATTR_CP_MATCH` on both entrypoints |
 | SDK conformance | `test-harness/tests/cancel.rs` | 9 | `SQLCancel`/`SQLCancelHandle` during execute, fetch, and prepare against the mock |
 | SDK conformance | `test-harness/tests/auth_wire.rs` | 18 | Capability negotiation, family inference on the wire, the bare-value surface and removed-key `IM001`, the auth-config exchange/merge, legacy fallback, and secret redaction against the mock's `auth-*` modes |
-| SDK conformance | `test-harness/tests/oauth_flows.rs` | 65 | OAuth2 config/presets, discovery (issuer, explicit, sidecar) and its TTL, PKCE and device-code token flows, the in-memory and DPAPI cache tiers, reactive refresh, interactive consent and custom schemes, the proxy policy, connect merge, and SQLSTATE mapping through `ScriptedTransport`/`ScriptedBrowser`/`DeviceCodePresenter` |
+| SDK conformance | `test-harness/tests/oauth_flows.rs` | 57 | OAuth2 config/presets, discovery (issuer, explicit, sidecar) and its TTL, PKCE and device-code token flows, the in-memory and DPAPI cache tiers, reactive refresh, interactive consent, the proxy policy, connect merge, and SQLSTATE mapping through `ScriptedTransport`/`ScriptedBrowser`/`DeviceCodePresenter` |
 | SDK conformance | `test-harness/tests/oauth_device_code.rs` | 13 | Device-authorization grant: polling, expiry, cancellation, and presenter failures |
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
@@ -401,15 +401,13 @@ The Phase 8 authentication tiers have no SQL Server capture; the frozen contract
 is `docs/test-specs/phase-8/`. Unit tests under `sdk/src/odbc/auth.rs` and
 `sdk/src/oauth/**` cover inference, the bare-value surface, wire construction,
 config validation, discovery and its TTL, PKCE and device-code polling, the
-in-memory and DPAPI cache tiers, reactive refresh, custom-scheme callbacks,
-and the proxy policy. The
+in-memory and DPAPI cache tiers, reactive refresh, and the proxy policy. The
 ABI files load the real DLL and assert return codes and SQLSTATEs through
 `SQLConnect`/`SQLDriverConnect` and `SQLGetDiagRec`. Both SDK-conformance files
 run against the mock's `auth-*` modes and the in-process `ScriptedTransport`,
 `ScriptedBrowser`, and `DeviceCodePresenter` seams, so the default gate uses no
-real network, browser, message box, or certificate store; the custom-scheme
-cases spawn the `flex-odbc-oauth-callback` helper, so build that crate before
-the tier. `--test-threads=1` is required because the seams and the
+real network, browser, message box, or certificate store. `--test-threads=1`
+is required because the seams and the
 gateway config are process-global. The mock OIDC server is that scripted
 transport rather than a local HTTPS listener (see `docs/deferred.md`).
 
@@ -527,12 +525,9 @@ per-worktree.
 The `abi-test` job runs `.\scripts\build-sdk.ps1` and then
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` at the end on a
 GitHub-hosted `windows-latest` runner; the E2E job runs the same script with
-`-ClientSimulator`. The small required `dm-tier` gate job preserves the
-`CI / Driver Manager tier` status-check name, which branch protection requires;
-it fails unless `changes`, `build`, `test`, and `abi_test` all succeed or skip. The default hermetic gate
-stays DM-free: the CLI argument validation and the skip/fail SQLSTATE
-classification are ordinary `cargo test --workspace` cases, and a real connect
-is never attempted there.
+`-ClientSimulator`. The default hermetic gate stays DM-free: the CLI argument
+validation and the skip/fail SQLSTATE classification are ordinary `cargo test
+--workspace` cases, and a real connect is never attempted there.
 
 Unit tests by file: `config.rs` (29), `odbc/convert/` (60),
 `setup_engine/` (133: dsn 32, dialog 24, registry 35, schema 12, provider 6, engine 24),
@@ -810,8 +805,8 @@ against `sha` on `push` to `main`, and sets `docs_only` only when every changed
 path is under `docs/` or ends in `.md`. Paths under `.claude/`, `config/`,
 `scripts/`, and `.github/` always count as code even when they hold markdown;
 an all-zero `before`, a diff that cannot be computed, and any other path also
-count as code. `build`, `test`, `conformance`, the client simulator, ABI,
-sample, and `dm-tier` jobs all skip through a job-level `if:` on that output.
+count as code. `build`, `test`, `conformance`, the client simulator, ABI, and
+sample jobs all skip through a job-level `if:` on that output.
 `test`, `client-simulator`, `abi-test`, and the three sample jobs use
 `if: !cancelled()` so that a failed prerequisite still reports their required
 check instead of leaving it unreported; for the artifact consumers the download
@@ -966,15 +961,12 @@ no sidecar command because the driver discovers its own.
 `scripts/test-dm.ps1` provisions the registration and invokes it. The `abi-test`
 job runs it at the end on every push to `main` and every pull request against a
 GitHub-hosted `windows-latest` runner: `.\scripts\build-sdk.ps1` stages the
-DLLs, the callback helper, and the config, then
+DLLs and the config, then
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` requires an
 elevated runner, registers the driver under HKLM and the test DSN as a user
 DSN under HKCU, requires the run to pass, and verifies the cleanup. The E2E job
 runs the same script with `-ClientSimulator` to replay the Power BI fixture
-over the DM. The small required `dm-tier` gate job preserves the
-`CI / Driver Manager tier` status-check name, which branch protection requires,
-and fails unless `changes`, `build`, `test`, and `abi_test` all succeed or
-skip.
+over the DM.
 
 For a non-elevated local lane, run the script once with `-Persist` from an
 elevated shell to write a per-worktree persistent registration: the driver
@@ -1004,7 +996,6 @@ the record. `-SetupSmoke` fails while persistent provisioning exists, because
 cargo test -p flex-odbc --lib                                  # unit only
 cargo build --release -p flex-odbc-setup                       # flex_odbc_setup.dll (setup ABI)
 cargo build -p flex-odbc-test-harness                          # CLI + mock sidecar (ABI needs it)
-cargo build -p flex-odbc-oauth-callback                        # callback helper staged by the custom-scheme tests
 cargo test -p flex-odbc-rust-sample -- --test-threads=1        # sample unit tests
 cargo test -p flex-odbc-abi-tests                              # ABI (build both DLLs first)
 cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + SDK -> mock
@@ -1033,8 +1024,11 @@ cargo +nightly fuzz run protobuf                               # fuzz the protob
 cargo +nightly fuzz run config                                 # fuzz the ODBCINST-free config parsers
 .\scripts\build-sdk.ps1 -Register                              # build, provision local TLS material and trust, and register the 64-bit driver locally (elevated)
 .\scripts\build-sdk.ps1 -SelfTest                              # unprivileged self-test of the local TLS provisioning helpers
-.\scripts\cleanup-local.ps1 -WhatIf                            # preview leftover worktree/target cleanup; no destructive action
+.\scripts\cleanup-local.ps1 -WhatIf                            # preview leftover worktree/target/branch cleanup; no destructive action
+.\scripts\cleanup-local.ps1                                    # clean up, prune stale target build units, delete merged local branches
+.\scripts\cleanup-local.ps1 -CleanTarget                       # remove whole target directories instead of pruning
 .\scripts\cleanup-local.ps1 -Register                          # re-register from the primary main checkout, then clean up
+.\scripts\cleanup-local.ps1 -SelfTest                          # target-selection self-test (no git, no network)
 .\scripts\test-dm.ps1                                          # DM lifecycle + query coverage against an already-provisioned DSN
 .\scripts\test-dm.ps1 -Persist                                 # one-time persistent provisioning for this worktree (elevated)
 .\scripts\test-dm.ps1 -RequireRun                              # non-elevated lane against the persistent registration
@@ -1073,15 +1067,19 @@ branch-protection changes, uploads the SARIF result to code scanning, and
 publishes the score to the public OpenSSF API that backs the README badge.
 
 `scripts/cleanup-local.ps1` acts on the primary worktree resolved from
-`git worktree list`, never on the worktree it is run from. It refuses unless the
-primary is on `main` and clean (`-Force` downgrades a refusal to a warning). A
-live queue runner or claimed task is reported but does not block worktree, path,
-or branch cleanup: the hard-coded keep list protects the active lane worktrees
-and `target/queue` state, and only `-Register`/`-RegisterOnly` refuse while a
-lane is live. `feat/*` branches are deleted
-only when named with `-PruneBranch`, confirmed merged, and checked out nowhere;
-`-WhatIf` previews every removal and branch delete and runs no build or registry
-write.
+`git worktree list` for worktree, path, and branch cleanup, and on every
+worktree (or the ones named by `-Worktree`) for target cleanup. It refuses
+unless the primary is on `main` and clean (`-Force` downgrades a refusal to a
+warning). A live queue runner or claimed task is reported but does not block
+worktree, path, target, or branch cleanup: the hard-coded keep list protects the
+active lane worktrees and `.local/queue`, and only `-Register`/`-RegisterOnly`
+refuse while a lane is live. Target cleanup prunes stale cargo build-unit
+directories and incremental caches, removes stray top-level `target\` entries,
+and with `-CleanTarget` removes the whole target directory; it refuses while
+cargo or rustc is running. Merged local `feat/*` and `fix/*` branches that are
+checked out nowhere are deleted by default (`-PruneBranch` limits the set,
+`-NoPruneBranches` skips it). `-WhatIf` previews every removal and branch
+delete and runs no build or registry write.
 
 Cross-implementation conformance needs the sidecar artifacts built and their
 commands configured:
@@ -1104,24 +1102,18 @@ A no-tier invocation is the unified run: lifecycle step 0 plus every tier. The
 deprecated `--replay`/`--queries`/`--parameters` aliases still select one tier
 each (they are hidden from `--help`), and `--scenario`/`--case` filter the
 function-replay and query tiers for bisection. Every tier prints a stable
-`SUMMARY tier=<tier> ...` line, and `scripts/harness-parity.ps1` asserts the
-unified and `--replay` replay counts match against the strict mock; a failure
-prints a bounded excerpt of the failing run's output.
+`SUMMARY tier=<tier> ...` line.
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data` for every
 sidecar it starts, so the CSV-backed samples need no manual environment.
 `cargo test -p flex-odbc-test-harness` builds the mock sidecar for its own
 tests; the ABI tests need that binary and `flex_odbc.dll` from a prior
-`cargo build`. A fixture that is a separate binary is not built by `cargo
-test`: the OAuth2 custom-scheme cases spawn `flex-odbc-oauth-callback.exe` from
-the target directory, so run `cargo build -p flex-odbc-oauth-callback` first
-(`scripts/test.ps1` and the CI conformance job do this explicitly).
+`cargo build`.
 `dll_path()` loads the most recently built of the release and debug DLLs
 (override with `FLEX_ODBC_DLL`), so build the profile you mean to
 test; `scripts/test.ps1` builds `--release` first and is the reliable entry
-point. `scripts/test.ps1` builds the Rust, C#, and Java samples; runs the DLL
-and library tiers against each (the starters query-only, Java strict); and runs
-the unified-versus-alias parity guard against the mock.
+point. `scripts/test.ps1` builds the Rust, C#, and Java samples and runs the
+DLL and library tiers against each (the starters query-only, Java strict).
 
 The conformance tests set process-global environment variables that started
 sidecars inherit (`FLEX_ODBC_ODBCINST_ROOT`, `MOCK_SIDECAR_*`,

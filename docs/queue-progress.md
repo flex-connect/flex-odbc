@@ -237,7 +237,7 @@ sets `finished_at`, and appends a `done` progress event.
 - Triage is on by default (`-NoTriageOnBlock` opts out). Each read-only verdict
   appends a `triage` event (`triage-invalid` when the child times out or
   returns no parseable verdict); the stdout and detail are also appended to
-  that task's attempt log (`target/queue/logs/<task>-attempt*.log`), or to
+  that task's attempt log (`.local/queue/logs/<task>-attempt*.log`), or to
   `<task>-triage.log` in the same directory when no attempt log exists. See
   `docs/queue-lanes.md`.
 - When an attempt ends, the runner prints exactly one summary line after the
@@ -282,7 +282,7 @@ history. It does not use the network or `gh`:
 ```powershell
 .\scripts\queue-runner.ps1 -Progress
 .\scripts\queue-runner.ps1 -Progress -QueueNumber 1
-.\scripts\queue-runner.ps1 -Progress -QueuePath 'C:\src\flex-odbc\target\queue\tasks.json'
+.\scripts\queue-runner.ps1 -Progress -QueuePath 'C:\src\flex-odbc\.local\queue\tasks.json'
 ```
 
 For each task it prints status/stage, the PR, `samples=yes|no|unknown`, every
@@ -326,7 +326,7 @@ queue now holds 109 task records, 101 of them merged; the same 20 events are
 18.3% of the 109 records (19.8% of the merged deliveries). The analysis below
 classifies every one of them and states whether its category can still occur on
 the current workflow. The counts are from the local queue
-(`target/queue/tasks.json`); the attempt logs name the delivery, and the fixing
+(`.local/queue/tasks.json`); the attempt logs name the delivery, and the fixing
 commit is verified in local git history.
 
 | Task | PR | UTC time | Detail | Classification | Cause and fix |
@@ -378,12 +378,14 @@ below).
   evidenced, so nothing was changed; the three sample jobs stay parallel
   (`rust-sample`, `csharp-sample`, and `java-sample` each `needs: build` only).
 - **Conformance helper/artifact gap (#357).** Fixed and not reproducible.
-  `.github/workflows/ci.yml`'s conformance job builds
+  `.github/workflows/ci.yml`'s conformance job built
   `flex-odbc-oauth-callback` with the comment that a separate-binary fixture is
-  not built by `cargo test`, before the harness tests; the Build job stages
+  not built by `cargo test`, before the harness tests; the Build job staged
   `flex-odbc-oauth-callback.exe` in the `flex-odbc-binaries` artifact.
-  `scripts/test.ps1` also builds the crate before the workspace suite. The
-  fixing commit is `c09e1d5` (in `2860f22`).
+  `scripts/test.ps1` also built the crate before the workspace suite. The
+  fixing commit is `c09e1d5` (in `2860f22`). The callback helper and
+  custom-scheme redirects were removed by `8-remove-oauth-custom-scheme` (owner
+  decision 2026-12-17), so the helper build/staging no longer exists.
 - **IN_PROGRESS/no-rollup timing (#246, #249, #284).** Fixed and not
   reproducible. `Get-CheckVerdict` classifies a null or empty rollup and any
   non-`COMPLETED` / `PENDING` / `EXPECTED` check as pending, not failed;

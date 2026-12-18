@@ -14,7 +14,7 @@ Argument: `$ARGUMENTS` (an optional base commit; default the current `HEAD`).
    `docs/performance/performance-map.md` and does not build or measure.
 3. After it returns, spawn `performance-evaluator` with the map and the prior
    ledger. It writes only `docs/performance/performance-review.md` and the
-   report-only benchmark output under `target/perf/`. Its only permitted
+   report-only benchmark output under `.local/perf/`. Its only permitted
    non-read commands are the declared `cargo run --locked -q -p flex-odbc-perf`
    runs in the skill; it never runs a sidecar, `-Dm`, `-Enforce`, or a baseline
    edit.

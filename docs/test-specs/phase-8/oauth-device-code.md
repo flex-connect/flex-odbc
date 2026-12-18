@@ -1,8 +1,10 @@
 # Device authorization grant (Phase 8)
 
 Tasks: `8-oauth-device-code-contract` (this contract, lane 2) and
-`8-oauth-device-code` (implementation, lane 1). Frozen contract for the coder;
-the architect owns this file.
+`8-oauth-device-code` (implementation, lane 1), amended by
+`8-oauth-sidecar-config` (owner decision 2026-12-17: the sidecar is the
+admin-configured source of truth for OAuth2 provider and client configuration).
+Frozen contract for the coder; the architect owns this file.
 
 Normative sources: RFC 8628 (the device authorization grant), ADR 0009
 decisions 5-10 as amended, RFC 6749 §4.1.3 and §5 (the token endpoint and
@@ -84,44 +86,58 @@ Discovery metadata, §4:
 
 ### 1. Key and flow surface (ADR 0009 §5)
 
-OAuth2 is selected by any `OAuth2*` key. All keys are ASCII case-insensitive
-connection-string/DSN attributes.
+OAuth2 is selected by any remaining host-side `OAuth2*` key (or by the
+sidecar's `required = AUTH_METHOD_OAUTH2` with no application family key). All
+keys are ASCII case-insensitive connection-string/DSN attributes. The sidecar
+is the admin-configured source of truth for OAuth2 provider and client
+configuration (owner decision 2026-12-17; `oauth-flows.md` §1, `auth-wire.md`
+§2/§4): provider settings come only from `AuthConfigResponse.oauth2`
+(`OAuth2Provider`), and setting any sidecar-owned provider key is `IM001` by
+presence before inference, `auth_config`, or `connect`.
+
+**Sidecar-owned provider keys (presence is `IM001`).** `OAuth2Preset`,
+`OAuth2Flow`, `OAuth2ClientId`, `OAuth2ClientAuth`, `OAuth2DiscoveryUrl`,
+`OAuth2Issuer`, `OAuth2AuthorizationEndpoint`, `OAuth2TokenEndpoint`,
+`OAuth2DeviceAuthorizationEndpoint`, `OAuth2Scope`, `OAuth2RedirectUri`,
+`OAuth2HttpTimeoutMs`, `OAuth2InteractiveTimeoutMs`. The diagnostic names the
+key and sidecar ownership, never the value; removed keys are checked first.
+
+**Host-side OAuth2 keys (unchanged).**
 
 | Key | Required | Meaning |
 |---|---|---|
-| `OAuth2Preset` | no | `oidc`, `authorization_code`, `client_credentials`, or `device_code` |
-| `OAuth2Flow` | no | `authorization_code` (default unless a preset selects another flow), `client_credentials`, or `device_code` |
-| `OAuth2ClientId` | conditional | public client identifier; required unless the sidecar auth-config supplies `default_client_id` |
 | `OAuth2ClientSecret` | conditional | secret for a confidential client; required for client credentials, forbidden for `device_code` |
-| `OAuth2ClientAuth` | no | `basic` (default) or `post`; no effect for `device_code` (no secret is sent) |
-| `OAuth2DiscoveryUrl` | conditional | exact OIDC discovery document URL (https); used instead of the issuer-derived URL |
-| `OAuth2Issuer` | conditional | issuer for OIDC discovery when `OAuth2DiscoveryUrl` is absent |
-| `OAuth2AuthorizationEndpoint` | conditional | authorization endpoint (https); authorization-code flow |
-| `OAuth2TokenEndpoint` | conditional | token endpoint (https) |
-| `OAuth2DeviceAuthorizationEndpoint` | conditional | device authorization endpoint (https); required for `device_code` unless discovery supplies it |
-| `OAuth2Scope` | no | space-delimited scope string; sent in the device authorization request when set |
-| `OAuth2RedirectUri` | no | loopback redirect; ignored by the device flow |
 | `OAuth2AccessToken` | no | literal pre-acquired access token; short-circuits every flow |
 | `OAuth2RefreshToken` | no | literal pre-acquired refresh token; a silent refresh needs a token endpoint and client id |
-| `OAuth2HttpTimeoutMs` | no | HTTP deadline per request; default 30000 |
-| `OAuth2InteractiveTimeoutMs` | no | the device-flow consent bound; default 300000 |
+| `OAuth2Proxy` | no | `system` (default when absent or empty), `none`, or `http://host:port` |
 
-The `device_code` preset supplies the flow only. The `device_code` flow
-requires:
+**Provider fields (`AuthConfigResponse.oauth2`).** The device flow is selected
+by the provider `default_flow = OAUTH2_FLOW_DEVICE_CODE` (or `flows` listing
+`DEVICE_CODE` with `default_flow` device_code; a non-empty `flows` list must
+contain the effective default flow). The provider supplies
+`default_client_id`, `default_scope`, `token_endpoint`,
+`device_authorization_endpoint`, `discovery_url`, `issuer`, `redirect_uri`,
+`http_timeout_ms` (0 = 30000), and `interactive_timeout_ms` (0 = 300000).
+`OAuth2Provider` must be present and every provided provider value is validated
+fail-closed as `IM001` (`oauth-flows.md` §1, `auth-wire.md` §4).
 
-- `OAuth2ClientId`, or a sidecar-supplied `default_client_id`;
-- `OAuth2TokenEndpoint`, or discovery that supplies it;
-- `OAuth2DeviceAuthorizationEndpoint`, or discovery that supplies it.
+The `device_code` flow requires:
 
-Discovery here is the ADR 0009 decision 6 ladder shared with `oauth-flows.md`
-§2: an explicit `OAuth2DiscoveryUrl`, else an explicit `OAuth2Issuer`, else a
-sidecar `OAuth2Provider.discovery_url`, else a sidecar `issuer`.
+- a provider `default_client_id`;
+- a provider `token_endpoint`, or discovery that supplies it;
+- a provider `device_authorization_endpoint`, or discovery that supplies it.
+
+Discovery here is the ADR 0009 decision 6 rule shared with `oauth-flows.md`
+§2: the sidecar provider `discovery_url` when non-empty, else the sidecar
+provider `issuer`. There is no connection-string discovery point.
 
 `OAuth2ClientSecret` with `device_code` is `IM001`: v1 supports the public
 client only, sends `client_id` and no client authentication, and does not
 generate PKCE material. A literal pre-acquired access token still
 short-circuits the flow (no device authorization request and no token
-request), as for every other flow.
+request), as for every other flow, but the provider message must be present
+and every provided provider value is still validated fail-closed; the
+`device_code` client-secret prohibition still applies.
 
 The removed `OAuth2AccessTokenFile`/`OAuth2AccessTokenEnv` and
 `OAuth2RefreshTokenFile`/`OAuth2RefreshTokenEnv` keys are `IM001` naming the
@@ -130,25 +146,25 @@ literal key (`auth-wire.md` §2); they are not ignored.
 ### 2. Discovery (ADR 0009 §6)
 
 - When the device authorization or token endpoint is absent, the host uses the
-  ADR 0009 decision 6 ladder: an explicit `OAuth2DiscoveryUrl`, else an
-  explicit `OAuth2Issuer`, else a sidecar `OAuth2Provider.discovery_url`, else
-  a sidecar `issuer`. An explicit key wins over the sidecar; no discovery runs
-  when the explicit or sidecar endpoints already satisfy the flow.
+  ADR 0009 decision 6 rule: the sidecar provider `OAuth2Provider.discovery_url`
+  when non-empty, else the sidecar provider `issuer`. There is no
+  connection-string discovery point (the explicit keys are `IM001`). No
+  discovery runs when the provider endpoints already satisfy the flow.
 - The host fetches a discovery URL exactly as supplied over HTTPS; for an
   issuer it fetches `<issuer>/.well-known/openid-configuration`.
-- If an issuer is supplied (explicit or sidecar), the document's `issuer` must
-  match it exactly (one trailing slash normalized); a mismatch is `IM001`. If
-  no issuer is supplied, the document's `issuer` becomes the effective issuer
-  and no match is performed.
+- If a provider issuer is supplied, the document's `issuer` must match it
+  exactly (one trailing slash normalized); a mismatch is `IM001`. If no issuer
+  is supplied, the document's `issuer` becomes the effective issuer and no
+  match is performed.
 - `token_endpoint` and `device_authorization_endpoint` must be present for the
   device flow and https when present; missing required metadata or a non-https
-  advertised endpoint is `HY000`, a non-https `OAuth2DiscoveryUrl` or sidecar
-  `discovery_url` is `IM001`, and a network or TLS failure is `08001`.
-- An explicit key wins over the metadata value. Metadata is cached under the
-  discovery cache key from `oauth-flows.md` §2 (the normalized supplied issuer
-  when known, else the discovery URL) for the fixed five-minute TTL from ADR
-  0009 decision 6 (**Discovery cache**), with single-flight per cache key and
-  the same expiry and token-failure re-fetch rules.
+  advertised endpoint is `HY000`, a non-https provider `discovery_url` or
+  provider endpoint is `IM001`, and a network or TLS failure is `08001`.
+- Provider endpoints win over the metadata value. Metadata is cached under the
+  discovery cache key from `oauth-flows.md` §2 (the normalized supplied
+  provider issuer when known, else the discovery URL) for the fixed five-minute
+  TTL from ADR 0009 decision 6 (**Discovery cache**), with single-flight per
+  cache key and the same expiry and token-failure re-fetch rules.
 
 ### 3. Device authorization request and response
 
@@ -161,8 +177,8 @@ literal key (`auth-wire.md` §2); they are not ignored.
   non-positive `interval` or `expires_in` is malformed.
 - A missing required field, bad JSON, or a non-success HTTP status without an
   OAuth `error` is `HY000`; a non-success status with an `error` is `28000`,
-  classified by the code. A network or TLS failure or the
-  `OAuth2HttpTimeoutMs` deadline is `08001`. A non-https explicit endpoint is
+  classified by the code. A network or TLS failure or the provider
+  `http_timeout_ms` deadline is `08001`. A non-https provider endpoint is
   `IM001` before any request; a non-https advertised endpoint is `HY000`
   (§2).
 - `device_code` is single-use, is never persisted, and is zeroized when the
@@ -186,8 +202,8 @@ literal key (`auth-wire.md` §2); they are not ignored.
   `error` member is `HY000`. A per-request timeout or transport failure is
   `08001`.
 - The flow stops at the earlier of the device code's `expires_in` (`28000`)
-  and `OAuth2InteractiveTimeoutMs` (`HY008`), measured from the device
-  authorization response. No poll is retried past a bound.
+  and the provider `interactive_timeout_ms` (`HY008`), measured from the
+  device authorization response. No poll is retried past a bound.
 - A successful token response follows the existing token rules: `access_token`
   and a case-insensitive `token_type` of `Bearer` are required; `expires_in`
   and `refresh_token` are optional; a missing access token or non-Bearer type
@@ -244,23 +260,24 @@ trait DeviceCodePresenter: Send + Sync {
 - `ScriptedDeviceCodePresenter` records each `DeviceCodePrompt` and returns
   immediately; no real message box is opened. It has failing and
   launch-failing modes.
-- The consent bound is `OAuth2InteractiveTimeoutMs` (`HY008`); the device
-  code's `expires_in` also ends the flow (`28000`), as in §4.
-- The device flow opens no loopback listener; PKCE and `OAuth2RedirectUri`
-  do not apply.
+- The consent bound is the provider `interactive_timeout_ms` (`HY008`); the
+  device code's `expires_in` also ends the flow (`28000`), as in §4.
+- The device flow opens no loopback listener; PKCE and the provider
+  `redirect_uri` do not apply (the provider `redirect_uri` is ignored, not
+  validated, for `device_code`).
 
 ### 7. SQLSTATE mapping (ADR 0009 §8)
 
 | Condition | SQLSTATE |
 |---|---|
-| Missing explicit device authorization endpoint with no issuer or discovery URL, non-https explicit endpoint or discovery URL, configured client secret with `device_code`, unknown flow, a removed credential key naming the replacement | `IM001` |
+| Missing provider device authorization endpoint with no provider issuer or discovery URL, non-https provider endpoint or discovery URL, configured client secret with `device_code`, unknown provider flow, a sidecar-owned OAuth2 provider key, a removed credential key naming the replacement | `IM001` |
 | Device authorization, discovery, or token endpoint network/TLS failure or per-request timeout | `08001` |
 | Malformed device authorization response (missing required field, non-positive `expires_in`/`interval`), discovery metadata missing `device_authorization_endpoint` or advertising a non-https endpoint, malformed token response, non-Bearer token type | `HY000` |
 | Presenter failure | `HY000` |
 | `access_denied` | `28000` |
 | `expired_token`, or the device code `expires_in` reached | `28000` |
 | Any other OAuth `error` code (for example `invalid_grant`, `invalid_client`, `invalid_scope`) | `28000` |
-| `OAuth2InteractiveTimeoutMs` reached | `HY008` |
+| Provider `interactive_timeout_ms` reached | `HY008` |
 | `NOPROMPT`/`SQLConnect` with no cached token and no silent refresh | `28000` |
 | Token rejected by the data source after connect | `28000` on that call |
 
@@ -293,7 +310,7 @@ Extend `sdk/src/oauth/http.rs`; the names are frozen.
 | `malformed` | Invalid JSON (`HY000`). |
 | `http-error` | Non-success status with no OAuth `error` (`HY000`). |
 | `oauth-error` | Non-success status with `{"error":"invalid_client"}` (`28000`). |
-| `timeout` | Delayed beyond `OAuth2HttpTimeoutMs` (`08001`). |
+| `timeout` | Delayed beyond the provider `http_timeout_ms` (`08001`). |
 
 ### Token modes for the device grant
 
@@ -346,12 +363,12 @@ Configuration (`sdk/src/oauth/config.rs`):
 
 | Test | Contract |
 |---|---|
-| `device_code_is_a_valid_flow_and_preset` | `OAuth2Flow=device_code` and `OAuth2Preset=device_code` parse. |
-| `device_code_requires_device_and_token_endpoints_and_client_id` | Each missing item is `IM001` unless discovery supplies it. |
-| `device_code_rejects_a_configured_client_secret` | `OAuth2ClientSecret` with `device_code` is `IM001`. |
-| `device_code_accepts_an_explicit_device_authorization_endpoint` | The key is read, https-validated, and wins over metadata. |
-| `device_code_bad_device_endpoint_is_im001` | An `http` or malformed endpoint is `IM001`. |
-| `device_code_ignores_the_redirect_uri` | A configured `OAuth2RedirectUri` does not fail or change the flow. |
+| `device_code_is_selected_by_the_provider_default_flow` | Provider `default_flow = OAUTH2_FLOW_DEVICE_CODE` selects the device flow; `flows` listing `DEVICE_CODE` with `default_flow` device_code is accepted; the sidecar-owned `OAuth2Flow`/`OAuth2Preset` keys are `IM001`. |
+| `device_code_requires_device_and_token_endpoints_and_client_id` | Each missing provider item is `IM001` unless discovery supplies it. |
+| `device_code_rejects_a_configured_client_secret` | Host-side `OAuth2ClientSecret` with `device_code` is `IM001`. |
+| `device_code_accepts_a_provider_device_authorization_endpoint` | The provider `device_authorization_endpoint` is read, https-validated, and wins over metadata. |
+| `device_code_bad_device_endpoint_is_im001` | A provider `http` or malformed endpoint is `IM001`. |
+| `device_code_ignores_the_redirect_uri` | A provider `redirect_uri` (including a non-loopback value) does not fail or change the flow; the sidecar-owned `OAuth2RedirectUri` key is `IM001`. |
 
 Discovery (`sdk/src/oauth/discovery.rs`):
 
@@ -360,8 +377,8 @@ Discovery (`sdk/src/oauth/discovery.rs`):
 | `discovery_supplies_the_device_authorization_endpoint` | The metadata field is read into the config. |
 | `discovery_without_a_device_authorization_endpoint_is_hy000` | Missing metadata for the device flow is `HY000`. |
 | `discovery_non_https_device_authorization_endpoint_is_hy000` | A non-https advertised endpoint is `HY000`. |
-| `device_code_discovery_url_fetches_the_exact_supplied_url` | An explicit `OAuth2DiscoveryUrl` or sidecar `discovery_url` is fetched verbatim and supplies `device_authorization_endpoint`; an explicit point beats the sidecar, and complete endpoints mean no discovery. |
-| `device_code_non_https_discovery_url_is_im001` | A non-https `OAuth2DiscoveryUrl` or sidecar `discovery_url` is `IM001` before any request. |
+| `device_code_discovery_url_fetches_the_exact_supplied_url` | The sidecar provider `discovery_url` is fetched verbatim and supplies `device_authorization_endpoint`; it wins over the provider `issuer`, and complete provider endpoints mean no discovery. |
+| `device_code_non_https_discovery_url_is_im001` | A non-https provider `discovery_url` is `IM001` before any request; the sidecar-owned `OAuth2DiscoveryUrl` key is `IM001`. |
 
 Device flow (`sdk/src/oauth/device.rs`):
 
@@ -379,7 +396,7 @@ Device flow (`sdk/src/oauth/device.rs`):
 | `access_denied_is_28000` | Terminal, one `28000`. |
 | `expired_token_is_28000` | Terminal, one `28000`. |
 | `device_code_expiry_stops_polling_as_28000` | When `expires_in` is reached the flow is `28000` and no further poll is sent. |
-| `interactive_timeout_stops_polling_as_hy008` | When `OAuth2InteractiveTimeoutMs` is reached first the flow is `HY008` and no further poll is sent. |
+| `interactive_timeout_stops_polling_as_hy008` | When the provider `interactive_timeout_ms` is reached first the flow is `HY008` and no further poll is sent. |
 | `device_token_requires_access_token_and_bearer_type` | Missing `access_token` or a non-Bearer type is `HY000`. |
 | `device_token_caches_under_the_device_code_flow` | The partition includes `flow=device_code` and no secret hash. |
 | `device_refresh_token_refreshes_silently` | A cached device token refreshes with `grant_type=refresh_token` and no prompt. |
@@ -403,8 +420,8 @@ pre-network paths.
 |---|---|
 | `device_code_noprompt_without_a_token_reports_28000_via_diag_rec` | No request is sent; `SQLDriverConnect` (NOPROMPT) is `SQL_ERROR`/`28000`. |
 | `device_code_sqlconnect_without_a_token_reports_28000` | `SQLConnect` is `SQL_ERROR`/`28000`. |
-| `device_code_missing_device_endpoint_reports_im001_via_diag_rec` | The configuration defect is reported before any prompt or request. |
-| `device_code_pre_acquired_access_token_connects_without_network` | `OAuth2AccessToken` with `device_code` connects with no device authorization request. |
+| `device_code_missing_device_endpoint_reports_im001_via_diag_rec` | The provider configuration defect is reported before any prompt or request. |
+| `device_code_pre_acquired_access_token_connects_without_network` | Host-side `OAuth2AccessToken` with provider `device_code` connects with no device authorization request; the provider message is present and validated. |
 
 ### SDK conformance (`test-harness/tests/oauth_device_code.rs`)
 
@@ -422,7 +439,8 @@ pre-network paths.
 | `cached_device_token_connects_without_a_prompt` | A second connect reuses the cached token; no presenter call. |
 | `device_refresh_token_connects_silently` | The refresh grant runs with no presenter call. |
 | `device_flow_values_never_appear_in_the_mock_report_diagnostics_or_stderr` | Sentinel `device_code`, `user_code`, and verification URIs are absent from every observable: the mock report, `SQLGetDiagRec` text, the recorded requests and prompt `Debug`, and the sidecar stderr tail captured through the test harness's new bounded accessor. The stderr capture is a bounded tail, so a chatty sidecar cannot exhaust the test process; any occurrence of a sentinel anywhere in the captured tail fails the assertion. |
-| `non_https_device_authorization_endpoint_is_im001_end_to_end` | The configuration is rejected before any request. |
+| `non_https_device_authorization_endpoint_is_im001_end_to_end` | The provider configuration is rejected before any request. |
+| `sidecar_owned_device_code_keys_are_im001_end_to_end` | A connection string setting a sidecar-owned key (for example `OAuth2Flow=device_code` or `OAuth2DeviceAuthorizationEndpoint`) is `SQL_ERROR`/`IM001` before `auth_config`/`connect`. |
 
 ## Resolved decisions
 
@@ -431,29 +449,40 @@ pre-network paths.
   RFC 8628 §3.1/§3.4 make client authentication conditional, and v1 already
   has a confidential-client path (authorization code). A later change can add
   authentication without changing the surface.
-- **Preset scope.** `device_code` sets only the flow. Endpoints come from
-  explicit keys or discovery, matching `authorization_code`.
+- **Sidecar-authoritative provider configuration.** The owner decision of
+  2026-12-17 makes the sidecar the admin-configured source of truth for OAuth2
+  provider and client configuration. `device_code` is selected by the provider
+  `default_flow = OAUTH2_FLOW_DEVICE_CODE`; endpoints, scope, client id,
+  discovery URL, redirect URI, and timeouts come from `OAuth2Provider`; the 13
+  sidecar-owned connection-string/DSN keys are `IM001`; `OAuth2ClientSecret`
+  and `OAuth2Proxy` stay host-side. Rationale: one source of truth; an
+  application override could redirect the sidecar's client secret to an
+  attacker-controlled endpoint.
 - **First poll after one interval.** RFC 8628 §3.5 says "before each new
   request", so the first poll waits `interval` too.
 - **`slow_down` is cumulative.** Each `slow_down` adds 5 seconds to the
   current interval, not to the original.
-- **Two bounds.** `OAuth2InteractiveTimeoutMs` reached first is `HY008` (the
-  ADR 0009 consent bound); `expires_in` reached first is `28000`
+- **Two bounds.** The provider `interactive_timeout_ms` reached first is
+  `HY008` (the ADR 0009 consent bound); `expires_in` reached first is `28000`
   (`expired_token` semantics). The earlier bound wins.
 - **`interval` before `expires_in`.** The first wait consumes the same
   `expires_in` budget; a code that expires during the first wait is `28000`
   with no poll.
-- **Pre-acquired token wins.** `OAuth2AccessToken*` short-circuits the device
-  flow exactly as it does the other flows: no request, no presenter.
+- **Pre-acquired token wins.** Host-side `OAuth2AccessToken` short-circuits the
+  device flow exactly as it does the other flows: no request, no presenter.
+  The provider message must still be present and every provided provider value
+  is still validated fail-closed; the `device_code` client-secret prohibition
+  still applies.
 - **`verification_uri_complete` launch is best effort.** A launch failure is
   not fatal because the message box shows the base URI and code; a presenter
   that cannot show anything is `HY000`.
 - **Redaction treats the URIs as sensitive.** `verification_uri` is public in
   principle, but the flow also carries `verification_uri_complete`, and a log
   that printed one could print the other.
-- **`OAuth2RedirectUri` is ignored** for `device_code`; there is no loopback
-  callback, and rejecting it would break a connection string shared across
-  flows.
+- **The provider `redirect_uri` is ignored** for `device_code`; there is no
+  loopback callback, and rejecting it would break a provider configuration
+  shared across flows. The connection-string `OAuth2RedirectUri` key is
+  sidecar-owned and `IM001`.
 
 ## Conflicts / pending
 

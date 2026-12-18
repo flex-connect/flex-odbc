@@ -131,7 +131,7 @@ function Invoke-ParallelJobs {
     if ($Throttle -lt 1) { $Throttle = 1 }
     if (-not $LogRoot) {
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-        $LogRoot = Join-Path $RepoRoot "target\test-fast-logs\$stamp"
+        $LogRoot = Join-Path $RepoRoot ".local\test-fast-logs\$stamp"
     }
     New-Item -ItemType Directory -Force -Path $LogRoot | Out-Null
 
@@ -422,9 +422,6 @@ function Invoke-HarnessMatrix {
         @{ Name = 'lifecycle-rust';       FilePath = $harness; Args = @('--dll', $Dll, '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
         @{ Name = 'library-lifecycle';    FilePath = $harness; Args = @('--library', '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
         @{ Name = 'dll-replay-rust';      FilePath = $harness; Args = @('--dll', $Dll, '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
-        # The unified run and the deprecated replay alias must agree on the
-        # replay summary counts (the strict mock is the fixture).
-        @{ Name = 'parity-guard';         FilePath = 'pwsh'; Args = @('-NoProfile', '-File', (Join-Path $RepoRoot 'scripts\harness-parity.ps1'), '-Harness', $harness, '-Mock', (Join-Path $RepoRoot 'target\debug\flex-odbc-mock-sidecar.exe')) },
         @{ Name = 'in-process-query';     FilePath = $harness; Args = @('--library', '--queries') + $rustCaseArgs },
         # The ABI query tier CI runs. Its argument list lives in
         # scripts\abi-query-tier.ps1, so the local job and CI cannot drift.
@@ -522,13 +519,6 @@ try {
         & (Join-Path $PSScriptRoot 'test.ps1') -SelfTestJobTimeout
         if ($LASTEXITCODE -ne 0) {
             throw "job-timeout self-test failed with exit code $LASTEXITCODE"
-        }
-
-        # The custom-scheme conformance cases spawn the staged helper from the
-        # target directory.
-        cargo build -q -p flex-odbc-oauth-callback
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo build -p flex-odbc-oauth-callback failed with exit code $LASTEXITCODE"
         }
 
         Write-Host "Checking the default transport..." -ForegroundColor Cyan
@@ -775,12 +765,6 @@ try {
                 throw "Harness (DLL, in-process) query tier failed with exit code $LASTEXITCODE"
             }
 
-            Write-Host "Running the unified-run parity guard..." -ForegroundColor Cyan
-            & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'harness-parity.ps1') -Harness $Harness `
-                -Mock (Join-Path $RepoRoot 'target\debug\flex-odbc-mock-sidecar.exe')
-            if ($LASTEXITCODE -ne 0) {
-                throw "Harness parity guard failed with exit code $LASTEXITCODE"
-            }
             $inProcessExtra = @('--library', '--queries', '--case', 'customer_types')
             cargo run -q -p flex-odbc-test-harness -- @inProcessExtra
             if ($LASTEXITCODE -ne 0) {

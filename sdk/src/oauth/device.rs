@@ -677,17 +677,31 @@ mod tests {
     use crate::oauth::http::{DeviceAuthorizationMode, ScriptedTransport, TokenMode};
     use crate::odbc::auth::{DeviceFlowSeams, acquire_oauth2};
     use crate::setup_engine::dsn::ConnectionString;
+    use flex_odbc_proto::{OAuth2Flow, OAuth2Provider};
 
-    fn device_config(interactive_ms: u64) -> OAuth2Config {
-        let text = format!(
-            "OAuth2Flow=device_code;OAuth2ClientId=client;OAuth2DeviceAuthorizationEndpoint=https://device.example/device;OAuth2TokenEndpoint=https://token.example/token;OAuth2Scope=read write;OAuth2HttpTimeoutMs=2000;OAuth2InteractiveTimeoutMs={interactive_ms}"
-        );
-        parse(&text)
+    fn device_provider(interactive_ms: u64) -> OAuth2Provider {
+        OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowDeviceCode as i32,
+            default_client_id: "client".to_owned(),
+            device_authorization_endpoint: "https://device.example/device".to_owned(),
+            token_endpoint: "https://token.example/token".to_owned(),
+            default_scope: "read write".to_owned(),
+            http_timeout_ms: 2000,
+            interactive_timeout_ms: interactive_ms,
+            ..Default::default()
+        }
     }
 
-    fn parse(text: &str) -> OAuth2Config {
-        OAuth2Config::parse(&ConnectionString::parse(text).expect("connection string"))
-            .expect("config")
+    fn device_config(interactive_ms: u64) -> OAuth2Config {
+        parse(&device_provider(interactive_ms), "")
+    }
+
+    fn parse(provider: &OAuth2Provider, host: &str) -> OAuth2Config {
+        OAuth2Config::from_provider(
+            provider,
+            &ConnectionString::parse(host).expect("connection string"),
+        )
+        .expect("config")
     }
 
     fn scripted(mode: DeviceAuthorizationMode, token: TokenMode) -> ScriptedTransport {
@@ -1188,9 +1202,7 @@ mod tests {
 
     #[test]
     fn device_refresh_token_refreshes_silently() {
-        let config = parse(
-            "OAuth2Flow=device_code;OAuth2ClientId=client;OAuth2DeviceAuthorizationEndpoint=https://device.example/device;OAuth2TokenEndpoint=https://token.example/token;OAuth2Scope=read write;OAuth2RefreshToken=seed-refresh",
-        );
+        let config = parse(&device_provider(300_000), "OAuth2RefreshToken=seed-refresh");
         let key = CacheKey::new(
             "https://token.example/token",
             "client",

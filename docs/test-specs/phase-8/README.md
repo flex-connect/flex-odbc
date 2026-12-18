@@ -36,8 +36,9 @@ and removes the `ApiKeyLocation` enum (`auth-wire.md` §2-§3).
 | `8-oauth-system-trust-contract` | `oauth-flows.md`, ADR 0009 decisions 5, 6, 8, 10 | System-trust-only and proxy-only contract; docs only, no code |
 | `8-oauth-proxy-fixture` | `oauth-flows.md` | Replacement proxy-only fixture and `IM001` supplied-CA-key cases; no code |
 | `8-oauth-proxy` | `oauth-flows.md` | Proxy parsing and validation, supplied-CA-key rejection, transport policy, hermetic policy tests |
-| `8-oauth-custom-scheme-contract` | `oauth-flows.md`, ADR 0009 decision 12 | Private-use URI scheme grammar, per-user HKCU registration at setup, one-shot named-pipe callback, foreign-scheme fail-closed behavior, SQLSTATEs; docs only, no code |
-| `8-oauth-custom-scheme` | `oauth-flows.md` | Custom-scheme redirect parsing, registration precheck, callback helper and one-shot pipe, setup surface, unit and conformance tests |
+| `8-oauth-custom-scheme-contract` | `oauth-flows.md`, ADR 0009 decision 12 | Superseded and removed by `8-remove-oauth-custom-scheme` (owner decision 2026-12-17: desktop loopback is the only supported OAuth2 redirect) |
+| `8-oauth-custom-scheme` | `oauth-flows.md` | Superseded and removed by `8-remove-oauth-custom-scheme` (owner decision 2026-12-17: desktop loopback is the only supported OAuth2 redirect) |
+| `8-remove-oauth-custom-scheme` | `oauth-flows.md`, ADR 0009 decision 12 | Remove custom-scheme redirects: loopback-only `OAuth2RedirectUri`, custom-scheme `IM001`, remove the helper, pipe, and setup registration; docs and tests |
 | `8-auth-cancel-connect-contract` | `cancel-connect.md`, ADR 0009 decision 11 | Cancel-during-connect contract: reference digest, `HY008` observable, advisory race, thread safety, `NOPROMPT`, sidecar fate; docs only, no code |
 | `8-auth-cancel-connect` | `cancel-connect.md` | Host connect-in-progress cancel window, consent wake, and the named unit, ABI, and SDK-conformance tests |
 | `8-oauth-refresh-contract` | `auth-refresh-wire.md`, ADR 0009 decision 6 | Reactive mid-session refresh contract: rejection signal, `refresh_auth` request/reply, capability bit, acquisition and one-retry rules, SQLSTATEs, cancel/deadline interaction; docs only, no code |
@@ -45,10 +46,11 @@ and removes the `ApiKeyLocation` enum (`auth-wire.md` §2-§3).
 | `8-oauth-refresh-samples` | `auth-refresh-wire.md` | Rust/C#/Java sidecars accept, replace, reject, and zeroize the refreshed token; cross-implementation tests |
 | `8-oauth-protected-cache-adr` | `oauth-token-cache.md`, ADR 0009 decision 6 | Protected persistent token-cache contract: DPAPI per-user file store, persisted fields, partition-key validation, eviction, `invalid_grant` deletion, in-memory fallback, threat model, test override; docs only, no code |
 | `8-oauth-protected-cache` | `oauth-token-cache.md` | `ProtectedTokenStore` seam, DPAPI adapter, second-tier load/save/delete, and the hermetic seam tests |
-| `8-oauth-sidecar-discovery-contract` | `oauth-flows.md`, `auth-wire.md`, ADR 0009 decisions 4, 6, 9 | Sidecar `discovery_url`/`device_authorization_endpoint`, explicit `OAuth2DiscoveryUrl`, precedence, issuer, SQLSTATEs, cache key, echo redaction; docs only, no code |
+| `8-oauth-sidecar-discovery-contract` | `oauth-flows.md`, `auth-wire.md`, ADR 0009 decisions 4, 6, 9 | Sidecar `discovery_url`/`device_authorization_endpoint`, explicit `OAuth2DiscoveryUrl`, precedence, issuer, SQLSTATEs, cache key, echo redaction; docs only, no code (explicit-key precedence superseded by `8-oauth-sidecar-config`) |
 | `8-oauth-sidecar-discovery` | `oauth-flows.md` | Proto fields, key parsing, precedence, cache key, and redaction implementation |
-| `8-oauth-token-response-fields-contract` | `oauth-flows.md`, `auth-wire.md`, ADR 0009 decisions 4, 6 | Optional `OAuth2Provider.token_response_fields` JSON-key map and expiry mode, precedence, validation, fail-closed `IM001`, fallbacks, and the named unit and SDK-conformance tests; docs only, no code |
+| `8-oauth-token-response-fields-contract` | `oauth-flows.md`, `auth-wire.md`, ADR 0009 decisions 4, 6 | Optional `OAuth2Provider.token_response_fields` JSON-key map and expiry mode, precedence, validation, fail-closed `IM001`, fallbacks, and the named unit and SDK-conformance tests; docs only, no code (explicit-key precedence superseded by `8-oauth-sidecar-config`) |
 | `8-oauth-token-response-fields` | `oauth-flows.md` | Proto field 9, effective-map parsing for every token response, expiry modes, mock-sidecar knobs, and the unit and SDK-conformance implementation |
+| `8-oauth-sidecar-config` | `oauth-flows.md`, `auth-wire.md`, ADR 0009 decisions 1, 2, 4-6, 8, 10, 12 | Sidecar-authoritative OAuth2 provider configuration: additive `OAuth2Provider` fields 10-14 and enum additions, sidecar-owned key rejection, provider defaults and fail-closed validation, reserved cross-name token-response check, mock env vars, and named tests; docs only, no code |
 | `8-oauth-integrated-auth` | `integrated-auth.md`, ADR 0011 decisions 1-5 and 7-10 | Integrated family: highest-precedence inference, `IntegratedAuth { allow_ui }`, `AUTH_METHOD_INTEGRATED`, `supports_integrated_auth`, the dual capability gate, the completion-mode policy, fail-closed certificate keys, mock outcome modes, three-sample routing, and host/ABI/SDK/sample tests; the certificate family stays deferred |
 | `8-certificate-auth-spec` | `certificate-auth.md`, ADR 0011 decisions 1-4 and 6-10 | Certificate family contract: key grammar and the store/file split, incomplete/contradictory matrix, capability gate, auth-config merge, sidecar load outcomes, redaction, mock contract and synthetic fixtures, and the named host/ABI/SDK/sample tests; docs only, no code |
 | `8-certificate-auth` | `certificate-auth.md` | `CertificateAuth` proto, host grammar validation and material, the capability gate, the auth-config merge, mock certificate outcomes, and three-sample routing |
@@ -64,8 +66,8 @@ and removes the `ApiKeyLocation` enum (`auth-wire.md` §2-§3).
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancelhandle-function?view=sql-server-ver17
 - Appendix A, ODBC error codes: https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/appendix-a-odbc-error-codes?view=sql-server-ver17
 - RFC 6749 §2.3.1 (client password), §6 (refreshing an access token), RFC 7636
-  (PKCE), RFC 8252 (native apps, loopback and private-use URI scheme
-  redirects), OpenID Connect Discovery 1.0
+  (PKCE), RFC 8252 §7.1 (native apps, loopback redirect), OpenID Connect
+  Discovery 1.0
   (`/.well-known/openid-configuration`). The ODBC reference is
   silent on mid-session credential refresh, so ADR 0009 decision 6 and
   `auth-refresh-wire.md` decide the reactive signal and retry rules.
@@ -160,7 +162,7 @@ occurrence wins.
 
 | Precedence | Family | Defining condition | Material |
 |---|---|---|---|
-| 1 | OAuth2 | any `OAuth2*` key | `OAuth2Auth` access token |
+| 1 | OAuth2 | any remaining host-side `OAuth2*` key (sidecar-owned provider keys are rejected before inference) | `OAuth2Auth` access token |
 | 2 | API key | any of `ApiKey`, `ApiKeyName` | `ApiKeyAuth` |
 | 3 | Bearer | `AccessToken` | `BearerAuth` |
 | 4 | Basic | `UID` and `PWD` both present | `BasicAuth` |
@@ -177,20 +179,30 @@ occurrence wins.
   parameter/header name. `ApiKeyName` alone is `IM001`, not anonymous.
 - An empty value counts as absent for `ApiKey`, `ApiKeyName`, `AccessToken`,
   `OAuth2AccessToken`, and `OAuth2RefreshToken`; it does not count as absent
-  for `UID`/`PWD`.
+  for `UID`/`PWD`, `OAuth2ClientSecret`, or `OAuth2Proxy`.
 - An unknown key, including a vendor `Authentication=...` key, is forwarded and
   does not select a family. A removed credential key is `IM001`, not unknown
   (see `auth-wire.md` §2).
+- The sidecar is the admin-configured source of truth for OAuth2 provider and
+  client configuration (owner decision 2026-12-17). Setting any sidecar-owned
+  key (`OAuth2Preset`, `OAuth2Flow`, `OAuth2ClientId`, `OAuth2ClientAuth`,
+  `OAuth2DiscoveryUrl`, `OAuth2Issuer`, `OAuth2AuthorizationEndpoint`,
+  `OAuth2TokenEndpoint`, `OAuth2DeviceAuthorizationEndpoint`, `OAuth2Scope`,
+  `OAuth2RedirectUri`, `OAuth2HttpTimeoutMs`, `OAuth2InteractiveTimeoutMs`) is
+  `IM001` by presence, before inference, `auth_config`, or `connect`. Host-side
+  keys that remain: `OAuth2ClientSecret`, `OAuth2AccessToken`,
+  `OAuth2RefreshToken`, `OAuth2Proxy`, and `UID`.
 
 ## Consolidated SQLSTATE matrix (ADR 0009 §8, verbatim)
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, a removed credential key (naming the replacement), a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer or discovery URL, or with a configured client secret, an invalid `OAuth2Proxy` value or grammar, or an `https://` proxy | `IM001` |
+| Host auth configuration defect: missing required key, `PWD` without `UID`, a removed credential key (naming the replacement), a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), any sidecar-owned `OAuth2*` provider key (presence only, before inference/`auth_config`/`connect`), an invalid `OAuth2Proxy` value or grammar, or an `https://` proxy | `IM001` |
+| OAuth2 provider configuration defect: sidecar lacks `supports_auth_config` (including material-only, even with a literal `OAuth2AccessToken`), empty `methods` or absent `OAuth2Provider` for an OAuth2 selection, unknown `default_flow`/`client_auth`, default flow not in non-empty `flows`, unknown/`UNSPECIFIED` `flows` entry, non-https provider endpoint/`discovery_url`, invalid provider `redirect_uri` for authorization code, missing per-flow setting, `device_code` with `OAuth2ClientSecret`, invalid `token_response_fields` name, reserved cross-name, or unknown expiry mode, issuer mismatch | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
-| Malformed `AuthConfigResponse` or `AuthMaterial` | `HY000` |
+| Malformed `AuthConfigResponse` (including out-of-enum `methods`/`required`) or `AuthMaterial` | `HY000` |
 | Auth-config exchange transport failure | `08001` |
 | Data source rejects Basic, UID-only, anonymous, bearer, API key, or OAuth2 material | `28000` |
 | OAuth2 `access_denied`, `expired_token`, another device-flow OAuth error, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
@@ -222,7 +234,7 @@ validation; they follow the existing single-mode fault-injection pattern.
 | `auth-none` | neither | not sent | legacy connection-string path |
 | `auth-material-only` | `supports_auth_material` | not sent | validates `auth` |
 | `auth-config-only` | `supports_auth_config` | available; the host sends none | legacy path |
-| `auth-both` | both | methods from `MOCK_SIDECAR_AUTH_METHODS` (default all six), `required` from `MOCK_SIDECAR_AUTH_REQUIRED` (default unspecified), provider from the `MOCK_SIDECAR_AUTH_OAUTH2_*` keys | validates `auth` |
+| `auth-both` | both | methods from `MOCK_SIDECAR_AUTH_METHODS` (default all six), `required` from `MOCK_SIDECAR_AUTH_REQUIRED` (default unspecified), provider from the `MOCK_SIDECAR_AUTH_OAUTH2_*` keys (present iff any is set) | validates `auth` |
 | `auth-config-empty` | both | `methods` empty, `required` unspecified | validates `auth` |
 | `auth-config-fail` | both | `success=false` with `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE` | not reached |
 | `auth-config-malformed` | both | a well-formed envelope carrying an unrelated body | not reached |
@@ -235,12 +247,24 @@ config bit alone is ignored; both bits enable the full path (`auth_config`,
 then `auth`).
 
 - `MOCK_SIDECAR_AUTH_METHODS` is a comma list of `anonymous`, `basic`,
-  `uid_only`, `bearer`, `api_key`, `oauth2`.
-- `MOCK_SIDECAR_AUTH_REQUIRED` is one family name or empty.
+  `uid_only`, `bearer`, `api_key`, `oauth2`; an unrecognized token is emitted
+  as an out-of-enum value for the malformed-reply `HY000` case.
+- `MOCK_SIDECAR_AUTH_REQUIRED` is one family name or empty; an unrecognized
+  value is emitted out-of-enum for the malformed-reply `HY000` case.
 - `MOCK_SIDECAR_AUTH_OAUTH2_ISSUER`, `_DISCOVERY_URL`,
   `_AUTHORIZATION_ENDPOINT`, `_TOKEN_ENDPOINT`,
   `_DEVICE_AUTHORIZATION_ENDPOINT`, `_SCOPE`, `_CLIENT_ID` populate
-  `OAuth2Provider`; empty means unset.
+  `OAuth2Provider`; empty means unset. The `OAuth2Provider` message is present
+  iff at least one `MOCK_SIDECAR_AUTH_OAUTH2_*` variable is set; with none set
+  it is absent (an OAuth2 selection is then `IM001`).
+- `MOCK_SIDECAR_AUTH_OAUTH2_FLOW` (`authorization_code` default,
+  `client_credentials`, `device_code`, `unspecified`, or any other value
+  emitted as an out-of-enum `default_flow`), `_FLOWS` (comma list of flow
+  names; `unspecified` or an unrecognized token is emitted as an out-of-enum
+  entry), `_CLIENT_AUTH` (`basic` default, `post`, `unspecified`, or any other
+  value emitted as an out-of-enum `client_auth`), `_REDIRECT_URI`,
+  `_HTTP_TIMEOUT_MS`, and `_INTERACTIVE_TIMEOUT_MS` (decimal `u64`, default 0)
+  populate the additive provider fields 10-14.
 - `MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_ACCESS_TOKEN`, `_TOKEN_TYPE`,
   `_EXPIRES_IN`, `_REFRESH_TOKEN`, `_SCOPE`, and `_EXPIRY_MODE` populate
   `OAuth2Provider.token_response_fields`; empty means unset (the RFC 6749
@@ -289,8 +313,8 @@ The default gate's mock OIDC server is the in-process `ScriptedTransport` in
   certificate the system store does not trust).
 - Token modes: `success` (`access_token`, `token_type=Bearer`, optional
   `expires_in` and `refresh_token`), `invalid_grant`, `access_denied`,
-  `non-bearer-type`, `malformed-token`, `timeout` (beyond
-  `OAuth2HttpTimeoutMs`), `rotated-refresh` (the first refresh returns a new
+  `non-bearer-type`, `malformed-token`, `timeout` (beyond the provider
+  `http_timeout_ms`), `rotated-refresh` (the first refresh returns a new
   `refresh_token`), `renamed-fields` (`TokenMode::RenamedFields`: the reply
   keys come from the configured `token_response_fields` map).
 - A real HTTPS listener with a provisioned test CA is the GH-runner-only tier
@@ -353,10 +377,11 @@ The default gate's mock OIDC server is the in-process `ScriptedTransport` in
   system/none/explicit.
 - No real browser; only the `BrowserLauncher` seam.
 - Ephemeral ports only; a test that fixes a redirect port does so explicitly
-  through `OAuth2RedirectUri`.
+  through the provider `redirect_uri`.
 - Bounded waits: hang and timeout cases use short settings
-  (`ipc.timeout.ms`, `OAuth2HttpTimeoutMs`, `OAuth2InteractiveTimeoutMs`) so
-  the 2 s test bound is achievable; no wall-clock sleeps for token expiry.
+  (`ipc.timeout.ms`, provider `http_timeout_ms`, provider
+  `interactive_timeout_ms`) so the 2 s test bound is achievable; no wall-clock
+  sleeps for token expiry.
 - Tests that mutate `FLEX_ODBC_CONFIG`, `FLEX_ODBC_OAUTH_CACHE_ROOT`,
   `MOCK_SIDECAR_*`, or process-global caches run with `--test-threads=1`.
 
@@ -395,8 +420,9 @@ From ADR 0009 §9:
 
 ## Deferred items (ADR 0009 §10, one line each)
 
-- Vendor OAuth2 presets in the host; v1 metadata comes from auth-config or
-  explicit keys.
+- Vendor OAuth2 presets in the host; v1 metadata comes only from sidecar
+  auth-config (owner decision 2026-12-17; explicit provider keys are rejected
+  `IM001`).
 - Save-password, DSN secret persistence, and encrypted client-secret storage.
   The persistent protected token cache is frozen by ADR 0009 decision 6
   (**Persistent cache (protected store)**) and `oauth-token-cache.md`;
@@ -425,18 +451,22 @@ From ADR 0009 §9:
   cache**) and `oauth-flows.md`; `8-oauth-discovery-ttl` implements it.
 - Sidecar-driven OAuth2 discovery is contract-frozen by
   `8-oauth-sidecar-discovery-contract` and implemented by
-  `8-oauth-sidecar-discovery`.
+  `8-oauth-sidecar-discovery`; `8-oauth-sidecar-config` makes the sidecar
+  provider the only discovery source (explicit `OAuth2DiscoveryUrl`/`OAuth2Issuer`
+  are `IM001`).
 - Sidecar-supplied token-response field names and the expiry mode are
   contract-frozen in ADR 0009 decision 4 (**Sidecar-supplied token-response
   field names**) and `oauth-flows.md`/`auth-wire.md`; `8-oauth-token-response-fields`
-  implements it.
+  implements it. `8-oauth-sidecar-config` makes the sidecar map the only source
+  and adds the reserved cross-name check (G6-2).
+- Explicit connection-string/DSN OAuth2 provider keys overriding sidecar
+  metadata are resolved by `8-oauth-sidecar-config` (owner decision 2026-12-17):
+  the sidecar is authoritative and those keys are `IM001`.
 - Cancel-during-connect is frozen by ADR 0009 decision 11 and
   `cancel-connect.md`; `8-auth-cancel-connect` implements it. Until then the
-  consent wait uses only `OAuth2InteractiveTimeoutMs`.
+  consent wait uses only the provider `interactive_timeout_ms`.
 - Authorization policy (which principal may use which DSN) and audit logging;
   sidecar-owned.
-- Custom-scheme redirects: the contract is frozen in ADR 0009 decision 12 and
-  `oauth-flows.md`; the lane-1 task `8-oauth-custom-scheme` implements it.
 
 ## Definition of done for the coder
 
@@ -447,11 +477,16 @@ From ADR 0009 §9:
   the proxy grammar, supplied-CA-key rejection, the recorded policy on every
   request, and the `IM001`/`08001` mapping. Real TLS is a GH-runner-only tier;
   the default gate stays hermetic.
-- Custom-scheme redirect: the config grammar and registration-precheck unit
-  tests, the one-shot named-pipe callback tests, the setup registration
-  surface, and the `flex-odbc-oauth-callback.exe` helper staged beside the DLL
-  by `scripts/build-sdk.ps1`. The helper must not log or print the callback
-  code, `state`, or token.
+- Loopback-only redirect: the provider `redirect_uri` accepts only `http` on a
+  loopback host (`127.0.0.1`, `[::1]`, `localhost`), with no query or fragment
+  and a path defaulting to `/callback`; a custom-scheme redirect is `IM001` for
+  the authorization-code flow, and `client_credentials` and `device_code`
+  ignore `redirect_uri`. The connection-string `OAuth2RedirectUri` key is
+  sidecar-owned and `IM001`.
+- Sidecar-authoritative OAuth2 provider configuration: the host reads provider
+  settings only from `AuthConfigResponse.oauth2`, rejects sidecar-owned keys
+  before inference, validates every provided provider value fail-closed, and
+  requires both `supports_auth_material` and `supports_auth_config` for OAuth2.
 - ABI tests in `sdk/abi-tests/tests/` that load the DLL and assert return codes
   and SQLSTATEs through `SQLConnect`/`SQLDriverConnect` and `SQLGetDiagRec`.
 - SDK conformance tests in `test-harness/tests/` against the mock sidecar and

@@ -18,6 +18,32 @@ pub const MAX_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
 /// How long a channel may stay quiet before the server closes it.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Default maximum number of live sessions. `0` means unlimited.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 64;
+
+/// Default HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` per connection. `0` means
+/// unlimited.
+pub const DEFAULT_MAX_CONCURRENT_STREAMS: u32 = 16;
+
+/// Default maximum concurrent RPCs per connection. `0` means unlimited.
+pub const DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION: usize = 8;
+
+/// Default TCP keepalive interval. `Duration::ZERO` disables it.
+pub const DEFAULT_TCP_KEEPALIVE: Duration = Duration::from_secs(60);
+
+/// Default HTTP/2 keepalive ping interval. `Duration::ZERO` disables it.
+pub const DEFAULT_HTTP2_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Default HTTP/2 keepalive ping timeout.
+pub const DEFAULT_HTTP2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Default hard cap on a connected session's inactivity. `Duration::ZERO`
+/// disables it.
+pub const DEFAULT_CONNECTED_IDLE_TIMEOUT: Duration = Duration::from_secs(3600);
+
+/// Default per-call server deadline. `Duration::ZERO` disables it.
+pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// The server certificate material. Certificates and keys are unencrypted PEM.
 #[derive(Clone)]
 pub struct TlsIdentity {
@@ -189,6 +215,33 @@ pub struct ServerConfig {
     /// `true` advertises cancellation; `false` withholds it, so a client never
     /// sends a cancel control request.
     pub advertise_cancel: bool,
+    /// Maximum number of live sessions (channels that completed
+    /// authentication). `0` means unlimited. Defaults to
+    /// [`DEFAULT_MAX_CONNECTIONS`].
+    pub max_connections: usize,
+    /// HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` per connection. `0` means
+    /// unlimited. Defaults to [`DEFAULT_MAX_CONCURRENT_STREAMS`].
+    pub max_concurrent_streams: u32,
+    /// Maximum concurrent RPCs per connection. `0` means unlimited. Defaults
+    /// to [`DEFAULT_CONCURRENCY_LIMIT_PER_CONNECTION`].
+    pub concurrency_limit_per_connection: usize,
+    /// TCP keepalive interval. `Duration::ZERO` disables it. Defaults to
+    /// [`DEFAULT_TCP_KEEPALIVE`].
+    pub tcp_keepalive: Duration,
+    /// HTTP/2 keepalive ping interval. `Duration::ZERO` disables it. Defaults
+    /// to [`DEFAULT_HTTP2_KEEPALIVE_INTERVAL`].
+    pub http2_keepalive_interval: Duration,
+    /// HTTP/2 keepalive ping timeout. `Duration::ZERO` leaves tonic's
+    /// 20-second default, effective only while
+    /// [`http2_keepalive_interval`](Self::http2_keepalive_interval) is enabled.
+    /// Defaults to [`DEFAULT_HTTP2_KEEPALIVE_TIMEOUT`].
+    pub http2_keepalive_timeout: Duration,
+    /// Hard cap on a connected session's inactivity. `Duration::ZERO`
+    /// disables it. Defaults to [`DEFAULT_CONNECTED_IDLE_TIMEOUT`].
+    pub connected_idle_timeout: Duration,
+    /// Per-call server deadline. `Duration::ZERO` disables it. Defaults to
+    /// [`DEFAULT_CALL_TIMEOUT`].
+    pub call_timeout: Duration,
 }
 
 impl fmt::Debug for ServerConfig {
@@ -200,6 +253,17 @@ impl fmt::Debug for ServerConfig {
             .field("idle_timeout", &self.idle_timeout)
             .field("principal", &self.principal)
             .field("advertise_cancel", &self.advertise_cancel)
+            .field("max_connections", &self.max_connections)
+            .field("max_concurrent_streams", &self.max_concurrent_streams)
+            .field(
+                "concurrency_limit_per_connection",
+                &self.concurrency_limit_per_connection,
+            )
+            .field("tcp_keepalive", &self.tcp_keepalive)
+            .field("http2_keepalive_interval", &self.http2_keepalive_interval)
+            .field("http2_keepalive_timeout", &self.http2_keepalive_timeout)
+            .field("connected_idle_timeout", &self.connected_idle_timeout)
+            .field("call_timeout", &self.call_timeout)
             .field(
                 "policy",
                 &if self.policy.is_some() {

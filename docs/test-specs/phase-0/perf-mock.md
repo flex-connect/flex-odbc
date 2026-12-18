@@ -359,7 +359,7 @@ flex-odbc-perf --local [--iterations N] [--warmup N] [--out PATH]
 flex-odbc-perf --target mock (--library | --dll PATH)
                [--iterations N] [--warmup N] [--out PATH]
                [--compare BASELINE] [--enforce]
-               [--scan-rows N] [--environments N]
+               [--scan-rows N] [--environments N] [--skip-lob]
 
 flex-odbc-perf --serve --tls-cert PATH --tls-key PATH --bind ADDR --token-file PATH
 ```
@@ -367,6 +367,11 @@ flex-odbc-perf --serve --tls-cert PATH --tls-key PATH --bind ADDR --token-file P
 - `--local` behaves exactly as in `perf-local.md`. `--scan-rows` and
   `--environments` are valid only with `--target mock`; supplying either with
   `--local` is a usage error naming the flag.
+- `--skip-lob` omits the two LOB phases (`mock.lob.getdata.page` and
+  `mock.lob.getdata.call`), which stream 200 MB each regardless of
+  `--iterations` and `--scan-rows`. It is valid only with `--target mock`;
+  supplying it with `--local` or `--target sidecar` is a usage error naming
+  the flag. The report lists the remaining phases in order.
 - `--target mock` requires exactly one of `--library` or `--dll PATH`. Neither,
   or both, is a usage error.
 - `--local` and `--target mock` are mutually exclusive. `--local` with
@@ -768,12 +773,13 @@ spawn `env!("CARGO_BIN_EXE_flex-odbc-perf")` or use `GrpcCommandServer`.
 
 | Test | Kind | Assertion |
 | --- | --- | --- |
-| `cli_mock_matrix` | integration | `--target mock` with neither/both transports → exit 2 naming the missing/duplicate flag; `--local --target mock` → exit 2; `--local --library` → exit 2; `--local --scan-rows 5` and `--local --environments 2` → exit 2 naming the flag; `--target other` → exit 2 naming `--target`; `--dm` → exit 2; `--scan-rows 0`, `--environments 0`, `--iterations 0`, `--warmup -1` → exit 2; duplicate `--target`, `--library`, `--scan-rows` → exit 2; `--enforce` without `--compare` → exit 2; unknown flag → exit 2; `--help` exits 0 and does not mention `--serve`; every usage error writes nothing to stdout |
+| `cli_mock_matrix` | integration | `--target mock` with neither/both transports → exit 2 naming the missing/duplicate flag; `--local --target mock` → exit 2; `--local --library` → exit 2; `--local --scan-rows 5`, `--local --environments 2`, and `--local --skip-lob` → exit 2 naming the flag; `--target sidecar ... --skip-lob` → exit 2 naming `--skip-lob`; `--target other` → exit 2 naming `--target`; `--dm` → exit 2; `--scan-rows 0`, `--environments 0`, `--iterations 0`, `--warmup -1` → exit 2; duplicate `--target`, `--library`, `--scan-rows`, `--skip-lob` → exit 2; `--enforce` without `--compare` → exit 2; unknown flag → exit 2; `--help` exits 0 and does not mention `--serve`; every usage error writes nothing to stdout |
 | `server_page_boundaries` | unit | with `scan_rows = 1250`, execute page 1 is `first_row 1`, `row_count 500`, `has_more true`; fetch page 2 is `first_row 501`, `row_count 500`, `has_more true`; fetch page 3 is `first_row 1001`, `row_count 250`, `has_more false`; row 1 is exactly the deterministic values above and row 1250 too |
 | `server_echoes_request_id` | unit | every reply's `request_id` equals its request's, for `hello`, `alloc_env`, `alloc_connect`, `connect`, `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`, `free_cursor`, `get_info`, `get_tables`, and `free_env`; the reply's `protocol_version` is 1 |
 | `mock_report_round_trip` | unit | a report with `mode "mock"`, `target "mock"`, `transport "library"` (and with `"dll"`) serializes and deserializes; the JSON has exactly the required top-level keys plus optional `comparison`; `machine_tag` carries `target`/`transport`; a `--local` report's `machine_tag` has neither key; comparison matches only a baseline with the same `target`/`transport` and mismatches a local baseline |
 | `scan_phase_sample_counts` | integration | `--target mock --library --iterations 2 --warmup 0 --scan-rows 250 --environments 2 --out <temp>` exits 0; `mock.scan.getdata.call` samples `2000`, `mock.scan.bindcol.call` `250`, both `.page` phases `3`; the four scan phase names are present and ordered as in the phase table |
 | `parallel_environments` | integration | the same run's `mock.env.parallel` has `samples == 2` and finite non-negative metrics; with `--environments 1` it also succeeds |
+| `skip_lob_omits_the_lob_phases` | integration | `--target mock --library --iterations 1 --warmup 0 --scan-rows 200 --environments 1 --skip-lob --out <temp>` exits 0; the report's phase names are the 18 non-LOB names in order and contain no `mock.lob.*` phase |
 | `wide_phases_succeed` | integration | the same run's `mock.wide.exec_direct` and `mock.wide.info` are present with finite non-negative metrics (the run asserts their `SQL_SUCCESS`) |
 | `mock_report_covers_phases` | integration | a `--target mock --library --iterations 3 --warmup 1 --scan-rows 250 --environments 2 --out <temp>` report parses; `schema == 1`, `mode == "mock"`, `target == "mock"`, `transport == "library"`, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"`; `phases` names equal the 18 names in the phase table in order; every non-scan phase has `samples == 3`; every metric is a finite non-negative JSON number |
 | `dll_without_trust_seam_is_rejected` | integration | `--target mock --dll <System32>\kernel32.dll --iterations 1` exits 1, writes no report, and its stderr contains `test trust seam absent` (the `--dll` transport must refuse a DLL without the ADR 0008 decision 11 seam instead of silently trusting the system store) |

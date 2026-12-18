@@ -1,8 +1,10 @@
 # Cancelling an in-progress connect (Phase 8)
 
 Tasks: `8-auth-cancel-connect-contract` (this contract, lane 2) and
-`8-auth-cancel-connect` (implementation, lane 1). Frozen contract for the
-coder; the architect owns this file.
+`8-auth-cancel-connect` (implementation, lane 1), amended by
+`8-oauth-sidecar-config` (owner decision 2026-12-17: the sidecar is the
+admin-configured source of truth for OAuth2 provider and client configuration).
+Frozen contract for the coder; the architect owns this file.
 
 Normative sources: ADR 0009 decisions 7 and 11, ADR 0002 decision 4, the
 `SQLCancelHandle` and `SQLDriverConnect` reference pages below, and the ODBC
@@ -281,9 +283,10 @@ unsupported.
 ## Required tests
 
 The lane-1 implementation adds host tests; the names below are the frozen
-contract. Bounded waits only (short `OAuth2InteractiveTimeoutMs` and
-`ipc.timeout.ms`), no real browser, no real network, and `--test-threads=1` for
-tests that mutate process-global environment or the mock.
+contract. Bounded waits only (short sidecar provider `interactive_timeout_ms`,
+0 = default 300000, and `ipc.timeout.ms`), no real browser, no real network,
+and `--test-threads=1` for tests that mutate process-global environment or the
+mock.
 
 ### Unit (`sdk/src/**`)
 

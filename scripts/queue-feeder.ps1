@@ -47,7 +47,7 @@ progress finishes first.
 #>
 [CmdletBinding()]
 param(
-    [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\queue\tasks.json'),
+    [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) '.local\queue\tasks.json'),
     [int]$Lane = 0,
     [int]$Count = 2,
     [int]$Threshold = 2,
@@ -416,7 +416,7 @@ function Invoke-FeederSelfTests {
         Write-Host 'PASS managed-lanes'
 
         # --- depth -----------------------------------------------------------
-        $queueDir = Join-Path $testDir 'target\queue'
+        $queueDir = Join-Path $testDir '.local\queue'
         New-Item -ItemType Directory -Force -Path $queueDir | Out-Null
         $queuePath = Join-Path $queueDir 'tasks.json'
         New-FeederFixtureQueue $queuePath
