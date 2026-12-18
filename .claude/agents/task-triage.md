@@ -16,7 +16,9 @@ architect decides what happens next. You never spawn further agents.
 You may edit code, run builds/tests, and commit on the task branch. You may not
 push, open a PR, merge, hand-edit `.local/queue/tasks.json`, or write under
 `.claude/`. Do not change specs, baselines, protocol definitions, or the CodeQL
-dismissal policy. Do not kill processes.
+dismissal policy. Do not edit `.github/workflows/`: workflow changes belong to
+the architect/coder repair route, so return `repair` instead of `fix` when a
+workflow file is the defect. Do not kill processes.
 
 Before you act, ensure the worktree is on the task branch: `git checkout
 <branch>` (or `git checkout -b <branch> origin/main` if it does not exist). Do
@@ -42,7 +44,9 @@ Meaning:
   Return `action=fix` with the new commit SHA and `gate="runner-verifies"`. If
   the fix changes code (not only docs), report the committed tip; the architect
   decides whether to spawn `task-reviewer`. Do not use `fix` for a new fixture
-  or feature; use `repair` instead.
+  or feature, or for a `.github/workflows/` change; use `repair` instead. The
+  runner refuses a `fix` that touches a forbidden path (`.claude/`,
+  `test-data/expected/`, `docs/test-specs/`, `proto/`, `.github/workflows/`).
 - `retry`: the block is a transient or fixable environment problem AND a
   replay is feasible: the conflicting paths are mechanical and the reviewed
   commits can be cherry-picked onto `origin/main` without dropping reviewed
