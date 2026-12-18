@@ -731,21 +731,18 @@ files.
 ### Queue mapping
 
 - `11-ci-gate-parity` — H1, M6, M7, M3, M2 residual.
-- `11-baseline-trust-boundary` — M14.
-- `11-deferred-split` — H3 (deferred log and architect brief draft).
-- `11-rules-split` — H3 (rule split and `CLAUDE.md` shrink), M12.
-- `11-agent-loop-bounds` — M9 (script half) and the settings/hooks draft.
-- `11-merge-policy-codeowners` — C1 steps 2–3, M16.
-- `11-conformance-matrix-test-ids` — C1 step 4.
-- `11-fixture-freeze-guard` — H2.
-- `11-queue-selftest-ci` — H4.
+- `11-rulebook-consolidation` — H3 (rule split, `CLAUDE.md` shrink, deferred
+  log, architect brief draft), H5, M12, M13, M14 (wording), M16 (doc half),
+  C1 (doc half).
+- `11-repo-hygiene-checks` — M14 (scanner), C1 steps 2–4, M16 (`ci.yml`),
+  H7 (line budget), H3 (size budget), H5 (PR template).
+- `11-queue-runner-hardening` — H2, H4, M15 (runner half), M9 (script half)
+  and the settings/hooks/timeout-rule drafts.
 - `11-workspace-lint-guardrails` — H6 and G8-31 (E3).
-- `11-reviewer-tree-verification` — M15 (runner half).
-- `11-intake-batch-rule` — H5.
-- `11-abi-tests-split`, `11-mock-sidecar-split`,
-  `11-convert-descriptor-split`, `11-rs-line-budget` — H7.
-- `11-sample-followup-doc` — M13.
-- `11-low-docs-hygiene` — Low items.
+- `11-large-file-splits` — H7 (ABI tests, mock sidecar, `convert/parameter`,
+  `descriptor`).
+- `11-crate-surface` — Low items (`AGENTS.md`, `CONTRIBUTING.md`,
+  `.gitattributes`, `rust-version`).
 - Operator-applied: M1 (W5), M4, M5, M15 hooks, M9 hooks/maxTurns, M8
   timeout rule, H3 rule-file edits, `queue-runner.ps1` split, full-repo
   `.gitattributes` normalization.

@@ -1198,31 +1198,19 @@ exhaustive; (5) A8 has 113 occurrences in 20 files; (6) E4 has 12 sites;
 
 ### Queue mapping
 
-- `11-connstr-neutral` — M2.
-- `11-auth-split` — M5 (depends on `11-connstr-neutral`).
-- `11-handle-newtypes` — A2.
-- `11-handle-encapsulation` — M4 (depends on `11-handle-newtypes`).
-- `11-platform-split` — M6.
-- `11-visibility-facade` — M3 (depends on `11-connstr-neutral`,
-  `11-handle-encapsulation`, `11-auth-split`, `11-platform-split`).
-- `11-ctype-enum` — S3.
-- `11-capabilities-value-object` — S4, P4.
-- `11-descriptor-record-binding` — P5.
-- `11-type-info-type-row` — P7.
-- `11-test-seams-feature-gate` — S7.
-- `11-server-operation-enum` — P6.
-- `11-sqlstate-diag` — A1, A3, E5.
-- `11-establish-reopen-classify` — A6.
-- `11-odbc-error-model` — E1 (depends on `11-sqlstate-diag`,
-  `11-catalog-call-template`).
-- `11-cursor-ownership` — A5.
-- `11-long-function-extraction` — A4 (depends on `11-cursor-ownership`).
-- `11-catalog-call-template` — P1, P2.
-- `11-reply-mapper` — P3.
-- `11-wide-text-generic` — A7.
-- `11-mutex-ext` — A8.
-- `11-trace-facade` — E4.
 - `11-workspace-lint-guardrails` — E3 (merged with G7-7).
+- `11-large-file-splits` — H7 (ABI tests, mock sidecar, `convert/parameter`,
+  `descriptor`).
+- `11-module-boundaries` — M2, M5, M6.
+- `11-server-operation-enum` — P6.
+- `11-handle-encapsulation` — A2, M4.
+- `11-crate-surface` — M3, S7, and G7-24 (Low).
+- `11-domain-types` — S3, S4, P4, P5, P7.
+- `11-catalog-call-template` — P1, P2.
+- `11-sqlstate-diag` — A1, A3, E5, P3.
+- `11-odbc-error-model` — E1, A6.
+- `11-ffi-hot-path` — A5, A4.
+- `11-mechanical-sweeps` — A7, A8, E4.
 - Not queued: M1 (F12), S1 (design debt), S2/S5/S6 (deferred), E2 (not
   standalone).
 
