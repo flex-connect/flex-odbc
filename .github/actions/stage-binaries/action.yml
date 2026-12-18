@@ -12,9 +12,6 @@ runs:
         Copy-Item "artifacts\flex_odbc.dll" "target\release\"
         Copy-Item "artifacts\flex_odbc_setup.dll" "target\release\"
         Copy-Item "artifacts\setup-schema.json" "target\release\config\"
-        # The custom-scheme OAuth2 callback helper ships beside the driver DLL;
-        # setup registers its path and connect prechecks it there.
-        Copy-Item "artifacts\flex-odbc-oauth-callback.exe" "target\release\"
         Copy-Item "artifacts\flex-odbc-test-harness.exe" "target\debug\"
         Copy-Item "artifacts\flex-odbc-mock-sidecar.exe" "target\debug\"
         Copy-Item "artifacts\rust-sidecar.exe" "target\debug\"

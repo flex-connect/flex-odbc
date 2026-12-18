@@ -45,22 +45,15 @@ cargo build --release -p flex-odbc
 
 cargo build --release -p flex-odbc-setup
 # -> target\release\flex_odbc_setup.dll (stage beside flex_odbc.dll)
-
-cargo build --release -p flex-odbc-oauth-callback
-# -> target\release\flex-odbc-oauth-callback.exe (stage beside flex_odbc.dll)
 ```
 
 or use the helper, which also builds the Rust sample sidecar, builds and stages
-the setup DLL and the custom-scheme OAuth2 callback helper beside the driver
-DLL, and stages a configuration pointing at the sidecar:
+the setup DLL beside the driver DLL, and stages a configuration pointing at the
+sidecar:
 
 ```powershell
 .\scripts\build-sdk.ps1
 ```
-
-The callback helper is part of the driver deliverable, not a test fixture: setup
-registers its path as the private-use scheme's `shell\open\command`, and connect
-prechecks the same path, so it must sit in the driver DLL's directory.
 
 `.\scripts\build-sdk.ps1 -Register` additionally registers the built 64-bit
 driver and setup DLL in `HKLM\SOFTWARE\ODBC\ODBCINST.INI`, stages
@@ -293,8 +286,8 @@ OAuth2 uses `OAuth2Preset` (`oidc`, `authorization_code`,
 client, redirect, and timeout keys; `OAuth2Issuer` or an explicit
 `OAuth2DiscoveryUrl` enables OpenID Connect discovery, and the sidecar may
 supply either discovery point. The authorization-code flow uses PKCE (S256)
-and either a loopback redirect or a registered custom-scheme redirect; the
-device authorization flow displays a user code through the Win32 presenter.
+and a loopback redirect; the device authorization flow displays a user code
+through the Win32 presenter.
 Only `SQL_DRIVER_PROMPT`, `SQL_DRIVER_COMPLETE`, and
 `SQL_DRIVER_COMPLETE_REQUIRED` may open the system browser or display a device
 code; `SQLConnect` and `SQL_DRIVER_NOPROMPT` never prompt and require a

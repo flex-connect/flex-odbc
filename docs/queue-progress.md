@@ -378,12 +378,14 @@ below).
   evidenced, so nothing was changed; the three sample jobs stay parallel
   (`rust-sample`, `csharp-sample`, and `java-sample` each `needs: build` only).
 - **Conformance helper/artifact gap (#357).** Fixed and not reproducible.
-  `.github/workflows/ci.yml`'s conformance job builds
+  `.github/workflows/ci.yml`'s conformance job built
   `flex-odbc-oauth-callback` with the comment that a separate-binary fixture is
-  not built by `cargo test`, before the harness tests; the Build job stages
+  not built by `cargo test`, before the harness tests; the Build job staged
   `flex-odbc-oauth-callback.exe` in the `flex-odbc-binaries` artifact.
-  `scripts/test.ps1` also builds the crate before the workspace suite. The
-  fixing commit is `c09e1d5` (in `2860f22`).
+  `scripts/test.ps1` also built the crate before the workspace suite. The
+  fixing commit is `c09e1d5` (in `2860f22`). The callback helper and
+  custom-scheme redirects were removed by `8-remove-oauth-custom-scheme` (owner
+  decision 2026-12-17), so the helper build/staging no longer exists.
 - **IN_PROGRESS/no-rollup timing (#246, #249, #284).** Fixed and not
   reproducible. `Get-CheckVerdict` classifies a null or empty rollup and any
   non-`COMPLETED` / `PENDING` / `EXPECTED` check as pending, not failed;

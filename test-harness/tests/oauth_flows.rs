@@ -13,16 +13,13 @@ use std::time::{Duration, Instant};
 
 use flex_odbc::odbc::auth::{
     DiscoveryMode, RecordedHttpPolicy, RecordedProxyPolicy, RecordedTlsPolicy, ScriptedBrowser,
-    ScriptedCustomSchemeLauncher, ScriptedDeviceCodeClock, ScriptedDeviceCodePresenter,
-    ScriptedDiscoveryClock, ScriptedTransport, TokenMode, clear_token_cache,
-    install_scripted_browser, install_scripted_custom_scheme_launcher,
+    ScriptedDeviceCodeClock, ScriptedDeviceCodePresenter, ScriptedDiscoveryClock,
+    ScriptedTransport, TokenMode, clear_token_cache, install_scripted_browser,
     install_scripted_device_code_clock, install_scripted_device_code_presenter,
     install_scripted_discovery_clock, install_scripted_token_clock, install_scripted_transport,
-    take_scripted_browser, take_scripted_custom_scheme_launcher, take_scripted_device_code_clock,
-    take_scripted_device_code_presenter, take_scripted_discovery_clock, take_scripted_token_clock,
-    take_scripted_transport,
+    take_scripted_browser, take_scripted_device_code_clock, take_scripted_device_code_presenter,
+    take_scripted_discovery_clock, take_scripted_token_clock, take_scripted_transport,
 };
-use flex_odbc::platform::registry;
 use flex_odbc::setup_engine::engine::take_scripted_dialog;
 use flex_odbc::setup_engine::engine::{DialogOutcome, ScriptedDialog, install_scripted_dialog};
 use flex_odbc_test_harness::*;
@@ -47,9 +44,6 @@ fn fixture(mode: &str) -> SidecarConfig {
 
 /// The test/deployment override for the protected OAuth2 cache directory.
 const OAUTH_CACHE_ROOT: &str = "FLEX_ODBC_OAUTH_CACHE_ROOT";
-
-/// The test-only HKCU-relative root for custom-scheme registration.
-const SCHEME_ROOT: &str = "FLEX_ODBC_SCHEME_ROOT";
 
 /// The mock sidecar's exact OAuth2 discovery-document URL
 /// (`OAuth2Provider.discovery_url`).
@@ -80,15 +74,12 @@ const RENAMED_SCOPE: &str = "renamed_scope";
 /// throwaway directory before and after a test.
 struct Seams {
     cache_root: Option<tempfile::TempDir>,
-    /// The HKCU-relative scheme registration root this test installed.
-    scheme_root: Option<String>,
 }
 
 impl Drop for Seams {
     fn drop(&mut self) {
         let _ = take_scripted_transport();
         let _ = take_scripted_browser();
-        let _ = take_scripted_custom_scheme_launcher();
         let _ = take_scripted_dialog();
         let _ = take_scripted_discovery_clock();
         let _ = take_scripted_token_clock();
@@ -98,18 +89,12 @@ impl Drop for Seams {
         let _dir = self.cache_root.take();
         // SAFETY: the suite runs with `--test-threads=1`.
         unsafe { std::env::remove_var(OAUTH_CACHE_ROOT) };
-        if let Some(root) = self.scheme_root.take() {
-            let _ = registry::delete(registry::Root::CurrentUser, &root);
-        }
-        // SAFETY: the suite runs with `--test-threads=1`.
-        unsafe { std::env::remove_var(SCHEME_ROOT) };
     }
 }
 
 fn begin() -> Seams {
     let _ = take_scripted_transport();
     let _ = take_scripted_browser();
-    let _ = take_scripted_custom_scheme_launcher();
     let _ = take_scripted_dialog();
     let _ = take_scripted_discovery_clock();
     let _ = take_scripted_token_clock();
@@ -121,19 +106,7 @@ fn begin() -> Seams {
     unsafe { std::env::set_var(OAUTH_CACHE_ROOT, cache_root.path()) };
     Seams {
         cache_root: Some(cache_root),
-        scheme_root: None,
     }
-}
-
-/// A `begin()` that also points custom-scheme registration at a throwaway
-/// HKCU-relative root, removed on drop.
-fn begin_with_scheme_root(unique: &str) -> Seams {
-    let mut seams = begin();
-    let root = format!("Software\\flex-odbc-tests\\{unique}");
-    // SAFETY: the suite runs with `--test-threads=1`.
-    unsafe { std::env::set_var(SCHEME_ROOT, &root) };
-    seams.scheme_root = Some(root);
-    seams
 }
 
 /// A throwaway cache root whose files a persistence test inspects.
@@ -2066,33 +2039,37 @@ fn device_code(unique: &str) -> String {
     )
 }
 
-/// Write a foreign `shell\open\command` under the test scheme root so a
-/// precheck sees a registration owned by another application.
-fn write_foreign_scheme_registration(scheme: &str, command: &str) {
-    let root = std::env::var(SCHEME_ROOT).expect("the test scheme root");
-    let scheme_key = format!("{root}\\{scheme}");
-    {
-        let key = registry::create(registry::Root::CurrentUser, &scheme_key)
-            .expect("create the scheme key");
-        registry::write_string(&key, "", &format!("URL:{scheme}")).expect("write the URL value");
-        registry::write_string(&key, "URL Protocol", "").expect("write URL Protocol");
-    }
-    let command_key = format!("{scheme_key}\\shell\\open\\command");
-    let key = registry::create(registry::Root::CurrentUser, &command_key)
-        .expect("create the shell command key");
-    registry::write_string(&key, "", command).expect("write the foreign command");
-}
-
 #[test]
-fn custom_scheme_redirect_accepts_path_absolute_private_scheme() {
+fn custom_scheme_redirect_is_im001_for_authorization_code() {
     let _seams = begin();
+    let browser = browser();
     let _transport = transport();
     let sidecar = fixture("auth-record");
     let env = alloc_env();
+    for redirect_uri in ["myapp:/callback", "myapp://callback"] {
+        // With a pre-acquired token and NOPROMPT the interactive consent path
+        // is skipped, so config validation alone must reject the custom scheme.
+        let (result, report) = preacquired_connect(env, Some(redirect_uri));
+        assert_eq!(result, SQL_ERROR, "{redirect_uri}: {report}");
+        assert!(report.starts_with("IM001:"), "{redirect_uri}: {report}");
+
+        let dbc = alloc_connect(env);
+        let text = format!(
+            "{};OAuth2RedirectUri={redirect_uri}",
+            authorization_code("a-custom-scheme")
+        );
+        assert_eq!(connect(dbc, SQL_DRIVER_COMPLETE, &text), SQL_ERROR);
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", "a custom-scheme redirect");
+        assert!(
+            browser.launched().is_empty(),
+            "the redirect is validated before any browser launch"
+        );
+        assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    }
     for redirect_uri in [
-        "myapp:/callback",
-        "com.example.app:/oauth2redirect",
-        "my-app+1:/cb",
+        "http://127.0.0.1:1234/callback",
+        "http://localhost/callback",
+        "http://[::1]:1234/callback",
     ] {
         let (result, report) = preacquired_connect(env, Some(redirect_uri));
         assert_eq!(result, SQL_SUCCESS, "{redirect_uri}: {report}");
@@ -2102,35 +2079,7 @@ fn custom_scheme_redirect_accepts_path_absolute_private_scheme() {
 }
 
 #[test]
-fn custom_scheme_redirect_rejects_authority_reserved_and_malformed_forms() {
-    let _seams = begin();
-    let _transport = transport();
-    let sidecar = fixture("auth-record");
-    let env = alloc_env();
-    let over_long_uri = format!("myapp:/{}", "a".repeat(2048));
-    let over_long_scheme = format!("{}:/cb", "a".repeat(65));
-    for redirect_uri in [
-        "myapp://callback".to_owned(),
-        "myapp:/callback?x=1".to_owned(),
-        "myapp:/callback#fragment".to_owned(),
-        "http:/cb".to_owned(),
-        "https:/cb".to_owned(),
-        "file:/cb".to_owned(),
-        "m:/cb".to_owned(),
-        "myapp:/callb\u{e4}ck".to_owned(),
-        over_long_uri,
-        over_long_scheme,
-    ] {
-        let (result, report) = preacquired_connect(env, Some(&redirect_uri));
-        assert_eq!(result, SQL_ERROR, "{redirect_uri}: {report}");
-        assert!(report.starts_with("IM001:"), "{redirect_uri}: {report}");
-    }
-    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
-    drop(sidecar);
-}
-
-#[test]
-fn loopback_default_and_grammar_are_unchanged_with_custom_schemes() {
+fn loopback_default_and_grammar_are_unchanged() {
     let _seams = begin();
     let _transport = transport();
     let sidecar = fixture("auth-record");
@@ -2154,62 +2103,7 @@ fn loopback_default_and_grammar_are_unchanged_with_custom_schemes() {
 }
 
 #[test]
-fn custom_scheme_unregistered_is_im001_without_browser_launch() {
-    let _seams = begin_with_scheme_root("oauth-custom-scheme-unregistered");
-    let browser = browser();
-    let _transport = transport();
-    let sidecar = fixture("auth-record");
-    let env = alloc_env();
-    let dbc = alloc_connect(env);
-    let text = format!(
-        "{};OAuth2RedirectUri=myapp:/callback",
-        authorization_code("a-unregistered")
-    );
-    assert_eq!(connect(dbc, SQL_DRIVER_COMPLETE, &text), SQL_ERROR);
-    expect_sqlstate(
-        SQL_HANDLE_DBC,
-        dbc,
-        "IM001",
-        "an unregistered custom scheme",
-    );
-    assert!(
-        browser.launched().is_empty(),
-        "the precheck must run before any browser launch"
-    );
-    free_pair(env, dbc);
-    drop(sidecar);
-}
-
-#[test]
-fn custom_scheme_foreign_registration_is_im001_without_browser_launch() {
-    let _seams = begin_with_scheme_root("oauth-custom-scheme-foreign");
-    write_foreign_scheme_registration("myapp", r#""C:\Program Files\Other\other.exe" "%1""#);
-    let browser = browser();
-    let _transport = transport();
-    let sidecar = fixture("auth-record");
-    let env = alloc_env();
-    let dbc = alloc_connect(env);
-    let text = format!(
-        "{};OAuth2RedirectUri=myapp:/callback",
-        authorization_code("a-foreign")
-    );
-    assert_eq!(connect(dbc, SQL_DRIVER_COMPLETE, &text), SQL_ERROR);
-    expect_sqlstate(
-        SQL_HANDLE_DBC,
-        dbc,
-        "IM001",
-        "a foreign custom-scheme registration",
-    );
-    assert!(
-        browser.launched().is_empty(),
-        "the precheck must run before any browser launch"
-    );
-    free_pair(env, dbc);
-    drop(sidecar);
-}
-
-#[test]
-fn custom_scheme_is_ignored_for_client_credentials_and_device_code() {
+fn redirect_uri_is_ignored_for_client_credentials_and_device_code() {
     let _seams = begin();
     let browser = browser();
     let transport = transport();
@@ -2217,12 +2111,12 @@ fn custom_scheme_is_ignored_for_client_credentials_and_device_code() {
     let _clock = install_scripted_device_code_clock(ScriptedDeviceCodeClock::new());
     let sidecar = fixture("auth-record");
 
-    // Client credentials: the custom-scheme redirect is ignored, not validated.
+    // Client credentials: the non-loopback redirect is ignored, not validated.
     let env = alloc_env();
     let dbc = alloc_connect(env);
     let text = format!(
-        "{};OAuth2RedirectUri=myapp:/callback",
-        client_credentials("a-cc-scheme")
+        "{};OAuth2RedirectUri=http://example.com/callback",
+        client_credentials("a-cc-redirect")
     );
     assert_eq!(
         connect(dbc, SQL_DRIVER_NOPROMPT, &text),
@@ -2236,12 +2130,12 @@ fn custom_scheme_is_ignored_for_client_credentials_and_device_code() {
     );
     free_pair(env, dbc);
 
-    // Device code: the custom-scheme redirect is ignored, not validated.
+    // Device code: the non-loopback redirect is ignored, not validated.
     let env = alloc_env();
     let dbc = alloc_connect(env);
     let text = format!(
-        "{};OAuth2RedirectUri=myapp:/callback",
-        device_code("a-device-scheme")
+        "{};OAuth2RedirectUri=http://example.com/callback",
+        device_code("a-device-redirect")
     );
     assert_eq!(
         connect(dbc, SQL_DRIVER_COMPLETE, &text),
@@ -2268,219 +2162,6 @@ fn custom_scheme_is_ignored_for_client_credentials_and_device_code() {
             == Some("urn:ietf:params:oauth:grant-type:device_code")),
         "the device grant must run"
     );
-    drop(sidecar);
-}
-
-/// Stage the callback helper beside the linked SDK (the test executable's
-/// module directory) so `helper_path()` and the registration precheck see it.
-fn stage_callback_helper() {
-    let source = Path::new(MOCK)
-        .parent()
-        .expect("the mock sidecar's target directory")
-        .join("flex-odbc-oauth-callback.exe");
-    let directory = flex_odbc::platform::current_module_dir().expect("the test module directory");
-    let destination = directory.join("flex-odbc-oauth-callback.exe");
-    if destination != source {
-        std::fs::copy(&source, &destination).expect("stage the callback helper");
-    }
-}
-
-/// The private-use scheme the callback tests register.
-///
-/// The callback pipe name is a stable digest of the scheme, so a fixed scheme
-/// would make two harness runs (concurrent worktrees) contend for one pipe.
-/// The process id keeps each run's pipe private.
-fn test_scheme() -> String {
-    format!("myapp-{}", std::process::id())
-}
-
-/// Stage the helper and write the driver's per-user registration for `scheme`
-/// under the test scheme root.
-fn register_scheme(scheme: &str) {
-    stage_callback_helper();
-    flex_odbc::setup_engine::scheme::register(scheme).expect("register the test scheme");
-}
-
-#[test]
-fn custom_scheme_connect_completes_through_the_registered_handler() {
-    let _seams = begin_with_scheme_root("oauth-custom-scheme-connect");
-    let custom_scheme = test_scheme();
-    register_scheme(&custom_scheme);
-    let launcher = install_scripted_custom_scheme_launcher(ScriptedCustomSchemeLauncher::helper());
-    let transport = transport();
-    let sidecar = fixture("auth-record");
-
-    let env = alloc_env();
-    let dbc = alloc_connect(env);
-    let redirect_uri = format!("{custom_scheme}:/callback");
-    let text = format!(
-        "{};OAuth2RedirectUri={redirect_uri}",
-        authorization_code("a-custom-connect")
-    );
-    assert_eq!(
-        connect(dbc, SQL_DRIVER_COMPLETE, &text),
-        SQL_SUCCESS,
-        "{}",
-        diagnostics(SQL_HANDLE_DBC, dbc)
-    );
-
-    let records = launcher.launched();
-    assert_eq!(records.len(), 1, "the launcher runs once");
-    assert!(records[0].forwarded, "the callback reached the pipe");
-    let requests = transport.token_requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(
-        requests[0].field("redirect_uri"),
-        Some(redirect_uri.as_str()),
-        "the authorization request carries the custom-scheme redirect"
-    );
-    assert!(requests[0].has_field("code_verifier"));
-    free_pair(env, dbc);
-    drop(sidecar);
-}
-
-#[test]
-fn custom_scheme_state_mismatch_is_28000_end_to_end() {
-    let _seams = begin_with_scheme_root("oauth-custom-scheme-state");
-    let custom_scheme = test_scheme();
-    register_scheme(&custom_scheme);
-    let _launcher = install_scripted_custom_scheme_launcher(
-        ScriptedCustomSchemeLauncher::helper().with_state("not-the-state"),
-    );
-    let _transport = transport();
-    let sidecar = fixture("auth-record");
-
-    let env = alloc_env();
-    let dbc = alloc_connect(env);
-    let text = format!(
-        "{};OAuth2RedirectUri={custom_scheme}:/callback",
-        authorization_code("a-custom-state")
-    );
-    assert_eq!(connect(dbc, SQL_DRIVER_COMPLETE, &text), SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_DBC, dbc, "28000", "custom-scheme state mismatch");
-    free_pair(env, dbc);
-    drop(sidecar);
-}
-
-#[test]
-fn custom_scheme_timeout_is_hy008_end_to_end() {
-    let _seams = begin_with_scheme_root("oauth-custom-scheme-timeout");
-    let custom_scheme = test_scheme();
-    register_scheme(&custom_scheme);
-    let launcher = install_scripted_custom_scheme_launcher(ScriptedCustomSchemeLauncher::silent());
-    let _transport = transport();
-    let sidecar = fixture("auth-record");
-
-    let env = alloc_env();
-    let dbc = alloc_connect(env);
-    let text = format!(
-        "{};OAuth2RedirectUri={custom_scheme}:/callback",
-        authorization_code("a-custom-timeout").replace(
-            "OAuth2InteractiveTimeoutMs=2000",
-            "OAuth2InteractiveTimeoutMs=200",
-        )
-    );
-    let started = Instant::now();
-    assert_eq!(connect(dbc, SQL_DRIVER_COMPLETE, &text), SQL_ERROR);
-    expect_sqlstate(
-        SQL_HANDLE_DBC,
-        dbc,
-        "HY008",
-        "custom-scheme consent timeout",
-    );
-    assert_eq!(launcher.launched().len(), 1, "the launcher runs once");
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "the consent bound is honored"
-    );
-    free_pair(env, dbc);
-    drop(sidecar);
-}
-
-#[test]
-fn custom_scheme_one_shot_rejects_a_second_callback() {
-    let _seams = begin_with_scheme_root("oauth-custom-scheme-one-shot");
-    let custom_scheme = test_scheme();
-    register_scheme(&custom_scheme);
-    let launcher = install_scripted_custom_scheme_launcher(
-        ScriptedCustomSchemeLauncher::helper().second_callback(),
-    );
-    let _transport = transport();
-    let sidecar = fixture("auth-record");
-
-    let env = alloc_env();
-    let dbc = alloc_connect(env);
-    let text = format!(
-        "{};OAuth2RedirectUri={custom_scheme}:/callback",
-        authorization_code("a-custom-one-shot")
-    );
-    assert_eq!(
-        connect(dbc, SQL_DRIVER_COMPLETE, &text),
-        SQL_SUCCESS,
-        "{}",
-        diagnostics(SQL_HANDLE_DBC, dbc)
-    );
-    let records = launcher.launched();
-    assert_eq!(records.len(), 1);
-    assert!(
-        records[0].forwarded,
-        "the first callback completes the connect"
-    );
-    assert!(
-        records[0].second_refused,
-        "the host must refuse a second callback"
-    );
-    free_pair(env, dbc);
-    drop(sidecar);
-}
-
-#[test]
-fn oauth_callback_helper_forwards_the_uri_and_prints_nothing() {
-    let _seams = begin_with_scheme_root("oauth-callback-helper-silent");
-    let custom_scheme = test_scheme();
-    register_scheme(&custom_scheme);
-    let launcher = install_scripted_custom_scheme_launcher(ScriptedCustomSchemeLauncher::helper());
-    let transport = transport();
-    let sidecar = fixture("auth-record");
-
-    let env = alloc_env();
-    let dbc = alloc_connect(env);
-    let redirect_uri = format!("{custom_scheme}:/callback");
-    let text = format!(
-        "{};OAuth2RedirectUri={redirect_uri}",
-        authorization_code("a-helper-silent")
-    );
-    assert_eq!(
-        connect(dbc, SQL_DRIVER_COMPLETE, &text),
-        SQL_SUCCESS,
-        "{}",
-        diagnostics(SQL_HANDLE_DBC, dbc)
-    );
-
-    let records = launcher.launched();
-    assert_eq!(records.len(), 1);
-    assert!(records[0].forwarded, "the helper forwarded the URI");
-    assert!(
-        records[0].stdout.is_empty(),
-        "the helper printed to stdout: {}",
-        records[0].stdout
-    );
-    assert!(
-        records[0].stderr.is_empty(),
-        "the helper printed to stderr: {}",
-        records[0].stderr
-    );
-    let requests = transport.token_requests();
-    assert_eq!(
-        requests[0].field("redirect_uri"),
-        Some(redirect_uri.as_str()),
-        "the forwarded URI reached the authorization request"
-    );
-    assert!(
-        requests[0].has_field("code"),
-        "the helper's synthetic code reached the token request"
-    );
-    free_pair(env, dbc);
     drop(sidecar);
 }
 

@@ -171,7 +171,7 @@ OpenID Connect discovery metadata from `OAuth2Issuer`, an explicit
 `OAuth2DiscoveryUrl`, or a sidecar-supplied discovery point; metadata is
 cached per issuer for five minutes with single-flight. The authorization-code
 flow generates a CSPRNG `state` and an S256 PKCE verifier and challenge and
-accepts a loopback or a registered custom-scheme redirect; the device flow
+accepts a loopback redirect; the device flow
 polls the token endpoint and presents the user code through a Win32
 presenter. Client credentials authenticate with HTTP Basic (the default) or
 form `client_secret_post`. The process-global token cache partitions entries
@@ -194,8 +194,8 @@ browser or display a device code. The loopback listener binds the host named
 by `OAuth2RedirectUri`
 (`127.0.0.1`, `[::1]`, or `localhost`) on the configured or an
 ephemeral port, serves exactly one callback, validates `state`, and closes; a
-custom scheme instead uses the registered `flex-odbc-oauth-callback` helper
-and its named pipe. A second thread's
+custom-scheme redirect is `IM001` for the authorization-code flow. A second
+thread's
 `SQLCancelHandle(SQL_HANDLE_DBC, ...)` wakes the consent or token-acquisition
 wait and makes the original connect `HY008` (ADR 0009 decision 11). A consent
 timeout or local cancellation is `HY008` and a browser-launch or presenter
@@ -340,7 +340,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/environment_attributes.rs` | 10 | Environment version, output NTS, and `SQL_ATTR_CP_MATCH` on both entrypoints |
 | SDK conformance | `test-harness/tests/cancel.rs` | 9 | `SQLCancel`/`SQLCancelHandle` during execute, fetch, and prepare against the mock |
 | SDK conformance | `test-harness/tests/auth_wire.rs` | 18 | Capability negotiation, family inference on the wire, the bare-value surface and removed-key `IM001`, the auth-config exchange/merge, legacy fallback, and secret redaction against the mock's `auth-*` modes |
-| SDK conformance | `test-harness/tests/oauth_flows.rs` | 65 | OAuth2 config/presets, discovery (issuer, explicit, sidecar) and its TTL, PKCE and device-code token flows, the in-memory and DPAPI cache tiers, reactive refresh, interactive consent and custom schemes, the proxy policy, connect merge, and SQLSTATE mapping through `ScriptedTransport`/`ScriptedBrowser`/`DeviceCodePresenter` |
+| SDK conformance | `test-harness/tests/oauth_flows.rs` | 57 | OAuth2 config/presets, discovery (issuer, explicit, sidecar) and its TTL, PKCE and device-code token flows, the in-memory and DPAPI cache tiers, reactive refresh, interactive consent, the proxy policy, connect merge, and SQLSTATE mapping through `ScriptedTransport`/`ScriptedBrowser`/`DeviceCodePresenter` |
 | SDK conformance | `test-harness/tests/oauth_device_code.rs` | 13 | Device-authorization grant: polling, expiry, cancellation, and presenter failures |
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
@@ -401,15 +401,13 @@ The Phase 8 authentication tiers have no SQL Server capture; the frozen contract
 is `docs/test-specs/phase-8/`. Unit tests under `sdk/src/odbc/auth.rs` and
 `sdk/src/oauth/**` cover inference, the bare-value surface, wire construction,
 config validation, discovery and its TTL, PKCE and device-code polling, the
-in-memory and DPAPI cache tiers, reactive refresh, custom-scheme callbacks,
-and the proxy policy. The
+in-memory and DPAPI cache tiers, reactive refresh, and the proxy policy. The
 ABI files load the real DLL and assert return codes and SQLSTATEs through
 `SQLConnect`/`SQLDriverConnect` and `SQLGetDiagRec`. Both SDK-conformance files
 run against the mock's `auth-*` modes and the in-process `ScriptedTransport`,
 `ScriptedBrowser`, and `DeviceCodePresenter` seams, so the default gate uses no
-real network, browser, message box, or certificate store; the custom-scheme
-cases spawn the `flex-odbc-oauth-callback` helper, so build that crate before
-the tier. `--test-threads=1` is required because the seams and the
+real network, browser, message box, or certificate store. `--test-threads=1`
+is required because the seams and the
 gateway config are process-global. The mock OIDC server is that scripted
 transport rather than a local HTTPS listener (see `docs/deferred.md`).
 
@@ -966,7 +964,7 @@ no sidecar command because the driver discovers its own.
 `scripts/test-dm.ps1` provisions the registration and invokes it. The `abi-test`
 job runs it at the end on every push to `main` and every pull request against a
 GitHub-hosted `windows-latest` runner: `.\scripts\build-sdk.ps1` stages the
-DLLs, the callback helper, and the config, then
+DLLs and the config, then
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` requires an
 elevated runner, registers the driver under HKLM and the test DSN as a user
 DSN under HKCU, requires the run to pass, and verifies the cleanup. The E2E job
@@ -1004,7 +1002,6 @@ the record. `-SetupSmoke` fails while persistent provisioning exists, because
 cargo test -p flex-odbc --lib                                  # unit only
 cargo build --release -p flex-odbc-setup                       # flex_odbc_setup.dll (setup ABI)
 cargo build -p flex-odbc-test-harness                          # CLI + mock sidecar (ABI needs it)
-cargo build -p flex-odbc-oauth-callback                        # callback helper staged by the custom-scheme tests
 cargo test -p flex-odbc-rust-sample -- --test-threads=1        # sample unit tests
 cargo test -p flex-odbc-abi-tests                              # ABI (build both DLLs first)
 cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + SDK -> mock
@@ -1112,10 +1109,7 @@ The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data` for every
 sidecar it starts, so the CSV-backed samples need no manual environment.
 `cargo test -p flex-odbc-test-harness` builds the mock sidecar for its own
 tests; the ABI tests need that binary and `flex_odbc.dll` from a prior
-`cargo build`. A fixture that is a separate binary is not built by `cargo
-test`: the OAuth2 custom-scheme cases spawn `flex-odbc-oauth-callback.exe` from
-the target directory, so run `cargo build -p flex-odbc-oauth-callback` first
-(`scripts/test.ps1` and the CI conformance job do this explicitly).
+`cargo build`.
 `dll_path()` loads the most recently built of the release and debug DLLs
 (override with `FLEX_ODBC_DLL`), so build the profile you mean to
 test; `scripts/test.ps1` builds `--release` first and is the reliable entry
