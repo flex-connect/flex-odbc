@@ -10,7 +10,51 @@ use crate::sidecar::env_handshake_deadline;
 use super::common::guard_with_handle;
 use super::statement::notify_free_stmt;
 
-#[unsafe(no_mangle)]
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    static PANIC_AFTER_ESTABLISH: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Arm or disarm the test-only panic injected before `establish_sidecar`.
+#[cfg(test)]
+pub(crate) fn set_panic_after_establish(armed: bool) {
+    PANIC_AFTER_ESTABLISH.with(|flag| flag.set(armed));
+}
+
+#[cfg(test)]
+fn panic_after_establish() -> bool {
+    PANIC_AFTER_ESTABLISH.with(Cell::get)
+}
+
+/// Frees a freshly allocated environment token unless it is committed to the
+/// caller's output handle.
+struct EnvRollback {
+    id: usize,
+    armed: bool,
+}
+
+impl EnvRollback {
+    fn new(id: usize) -> Self {
+        Self { id, armed: true }
+    }
+
+    fn commit(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for EnvRollback {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = handles::free(SQL_HANDLE_ENV, handles::to_handle(self.id));
+        }
+    }
+}
+
+#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLAllocHandle(
     handle_type: SQLSMALLINT,
     input_handle: SQLHANDLE,
@@ -33,16 +77,21 @@ pub unsafe extern "system" fn SQLAllocHandle(
         match handle_type {
             SQL_HANDLE_ENV => {
                 let env_id = handles::alloc_env();
+                let mut rollback = EnvRollback::new(env_id);
                 let Some(env) = handles::get_env(env_id) else {
                     return SQL_INVALID_HANDLE;
                 };
+                #[cfg(test)]
+                if panic_after_establish() {
+                    panic!("test panic before establish_sidecar");
+                }
                 if let Err(error) = env.establish_sidecar() {
                     // Environment allocation has no handle to carry a
                     // diagnostic, so the details go to stderr.
                     eprintln!("flex-odbc: SQLAllocHandle(ENV) failed: {error}");
-                    let _ = handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id));
                     return SQL_ERROR;
                 }
+                rollback.commit();
                 // SAFETY: checked non-null above.
                 unsafe { *output_handle = handles::to_handle(env_id) };
                 SQL_SUCCESS
@@ -97,7 +146,7 @@ pub unsafe extern "system" fn SQLAllocHandle(
     })
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLFreeHandle(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
@@ -363,6 +412,52 @@ mod tests {
         );
         assert_eq!(
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            SQL_SUCCESS
+        );
+    }
+
+    struct EstablishPanicReset;
+    impl Drop for EstablishPanicReset {
+        fn drop(&mut self) {
+            set_panic_after_establish(false);
+        }
+    }
+
+    struct AllocDbcPanicReset;
+    impl Drop for AllocDbcPanicReset {
+        fn drop(&mut self) {
+            crate::odbc::connect::set_panic_after_alloc_dbc(false);
+        }
+    }
+
+    #[test]
+    fn alloc_handle_env_frees_the_token_when_establish_panics() {
+        let before = handles::live_handles();
+        let _reset = EstablishPanicReset;
+        set_panic_after_establish(true);
+        let mut handle: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `handle` is writable and the input handle is null.
+        let result = unsafe { SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &mut handle) };
+        assert_eq!(result, SQL_ERROR);
+        assert!(handle.is_null());
+        assert_eq!(handles::live_handles(), before);
+    }
+
+    #[test]
+    fn alloc_handle_dbc_frees_the_token_when_alloc_connect_panics() {
+        let (_temp, env_handle) = config_failed_environment();
+        let before = handles::live_handles();
+        let _reset = AllocDbcPanicReset;
+        crate::odbc::connect::set_panic_after_alloc_dbc(true);
+        let mut dbc: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `dbc` is writable and `env_handle` is live.
+        let result = unsafe { SQLAllocHandle(SQL_HANDLE_DBC, env_handle, &mut dbc) };
+        assert_eq!(result, SQL_ERROR);
+        assert!(dbc.is_null());
+        assert_eq!(handles::live_handles(), before);
+        // SAFETY: the environment handle is live.
+        assert_eq!(
+            unsafe { SQLFreeHandle(SQL_HANDLE_ENV, env_handle) },
             SQL_SUCCESS
         );
     }

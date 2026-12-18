@@ -32,6 +32,7 @@ pub type SQLINTEGER = i32;
 pub type SQLUINTEGER = u32;
 pub type SQLLEN = isize;
 pub type SQLULEN = usize;
+pub type SQLSETPOSIROW = SQLULEN;
 pub type SQLRETURN = SQLSMALLINT;
 
 pub type SQLHANDLE = *mut c_void;

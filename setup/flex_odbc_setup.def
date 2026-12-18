@@ -1,0 +1,4 @@
+LIBRARY flex_odbc_setup
+EXPORTS
+    ConfigDSN
+    ConfigDSNW

@@ -98,7 +98,9 @@ unsafe fn run_ansi(
     let parsed =
         Attributes::parse_ansi(list).map_err(|error| invalid_attributes(error.to_string()))?;
 
-    let driver = decode_driver_ansi(driver)?;
+    // SAFETY: `driver` is the installer's pointer, valid or null, as
+    // documented on `ConfigDSN`.
+    let driver = unsafe { decode_driver_ansi(driver) }?;
     config_dsn(hwnd, request, driver.as_deref(), &parsed)
 }
 
@@ -125,7 +127,9 @@ unsafe fn run_wide(
     let parsed =
         Attributes::parse_wide(list).map_err(|error| invalid_attributes(error.to_string()))?;
 
-    let driver = decode_driver_wide(driver)?;
+    // SAFETY: `driver` is the installer's pointer, valid or null, as
+    // documented on `ConfigDSNW`.
+    let driver = unsafe { decode_driver_wide(driver) }?;
     config_dsn(hwnd, request, driver.as_deref(), &parsed)
 }
 
@@ -185,7 +189,13 @@ unsafe fn wide_text_length(pointer: *const u16) -> Option<usize> {
     (0..MAX_SETUP_STRING_BYTES / 2).find(|&index| unsafe { pointer.add(index).read() } == 0)
 }
 
-fn decode_driver_ansi(pointer: *const u8) -> Result<Option<String>, ConfigDsnError> {
+/// Decode the ANSI driver name pointer.
+///
+/// # Safety
+///
+/// `pointer` must be null or point to a NUL-terminated ANSI string readable up
+/// to `MAX_SETUP_STRING_BYTES` bytes.
+unsafe fn decode_driver_ansi(pointer: *const u8) -> Result<Option<String>, ConfigDsnError> {
     if pointer.is_null() {
         return Err(invalid_driver("the driver pointer is null"));
     }
@@ -198,7 +208,13 @@ fn decode_driver_ansi(pointer: *const u8) -> Result<Option<String>, ConfigDsnErr
     Ok(Some(decode_ansi(bytes)))
 }
 
-fn decode_driver_wide(pointer: *const u16) -> Result<Option<String>, ConfigDsnError> {
+/// Decode the wide driver name pointer.
+///
+/// # Safety
+///
+/// `pointer` must be null or point to a NUL-terminated UTF-16 string readable up
+/// to `MAX_SETUP_STRING_BYTES / 2` units.
+unsafe fn decode_driver_wide(pointer: *const u16) -> Result<Option<String>, ConfigDsnError> {
     if pointer.is_null() {
         return Err(invalid_driver("the driver pointer is null"));
     }

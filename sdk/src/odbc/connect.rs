@@ -268,6 +268,50 @@ fn connect_precheck(dbc: &Connection) -> Option<SQLRETURN> {
     None
 }
 
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    static PANIC_AFTER_ALLOC_DBC: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Arm or disarm the test-only panic injected after `handles::alloc_dbc`.
+#[cfg(test)]
+pub(crate) fn set_panic_after_alloc_dbc(armed: bool) {
+    PANIC_AFTER_ALLOC_DBC.with(|flag| flag.set(armed));
+}
+
+#[cfg(test)]
+fn panic_after_alloc_dbc() -> bool {
+    PANIC_AFTER_ALLOC_DBC.with(Cell::get)
+}
+
+/// Frees a freshly allocated connection token unless it is committed to the
+/// caller's output handle.
+struct DbcRollback {
+    id: usize,
+    armed: bool,
+}
+
+impl DbcRollback {
+    fn new(id: usize) -> Self {
+        Self { id, armed: true }
+    }
+
+    fn commit(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for DbcRollback {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = handles::free(SQL_HANDLE_DBC, handles::to_handle(self.id));
+        }
+    }
+}
+
 /// Allocate a connection under `env` exactly as `SQLAllocHandle(SQL_HANDLE_DBC)`
 /// does, including its diagnostics and return codes.
 ///
@@ -296,7 +340,15 @@ pub(crate) fn alloc_connect_with_deadline(
     env.diags.clear();
     if env.config_failure().is_some() {
         return match handles::alloc_dbc(env_id, 0) {
-            Some(id) => Ok((id, SQL_SUCCESS)),
+            Some(id) => {
+                let mut rollback = DbcRollback::new(id);
+                #[cfg(test)]
+                if panic_after_alloc_dbc() {
+                    panic!("test panic after dbc allocation");
+                }
+                rollback.commit();
+                Ok((id, SQL_SUCCESS))
+            }
             None => Err(SQL_INVALID_HANDLE),
         };
     }
@@ -314,7 +366,16 @@ pub(crate) fn alloc_connect_with_deadline(
                 return Err(SQL_ERROR);
             }
             match handles::alloc_dbc(env_id, operation.connection_id) {
-                Some(id) => Ok((id, handle_operation_ref(&env.diags, &operation))),
+                Some(id) => {
+                    let mut rollback = DbcRollback::new(id);
+                    #[cfg(test)]
+                    if panic_after_alloc_dbc() {
+                        panic!("test panic after dbc allocation");
+                    }
+                    let return_code = handle_operation_ref(&env.diags, &operation);
+                    rollback.commit();
+                    Ok((id, return_code))
+                }
                 None => Err(SQL_INVALID_HANDLE),
             }
         }

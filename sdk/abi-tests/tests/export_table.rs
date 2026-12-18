@@ -54,92 +54,6 @@ fn compare_exports(expected: &[&str], actual: &[&str]) -> (Vec<String>, Vec<Stri
     (missing, unexpected)
 }
 
-fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, String> {
-    let slice = bytes
-        .get(offset..offset + 2)
-        .ok_or_else(|| format!("PE file is truncated at offset {offset}"))?;
-    Ok(u16::from_le_bytes([slice[0], slice[1]]))
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, String> {
-    let slice = bytes
-        .get(offset..offset + 4)
-        .ok_or_else(|| format!("PE file is truncated at offset {offset}"))?;
-    Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
-}
-
-/// Enumerate the names in a PE image's export directory by reading the file
-/// bytes. Handles both PE32 and PE32+; libloading alone cannot report extras.
-fn pe_export_names(bytes: &[u8]) -> Result<Vec<String>, String> {
-    if bytes.get(0..2) != Some(b"MZ") {
-        return Err("missing MZ signature".to_string());
-    }
-    let pe_offset = read_u32(bytes, 0x3C)? as usize;
-    if bytes.get(pe_offset..pe_offset + 4) != Some(b"PE\0\0") {
-        return Err("missing PE signature".to_string());
-    }
-
-    let coff = pe_offset + 4;
-    let number_of_sections = read_u16(bytes, coff + 2)? as usize;
-    let optional_size = read_u16(bytes, coff + 16)? as usize;
-    let optional = coff + 20;
-
-    // The data directories sit after different-sized fixed optional headers in
-    // PE32 and PE32+.
-    let (directories, number_of_directories) = match read_u16(bytes, optional)? {
-        0x10B => (96, 92),
-        0x20B => (112, 108),
-        magic => return Err(format!("unknown PE optional header magic 0x{magic:04X}")),
-    };
-    if read_u32(bytes, optional + number_of_directories)? == 0 {
-        return Ok(Vec::new());
-    }
-    let export_rva = read_u32(bytes, optional + directories)? as usize;
-    let export_size = read_u32(bytes, optional + directories + 4)? as usize;
-    if export_rva == 0 || export_size == 0 {
-        return Ok(Vec::new());
-    }
-
-    let sections = optional + optional_size;
-    let mut section_ranges = Vec::with_capacity(number_of_sections);
-    for index in 0..number_of_sections {
-        let header = sections + index * 40;
-        let virtual_address = read_u32(bytes, header + 12)? as usize;
-        let raw_size = read_u32(bytes, header + 16)? as usize;
-        let raw_pointer = read_u32(bytes, header + 20)? as usize;
-        section_ranges.push((virtual_address, raw_size, raw_pointer));
-    }
-    let rva_to_offset = |rva: usize| -> Result<usize, String> {
-        for &(virtual_address, raw_size, raw_pointer) in &section_ranges {
-            if rva >= virtual_address && rva < virtual_address + raw_size {
-                return Ok(raw_pointer + (rva - virtual_address));
-            }
-        }
-        Err(format!("RVA 0x{rva:X} is not in any section"))
-    };
-
-    let export = rva_to_offset(export_rva)?;
-    let number_of_names = read_u32(bytes, export + 24)? as usize;
-    let address_of_names = rva_to_offset(read_u32(bytes, export + 32)? as usize)?;
-
-    let mut names = Vec::with_capacity(number_of_names);
-    for index in 0..number_of_names {
-        let name_rva = read_u32(bytes, address_of_names + index * 4)? as usize;
-        let name_offset = rva_to_offset(name_rva)?;
-        let rest = bytes
-            .get(name_offset..)
-            .ok_or_else(|| format!("export name at offset {name_offset} is out of bounds"))?;
-        let length = rest
-            .iter()
-            .position(|&byte| byte == 0)
-            .ok_or_else(|| format!("export name at offset {name_offset} is unterminated"))?;
-        let name = std::str::from_utf8(&rest[..length])
-            .map_err(|error| format!("export name is not UTF-8: {error}"))?;
-        names.push(name.to_string());
-    }
-    Ok(names)
-}
-
 #[test]
 fn exports_all_entrypoints() {
     let library = library();
@@ -161,19 +75,16 @@ fn exports_match_the_checked_in_list() {
     let path = dll_path();
     let bytes = std::fs::read(&path)
         .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
-    let actual: Vec<String> = pe_export_names(&bytes)
-        .unwrap_or_else(|error| {
-            panic!(
-                "could not parse the PE exports of {}: {error}",
-                path.display()
-            )
-        })
-        .into_iter()
-        .filter(|name| name.starts_with("SQL"))
-        .collect();
+    let actual: Vec<String> = pe_export_names(&bytes).unwrap_or_else(|error| {
+        panic!(
+            "could not parse the PE exports of {}: {error}",
+            path.display()
+        )
+    });
     let actual: Vec<&str> = actual.iter().map(String::as_str).collect();
 
-    let (missing, unexpected) = compare_exports(&expected, &actual);
+    let (missing, _) = compare_exports(&expected, &actual);
+    let unexpected = unexpected_export_names(is_test_dll_path(&path), &expected, &actual);
     assert!(
         missing.is_empty(),
         "missing exports: {}",
@@ -185,6 +96,44 @@ fn exports_match_the_checked_in_list() {
         unexpected.join(", ")
     );
     eprintln!("abi tests: {} driver exports match", expected.len());
+}
+
+#[test]
+fn test_seam_exports_are_allowed_only_for_the_test_dll() {
+    let release = std::path::Path::new("target/release/flex_odbc.dll");
+    let test_dll = std::path::Path::new("target/test-dll/debug/flex_odbc.dll");
+    let expected = ["SQLAllocHandle"];
+    assert!(!is_test_dll_path(release));
+    assert!(is_test_dll_path(test_dll));
+    assert!(is_test_dll_path(std::path::Path::new(
+        "target/debug/flex_odbc_test.dll"
+    )));
+
+    let with_seam = ["SQLAllocHandle", "FlexOdbcTestSetTrustRoots"];
+    assert_eq!(
+        unexpected_export_names(false, &expected, &with_seam),
+        vec!["FlexOdbcTestSetTrustRoots".to_string()]
+    );
+    assert!(unexpected_export_names(true, &expected, &with_seam).is_empty());
+
+    let with_private = ["SQLAllocHandle", "fetch_forward_only"];
+    assert_eq!(
+        unexpected_export_names(false, &expected, &with_private),
+        vec!["fetch_forward_only".to_string()]
+    );
+
+    let with_both_seams = [
+        "SQLAllocHandle",
+        "FlexOdbcTestSetTrustRoots",
+        "FlexOdbcTestClearTrustRoots",
+    ];
+    assert!(unexpected_export_names(true, &expected, &with_both_seams).is_empty());
+
+    let with_unknown_seam = ["SQLAllocHandle", "FlexOdbcTestOther"];
+    assert_eq!(
+        unexpected_export_names(true, &expected, &with_unknown_seam),
+        vec!["FlexOdbcTestOther".to_string()]
+    );
 }
 
 #[test]

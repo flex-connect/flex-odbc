@@ -586,7 +586,7 @@ try {
         } else {
             $expected = @(Read-ExportList (Join-Path $RepoRoot "sdk\abi-tests\exported-symbols.txt"))
             $allActual = @(Get-DumpbinExports $Dumpbin $Dll)
-            $actual = @($allActual | Where-Object { $_ -like 'SQL*' })
+            $actual = @($allActual)
             $missing = @($expected | Where-Object { $actual -notcontains $_ })
             $unexpected = @($actual | Where-Object { $expected -notcontains $_ })
             if ($missing.Count -gt 0) {
@@ -620,7 +620,7 @@ try {
                 throw "flex_odbc_setup.dll was not produced by the build."
             }
             $setupExpected = @('ConfigDSN', 'ConfigDSNW')
-            $setupActual = @(Get-DumpbinExports $Dumpbin $SetupDll | Where-Object { $_ -like 'Config*' })
+            $setupActual = @(Get-DumpbinExports $Dumpbin $SetupDll)
             $setupMissing = @($setupExpected | Where-Object { $setupActual -notcontains $_ })
             $setupUnexpected = @($setupActual | Where-Object { $setupExpected -notcontains $_ })
             if ($setupMissing.Count -gt 0) {

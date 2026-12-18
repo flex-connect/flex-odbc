@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 workspace = true
 
 [dependencies]
-flex-odbc = { path = "../sdk" }
+flex-odbc = { path = "../sdk", features = ["no-driver-exports"] }
 thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]

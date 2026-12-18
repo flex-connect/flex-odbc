@@ -3,9 +3,12 @@
 //! The setup DLL is loaded as an external artifact, so the exports, their
 //! signatures, and the installer error post are verified at the C ABI boundary.
 
+mod common;
+
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
+use common::pe_export_names;
 use libloading::{Library, Symbol};
 
 use flex_odbc_setup::installer::{
@@ -227,4 +230,20 @@ fn high_code_falls_back_to_general() {
     );
     assert!(!message.is_empty(), "the installer message is empty");
     assert_ne!(message[0], 0, "the installer message is empty");
+}
+
+#[test]
+fn setup_dll_exports_exactly_config_dsn_and_config_dsnw() {
+    let path = dll_path();
+    let bytes = std::fs::read(&path)
+        .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
+    let mut names = pe_export_names(&bytes).unwrap_or_else(|error| {
+        panic!(
+            "could not parse the PE exports of {}: {error}",
+            path.display()
+        )
+    });
+    names.sort();
+    assert_eq!(names, ["ConfigDSN", "ConfigDSNW"]);
+    assert_eq!(names.len(), 2, "unexpected setup exports: {names:?}");
 }

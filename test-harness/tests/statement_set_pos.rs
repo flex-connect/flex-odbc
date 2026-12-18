@@ -73,7 +73,7 @@ fn get_uinteger(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLUINTEGE
 /// raw `SQL_*` values.
 fn set_pos(
     stmt: SQLHSTMT,
-    row_number: SQLUSMALLINT,
+    row_number: SQLSETPOSIROW,
     operation: SQLUSMALLINT,
     lock_type: SQLUSMALLINT,
 ) -> SQLRETURN {

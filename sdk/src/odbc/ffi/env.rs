@@ -30,7 +30,7 @@ use super::common::{
 /// matched before the value: every `ValuePtr` (the defined match modes or a
 /// null pointer) is `HYC00` and stores no state. Any other attribute id is
 /// `HY092`.
-#[unsafe(no_mangle)]
+#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLSetEnvAttr(
     environment_handle: SQLHENV,
     attribute: SQLINTEGER,
@@ -174,7 +174,7 @@ const OUTPUT_NTS_TRUE: SQLUINTEGER = 1;
 /// environment attribute implemented by the Driver Manager, so it is
 /// `HYC00`; any other id (including the ODBC 3.8
 /// `SQL_ATTR_CONNECTION_POOLING`) is `HY092`.
-#[unsafe(no_mangle)]
+#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLGetEnvAttr(
     environment_handle: SQLHENV,
     attribute: SQLINTEGER,
@@ -229,7 +229,7 @@ pub unsafe extern "system" fn SQLGetEnvAttr(
 // ODBC 2.x compatibility wrappers
 // -------------------------------------------------------------------------
 
-#[unsafe(no_mangle)]
+#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLAllocEnv(output_handle: *mut SQLHENV) -> SQLRETURN {
     // SAFETY: the application guarantees a null or writable `output_handle`
     // pointer; `SQLAllocHandle` checks it for null before writing.
@@ -238,7 +238,7 @@ pub unsafe extern "system" fn SQLAllocEnv(output_handle: *mut SQLHENV) -> SQLRET
     })
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(not(feature = "no-driver-exports"), unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLFreeEnv(environment_handle: SQLHENV) -> SQLRETURN {
     // SAFETY: the handle is only used as an opaque token and never dereferenced.
     guard(|| unsafe { super::allocation::SQLFreeHandle(SQL_HANDLE_ENV, environment_handle) })
