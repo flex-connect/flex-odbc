@@ -3,8 +3,9 @@
 //! The host launches a sidecar only when the executable cannot be rewritten by
 //! another principal between configuration discovery and the spawn. The check
 //! opens the file with read-only sharing, reads its DACL and owner, and accepts
-//! a write-granting access-allowed ACE only for the current user, OWNER RIGHTS
-//! with the current user as owner, Administrators, or SYSTEM.
+//! a write-granting access-allowed ACE only for the current user, Administrators,
+//! or SYSTEM, or for OWNER RIGHTS when the object's owner is the current user,
+//! Administrators, or SYSTEM.
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
@@ -390,16 +391,11 @@ fn sid_equals(sid: PSID, buffer: &SidBuffer) -> bool {
     unsafe { EqualSid(sid, buffer.0.as_ptr() as PSID) != 0 }
 }
 
-fn is_accepted_principal(sid: PSID, current_user: &[u8], owner: PSID) -> bool {
+fn is_accepted_sid(sid: PSID, current_user: &[u8]) -> bool {
     let current = current_user.as_ptr() as PSID;
     // SAFETY: both pointers reference valid SIDs.
     if unsafe { EqualSid(sid, current) != 0 } {
         return true;
-    }
-    let owner_rights = build_sid(3, &[4]);
-    if sid_equals(sid, &owner_rights) {
-        // SAFETY: `owner` is null or a valid SID from GetSecurityInfo.
-        return !owner.is_null() && unsafe { EqualSid(owner, current) != 0 };
     }
     let administrators = build_sid(5, &[32, 544]);
     if sid_equals(sid, &administrators) {
@@ -407,6 +403,19 @@ fn is_accepted_principal(sid: PSID, current_user: &[u8], owner: PSID) -> bool {
     }
     let system = build_sid(5, &[18]);
     sid_equals(sid, &system)
+}
+
+fn is_accepted_principal(sid: PSID, current_user: &[u8], owner: PSID) -> bool {
+    let owner_rights = build_sid(3, &[4]);
+    if sid_equals(sid, &owner_rights) {
+        // OWNER RIGHTS resolves to the object's owner; a null owner or an
+        // owner that is itself OWNER RIGHTS is refused.
+        if owner.is_null() || sid_equals(owner, &owner_rights) {
+            return false;
+        }
+        return is_accepted_sid(owner, current_user);
+    }
+    is_accepted_sid(sid, current_user)
 }
 
 #[cfg(test)]
@@ -630,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn owner_rights_is_admitted_only_for_the_current_user_owner() {
+    fn owner_rights_is_admitted_for_an_accepted_owner() {
         let current = current_user();
         let owner_rights = build_sid(3, &[4]);
         let sid = owner_rights.0.as_ptr() as PSID;
@@ -640,6 +649,14 @@ mod tests {
             &current,
             current.as_ptr() as PSID
         ));
+        for owner in [build_sid(5, &[32, 544]), build_sid(5, &[18])] {
+            // SAFETY: `owner` holds a valid SID.
+            assert!(is_accepted_principal(
+                sid,
+                &current,
+                owner.0.as_ptr() as PSID
+            ));
+        }
         let foreign = build_sid(1, &[0]);
         // SAFETY: `foreign` holds a valid SID.
         assert!(!is_accepted_principal(
@@ -648,6 +665,8 @@ mod tests {
             foreign.0.as_ptr() as PSID
         ));
         assert!(!is_accepted_principal(sid, &current, ptr::null_mut()));
+        // An owner that is itself OWNER RIGHTS is refused.
+        assert!(!is_accepted_principal(sid, &current, sid));
     }
 
     #[test]
