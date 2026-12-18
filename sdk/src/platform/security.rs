@@ -569,6 +569,19 @@ mod tests {
         let mut zero = allowed_ace(0, &[1, 0, 0, 0, 0, 0, 0, 0]);
         zero[2..4].copy_from_slice(&0_u16.to_le_bytes());
         assert_eq!(walk(&zero, &current), Err(UNVERIFIABLE));
+
+        // An AclSize smaller than the ACL header is rejected.
+        let mut short = raw_acl(0, &[]);
+        // SAFETY: `short` holds a complete ACL header.
+        unsafe {
+            let bytes = short.as_mut_ptr() as *mut u8;
+            std::ptr::copy_nonoverlapping(4_u16.to_le_bytes().as_ptr(), bytes.add(2), 2);
+        }
+        // SAFETY: the buffer holds a complete ACL header.
+        assert_eq!(
+            walk_dacl(short.as_ptr() as *const ACL, &current, ptr::null_mut()),
+            Err(UNVERIFIABLE)
+        );
     }
 
     #[test]
