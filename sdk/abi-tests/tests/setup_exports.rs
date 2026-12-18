@@ -3,9 +3,12 @@
 //! The setup DLL is loaded as an external artifact, so the exports, their
 //! signatures, and the installer error post are verified at the C ABI boundary.
 
+mod common;
+
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
+use common::pe_export_names;
 use libloading::{Library, Symbol};
 
 use flex_odbc_setup::installer::{
@@ -30,7 +33,10 @@ type InstallerError = unsafe extern "system" fn(u16, *mut u32, *mut u8, i16, *mu
 /// `FLEX_ODBC_SETUP_DLL` overrides everything. Otherwise both profiles are
 /// searched and the most recently modified candidate wins, so a plain
 /// `cargo build -p flex-odbc-setup` is tested instead of a stale release build.
-/// The chosen file is printed for visibility.
+/// Only the direct build artifacts are considered: `target/<profile>/build/`
+/// outputs are excluded because feature unification in a dependency build can
+/// enable `driver-exports` on the shared rlib and add driver exports to the
+/// setup DLL. The chosen file is printed for visibility.
 fn dll_path() -> PathBuf {
     if let Some(path) = std::env::var_os("FLEX_ODBC_SETUP_DLL") {
         return PathBuf::from(path);
@@ -46,20 +52,6 @@ fn dll_path() -> PathBuf {
         let candidate = target_dir.join(profile).join("flex_odbc_setup.dll");
         if candidate.is_file() {
             candidates.push(candidate);
-            continue;
-        }
-
-        let build_dir = target_dir
-            .join(profile)
-            .join("build")
-            .join("flex-odbc-setup");
-        if let Ok(entries) = std::fs::read_dir(&build_dir) {
-            for entry in entries.flatten() {
-                let candidate = entry.path().join("out").join("flex_odbc_setup.dll");
-                if candidate.is_file() {
-                    candidates.push(candidate);
-                }
-            }
         }
     }
 
@@ -227,4 +219,20 @@ fn high_code_falls_back_to_general() {
     );
     assert!(!message.is_empty(), "the installer message is empty");
     assert_ne!(message[0], 0, "the installer message is empty");
+}
+
+#[test]
+fn setup_dll_exports_exactly_config_dsn_and_config_dsnw() {
+    let path = dll_path();
+    let bytes = std::fs::read(&path)
+        .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
+    let mut names = pe_export_names(&bytes).unwrap_or_else(|error| {
+        panic!(
+            "could not parse the PE exports of {}: {error}",
+            path.display()
+        )
+    });
+    names.sort();
+    assert_eq!(names, ["ConfigDSN", "ConfigDSNW"]);
+    assert_eq!(names.len(), 2, "unexpected setup exports: {names:?}");
 }

@@ -13837,6 +13837,125 @@ fn set_pos_through_the_dll() {
     });
 }
 
+/// `SQLSetPos` takes a 64-bit `SQLSETPOSIROW`: a row number above 16 bits is
+/// out of range (`HY107`) instead of truncating to row 1.
+#[test]
+fn set_pos_row_number_is_64_bit_and_out_of_range_is_hy107() {
+    with_mock_env("set-pos", &[], |library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+            unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+        let driver_connect: Symbol<'_, DriverConnectFn> =
+            unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+        let disconnect: Symbol<'_, DisconnectFn> =
+            unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+        let set_attr: Symbol<'_, SetAttrFn> =
+            unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+        let exec_direct: Symbol<'_, ExecDirectFn> =
+            unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+        let fetch_scroll: Symbol<'_, FetchScrollFn> =
+            unsafe { library.get(b"SQLFetchScroll\0") }.expect("SQLFetchScroll");
+        let set_pos: Symbol<'_, SetPosFn> =
+            unsafe { library.get(b"SQLSetPos\0") }.expect("SQLSetPos");
+
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+        let mut statuses = vec![SQL_ROW_NOROW; 65_535];
+
+        // SAFETY: the driver owns whatever it allocates; every buffer is sized
+        // for the call and the handles are freed below.
+        unsafe {
+            assert_eq!(
+                alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+            let mut input = b"DSN=mock;\0".to_vec();
+            let mut output = [0u8; 128];
+            let mut output_length: i16 = 0;
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    -3,
+                    output.as_mut_ptr(),
+                    output.len() as i16,
+                    &mut output_length,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+            assert_eq!(
+                set_attr(
+                    stmt,
+                    SQL_ATTR_CURSOR_TYPE,
+                    SQL_CURSOR_STATIC as *mut c_void,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_attr(
+                    stmt,
+                    SQL_ATTR_CONCURRENCY,
+                    SQL_CONCUR_LOCK as *mut c_void,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 65_535usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_attr(
+                    stmt,
+                    SQL_ATTR_ROW_STATUS_PTR,
+                    statuses.as_mut_ptr().cast(),
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            let mut query = b"select customer_id from customers order by customer_id\0".to_vec();
+            assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(fetch_scroll(stmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS);
+            assert_eq!(statuses[0], SQL_ROW_SUCCESS);
+
+            // 0x1_0001 truncates to row 1 in a 16-bit ABI; here it is out of
+            // range of the 65,535-row rowset.
+            assert_eq!(
+                set_pos(stmt, 0x1_0001usize, SQL_DELETE, SQL_LOCK_NO_CHANGE),
+                SQL_ERROR
+            );
+            assert_eq!(diag_state(library, SQL_HANDLE_STMT, stmt), "HY107");
+            assert_eq!(statuses[0], SQL_ROW_SUCCESS);
+
+            // Positive control: row 1 is in range and the delete marks it.
+            assert_eq!(
+                set_pos(stmt, 1usize, SQL_DELETE, SQL_LOCK_NO_CHANGE),
+                SQL_SUCCESS
+            );
+            assert_eq!(statuses[0], SQL_ROW_DELETED);
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    });
+}
+
 /// The number of report lines that start with `prefix`.
 fn reported_lines(report: &Path, prefix: &str) -> usize {
     std::fs::read_to_string(report)

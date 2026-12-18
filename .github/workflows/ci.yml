@@ -335,6 +335,7 @@ jobs:
       - name: ABI tests
         env:
           FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc_test.dll
+          FLEX_ODBC_SETUP_DLL: ${{ github.workspace }}\artifacts\flex_odbc_setup.dll
         run: cargo test -p flex-odbc-abi-tests -- --test-threads=1
 
       - name: DLL query tier over gRPC

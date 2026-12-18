@@ -325,14 +325,14 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 1066 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 1397 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 22 | Attribute grammar, scope resolution |
 | Unit | `samples/rust-sample/src/**` | 41 | Reduced starter: CSV backend, data parsing, envelope handling, the one fixture query, and its `HYC00` gaps |
-| Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 112 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
-| Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 14 | Static and bare-value auth material, connect-cancel, echo redaction, and the auth-config exchange through the DLL |
-| Integration / ABI | `sdk/abi-tests/tests/auth_integrated_abi.rs` | 13 | Windows integrated selectors, the dual capability gate, certificate fail-closed `IM001`, and prompt outcomes through the DLL |
-| Integration / ABI | `sdk/abi-tests/tests/oauth_abi.rs` | 15 | OAuth2 NOPROMPT, discovery and sidecar discovery, device-code, refresh, and establish-failure SQLSTATEs through the DLL |
-| Integration / ABI | `sdk/abi-tests/tests/setup_exports.rs` | 3 | The built `flex_odbc_setup.dll` exports, the request-error post, and the high-code `GENERAL_ERR` fallback |
+| Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 126 | The built `flex_odbc.dll` (and the test DLL's two allowed seam exports), resolved via the shared `tests/common/mod.rs` loader |
+| Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 19 | Static and bare-value auth material, connect-cancel, echo redaction, and the auth-config exchange through the DLL |
+| Integration / ABI | `sdk/abi-tests/tests/auth_integrated_abi.rs` | 14 | Windows integrated selectors, the dual capability gate, certificate fail-closed `IM001`, and prompt outcomes through the DLL |
+| Integration / ABI | `sdk/abi-tests/tests/oauth_abi.rs` | 20 | OAuth2 NOPROMPT, discovery and sidecar discovery, device-code, refresh, and establish-failure SQLSTATEs through the DLL |
+| Integration / ABI | `sdk/abi-tests/tests/setup_exports.rs` | 5 | The built `flex_odbc_setup.dll` export table (exactly `ConfigDSN` and `ConfigDSNW`), the request-error post, and the high-code `GENERAL_ERR` fallback |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/connection_attributes.rs` | 7 | Host-local and sidecar-forwarded connection attributes, live-value gates, and invalidation |
@@ -529,14 +529,17 @@ GitHub-hosted `windows-latest` runner; the E2E job runs the same script with
 validation and the skip/fail SQLSTATE classification are ordinary `cargo test
 --workspace` cases, and a real connect is never attempted there.
 
-Unit tests by file: `config.rs` (29), `odbc/convert/` (60),
-`setup_engine/` (133: dsn 32, dialog 24, registry 35, schema 12, provider 6, engine 24),
-`odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
-`odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
-`odbc/type_info.rs` (6), `odbc/ffi/` (32: common 2, diagnostics 2, env 2,
-strings 26), `odbc/handles/` (19: registry 12, statement 7),
-`odbc/result_set.rs` (15), `platform.rs` (10), `sidecar.rs` (2),
-`session.rs` (11).
+Unit tests by file: `config.rs` (77), `odbc/convert/` (253),
+`setup_engine/` (202: dsn 32, dialog 67, registry 35, schema 13, provider 8, engine 27, enumerate 20),
+`odbc/attributes.rs` (25), `odbc/descriptor.rs` (85), `odbc/diag.rs` (16),
+`odbc/functions.rs` (8), `odbc/info.rs` (20), `odbc/parameters.rs` (6),
+`odbc/type_info.rs` (7), `odbc/ffi/` (125: allocation 8, cancel 11, common 2,
+connection 11, diagnostics 8, env 28, statement 22, strings 33, test_trust 2),
+`odbc/handles/` (48: channel 5, connection 1, env 5, registry 13, statement 24),
+`odbc/result_set.rs` (61), `platform.rs` (26), `sidecar.rs` (33),
+`session.rs` (21). The `dialog.rs` count includes 20 headless Win32 tests
+(`win32::tests`) that never show a window: panic containment, `WM_QUIT`,
+per-module class registration, and loop-body unwinds.
 The `flex-odbc-setup` crate adds 9: `attributes.rs` 5, `scope.rs` 4.
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
