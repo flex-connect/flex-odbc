@@ -676,10 +676,25 @@ caught. The check:
    DACL_SECURITY_INFORMATION, ...)`. A failure or a NULL DACL (which grants
    everyone full control) is `InvalidLaunchPath` with reason `the file's
    access control could not be verified`.
-3. For every access-allowed ACE, map the mask through `MapGenericMask` with
-   the file generic mapping. "Write" means the mask intersects
-   `FILE_GENERIC_WRITE | DELETE | WRITE_DAC | WRITE_OWNER`. Deny ACEs are
-   ignored (they restrict, never grant); inherited ACEs count.
+3. Walk every ACE in the DACL. "Write" means the write-specific bits only,
+   after mapping the mask through `MapGenericMask` with the file generic
+   mapping: the mask intersects `FILE_WRITE_DATA` (0x2) |
+   `FILE_APPEND_DATA` (0x4) | `FILE_WRITE_EA` (0x10) |
+   `FILE_WRITE_ATTRIBUTES` (0x100) | `DELETE` (0x10000) | `WRITE_DAC`
+   (0x40000) | `WRITE_OWNER` (0x80000). Read and execute rights, including
+   `READ_CONTROL` (0x20000) and `SYNCHRONIZE` (0x100000) that
+   `FILE_GENERIC_WRITE` also carries, are not write rights, so an ACE granting
+   a foreign principal only read/execute (for example `Users:(RX)` or
+   `Everyone:(FRFX)`) is accepted. Deny ACEs are ignored (they restrict, never
+   grant); inherited ACEs count. The walk fails closed: if the ACL cannot be
+   fully enumerated (walk all `AceCount` entries; a `GetAce` failure before
+   that count is reached), if `AceCount` exceeds a bounded cap, or if the DACL
+   contains an access-allowed ACE type whose mask cannot be interpreted, the
+   check is `InvalidLaunchPath` with reason `the file's access control could
+   not be verified`. An empty DACL (`AceCount` zero) grants nothing and is
+   accepted. Every access-allowed ACE type that carries an access mask,
+   including object ACE types (`ACCESS_ALLOWED_OBJECT_ACE_TYPE` and the
+   callback variants), must be checked, not skipped.
 4. A write ACE whose SID is the current process user, the object owner when
    the ACE uses the OWNER RIGHTS SID (`S-1-3-4`) and the object's owner is the
    current user, the built-in Administrators group (`S-1-5-32-544`), or SYSTEM
@@ -710,24 +725,29 @@ decision 12 is superseded and removed. It is not part of this task.
 | Tier | Test | Assertion |
 |---|---|---|
 | unit `sdk/src/config.rs` | `launch_path_accepts_an_own_user_write_ace` | temp file with a protected DACL granting full access to `OW` only → accepted |
+| unit | `launch_path_accepts_a_foreign_read_execute_ace` | temp file whose protected DACL grants `OW` full access and `WD` (Everyone) read/execute only (`FRFX`, or `RX`) → accepted |
 | unit | `launch_path_refuses_another_principals_write_ace` | a DACL adding full access for `WD` (Everyone) → `IM001` with `the file grants write access to another principal` |
+| unit | `launch_path_refuses_a_foreign_object_ace` | a protected DACL granting `WD` write through an object ACE (`(OA;;FA;;;WD)`) → `IM001` with `the file grants write access to another principal` |
 | unit | `launch_path_refuses_a_null_dacl` | a NULL DACL → `IM001` with `the file's access control could not be verified` |
+| unit `sdk/src/platform/security.rs` | `dacl_walk_fails_closed_when_the_acl_cannot_be_enumerated` | an ACL over the bounded ACE cap, or one whose `GetAce` enumeration fails before `AceCount`, returns `the file's access control could not be verified` (not accepted) |
 | unit `sdk/src/launcher.rs` | `launch_rechecks_the_path_dacl_at_spawn` | a DACL changed after configuration validation makes the spawn fail with `InvalidLaunchPath`; no process is created |
 | unit `sdk/src/config.rs` | `launch_args_accept_loopback_binds` | `--bind 127.0.0.1:{port}`, `--bind=[::1]:{port}`, `-bind localhost:{port}` accepted |
 | unit | `launch_args_reject_non_loopback_binds` | `0.0.0.0:{port}`, `[::]:{port}`, `example.com:{port}`, `*:{port}`, `--bind=0.0.0.0:{port}`, and `--bind` with no value rejected with `IM001` |
 
 ### Files the coder may touch
 
-`sdk/src/config.rs`, `sdk/src/launcher.rs`, `sdk/src/platform.rs` (or a new
-`sdk/src/platform/security.rs` helper; say which), tests in those modules.
+`sdk/src/config.rs`, `sdk/src/launcher.rs`, `sdk/src/platform.rs` and
+`sdk/src/platform/security.rs` (helper and its unit tests), and tests in those
+modules.
 ADR 0009 decision 9 (Administrators and SYSTEM admitted to the launch-path
 DACL) is amended in this fixture revision.
 
 ### Security-review checklist points
 
 Items 2 (key material buffers), 4 (validate lengths before allocating or
-reading; bound the DACL walk), and 5 (registry values and the launch path are
-untrusted; fail closed with `IM001`).
+reading; bound the DACL walk and fail closed on an unreadable or oversized
+ACL), and 5 (registry values and the launch path are untrusted; fail closed
+with `IM001`).
 
 ## Part 7 — Authorization coverage (G6-22)
 
@@ -933,8 +953,10 @@ next approved batch.
   after encoding.
 - Part 5: the launch token is 43 base64url characters from 32 CSPRNG bytes and
   the entropy buffer is zeroed; `InvalidLaunchArgs` prints the reason only.
-- Part 6: a foreign write ACE or NULL DACL refuses the launch at config time
-  and at every spawn; a non-loopback bind is refused.
+- Part 6: a foreign write ACE (including one carried by an object ACE) or a
+  NULL or unenumerable DACL refuses the launch at config time and at every
+  spawn; a foreign read/execute-only ACE is accepted; a non-loopback bind is
+  refused.
 - Part 7: `set_pos`, `more_results`, and `enumerate` are governed in Rust, C#,
   and Java; the Rust match is exhaustive; a configured policy rejects
   `body: None` with `InvalidArgument`; a `set_pos` deny is `42000`; an
