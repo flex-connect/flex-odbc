@@ -231,8 +231,10 @@ pub struct ServerConfig {
     /// HTTP/2 keepalive ping interval. `Duration::ZERO` disables it. Defaults
     /// to [`DEFAULT_HTTP2_KEEPALIVE_INTERVAL`].
     pub http2_keepalive_interval: Duration,
-    /// HTTP/2 keepalive ping timeout. Defaults to
-    /// [`DEFAULT_HTTP2_KEEPALIVE_TIMEOUT`].
+    /// HTTP/2 keepalive ping timeout. `Duration::ZERO` leaves tonic's
+    /// 20-second default, effective only while
+    /// [`http2_keepalive_interval`](Self::http2_keepalive_interval) is enabled.
+    /// Defaults to [`DEFAULT_HTTP2_KEEPALIVE_TIMEOUT`].
     pub http2_keepalive_timeout: Duration,
     /// Hard cap on a connected session's inactivity. `Duration::ZERO`
     /// disables it. Defaults to [`DEFAULT_CONNECTED_IDLE_TIMEOUT`].

@@ -131,6 +131,11 @@ impl SidecarService {
                     "another data request is already in flight",
                 ));
             }
+            Err(BeginCallError::Closing) => {
+                return Err(Status::failed_precondition(
+                    "the sidecar session is closing",
+                ));
+            }
         };
         self.slot.touch();
 

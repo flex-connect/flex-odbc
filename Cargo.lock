@@ -496,6 +496,7 @@ dependencies = [
  "rsa",
  "rustls",
  "rustls-pki-types",
+ "socket2",
  "tempfile",
  "thiserror",
  "tokio",

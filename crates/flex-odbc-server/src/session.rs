@@ -80,7 +80,7 @@ pub(crate) enum CallOutcome {
 pub(crate) struct SessionSlot {
     handler: Mutex<Option<Box<dyn SessionHandler>>>,
     closed: AtomicBool,
-    in_flight: Mutex<HashMap<u64, InFlightCall>>,
+    in_flight: Mutex<InFlightState>,
     last_activity: Mutex<Instant>,
     /// The handler's connected-connection count, refreshed after every call so
     /// the idle watcher never locks the handler.
@@ -160,6 +160,14 @@ impl SessionLauncher {
     }
 }
 
+/// The channel's in-flight calls and whether an idle close has claimed the
+/// slot. Both live under one lock so a call cannot start between the reaper's
+/// decision and its close signal.
+struct InFlightState {
+    calls: HashMap<u64, InFlightCall>,
+    closing: bool,
+}
+
 /// One dispatched call's cancellation handles: the async signal the service
 /// races against the blocking call and the token the handler observes.
 struct InFlightCall {
@@ -179,6 +187,8 @@ pub(crate) enum BeginCallError {
     DuplicateId,
     /// A data request is already in flight; only one may run per session.
     Busy,
+    /// The idle reaper has claimed the channel for closing.
+    Closing,
 }
 
 impl SessionSlot {
@@ -187,7 +197,10 @@ impl SessionSlot {
         Self {
             handler: Mutex::new(Some(handler)),
             closed: AtomicBool::new(false),
-            in_flight: Mutex::new(HashMap::new()),
+            in_flight: Mutex::new(InFlightState {
+                calls: HashMap::new(),
+                closing: false,
+            }),
             last_activity: Mutex::new(Instant::now()),
             connected: AtomicUsize::new(0),
             activity: Notify::new(),
@@ -203,7 +216,10 @@ impl SessionSlot {
         Self {
             handler: Mutex::new(None),
             closed: AtomicBool::new(false),
-            in_flight: Mutex::new(HashMap::new()),
+            in_flight: Mutex::new(InFlightState {
+                calls: HashMap::new(),
+                closing: false,
+            }),
             last_activity: Mutex::new(Instant::now()),
             connected: AtomicUsize::new(0),
             activity: Notify::new(),
@@ -217,10 +233,15 @@ impl SessionSlot {
         self.closed.load(Ordering::Acquire)
     }
 
+    /// Whether the idle reaper has claimed the channel for closing.
+    fn is_closing(&self) -> bool {
+        lock(&self.in_flight).closing
+    }
+
     /// Create the channel's application session on the first authorized call.
     /// The live-session cap is checked before `create_session` runs.
     pub(crate) fn ensure_session(&self) -> Result<(), EnsureSessionError> {
-        if self.is_closed() {
+        if self.is_closed() || self.is_closing() {
             return Err(EnsureSessionError::Closed);
         }
         // Fast path: once the session exists, do not take the handler mutex.
@@ -234,7 +255,7 @@ impl SessionSlot {
         if guard.is_some() {
             return Ok(());
         }
-        if self.is_closed() {
+        if self.is_closed() || self.is_closing() {
             return Err(EnsureSessionError::Closed);
         }
         let Some(launcher) = &self.launcher else {
@@ -281,8 +302,29 @@ impl SessionSlot {
         self.activity.notified()
     }
 
+    #[cfg(test)]
     pub(crate) fn in_flight_count(&self) -> usize {
-        lock(&self.in_flight).len()
+        lock(&self.in_flight).calls.len()
+    }
+
+    /// Claim the channel for an idle close when no call is in flight and the
+    /// idle limit is reached. Once claimed, `begin_call` rejects new calls so
+    /// the reaper never closes a session while a call is in flight.
+    pub(crate) fn begin_idle_close(&self, timeout: Duration, connected_timeout: Duration) -> bool {
+        let mut state = lock(&self.in_flight);
+        if state.closing || !state.calls.is_empty() {
+            return false;
+        }
+        let limit = if self.connected_count() > 0 {
+            connected_timeout
+        } else {
+            timeout
+        };
+        if limit.is_zero() || self.time_since_activity() < limit {
+            return false;
+        }
+        state.closing = true;
+        true
     }
 
     /// The handler's connected-connection count as of the last completed call.
@@ -305,14 +347,17 @@ impl SessionSlot {
     ) -> Result<(InFlightGuard, CancelSignal, CancelToken), BeginCallError> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let token = CancelToken::default();
-        let mut in_flight = lock(&self.in_flight);
-        if in_flight.contains_key(&request_id) {
+        let mut state = lock(&self.in_flight);
+        if state.closing {
+            return Err(BeginCallError::Closing);
+        }
+        if state.calls.contains_key(&request_id) {
             return Err(BeginCallError::DuplicateId);
         }
-        if data && in_flight.values().any(|call| call.data) {
+        if data && state.calls.values().any(|call| call.data) {
             return Err(BeginCallError::Busy);
         }
-        in_flight.insert(
+        state.calls.insert(
             request_id,
             InFlightCall {
                 signal: Mutex::new(Some(sender)),
@@ -337,8 +382,8 @@ impl SessionSlot {
     /// request sent while the abandoned handler still runs is rejected rather
     /// than queueing on the handler mutex.
     pub(crate) fn cancel(&self, target_request_id: u64) -> bool {
-        let in_flight = lock(&self.in_flight);
-        let Some(call) = in_flight.get(&target_request_id) else {
+        let state = lock(&self.in_flight);
+        let Some(call) = state.calls.get(&target_request_id) else {
             return false;
         };
         call.token.cancel();
@@ -438,7 +483,7 @@ impl Drop for InFlightGuard {
         // released: dropping it drops the call's signal sender, which wakes the
         // service's `select!`. That wakeup must not run with the in-flight lock
         // held.
-        let removed = lock(&self.slot.in_flight).remove(&self.request_id);
+        let removed = lock(&self.slot.in_flight).calls.remove(&self.request_id);
         drop(removed);
         self.slot.activity.notify_one();
     }

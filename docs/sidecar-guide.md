@@ -205,9 +205,13 @@ Rules every sidecar must honor:
 
 The Rust server SDK applies resource bounds to the tonic `Server::builder()`:
 `max_concurrent_streams` (default 16), `concurrency_limit_per_connection`
-(default 8), `tcp_keepalive` (default 60 s), `http2_keepalive_interval`
-(default 30 s), and `http2_keepalive_timeout` (default 10 s). A zero value
-disables the corresponding limit or keepalive. The TLS configuration and
+(default 8), `http2_keepalive_interval` (default 30 s), and
+`http2_keepalive_timeout` (default 10 s), and sets TCP keepalive on each
+accepted socket (`tcp_keepalive`, default 60 s). A zero value disables
+`max_concurrent_streams`, `concurrency_limit_per_connection`,
+`http2_keepalive_interval`, or `tcp_keepalive`. A zero
+`http2_keepalive_timeout` leaves tonic's 20-second default, which takes effect
+only while `http2_keepalive_interval` is enabled. The TLS configuration and
 `ServerConfig` are built once and shared across connections.
 
 The client imposes an internal one-second connect timeout so an unreachable

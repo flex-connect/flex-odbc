@@ -65,8 +65,12 @@ pub fn bind(
     })
 }
 
-/// Apply the stream, concurrency, and keepalive limits to the tonic builder.
-/// A zero value disables the corresponding limit.
+/// Apply the stream, concurrency, and HTTP/2 keepalive limits to the tonic
+/// builder. A zero value disables the corresponding limit. TCP keepalive is
+/// applied per accepted socket in [`BoundServer::serve`] because tonic ignores
+/// its builder setting when serving a custom incoming stream. Tonic's
+/// `http2_keepalive_timeout` setter ignores `None`, so a zero timeout leaves
+/// tonic's 20-second default, effective only while the interval is enabled.
 fn apply_limits(mut server: Server, config: &ServerConfig) -> Server {
     if config.max_concurrent_streams != 0 {
         server = server.max_concurrent_streams(Some(config.max_concurrent_streams));
@@ -74,7 +78,6 @@ fn apply_limits(mut server: Server, config: &ServerConfig) -> Server {
     if config.concurrency_limit_per_connection != 0 {
         server = server.concurrency_limit_per_connection(config.concurrency_limit_per_connection);
     }
-    server = server.tcp_keepalive(nonzero(config.tcp_keepalive));
     server = server.http2_keepalive_interval(nonzero(config.http2_keepalive_interval));
     server = server.http2_keepalive_timeout(nonzero(config.http2_keepalive_timeout));
     server
@@ -86,6 +89,16 @@ fn nonzero(duration: Duration) -> Option<Duration> {
     } else {
         Some(duration)
     }
+}
+
+/// Apply the configured TCP keepalive to an accepted socket. `Duration::ZERO`
+/// leaves the socket's keepalive disabled.
+fn apply_tcp_keepalive(stream: &TcpStream, keepalive: Duration) -> io::Result<()> {
+    if keepalive.is_zero() {
+        return Ok(());
+    }
+    let socket = socket2::SockRef::from(stream);
+    socket.set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(keepalive))
 }
 
 impl BoundServer {
@@ -120,6 +133,14 @@ impl BoundServer {
                 accepted = listener.accept() => {
                     match accepted {
                         Ok((stream, _peer)) => {
+                            if let Err(error) =
+                                apply_tcp_keepalive(&stream, self.config.tcp_keepalive)
+                            {
+                                eprintln!(
+                                    "flex-odbc-server: setting TCP keepalive failed: {error}"
+                                );
+                                continue;
+                            }
                             let slot = Arc::new(SessionSlot::lazy(Arc::clone(&self.launcher)));
                             tasks.spawn(serve_connection(
                                 stream,
@@ -314,10 +335,6 @@ async fn idle_watch(
     loop {
         let notified = slot.activity_notified();
         tokio::pin!(notified);
-        if slot.in_flight_count() > 0 {
-            notified.await;
-            continue;
-        }
         let limit = if slot.connected_count() > 0 {
             connected_timeout
         } else {
@@ -329,8 +346,14 @@ async fn idle_watch(
         }
         let idle = slot.time_since_activity();
         if idle >= limit {
-            let _ = cleanup.close.send(true);
-            return;
+            if slot.begin_idle_close(timeout, connected_timeout) {
+                let _ = cleanup.close.send(true);
+                return;
+            }
+            // A call is in flight or the slot is already closing; wait for the
+            // next activity notification.
+            notified.await;
+            continue;
         }
         let remaining = limit - idle;
         tokio::select! {
