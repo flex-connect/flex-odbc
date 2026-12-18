@@ -5,9 +5,9 @@
 # then abort a cargo that exited 0. Gate on $LASTEXITCODE instead.
 #
 # -Parallel runs the independent test tiers, each harness test target, and the
-# harness tiers in separate processes, throttled to -Throttle at a time. The
-# default is the sequential gate; the parallel mode covers the same tiers and is
-# for local iteration.
+# harness tiers in separate processes, throttled to -Throttle at a time. This
+# script defaults to the sequential run; gate.ps1 passes -Parallel by default.
+# The parallel mode covers the same tiers and is for local iteration.
 #
 # Every sample tier launches the harness through scripts/harness-invocation.ps1,
 # which hands one CRT-escaped command line to ProcessStartInfo, so a quoted
@@ -144,6 +144,11 @@ function Invoke-ParallelJobs {
     $runner = {
         param($Job, $ExitFile, $LogFile, $HelperPath, $DefaultTimeoutSeconds)
         . $HelperPath
+        if ($Job.ContainsKey('Env') -and $null -ne $Job.Env) {
+            foreach ($name in @($Job.Env.Keys)) {
+                Set-Item -Path "Env:$name" -Value ([string]$Job.Env[$name])
+            }
+        }
         $code = 1
         $timeout = if ($Job.ContainsKey('TimeoutSeconds')) { [int]$Job.TimeoutSeconds } else { [int]$DefaultTimeoutSeconds }
         try {
@@ -297,6 +302,66 @@ function Invoke-JobTimeoutSelfTest {
     }
 }
 
+function Invoke-ParallelEnvSelfTest {
+    # Acceptance self-test for per-job Env propagation: a job's Env entry reaches
+    # the child process, and a job without Env still inherits the parent
+    # environment. Hermetic: a throwaway directory under the temp path.
+    $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-parallel-env-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $pwshPath = (Get-Process -Id $PID).Path
+    $jobOut = Join-Path $dir 'job-env.txt'
+    $parentOut = Join-Path $dir 'parent-env.txt'
+    $savedParent = [Environment]::GetEnvironmentVariable('FLEX_ODBC_SELFTEST_PARENT')
+    $savedJob = [Environment]::GetEnvironmentVariable('FLEX_ODBC_SELFTEST_JOB')
+    try {
+        $env:FLEX_ODBC_SELFTEST_PARENT = 'parent-value'
+        $env:FLEX_ODBC_SELFTEST_JOB = 'parent-value'
+        $jobs = @(
+            @{
+                Name             = 'env-job'
+                FilePath         = $pwshPath
+                Args             = @('-NoProfile', '-NonInteractive', '-Command', "Set-Content -LiteralPath '$jobOut' -Value `$env:FLEX_ODBC_SELFTEST_JOB")
+                WorkingDirectory = $dir
+                Env              = @{ FLEX_ODBC_SELFTEST_JOB = 'job-value' }
+            },
+            @{
+                Name             = 'parent-job'
+                FilePath         = $pwshPath
+                Args             = @('-NoProfile', '-NonInteractive', '-Command', "Set-Content -LiteralPath '$parentOut' -Value `$env:FLEX_ODBC_SELFTEST_PARENT")
+                WorkingDirectory = $dir
+            }
+        )
+        $null = Invoke-ParallelJobs -Jobs $jobs -Throttle 2 -RepoRoot $dir -LogRoot (Join-Path $dir 'logs')
+        if (-not (Test-Path -LiteralPath $jobOut)) {
+            throw 'parallel-env self-test: the Env job wrote no output'
+        }
+        if (-not (Test-Path -LiteralPath $parentOut)) {
+            throw 'parallel-env self-test: the parent-env job wrote no output'
+        }
+        $jobValue = (Get-Content -LiteralPath $jobOut -Raw).Trim()
+        $parentValue = (Get-Content -LiteralPath $parentOut -Raw).Trim()
+        if ($jobValue -ne 'job-value') {
+            throw "parallel-env self-test: expected the job Env value 'job-value', got '$jobValue'"
+        }
+        if ($parentValue -ne 'parent-value') {
+            throw "parallel-env self-test: expected the inherited parent value 'parent-value', got '$parentValue'"
+        }
+        Write-Host 'PASS parallel-env'
+    } finally {
+        if ($null -eq $savedParent) {
+            Remove-Item -Path 'Env:FLEX_ODBC_SELFTEST_PARENT' -ErrorAction SilentlyContinue
+        } else {
+            Set-Item -Path 'Env:FLEX_ODBC_SELFTEST_PARENT' -Value $savedParent
+        }
+        if ($null -eq $savedJob) {
+            Remove-Item -Path 'Env:FLEX_ODBC_SELFTEST_JOB' -ErrorAction SilentlyContinue
+        } else {
+            Set-Item -Path 'Env:FLEX_ODBC_SELFTEST_JOB' -Value $savedJob
+        }
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-TestTiers {
     param([string]$RepoRoot, [int]$Throttle, [int]$JobTimeoutSeconds = -1)
 
@@ -364,12 +429,16 @@ function Invoke-TestTiers {
         'flex-odbc-setup'
     )
     $packageJobs = foreach ($package in $packages) {
-        @{
+        $job = @{
             Name           = "test-$package"
             FilePath       = 'cargo'
             Args           = @('test', '-q', '-p', $package, '--', '--test-threads=1')
             TimeoutSeconds = $packageTimeout
         }
+        if ($package -eq 'flex-odbc-proto' -and $env:PROTO_COMPAT_BASE) {
+            $job.Env = @{ PROTO_COMPAT_BASE = $env:PROTO_COMPAT_BASE }
+        }
+        $job
     }
 
     $jobs = @($slowJobs) + @($packageJobs) + @($otherHarnessJobs)
@@ -439,6 +508,7 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 if ($SelfTestJobTimeout) {
     try {
         Invoke-JobTimeoutSelfTest
+        Invoke-ParallelEnvSelfTest
         Write-Host 'job-timeout self-test passed'
         exit 0
     } catch {

@@ -22,8 +22,8 @@ command names `scripts/queue-control.ps1`; planning names
 ## Verification against `origin/main`
 
 Checked against the merged scripts on 2026-12-12. The "before" blocks and line
-anchors were re-checked against the agent files at `origin/main` on
-2026-12-14; §2 was already applied in the tree and §2b's target text had moved.
+anchors were re-checked against the current tree on 2026-12-18; §2 was already
+applied in the tree and §2b's target text had moved.
 
 - `scripts/queue-control.ps1` owns `-Checkpoint`, `-AddTask`, `-ApplyProposal`,
   `-Unblock`, `-Block`, `-Done`, `-Remove`, and `-SetLane`.
@@ -58,16 +58,16 @@ anchors were re-checked against the agent files at `origin/main` on
 The rest of the bullet, including "Publish progress only through
 `-Checkpoint`", is unchanged.
 
-## 2. `.claude/agents/task-architect.md:19-31` — already applied
+## 2. `.claude/agents/task-architect.md:20-32` — already applied
 
 The tree already reads "Checkpoint the queue through the locked control
 command" and names `.\scripts\queue-control.ps1 -Checkpoint ...`; it also
 lists the full slug set (`tester-start`, `coder-start`, `reviewer-start`,
 `reviewer-done`, `review-fix-start`, and `review-fix-done`). No edit is
-needed. The `reviewed` stage text (`:70-79`) needs no command change either;
+needed. The `reviewed` stage text (`:71-80`) needs no command change either;
 it records the gate result through the same `-Notes` checkpoint.
 
-## 2b. `.claude/agents/task-architect.md:82-85` — before (verbatim)
+## 2b. `.claude/agents/task-architect.md:83-86` — before (verbatim)
 
 ```markdown
 - `blocked` — if you need a human decision, checkpoint `architect-blocked` with
@@ -76,7 +76,7 @@ it records the gate result through the same `-Notes` checkpoint.
   on your own claimed task.
 ```
 
-## 2b. `.claude/agents/task-architect.md:82-85` — after
+## 2b. `.claude/agents/task-architect.md:83-86` — after
 
 ```markdown
 - `blocked` — if you need a human decision, checkpoint `architect-blocked` with
@@ -123,8 +123,8 @@ You are the queue control surface. Never implement, edit source, run builds, or
 spawn tester/coder/reviewer agents yourself. All queue work runs in a fresh
 `claude -p` process through the runner, so the model context resets for every
 task; the runner then pushes, opens the PR, waits for CI, and merges. The queue
-is `target/queue/tasks.json`; it is local, git-ignored state and the only
-source of truth across runs. Per-attempt logs are under `target/queue/logs/`.
+is `.local/queue/tasks.json`; it is local, git-ignored state and the only
+source of truth across runs. Per-attempt logs are under `.local/queue/logs/`.
 ```
 
 After:
@@ -134,42 +134,42 @@ You are the queue control surface. Never implement, edit source, run builds, or
 spawn tester/coder/reviewer agents yourself. All queue work runs in a fresh
 `claude -p` process through the runner, so the model context resets for every
 task; the runner then pushes, opens the PR, waits for CI, and merges. The queue
-is `target/queue/tasks.json`; it is local, git-ignored state and the only
+is `.local/queue/tasks.json`; it is local, git-ignored state and the only
 source of truth across runs. Planning is proposal-only:
 `scripts/queue-proposer.ps1` reads the queue without a lock and writes a
 proposal; `scripts/queue-control.ps1` applies it and owns every other mutation
 and checkpoint. The runner only runs lanes and reports. Per-attempt logs are
-under `target/queue/logs/`.
+under `.local/queue/logs/`.
 ```
 
 No other wording changes.
 
-## 4. `.claude/skills/document-audit/SKILL.md:149-152` — before (verbatim)
+## 4. `.claude/skills/document-audit/SKILL.md:151-154` — before (verbatim)
 
 ```markdown
 2. Append it with
-   `.\scripts\queue-runner.ps1 -AddTask .\target\audit-queue\<id>.json`.
+   `.\scripts\queue-runner.ps1 -AddTask .\.local\audit-queue\<id>.json`.
    `-AddTask` refuses an existing id, a non-pending status, and a branch that
    is not `feat/` or `fix/`.
 ```
 
-## 4. `.claude/skills/document-audit/SKILL.md:149-152` — after
+## 4. `.claude/skills/document-audit/SKILL.md:151-154` — after
 
 ```markdown
 2. Append it with
-   `.\scripts\queue-control.ps1 -AddTask .\target\audit-queue\<id>.json`.
+   `.\scripts\queue-control.ps1 -AddTask .\.local\audit-queue\<id>.json`.
    `-AddTask` refuses an existing id, a non-pending status, and a branch that
    is not `feat/` or `fix/`.
 ```
 
-## 4b. `.claude/skills/document-audit/SKILL.md:153-154` — before (verbatim)
+## 4b. `.claude/skills/document-audit/SKILL.md:155-156` — before (verbatim)
 
 ```markdown
 3. If the queue file does not exist, do not create one; print the ready-to-run
    command in the deliverable and report it.
 ```
 
-## 4b. `.claude/skills/document-audit/SKILL.md:153-154` — after
+## 4b. `.claude/skills/document-audit/SKILL.md:155-156` — after
 
 ```markdown
 3. If the queue file does not exist, `-AddTask` creates the default skeleton

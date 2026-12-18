@@ -89,6 +89,8 @@ try {
     }
 
     $mergeBase = Get-MergeBase -RepoRoot $RepoRoot -Base $Base
+    # The proto schema compatibility guard compares against the branch point.
+    $env:PROTO_COMPAT_BASE = $mergeBase
     $changed = Get-ChangedPaths -RepoRoot $RepoRoot -MergeBase $mergeBase
 
     # The audit deliverables are cumulative. A docs-only change still runs this
@@ -110,6 +112,19 @@ try {
         }
     } finally {
         Write-StageTiming 'audit-ledger' $auditTimer
+    }
+
+    # Agent-facing docs must agree with the scripts, paths, and CI jobs. This
+    # runs for docs-only changes too, because the docs are the change.
+    $agentDocsTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        Write-Host "Checking agent docs..." -ForegroundColor Cyan
+        & (Join-Path $PSScriptRoot 'check-agent-docs.ps1')
+        if ($LASTEXITCODE -ne 0) {
+            throw "agent docs check failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Write-StageTiming 'agent-docs' $agentDocsTimer
     }
 
     if (Test-DocsOnly -Paths $changed) {

@@ -368,7 +368,7 @@ PowerShell, because the build tree and the queue are both local to it.
 ```powershell
 # Seed or advance the queue through the proposer and queue control.
 /queue init
-/queue next
+/queue next <lane>
 
 # Show unfinished tasks, or the full history.
 .\scripts\queue-runner.ps1 -Status

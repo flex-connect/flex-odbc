@@ -68,6 +68,7 @@ Test tiers:
   `FLEX_ODBC_CONFORMANCE_SIDECARS`. Samples compile first and never depend on the harness.
 - C# — xunit in `samples/csharp-sample/test` (router, the CSV backend, and the gRPC server)
 - Java — JUnit in `samples/java-sample/src/test/java/dev/flexconnect/odbc` (router, the H2 backend, backend selection, and the gRPC server)
+- CI-only tiers: Driver Manager — `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`; E2E replay — `.\scripts\replay-scenarios.ps1 -Parallel` (DM-backed: `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator`).
 
 Rust is pinned by `rust-toolchain.toml` (1.100.1, with rustfmt and clippy).
 Samples implement protocol v1. C# needs .NET 10 (CSV-only starter; the removed `--odbc` flag is a usage error). Java needs JDK 21 and Maven (`java-sidecar.jar`).

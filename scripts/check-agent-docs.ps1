@@ -1,0 +1,566 @@
+# Offline guard: agent-facing docs must agree with the repository.
+#
+# Scans CLAUDE.md, .claude/agents/*.md, .claude/rules/*.md,
+# docs/ai-assisted-development.md, and docs/queue-*.md for:
+#   1. scripts/*.ps1 paths that exist;
+#   2. -FlagName parameters declared by that script (or common parameters);
+#   3. backticked repo-relative paths that exist;
+#   4. quoted CI job names that exist in .github/workflows/*.yml.
+#
+# Findings print as `path:line: message` and exit 1; a clean run prints a
+# one-line summary and exits 0. -SelfTest runs hermetic cases in a temp repo.
+param(
+    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
+    [switch]$SelfTest
+)
+
+$ErrorActionPreference = 'Stop'
+
+$script:ScriptParamCache = @{}
+$script:Findings = New-Object System.Collections.Generic.List[object]
+
+$PendingOperatorChanges = @(
+    @{ File = '.claude/agents/task-coder.md'; Token = '-Checkpoint'; Draft = 'docs/agent-changes/queue-checkpoint-command.md' },
+    @{ File = '.claude/agents/architecture-evaluator.md'; Token = 'sdk/src/setup/dialog.rs'; Draft = 'docs/agent-changes/architecture-evaluator-setup-path.md' },
+    @{ File = 'docs/queue-lanes.md'; Token = '.claude/agents/queue-proposer.md'; Draft = 'docs/agent-changes/queue-proposer-agent.md' },
+    @{ File = 'docs/queue-progress.md'; Token = '.claude/agents/queue-proposer.md'; Draft = 'docs/agent-changes/queue-proposer-agent.md' }
+)
+
+function Add-Finding {
+    param([string]$File, [int]$Line, [string]$Message, [string]$Token, [string]$LineText = '')
+
+    foreach ($entry in $PendingOperatorChanges) {
+        if ($entry.File -ne $File) { continue }
+        $tokenMatch = ($entry.Token -eq $Token) -or
+            ($LineText -and $LineText.IndexOf($entry.Token, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+        if ($tokenMatch -and (Test-Path -LiteralPath (Join-Path $RepoRoot $entry.Draft))) {
+            return
+        }
+    }
+    $script:Findings.Add([pscustomobject]@{ File = $File; Line = $Line; Message = $Message })
+}
+
+function Get-ScanFiles {
+    param([string]$Root)
+
+    $files = New-Object System.Collections.Generic.List[string]
+    $claude = Join-Path $Root 'CLAUDE.md'
+    if (Test-Path -LiteralPath $claude -PathType Leaf) {
+        $files.Add('CLAUDE.md')
+    }
+    foreach ($directory in @('.claude/agents', '.claude/rules')) {
+        $full = Join-Path $Root $directory
+        if (-not (Test-Path -LiteralPath $full -PathType Container)) { continue }
+        foreach ($item in Get-ChildItem -LiteralPath $full -File -Filter '*.md') {
+            $files.Add(($directory + '/' + $item.Name))
+        }
+    }
+    $ai = Join-Path $Root 'docs/ai-assisted-development.md'
+    if (Test-Path -LiteralPath $ai -PathType Leaf) {
+        $files.Add('docs/ai-assisted-development.md')
+    }
+    $docs = Join-Path $Root 'docs'
+    if (Test-Path -LiteralPath $docs -PathType Container) {
+        foreach ($item in Get-ChildItem -LiteralPath $docs -File -Filter 'queue-*.md') {
+            $files.Add(('docs/' + $item.Name))
+        }
+    }
+    return ,@($files | Sort-Object)
+}
+
+function Get-ScriptParameters {
+    param([string]$ScriptPath)
+
+    if ($script:ScriptParamCache.ContainsKey($ScriptPath)) {
+        return $script:ScriptParamCache[$ScriptPath]
+    }
+
+    $tokens = $null
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$tokens, [ref]$errors)
+    $params = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $cmdletBinding = $false
+    $supportsShouldProcess = $false
+    if ($null -ne $ast.ParamBlock) {
+        foreach ($parameter in $ast.ParamBlock.Parameters) {
+            $name = $parameter.Name.VariablePath.UserPath
+            if ($name) {
+                [void]$params.Add($name.TrimStart('$'))
+            }
+        }
+        foreach ($attribute in $ast.ParamBlock.Attributes) {
+            if ($attribute -isnot [System.Management.Automation.Language.AttributeAst]) { continue }
+            if ($attribute.TypeName.Name -notmatch '(^|\.)CmdletBinding$') { continue }
+            $cmdletBinding = $true
+            $attributeText = $attribute.Extent.Text
+            if ($attributeText -match '(?i)SupportsShouldProcess' -and
+                $attributeText -notmatch '(?i)SupportsShouldProcess\s*=\s*\$?false') {
+                $supportsShouldProcess = $true
+            }
+        }
+    }
+    if ($cmdletBinding) {
+        foreach ($common in @(
+                'Verbose', 'Debug', 'ErrorAction', 'WarningAction', 'InformationAction',
+                'ProgressAction', 'ErrorVariable', 'WarningVariable', 'InformationVariable',
+                'OutVariable', 'OutBuffer', 'PipelineVariable')) {
+            [void]$params.Add($common)
+        }
+        if ($supportsShouldProcess) {
+            [void]$params.Add('WhatIf')
+            [void]$params.Add('Confirm')
+        }
+    }
+    $info = [pscustomobject]@{
+        Params               = $params
+        CmdletBinding        = $cmdletBinding
+        SupportsShouldProcess = $supportsShouldProcess
+    }
+    $script:ScriptParamCache[$ScriptPath] = $info
+    return $info
+}
+
+function Get-WorkflowJobNames {
+    param([string]$Root)
+
+    $names = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $workflowDir = Join-Path $Root '.github/workflows'
+    if (-not (Test-Path -LiteralPath $workflowDir -PathType Container)) {
+        return ,$names
+    }
+    foreach ($file in Get-ChildItem -LiteralPath $workflowDir -File -Filter '*.yml') {
+        $inJobs = $false
+        foreach ($line in Get-Content -LiteralPath $file.FullName) {
+            if ($line -match '^jobs:\s*(?:#.*)?$') {
+                $inJobs = $true
+                continue
+            }
+            if ($inJobs -and $line -match '^\S') {
+                $inJobs = $false
+            }
+            if (-not $inJobs) { continue }
+            if ($line -match '^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$') {
+                [void]$names.Add($Matches[1])
+            } elseif ($line -match '^    name:\s*(.+?)\s*$') {
+                $value = $Matches[1].Trim()
+                if ($value -match '^"(.*)"$') {
+                    $value = $Matches[1]
+                } elseif ($value -match "^'(.*)'$") {
+                    $value = $Matches[1]
+                }
+                [void]$names.Add($value)
+            }
+        }
+    }
+    return ,$names
+}
+
+function Test-GitIgnored {
+    param([string]$Root, [string]$Path)
+
+    try {
+        & git -C $Root check-ignore -q -- $Path 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
+function Test-Flag {
+    param([string]$File, [int]$Line, [string]$Script, [string]$Flag, [string]$LineText = '')
+
+    $info = Get-ScriptParameters -ScriptPath (Join-Path $RepoRoot $Script)
+    $name = $Flag.Substring(1)
+    if ($info.Params.Contains($name)) { return }
+    Add-Finding -File $File -Line $Line -Message ("unknown parameter {0} for {1}" -f $Flag, $Script) -Token $Flag -LineText $LineText
+}
+
+function Test-BacktickedPath {
+    param([string]$File, [int]$Line, [string]$Token, [string]$LineText = '')
+
+    $normalized = $Token -replace '\\', '/'
+    if ($normalized.StartsWith('./')) {
+        $normalized = $normalized.Substring(2)
+    }
+    $normalized = $normalized -replace ':\d+(?:-\d+)?$', ''
+
+    $prefixes = @(
+        'sdk/', 'crates/', 'setup/', 'test-harness/', 'samples/', 'tools/',
+        'docs/', 'scripts/', 'proto/', 'config/', 'test-data/', '.github/',
+        '.claude/', 'fuzz/'
+    )
+    $exact = @(
+        'CLAUDE.md', 'DEVELOPMENT.md', 'BUILD.md', 'README.md', 'Cargo.toml',
+        'deny.toml', 'rust-toolchain.toml'
+    )
+    $isCandidate = $false
+    foreach ($prefix in $prefixes) {
+        if ($normalized.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $isCandidate = $true
+            break
+        }
+    }
+    if (-not $isCandidate -and ($exact -contains $normalized)) {
+        $isCandidate = $true
+    }
+    if (-not $isCandidate) { return }
+    if ($normalized -match '[<>*${}]' -or $normalized.Contains('..')) { return }
+    if ($normalized -like '.local/*' -or $normalized -like 'target/*' -or $normalized -like '.worktrees/*') { return }
+    if (Test-GitIgnored -Root $RepoRoot -Path $normalized) { return }
+
+    $segments = @($normalized -split '/')
+    $last = $segments[$segments.Count - 1]
+    $hasShape = ($last.Contains('.') -or $normalized.EndsWith('/') -or $segments.Count -le 2)
+    if (-not $hasShape) { return }
+
+    if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot $normalized))) {
+        Add-Finding -File $File -Line $Line -Message ("path not found: {0}" -f $normalized) -Token $normalized -LineText $LineText
+    }
+}
+
+function Invoke-Scan {
+    param([string]$Root)
+
+    $scanFiles = Get-ScanFiles -Root $Root
+    $workflowJobs = Get-WorkflowJobNames -Root $Root
+    foreach ($relative in $scanFiles) {
+        $fullPath = Join-Path $Root $relative
+        $lines = @(Get-Content -LiteralPath $fullPath)
+        $inFence = $false
+        $fenceMarker = ''
+        for ($index = 0; $index -lt $lines.Count; $index++) {
+            $line = $lines[$index]
+            $lineNumber = $index + 1
+            $trimmed = $line.TrimStart()
+            if ($trimmed -match '^(```|~~~)') {
+                if (-not $inFence) {
+                    $inFence = $true
+                    $fenceMarker = $trimmed.Substring(0, 3)
+                } elseif ($trimmed.StartsWith($fenceMarker)) {
+                    $inFence = $false
+                    $fenceMarker = ''
+                }
+                continue
+            }
+
+            # Rule 1 and Rule 2: script paths anywhere in the line.
+            $scriptMatches = [regex]::Matches($line, '(?:\.\\)?scripts[\\/][A-Za-z0-9_.-]+\.ps1')
+            $inlineSpans = [regex]::Matches($line, '`([^`]+)`')
+            foreach ($match in $scriptMatches) {
+                $rawToken = $match.Value
+                if ($rawToken.Contains('...')) { continue }
+                $normalized = $rawToken -replace '\\', '/'
+                if ($normalized.StartsWith('./')) {
+                    $normalized = $normalized.Substring(2)
+                }
+                if (-not (Test-Path -LiteralPath (Join-Path $Root $normalized) -PathType Leaf)) {
+                    Add-Finding -File $relative -Line $lineNumber -Message ("script not found: {0}" -f $normalized) -Token $normalized -LineText $line
+                    continue
+                }
+
+                if (-not $line.TrimStart().StartsWith('#')) {
+                    $afterStart = $match.Index + $match.Length
+                    $afterEnd = $line.Length
+                    foreach ($spanMatch in $inlineSpans) {
+                        if ($match.Index -ge $spanMatch.Index -and
+                            $match.Index -lt ($spanMatch.Index + $spanMatch.Length)) {
+                            $afterEnd = $spanMatch.Index + $spanMatch.Length - 1
+                            break
+                        }
+                    }
+                    foreach ($other in $scriptMatches) {
+                        if ($other.Index -gt $match.Index) {
+                            $afterEnd = [Math]::Min($afterEnd, $other.Index)
+                            break
+                        }
+                    }
+                    if ($afterEnd -gt $afterStart) {
+                        $after = $line.Substring($afterStart, $afterEnd - $afterStart)
+                        foreach ($flagMatch in [regex]::Matches($after, '(?<![\w-])-[A-Za-z][A-Za-z0-9]*')) {
+                            Test-Flag -File $relative -Line $lineNumber -Script $normalized -Flag $flagMatch.Value -LineText $line
+                        }
+                    }
+                }
+
+                if ($inFence) {
+                    $previous = $line
+                    $nextIndex = $index + 1
+                    while ($nextIndex -lt $lines.Count -and $previous.TrimEnd().EndsWith('`')) {
+                        $continuation = $lines[$nextIndex]
+                        if ($continuation.TrimStart() -match '^(```|~~~)') { break }
+                        if (-not $continuation.TrimStart().StartsWith('#')) {
+                            foreach ($flagMatch in [regex]::Matches($continuation, '(?<![\w-])-[A-Za-z][A-Za-z0-9]*')) {
+                                Test-Flag -File $relative -Line ($nextIndex + 1) -Script $normalized -Flag $flagMatch.Value -LineText $continuation
+                            }
+                        }
+                        $previous = $continuation
+                        $nextIndex++
+                    }
+                }
+            }
+
+            if ($inFence) { continue }
+
+            # Rule 3: inline single-backtick spans.
+            foreach ($spanMatch in [regex]::Matches($line, '`([^`]+)`')) {
+                $span = $spanMatch.Groups[1].Value
+                foreach ($token in ($span -split '\s+')) {
+                    if (-not $token) { continue }
+                    Test-BacktickedPath -File $relative -Line $lineNumber -Token $token -LineText $line
+                }
+            }
+
+            # Rule 4: quoted CI job names.
+            foreach ($jobMatch in [regex]::Matches($line, '`([^`]+)`\s+jobs?\b')) {
+                $name = $jobMatch.Groups[1].Value
+                if (-not $workflowJobs.Contains($name)) {
+                    Add-Finding -File $relative -Line $lineNumber -Message ("unknown CI job: {0}" -f $name) -Token $name -LineText $line
+                }
+            }
+        }
+    }
+    return $scanFiles.Count
+}
+
+function Invoke-SelfTest {
+    $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-agent-docs-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
+    $pwshPath = (Get-Process -Id $PID).Path
+    $failed = 0
+
+    function New-CaseRepo {
+        param([hashtable]$Files)
+        $dir = Join-Path $tempRoot ('case-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        & git -C $dir init -q 2>$null | Out-Null
+        foreach ($rel in $Files.Keys) {
+            $full = Join-Path $dir $rel
+            $parent = Split-Path -Parent $full
+            if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+            Set-Content -LiteralPath $full -Value $Files[$rel] -Encoding utf8
+        }
+        return $dir
+    }
+
+    function Invoke-Check {
+        param([string]$Dir)
+        $output = & $pwshPath -NoProfile -NonInteractive -File $PSCommandPath -RepoRoot $Dir 2>&1 | Out-String
+        return [pscustomobject]@{ Code = $LASTEXITCODE; Output = $output }
+    }
+
+    function Assert-Case {
+        param([string]$Name, [bool]$Condition, [string]$Detail = '')
+        if ($Condition) {
+            Write-Host ("PASS {0}" -f $Name)
+        } else {
+            Write-Host ("FAIL {0}{1}" -f $Name, $(if ($Detail) { ": $Detail" } else { '' }))
+            $script:SelfTestFailed++
+        }
+    }
+
+    $script:SelfTestFailed = 0
+    $withParams = @'
+[CmdletBinding()]
+param(
+    [switch]$Declared,
+    [string]$Name = ''
+)
+'@
+    $withShouldProcess = @'
+[CmdletBinding(SupportsShouldProcess = $true)]
+param(
+    [switch]$Flag
+)
+'@
+    $plainRunner = @'
+param(
+    [switch]$Status
+)
+'@
+
+    try {
+        # missing script
+        $dir = New-CaseRepo @{ 'CLAUDE.md' = 'Run `.\scripts\missing.ps1`.' }
+        $result = Invoke-Check $dir
+        Assert-Case 'missing-script' ($result.Code -eq 1 -and $result.Output -match 'CLAUDE\.md:1: script not found: scripts/missing\.ps1') $result.Output
+
+        # invalid flag
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = 'Run `.\scripts\with-params.ps1 -Bogus`.'
+            'scripts/with-params.ps1' = $withParams
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'invalid-flag' ($result.Code -eq 1 -and $result.Output -match 'unknown parameter -Bogus for scripts/with-params\.ps1') $result.Output
+
+        # declared flag
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = 'Run `.\scripts\with-params.ps1 -Declared`.'
+            'scripts/with-params.ps1' = $withParams
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'declared-flag' ($result.Code -eq 0) $result.Output
+
+        # common parameter on [CmdletBinding()]
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = 'Run `.\scripts\with-params.ps1 -Verbose`.'
+            'scripts/with-params.ps1' = $withParams
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'common-parameter' ($result.Code -eq 0) $result.Output
+
+        # -WhatIf on SupportsShouldProcess
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = 'Run `.\scripts\with-shouldprocess.ps1 -WhatIf`.'
+            'scripts/with-shouldprocess.ps1' = $withShouldProcess
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'whatif-shouldprocess' ($result.Code -eq 0) $result.Output
+
+        # -WhatIf on a script without SupportsShouldProcess
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = 'Run `.\scripts\with-params.ps1 -WhatIf`.'
+            'scripts/with-params.ps1' = $withParams
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'whatif-no-shouldprocess' ($result.Code -eq 1 -and $result.Output -match 'unknown parameter -WhatIf for scripts/with-params\.ps1') $result.Output
+
+        # case-insensitive flag
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = 'Run `.\scripts\with-params.ps1 -declared`.'
+            'scripts/with-params.ps1' = $withParams
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'case-insensitive-flag' ($result.Code -eq 0) $result.Output
+
+        # missing backticked path
+        $dir = New-CaseRepo @{ 'CLAUDE.md' = 'See `docs/missing.md`.' }
+        $result = Invoke-Check $dir
+        Assert-Case 'missing-backticked-path' ($result.Code -eq 1 -and $result.Output -match 'path not found: docs/missing\.md') $result.Output
+
+        # existing path
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = 'See `docs/existing.md`.'
+            'docs/existing.md' = 'ok'
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'existing-path' ($result.Code -eq 0) $result.Output
+
+        # ignored path
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = 'See `docs/ignored.md`.'
+            '.gitignore' = "docs/ignored.md`n"
+            'docs/ignored.md' = 'ignored'
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'ignored-path' ($result.Code -eq 0) $result.Output
+
+        # placeholder path
+        $dir = New-CaseRepo @{ 'CLAUDE.md' = 'See `docs/<name>.md`.' }
+        $result = Invoke-Check $dir
+        Assert-Case 'placeholder-path' ($result.Code -eq 0) $result.Output
+
+        # missing job name
+        $dir = New-CaseRepo @{ 'CLAUDE.md' = 'The `No Such Job` job runs.' }
+        $result = Invoke-Check $dir
+        Assert-Case 'missing-job' ($result.Code -eq 1 -and $result.Output -match 'unknown CI job: No Such Job') $result.Output
+
+        # ci.yml job name and id
+        $ciDoc = @'
+The `Unit tests` job runs.
+The `unit_tests` job runs.
+'@
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = $ciDoc
+            '.github/workflows/ci.yml' = "name: CI`njobs:`n  unit_tests:`n    name: Unit tests`n    runs-on: windows-latest`n"
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'ci-job' ($result.Code -eq 0) $result.Output
+
+        # codeql.yml job name
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = 'The `Analyze Rust` job runs.'
+            '.github/workflows/codeql.yml' = "name: CodeQL`njobs:`n  analyze:`n    name: Analyze Rust`n    runs-on: windows-latest`n"
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'codeql-job' ($result.Code -eq 0) $result.Output
+
+        # allowlisted finding with draft present
+        $dir = New-CaseRepo @{
+            '.claude/agents/task-coder.md' = 'Run `.\scripts\queue-runner.ps1 -Checkpoint <task-id>`.'
+            'scripts/queue-runner.ps1' = $plainRunner
+            'docs/agent-changes/queue-checkpoint-command.md' = 'draft'
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'allowlisted-draft-present' ($result.Code -eq 0) $result.Output
+
+        # allowlisted finding with draft missing
+        $dir = New-CaseRepo @{
+            '.claude/agents/task-coder.md' = 'Run `.\scripts\queue-runner.ps1 -Checkpoint <task-id>`.'
+            'scripts/queue-runner.ps1' = $plainRunner
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'allowlisted-draft-missing' ($result.Code -eq 1 -and $result.Output -match 'unknown parameter -Checkpoint for scripts/queue-runner\.ps1') $result.Output
+
+        # non-candidate relative fragment
+        $dir = New-CaseRepo @{ 'CLAUDE.md' = 'See `convert/parameter.rs`.' }
+        $result = Invoke-Check $dir
+        Assert-Case 'non-candidate-fragment' ($result.Code -eq 0) $result.Output
+
+        # slash-separated stage list
+        $dir = New-CaseRepo @{ 'CLAUDE.md' = 'The `setup/fixture/coder/review/delivery` stages.' }
+        $result = Invoke-Check $dir
+        Assert-Case 'slash-stage-list' ($result.Code -eq 0) $result.Output
+
+        # flag in prose with no script path
+        $dir = New-CaseRepo @{ 'CLAUDE.md' = 'Use -Bogus in prose.' }
+        $result = Invoke-Check $dir
+        Assert-Case 'flag-in-prose' ($result.Code -eq 0) $result.Output
+
+        # flag on a fenced continuation line
+        $fenced = @'
+```powershell
+.\scripts\with-params.ps1 `
+    -Bogus
+```
+'@
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = $fenced
+            'scripts/with-params.ps1' = $withParams
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'fenced-continuation' ($result.Code -eq 1 -and $result.Output -match 'CLAUDE\.md:3: unknown parameter -Bogus for scripts/with-params\.ps1') $result.Output
+
+        # flag in a backticked span with the script path
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = 'Run `.\scripts\with-params.ps1 -Bogus` now.'
+            'scripts/with-params.ps1' = $withParams
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'flag-in-backticked-span' ($result.Code -eq 1 -and $result.Output -match 'unknown parameter -Bogus for scripts/with-params\.ps1') $result.Output
+    } finally {
+        Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($script:SelfTestFailed -gt 0) {
+        Write-Host ("self-test: {0} failed" -f $script:SelfTestFailed)
+        return $false
+    }
+    Write-Host 'self-test: all cases passed'
+    return $true
+}
+
+if ($SelfTest) {
+    if (Invoke-SelfTest) { exit 0 } else { exit 1 }
+}
+
+$RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
+$fileCount = Invoke-Scan -Root $RepoRoot
+$unique = @($script:Findings | Sort-Object File, Line, Message -Unique)
+if ($unique.Count -gt 0) {
+    foreach ($finding in $unique) {
+        Write-Output ("{0}:{1}: {2}" -f $finding.File, $finding.Line, $finding.Message)
+    }
+    exit 1
+}
+Write-Host ("agent docs check passed ({0} files)" -f $fileCount) -ForegroundColor Green
+exit 0
