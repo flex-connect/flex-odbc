@@ -22,8 +22,8 @@ In scope:
 - Add the three server lints as crate-level attributes in
   `crates/flex-odbc-server/src/lib.rs` (see "Server crate" for why they are
   attributes rather than manifest tables).
-- Add nine clippy lints and two rust lints at `"warn"` to the root
-  `[workspace.lints]`; keep the two existing `"deny"` lints.
+- Add eleven clippy lints at `"warn"` to the root
+  `[workspace.lints.clippy]`; keep the two existing `"deny"` lints.
 - Add root `clippy.toml` with the three test allowances.
 - Fix the non-test fallout (unwrap/expect/panic and the other new lints) or add
   a reasoned crate-level allow; handle `undocumented_unsafe_blocks` and
@@ -46,12 +46,13 @@ Out of scope:
 - Cargo lints:
   https://doc.rust-lang.org/cargo/reference/manifest.html#the-lints-section and
   https://doc.rust-lang.org/cargo/reference/workspaces.html#the-lints-table
-- Clippy lint list: https://rust-lang.github.io/rust-clippy/master/index.html
+- Clippy lint list: https://rust-lang.github.io/rust-clippy/master/index.html,
+  including `let_underscore_must_use` and `let_underscore_future`. On the
+  pinned toolchain (Rust 1.100.1) these two are Clippy lints; the bare rustc
+  names are deprecated (`renamed_and_removed_lints`) and have no effect.
 - Clippy configuration (`allow-unwrap-in-tests`, `allow-expect-in-tests`,
   `allow-panic-in-tests`): https://doc.rust-lang.org/clippy/configuration.html
 - rustc lints:
-  https://doc.rust-lang.org/rustc/lints/listing/allowed-by-default.html
-  (`let_underscore_must_use`, `let_underscore_future`) and
   https://doc.rust-lang.org/rustc/lints/listing/deny-by-default.html
   (`unsafe_op_in_unsafe_fn`)
 - `missing_docs`:
@@ -64,8 +65,8 @@ Out of scope:
 | Lint | Tool / table | Level | What it catches |
 | --- | --- | --- | --- |
 | `unsafe_op_in_unsafe_fn` | rustc, `[workspace.lints.rust]` | `deny` (existing) | unsafe operations inside an `unsafe fn` without an inner `unsafe` block |
-| `let_underscore_must_use` | rustc, `[workspace.lints.rust]` | `warn` | `let _ =` discarding a `#[must_use]` value |
-| `let_underscore_future` | rustc, `[workspace.lints.rust]` | `warn` | `let _ =` dropping a future without awaiting it |
+| `let_underscore_must_use` | clippy, `[workspace.lints.clippy]` | `warn` | `let _ =` discarding a `#[must_use]` value |
+| `let_underscore_future` | clippy, `[workspace.lints.clippy]` | `warn` | `let _ =` dropping a future without awaiting it |
 | `undocumented_unsafe_blocks` | clippy, `[workspace.lints.clippy]` | `deny` (existing) | an `unsafe` block without a `SAFETY:` comment |
 | `unwrap_used` | clippy, `[workspace.lints.clippy]` | `warn` | `.unwrap()` / `.unwrap_err()` |
 | `expect_used` | clippy, `[workspace.lints.clippy]` | `warn` | `.expect()` |
@@ -80,6 +81,10 @@ Out of scope:
 | `fn_params_excessive_bools` | clippy, server `[lints.clippy]` | `warn` | a function with more than the configured number of `bool` parameters |
 | `wildcard_enum_match_arm` | clippy, server `[lints.clippy]` | `warn` | a `_` arm in a match on an enum |
 
+On Rust 1.100.1, `let_underscore_must_use` and `let_underscore_future` are
+Clippy lints; the bare rustc names are deprecated and have no effect. They
+belong in `[workspace.lints.clippy]`, not `[workspace.lints.rust]`.
+
 ## Exact manifest and lint changes
 
 ### Root `Cargo.toml`
@@ -91,8 +96,6 @@ Out of scope:
 # Every operation inside an `unsafe fn` needs its own `unsafe` block, so each
 # one carries an auditable SAFETY comment.
 unsafe_op_in_unsafe_fn = "deny"
-let_underscore_must_use = "warn"
-let_underscore_future = "warn"
 ```
 
 `[workspace.lints.clippy]`:
@@ -109,6 +112,8 @@ mem_forget = "warn"
 redundant_clone = "warn"
 needless_pass_by_value = "warn"
 large_futures = "warn"
+let_underscore_must_use = "warn"
+let_underscore_future = "warn"
 ```
 
 Keep the existing `unsafe_op_in_unsafe_fn = "deny"` and
@@ -227,7 +232,7 @@ attributes.
 | Test | Assertion |
 | --- | --- |
 | `member_manifests_inherit_workspace_lints` | all six member manifests each have `[lints] workspace = true` |
-| `root_manifest_declares_workspace_lints` | root `Cargo.toml` has the nine clippy lints and two rust lints at `"warn"`, and keeps `undocumented_unsafe_blocks = "deny"` and `unsafe_op_in_unsafe_fn = "deny"` |
+| `root_manifest_declares_workspace_lints` | root `Cargo.toml` has the eleven clippy lints at `"warn"`, keeps `undocumented_unsafe_blocks = "deny"` and `unsafe_op_in_unsafe_fn = "deny"`, and does not place `let_underscore_must_use` or `let_underscore_future` in `[workspace.lints.rust]` |
 | `clippy_toml_allows_test_panics` | root `clippy.toml` exists and sets `allow-unwrap-in-tests = true`, `allow-expect-in-tests = true`, and `allow-panic-in-tests = true` |
 | `server_manifest_declares_workspace_and_server_lints` | `crates/flex-odbc-server/Cargo.toml` has `[lints] workspace = true` and no explicit `[lints.rust]`/`[lints.clippy]` tables; `crates/flex-odbc-server/src/lib.rs` declares `missing_docs`, `clippy::fn_params_excessive_bools`, and `clippy::wildcard_enum_match_arm` at `warn` level as crate-level attributes (one per line or combined in one `#![warn(...)]`; comments ignored) |
 
@@ -252,7 +257,7 @@ Per-scenario outcome:
 | Scenario | Classification | Fixture commit (red) | After implementation |
 | --- | --- | --- | --- |
 | `member_manifests_inherit_workspace_lints` | host-only tooling | red: six manifests have an empty `[lints]` table | **green** |
-| `root_manifest_declares_workspace_lints` | host-only tooling | red: root `Cargo.toml` lacks the new lints | **green** |
+| `root_manifest_declares_workspace_lints` | host-only tooling | red: root `Cargo.toml` lacks the new clippy lints | **green** |
 | `clippy_toml_allows_test_panics` | host-only tooling | red: `clippy.toml` is absent | **green** |
 | `server_manifest_declares_workspace_and_server_lints` | host-only tooling | red: server manifest has an empty `[lints]` table and `src/lib.rs` lacks the three crate-level attributes | **green** |
 
@@ -275,4 +280,14 @@ Per-scenario outcome:
   `#![warn(clippy::wildcard_enum_match_arm)]`), with a comment noting the Cargo
   restriction. This keeps the server crate opted into future workspace lints
   automatically. The test pins that form.
+- **`let_underscore_*` lint table placement (resolved).** On the pinned
+  toolchain (Rust 1.100.1), `let_underscore_must_use` and
+  `let_underscore_future` are Clippy lints, not rustc lints. Placing them in
+  `[workspace.lints.rust]` emits `renamed_and_removed_lints` deprecation
+  warnings on every crate and does not enforce them (verified:
+  `cargo clippy -p flex-odbc --lib -- -W clippy::let_underscore_must_use`
+  fires 57 warnings; the rust-table placement fires none). The task goal's
+  table placement is stale for this toolchain. The architect confirmed the
+  resolution: both lints live in `[workspace.lints.clippy]` at `"warn"`, and
+  the test asserts `[workspace.lints.rust]` does not contain them.
 - No ODBC reference or capture conflict applies; this is a tooling contract.

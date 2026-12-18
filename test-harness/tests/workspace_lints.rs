@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-const WORKSPACE_CLIPPY_LINTS: [&str; 9] = [
+const WORKSPACE_CLIPPY_LINTS: [&str; 11] = [
     "unwrap_used",
     "expect_used",
     "panic",
@@ -19,9 +19,13 @@ const WORKSPACE_CLIPPY_LINTS: [&str; 9] = [
     "redundant_clone",
     "needless_pass_by_value",
     "large_futures",
+    "let_underscore_must_use",
+    "let_underscore_future",
 ];
 
-const WORKSPACE_RUST_LINTS: [&str; 2] = ["let_underscore_must_use", "let_underscore_future"];
+/// On Rust 1.100.1 these are Clippy lints; the bare rustc names are deprecated
+/// and have no effect, so they must not appear in `[workspace.lints.rust]`.
+const DEPRECATED_RUST_LINTS: [&str; 2] = ["let_underscore_must_use", "let_underscore_future"];
 
 const SERVER_CRATE_LINTS: [&str; 3] = [
     "missing_docs",
@@ -139,11 +143,6 @@ fn assert_workspace_lints(
             failures.push(error);
         }
     }
-    for lint in WORKSPACE_RUST_LINTS {
-        if let Err(error) = assert_lint(sections, rust_section, lint, "warn") {
-            failures.push(error);
-        }
-    }
     if let Err(error) = assert_lint(
         sections,
         clippy_section,
@@ -154,6 +153,16 @@ fn assert_workspace_lints(
     }
     if let Err(error) = assert_lint(sections, rust_section, "unsafe_op_in_unsafe_fn", "deny") {
         failures.push(error);
+    }
+    for lint in DEPRECATED_RUST_LINTS {
+        if sections
+            .get(rust_section)
+            .is_some_and(|table| table.contains_key(lint))
+        {
+            failures.push(format!(
+                "[{rust_section}] must not contain {lint}; on Rust 1.100.1 it is a Clippy lint and the bare rustc name is deprecated and has no effect"
+            ));
+        }
     }
 }
 
