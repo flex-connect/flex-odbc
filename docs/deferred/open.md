@@ -45,7 +45,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-17-secrets-auth-hardening-accepted-limitati — Secrets/auth hardening accepted limitat… — accepted
 - Function: cross-cutting
-- Needed: 
+- Needed: accepted limitation: bearer metadata has no `Zeroize` in tonic; keys drop…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-secrets-auth-hardening-accepted-limitati`
 
 ### DEF-2026-12-17-launch-executable-signature-pin — Launch executable signature pin — deferred
@@ -100,12 +100,12 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-16-the-nightly-ratio-gate-is-blind-to-a-mac — The nightly ratio gate is blind to a ma… — open
 - Function: ci
-- Needed: 
+- Needed: add a host-side calibration phase to the mock and sidecar workloads and…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-the-nightly-ratio-gate-is-blind-to-a-mac`
 
 ### DEF-2026-12-16-the-checked-in-mock-driver-manager-basel — The checked-in mock Driver Manager base… — open
 - Function: ci
-- Needed: 
+- Needed: regenerate `tools/perf/baselines/mock-dm.json` and update the phase count…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-the-checked-in-mock-driver-manager-basel`
 
 ### DEF-2026-12-16-part-5-page-retention-has-no-sdk-conform — Part 5 page retention has no SDK-confor… — open
@@ -175,7 +175,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-13-java-epic — Java epic — scheduled
 - Function: docs
-- Needed: 
+- Needed: only `java-strict-acceptance` remains.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-13-java-epic`
 
 ### DEF-2026-12-12-adr-0015-starter-tier-wording-conflicts — ADR 0015 starter tier wording conflicts… — open
@@ -295,7 +295,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 
 ### DEF-2026-12-08-sqlsetdescfield-data-ptr-consistency-che — SQLSetDescField DATA_PTR consistency ch… — resolved for SQLSetDescField and SQLSetDescRec; SQLCopyDesc reuse open
 - Function: SQLSetDescField
-- Needed: 
+- Needed: the generic clear-on-type-change rule is a separate follow-up.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-08-sqlsetdescfield-data-ptr-consistency-che`
 
 ### DEF-2026-12-08-sqlsrv32-s-default-cursor-sensitivity-is — SQLSRV32's default cursor sensitivity i… — open

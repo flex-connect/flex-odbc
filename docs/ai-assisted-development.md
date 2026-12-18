@@ -701,7 +701,7 @@ Run these before merging a workflow change; all must exit 0.
 
 Treat any of these as a bug, not a workaround opportunity:
 
-- a model pushes, opens a PR, or merges;
+- under the task queue, a model pushes, opens a PR, or merges;
 - a queue write happens outside `queue-control` or the runner;
 - a task id contains `/`;
 - a baseline or expectation is edited to make a test pass;
