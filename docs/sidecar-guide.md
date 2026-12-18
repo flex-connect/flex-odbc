@@ -441,7 +441,7 @@ subject identity is not part of v1.
 **Context.** The policy receives the operation name (the `driver.proto` entry
 name), `connection_id` and `statement_id` when the request carries them, and
 for `connect` only the redacted connection string as the data-source context
-(ADR 0009 decision 4 removes the secret segments before the wire). It is
+(ADR 0009 decision 9 removes the secret segments before the wire). It is
 passed to the in-process policy, never logged, and its `Debug` renders
 `Some("<redacted>")`.
 

@@ -1278,7 +1278,7 @@ The v1 implementation landed in Phase 8 (ADR 0009; `sdk/src/odbc/auth.rs`,
 `sdk/src/oauth/`, and the connect wiring). The entries below are the remaining
 v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
-### 2026-12-17 — Sidecar-authoritative OAuth2 provider configuration — contract frozen; implementation pending
+### 2026-12-17 — Sidecar-authoritative OAuth2 provider configuration — implemented (`3fdd0ef6`)
 - Found by: owner decision (2026-12-17), reconciling
   `docs/security/agreed-findings.md` G6-2 and G6-3 (10-secrets-auth Part 2)
 - Observed: the host merged connection-string/DSN OAuth2 provider keys over
@@ -1306,11 +1306,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   adds the reserved cross-name check (G6-2 resolved); discovery uses the
   provider `discovery_url` else `issuer`; G6-3 is accepted by design under the
   sidecar-authoritative decision.
-- Needed: the docs-only task `8-oauth-sidecar-config` amends ADR 0009
+- Needed: the docs-only task `8-oauth-sidecar-config` amended ADR 0009
   decisions 1, 2, 4-6, 8, 10, 12, `oauth-flows.md`, `auth-wire.md`, the phase-8
   README, `docs/sidecar-guide.md` §5, and `docs/security/agreed-findings.md`.
-  Implementation follows in a coder task; no capture deviation and no baseline
-  change.
+  The lane-1 task `3fdd0ef6` implemented it, including the reserved cross-name
+  check in `TokenResponseFields::validate`; no capture deviation and no
+  baseline change. The accepted residual for G6-3 is recorded in ADR 0009
+  decision 4.
 
 ### 2026-12-10 — Auth-config deadline reports `HYT00`, frozen spec says `08001` — resolved (deviation)
 - Found by: task-reviewer on lane-1 task `8-auth-bare-value-impl`, folded in
@@ -7072,22 +7074,19 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ### 2026-12-17 — Secrets/auth hardening accepted limitations — accepted
 - Found by: security intake G6-1..G6-7, G6-20, G6-22; task `10-secrets-auth`.
-- Accepted: the custom-scheme helper receives the callback URI with `code` and
-  `state` on its command line (the browser-to-scheme-handler contract); PKCE
-  S256, the one-shot `state` check, and the one-shot pipe bound the exposure
-  (ADR 0009 decision 12). The deterministic pipe name can be pre-created by a
-  same-user process and abort consent; `FILE_FLAG_FIRST_PIPE_INSTANCE` makes
-  the collision explicit, and the same user is inside the trust boundary. The
-  session-lifetime bearer `AsciiMetadataValue` has no `Zeroize` in tonic; it is
-  marked `set_sensitive(true)` and the `String` it came from is wiped (#595).
-  `PWD`, `ApiKey`, and `AccessToken` still cross the wire when the sidecar does
-  not advertise `supports_auth_material`; those families then fail `IM001`
-  before `connect`, and the legacy path needs the keys (ADR 0009 decision 4).
-  A sidecar-filled token endpoint is allowed beside an application
-  authorization/device endpoint when the application named no token endpoint
-  and no discovery point; the fill is refused only when the application
-  supplied a client secret or refresh token and named no endpoint at all. The
-  server principal stays the fixed listener string (ADR 0007 §4a).
+- Accepted: the session-lifetime bearer `AsciiMetadataValue` has no `Zeroize`
+  in tonic; it is marked `set_sensitive(true)` and the `String` it came from
+  is wiped (#595). `PWD`, `ApiKey`, and `AccessToken` still cross the wire
+  when no structured auth is sent (the sidecar does not advertise
+  `supports_auth_material`, the config bit is absent, or the string does not
+  parse); the family then fails `IM001` before `connect` or the legacy path
+  needs the keys (ADR 0009 decision 9). The keys are dropped whenever
+  structured auth is present; the always-drop keys (`OAuth2ClientSecret`,
+  `OAuth2RefreshToken`, `OAuth2AccessToken`, `CertificatePassword`) are
+  removed in every case. The server principal stays the fixed listener string
+  (ADR 0007 §4a). The custom-scheme helper, the deterministic OAuth named
+  pipe, and the sidecar-filled endpoint rule were removed with
+  `8-remove-oauth-custom-scheme` and `3fdd0ef6`.
 
 ### 2026-12-17 — Launch executable signature pin — deferred
 - Found by: security intake G6-20; task `10-secrets-auth`.
@@ -7108,5 +7107,5 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ### 2026-12-17 — `.claude/rules/wire-protocol.md` still says the raw connection string crosses the wire — open
 - Found by: architect, task `10-secrets-auth`.
 - Observed: the rule file describes the `auth_config`/`connect` connection
-  string as raw; the host now sends the redacted form (ADR 0009 decision 4).
+  string as raw; the host now sends the redacted form (ADR 0009 decision 9).
 - Needed: the operator updates the rule text; the lane cannot write `.claude/`.

@@ -318,8 +318,9 @@ and never dismisses or un-dismisses a CodeQL alert.
   reserved RFC 6749 default name (`access_token`, `token_type`, `expires_in`,
   `refresh_token`, `scope`), so `access_token="refresh_token"` is `IM001`
   before any token request (ADR 0009 decision 4; `oauth-flows.md` §1/§3;
-  `auth-wire.md` §4). Implementation follow-up: the reserved cross-name check
-  in `validate` and the unit matrix.
+  `auth-wire.md` §4). Implemented by `3fdd0ef6`: the reserved cross-name check
+  in `TokenResponseFields::validate` (`sdk/src/oauth/config.rs`), its unit
+  matrix, and the end-to-end conformance tests.
 
 ### G6-3 — by-design — Medium — sidecar-chosen endpoints, scope, and discovery URL (SSRF)
 - **Evidence.** `merge_provider_defaults` fills endpoints, client id,
@@ -374,8 +375,9 @@ and never dismisses or un-dismisses a CodeQL alert.
   `String` is zeroized (`grpc.rs:274-289`, #595/S3) and the token file is
   `Secret`-wrapped (`transport.rs:701-716`, #740). Medium over-rates the rest;
   S3 rated it low.
-- **Disposition.** `10-secrets-auth` Part 4: send by value, `set_sensitive`,
-  `Zeroizing` buffers, `skip_debug` plus redacting `Debug`, zeroize form fields.
+- **Disposition.** `10-secrets-auth` Part 4: send by value (already landed in
+  `fdbaccda`), `set_sensitive`, `Zeroizing` buffers, `skip_debug` plus
+  redacting `Debug`, zeroize form fields.
 
 ### G6-6 — accepted — Low–Medium — `RequestContext` Debug carries the raw connection string
 - **Evidence.** `#[derive(Debug, Clone, Copy)]` with
@@ -608,3 +610,17 @@ Counts: **9 accepted** (G6-4, 6, 7, 10, 12, 13, 14, 18, 20), **1 resolved by
 contract** (G6-2, `8-oauth-sidecar-config`), **6 accepted-partial** (G6-1, 5,
 15, 16, 19, 22), **3 by-design** (G6-3, 17, 21), **1 already-fixed** (G6-8),
 **2 already-queued** (G6-9, 11).
+
+**`10-secrets-auth` implementation scope.** After `3fdd0ef6` and
+`8-remove-oauth-custom-scheme`, the task lands Part 1 (wire and
+`RequestContext` redaction), Part 3 (WinHTTP redirect refusal at the token,
+discovery, and device consumers), Part 4 (zeroize on token paths,
+`skip_debug` and redacting `Debug`, form-field zeroization including
+`device_code`; send-by-value already landed in `fdbaccda`), Part 5 (launch-token
+mint and `InvalidLaunchArgs` diagnostics), Part 6 (spawn-time launch-path DACL
+and non-loopback `--bind` rejection), and Part 7 (governed `set_pos`,
+`more_results`, and `enumerate`, `EnumerateResponse` denial, and `body: None`
+rejection in Rust, C#, and Java). Part 2(a) is already satisfied on main by
+`3fdd0ef6`; Part 2(b) is removed under the sidecar-authoritative model (G6-3 by
+design). The custom-scheme helper and OAuth named pipe are removed and are not
+part of the task.

@@ -10,9 +10,8 @@
   superseded and removed by the owner decision of 2026-12-17: desktop loopback
   is the only supported OAuth2 redirect. The owner decision of 2026-12-17 also
   makes the sidecar the admin-configured source of truth for OAuth2 provider
-  and client configuration (decisions 4-6, frozen by the docs-only task
-  `8-oauth-sidecar-config`; implementation follows the contract). The remaining
-  v1 limits are listed under [Implementation status](#implementation-status)
+  and client configuration (decisions 4-6, implemented by `3fdd0ef6`). The
+  remaining v1 limits are listed under [Implementation status](#implementation-status)
   and in [docs/deferred.md](../deferred.md).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
@@ -246,9 +245,9 @@ message OAuth2Auth {
 - **Refresh tokens, client secrets, and `code_verifier` values never cross
   the wire.** The host owns OAuth2 refresh and the token cache (decision 6).
   The sidecar receives one access token with its expiry.
-- The connection string is still forwarded unchanged (the application's
-  contract and the existing `OutConnectionString` echo, ADR 0005 §6). A
-  sidecar must not log it.
+- The connection string crosses the wire redacted (decision 9, **Redacted wire
+  connection string**); the application's `OutConnectionString` echo is
+  unchanged (ADR 0005 §6). A sidecar must not log the received text.
 
 ### 4. Auth-config exchange
 
@@ -281,9 +280,10 @@ message HelloResponse {
   literal `OAuth2AccessToken`. A sidecar with neither keeps the legacy
   connection-string path; an inferred bearer, API-key, or OAuth2 family then
   fails with `IM001` (the sidecar cannot receive it).
-- `AuthConfigRequest` carries the `connection_id` and the raw connection
-  string. The sidecar already receives that string on `connect`; it must not
-  log it. The request carries no secret field of its own.
+- `AuthConfigRequest` carries the `connection_id` and the redacted connection
+  string (decision 9, **Redacted wire connection string**), the same text the
+  sidecar receives on `connect`. The sidecar must not log it. The request
+  carries no secret field of its own.
 
 ```proto
 message AuthConfigRequest {
@@ -482,6 +482,22 @@ sidecar advertises `supports_auth_config`.
   partition, and persisted `expires_at` rules are unchanged, and
   `OAuth2Auth.expires_at_unix_seconds` carries the computed value (0 for
   unknown).
+
+**Accepted residual: sidecar-authoritative provider trust.** The
+sidecar is admin-configured and trusted for OAuth2 provider settings; the host
+adds no same-origin, scope-subset, or app-endpoint-beside-app-secret rule
+(finding G6-3 accepted by design). The host still validates every provider
+value it consumes before any network request: a non-empty
+`authorization_endpoint`, `token_endpoint`, `device_authorization_endpoint`, or
+`discovery_url` must be an absolute `https` URL with a host, no user info, and
+no fragment (`IM001`), and endpoints in a fetched discovery document must be
+`https` (`HY000`). The provider `issuer` is not an endpoint and is not
+https-validated at configuration time; an issuer-derived discovery URL still
+passes the https transport check before any request, and a fetched document's
+`issuer` must match after one trailing slash is normalized (`IM001`, existing
+behavior). An application's `OAuth2ClientSecret` or `OAuth2RefreshToken` is
+sent only to the admin-configured token endpoint over `https`. Diagnostics name
+the failing field, never a URL or supplied value.
 
 ### 5. OAuth2 configuration surface
 
@@ -1082,10 +1098,25 @@ decision 6 and surface `28000` on the operation, not `08001` (see
   presenter shows `user_code` and the verification URI to the user by design;
   diagnostics and logs still never echo either, and the HTTP recorder keeps
   `device_code` by name only.
-- The connection string is forwarded to the sidecar unchanged; neither the
-  host nor the sidecar logs it, and no wire trace may print it. Any trace
-  facility redacts `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken`,
-  `OAuth2RefreshToken`, `AccessToken`, and `ApiKey`.
+- **Redacted wire connection string.** The host redacts the connection string
+  at both send sites (`auth_config` and `connect`) with
+  `wire_connection_string`: `OAuth2ClientSecret`, `OAuth2RefreshToken`,
+  `OAuth2AccessToken`, and `CertificatePassword` are dropped always; `PWD`,
+  `ApiKey`, and `AccessToken` are dropped when the connect carries structured
+  auth (`ConnectRequest.auth`). Every occurrence is dropped, brace-quoted
+  values are one segment, and all other segments keep their original text and
+  separators. The application's `OutConnectionString` echo is unchanged.
+  Neither the host nor the sidecar logs the received text, and no wire trace
+  may print it.
+- **Launch trust.** Launch mode rejects a non-loopback `--bind` value
+  (`InvalidLaunchArgs`/`IM001`, reason only), and the launcher re-checks the
+  launch executable's path and DACL immediately before every spawn: write
+  access is accepted only for the current user, Administrators, or Local
+  System (inherited ACEs count; `OWNER RIGHTS` resolves to the owner), and a
+  foreign write ACE or a NULL DACL is `InvalidLaunchPath`/`IM001` before a
+  process is created. The per-child bearer token is 32 CSPRNG bytes encoded as
+  43 unpadded base64url characters, with the entropy buffer zeroized. Details
+  are in ADR 0021 §5 and decision 9.
 - `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` never
   appear in diagnostics, trace output, `Debug`, any recorded or logged HTTP
   body, or the `SQLDriverConnect` `OutConnectionString`.
@@ -1169,15 +1200,12 @@ implementation, and each remains a v1 limitation:
   the absent-field fallbacks. The lane-1 task `8-oauth-token-response-fields`
   landed the map (`proto/auth.proto` field 9, `sdk/src/oauth/config.rs`, and
   `test-harness/tests/oauth_flows.rs`); the reserved cross-name check and
-  sidecar-only authority are frozen by `8-oauth-sidecar-config` for the
-  follow-up implementation.
+  sidecar-only authority landed in `3fdd0ef6`.
 - Explicit OAuth2 provider keys in the connection string are not deferred: the
   owner decision of 2026-12-17 makes the sidecar the admin-configured source of
   truth for OAuth2 provider and client configuration (decisions 4-6). The 13
   provider keys are rejected `IM001`; the additive `OAuth2Provider` fields
-  10-14 and the reserved cross-name check are frozen by the lane-1 task
-  `8-oauth-sidecar-config`, with the implementation in the follow-up coder
-  task.
+  10-14 and the reserved cross-name check landed in `3fdd0ef6`.
 
 ### 11. Cancelling an in-progress connect
 
@@ -1470,7 +1498,7 @@ There is no SQL Server capture for this phase; the frozen host contract is
   is part of this contract task. The explicit-key precedence is superseded by
   `8-oauth-sidecar-config` (sidecar-only map plus the reserved cross-name
   rule).
-- **`8-oauth-sidecar-config` — frozen (docs-only).** Decisions 1, 2, 4-6, 8,
+- **`8-oauth-sidecar-config` — frozen; implemented.** Decisions 1, 2, 4-6, 8,
   10, and 12 and `docs/test-specs/phase-8/auth-wire.md`, `oauth-flows.md`, and
   `README.md`
   make the sidecar the admin-configured source of truth for OAuth2 provider and
@@ -1481,7 +1509,9 @@ There is no SQL Server capture for this phase; the frozen host contract is
   validation including the reserved cross-name `token_response_fields` check;
   the new `MOCK_SIDECAR_AUTH_OAUTH2_*` mock env vars; and the named host, ABI,
   and SDK-conformance tests. No wire version bump; `PROTOCOL_VERSION` stays 1.
-  Implementation follows in the lane-1 coder task.
+  The lane-1 task `3fdd0ef6` landed the implementation, including the reserved
+  cross-name check in `TokenResponseFields::validate`
+  (`sdk/src/oauth/config.rs`).
 
 Tests of record: unit tests in `sdk/src/odbc/auth.rs`, `sdk/src/oauth/**`, and
 the DPAPI adapter in `sdk/src/platform.rs`;
@@ -1507,5 +1537,4 @@ cancel-during-connect, reactive mid-session refresh, the persistent protected
 cache, the bare-value surface, sidecar-driven discovery, the
 discovery-metadata TTL, and sidecar-supplied token-response field names are
 implemented; custom-scheme redirects are removed (owner decision 2026-12-17);
-the sidecar-authoritative provider configuration contract is frozen by
-`8-oauth-sidecar-config` and its implementation follows.
+the sidecar-authoritative provider configuration landed in `3fdd0ef6`.
