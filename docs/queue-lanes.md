@@ -825,8 +825,8 @@ detected conflicting paths.
   also verifies that the commit exists, descends from the
   pre-triage tip, is the branch tip, the worktree is on the task branch, the
   tracked tree is clean, and no forbidden path was touched (`.claude/`,
-  `test-data/expected/`, `docs/test-specs/`, `proto/`,
-  `.github/workflows/`). A `scripts/` path is allowed only when it overlaps the
+  `test-data/expected/`, `docs/test-specs/`, `proto/`, and
+  `.github/workflows/` except `.github/workflows/ci.yml`). A `scripts/` path is allowed only when it overlaps the
   task's declared `touches` (so a tooling task can fix its own script), never
   for a normal task. A green runner gate then sets the task to
   `pending` at stage `reviewed` with `attempts = 0` and records a `triage-fix`
