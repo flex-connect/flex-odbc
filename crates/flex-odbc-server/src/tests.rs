@@ -2029,42 +2029,6 @@ fn unauthenticated_call_never_reaches_the_policy() {
 // --- resource bounds ------------------------------------------------------
 
 #[test]
-fn parse_grpc_timeout_accepts_the_grpc_units() {
-    use crate::service::parse_grpc_timeout;
-
-    assert_eq!(parse_grpc_timeout("1H"), Some(Duration::from_secs(3600)));
-    assert_eq!(parse_grpc_timeout("2M"), Some(Duration::from_secs(120)));
-    assert_eq!(parse_grpc_timeout("3S"), Some(Duration::from_secs(3)));
-    assert_eq!(parse_grpc_timeout("100m"), Some(Duration::from_millis(100)));
-    assert_eq!(parse_grpc_timeout("500u"), Some(Duration::from_micros(500)));
-    assert_eq!(
-        parse_grpc_timeout("1000n"),
-        Some(Duration::from_nanos(1000))
-    );
-    assert_eq!(
-        parse_grpc_timeout("99999999S"),
-        Some(Duration::from_secs(99_999_999))
-    );
-    for invalid in [
-        "",
-        "1",
-        "S",
-        "1x",
-        "-1S",
-        "1.5S",
-        "100000000S",
-        " 1S",
-        "1S ",
-    ] {
-        assert_eq!(
-            parse_grpc_timeout(invalid),
-            None,
-            "invalid timeout {invalid:?}"
-        );
-    }
-}
-
-#[test]
 fn server_config_defaults_are_pinned() {
     assert_eq!(DEFAULT_MAX_CONNECTIONS, 64);
     assert_eq!(DEFAULT_MAX_CONCURRENT_STREAMS, 16);
@@ -2655,54 +2619,6 @@ fn server_call_deadline_answers_hyt00_and_keeps_the_slot_busy() {
             .await
             .expect("the session stays usable");
             assert!(operation(&later).success);
-
-            drop(client);
-            wait_live(&bound, 0).await;
-        });
-    });
-}
-
-#[test]
-fn incoming_grpc_timeout_metadata_bounds_the_call() {
-    let pki = TestPki::generate();
-    let metrics = Arc::new(Metrics::default());
-    let gate = Gate::new();
-    let mut cfg = config(&pki, Some(TOKEN), Duration::ZERO);
-    cfg.call_timeout = Duration::from_secs(10);
-    let bound = bind(
-        cfg,
-        Factory::with_gate(&metrics, Mode::BlockOperations, &gate),
-    )
-    .expect("bind");
-
-    with_server(&bound, |addr| {
-        client_runtime().block_on(async {
-            let mut client = connect(addr, &pki, false).await;
-            call_bounded(&mut client, hello(1), Some(TOKEN))
-                .await
-                .expect("hello");
-
-            let (started_tx, started_rx) = std::sync::mpsc::channel();
-            gate.watch(started_tx);
-            let mut worker = client.clone();
-            let first = tokio::spawn(async move {
-                call_with_grpc_timeout(&mut worker, prepare_request(2, 1, 1), Some(TOKEN), "100m")
-                    .await
-            });
-            started_rx
-                .recv_timeout(WAIT)
-                .expect("the handler did not start");
-
-            // Tonic's server-side `GrpcTimeout` layer enforces the incoming
-            // `grpc-timeout` header itself and would answer `Cancelled`; the
-            // server's own deadline must fire first to deliver `HYT00`.
-            let first = tokio::time::timeout(Duration::from_millis(800), first).await;
-            gate.release();
-            let first = first
-                .expect("the incoming grpc-timeout did not bound the call")
-                .expect("the first call task")
-                .expect("the first call answers");
-            assert_eq!(operation(&first).sql_state, "HYT00");
 
             drop(client);
             wait_live(&bound, 0).await;

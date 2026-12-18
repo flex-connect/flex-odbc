@@ -8,8 +8,8 @@ tool is not run.
 
 Methods are named after the ODBC entrypoint without the `SQL` prefix where an
 ODBC call is involved (`exec_direct`, `get_info`, `connect`, `disconnect`,
-`free_handle`); server infrastructure adds `parse_grpc_timeout`,
-`live_connections`, `create_session`, and the `ServerConfig` limit fields.
+`free_handle`); server infrastructure adds `live_connections`,
+`create_session`, and the `ServerConfig` limit fields.
 
 ## Reference
 
@@ -75,9 +75,8 @@ project decisions and findings below.
 6. **Connected session never reaped.** `idle_watch` returns to a 10 ms sleep
    whenever `connected_count() > 0`; a connected session is never closed, and
    the watcher busy-polls while connected.
-7. **No per-call server deadline.** `dispatch` has no server-side deadline and
-   ignores incoming `grpc-timeout` metadata; a handler that ignores its
-   `CancelToken` runs until it returns.
+7. **No per-call server deadline.** `dispatch` has no server-side deadline; a
+   handler that ignores its `CancelToken` runs until it returns.
 8. **Per-connection config clone.** `serve_connection` receives
    `self.config.clone()` and rebuilds `TlsIdentity::server_tls()` per
    connection; `SidecarService::new` clones the token and principal per
@@ -136,30 +135,26 @@ project decisions and findings below.
    with the default (large) connected cap: `idle_timeout` still does not close
    a connected session.
 7. **Per-call server deadline.** `ServerConfig::call_timeout` (default
-   `DEFAULT_CALL_TIMEOUT = 300 s`; `Duration::ZERO` disables it) bounds one
-   call. The server also honors an incoming `grpc-timeout` metadata value
-   (`<digits><unit>`, unit one of `H`, `M`, `S`, `m`, `u`, `n`, at most 8
-   digits; `parse_grpc_timeout` returns `None` for an invalid value). The
-   effective deadline is the earlier of `call_timeout` and the incoming
-   `grpc-timeout`. On expiry the server trips the call's `CancelToken` and
-   answers with the normal envelope error reply carrying `HYT00`
+   `DEFAULT_CALL_TIMEOUT = 300 s`; `Duration::ZERO` disables it) is the only
+   source of the server's per-call deadline. The server does not derive its
+   deadline from the incoming `grpc-timeout` metadata and does not arm its
+   deadline earlier than that header: the host attaches `grpc-timeout` on every
+   deadline-bearing call from the ODBC attributes (`SQL_ATTR_CONNECTION_TIMEOUT`,
+   `SQL_ATTR_QUERY_TIMEOUT`, `SQL_ATTR_LOGIN_TIMEOUT`, `TransportMaxCallMs`),
+   enforces its own local deadline slightly earlier, and maps the outcome by
+   call type. A server envelope `HYT00` firing before the host's local deadline
+   would preempt reference-required `HYT01` outcomes (and the `08S01`/sidecar
+   reap path) and break existing host tests, and the server cannot tell which
+   ODBC attribute produced the header. Tonic's existing `GrpcTimeout` layer
+   continues to enforce the incoming header unchanged. On expiry of
+   `call_timeout`, the server trips the call's `CancelToken` and answers with
+   the normal envelope error reply carrying `HYT00`
    (`error_response(request_id, shape, "HYT00", ...)`), not a gRPC
    `DeadlineExceeded` status (the host's `map_status` treats unknown statuses
-   as fatal protocol errors; `sdk/` is out of scope). Tonic's `Server` applies
-   its own `GrpcTimeout` layer outside user layers and enforces the incoming
-   `grpc-timeout` header itself, returning a gRPC `Cancelled` ("Timeout
-   expired") status if it fires before the server's reply is ready; user
-   `Server::layer` layers sit inside it and cannot strip the header. To deliver
-   the envelope `HYT00` reply when the incoming `grpc-timeout` is the earlier
-   bound, the server's own deadline must fire before tonic's layer (for
-   example, arm the server deadline slightly earlier than the incoming header,
-   since `GrpcTimeout` polls the inner response first). The host maps
-   `Cancelled` to a non-fatal per-request abort (`IpcError::Aborted`), so a
-   `Cancelled` status is not a protocol error, but the `HYT00` envelope reply
-   is the required outcome for both bounds. The slot guard stays in
+   as fatal protocol errors; `sdk/` is out of scope). The slot guard stays in
    the `spawn_blocking` closure, so the data slot stays busy until the handler
    really returns; a second data request gets `HY010` until then. A zero
-   `call_timeout` with no `grpc-timeout` leaves the call unbounded.
+   `call_timeout` leaves the call unbounded.
 8. **TLS and config sharing.** `BoundServer` and `serve_connection` share
    `Arc<ServerConfig>` (and `Arc<AuthToken>` / TLS material) instead of
    `config.clone()` per connection; the TLS configuration is built once and
@@ -174,10 +169,6 @@ bounded.
 
 Server unit — `cargo test -p flex-odbc-server`:
 
-- `parse_grpc_timeout`: `parse_grpc_timeout_accepts_the_grpc_units` — `1H`,
-  `2M`, `3S`, `100m`, `500u`, `1000n`, and 8-digit `99999999S` parse; empty,
-  missing unit, unknown unit, negative, fractional, 9-digit, and padded values
-  return `None`; no wait.
 - `dispatch`/envelope: `unsupported_protocol_version_is_rejected_before_dispatch`
   — v0 and v2 return `FailedPrecondition` with `unsupported protocol_version`
   and `calls == 0`; v1 dispatches; each call is bounded by `WAIT` (2 s).
@@ -234,12 +225,6 @@ Server unit — `cargo test -p flex-odbc-server`:
   call answers `HY010` while the handler is still gated, and a later call
   succeeds after release; the gate is released before any assertion.
 - `dispatch`/server deadline:
-  `incoming_grpc_timeout_metadata_bounds_the_call` — with a 10 s
-  `call_timeout`, a gated call carrying `grpc-timeout: 100m` answers `HYT00`
-  within 800 ms (the server's deadline must beat tonic's `GrpcTimeout` layer,
-  which would otherwise return `Cancelled`); the gate is released before any
-  assertion.
-- `dispatch`/server deadline:
   `server_call_deadline_wins_over_a_longer_grpc_timeout` — with a 100 ms
   `call_timeout`, a gated call carrying `grpc-timeout: 10S` answers `HYT00`
   within 800 ms; the gate is released before any assertion.
@@ -274,8 +259,6 @@ SDK conformance — `test-harness/tests/server_bounds.rs`:
 
 | Call | Return | SQLSTATE | Handle | Match |
 | --- | --- | --- | --- | --- |
-| `parse_grpc_timeout` valid units | `Some(Duration)` | n/a | n/a | n/a |
-| `parse_grpc_timeout` invalid values | `None` | n/a | n/a | n/a |
 | server v0/v2 envelope | `FailedPrecondition`, `unsupported protocol_version` | n/a | n/a | n/a |
 | server v1 envelope | dispatched | n/a | n/a | n/a |
 | server repeated hello | `FailedPrecondition`, handler not called | n/a | n/a | n/a |
@@ -290,8 +273,7 @@ SDK conformance — `test-harness/tests/server_bounds.rs`:
 | server connected session with activity | stays live at the cap, reaped after the next cap | n/a | n/a | n/a |
 | server connected session with an in-flight call | stays live past 3x the cap | n/a | n/a | n/a |
 | server call past `call_timeout` | envelope error reply | `HYT00` | n/a | n/a |
-| server call past incoming `grpc-timeout` | envelope error reply (server deadline must beat tonic's `GrpcTimeout` layer) | `HYT00` | n/a | n/a |
-| server call past the earlier of the two | envelope error reply | `HYT00` | n/a | n/a |
+| server call past `call_timeout` with a longer incoming `grpc-timeout` | envelope error reply | `HYT00` | n/a | n/a |
 | server call with `call_timeout = 0` | stays pending, then succeeds | none | n/a | n/a |
 | server second data call while the timed-out handler runs | envelope error reply | `HY010` | n/a | n/a |
 | SDK concurrent hello burst | `FailedPrecondition` under 500 ms | n/a | n/a | n/a |
@@ -305,8 +287,7 @@ SDK conformance — `test-harness/tests/server_bounds.rs`:
 - `DriverApi` methods needed: none. No `ScenarioDefinition` is added, so no
   P/Invoke wrapper or `ScenarioContext` change is needed.
 - Replay test location and scenario filter: server unit tests in
-  `crates/flex-odbc-server/src/tests.rs` (and `service.rs` for the
-  `parse_grpc_timeout` seam); SDK conformance in
+  `crates/flex-odbc-server/src/tests.rs`; SDK conformance in
   `test-harness/tests/server_bounds.rs`. No scenario filter.
   `REQUIRED_SCENARIOS`, the golden `replayable_scenarios_are_the_expected_set`,
   and the `PENDING_REPLAY` table are unchanged. The SQL Server baseline tool is
@@ -317,8 +298,6 @@ SDK conformance — `test-harness/tests/server_bounds.rs`:
   `SQLGetDiagRec` SQLSTATEs, and the mock report. `step_matches` is not used.
 - Outcome for every scenario: no scenario is a baseline case. Every scenario is
   a host/server test whose replay class is `replay: n/a`, `portability: n/a`.
-  - RED before implementation, by seam: `parse_grpc_timeout_accepts_the_grpc_units`
-    calls the `unimplemented!()` `parse_grpc_timeout` seam.
   - RED before implementation, by behavior:
     `unsupported_protocol_version_is_rejected_before_dispatch` (the handler
     runs), `repeated_hello_on_the_same_channel_is_rejected` (the second hello
@@ -333,7 +312,7 @@ SDK conformance — `test-harness/tests/server_bounds.rs`:
     `connected_session_is_reaped_after_the_connected_idle_timeout`,
     `connected_session_activity_resets_the_connected_idle_timer`, and
     `connected_session_is_not_reaped_while_a_call_is_in_flight` (a connected
-    session is never reaped), the three server-deadline tests that expect
+    session is never reaped), the two server-deadline tests that expect
     `HYT00` (no server deadline; the gated call blocks), and the three SDK
     conformance tests (no hello gate, no connected reaper, no server deadline).
   - GREEN before implementation, regression pins (no behavior change in this
@@ -370,9 +349,6 @@ final shape; if a name changes, the test changes with it.
   `connected_idle_timeout: Duration`
   (`DEFAULT_CONNECTED_IDLE_TIMEOUT = 3600 s`), and
   `call_timeout: Duration` (`DEFAULT_CALL_TIMEOUT = 300 s`).
-- `parse_grpc_timeout(value: &str) -> Option<Duration>` in
-  `crates/flex-odbc-server/src/service.rs` — the gRPC timeout parser; the
-  fixture commit carries an `unimplemented!()` body with `#[allow(dead_code)]`.
 - `BoundServer::live_connections()` — already exists; its meaning changes to
   live authenticated sessions (created after `authorize`, decremented on
   cleanup).
@@ -404,15 +380,26 @@ final shape; if a name changes, the test changes with it.
   `DeadlineExceeded` status. The host's `map_status` treats unknown statuses as
   fatal protocol errors and `sdk/` is out of scope; the envelope reply is
   mapped by the host to the statement/connection as usual.
-- Tonic 0.14.11's `Server` wraps the service in its own `GrpcTimeout` layer
-  outside user `Server::layer` layers and enforces an incoming `grpc-timeout`
-  header even when no server timeout is configured, returning a gRPC
-  `Cancelled` ("Timeout expired") status on expiry. The coder cannot disable
-  that layer; to satisfy the `HYT00` envelope reply for an incoming
-  `grpc-timeout` shorter than `call_timeout`, the server's own deadline must
-  fire before tonic's layer (for example, arm it slightly earlier than the
-  incoming header). The host maps `Cancelled` to a non-fatal per-request abort
-  (`IpcError::Aborted`), so a `Cancelled` status is not a protocol error.
+- **Incoming `grpc-timeout` is not a server deadline (architect decision,
+  option (a)).** The host attaches `grpc-timeout` on every deadline-bearing
+  call from ODBC attributes (`SQL_ATTR_CONNECTION_TIMEOUT`,
+  `SQL_ATTR_QUERY_TIMEOUT`, `SQL_ATTR_LOGIN_TIMEOUT`, `TransportMaxCallMs`),
+  enforces its own local deadline slightly earlier, and maps the outcome by
+  call type. A server envelope `HYT00` firing before the host's local deadline
+  would preempt reference-required `HYT01` outcomes (the
+  `ipc_deadline.rs` and `teardown_deadline.rs` connection-timeout tests), the
+  `08S01` sidecar-reap path (`oauth_flows.rs`), and the transport-backstop
+  `HYT00` diagnostic (`transport_runtime.rs`), and the server cannot tell which
+  ODBC attribute produced the header. Therefore the server's per-call deadline
+  comes only from `ServerConfig::call_timeout`; it does not parse or honor the
+  incoming header and does not arm earlier than it. Tonic's existing
+  `GrpcTimeout` layer continues to enforce the incoming header unchanged, and
+  the host's earlier local deadline keeps all host timeout mappings unchanged.
+  The `parse_grpc_timeout_accepts_the_grpc_units` and
+  `incoming_grpc_timeout_metadata_bounds_the_call` scenarios were removed in
+  this fixture revision; `server_call_deadline_wins_over_a_longer_grpc_timeout`
+  remains to prove the server's own `call_timeout` beats a longer incoming
+  header.
 - `ResourceExhausted` from the connection cap is a per-request server failure
   in the host's `map_status` (non-fatal); no host change is needed. The
   conformance tests do not drive the host through the cap (the in-process
