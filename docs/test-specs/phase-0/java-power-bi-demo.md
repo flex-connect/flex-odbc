@@ -24,7 +24,7 @@ root, and expands no `{cert}`/`{key}`/`{token}`.
 
 Must not change: `sdk/`, `proto/`, `samples/java-sample/` source or tests,
 `test-data/` (including `test-data/expected/`), `test-harness/`,
-`tools/sqlserver-baseline/`, `scripts/`, `.claude/`, or `target/queue/`.
+`tools/sqlserver-baseline/`, `scripts/`, `.claude/`, or `.local/queue/`.
 The guide is documentation of existing behavior; it does not add a capability
 to the sample.
 

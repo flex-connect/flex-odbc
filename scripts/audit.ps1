@@ -30,13 +30,13 @@ for source and never builds or tests; accepted findings follow the same
 queued as a measurement task rather than a fix.
 `performance` writes `docs/performance/agreed-findings.md` with `P` IDs. It is
 read-only for tracked files except the cumulative ledger; the only other writes
-are report-only benchmark artifacts under `target/perf/`. Accepted bounded code
+are report-only benchmark artifacts under `.local/perf/`. Accepted bounded code
 findings are queued with their measurement contract; tooling-only, baseline,
 protocol/ADR, and `.claude/` findings are not queued.
 
 .PARAMETER Queue
 The default: accepted code findings are added with
-`scripts/queue-control.ps1 -AddTask` under `target/audit-queue/`. Kept for
+`scripts/queue-control.ps1 -AddTask` under `.local/audit-queue/`. Kept for
 explicitness; `-NoQueue` suppresses it. Disputed findings are never queued.
 
 .PARAMETER NoQueue
@@ -107,13 +107,13 @@ $base = ($base | Select-Object -First 1).Trim()
 $queueLine = if ($auditKind -eq 'workflow') {
     'This audit is read-only: do not change source, tests, specs, baselines, configuration, or queue state, and do not add tasks to the queue. Each accepted finding maps to one reviewable PR the operator opens later.'
 } elseif ($auditKind -eq 'memory') {
-    'Add accepted code findings with a code-path or existing-instrumentation proof to the local queue with scripts/queue-control.ps1 -AddTask, under target/audit-queue/. Queue each needs-measurement entry as a task that runs its exact command and threshold; never queue a fix for an unproven finding, and never queue a disputed finding. If the process is denied that command, print the JSON and command instead of failing.'
+    'Add accepted code findings with a code-path or existing-instrumentation proof to the local queue with scripts/queue-control.ps1 -AddTask, under .local/audit-queue/. Queue each needs-measurement entry as a task that runs its exact command and threshold; never queue a fix for an unproven finding, and never queue a disputed finding. If the process is denied that command, print the JSON and command instead of failing.'
 } elseif ($auditKind -eq 'performance' -and $auditQueue) {
     'Queue only an accepted bounded code finding whose task goal carries the before number, the machine tag, and the exact after command. Never queue a disputed finding, a baseline refresh, a protocol/ADR change, a tooling-only change, or a finding that touches .claude/. If the process is denied that command, print the JSON and command instead of failing.'
 } elseif ($auditQueue) {
-    'Add accepted code findings to the local queue with scripts/queue-control.ps1 -AddTask, under target/audit-queue/. Never queue a disputed finding. If the process is denied that command, print the JSON and command instead of failing.'
+    'Add accepted code findings to the local queue with scripts/queue-control.ps1 -AddTask, under .local/audit-queue/. Never queue a disputed finding. If the process is denied that command, print the JSON and command instead of failing.'
 } else {
-    'Do not modify target/queue/tasks.json. Print the ready-to-run -AddTask commands and task JSON for accepted code findings instead.'
+    'Do not modify .local/queue/tasks.json. Print the ready-to-run -AddTask commands and task JSON for accepted code findings instead.'
 }
 
 $brief = @"
@@ -141,8 +141,8 @@ if ($preStatus.Count -gt 0) {
     throw "the working tree is dirty; run the audit from a clean worktree or commit/stash first"
 }
 
-$historyDir = Join-Path $script:RepoRoot 'target\audit\history'
-$logDir = Join-Path $script:RepoRoot 'target\audit\logs'
+$historyDir = Join-Path $script:RepoRoot '.local\audit\history'
+$logDir = Join-Path $script:RepoRoot '.local\audit\logs'
 New-Item -ItemType Directory -Force -Path $historyDir, $logDir | Out-Null
 $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
 $script:LogPath = Join-Path $logDir ("{0}-{1}.log" -f $auditKind, $stamp)

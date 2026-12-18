@@ -27,7 +27,7 @@ Lane numbers to start: 1, 2, or both. Defaults to both.
 
 .PARAMETER QueuePath
 Absolute path to the shared queue file. Defaults to the primary checkout's
-`target\queue\tasks.json`. Every lane and every `-Checkpoint` must see the
+`.local\queue\tasks.json`. Every lane and every `-Checkpoint` must see the
 same absolute path, so a relative path is rejected.
 
 .PARAMETER WindowsTerminal
@@ -205,7 +205,7 @@ function Invoke-StartLanesSelfTests {
 
         $message = ''
         try {
-            New-LanePlan -Lanes @(1) -QueuePath 'target\queue\tasks.json' -QueuePathSupplied $true -Primary $primary | Out-Null
+            New-LanePlan -Lanes @(1) -QueuePath '.local\queue\tasks.json' -QueuePathSupplied $true -Primary $primary | Out-Null
         } catch {
             $message = $_.Exception.Message
         }
@@ -284,7 +284,7 @@ if (-not $Force -and $env:CLAUDECODE) {
 $primary = Get-PrimaryCheckout
 $supplied = $PSBoundParameters.ContainsKey('QueuePath')
 if (-not $supplied) {
-    $QueuePath = Join-Path $primary 'target\queue\tasks.json'
+    $QueuePath = Join-Path $primary '.local\queue\tasks.json'
 }
 $plans = @(New-LanePlan -Lanes $Lane -QueuePath $QueuePath -QueuePathSupplied $supplied -Primary $primary -WindowsTerminal:$WindowsTerminal)
 

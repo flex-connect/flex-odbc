@@ -9,7 +9,7 @@
 #   .\scripts\replay-scenarios.ps1 -Manifest .\test-data\power-bi\scenarios.json
 #
 # Builds the simulator and the mock once, writes one log per scenario under
-# target\client-simulator\, and exits non-zero if any replay fails. Each replay
+# .local\client-simulator\, and exits non-zero if any replay fails. Each replay
 # runs with --summary --strict, so a DIFF fails the scenario as well.
 [CmdletBinding()]
 param(
@@ -23,7 +23,7 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Simulator = Join-Path $RepoRoot 'target\debug\client-simulator.exe'
 $Sidecar = Join-Path $RepoRoot 'target\debug\flex-odbc-mock-sidecar.exe'
-$LogDirectory = Join-Path $RepoRoot 'target\client-simulator'
+$LogDirectory = Join-Path $RepoRoot '.local\client-simulator'
 
 function Fail([string]$Message) {
     Write-Host "FAIL: $Message" -ForegroundColor Red

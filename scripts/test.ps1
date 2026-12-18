@@ -131,7 +131,7 @@ function Invoke-ParallelJobs {
     if ($Throttle -lt 1) { $Throttle = 1 }
     if (-not $LogRoot) {
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-        $LogRoot = Join-Path $RepoRoot "target\test-fast-logs\$stamp"
+        $LogRoot = Join-Path $RepoRoot ".local\test-fast-logs\$stamp"
     }
     New-Item -ItemType Directory -Force -Path $LogRoot | Out-Null
 

@@ -237,7 +237,7 @@ sets `finished_at`, and appends a `done` progress event.
 - Triage is on by default (`-NoTriageOnBlock` opts out). Each read-only verdict
   appends a `triage` event (`triage-invalid` when the child times out or
   returns no parseable verdict); the stdout and detail are also appended to
-  that task's attempt log (`target/queue/logs/<task>-attempt*.log`), or to
+  that task's attempt log (`.local/queue/logs/<task>-attempt*.log`), or to
   `<task>-triage.log` in the same directory when no attempt log exists. See
   `docs/queue-lanes.md`.
 - When an attempt ends, the runner prints exactly one summary line after the
@@ -282,7 +282,7 @@ history. It does not use the network or `gh`:
 ```powershell
 .\scripts\queue-runner.ps1 -Progress
 .\scripts\queue-runner.ps1 -Progress -QueueNumber 1
-.\scripts\queue-runner.ps1 -Progress -QueuePath 'C:\src\flex-odbc\target\queue\tasks.json'
+.\scripts\queue-runner.ps1 -Progress -QueuePath 'C:\src\flex-odbc\.local\queue\tasks.json'
 ```
 
 For each task it prints status/stage, the PR, `samples=yes|no|unknown`, every
@@ -326,7 +326,7 @@ queue now holds 109 task records, 101 of them merged; the same 20 events are
 18.3% of the 109 records (19.8% of the merged deliveries). The analysis below
 classifies every one of them and states whether its category can still occur on
 the current workflow. The counts are from the local queue
-(`target/queue/tasks.json`); the attempt logs name the delivery, and the fixing
+(`.local/queue/tasks.json`); the attempt logs name the delivery, and the fixing
 commit is verified in local git history.
 
 | Task | PR | UTC time | Detail | Classification | Cause and fix |

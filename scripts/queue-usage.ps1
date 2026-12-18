@@ -3,7 +3,7 @@
 Summarize the model usage the queue runner logs for each attempt.
 
 .DESCRIPTION
-Reads the attempt logs under target\queue\logs, takes the usage-total line
+Reads the attempt logs under .local\queue\logs, takes the usage-total line
 from each attempt (or sums its per-invocation usage lines when the attempt
 ended before the total), joins the task's lane from tasks.json, and prints one
 row per task. Token counts are the provider's; cli_cost_usd is the CLI's own
@@ -18,7 +18,7 @@ The queue file used to join a task to its lane. A missing file leaves the lane
 blank; the usage rows still print.
 
 .PARAMETER LogDirectory
-The attempt log directory (default target\queue\logs).
+The attempt log directory (default .local\queue\logs).
 
 .PARAMETER Days
 Only logs written in the last N days (default 30; 0 reads every log).
@@ -42,8 +42,8 @@ Run the parser self-tests and exit.
 .\scripts\queue-usage.ps1 -Lane 2 -Json | ConvertFrom-Json
 #>
 param(
-    [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\queue\tasks.json'),
-    [string]$LogDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\queue\logs'),
+    [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) '.local\queue\tasks.json'),
+    [string]$LogDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) '.local\queue\logs'),
     [int]$Days = 30,
     [string]$Task = '',
     [ValidateSet(0, 1, 2)][int]$Lane = 0,

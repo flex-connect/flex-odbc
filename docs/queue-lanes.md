@@ -115,7 +115,7 @@ There are three ways to ask for that:
 
   ```powershell
   .\scripts\queue-runner.ps1 -QueueNumber 1 -StopAfterCurrent
-  # requested lane 1 to stop after its current task: ...\target\queue\lane1.stop
+  # requested lane 1 to stop after its current task: ...\.local\queue\lane1.stop
   ```
 
   The two switches are the same request. Use `-Once` for a bounded run you
@@ -124,7 +124,7 @@ There are three ways to ask for that:
   file, where `<N>` is the lane number:
 
   ```powershell
-  New-Item -ItemType File -Path 'C:\src\flex-odbc\target\queue\lane1.stop'
+  New-Item -ItemType File -Path 'C:\src\flex-odbc\.local\queue\lane1.stop'
   ```
 
   The loop checks the file on every iteration, including while idle, prints
@@ -159,10 +159,10 @@ Start them with `scripts/start-lanes.ps1` (see
 
 ```powershell
 # runs in .worktrees\lane1, creating it on first use
-.\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath 'C:\src\flex-odbc\target\queue\tasks.json'
+.\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath 'C:\src\flex-odbc\.local\queue\tasks.json'
 
 # runs in .worktrees\lane2, creating it on first use
-.\scripts\queue-runner.ps1 -QueueNumber 2 -QueuePath 'C:\src\flex-odbc\target\queue\tasks.json'
+.\scripts\queue-runner.ps1 -QueueNumber 2 -QueuePath 'C:\src\flex-odbc\.local\queue\tasks.json'
 ```
 
 The lane worktree is seeded with the primary checkout's
@@ -202,7 +202,7 @@ primary checkout:
 
 - `-Lane 1`, `-Lane 2`, or both (the default).
 - `-QueuePath` defaults to the primary checkout's
-  `target\queue\tasks.json` and must be absolute. Every window receives it,
+  `.local\queue\tasks.json` and must be absolute. Every window receives it,
   so both lanes and every `scripts/queue-control.ps1` write share one queue.
   The file must already exist; run `scripts/queue-proposer.ps1` and apply its
   proposal with `scripts/queue-control.ps1 -ApplyProposal`, or use
@@ -335,15 +335,15 @@ for `-SetLane`.
 # 5-sqlgetcursornamew: queue 1 (absent) -> 2
 
 # Add one task record; creates the default queue skeleton when none exists.
-.\scripts\queue-control.ps1 -AddTask .\target\queue\new-task.json
+.\scripts\queue-control.ps1 -AddTask .\.local\queue\new-task.json
 
 # Locked checkpoint used by the architect; prints a one-line summary.
 .\scripts\queue-control.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned task-coder at stage fixture_committed'
 # 5-sqlgetcursornamew - claimed - stage fixture_committed - claimed_at 2026-12-06T...
 
 # Apply an ordered proposal; -AddsOnly refuses anything but add operations.
-.\scripts\queue-control.ps1 -ApplyProposal .\target\queue\proposals\20261212-101500.json
-.\scripts\queue-control.ps1 -ApplyProposal .\target\queue\proposals\20261212-101500.json -AddsOnly
+.\scripts\queue-control.ps1 -ApplyProposal .\.local\queue\proposals\20261212-101500.json
+.\scripts\queue-control.ps1 -ApplyProposal .\.local\queue\proposals\20261212-101500.json -AddsOnly
 
 # Deterministic self-tests (no live queue, network, gh, or claude).
 .\scripts\queue-control.ps1 -SelfTest
@@ -408,7 +408,7 @@ agent prints no fenced JSON, the run fails with an error naming the log.
 .\scripts\queue-proposer.ps1
 
 # Apply it under one queue lock.
-.\scripts\queue-control.ps1 -ApplyProposal (Get-ChildItem .\target\queue\proposals\*.json |
+.\scripts\queue-control.ps1 -ApplyProposal (Get-ChildItem .\.local\queue\proposals\*.json |
     Sort-Object Name | Select-Object -Last 1).FullName
 
 # Adds-only mode: propose add operations only for an idle lane.
@@ -507,7 +507,7 @@ Safety rules:
 
 The agent prints the proposal JSON as its final answer (one ```json fenced
 block) and the wrapper writes it to one JSON file under
-`target/queue/proposals/`:
+`.local/queue/proposals/`:
 
 ```json
 {"version":1,"created_at":"2026-12-12T10:15:00Z","mode":"full",
@@ -786,7 +786,7 @@ denies `git push`, mutating `gh pr` commands (`create`, `merge`, `comment`,
 `ready`), branch rewrites (`reset`, `checkout -B`, `branch -f`), worktree
 changes, and `queue-control`/`queue-runner` calls, so the child cannot push,
 open/merge a PR, or mutate the queue even if it ignores the
-brief. It may not hand-edit `target/queue/tasks.json`, kill processes, or write
+brief. It may not hand-edit `.local/queue/tasks.json`, kill processes, or write
 under `.claude/`. It may not change specs, baselines, protocol definitions, or
 the CodeQL dismissal policy. Direct architect/triage repair is limited to
 `scripts/`, `docs/`, and configuration: a fix under `sdk/`, `proto/`,
@@ -958,7 +958,7 @@ Every verdict and triage stdout is appended to the task's attempt log, or to
 
 ## Locking contract
 
-`target/queue/tasks.json` is one file shared by both lane runners and every
+`.local/queue/tasks.json` is one file shared by both lane runners and every
 operator or architect write through `scripts/queue-control.ps1`. Every
 read-modify-write takes
 `Enter-QueueLock`, an exclusive lock file (`tasks.json.lock`) beside the

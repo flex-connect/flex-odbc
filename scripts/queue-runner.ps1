@@ -16,7 +16,8 @@ pending task from the other lane when the task's declared `touches` are
 disjoint from every other unfinished task there. Lane N always runs in its own
 linked worktree, `.worktrees\lane<N>`, created detached at `origin/main` when
 missing; the primary checkout is never used for lane work. Both lanes take the
-same absolute `-QueuePath`, because each worktree has its own `target/`. Every
+same absolute `-QueuePath`, because the default resolves under the checkout the
+script is run from. Every
 queue read-modify-write the runner performs takes `Enter-QueueLock`, so the
 lanes and the architect's `scripts/queue-control.ps1 -Checkpoint` calls cannot
 lose an update. A run with nothing runnable sleeps 10 seconds and re-reads the
@@ -29,10 +30,12 @@ stops cleanly with a lane-scoped `lane<N>.stop` sentinel beside the queue file
 Ctrl+C: it finishes the in-flight task and its delivery before exiting. See
 docs/queue-lanes.md.
 
-The queue lives under `target/queue/` because the harness guards `.claude/`
-against writes. A task is killed at `task_timeout_minutes`; a stage that makes
-no queue checkpoint for `stage_timeout_minutes` is killed earlier. Each attempt
-writes a log under `target/queue/logs/`.
+The queue lives under `.local/queue/` at the repository root: git-ignored,
+outside `target/` so `cargo clean` leaves it alone, and not under `.claude/`,
+which the harness guards against writes. A task is killed at
+`task_timeout_minutes`; a stage that makes no queue checkpoint for
+`stage_timeout_minutes` is killed earlier. Each attempt writes a log under
+`.local/queue/logs/`.
 
 Progress is published through each task's optional `progress` array: the
 architect appends an event after every stage transition through
@@ -83,12 +86,12 @@ shared helper.
 
 Pass the same absolute `-QueuePath` from every lane worktree. It selects the
 shared queue file, its `tasks.json.lock`, and its `logs/` directory; a relative
-path would resolve inside each worktree's own `target/`. The runner may be
+path would resolve inside each worktree's own checkout. The runner may be
 launched from either checkout (lane N is resolved from the primary checkout via
 `git rev-parse --git-common-dir`), but an omitted `-QueuePath` defaults to the
 queue beside the script, which in a lane worktree is that worktree's own
-`target/`. Always pass the absolute primary-checkout path so both lanes and
-every `scripts/queue-control.ps1` write see one queue.
+`.local/queue/`. Always pass the absolute primary-checkout path so both lanes
+and every `scripts/queue-control.ps1` write see one queue.
 
 Start the lanes with `scripts/start-lanes.ps1`, the supported method: one
 standalone `pwsh` or Windows Terminal window per lane from the primary
@@ -273,7 +276,7 @@ it to the task architect.
 #>
 [CmdletBinding()]
 param(
-    [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\queue\tasks.json'),
+    [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) '.local\queue\tasks.json'),
     [string]$ClaudePath = '',
     [int]$QueueNumber = 0,
     [switch]$SelfTestCheckWait,
@@ -334,7 +337,7 @@ $script:RunnerScriptHash = (Get-FileHash -LiteralPath $script:RunnerScriptPath -
 # Resolve against the caller's PowerShell location, not the process working
 # directory (where the shell was started), so a relative -QueuePath works.
 # .NET's GetFullPath uses the process CWD and would resolve
-# '.\target\queue\tasks.json' outside the repository.
+# '.\.local\queue\tasks.json' outside the repository.
 $QueuePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($QueuePath)
 $script:QueueNumberSet = $PSBoundParameters.ContainsKey('QueueNumber')
 
@@ -8089,7 +8092,7 @@ function Invoke-TriageSelfTests {
     # An escalation settles the record as blocked; it must not stop the lane.
     $savedQueuePath = $script:QueuePath
     $savedLogPath = $script:LogPath
-    $selftestDir = Join-Path $script:RepoRoot ('target\selftest-escalate-' + [guid]::NewGuid().ToString('N'))
+    $selftestDir = Join-Path $script:RepoRoot ('.local\selftest-escalate-' + [guid]::NewGuid().ToString('N'))
     try {
         New-Item -ItemType Directory -Force -Path $selftestDir | Out-Null
         $script:QueuePath = Join-Path $selftestDir 'tasks.json'
@@ -8122,7 +8125,7 @@ function Invoke-TriageSelfTests {
     # one architect-repair event and no trailing triage event. Each case uses a
     # throwaway queue so the real locked write path is exercised.
     function Invoke-RepairTriageCase($Fields, $VerdictFields, $QueueExtras = $null) {
-        $dir = Join-Path $script:RepoRoot ('target\selftest-repair-' + [guid]::NewGuid().ToString('N'))
+        $dir = Join-Path $script:RepoRoot ('.local\selftest-repair-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $queuePath = Join-Path $dir 'tasks.json'
         $queueObject = @{ updated_at = (Get-UtcNow); tasks = @([pscustomobject]$Fields) }
@@ -8224,7 +8227,7 @@ function Invoke-TriageSelfTests {
 
     # --- triage-tooling-routing --------------------------------------------
     function Invoke-ToolingTriageCase($Fields, $VerdictFields) {
-        $dir = Join-Path $script:RepoRoot ('target\selftest-tooling-' + [guid]::NewGuid().ToString('N'))
+        $dir = Join-Path $script:RepoRoot ('.local\selftest-tooling-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $queuePath = Join-Path $dir 'tasks.json'
         @{ updated_at = (Get-UtcNow); tasks = @([pscustomobject]$Fields) } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath -Encoding utf8
@@ -8364,8 +8367,8 @@ Done.
     $savedQueuePath = $script:QueuePath
     $savedLogPath = $script:LogPath
     try {
-        $script:QueuePath = Join-Path $script:RepoRoot ('target\selftest-triage-{0}\tasks.json' -f [guid]::NewGuid().ToString('N'))
-        $script:LogPath = Join-Path $script:RepoRoot 'target\other-task-attempt1.log'
+        $script:QueuePath = Join-Path $script:RepoRoot ('.local\selftest-triage-{0}\tasks.json' -f [guid]::NewGuid().ToString('N'))
+        $script:LogPath = Join-Path $script:RepoRoot '.local\other-task-attempt1.log'
         $triagePath = Get-TriageLogPath 'task-x'
         Assert-TrTrue ($triagePath -like '*\logs\task-x-triage.log') 'triage-log-path' 'no attempt log falls back to a task-specific triage log'
         Assert-TrTrue ($triagePath -ne $script:LogPath) 'triage-log-path' 'another task''s attempt log is never used'
@@ -8380,7 +8383,7 @@ Done.
     # A `fix` verdict is accepted only for a real new commit on the task
     # branch, a clean tree, and a green gate; then the task is routed straight
     # to delivery. Exercise the real git verification in a throwaway repo.
-    $fixDir = Join-Path $script:RepoRoot ('target\selftest-triage-fix-' + [guid]::NewGuid().ToString('N'))
+    $fixDir = Join-Path $script:RepoRoot ('.local\selftest-triage-fix-' + [guid]::NewGuid().ToString('N'))
     $savedRepoRoot = $script:RepoRoot
     $savedQueuePath = $script:QueuePath
     $savedLogPath = $script:LogPath
