@@ -84,9 +84,12 @@ impl LaunchMaterial {
     /// Mint a fresh token, self-signed leaf (SAN IP:127.0.0.1), and PKCS#8 key.
     pub(crate) fn mint() -> Result<Self, SidecarError> {
         let mut token_bytes = [0_u8; 32];
-        getrandom::fill(&mut token_bytes).map_err(|error| {
-            launch_material_error(format!("the token could not be minted: {error}"))
-        })?;
+        if let Err(error) = getrandom::fill(&mut token_bytes) {
+            token_bytes.zeroize();
+            return Err(launch_material_error(format!(
+                "the token could not be minted: {error}"
+            )));
+        }
         let token = encode_token(&mut token_bytes);
 
         let mut params = rcgen::CertificateParams::new(Vec::new()).map_err(|error| {

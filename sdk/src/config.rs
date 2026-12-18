@@ -2027,6 +2027,21 @@ mod tests {
         }
 
         #[test]
+        fn launch_path_accepts_a_foreign_read_execute_ace() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let path = temp.path().join("sidecar.exe");
+            std::fs::write(&path, b"").expect("write");
+            assert!(crate::platform::security::set_test_dacl(
+                &path,
+                "D:P(A;;FA;;;OW)(A;;FRFX;;;WD)"
+            ));
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH, &path.display().to_string());
+            let loaded = load(&key).expect("foreign read/execute DACL accepted");
+            assert_eq!(loaded.config.sidecar_launch, Some(path));
+        }
+
+        #[test]
         fn launch_path_refuses_another_principals_write_ace() {
             let temp = tempfile::tempdir().expect("tempdir");
             let path = temp.path().join("sidecar.exe");
@@ -2038,6 +2053,29 @@ mod tests {
             let key = launch_key();
             key.set(REGISTRY_SIDECAR_LAUNCH, &path.display().to_string());
             let error = load(&key).expect_err("another principal's write ACE");
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::InvalidLaunchPath { reason, .. }
+                        if *reason == "the file grants write access to another principal"
+                ),
+                "{error}"
+            );
+            assert_im001(error);
+        }
+
+        #[test]
+        fn launch_path_refuses_a_foreign_object_ace() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let path = temp.path().join("sidecar.exe");
+            std::fs::write(&path, b"").expect("write");
+            assert!(crate::platform::security::set_test_dacl(
+                &path,
+                "D:P(A;;FA;;;OW)(OA;;FA;;;WD)"
+            ));
+            let key = launch_key();
+            key.set(REGISTRY_SIDECAR_LAUNCH, &path.display().to_string());
+            let error = load(&key).expect_err("foreign object write ACE");
             assert!(
                 matches!(
                     &error,

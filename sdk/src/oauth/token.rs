@@ -129,10 +129,12 @@ fn apply_client_auth(
     };
     match config.client_auth {
         ClientAuth::Basic => {
+            let encoded_client_id = Zeroizing::new(form_urlencode_component(client_id));
+            let encoded_secret = Zeroizing::new(form_urlencode_component(secret.expose()));
             let credentials = Zeroizing::new(format!(
                 "{}:{}",
-                form_urlencode_component(client_id),
-                form_urlencode_component(secret.expose())
+                encoded_client_id.as_str(),
+                encoded_secret.as_str()
             ));
             let encoded = Zeroizing::new(STANDARD.encode(credentials.as_bytes()));
             Ok(Some(Secret::new(format!("Basic {}", encoded.as_str()))))

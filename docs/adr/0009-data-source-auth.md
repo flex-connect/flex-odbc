@@ -1111,12 +1111,16 @@ decision 6 and surface `28000` on the operation, not `08001` (see
 - **Launch trust.** Launch mode rejects a non-loopback `--bind` value
   (`InvalidLaunchArgs`/`IM001`, reason only), and the launcher re-checks the
   launch executable's path and DACL immediately before every spawn: write
-  access is accepted only for the current user, Administrators, or Local
-  System (inherited ACEs count; `OWNER RIGHTS` resolves to the owner), and a
-  foreign write ACE or a NULL DACL is `InvalidLaunchPath`/`IM001` before a
-  process is created. The per-child bearer token is 32 CSPRNG bytes encoded as
-  43 unpadded base64url characters, with the entropy buffer zeroized. Details
-  are in ADR 0021 §5 and decision 9.
+  means the write-specific file rights only, so read and execute ACEs are
+  accepted, and write access is accepted only for the current user, the owner
+  when an ACE uses `OWNER RIGHTS` and the owner is the current user,
+  Administrators, or Local System (inherited ACEs count; every access-allowed
+  ACE type, including object and callback ACEs, is checked; deny ACEs are
+  ignored). A foreign write ACE, a NULL DACL, an oversized ACL, an
+  enumeration failure, or an uninterpretable access-allowed ACE type is
+  `InvalidLaunchPath`/`IM001` before a process is created. The per-child
+  bearer token is 32 CSPRNG bytes encoded as 43 unpadded base64url characters,
+  with the entropy buffer zeroized. Details are in ADR 0021 §5 and decision 9.
 - `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` never
   appear in diagnostics, trace output, `Debug`, any recorded or logged HTTP
   body, or the `SQLDriverConnect` `OutConnectionString`.

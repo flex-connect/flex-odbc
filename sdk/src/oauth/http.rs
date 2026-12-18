@@ -232,9 +232,11 @@ pub(crate) fn encode_form(request: &mut FormRequest) -> Zeroizing<String> {
         if index != 0 {
             encoded.push('&');
         }
-        encoded.push_str(&percent_encode(name));
+        let encoded_name = Zeroizing::new(percent_encode(name));
+        encoded.push_str(encoded_name.as_str());
         encoded.push('=');
-        encoded.push_str(&percent_encode(value));
+        let encoded_value = Zeroizing::new(percent_encode(value));
+        encoded.push_str(encoded_value.as_str());
     }
     for (name, value) in &mut request.fields {
         if SECRET_FIELDS.contains(&name.as_str()) {

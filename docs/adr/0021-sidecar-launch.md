@@ -303,8 +303,15 @@ error on a statement.
 - The launch executable is re-checked at every spawn, not only at
   configuration discovery. It must be a regular file the host can open with
   `FILE_SHARE_READ`, and its DACL may grant write only to the current user,
-  Administrators, or Local System; inherited ACEs count and a NULL DACL is
-  refused. A target writable by another principal is `IM001` before any
+  the owner when an ACE uses the `OWNER RIGHTS` SID and the owner is the
+  current user, Administrators, or Local System. Write means the
+  write-specific file rights after `MapGenericMask`; read and execute rights,
+  including `READ_CONTROL` and `SYNCHRONIZE`, are accepted, deny ACEs are
+  ignored, and inherited ACEs count. Every access-allowed ACE type, including
+  object and callback ACEs, is checked, and the walk fails closed (refused as
+  unverifiable) on a NULL DACL, an oversized ACL, a `GetAce` failure before
+  the ACE count, or an access-allowed ACE type whose mask cannot be
+  interpreted. A target writable by another principal is `IM001` before any
   process is created. An Authenticode signature or a hash pin is not part of
   v1; the per-child SPKI pin and token are the authentication.
 - The random port is not a secret and is not a security control. It exists to

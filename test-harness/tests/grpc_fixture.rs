@@ -282,6 +282,47 @@ fn mock_requires_a_token_or_client_ca() {
 }
 
 #[test]
+fn mock_rejects_an_unknown_authz_deny_operation() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let ca = temp.path().join("server.pem");
+    let key = temp.path().join("server-key.pem");
+    let token = temp.path().join("token");
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+            .expect("mint the test certificate");
+    std::fs::write(&ca, cert.pem()).expect("write certificate");
+    std::fs::write(&key, signing_key.serialize_pem()).expect("write key");
+    std::fs::write(&token, "fixture-token\n").expect("write token");
+
+    let output = Command::new(mock())
+        .args([
+            "--tls-cert",
+            ca.to_str().expect("cert path"),
+            "--tls-key",
+            key.to_str().expect("key path"),
+            "--token-file",
+            token.to_str().expect("token path"),
+            "--bind",
+            "127.0.0.1:0",
+        ])
+        .env("MOCK_SIDECAR_AUTHZ_DENY", "not_a_governed_operation")
+        .output()
+        .expect("run the mock");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "an unknown deny name is a usage error: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unknown governed operation")
+            && stderr.contains("not_a_governed_operation"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
 fn mock_honors_the_sqlstate_switches() {
     let env = EnvGuard::new();
     env.set("MOCK_SIDECAR_MODE", "fail");
