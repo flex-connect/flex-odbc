@@ -382,8 +382,8 @@ jobs:
 
   conformance:
     name: Conformance tests
-    needs: [changes, build]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' }}
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -405,17 +405,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Download binaries
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: flex-odbc-binaries
-          path: artifacts
+      # This job tests the workspace source, not the staged SDK folder, so
+      # build the harness binary the parity check runs.
+      - name: Build test-harness
+        run: cargo build -p flex-odbc-test-harness
 
-      - name: Stage downloaded binaries
-        uses: ./.github/actions/stage-binaries
-
-      # This job tests the workspace source; the staged harness binary is what
-      # the parity check runs.
       - name: Unified run parity
         shell: pwsh
         run: .\scripts\harness-parity.ps1
