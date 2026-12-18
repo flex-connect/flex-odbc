@@ -52,8 +52,8 @@ run `.\scripts\gate.ps1`. It skips the Rust gate when the branch diff against
 otherwise runs `cargo fmt --all -- --check`, `cargo clippy --workspace
 --all-targets -- -D warnings`, and `.\scripts\test.ps1 -Parallel`. Pass
 `-Sequential` to run the canonical sequential test gate. That script builds the
-release DLL, the mock, and the samples, runs the suite, the unified golden run,
-and the unified-versus-alias parity guard, and checks the export table. `cargo build
+release DLL, the mock, and the samples, runs the suite and the unified golden
+run, and checks the export table. `cargo build
 --release -p flex-odbc` writes `target\release\flex_odbc.dll`.
 `.\scripts\build-sdk.ps1` builds the DLL and sample sidecar and stages
 `config\setup-schema.json` beside the DLL.
