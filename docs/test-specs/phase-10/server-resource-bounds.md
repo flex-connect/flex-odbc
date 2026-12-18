@@ -257,8 +257,11 @@ SDK conformance — `test-harness/tests/server_bounds.rs`:
 - `dispatch`/connected reaper:
   `connected_session_is_reaped_after_the_connected_idle_timeout` — an
   in-process CSV server with a 200 ms `connected_idle_timeout` reaps an idle
-  connected session (`wait_for_live(0)` bounded by `WAIT`), and the host's next
-  `SQLExecDirect` is `SQL_ERROR`/`08S01` under `WAIT`.
+  connected session (`wait_for_live(0)` bounded by `WAIT`); the host's tonic
+  channel reconnects to the still-running listener, so the next `SQLExecDirect`
+  reaches a fresh lazy session with no connection and is `SQL_ERROR`/`08003`
+  under `WAIT` (never a silent success), and `wait_for_live(1)` confirms the
+  fresh session.
 - `dispatch`/server deadline:
   `server_call_deadline_answers_hyt00_and_keeps_the_slot_busy` — the mock
   sidecar with `MOCK_SIDECAR_CALL_TIMEOUT_MS=300` and `hang-exec-direct`
@@ -292,7 +295,7 @@ SDK conformance — `test-harness/tests/server_bounds.rs`:
 | server call with `call_timeout = 0` | stays pending, then succeeds | none | n/a | n/a |
 | server second data call while the timed-out handler runs | envelope error reply | `HY010` | n/a | n/a |
 | SDK concurrent hello burst | `FailedPrecondition` under 500 ms | n/a | n/a | n/a |
-| SDK connected session past the cap | server `live == 0`; next `SQLExecDirect` `SQL_ERROR` | `08S01` | STMT | n/a |
+| SDK connected session past the cap | server `live == 0`; next `SQLExecDirect` `SQL_ERROR` (fresh lazy session, no connection) | `08003` | STMT | n/a |
 | SDK `SQLExecDirect` past the server deadline | `SQL_ERROR` under 1.5 s | `HYT00` | STMT | n/a |
 | SDK second `SQLExecDirect` while the handler holds | `SQL_ERROR` under 0.6 s | `HY010` | STMT | n/a |
 | SDK `SQLGetInfo` after the hold | `SQL_SUCCESS` | none | DBC | n/a |
@@ -414,6 +417,14 @@ final shape; if a name changes, the test changes with it.
   in the host's `map_status` (non-fatal); no host change is needed. The
   conformance tests do not drive the host through the cap (the in-process
   server tests pin it); the host mapping is existing behavior.
+- After the server reaps a connected session, the host's tonic `Channel`
+  reconnects automatically to the still-running listener. The server creates a
+  fresh lazy session on the next authorized call, and that session's
+  `CsvBackend` has no connection, so the host's next `SQLExecDirect` is
+  `SQL_ERROR`/`08003` ("connection not open"), not `08S01`. The SDK test pins
+  that the reaped session is gone (`wait_for_live(0)`), the next call fails
+  rather than silently succeeding, and a fresh session is created
+  (`wait_for_live(1)`).
 - The stream/concurrency limit test accepts either a queued second call or a
   `ResourceExhausted` refusal, because tonic's `concurrency_limit_per_connection`
   and HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` may queue or refuse; the pinned

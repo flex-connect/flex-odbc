@@ -140,20 +140,6 @@ fn allocate_stmt_driver(driver: &dyn DriverApi, dbc: SQLHANDLE) -> SQLHANDLE {
     stmt
 }
 
-fn exec_query(
-    driver: &dyn DriverApi,
-    stmt: SQLHANDLE,
-    sql: &str,
-) -> flex_odbc_test_harness::SQLRETURN {
-    let mut text = sql.as_bytes().to_vec();
-    text.push(0);
-    driver.exec_direct(
-        stmt,
-        Some(text.as_mut_slice()),
-        SQL_NTS as flex_odbc_test_harness::SQLINTEGER,
-    )
-}
-
 fn free_quietly(
     driver: &dyn DriverApi,
     handle_type: flex_odbc_test_harness::SQLSMALLINT,
@@ -211,8 +197,10 @@ fn concurrent_hello_burst_runs_at_most_one_hello() {
     });
 }
 
-/// A connected session is reaped after the server's hard cap; the host's next
-/// call is `08S01` and does not reconnect.
+/// A connected session is reaped after the server's hard cap. The host's tonic
+/// channel reconnects to the still-running listener, so the next call reaches
+/// a fresh lazy session with no connection and fails `08003` rather than
+/// silently succeeding.
 #[test]
 fn connected_session_is_reaped_after_the_connected_idle_timeout() {
     let pki = Pki::generate();
@@ -267,10 +255,12 @@ fn connected_session_is_reaped_after_the_connected_idle_timeout() {
     expect_sqlstate(
         SQL_HANDLE_STMT,
         stmt,
-        "08S01",
+        "08003",
         "call after the connected session was reaped",
     );
-    assert!(elapsed < WAIT, "the closed channel fails promptly");
+    assert!(elapsed < WAIT, "the call after the reaper fails promptly");
+    // The host reconnected to a fresh lazy session, which has no connection.
+    wait_for_live(&server, 1);
 
     free_quietly(&driver, SQL_HANDLE_STMT, stmt);
     free_quietly(&driver, SQL_HANDLE_DBC, dbc);

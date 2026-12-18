@@ -2377,6 +2377,8 @@ fn run_concurrency_limit_case(pki: &TestPki, cfg: ServerConfig) {
             call_bounded(&mut client, hello(1), Some(TOKEN))
                 .await
                 .expect("hello");
+            // Count only the data calls below; hello already reached the handler.
+            metrics.calls.store(0, Ordering::SeqCst);
 
             let (started_tx, started_rx) = std::sync::mpsc::channel();
             gate.watch(started_tx);
@@ -2419,7 +2421,7 @@ fn run_concurrency_limit_case(pki: &TestPki, cfg: ServerConfig) {
                     operation(&response).success,
                     "the queued second call runs after the first completes"
                 );
-                assert_eq!(metrics.calls.load(Ordering::SeqCst), 3);
+                assert_eq!(metrics.calls.load(Ordering::SeqCst), 2);
             }
 
             drop(client);
