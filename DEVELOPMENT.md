@@ -525,12 +525,9 @@ per-worktree.
 The `abi-test` job runs `.\scripts\build-sdk.ps1` and then
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` at the end on a
 GitHub-hosted `windows-latest` runner; the E2E job runs the same script with
-`-ClientSimulator`. The small required `dm-tier` gate job preserves the
-`CI / Driver Manager tier` status-check name, which branch protection requires;
-it fails unless `changes`, `build`, `test`, and `abi_test` all succeed or skip. The default hermetic gate
-stays DM-free: the CLI argument validation and the skip/fail SQLSTATE
-classification are ordinary `cargo test --workspace` cases, and a real connect
-is never attempted there.
+`-ClientSimulator`. The default hermetic gate stays DM-free: the CLI argument
+validation and the skip/fail SQLSTATE classification are ordinary `cargo test
+--workspace` cases, and a real connect is never attempted there.
 
 Unit tests by file: `config.rs` (29), `odbc/convert/` (60),
 `setup_engine/` (133: dsn 32, dialog 24, registry 35, schema 12, provider 6, engine 24),
@@ -808,12 +805,12 @@ against `sha` on `push` to `main`, and sets `docs_only` only when every changed
 path is under `docs/` or ends in `.md`. Paths under `.claude/`, `config/`,
 `scripts/`, and `.github/` always count as code even when they hold markdown;
 an all-zero `before`, a diff that cannot be computed, and any other path also
-count as code. `build`, `test`, `conformance`, the client simulator, ABI,
-sample, and `dm-tier` jobs all skip through a job-level `if:` on that output.
-`test`, `client-simulator`, `abi-test`, and the three sample jobs use
-`if: !cancelled()` so that a failed prerequisite still reports their required
-check instead of leaving it unreported; for the artifact consumers the download
-then fails and the check goes red.
+count as code. `build`, `test`, `conformance`, the client simulator, ABI, and
+sample jobs all skip through a job-level `if:` on that output.
+`test`, `conformance`, `client-simulator`, `abi-test`, and the three sample
+jobs use `if: !cancelled()` so that a failed prerequisite still reports their
+required check instead of leaving it unreported; for the artifact consumers the
+download then fails and the check goes red.
 The
 workflow trigger is never filtered: a skipped job is reported as skipped and
 satisfies branch protection, while a `paths-ignore` trigger would leave the
@@ -969,10 +966,7 @@ DLLs and the config, then
 elevated runner, registers the driver under HKLM and the test DSN as a user
 DSN under HKCU, requires the run to pass, and verifies the cleanup. The E2E job
 runs the same script with `-ClientSimulator` to replay the Power BI fixture
-over the DM. The small required `dm-tier` gate job preserves the
-`CI / Driver Manager tier` status-check name, which branch protection requires,
-and fails unless `changes`, `build`, `test`, and `abi_test` all succeed or
-skip.
+over the DM.
 
 For a non-elevated local lane, run the script once with `-Persist` from an
 elevated shell to write a per-worktree persistent registration: the driver

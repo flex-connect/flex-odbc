@@ -1,9 +1,7 @@
 # 64-bit ODBC Driver Manager tier. scripts/test.ps1 stays hermetic and does not
 # reference this script; CI's `abi-test` job runs it on a GitHub-hosted
 # `windows-latest` runner, and the `e2e` job runs it with -ClientSimulator to
-# replay the Power BI fixture over the Driver Manager. The required `dm-tier`
-# check name is a gate that depends on `changes`, `build`, `test`, and
-# `abi_test` and only preserves the check name.
+# replay the Power BI fixture over the Driver Manager.
 #
 # Default: run the harness DM lifecycle and query coverage through odbc32.dll
 # (cargo builds the harness when it is stale) against the DLLs staged by

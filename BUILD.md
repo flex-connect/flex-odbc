@@ -119,10 +119,8 @@ launch-timeout, launch-args-are-verbatim, launch-value-map, and
 trust-isolation helpers. The default
 build does not register; the Driver Manager steps at the end of CI's `abi` job
 run `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`, which
-provisions the driver itself. The required `dm-tier` check name is a gate that
-depends on `changes`, `build`, `test`, and `abi` and only preserves the check
-name. The registered setup DLL uses the generic DSN dialog described by the
-staged schema.
+provisions the driver itself. The registered setup DLL uses the generic DSN
+dialog described by the staged schema.
 
 The driver resolves its sidecar configuration at `SQLAllocHandle(SQL_HANDLE_ENV)`
 from the resolved registry driver entry, which is the only source:
