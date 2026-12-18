@@ -270,11 +270,16 @@ handshake:
    The request carries the connection id and the raw connection string.
 2. `AuthConfigResponse` reports the accepted `methods`, the `required` family,
    and optional OAuth2 provider metadata. An empty `methods` list means the
-   sidecar has no auth configuration; the host then uses its own inference.
+   sidecar has no auth configuration; for non-OAuth2 families the host then
+   uses its own inference. If OAuth2 is selected, an empty `methods` list or a
+   reply without an `OAuth2Provider` message is `IM001`.
 3. An explicit family the application selected is never switched. The
    `required` field is consulted only when the application supplied no family
    key; `ANONYMOUS` and `OAUTH2` with provider metadata are satisfiable, and a
-   required family with no credential source is `IM001`.
+   required family with no credential source is `IM001`. The OAuth2 family
+   requires both `supports_auth_material` and `supports_auth_config`; a
+   material-only sidecar is `IM001` for any OAuth2 family, even with a literal
+   `OAuth2AccessToken`.
 4. The host sends `ConnectRequest.auth` only when `supports_auth_material` is
    true. When `auth` is present it is authoritative: the sidecar uses it and
    does not parse credential keys from `connection_string`. When it is absent,
@@ -319,9 +324,18 @@ The removed `ApiKeyFile`/`ApiKeyEnv`/`ApiKeyLocation`,
 access/refresh File/Env keys never reach the wire: the host rejects them with
 `IM001` before `auth_config` or `connect`.
 
-**OAuth2 provider metadata.** `AuthConfigResponse.oauth2` (`OAuth2Provider`)
-carries the provider metadata the host uses when the application supplies no
-explicit OAuth2 key:
+**OAuth2 provider metadata.** The sidecar is the admin-configured source of
+truth for OAuth2 provider and client configuration (owner decision 2026-12-17).
+`AuthConfigResponse.oauth2` (`OAuth2Provider`) carries the provider metadata
+the host uses; there is no connection-string/DSN override. Setting any
+sidecar-owned key (`OAuth2Preset`, `OAuth2Flow`, `OAuth2ClientId`,
+`OAuth2ClientAuth`, `OAuth2DiscoveryUrl`, `OAuth2Issuer`,
+`OAuth2AuthorizationEndpoint`, `OAuth2TokenEndpoint`,
+`OAuth2DeviceAuthorizationEndpoint`, `OAuth2Scope`, `OAuth2RedirectUri`,
+`OAuth2HttpTimeoutMs`, `OAuth2InteractiveTimeoutMs`) is `IM001` by presence,
+before inference, `auth_config`, or `connect`. Secrets (`OAuth2ClientSecret`,
+literal `OAuth2AccessToken`/`OAuth2RefreshToken`) and `OAuth2Proxy` stay
+host-side.
 
 | Field | Meaning |
 |---|---|
@@ -330,16 +344,31 @@ explicit OAuth2 key:
 | `token_endpoint` | token endpoint |
 | `default_scope` | full space-delimited scope string; there is no repeated-scopes field |
 | `default_client_id` | public client id, never a secret |
-| `flows` | accepted OAuth2 flows |
-| `discovery_url` | exact OIDC discovery document URL; used instead of the issuer-derived URL |
+| `flows` | accepted OAuth2 flows; every entry must be a known concrete flow (`AUTHORIZATION_CODE`, `CLIENT_CREDENTIALS`, `DEVICE_CODE`), and a non-empty list must contain the effective default flow |
+| `discovery_url` | exact OIDC discovery document URL; wins over `issuer` |
 | `device_authorization_endpoint` | RFC 8628 device authorization endpoint |
 | `token_response_fields` | optional token-response JSON key names (`access_token`, `token_type`, `expires_in`, `refresh_token`, `scope`, each defaulting to the RFC 6749 name) and `expiry_mode` (`relative_seconds` default or `absolute_unix_seconds`) |
+| `default_flow` | `OAuth2Flow`; `UNSPECIFIED` defaults to `AUTHORIZATION_CODE`; `OAUTH2_FLOW_DEVICE_CODE = 3` is the device flow |
+| `client_auth` | `OAuth2ClientAuth`; `UNSPECIFIED` defaults to `BASIC`; `POST` sends the client credentials in the form body |
+| `redirect_uri` | loopback-only for authorization code; empty defaults to `http://127.0.0.1:<ephemeral>/callback`; ignored (not validated) for client_credentials and device_code |
+| `http_timeout_ms` | HTTP request timeout; 0 defaults to 30000 |
+| `interactive_timeout_ms` | interactive consent/device wait timeout; 0 defaults to 300000 |
 
-Fields 7-9 are optional additions; the host reads them only when the sidecar
-advertises `supports_auth_config`, so there is no version bump. The host merges
-as follows: explicit connection-string/DSN keys win; these fields fill only
-absent values; `discovery_url` fills an absent discovery point and wins over
-`issuer`; and no discovery runs when the merged endpoints already satisfy the
+Fields 7-14 and the `OAUTH2_FLOW_DEVICE_CODE`/`OAuth2ClientAuth` enum additions
+are optional, wire-compatible additions; the host reads them only when the
+sidecar advertises `supports_auth_config`, so there is no version bump. The
+host validates every provided provider value fail-closed as `IM001`: unknown
+`default_flow`/`client_auth` enum values, a default flow not in a non-empty
+`flows` list, an unknown or `UNSPECIFIED` `flows` entry, a non-https
+`discovery_url` or endpoint, an invalid `redirect_uri` for authorization code,
+a missing per-flow setting (client id, secret, or required endpoint/discovery),
+and `device_code` with `OAuth2ClientSecret`. A malformed reply enum in
+`methods` or `required` is `HY000`. A literal `OAuth2AccessToken` skips
+discovery and acquisition but every provided provider value is still validated;
+the `device_code` client-secret prohibition still applies.
+
+Discovery uses the provider `discovery_url` when set, else the provider
+`issuer`; no discovery runs when the provider endpoints already satisfy the
 selected flow. The host fetches a `discovery_url` exactly as supplied, and an
 issuer-derived URL otherwise.
 
@@ -348,18 +377,20 @@ response renames a standard field or returns an absolute expiry. The map names
 JSON keys only: the values still come from the IdP response, and the sidecar
 never supplies an access token, refresh token, client secret, or scope value.
 A non-empty name is 1 to 128 UTF-8 bytes and contains no control character;
-the effective names are distinct and none is `error`. An invalid name or an
-unknown expiry mode is `IM001` before any token request. A missing
-`expires_in` keeps an unknown expiry (`expires_at = 0`) and a missing
+the effective names are distinct, none is `error`, and no effective name may
+reuse another slot's reserved RFC 6749 default name (for example
+`access_token="refresh_token"` is `IM001`). An invalid name, a reserved
+cross-name, or an unknown expiry mode is `IM001` before any token request. A
+missing `expires_in` keeps an unknown expiry (`expires_at = 0`) and a missing
 `refresh_token` keeps the fresh/interactive fallback.
 
 A sidecar never supplies a client secret, refresh token, or access token. A
-non-https `discovery_url` is `IM001`; a malformed document, a missing endpoint,
-or a non-https endpoint in the fetched document is `HY000`; a network or TLS
-failure is `08001`; an issuer mismatch is `IM001`. The host
-redacts `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` in
-diagnostics, trace, `Debug`, recorded HTTP bodies, and the `SQLDriverConnect`
-output string (`***`).
+non-https `discovery_url` or provider endpoint is `IM001`; a malformed
+document, a missing endpoint, or a non-https endpoint in the fetched document
+is `HY000`; a network or TLS failure is `08001`; an issuer mismatch is `IM001`.
+The host redacts `OAuth2AccessToken`, `OAuth2RefreshToken`, and
+`OAuth2ClientSecret` in diagnostics, trace, `Debug`, recorded HTTP bodies, and
+the `SQLDriverConnect` output string (`***`).
 
 ## Enumeration (ADR 0019)
 
@@ -1237,7 +1268,9 @@ points for a Rust server.
   call and a matching `oneof` body.
 - Advertise only implemented capabilities. A false capability is safe; a false
   `supports_auth_material` makes bearer, API-key, OAuth2, integrated, and
-  certificate families `IM001`.
+  certificate families `IM001`. OAuth2 also requires `supports_auth_config`
+  and an `OAuth2Provider` message in the `auth_config` reply; a material-only
+  sidecar is `IM001` for OAuth2 even with a literal `OAuth2AccessToken`.
 - Accept the normalized ANSI subset in §5b and key any exact-text lookup on the
   normalized text; never fall back to the raw application text. There is no
   capability bit to advertise or gate on.

@@ -698,8 +698,11 @@ pub(crate) mod token_store {
                 "OAuth2AccessToken={sentinel_access};OAuth2RefreshToken={sentinel_refresh}"
             ))
             .expect("connection string");
-            let config =
-                crate::oauth::config::OAuth2Config::parse(&connection).expect("OAuth2 config");
+            let config = crate::oauth::config::OAuth2Config::from_provider(
+                &flex_odbc_proto::OAuth2Provider::default(),
+                &connection,
+            )
+            .expect("OAuth2 config");
             let debug = format!("{config:?}");
             for sentinel in [sentinel_access, sentinel_refresh] {
                 assert!(

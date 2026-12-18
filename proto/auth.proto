@@ -156,6 +156,21 @@ message OAuth2Provider {
     // host parses. Optional and wire-compatible; absent means the RFC 6749
     // §5.1 names with a relative-seconds expiry.
     OAuth2TokenResponseFields token_response_fields = 9;
+    // The effective flow. Optional and wire-compatible; UNSPECIFIED means
+    // AUTHORIZATION_CODE.
+    OAuth2Flow default_flow = 10;
+    // How a configured client secret is presented at the token endpoint.
+    // Optional and wire-compatible; UNSPECIFIED means BASIC.
+    OAuth2ClientAuth client_auth = 11;
+    // Loopback redirect URI for the authorization-code flow. Optional and
+    // wire-compatible; empty means the ephemeral loopback callback.
+    string redirect_uri = 12;
+    // HTTP deadline in milliseconds. Optional and wire-compatible; 0 means
+    // 30000.
+    uint64 http_timeout_ms = 13;
+    // Interactive consent bound in milliseconds. Optional and wire-compatible;
+    // 0 means 300000.
+    uint64 interactive_timeout_ms = 14;
 }
 
 // The effective token-response field names (auth-wire.md §4, ADR 0009
@@ -193,4 +208,11 @@ enum OAuth2Flow {
     OAUTH2_FLOW_UNSPECIFIED = 0;
     OAUTH2_FLOW_AUTHORIZATION_CODE = 1;
     OAUTH2_FLOW_CLIENT_CREDENTIALS = 2;
+    OAUTH2_FLOW_DEVICE_CODE = 3;
+}
+
+enum OAuth2ClientAuth {
+    OAUTH2_CLIENT_AUTH_UNSPECIFIED = 0; // BASIC
+    OAUTH2_CLIENT_AUTH_BASIC = 1;       // HTTP Basic at the token endpoint
+    OAUTH2_CLIENT_AUTH_POST = 2;        // client_secret_post form fields
 }

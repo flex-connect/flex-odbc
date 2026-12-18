@@ -2,7 +2,9 @@
 
 Tasks: `8-oauth-refresh-contract` (this contract, lane 2), `8-oauth-refresh-wire`
 (host and mock, lane 1), and `8-oauth-refresh-samples` (Rust/C#/Java sidecars,
-lane 1). Frozen contract for the coder; the architect owns this file.
+lane 1), amended by `8-oauth-sidecar-config` (owner decision 2026-12-17: the
+sidecar is the admin-configured source of truth for OAuth2 provider and client
+configuration). Frozen contract for the coder; the architect owns this file.
 
 Normative sources: ADR 0009 decision 6 as amended (the reactive refresh
 contract), the Reference digest and shared contract in `README.md`, and RFC 6749
@@ -173,8 +175,9 @@ message RefreshAuthResponse {
    - The token that was just rejected is discarded and never reused.
    - With a cached refresh token, request a new access token with
      `grant_type=refresh_token`; a rotated `refresh_token` replaces the cached
-     one. One configured deadline, `OAuth2HttpTimeoutMs`, bounds the whole
-     host-side exchange (see "Cancel and deadline interaction").
+     one. One configured deadline, the sidecar provider `http_timeout_ms`
+     (0 = default 30000), bounds the whole host-side exchange (see "Cancel and
+     deadline interaction").
    - A different, unexpired token that another connection already refreshed for
      the same partition key may be reused instead of making a new request.
    - Mid-session acquisition is **non-interactive only**: it never opens a
@@ -228,7 +231,7 @@ message RefreshAuthResponse {
 
 | Condition | SQLSTATE |
 |---|---|
-| Refresh acquisition fails: no refresh token, `invalid_grant`, OAuth `error`, malformed response, token-endpoint network/TLS failure, or `OAuth2HttpTimeoutMs` | `28000` on the original operation, no frame sent |
+| Refresh acquisition fails: no refresh token, `invalid_grant`, OAuth `error`, malformed response, token-endpoint network/TLS failure, or the provider `http_timeout_ms` | `28000` on the original operation, no frame sent |
 | Sidecar replies `success = false` for a well-formed `refresh_auth` | the reply's `sql_state` on the original operation (`08003` closed, `HY000` malformed, or the sidecar's own state, including `28000`); no retry |
 | Malformed `RefreshAuthResponse`, or an unexpected response body for `refresh_auth` | `HY000` on the original operation |
 | `refresh_auth` or retry misses `ipc.timeout.ms`, or the transport fails | `08S01` on the original operation, sidecar killed and reaped (ADR 0002); no retry |
@@ -285,7 +288,8 @@ later call attempts one refresh again.
   stays off (`SQL_ATTR_ASYNC_ENABLE` on is `HYC00`).
 - A canceled operation is never refreshed.
 - **One configured deadline.** When no cancel arrives, one configured deadline
-  — `OAuth2HttpTimeoutMs` — bounds the entire host-side token exchange
+  — the sidecar provider `http_timeout_ms` (0 = default 30000) — bounds the
+  entire host-side token exchange
   (resolve, connect, send, and receive together). WinHTTP's four independent
   per-phase bounds from `WinHttpSetTimeouts` must not sum into the operation's
   bound; the adapter enforces the configured value as one whole-exchange
@@ -295,8 +299,9 @@ later call attempts one refresh again.
   not inherit or extend the original request's remaining budget. A missed
   deadline is `08S01` and kills the sidecar, so no retry follows a transport
   failure.
-- Interactive consent timeouts (`OAuth2InteractiveTimeoutMs`, `HY008`) do not
-  apply: mid-session acquisition never enters an interactive flow.
+- Interactive consent timeouts (the sidecar provider `interactive_timeout_ms`,
+  0 = default 300000, `HY008`) do not apply: mid-session acquisition never
+  enters an interactive flow.
 
 ## Lifetime, cache, and redaction
 
@@ -382,7 +387,7 @@ deadline passes or the test releases it at teardown, and which records the
 | `cancel_before_the_token_post_skips_the_exchange_and_returns_hy008` | A window already signaled before the `POST` prevents the exchange; the original operation is `HY008`, and no `refresh_auth` frame is sent. |
 | `cancel_between_the_token_post_and_the_refresh_frame_sends_no_frame_and_returns_hy008` | A cancel signaled after the exchange returns but before the frame suppresses `refresh_auth`; the original operation is `HY008`. |
 | `cancel_between_the_refresh_frame_and_the_retry_suppresses_the_retry_and_returns_hy008` | A cancel signaled after an accepted `refresh_auth` but before the retry suppresses the retry; the original operation is `HY008`. |
-| `one_configured_deadline_bounds_the_host_side_exchange` | The exchange hands `OAuth2HttpTimeoutMs` to `HttpTransport` as one whole-request bound; it does not derive or sum per-phase bounds. |
+| `one_configured_deadline_bounds_the_host_side_exchange` | The exchange hands the sidecar provider `http_timeout_ms` (0 = default 30000) to `HttpTransport` as one whole-request bound; it does not derive or sum per-phase bounds. |
 | `refresh_diagnostic_never_includes_the_access_token` | A sentinel token is absent from every diagnostic and `Debug` output. |
 | `describe_param_28000_does_not_trigger_a_refresh` | The metadata reply is surfaced unchanged. |
 
@@ -408,7 +413,7 @@ need no real token endpoint:
 | `refresh_token_is_never_in_the_mock_report_or_diagnostics` | A sentinel access token and refresh token are absent from the mock report, `SQLGetDiagRec` text on the statement and connection, and the sidecar stderr tail captured through the test harness's new bounded accessor. The capture is a bounded tail, so a chatty sidecar cannot exhaust the test process; any occurrence of either sentinel anywhere in the captured tail fails the assertion. |
 | `cancel_during_refresh_is_hy008` | `auth-refresh-cancel`: a connection cancel inside the refresh window returns `HY008` and the retry does not run. |
 | `cancel_during_stalled_token_exchange_is_hy008_and_sends_no_refresh` | A `ScriptedTransport` whose token `POST` never replies: `execute` triggers a `28000` rejection, then `SQLCancelHandle(SQL_HANDLE_DBC, dbc)` from another thread returns `SQL_SUCCESS` with no DBC diagnostic; the original operation is `SQL_ERROR`/`HY008` within 2 s, and the mock sidecar report contains no `request refresh_auth` line. |
-| `stalled_token_exchange_is_28000_after_one_deadline` | The same stalled token `POST` with no cancel and a small configured `OAuth2HttpTimeoutMs`: the original operation surfaces `28000` after roughly one deadline (bounded at 2 s), and no `refresh_auth` frame is in the mock report. |
+| `stalled_token_exchange_is_28000_after_one_deadline` | The same stalled token `POST` with no cancel and a small provider `http_timeout_ms`: the original operation surfaces `28000` after roughly one deadline (bounded at 2 s), and no `refresh_auth` frame is in the mock report. |
 | `refresh_closed_connection_is_08003` | `auth-refresh-closed`: the original operation surfaces the reply's `08003` and does not retry. |
 
 ### Cross-implementation (`test-harness` with `--library`/`--dll`)
@@ -437,9 +442,10 @@ the connection usable.
   `HY008`, no frame and no retry are sent; in the host-side window the cancel
   returns `SQL_SUCCESS` with no DBC diagnostic, and once a wire request is in
   flight the existing connection-cancel rules apply. With no cancel, one
-  `OAuth2HttpTimeoutMs` deadline bounds the whole exchange, and
-  `WinHttpSetTimeouts` phase bounds do not sum. The unit and SDK conformance
-  tests above are added; the statement-level `SQLCancel` contract is unchanged.
+  sidecar provider `http_timeout_ms` deadline (0 = default 30000) bounds the
+  whole exchange, and `WinHttpSetTimeouts` phase bounds do not sum. The unit
+  and SDK conformance tests above are added; the statement-level `SQLCancel`
+  contract is unchanged.
 - No baseline, `test-data/expected/*`, `REQUIRED_SCENARIOS`, or export-table
   change. No change under `sdk/abi-tests/` beyond the one named ABI test.
 - Gate (PowerShell): `cargo fmt --all -- --check`,

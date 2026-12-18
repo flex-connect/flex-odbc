@@ -31,7 +31,7 @@ use std::time::Duration;
 use flex_odbc::odbc::auth::{
     DeviceAuthorizationMode, DeviceCodePrompt, RecordedHttpRequest, ScriptedBrowser,
     ScriptedDeviceCodeClock, ScriptedDeviceCodePresenter, ScriptedTransport, TokenMode,
-    install_scripted_browser, install_scripted_device_code_clock,
+    clear_token_cache, install_scripted_browser, install_scripted_device_code_clock,
     install_scripted_device_code_presenter, install_scripted_transport, take_scripted_browser,
     take_scripted_device_code_clock, take_scripted_device_code_presenter, take_scripted_transport,
 };
@@ -154,24 +154,31 @@ fn count(report: &str, needle: &str) -> usize {
     report.lines().filter(|line| *line == needle).count()
 }
 
-/// The device-flow configuration keys, with a unique cache partition.
-fn device_code_pairs(unique: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("OAuth2Flow", "device_code".to_owned()),
-        ("OAuth2ClientId", format!("client-{unique}")),
-        ("OAuth2DeviceAuthorizationEndpoint", device_url(unique)),
-        ("OAuth2TokenEndpoint", token_url(unique)),
-        ("OAuth2Scope", format!("scope-{unique}")),
-        ("OAuth2HttpTimeoutMs", "2000".to_owned()),
-        ("OAuth2InteractiveTimeoutMs", "300000".to_owned()),
-    ]
+/// The sidecar provider for the device-code flow, with a unique cache
+/// partition. The connection string carries no provider keys; the sidecar
+/// requires OAuth2 and supplies the provider.
+fn install_device_provider(sidecar: &SidecarConfig, unique: &str) {
+    sidecar.set_env("MOCK_SIDECAR_AUTH_REQUIRED", "oauth2");
+    sidecar.set_env("MOCK_SIDECAR_AUTH_OAUTH2_FLOW", "device_code");
+    sidecar.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_CLIENT_ID",
+        &format!("client-{unique}"),
+    );
+    sidecar.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_DEVICE_AUTHORIZATION_ENDPOINT",
+        &device_url(unique),
+    );
+    sidecar.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_ENDPOINT",
+        &token_url(unique),
+    );
+    sidecar.set_env("MOCK_SIDECAR_AUTH_OAUTH2_SCOPE", &format!("scope-{unique}"));
+    sidecar.set_env("MOCK_SIDECAR_AUTH_OAUTH2_HTTP_TIMEOUT_MS", "2000");
+    sidecar.set_env("MOCK_SIDECAR_AUTH_OAUTH2_INTERACTIVE_TIMEOUT_MS", "300000");
 }
 
-fn device_code(unique: &str) -> String {
-    device_code_pairs(unique)
-        .into_iter()
-        .map(|(key, value)| format!("{key}={value};"))
-        .collect()
+fn device_code(_unique: &str) -> String {
+    "DSN=mock;".to_owned()
 }
 
 fn device_url(unique: &str) -> String {
@@ -248,6 +255,7 @@ fn complete_modes_present_the_code_and_poll_to_success() {
     let _browser = browser();
     let transport = transport(DeviceAuthorizationMode::Success, TokenMode::Success);
     let sidecar = fixture("auth-record");
+    install_device_provider(&sidecar, "mode");
     let schema = sidecar.dir().join("setup-schema.json");
     std::fs::write(&schema, SETUP_SCHEMA).expect("write the setup schema");
     sidecar.set_setup(Some(&schema), None);
@@ -267,11 +275,14 @@ fn complete_modes_present_the_code_and_poll_to_success() {
                 values: BTreeMap::new(),
             }]));
         }
-        let unique = format!("mode-{index}");
+        // Each completion mode starts with an empty token cache so it must
+        // present the code and poll again.
+        clear_token_cache();
+        let text = device_code("mode");
         let env = alloc_env();
         let dbc = alloc_connect(env);
         assert_eq!(
-            connect(dbc, completion, &device_code(&unique)),
+            connect(dbc, completion, &text),
             SQL_SUCCESS,
             "completion mode {completion}: {}",
             diagnostics(SQL_HANDLE_DBC, dbc)
@@ -291,9 +302,7 @@ fn complete_modes_present_the_code_and_poll_to_success() {
     }
 
     assert_eq!(
-        requests_to(&transport, &device_url("mode-0")).len()
-            + requests_to(&transport, &device_url("mode-1")).len()
-            + requests_to(&transport, &device_url("mode-2")).len(),
+        requests_to(&transport, &device_url("mode")).len(),
         3,
         "each prompting connect issues one device authorization request"
     );
@@ -314,6 +323,7 @@ fn noprompt_never_presents_a_code_and_fails_28000() {
     let transport = transport(DeviceAuthorizationMode::Success, TokenMode::Success);
     let sidecar = fixture("auth-record");
     let unique = "noprompt";
+    install_device_provider(&sidecar, unique);
 
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -348,12 +358,12 @@ fn sqlconnect_device_code_fails_28000_without_a_prompt() {
     let transport = transport(DeviceAuthorizationMode::Success, TokenMode::Success);
     let sidecar = fixture("auth-record");
     let unique = "sqlconnect";
+    install_device_provider(&sidecar, unique);
 
-    // SQLConnect carries only DSN/UID/PWD, so seed a DSN that selects the
-    // device flow.
-    let values: BTreeMap<String, String> = device_code_pairs(unique)
+    // SQLConnect carries only DSN/UID/PWD; the sidecar requires OAuth2 and
+    // supplies the device-flow provider.
+    let values: BTreeMap<String, String> = [("Server".to_owned(), "db".to_owned())]
         .into_iter()
-        .map(|(key, value)| (key.to_owned(), value))
         .collect();
     OdbcIni::from_env()
         .write_dsn(Scope::User, "device-sqlconnect", "flex-odbc", &values)
@@ -389,6 +399,7 @@ fn verification_uri_complete_is_opened_in_the_browser() {
     let _transport = transport(DeviceAuthorizationMode::Success, TokenMode::Success);
     let sidecar = fixture("auth-record");
     let unique = "complete-uri";
+    install_device_provider(&sidecar, unique);
 
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -427,6 +438,7 @@ fn authorization_pending_then_success_completes_the_connect() {
     );
     let sidecar = fixture("auth-record");
     let unique = "pending";
+    install_device_provider(&sidecar, unique);
 
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -468,6 +480,7 @@ fn slow_down_increases_the_poll_interval_end_to_end() {
     );
     let sidecar = fixture("auth-record");
     let unique = "slow-down";
+    install_device_provider(&sidecar, unique);
 
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -502,6 +515,7 @@ fn device_code_expiry_is_28000_end_to_end() {
     let transport = transport(DeviceAuthorizationMode::Success, TokenMode::ExpiredToken);
     let sidecar = fixture("auth-record");
     let unique = "expired";
+    install_device_provider(&sidecar, unique);
 
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -532,12 +546,11 @@ fn interactive_timeout_is_hy008_end_to_end() {
     );
     let sidecar = fixture("auth-record");
     let unique = "interactive-timeout";
+    install_device_provider(&sidecar, unique);
     // The consent bound falls between the first and second five-second poll
     // waits, so the pending poll past the bound must not be sent.
-    let text = device_code(unique).replace(
-        "OAuth2InteractiveTimeoutMs=300000",
-        "OAuth2InteractiveTimeoutMs=7000",
-    );
+    sidecar.set_env("MOCK_SIDECAR_AUTH_OAUTH2_INTERACTIVE_TIMEOUT_MS", "7000");
+    let text = device_code(unique);
 
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -567,6 +580,7 @@ fn access_denied_is_28000_end_to_end() {
     let transport = transport(DeviceAuthorizationMode::Success, TokenMode::AccessDenied);
     let sidecar = fixture("auth-record");
     let unique = "access-denied";
+    install_device_provider(&sidecar, unique);
 
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -590,6 +604,7 @@ fn cached_device_token_connects_without_a_prompt() {
     let transport = transport(DeviceAuthorizationMode::Success, TokenMode::Success);
     let sidecar = fixture("auth-record");
     let unique = "cached";
+    install_device_provider(&sidecar, unique);
     let text = device_code(unique);
 
     let env = alloc_env();
@@ -640,6 +655,7 @@ fn device_refresh_token_connects_silently() {
     let transport = transport(DeviceAuthorizationMode::Success, TokenMode::Success);
     let sidecar = fixture("auth-record");
     let unique = "refresh";
+    install_device_provider(&sidecar, unique);
     let text = format!(
         "OAuth2RefreshToken=seed-refresh-token;{}",
         device_code(unique)
@@ -681,6 +697,7 @@ fn device_flow_values_never_appear_in_the_mock_report_diagnostics_or_stderr() {
     );
     let sidecar = fixture("auth-record");
     let unique = "redaction";
+    install_device_provider(&sidecar, unique);
 
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -766,10 +783,12 @@ fn non_https_device_authorization_endpoint_is_im001_end_to_end() {
     let transport = transport(DeviceAuthorizationMode::Success, TokenMode::Success);
     let sidecar = fixture("auth-record");
     let unique = "non-https";
-    let text = device_code(unique).replace(
-        "OAuth2DeviceAuthorizationEndpoint=https://",
-        "OAuth2DeviceAuthorizationEndpoint=http://",
+    install_device_provider(&sidecar, unique);
+    sidecar.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_DEVICE_AUTHORIZATION_ENDPOINT",
+        "http://device-non-https.invalid/device",
     );
+    let text = device_code(unique);
 
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -789,5 +808,56 @@ fn non_https_device_authorization_endpoint_is_im001_end_to_end() {
         "the configuration is rejected before any request"
     );
     free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn sidecar_owned_device_code_keys_are_im001_end_to_end() {
+    let _seams = begin();
+    let presenter = presenter();
+    let _clock = clock();
+    let _browser = browser();
+    let transport = transport(DeviceAuthorizationMode::Success, TokenMode::Success);
+    let sidecar = fixture("auth-record");
+    install_device_provider(&sidecar, "owned");
+
+    for (key, value) in [
+        ("OAuth2Flow", "device_code"),
+        (
+            "OAuth2DeviceAuthorizationEndpoint",
+            "https://device-owned.invalid/device",
+        ),
+        ("OAuth2Preset", "device_code"),
+        ("OAuth2DiscoveryUrl", "https://owned.invalid/device-config"),
+    ] {
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let text = format!("DSN=mock;{key}={value}");
+        assert_eq!(connect(dbc, SQL_DRIVER_COMPLETE, &text), SQL_ERROR, "{key}");
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", key);
+        let diagnostic = diagnostics(SQL_HANDLE_DBC, dbc);
+        assert!(diagnostic.contains(key), "{key}: {diagnostic}");
+        assert!(
+            diagnostic.contains("sidecar owns OAuth2 provider configuration"),
+            "{key}: {diagnostic}"
+        );
+        assert!(
+            !diagnostic.contains(value),
+            "{key}: the value must not be echoed: {diagnostic}"
+        );
+        free_pair(env, dbc);
+    }
+
+    assert!(
+        presenter.presented().is_empty(),
+        "the configuration is rejected before any prompt"
+    );
+    assert!(
+        transport.requests().is_empty(),
+        "the configuration is rejected before any request"
+    );
+    let report = sidecar.reported();
+    assert_eq!(count(&report, "request auth_config"), 0, "{report}");
+    assert_eq!(count(&report, "request connect"), 0, "{report}");
     drop(sidecar);
 }

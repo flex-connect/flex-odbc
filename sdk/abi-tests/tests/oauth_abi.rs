@@ -1,11 +1,10 @@
 //! ABI: OAuth2 connect wiring through the real `flex_odbc.dll`.
 //!
 //! The ABI tier cannot install the SDK's scripted HTTP or browser seams, so
-//! these cases use explicit connection-string configuration, the
-//! sidecar-provided `auth_config` provider fields
-//! (`MOCK_SIDECAR_AUTH_OAUTH2_*`), and the pre-network paths. Build the driver
-//! and the mock sidecar first (`scripts/test.ps1` does both). Override the DLL
-//! location with `FLEX_ODBC_DLL`.
+//! these cases use the sidecar-provided `auth_config` provider fields
+//! (`MOCK_SIDECAR_AUTH_OAUTH2_*`), host-side OAuth2 keys, and the pre-network
+//! paths. Build the driver and the mock sidecar first (`scripts/test.ps1` does
+//! both). Override the DLL location with `FLEX_ODBC_DLL`.
 
 #![allow(non_snake_case)]
 
@@ -22,28 +21,46 @@ fn isolated_cache_root() -> (tempfile::TempDir, String) {
 }
 
 /// The `auth-both` mock's sidecar-provided OAuth2 provider fields.
+const SIDECAR_FLOW: &str = "MOCK_SIDECAR_AUTH_OAUTH2_FLOW";
+const SIDECAR_CLIENT_ID: &str = "MOCK_SIDECAR_AUTH_OAUTH2_CLIENT_ID";
+const SIDECAR_ISSUER: &str = "MOCK_SIDECAR_AUTH_OAUTH2_ISSUER";
 const SIDECAR_DISCOVERY_URL: &str = "MOCK_SIDECAR_AUTH_OAUTH2_DISCOVERY_URL";
 const SIDECAR_AUTHORIZATION_ENDPOINT: &str = "MOCK_SIDECAR_AUTH_OAUTH2_AUTHORIZATION_ENDPOINT";
 const SIDECAR_TOKEN_ENDPOINT: &str = "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_ENDPOINT";
 const SIDECAR_DEVICE_AUTHORIZATION_ENDPOINT: &str =
     "MOCK_SIDECAR_AUTH_OAUTH2_DEVICE_AUTHORIZATION_ENDPOINT";
+const SIDECAR_REDIRECT_URI: &str = "MOCK_SIDECAR_AUTH_OAUTH2_REDIRECT_URI";
+const SIDECAR_HTTP_TIMEOUT_MS: &str = "MOCK_SIDECAR_AUTH_OAUTH2_HTTP_TIMEOUT_MS";
+const SIDECAR_TOKEN_RESPONSE_ACCESS_TOKEN: &str =
+    "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_ACCESS_TOKEN";
 
 #[test]
 fn oauth2_noprompt_without_a_token_reports_28000_via_diag_rec() {
     let (_cache, cache_root) = isolated_cache_root();
     with_mock_env(
         "auth-both",
-        &[("FLEX_ODBC_OAUTH_CACHE_ROOT", cache_root.as_str())],
+        &[
+            ("FLEX_ODBC_OAUTH_CACHE_ROOT", cache_root.as_str()),
+            (SIDECAR_FLOW, "authorization_code"),
+            (SIDECAR_CLIENT_ID, "abi-noprompt"),
+            (
+                SIDECAR_AUTHORIZATION_ENDPOINT,
+                "https://abi.invalid/authorize",
+            ),
+            (SIDECAR_TOKEN_ENDPOINT, "https://abi.invalid/token"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
+        ],
         |library| {
             let handles = alloc_pair(library);
             // Both endpoints are explicit, so no discovery or network request
             // is attempted; NOPROMPT refuses the interactive authorization-code
             // flow.
-            let connection_string = "OAuth2ClientId=abi-noprompt;\
-                 OAuth2AuthorizationEndpoint=https://abi.invalid/authorize;\
-                 OAuth2TokenEndpoint=https://abi.invalid/token";
             assert_eq!(
-                driver_connect(library, handles.dbc, connection_string),
+                driver_connect(
+                    library,
+                    handles.dbc,
+                    "DSN=mock;OAuth2ClientSecret=abi-secret"
+                ),
                 SQL_ERROR
             );
             assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "28000");
@@ -54,36 +71,54 @@ fn oauth2_noprompt_without_a_token_reports_28000_via_diag_rec() {
 
 #[test]
 fn oauth2_discovery_network_failure_reports_08001_via_diag_rec() {
-    with_mock_env("auth-both", &[], |library| {
-        let handles = alloc_pair(library);
-        // No token endpoint, so discovery targets the unreachable issuer.
-        let connection_string = "OAuth2Preset=oidc;\
-             OAuth2Issuer=https://127.0.0.1:1;\
-             OAuth2ClientId=abi-discovery;\
-             OAuth2HttpTimeoutMs=500";
-        assert_eq!(
-            driver_connect(library, handles.dbc, connection_string),
-            SQL_ERROR
-        );
-        assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "08001");
-        free_pair(library, &handles);
-    });
+    with_mock_env(
+        "auth-both",
+        &[
+            (SIDECAR_FLOW, "client_credentials"),
+            (SIDECAR_CLIENT_ID, "abi-discovery"),
+            (SIDECAR_ISSUER, "https://127.0.0.1:1"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            // No token endpoint, so discovery targets the unreachable issuer.
+            assert_eq!(
+                driver_connect(
+                    library,
+                    handles.dbc,
+                    "DSN=mock;OAuth2ClientSecret=abi-secret"
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "08001");
+            free_pair(library, &handles);
+        },
+    );
 }
 
 #[test]
 fn pre_acquired_access_token_connects_without_network() {
-    with_mock_env("auth-both", &[], |library| {
-        let handles = alloc_pair(library);
-        assert_eq!(
-            driver_connect(
-                library,
-                handles.dbc,
-                "OAuth2AccessToken=abi-pre-acquired-token"
-            ),
-            SQL_SUCCESS
-        );
-        free_pair(library, &handles);
-    });
+    with_mock_env(
+        "auth-both",
+        &[
+            (SIDECAR_FLOW, "client_credentials"),
+            (SIDECAR_CLIENT_ID, "abi-pre-acquired"),
+            (SIDECAR_TOKEN_ENDPOINT, "https://abi.invalid/token"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(
+                driver_connect(
+                    library,
+                    handles.dbc,
+                    "DSN=mock;OAuth2AccessToken=abi-pre-acquired-token"
+                ),
+                SQL_SUCCESS
+            );
+            free_pair(library, &handles);
+        },
+    );
 }
 
 #[test]
@@ -115,47 +150,37 @@ fn supplied_ca_key_reports_im001_via_diag_rec() {
 
 #[test]
 fn invalid_proxy_value_reports_im001_via_diag_rec() {
-    with_mock_env("auth-both", &[], |library| {
-        let handles = alloc_pair(library);
-        for proxy in ["not-a-url", "https://127.0.0.1:3128"] {
-            let text = format!("OAuth2AccessToken=pre-acquired;OAuth2Proxy={proxy}");
-            assert_eq!(
-                driver_connect(library, handles.dbc, &text),
-                SQL_ERROR,
-                "proxy {proxy:?} is invalid"
-            );
-            assert_eq!(
-                diag_state(library, SQL_HANDLE_DBC, handles.dbc),
-                "IM001",
-                "proxy {proxy:?}"
-            );
-            let message = diag_message(library, SQL_HANDLE_DBC, handles.dbc);
-            assert!(
-                message.contains("OAuth2Proxy"),
-                "the diagnostic names the key: {message}"
-            );
-        }
-        free_pair(library, &handles);
-    });
-}
-
-/// The explicit device-code keys shared by the ABI cases; no network endpoint
-/// is reachable and every connect in these cases fails or short-circuits before
-/// a request.
-fn device_code_keys(unique: &str) -> Vec<(String, String)> {
-    [
-        ("OAuth2Flow", "device_code"),
-        ("OAuth2ClientId", unique),
-        (
-            "OAuth2DeviceAuthorizationEndpoint",
-            "https://device.invalid/device",
-        ),
-        ("OAuth2TokenEndpoint", "https://token.invalid/token"),
-        ("OAuth2HttpTimeoutMs", "500"),
-    ]
-    .into_iter()
-    .map(|(key, value)| (key.to_owned(), value.to_owned()))
-    .collect()
+    with_mock_env(
+        "auth-both",
+        &[
+            (SIDECAR_FLOW, "client_credentials"),
+            (SIDECAR_CLIENT_ID, "abi-proxy"),
+            (SIDECAR_TOKEN_ENDPOINT, "https://abi.invalid/token"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            for proxy in ["not-a-url", "https://127.0.0.1:3128"] {
+                let text = format!("DSN=mock;OAuth2AccessToken=pre-acquired;OAuth2Proxy={proxy}");
+                assert_eq!(
+                    driver_connect(library, handles.dbc, &text),
+                    SQL_ERROR,
+                    "proxy {proxy:?} is invalid"
+                );
+                assert_eq!(
+                    diag_state(library, SQL_HANDLE_DBC, handles.dbc),
+                    "IM001",
+                    "proxy {proxy:?}"
+                );
+                let message = diag_message(library, SQL_HANDLE_DBC, handles.dbc);
+                assert!(
+                    message.contains("OAuth2Proxy"),
+                    "the diagnostic names the key: {message}"
+                );
+            }
+            free_pair(library, &handles);
+        },
+    );
 }
 
 #[test]
@@ -163,18 +188,21 @@ fn device_code_noprompt_without_a_token_reports_28000_via_diag_rec() {
     let (_cache, cache_root) = isolated_cache_root();
     with_mock_env(
         "auth-both",
-        &[("FLEX_ODBC_OAUTH_CACHE_ROOT", cache_root.as_str())],
+        &[
+            ("FLEX_ODBC_OAUTH_CACHE_ROOT", cache_root.as_str()),
+            ("MOCK_SIDECAR_AUTH_REQUIRED", "oauth2"),
+            (SIDECAR_FLOW, "device_code"),
+            (SIDECAR_CLIENT_ID, "abi-device-noprompt"),
+            (
+                SIDECAR_DEVICE_AUTHORIZATION_ENDPOINT,
+                "https://device.invalid/device",
+            ),
+            (SIDECAR_TOKEN_ENDPOINT, "https://token.invalid/token"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
+        ],
         |library| {
             let handles = alloc_pair(library);
-            let connection_string = "OAuth2Flow=device_code;\
-                 OAuth2ClientId=abi-device-noprompt;\
-                 OAuth2DeviceAuthorizationEndpoint=https://device.invalid/device;\
-                 OAuth2TokenEndpoint=https://token.invalid/token;\
-                 OAuth2HttpTimeoutMs=500";
-            assert_eq!(
-                driver_connect(library, handles.dbc, connection_string),
-                SQL_ERROR
-            );
+            assert_eq!(driver_connect(library, handles.dbc, "DSN=mock;"), SQL_ERROR);
             assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "28000");
             free_pair(library, &handles);
         },
@@ -186,11 +214,22 @@ fn device_code_sqlconnect_without_a_token_reports_28000() {
     let (_cache, cache_root) = isolated_cache_root();
     with_mock_env(
         "auth-both",
-        &[("FLEX_ODBC_OAUTH_CACHE_ROOT", cache_root.as_str())],
+        &[
+            ("FLEX_ODBC_OAUTH_CACHE_ROOT", cache_root.as_str()),
+            ("MOCK_SIDECAR_AUTH_REQUIRED", "oauth2"),
+            (SIDECAR_FLOW, "device_code"),
+            (SIDECAR_CLIENT_ID, "abi-device-sqlconnect"),
+            (
+                SIDECAR_DEVICE_AUTHORIZATION_ENDPOINT,
+                "https://device.invalid/device",
+            ),
+            (SIDECAR_TOKEN_ENDPOINT, "https://token.invalid/token"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
+        ],
         |library| {
-            // SQLConnect carries only DSN/UID/PWD, so seed a DSN that selects
+            // SQLConnect carries only DSN/UID/PWD; the sidecar provider selects
             // the device flow.
-            let values: BTreeMap<String, String> = device_code_keys("abi-device-sqlconnect")
+            let values: BTreeMap<String, String> = [("Server".to_owned(), "mock".to_owned())]
                 .into_iter()
                 .collect();
             seed_user_dsn("device-sqlconnect", &values);
@@ -208,23 +247,27 @@ fn device_code_sqlconnect_without_a_token_reports_28000() {
 
 #[test]
 fn device_code_missing_device_endpoint_reports_im001_via_diag_rec() {
-    with_mock_env("auth-both", &[], |library| {
-        let handles = alloc_pair(library);
-        let connection_string = "OAuth2Flow=device_code;\
-             OAuth2ClientId=abi-device-missing;\
-             OAuth2TokenEndpoint=https://token.invalid/token";
-        assert_eq!(
-            driver_connect(library, handles.dbc, connection_string),
-            SQL_ERROR
-        );
-        assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
-        let message = diag_message(library, SQL_HANDLE_DBC, handles.dbc);
-        assert!(
-            message.contains("OAuth2DeviceAuthorizationEndpoint"),
-            "the diagnostic names the missing key: {message}"
-        );
-        free_pair(library, &handles);
-    });
+    with_mock_env(
+        "auth-both",
+        &[
+            ("MOCK_SIDECAR_AUTH_REQUIRED", "oauth2"),
+            (SIDECAR_FLOW, "device_code"),
+            (SIDECAR_CLIENT_ID, "abi-device-missing"),
+            (SIDECAR_TOKEN_ENDPOINT, "https://token.invalid/token"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(driver_connect(library, handles.dbc, "DSN=mock;"), SQL_ERROR);
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+            let message = diag_message(library, SQL_HANDLE_DBC, handles.dbc);
+            assert!(
+                message.contains("device_authorization_endpoint"),
+                "the diagnostic names the missing provider field: {message}"
+            );
+            free_pair(library, &handles);
+        },
+    );
 }
 
 #[test]
@@ -234,7 +277,17 @@ fn device_code_pre_acquired_access_token_connects_without_network() {
     let report_text = report.display().to_string();
     with_mock_env(
         "auth-both",
-        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        &[
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+            (SIDECAR_FLOW, "device_code"),
+            (SIDECAR_CLIENT_ID, "abi-device-pre-acquired"),
+            (
+                SIDECAR_DEVICE_AUTHORIZATION_ENDPOINT,
+                "https://device.invalid/device",
+            ),
+            (SIDECAR_TOKEN_ENDPOINT, "https://token.invalid/token"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
+        ],
         |library| {
             let handles = alloc_pair(library);
             // A pre-acquired token short-circuits the device flow: no device
@@ -243,7 +296,7 @@ fn device_code_pre_acquired_access_token_connects_without_network() {
                 driver_connect(
                     library,
                     handles.dbc,
-                    "OAuth2Flow=device_code;OAuth2AccessToken=device-token-sentinel"
+                    "DSN=mock;OAuth2AccessToken=device-token-sentinel"
                 ),
                 SQL_SUCCESS
             );
@@ -268,14 +321,24 @@ fn unusable_oauth_cache_root_does_not_fail_a_pre_acquired_token_connect() {
     let cache_root = blocker.join("cache").display().to_string();
     with_mock_env(
         "auth-both",
-        &[("FLEX_ODBC_OAUTH_CACHE_ROOT", cache_root.as_str())],
+        &[
+            ("FLEX_ODBC_OAUTH_CACHE_ROOT", cache_root.as_str()),
+            (SIDECAR_FLOW, "device_code"),
+            (SIDECAR_CLIENT_ID, "abi-cache-fallback"),
+            (
+                SIDECAR_DEVICE_AUTHORIZATION_ENDPOINT,
+                "https://device.invalid/device",
+            ),
+            (SIDECAR_TOKEN_ENDPOINT, "https://token.invalid/token"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
+        ],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(
                 driver_connect(
                     library,
                     handles.dbc,
-                    "OAuth2Flow=device_code;OAuth2AccessToken=cache-fallback-token"
+                    "DSN=mock;OAuth2AccessToken=cache-fallback-token"
                 ),
                 SQL_SUCCESS
             );
@@ -290,15 +353,23 @@ fn oauth2_rejection_without_refresh_capability_is_28000_via_diag_rec() {
     let report = temp.path().join("report.txt");
     let report_text = report.display().to_string();
     with_mock_env(
-        "auth-material-only",
+        "auth-reject-no-refresh",
         &[
             ("MOCK_SIDECAR_AUTH_LATE_REJECT_SQLSTATE", "28000"),
             ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+            (SIDECAR_FLOW, "client_credentials"),
+            (SIDECAR_CLIENT_ID, "abi-refresh-gate"),
+            (SIDECAR_TOKEN_ENDPOINT, "https://abi.invalid/token"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
         ],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(
-                driver_connect(library, handles.dbc, "OAuth2AccessToken=abi-refresh-gate"),
+                driver_connect(
+                    library,
+                    handles.dbc,
+                    "DSN=mock;OAuth2AccessToken=abi-refresh-gate"
+                ),
                 SQL_SUCCESS
             );
 
@@ -343,24 +414,25 @@ fn oauth2_rejection_without_refresh_capability_is_28000_via_diag_rec() {
 fn non_https_sidecar_discovery_url_reports_im001_via_diag_rec() {
     with_mock_env(
         "auth-both",
-        &[(SIDECAR_DISCOVERY_URL, "http://127.0.0.1:1/oidc-config")],
+        &[
+            (SIDECAR_FLOW, "client_credentials"),
+            (SIDECAR_CLIENT_ID, "abi-sidecar-discovery-non-https"),
+            (SIDECAR_DISCOVERY_URL, "http://127.0.0.1:1/oidc-config"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
+        ],
         |library| {
             let handles = alloc_pair(library);
             // No explicit endpoint or discovery point, so only the sidecar's
             // non-https discovery URL can resolve the flow.
             assert_eq!(
-                driver_connect(
-                    library,
-                    handles.dbc,
-                    "OAuth2ClientId=abi-sidecar-discovery-non-https"
-                ),
+                driver_connect(library, handles.dbc, "DSN=mock;OAuth2ClientSecret=secret"),
                 SQL_ERROR
             );
             assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
             let message = diag_message(library, SQL_HANDLE_DBC, handles.dbc);
-            assert!(message.contains("OAuth2DiscoveryUrl"), "{message}");
+            assert!(message.contains("discovery_url"), "{message}");
             assert!(
-                message.contains("must use https"),
+                message.contains("https"),
                 "the diagnostic names the non-https defect: {message}"
             );
             free_pair(library, &handles);
@@ -372,18 +444,19 @@ fn non_https_sidecar_discovery_url_reports_im001_via_diag_rec() {
 fn sidecar_discovery_url_network_failure_reports_08001_via_diag_rec() {
     with_mock_env(
         "auth-both",
-        &[(SIDECAR_DISCOVERY_URL, "https://127.0.0.1:1/oidc-config")],
+        &[
+            (SIDECAR_FLOW, "client_credentials"),
+            (SIDECAR_CLIENT_ID, "abi-sidecar-discovery-network"),
+            (SIDECAR_DISCOVERY_URL, "https://127.0.0.1:1/oidc-config"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
+        ],
         |library| {
             let handles = alloc_pair(library);
             // With no explicit discovery point or endpoint, 08001 proves the
             // sidecar value became the discovery point; a missing point is
             // IM001 before any request.
             assert_eq!(
-                driver_connect(
-                    library,
-                    handles.dbc,
-                    "OAuth2ClientId=abi-sidecar-discovery-network;OAuth2HttpTimeoutMs=500"
-                ),
+                driver_connect(library, handles.dbc, "DSN=mock;OAuth2ClientSecret=secret"),
                 SQL_ERROR
             );
             assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "08001");
@@ -399,6 +472,9 @@ fn sidecar_full_provider_config_skips_discovery() {
         "auth-both",
         &[
             ("FLEX_ODBC_OAUTH_CACHE_ROOT", cache_root.as_str()),
+            ("MOCK_SIDECAR_AUTH_REQUIRED", "oauth2"),
+            (SIDECAR_FLOW, "device_code"),
+            (SIDECAR_CLIENT_ID, "abi-sidecar-full-provider"),
             (
                 SIDECAR_AUTHORIZATION_ENDPOINT,
                 "https://abi.invalid/authorize",
@@ -408,20 +484,14 @@ fn sidecar_full_provider_config_skips_discovery() {
                 SIDECAR_DEVICE_AUTHORIZATION_ENDPOINT,
                 "https://abi.invalid/device",
             ),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
         ],
         |library| {
             let handles = alloc_pair(library);
             // The sidecar advertises no discovery_url or issuer, so no discovery
             // point exists; its endpoints satisfy the device flow, which NOPROMPT
             // refuses as interactive. A discovery attempt would be IM001.
-            assert_eq!(
-                driver_connect(
-                    library,
-                    handles.dbc,
-                    "OAuth2Flow=device_code;OAuth2ClientId=abi-sidecar-full-provider"
-                ),
-                SQL_ERROR
-            );
+            assert_eq!(driver_connect(library, handles.dbc, "DSN=mock;"), SQL_ERROR);
             assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "28000");
             free_pair(library, &handles);
         },
@@ -429,23 +499,147 @@ fn sidecar_full_provider_config_skips_discovery() {
 }
 
 #[test]
-fn explicit_discovery_url_wins_over_sidecar_provider() {
-    // (a) Explicit non-https discovery URL while the sidecar advertises an
-    // unreachable https one: IM001 proves the explicit value won (the sidecar
-    // would have been 08001).
+fn sidecar_discovery_url_wins_over_sidecar_issuer() {
+    // The provider discovery URL is non-https while the issuer is an
+    // unreachable https URL: IM001 proves the discovery URL is the discovery
+    // point (the issuer would have been 08001).
     with_mock_env(
         "auth-both",
-        &[(SIDECAR_DISCOVERY_URL, "https://127.0.0.1:1/oidc-config")],
+        &[
+            (SIDECAR_FLOW, "client_credentials"),
+            (SIDECAR_CLIENT_ID, "abi-discovery-wins"),
+            (SIDECAR_ISSUER, "https://127.0.0.1:1"),
+            (SIDECAR_DISCOVERY_URL, "http://127.0.0.1:1/oidc-config"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
+        ],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(
-                driver_connect(
-                    library,
-                    handles.dbc,
-                    "OAuth2ClientId=abi-explicit-discovery;\
-                     OAuth2DiscoveryUrl=http://127.0.0.1:1/oidc;\
-                     OAuth2HttpTimeoutMs=500"
-                ),
+                driver_connect(library, handles.dbc, "DSN=mock;OAuth2ClientSecret=secret"),
+                SQL_ERROR
+            );
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+            free_pair(library, &handles);
+        },
+    );
+}
+
+#[test]
+fn sidecar_owned_oauth2_key_reports_im001_via_diag_rec() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.txt");
+    let report_text = report.display().to_string();
+    with_mock_env(
+        "auth-both",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            for (key, value) in [
+                ("OAuth2Preset", "client_credentials"),
+                ("OAuth2Flow", "client_credentials"),
+                ("OAuth2Scope", "explicit-scope"),
+                ("OAuth2DiscoveryUrl", "https://explicit.invalid/oidc-config"),
+                ("OAuth2HttpTimeoutMs", "1234"),
+            ] {
+                let handles = alloc_pair(library);
+                let text = format!("DSN=mock;OAuth2ClientSecret=secret;{key}={value}");
+                assert_eq!(
+                    driver_connect(library, handles.dbc, &text),
+                    SQL_ERROR,
+                    "{key}"
+                );
+                assert_eq!(
+                    diag_state(library, SQL_HANDLE_DBC, handles.dbc),
+                    "IM001",
+                    "{key}"
+                );
+                let message = diag_message(library, SQL_HANDLE_DBC, handles.dbc);
+                assert!(message.contains(key), "{key}: {message}");
+                assert!(
+                    message.contains("sidecar owns OAuth2 provider configuration"),
+                    "{key}: {message}"
+                );
+                assert!(!message.contains(value), "{key}: {message}");
+                free_pair(library, &handles);
+            }
+            let recorded = std::fs::read_to_string(&report).unwrap_or_default();
+            assert!(!recorded.contains("request auth_config"), "{recorded}");
+            assert!(!recorded.contains("request connect"), "{recorded}");
+        },
+    );
+}
+
+#[test]
+fn material_only_sidecar_oauth2_reports_im001_via_diag_rec() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.txt");
+    let report_text = report.display().to_string();
+    with_mock_env(
+        "auth-material-only",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            for text in [
+                "DSN=mock;OAuth2AccessToken=literal",
+                "DSN=mock;OAuth2ClientSecret=secret",
+            ] {
+                let handles = alloc_pair(library);
+                assert_eq!(
+                    driver_connect(library, handles.dbc, text),
+                    SQL_ERROR,
+                    "{text}"
+                );
+                assert_eq!(
+                    diag_state(library, SQL_HANDLE_DBC, handles.dbc),
+                    "IM001",
+                    "{text}"
+                );
+                free_pair(library, &handles);
+            }
+            let recorded = std::fs::read_to_string(&report).unwrap_or_default();
+            assert!(!recorded.contains("request auth_config"), "{recorded}");
+            assert!(!recorded.contains("request connect"), "{recorded}");
+        },
+    );
+}
+
+#[test]
+fn empty_methods_or_absent_provider_oauth2_reports_im001_via_diag_rec() {
+    // Empty methods list.
+    with_mock_env("auth-config-empty", &[], |library| {
+        let handles = alloc_pair(library);
+        assert_eq!(
+            driver_connect(library, handles.dbc, "DSN=mock;OAuth2AccessToken=literal"),
+            SQL_ERROR
+        );
+        assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+        free_pair(library, &handles);
+    });
+
+    // Provider-less reply.
+    with_mock_env("auth-both", &[], |library| {
+        let handles = alloc_pair(library);
+        assert_eq!(
+            driver_connect(library, handles.dbc, "DSN=mock;OAuth2AccessToken=literal"),
+            SQL_ERROR
+        );
+        assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+        free_pair(library, &handles);
+    });
+}
+
+#[test]
+fn invalid_provider_value_reports_im001_via_diag_rec() {
+    // Out-of-enum default_flow.
+    with_mock_env(
+        "auth-both",
+        &[
+            (SIDECAR_FLOW, "not_a_flow"),
+            (SIDECAR_CLIENT_ID, "abi-invalid"),
+            (SIDECAR_TOKEN_ENDPOINT, "https://abi.invalid/token"),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(
+                driver_connect(library, handles.dbc, "DSN=mock;OAuth2AccessToken=literal"),
                 SQL_ERROR
             );
             assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
@@ -453,25 +647,91 @@ fn explicit_discovery_url_wins_over_sidecar_provider() {
         },
     );
 
-    // (b) Explicit unreachable https discovery URL while the sidecar advertises
-    // a non-https one: 08001 proves the explicit value won (the sidecar would
-    // have been IM001).
+    // Non-https endpoint.
     with_mock_env(
         "auth-both",
-        &[(SIDECAR_DISCOVERY_URL, "http://127.0.0.1:1/oidc-config")],
+        &[
+            (SIDECAR_FLOW, "client_credentials"),
+            (SIDECAR_CLIENT_ID, "abi-invalid"),
+            (SIDECAR_TOKEN_ENDPOINT, "http://abi.invalid/token"),
+        ],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(
-                driver_connect(
-                    library,
-                    handles.dbc,
-                    "OAuth2ClientId=abi-explicit-discovery;\
-                     OAuth2DiscoveryUrl=https://127.0.0.1:1/oidc;\
-                     OAuth2HttpTimeoutMs=500"
-                ),
+                driver_connect(library, handles.dbc, "DSN=mock;OAuth2AccessToken=literal"),
                 SQL_ERROR
             );
-            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "08001");
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+            free_pair(library, &handles);
+        },
+    );
+
+    // Invalid redirect_uri.
+    with_mock_env(
+        "auth-both",
+        &[
+            (SIDECAR_FLOW, "authorization_code"),
+            (SIDECAR_CLIENT_ID, "abi-invalid"),
+            (
+                SIDECAR_AUTHORIZATION_ENDPOINT,
+                "https://abi.invalid/authorize",
+            ),
+            (SIDECAR_TOKEN_ENDPOINT, "https://abi.invalid/token"),
+            (SIDECAR_REDIRECT_URI, "myapp:/callback"),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(
+                driver_connect(library, handles.dbc, "DSN=mock;OAuth2AccessToken=literal"),
+                SQL_ERROR
+            );
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+            free_pair(library, &handles);
+        },
+    );
+
+    // Reserved cross-name token_response_fields.
+    with_mock_env(
+        "auth-both",
+        &[
+            (SIDECAR_FLOW, "client_credentials"),
+            (SIDECAR_CLIENT_ID, "abi-invalid"),
+            (SIDECAR_TOKEN_ENDPOINT, "https://abi.invalid/token"),
+            (SIDECAR_TOKEN_RESPONSE_ACCESS_TOKEN, "refresh_token"),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(
+                driver_connect(library, handles.dbc, "DSN=mock;OAuth2AccessToken=literal"),
+                SQL_ERROR
+            );
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+            free_pair(library, &handles);
+        },
+    );
+}
+
+#[test]
+fn device_code_with_client_secret_reports_im001_via_diag_rec() {
+    with_mock_env(
+        "auth-both",
+        &[
+            (SIDECAR_FLOW, "device_code"),
+            (SIDECAR_CLIENT_ID, "abi-device-secret"),
+            (
+                SIDECAR_DEVICE_AUTHORIZATION_ENDPOINT,
+                "https://device.invalid/device",
+            ),
+            (SIDECAR_TOKEN_ENDPOINT, "https://token.invalid/token"),
+            (SIDECAR_HTTP_TIMEOUT_MS, "500"),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(
+                driver_connect(library, handles.dbc, "DSN=mock;OAuth2ClientSecret=secret"),
+                SQL_ERROR
+            );
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
             free_pair(library, &handles);
         },
     );

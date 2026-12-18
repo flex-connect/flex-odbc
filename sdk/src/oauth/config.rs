@@ -1,13 +1,18 @@
-//! The OAuth2 key surface and presets (ADR 0009 decision 5).
+//! The OAuth2 configuration surface (ADR 0009 decision 5).
 //!
-//! Every key is an ASCII case-insensitive connection-string/DSN attribute. A
-//! preset supplies only non-secret defaults (the flow); explicit keys always
-//! win. A pre-acquired access token makes the family satisfiable without an
-//! issuer, an endpoint, or a client id.
+//! The sidecar is the admin-configured source of truth for OAuth2 provider and
+//! client configuration: endpoints, discovery, issuer, client id, flow, client
+//! authentication, scope, redirect URI, and timeouts come from
+//! `AuthConfigResponse.oauth2`. The host-side keys are `OAuth2ClientSecret`,
+//! `OAuth2AccessToken`, `OAuth2RefreshToken`, `OAuth2Proxy`, and `UID`. A
+//! pre-acquired access token makes the family satisfiable without an issuer, an
+//! endpoint, or a client id.
 
 use std::time::Duration;
 
-use flex_odbc_proto::{OAuth2ExpiryMode, OAuth2TokenResponseFields};
+use flex_odbc_proto::{
+    OAuth2ClientAuth, OAuth2ExpiryMode, OAuth2Flow, OAuth2Provider, OAuth2TokenResponseFields,
+};
 
 use crate::oauth::http::{HttpPolicy, ProxyPolicy, TlsPolicy};
 use crate::odbc::auth::{AuthError, resolve_token_source};
@@ -116,26 +121,40 @@ impl TokenResponseFields {
 
     fn validate(&self) -> Result<(), AuthError> {
         let names = [
-            ("access-token", &self.access_token),
-            ("token-type", &self.token_type),
-            ("expires-in", &self.expires_in),
-            ("refresh-token", &self.refresh_token),
-            ("scope", &self.scope),
+            ("access-token", self.access_token.as_str()),
+            ("token-type", self.token_type.as_str()),
+            ("expires-in", self.expires_in.as_str()),
+            ("refresh-token", self.refresh_token.as_str()),
+            ("scope", self.scope.as_str()),
         ];
         for (category, name) in names {
             validate_field_name(category, name)?;
         }
-        for index in 0..names.len() {
-            let (category, name) = names[index];
-            if name == "error" {
+        // The RFC 6749 §5.1 default names, in the same slot order as `names`.
+        const DEFAULT_NAMES: [&str; 5] = [
+            "access_token",
+            "token_type",
+            "expires_in",
+            "refresh_token",
+            "scope",
+        ];
+        for (index, (category, name)) in names.iter().enumerate() {
+            if *name == "error" {
                 return Err(AuthError::config(format!(
                     "the sidecar token-response {category} field name is reserved for the OAuth error object"
                 )));
             }
-            if names[index + 1..].iter().any(|(_, other)| *other == name) {
+            if names[index + 1..].iter().any(|(_, other)| *other == *name) {
                 return Err(AuthError::config(format!(
                     "the sidecar token-response {category} field name duplicates another effective name"
                 )));
+            }
+            for (other_index, default_name) in DEFAULT_NAMES.iter().enumerate() {
+                if index != other_index && *name == *default_name {
+                    return Err(AuthError::config(format!(
+                        "the sidecar token-response {category} field name reuses another slot's reserved RFC 6749 default name"
+                    )));
+                }
             }
         }
         Ok(())
@@ -162,24 +181,6 @@ fn validate_field_name(category: &str, name: &str) -> Result<(), AuthError> {
         )));
     }
     Ok(())
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Preset {
-    Oidc,
-    AuthorizationCode,
-    ClientCredentials,
-    DeviceCode,
-}
-
-impl Preset {
-    fn flow(self) -> Flow {
-        match self {
-            Self::Oidc | Self::AuthorizationCode => Flow::AuthorizationCode,
-            Self::ClientCredentials => Flow::ClientCredentials,
-            Self::DeviceCode => Flow::DeviceCode,
-        }
-    }
 }
 
 /// A validated OAuth2 configuration.
@@ -210,77 +211,27 @@ pub(crate) struct OAuth2Config {
 }
 
 impl OAuth2Config {
-    /// Parse and validate the OAuth2 keys. Pre-acquired tokens are literal
-    /// connection-string values only (ADR 0009 decision 2).
-    pub(crate) fn parse(connection_string: &ConnectionString) -> Result<Self, AuthError> {
-        let preset = match value(connection_string, "OAuth2Preset") {
-            None => None,
-            Some(value) if value.eq_ignore_ascii_case("oidc") => Some(Preset::Oidc),
-            Some(value) if value.eq_ignore_ascii_case("authorization_code") => {
-                Some(Preset::AuthorizationCode)
-            }
-            Some(value) if value.eq_ignore_ascii_case("client_credentials") => {
-                Some(Preset::ClientCredentials)
-            }
-            Some(value) if value.eq_ignore_ascii_case("device_code") => Some(Preset::DeviceCode),
-            Some(value) => {
-                return Err(AuthError::config(format!(
-                    "unknown OAuth2Preset '{value}'; expected 'oidc', 'authorization_code', 'client_credentials', or 'device_code'"
-                )));
-            }
-        };
-
-        let explicit_flow = match value(connection_string, "OAuth2Flow") {
-            None => None,
-            Some(value) if value.eq_ignore_ascii_case("authorization_code") => {
-                Some(Flow::AuthorizationCode)
-            }
-            Some(value) if value.eq_ignore_ascii_case("client_credentials") => {
-                Some(Flow::ClientCredentials)
-            }
-            Some(value) if value.eq_ignore_ascii_case("device_code") => Some(Flow::DeviceCode),
-            Some(value) => {
-                return Err(AuthError::config(format!(
-                    "unknown OAuth2Flow '{value}'; expected 'authorization_code', 'client_credentials', or 'device_code'"
-                )));
-            }
-        };
-        let flow = explicit_flow
-            .or_else(|| preset.map(Preset::flow))
-            .unwrap_or(Flow::AuthorizationCode);
-
-        let client_auth = match value(connection_string, "OAuth2ClientAuth") {
-            None => ClientAuth::Basic,
-            Some(value) if value.eq_ignore_ascii_case("basic") => ClientAuth::Basic,
-            Some(value) if value.eq_ignore_ascii_case("post") => ClientAuth::Post,
-            Some(value) => {
-                return Err(AuthError::config(format!(
-                    "unknown OAuth2ClientAuth '{value}'; expected 'basic' or 'post'"
-                )));
-            }
-        };
-
-        let http_timeout = positive_timeout(
-            connection_string,
-            "OAuth2HttpTimeoutMs",
-            DEFAULT_HTTP_TIMEOUT_MS,
-        )?;
-        let interactive_timeout = positive_timeout(
-            connection_string,
-            "OAuth2InteractiveTimeoutMs",
+    /// Build and validate the OAuth2 configuration from the sidecar provider
+    /// message and the host-side connection-string keys.
+    ///
+    /// The sidecar is the only source of provider and client configuration;
+    /// the host-side keys are `OAuth2ClientSecret`, `OAuth2AccessToken`,
+    /// `OAuth2RefreshToken`, `OAuth2Proxy`, and `UID`. Every provided provider
+    /// value is validated fail-closed as `IM001`, even when a literal access
+    /// token means no request is made.
+    pub(crate) fn from_provider(
+        provider: &OAuth2Provider,
+        connection_string: &ConnectionString,
+    ) -> Result<Self, AuthError> {
+        let flow = parse_provider_flow(provider.default_flow)?;
+        validate_provider_flows(&provider.flows, flow)?;
+        let client_auth = parse_provider_client_auth(provider.client_auth)?;
+        let http_timeout = provider_timeout(provider.http_timeout_ms, DEFAULT_HTTP_TIMEOUT_MS);
+        let interactive_timeout = provider_timeout(
+            provider.interactive_timeout_ms,
             DEFAULT_INTERACTIVE_TIMEOUT_MS,
-        )?;
+        );
 
-        // The Windows system trust store is the only trust source. A supplied
-        // CA key is rejected rather than ignored, so a user is not misled into
-        // believing certificate pinning is active (ADR 0009 decision 6).
-        for key in ["OAuth2CaFile", "OAuth2CaCert"] {
-            if connection_string.get(key).is_some() {
-                return Err(AuthError::config(format!(
-                    "{key} is not supported; the OAuth2 provider is validated against the Windows system trust store only"
-                )));
-            }
-        }
         let http_policy = HttpPolicy {
             tls: TlsPolicy::System,
             proxy: parse_proxy(connection_string)?,
@@ -289,41 +240,44 @@ impl OAuth2Config {
         let access_token = resolve_token_source(connection_string, "OAuth2AccessToken");
         let refresh_token = resolve_token_source(connection_string, "OAuth2RefreshToken");
 
-        let issuer = value(connection_string, "OAuth2Issuer").map(str::to_owned);
-        let discovery_url = value(connection_string, "OAuth2DiscoveryUrl").map(str::to_owned);
-        let authorization_endpoint =
-            value(connection_string, "OAuth2AuthorizationEndpoint").map(str::to_owned);
-        let token_endpoint = value(connection_string, "OAuth2TokenEndpoint").map(str::to_owned);
+        let issuer = non_empty(&provider.issuer).map(str::to_owned);
+        let discovery_url = non_empty(&provider.discovery_url).map(str::to_owned);
+        let authorization_endpoint = non_empty(&provider.authorization_endpoint).map(str::to_owned);
+        let token_endpoint = non_empty(&provider.token_endpoint).map(str::to_owned);
         let device_authorization_endpoint =
-            value(connection_string, "OAuth2DeviceAuthorizationEndpoint").map(str::to_owned);
-        for (key, endpoint) in [
-            ("OAuth2DiscoveryUrl", &discovery_url),
-            ("OAuth2AuthorizationEndpoint", &authorization_endpoint),
-            ("OAuth2TokenEndpoint", &token_endpoint),
+            non_empty(&provider.device_authorization_endpoint).map(str::to_owned);
+        for (field, endpoint) in [
+            ("discovery_url", &discovery_url),
+            ("authorization_endpoint", &authorization_endpoint),
+            ("token_endpoint", &token_endpoint),
             (
-                "OAuth2DeviceAuthorizationEndpoint",
+                "device_authorization_endpoint",
                 &device_authorization_endpoint,
             ),
         ] {
             if let Some(endpoint) = endpoint {
-                require_https(key, endpoint)?;
+                validate_endpoint(field, endpoint)?;
             }
         }
 
-        // Only the authorization-code flow reads `OAuth2RedirectUri`. The
-        // client-credentials and device-code flows ignore it: they make no
+        // Only the authorization-code flow reads the provider `redirect_uri`.
+        // The client-credentials and device-code flows ignore it: they make no
         // redirect request, so a non-loopback value is neither validated nor
         // normalized there.
-        let redirect_uri = match value(connection_string, "OAuth2RedirectUri") {
+        let redirect_uri = match non_empty(&provider.redirect_uri) {
             Some(value) if flow == Flow::AuthorizationCode => validate_redirect(value)?,
             Some(value) => value.to_owned(),
             None => DEFAULT_REDIRECT_URI.to_owned(),
         };
 
-        let client_id = value(connection_string, "OAuth2ClientId").map(str::to_owned);
+        let client_id = non_empty(&provider.default_client_id).map(str::to_owned);
         let client_secret = value(connection_string, "OAuth2ClientSecret")
             .map(|value| Secret::new(value.to_owned()));
-        let scope = value(connection_string, "OAuth2Scope").map(str::to_owned);
+        let scope = non_empty(&provider.default_scope).map(str::to_owned);
+
+        let absent = OAuth2TokenResponseFields::default();
+        let fields = provider.token_response_fields.as_ref().unwrap_or(&absent);
+        let token_response_fields = TokenResponseFields::from_provider(fields)?;
 
         let config = Self {
             flow,
@@ -342,9 +296,9 @@ impl OAuth2Config {
             http_timeout,
             interactive_timeout,
             http_policy,
-            token_response_fields: TokenResponseFields::default(),
+            token_response_fields,
         };
-        config.validate(preset)?;
+        config.validate()?;
         Ok(config)
     }
 
@@ -360,27 +314,24 @@ impl OAuth2Config {
         self.discovery_url.is_some() || self.issuer.is_some()
     }
 
-    fn validate(&self, preset: Option<Preset>) -> Result<(), AuthError> {
-        if self.has_pre_acquired_access_token() {
-            // A pre-acquired token skips discovery and acquisition, so the
-            // issuer, endpoints, and client id are not required (decision 5).
-            return Ok(());
-        }
+    fn validate(&self) -> Result<(), AuthError> {
+        // The device-code flow is public-client-only; the prohibition applies
+        // even when a literal access token short-circuits the flow.
         if self.flow == Flow::DeviceCode && self.client_secret.is_some() {
             return Err(AuthError::config(
                 "the device_code flow supports only a public client; OAuth2ClientSecret must not be set",
             ));
+        }
+        if self.has_pre_acquired_access_token() {
+            // A pre-acquired token skips discovery and acquisition, so the
+            // issuer, endpoints, and client id are not required (decision 5).
+            return Ok(());
         }
         if self.refresh_token.is_some() {
             // A silent refresh needs the token endpoint and the client identity.
             self.require_client_id()?;
             self.require_token_endpoint()?;
             return Ok(());
-        }
-        if preset == Some(Preset::Oidc) && !self.has_discovery_point() {
-            return Err(AuthError::config(
-                "OAuth2Preset=oidc requires OAuth2Issuer or OAuth2DiscoveryUrl for discovery",
-            ));
         }
         match self.flow {
             Flow::ClientCredentials => {
@@ -404,7 +355,9 @@ impl OAuth2Config {
 
     fn require_client_id(&self) -> Result<(), AuthError> {
         if self.client_id.as_deref().is_none_or(str::is_empty) {
-            return Err(AuthError::config("the OAuth2 flow requires OAuth2ClientId"));
+            return Err(AuthError::config(
+                "the OAuth2 flow requires the sidecar provider default_client_id",
+            ));
         }
         Ok(())
     }
@@ -421,7 +374,7 @@ impl OAuth2Config {
     fn require_authorization_endpoint(&self) -> Result<(), AuthError> {
         if self.authorization_endpoint.is_none() && !self.has_discovery_point() {
             return Err(AuthError::config(
-                "the authorization-code flow requires OAuth2AuthorizationEndpoint, OAuth2Issuer, or OAuth2DiscoveryUrl",
+                "the authorization-code flow requires the sidecar provider authorization_endpoint, issuer, or discovery_url",
             ));
         }
         Ok(())
@@ -430,7 +383,7 @@ impl OAuth2Config {
     fn require_token_endpoint(&self) -> Result<(), AuthError> {
         if self.token_endpoint.is_none() && !self.has_discovery_point() {
             return Err(AuthError::config(
-                "the OAuth2 flow requires OAuth2TokenEndpoint, OAuth2Issuer, or OAuth2DiscoveryUrl",
+                "the OAuth2 flow requires the sidecar provider token_endpoint, issuer, or discovery_url",
             ));
         }
         Ok(())
@@ -439,41 +392,164 @@ impl OAuth2Config {
     fn require_device_authorization_endpoint(&self) -> Result<(), AuthError> {
         if self.device_authorization_endpoint.is_none() && !self.has_discovery_point() {
             return Err(AuthError::config(
-                "the device_code flow requires OAuth2DeviceAuthorizationEndpoint, OAuth2Issuer, or OAuth2DiscoveryUrl",
+                "the device_code flow requires the sidecar provider device_authorization_endpoint, issuer, or discovery_url",
             ));
         }
         Ok(())
     }
 }
 
+fn non_empty(value: &str) -> Option<&str> {
+    if value.is_empty() { None } else { Some(value) }
+}
+
+fn parse_provider_flow(raw: i32) -> Result<Flow, AuthError> {
+    match OAuth2Flow::try_from(raw) {
+        Ok(OAuth2Flow::Oauth2FlowUnspecified | OAuth2Flow::Oauth2FlowAuthorizationCode) => {
+            Ok(Flow::AuthorizationCode)
+        }
+        Ok(OAuth2Flow::Oauth2FlowClientCredentials) => Ok(Flow::ClientCredentials),
+        Ok(OAuth2Flow::Oauth2FlowDeviceCode) => Ok(Flow::DeviceCode),
+        Err(_) => Err(AuthError::config(
+            "the sidecar provider default_flow is not a known OAuth2 flow",
+        )),
+    }
+}
+
+fn validate_provider_flows(raw: &[i32], default_flow: Flow) -> Result<(), AuthError> {
+    if raw.is_empty() {
+        return Ok(());
+    }
+    let mut listed = Vec::with_capacity(raw.len());
+    for value in raw {
+        let flow = match OAuth2Flow::try_from(*value) {
+            Ok(OAuth2Flow::Oauth2FlowAuthorizationCode) => Flow::AuthorizationCode,
+            Ok(OAuth2Flow::Oauth2FlowClientCredentials) => Flow::ClientCredentials,
+            Ok(OAuth2Flow::Oauth2FlowDeviceCode) => Flow::DeviceCode,
+            Ok(OAuth2Flow::Oauth2FlowUnspecified) | Err(_) => {
+                return Err(AuthError::config(
+                    "the sidecar provider flows list contains an unknown or unspecified flow",
+                ));
+            }
+        };
+        listed.push(flow);
+    }
+    if !listed.contains(&default_flow) {
+        return Err(AuthError::config(
+            "the sidecar provider flows list omits the effective default flow",
+        ));
+    }
+    Ok(())
+}
+
+fn parse_provider_client_auth(raw: i32) -> Result<ClientAuth, AuthError> {
+    match OAuth2ClientAuth::try_from(raw) {
+        Ok(
+            OAuth2ClientAuth::Oauth2ClientAuthUnspecified | OAuth2ClientAuth::Oauth2ClientAuthBasic,
+        ) => Ok(ClientAuth::Basic),
+        Ok(OAuth2ClientAuth::Oauth2ClientAuthPost) => Ok(ClientAuth::Post),
+        Err(_) => Err(AuthError::config(
+            "the sidecar provider client_auth is not a known value",
+        )),
+    }
+}
+
+fn provider_timeout(raw: u64, default_ms: u64) -> Duration {
+    Duration::from_millis(if raw == 0 { default_ms } else { raw })
+}
+
 fn value<'a>(connection_string: &'a ConnectionString, key: &str) -> Option<&'a str> {
     connection_string.get(key).filter(|value| !value.is_empty())
 }
 
-fn positive_timeout(
-    connection_string: &ConnectionString,
-    key: &str,
-    default_ms: u64,
-) -> Result<Duration, AuthError> {
-    let Some(raw) = connection_string.get(key) else {
-        return Ok(Duration::from_millis(default_ms));
-    };
-    let millis = raw.parse::<u64>().map_err(|_| {
-        AuthError::config(format!(
-            "{key} '{raw}' is invalid; expected a positive integer of milliseconds"
-        ))
-    })?;
-    if millis == 0 {
+/// Validate a provider endpoint or discovery URL: an absolute `https` URL with
+/// a non-empty host, no userinfo, and no fragment. The scheme is
+/// case-insensitive, the port defaults to 443, and a query is preserved as part
+/// of the request target.
+fn validate_endpoint(field: &str, endpoint: &str) -> Result<(), AuthError> {
+    let Some(rest) = strip_prefix_ignore_ascii_case(endpoint, "https://") else {
         return Err(AuthError::config(format!(
-            "{key} must be a positive integer of milliseconds"
+            "the sidecar provider {field} must be an absolute https URL"
+        )));
+    };
+    if endpoint
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(AuthError::config(format!(
+            "the sidecar provider {field} contains whitespace or a control character"
         )));
     }
-    Ok(Duration::from_millis(millis))
+    if rest.contains('#') {
+        return Err(AuthError::config(format!(
+            "the sidecar provider {field} must not have a fragment"
+        )));
+    }
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() {
+        return Err(AuthError::config(format!(
+            "the sidecar provider {field} must name a host"
+        )));
+    }
+    if authority.contains('@') {
+        return Err(AuthError::config(format!(
+            "the sidecar provider {field} must not have a userinfo component"
+        )));
+    }
+    let host = if let Some(inner) = authority.strip_prefix('[') {
+        let Some(end) = inner.find(']') else {
+            return Err(AuthError::config(format!(
+                "the sidecar provider {field} has an invalid IPv6 host"
+            )));
+        };
+        let host = &inner[..end];
+        let rest = &inner[end + 1..];
+        if !rest.is_empty() {
+            let Some(port) = rest.strip_prefix(':') else {
+                return Err(AuthError::config(format!(
+                    "the sidecar provider {field} has an invalid authority"
+                )));
+            };
+            validate_port(field, port)?;
+        }
+        host
+    } else {
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') => (host, Some(port)),
+            Some(_) => {
+                return Err(AuthError::config(format!(
+                    "the sidecar provider {field} has an invalid authority"
+                )));
+            }
+            None => (authority, None),
+        };
+        if let Some(port) = port {
+            validate_port(field, port)?;
+        }
+        host
+    };
+    if host.is_empty() {
+        return Err(AuthError::config(format!(
+            "the sidecar provider {field} must name a host"
+        )));
+    }
+    Ok(())
 }
 
-fn require_https(key: &str, endpoint: &str) -> Result<(), AuthError> {
-    if !endpoint.to_ascii_lowercase().starts_with("https://") {
-        return Err(AuthError::config(format!("{key} must use https")));
+fn validate_port(field: &str, port: &str) -> Result<(), AuthError> {
+    if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(AuthError::config(format!(
+            "the sidecar provider {field} has an invalid port"
+        )));
+    }
+    let port: u16 = port.parse().map_err(|_| {
+        AuthError::config(format!("the sidecar provider {field} has an invalid port"))
+    })?;
+    if port == 0 {
+        return Err(AuthError::config(format!(
+            "the sidecar provider {field} has an invalid port"
+        )));
     }
     Ok(())
 }
@@ -494,28 +570,26 @@ fn parse_proxy(connection_string: &ConnectionString) -> Result<ProxyPolicy, Auth
     }
 
     let Some(authority) = strip_prefix_ignore_ascii_case(raw, "http://") else {
-        return Err(invalid_proxy(raw));
+        return Err(invalid_proxy());
     };
     if authority.is_empty()
         || authority
             .chars()
             .any(|character| matches!(character, '/' | '?' | '#' | '@'))
     {
-        return Err(invalid_proxy(raw));
+        return Err(invalid_proxy());
     }
 
     let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
-        let end = inner.find(']').ok_or_else(|| invalid_proxy(raw))?;
+        let end = inner.find(']').ok_or_else(invalid_proxy)?;
         let host = &inner[..end];
         let rest = &inner[end + 1..];
-        let port = rest.strip_prefix(':').ok_or_else(|| invalid_proxy(raw))?;
+        let port = rest.strip_prefix(':').ok_or_else(invalid_proxy)?;
         (host, port)
     } else {
-        let (host, port) = authority
-            .rsplit_once(':')
-            .ok_or_else(|| invalid_proxy(raw))?;
+        let (host, port) = authority.rsplit_once(':').ok_or_else(invalid_proxy)?;
         if host.contains(':') {
-            return Err(invalid_proxy(raw));
+            return Err(invalid_proxy());
         }
         (host, port)
     };
@@ -524,15 +598,15 @@ fn parse_proxy(connection_string: &ConnectionString) -> Result<ProxyPolicy, Auth
             .chars()
             .any(|character| character.is_whitespace() || character.is_control())
     {
-        return Err(invalid_proxy(raw));
+        return Err(invalid_proxy());
     }
     // Only ASCII digits form a port: `+80`, `-1`, and whitespace are defects.
     if !port.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(invalid_proxy(raw));
+        return Err(invalid_proxy());
     }
-    let port: u16 = port.parse().map_err(|_| invalid_proxy(raw))?;
+    let port: u16 = port.parse().map_err(|_| invalid_proxy())?;
     if port == 0 {
-        return Err(invalid_proxy(raw));
+        return Err(invalid_proxy());
     }
     Ok(ProxyPolicy::Explicit {
         host: host.to_owned(),
@@ -547,23 +621,31 @@ fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'
         .map(|_| &value[prefix.len()..])
 }
 
-fn invalid_proxy(raw: &str) -> AuthError {
-    AuthError::config(format!(
-        "OAuth2Proxy '{raw}' is invalid; expected 'system', 'none', or 'http://host:port'"
-    ))
+fn invalid_proxy() -> AuthError {
+    AuthError::config("OAuth2Proxy is invalid; expected 'system', 'none', or 'http://host:port'")
 }
 
-/// Validate `OAuth2RedirectUri`: `http` on a loopback host, no query or
-/// fragment, and a `/callback` default path.
+/// Validate the provider `redirect_uri`: `http` on a loopback host, no query
+/// or fragment, and a `/callback` default path.
 fn validate_redirect(value: &str) -> Result<String, AuthError> {
+    if value.len() > 2048 {
+        return Err(AuthError::config(
+            "the sidecar provider redirect_uri is longer than 2048 bytes",
+        ));
+    }
+    if !value.is_ascii() {
+        return Err(AuthError::config(
+            "the sidecar provider redirect_uri must be ASCII",
+        ));
+    }
     if value.contains('?') || value.contains('#') {
         return Err(AuthError::config(
-            "OAuth2RedirectUri must not have a query or fragment",
+            "the sidecar provider redirect_uri must not have a query or fragment",
         ));
     }
     if !value.to_ascii_lowercase().starts_with("http://") {
         return Err(AuthError::config(
-            "OAuth2RedirectUri must use http on a loopback host",
+            "the sidecar provider redirect_uri must use http on a loopback host",
         ));
     }
     let rest = &value["http://".len()..];
@@ -573,19 +655,19 @@ fn validate_redirect(value: &str) -> Result<String, AuthError> {
     };
     if authority.is_empty() || authority.contains('@') {
         return Err(AuthError::config(
-            "OAuth2RedirectUri must name a loopback host",
+            "the sidecar provider redirect_uri must name a loopback host",
         ));
     }
     let host = loopback_host(authority)?;
     if host.is_empty() {
         return Err(AuthError::config(
-            "OAuth2RedirectUri must name a loopback host",
+            "the sidecar provider redirect_uri must name a loopback host",
         ));
     }
     let path = if path.is_empty() { "/callback" } else { path };
     if !path.starts_with('/') {
         return Err(AuthError::config(
-            "OAuth2RedirectUri path must start with '/'",
+            "the sidecar provider redirect_uri path must start with '/'",
         ));
     }
     Ok(format!("http://{authority}{path}"))
@@ -595,9 +677,9 @@ fn validate_redirect(value: &str) -> Result<String, AuthError> {
 /// loopback name. `[::1]`, `127.0.0.1`, and `localhost` are accepted.
 fn loopback_host(authority: &str) -> Result<&str, AuthError> {
     let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
-        let end = inner
-            .find(']')
-            .ok_or_else(|| AuthError::config("OAuth2RedirectUri has an invalid IPv6 host"))?;
+        let end = inner.find(']').ok_or_else(|| {
+            AuthError::config("the sidecar provider redirect_uri has an invalid IPv6 host")
+        })?;
         let host = &authority[..end + 2];
         let rest = &inner[end + 1..];
         let port = match rest.strip_prefix(':') {
@@ -605,7 +687,7 @@ fn loopback_host(authority: &str) -> Result<&str, AuthError> {
             None if rest.is_empty() => None,
             None => {
                 return Err(AuthError::config(
-                    "OAuth2RedirectUri has an invalid authority",
+                    "the sidecar provider redirect_uri has an invalid authority",
                 ));
             }
         };
@@ -615,22 +697,23 @@ fn loopback_host(authority: &str) -> Result<&str, AuthError> {
             Some((host, port)) if !host.contains(':') => (host, Some(port)),
             Some(_) => {
                 return Err(AuthError::config(
-                    "OAuth2RedirectUri has an invalid authority",
+                    "the sidecar provider redirect_uri has an invalid authority",
                 ));
             }
             None => (authority, None),
         }
     };
     if let Some(port) = port {
-        port.parse::<u16>()
-            .map_err(|_| AuthError::config("OAuth2RedirectUri has an invalid port"))?;
+        port.parse::<u16>().map_err(|_| {
+            AuthError::config("the sidecar provider redirect_uri has an invalid port")
+        })?;
     }
     let loopback = host.eq_ignore_ascii_case("[::1]")
         || host.eq_ignore_ascii_case("localhost")
         || host == "127.0.0.1";
     if !loopback {
         return Err(AuthError::config(
-            "OAuth2RedirectUri must name 127.0.0.1, [::1], or localhost",
+            "the sidecar provider redirect_uri must name 127.0.0.1, [::1], or localhost",
         ));
     }
     Ok(host)
@@ -647,8 +730,41 @@ mod tests {
         ConnectionString::parse(text).expect("connection string")
     }
 
+    fn parse_with(provider: &OAuth2Provider, text: &str) -> Result<OAuth2Config, AuthError> {
+        OAuth2Config::from_provider(provider, &cs(text))
+    }
+
     fn parse(text: &str) -> Result<OAuth2Config, AuthError> {
-        OAuth2Config::parse(&cs(text))
+        parse_with(&OAuth2Provider::default(), text)
+    }
+
+    fn client_credentials_provider() -> OAuth2Provider {
+        OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowClientCredentials as i32,
+            token_endpoint: "https://issuer.example/token".to_owned(),
+            default_client_id: "client".to_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn authorization_code_provider() -> OAuth2Provider {
+        OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowAuthorizationCode as i32,
+            authorization_endpoint: "https://issuer.example/authorize".to_owned(),
+            token_endpoint: "https://issuer.example/token".to_owned(),
+            default_client_id: "client".to_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn device_code_provider() -> OAuth2Provider {
+        OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowDeviceCode as i32,
+            device_authorization_endpoint: "https://issuer.example/device".to_owned(),
+            token_endpoint: "https://issuer.example/token".to_owned(),
+            default_client_id: "client".to_owned(),
+            ..Default::default()
+        }
     }
 
     /// A transport that fails the test if the engine makes any request.
@@ -754,120 +870,386 @@ mod tests {
     }
 
     #[test]
-    fn preset_oidc_requires_an_issuer() {
-        let error = parse("OAuth2Preset=oidc;OAuth2ClientId=client").expect_err("missing issuer");
+    fn provider_default_flow_defaults_to_authorization_code() {
+        let provider = OAuth2Provider {
+            authorization_endpoint: "https://issuer.example/authorize".to_owned(),
+            token_endpoint: "https://issuer.example/token".to_owned(),
+            default_client_id: "client".to_owned(),
+            ..Default::default()
+        };
+        let config = parse_with(&provider, "").expect("unspecified default flow");
+        assert_eq!(config.flow, Flow::AuthorizationCode);
+
+        let explicit = OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowUnspecified as i32,
+            ..provider
+        };
+        let config = parse_with(&explicit, "").expect("explicit unspecified default flow");
+        assert_eq!(config.flow, Flow::AuthorizationCode);
+    }
+
+    #[test]
+    fn provider_default_flow_selects_each_flow() {
+        let authorization = OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowAuthorizationCode as i32,
+            ..authorization_code_provider()
+        };
+        assert_eq!(
+            parse_with(&authorization, "")
+                .expect("authorization code")
+                .flow,
+            Flow::AuthorizationCode
+        );
+
+        let client = OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowClientCredentials as i32,
+            ..client_credentials_provider()
+        };
+        assert_eq!(
+            parse_with(&client, "OAuth2ClientSecret=s")
+                .expect("client credentials")
+                .flow,
+            Flow::ClientCredentials
+        );
+
+        let device = OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowDeviceCode as i32,
+            ..device_code_provider()
+        };
+        assert_eq!(
+            parse_with(&device, "").expect("device code").flow,
+            Flow::DeviceCode
+        );
+    }
+
+    #[test]
+    fn unknown_provider_flow_enum_is_im001() {
+        let provider = OAuth2Provider {
+            default_flow: 99,
+            ..Default::default()
+        };
+        let error = parse_with(&provider, "").expect_err("unknown default flow");
+        assert_eq!(error.sql_state, "IM001");
+    }
+
+    #[test]
+    fn provider_flows_restrict_the_default_flow() {
+        let base = client_credentials_provider();
+
+        // A non-empty list must contain the effective default flow.
+        let omits_default = OAuth2Provider {
+            flows: vec![OAuth2Flow::Oauth2FlowAuthorizationCode as i32],
+            ..base.clone()
+        };
+        let error = parse_with(&omits_default, "OAuth2ClientSecret=s")
+            .expect_err("flows omits the default flow");
         assert_eq!(error.sql_state, "IM001");
 
-        let config = parse("OAuth2Preset=oidc;OAuth2Issuer=https://issuer;OAuth2ClientId=client")
-            .expect("issuer supplied");
-        assert_eq!(config.flow, Flow::AuthorizationCode);
-    }
+        let contains_default = OAuth2Provider {
+            flows: vec![
+                OAuth2Flow::Oauth2FlowAuthorizationCode as i32,
+                OAuth2Flow::Oauth2FlowClientCredentials as i32,
+            ],
+            ..base.clone()
+        };
+        parse_with(&contains_default, "OAuth2ClientSecret=s").expect("flows contains the default");
 
-    #[test]
-    fn preset_authorization_code_requires_endpoints_and_client_id() {
-        for text in [
-            "OAuth2Preset=authorization_code;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c",
-            "OAuth2Preset=authorization_code;OAuth2AuthorizationEndpoint=https://a;OAuth2ClientId=c",
-            "OAuth2Preset=authorization_code;OAuth2AuthorizationEndpoint=https://a;OAuth2TokenEndpoint=https://t",
-        ] {
-            let error = parse(text).expect_err(text);
-            assert_eq!(error.sql_state, "IM001", "{text}");
+        // An unknown or UNSPECIFIED entry is IM001.
+        for entry in [99, OAuth2Flow::Oauth2FlowUnspecified as i32] {
+            let provider = OAuth2Provider {
+                flows: vec![OAuth2Flow::Oauth2FlowClientCredentials as i32, entry],
+                ..base.clone()
+            };
+            let error = parse_with(&provider, "OAuth2ClientSecret=s")
+                .expect_err("unknown or unspecified flows entry");
+            assert_eq!(error.sql_state, "IM001", "{entry}");
         }
-        parse(
-            "OAuth2Preset=authorization_code;OAuth2AuthorizationEndpoint=https://a;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c",
-        )
-        .expect("all supplied");
+
+        // An empty list means no restriction.
+        let empty = OAuth2Provider {
+            flows: Vec::new(),
+            ..base
+        };
+        parse_with(&empty, "OAuth2ClientSecret=s").expect("empty flows");
     }
 
     #[test]
-    fn preset_client_credentials_requires_token_endpoint_client_id_and_secret() {
-        for text in [
-            "OAuth2Preset=client_credentials;OAuth2ClientId=c;OAuth2ClientSecret=s",
-            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://t;OAuth2ClientSecret=s",
-            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c",
+    fn provider_client_auth_defaults_to_basic_and_accepts_post() {
+        let config = parse("OAuth2AccessToken=t").expect("default");
+        assert_eq!(config.client_auth, ClientAuth::Basic);
+
+        let basic = OAuth2Provider {
+            client_auth: OAuth2ClientAuth::Oauth2ClientAuthBasic as i32,
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_with(&basic, "OAuth2AccessToken=t")
+                .expect("basic")
+                .client_auth,
+            ClientAuth::Basic
+        );
+
+        let post = OAuth2Provider {
+            client_auth: OAuth2ClientAuth::Oauth2ClientAuthPost as i32,
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_with(&post, "OAuth2AccessToken=t")
+                .expect("post")
+                .client_auth,
+            ClientAuth::Post
+        );
+
+        let unknown = OAuth2Provider {
+            client_auth: 99,
+            ..Default::default()
+        };
+        let error = parse_with(&unknown, "OAuth2AccessToken=t").expect_err("unknown client auth");
+        assert_eq!(error.sql_state, "IM001");
+    }
+
+    #[test]
+    fn provider_required_settings_per_flow_are_im001() {
+        // client_credentials: client id, secret, and token endpoint (or discovery).
+        for provider in [
+            OAuth2Provider {
+                default_client_id: String::new(),
+                ..client_credentials_provider()
+            },
+            OAuth2Provider {
+                token_endpoint: String::new(),
+                ..client_credentials_provider()
+            },
         ] {
-            let error = parse(text).expect_err(text);
-            assert_eq!(error.sql_state, "IM001", "{text}");
+            let error = parse_with(&provider, "OAuth2ClientSecret=s").expect_err("missing setting");
+            assert_eq!(error.sql_state, "IM001");
         }
-        let config = parse(
-            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c;OAuth2ClientSecret=s",
-        )
-        .expect("all supplied");
-        assert_eq!(config.flow, Flow::ClientCredentials);
-    }
+        let error =
+            parse_with(&client_credentials_provider(), "").expect_err("missing client secret");
+        assert_eq!(error.sql_state, "IM001");
 
-    #[test]
-    fn oauth2_flow_overrides_the_preset_flow() {
-        let config = parse(
-            "OAuth2Preset=client_credentials;OAuth2Flow=authorization_code;OAuth2Issuer=https://issuer;OAuth2ClientId=c",
-        )
-        .expect("flow override");
-        assert_eq!(config.flow, Flow::AuthorizationCode);
-
-        let config = parse(
-            "OAuth2Preset=authorization_code;OAuth2Flow=client_credentials;OAuth2Issuer=https://issuer;OAuth2ClientId=c;OAuth2ClientSecret=s",
-        )
-        .expect("flow override");
-        assert_eq!(config.flow, Flow::ClientCredentials);
-    }
-
-    #[test]
-    fn unknown_preset_or_flow_is_im001() {
-        for text in [
-            "OAuth2Preset=vendor;OAuth2ClientId=c",
-            "OAuth2Flow=implicit;OAuth2ClientId=c",
+        // authorization_code: client id, authorization endpoint, token endpoint.
+        for provider in [
+            OAuth2Provider {
+                default_client_id: String::new(),
+                ..authorization_code_provider()
+            },
+            OAuth2Provider {
+                authorization_endpoint: String::new(),
+                ..authorization_code_provider()
+            },
+            OAuth2Provider {
+                token_endpoint: String::new(),
+                ..authorization_code_provider()
+            },
         ] {
-            let error = parse(text).expect_err(text);
-            assert_eq!(error.sql_state, "IM001", "{text}");
+            let error = parse_with(&provider, "").expect_err("missing setting");
+            assert_eq!(error.sql_state, "IM001");
         }
+
+        // device_code: client id, device endpoint, token endpoint.
+        for provider in [
+            OAuth2Provider {
+                default_client_id: String::new(),
+                ..device_code_provider()
+            },
+            OAuth2Provider {
+                device_authorization_endpoint: String::new(),
+                ..device_code_provider()
+            },
+            OAuth2Provider {
+                token_endpoint: String::new(),
+                ..device_code_provider()
+            },
+        ] {
+            let error = parse_with(&provider, "").expect_err("missing setting");
+            assert_eq!(error.sql_state, "IM001");
+        }
+
+        // Discovery supplies an absent endpoint.
+        let discovered = OAuth2Provider {
+            token_endpoint: String::new(),
+            issuer: "https://issuer.example".to_owned(),
+            ..client_credentials_provider()
+        };
+        parse_with(&discovered, "OAuth2ClientSecret=s").expect("discovery supplies the endpoint");
+
+        // device_code forbids a configured client secret.
+        let error = parse_with(&device_code_provider(), "OAuth2ClientSecret=s")
+            .expect_err("device_code with a client secret");
+        assert_eq!(error.sql_state, "IM001");
     }
 
     #[test]
-    fn device_code_is_a_valid_flow_and_preset() {
-        let config = parse(
-            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://d;OAuth2TokenEndpoint=https://t",
+    fn provider_endpoints_and_discovery_url_must_be_https() {
+        for provider in [
+            OAuth2Provider {
+                discovery_url: "http://issuer.example/config".to_owned(),
+                ..Default::default()
+            },
+            OAuth2Provider {
+                authorization_endpoint: "http://issuer.example/authorize".to_owned(),
+                ..Default::default()
+            },
+            OAuth2Provider {
+                token_endpoint: "http://issuer.example/token".to_owned(),
+                ..Default::default()
+            },
+            OAuth2Provider {
+                device_authorization_endpoint: "http://issuer.example/device".to_owned(),
+                ..Default::default()
+            },
+        ] {
+            let error = parse_with(&provider, "OAuth2AccessToken=t").expect_err("non-https");
+            assert_eq!(error.sql_state, "IM001");
+        }
+
+        // The provider issuer is not an endpoint and is not https-validated.
+        let issuer = OAuth2Provider {
+            issuer: "issuer.example".to_owned(),
+            ..Default::default()
+        };
+        parse_with(&issuer, "OAuth2AccessToken=t").expect("issuer is not an endpoint");
+    }
+
+    #[test]
+    fn endpoint_userinfo_or_fragment_is_im001() {
+        for endpoint in [
+            "https://user:pass@issuer.example/token",
+            "https://issuer.example/token#fragment",
+        ] {
+            let provider = OAuth2Provider {
+                token_endpoint: endpoint.to_owned(),
+                ..Default::default()
+            };
+            let error = parse_with(&provider, "OAuth2AccessToken=t").expect_err(endpoint);
+            assert_eq!(error.sql_state, "IM001", "{endpoint}");
+        }
+
+        let query = OAuth2Provider {
+            token_endpoint: "https://issuer.example/token?x=1".to_owned(),
+            ..Default::default()
+        };
+        let config = parse_with(&query, "OAuth2AccessToken=t").expect("query preserved");
+        assert_eq!(
+            config.token_endpoint.as_deref(),
+            Some("https://issuer.example/token?x=1")
+        );
+    }
+
+    #[test]
+    fn provider_values_are_validated_fail_closed_with_a_literal_access_token() {
+        // A literal token relaxes the endpoint and client-id requirements.
+        parse("OAuth2AccessToken=t").expect("literal token with an empty provider");
+
+        let invalid = [
+            OAuth2Provider {
+                default_flow: 99,
+                ..Default::default()
+            },
+            OAuth2Provider {
+                client_auth: 99,
+                ..Default::default()
+            },
+            OAuth2Provider {
+                flows: vec![OAuth2Flow::Oauth2FlowClientCredentials as i32],
+                ..Default::default()
+            },
+            OAuth2Provider {
+                token_endpoint: "http://issuer.example/token".to_owned(),
+                ..Default::default()
+            },
+            OAuth2Provider {
+                redirect_uri: "https://example.com/callback".to_owned(),
+                ..Default::default()
+            },
+            OAuth2Provider {
+                token_response_fields: Some(OAuth2TokenResponseFields {
+                    access_token: "refresh_token".to_owned(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ];
+        for provider in invalid {
+            let error = parse_with(&provider, "OAuth2AccessToken=t").expect_err("invalid provider");
+            assert_eq!(error.sql_state, "IM001");
+        }
+
+        // The device_code client-secret prohibition still applies.
+        let error = parse_with(
+            &device_code_provider(),
+            "OAuth2AccessToken=t;OAuth2ClientSecret=s",
         )
-        .expect("device_code flow");
+        .expect_err("device_code with a client secret");
+        assert_eq!(error.sql_state, "IM001");
+    }
+
+    #[test]
+    fn device_code_is_selected_by_the_provider_default_flow() {
+        let config = parse_with(&device_code_provider(), "").expect("device_code flow");
         assert_eq!(config.flow, Flow::DeviceCode);
 
-        let config = parse(
-            "OAuth2Preset=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://d;OAuth2TokenEndpoint=https://t",
-        )
-        .expect("device_code preset");
+        let listed = OAuth2Provider {
+            flows: vec![OAuth2Flow::Oauth2FlowDeviceCode as i32],
+            ..device_code_provider()
+        };
+        let config = parse_with(&listed, "").expect("device_code listed in flows");
         assert_eq!(config.flow, Flow::DeviceCode);
+
+        // The sidecar-owned flow keys are rejected before inference.
+        for key in ["OAuth2Flow=device_code", "OAuth2Preset=device_code"] {
+            let error = crate::odbc::auth::infer_family(&cs(key)).expect_err(key);
+            assert_eq!(error.sql_state, "IM001", "{key}");
+        }
     }
 
     #[test]
     fn device_code_requires_device_and_token_endpoints_and_client_id() {
-        for text in [
-            "OAuth2Flow=device_code;OAuth2DeviceAuthorizationEndpoint=https://d;OAuth2TokenEndpoint=https://t",
-            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2TokenEndpoint=https://t",
-            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://d",
+        for provider in [
+            OAuth2Provider {
+                default_client_id: String::new(),
+                ..device_code_provider()
+            },
+            OAuth2Provider {
+                device_authorization_endpoint: String::new(),
+                ..device_code_provider()
+            },
+            OAuth2Provider {
+                token_endpoint: String::new(),
+                ..device_code_provider()
+            },
         ] {
-            let error = parse(text).expect_err(text);
-            assert_eq!(error.sql_state, "IM001", "{text}");
+            let error = parse_with(&provider, "").expect_err("missing provider item");
+            assert_eq!(error.sql_state, "IM001");
         }
 
         // Discovery supplies an absent endpoint.
-        parse("OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2Issuer=https://issuer")
-            .expect("discovery supplies both endpoints");
+        let discovered = OAuth2Provider {
+            device_authorization_endpoint: String::new(),
+            token_endpoint: String::new(),
+            issuer: "https://issuer.example".to_owned(),
+            ..device_code_provider()
+        };
+        parse_with(&discovered, "").expect("discovery supplies both endpoints");
     }
 
     #[test]
     fn device_code_rejects_a_configured_client_secret() {
-        let error = parse(
-            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2ClientSecret=s;OAuth2DeviceAuthorizationEndpoint=https://d;OAuth2TokenEndpoint=https://t",
-        )
-        .expect_err("a public client only");
+        let error = parse_with(&device_code_provider(), "OAuth2ClientSecret=s")
+            .expect_err("a public client only");
         assert_eq!(error.sql_state, "IM001");
     }
 
     #[test]
-    fn device_code_accepts_an_explicit_device_authorization_endpoint() {
-        let config = parse(
-            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://device.example/device;OAuth2TokenEndpoint=https://token.example/token;OAuth2Issuer=https://issuer.example",
-        )
-        .expect("explicit device endpoint");
+    fn device_code_accepts_a_provider_device_authorization_endpoint() {
+        let provider = OAuth2Provider {
+            device_authorization_endpoint: "https://device.example/device".to_owned(),
+            token_endpoint: "https://token.example/token".to_owned(),
+            issuer: "https://issuer.example".to_owned(),
+            ..device_code_provider()
+        };
+        let config = parse_with(&provider, "").expect("explicit device endpoint");
         assert_eq!(
             config.device_authorization_endpoint.as_deref(),
             Some("https://device.example/device")
@@ -881,10 +1263,11 @@ mod tests {
     #[test]
     fn device_code_bad_device_endpoint_is_im001() {
         for endpoint in ["http://device.example/device", "device.example/device"] {
-            let text = format!(
-                "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint={endpoint};OAuth2TokenEndpoint=https://token.example/token"
-            );
-            let error = parse(&text).expect_err(&text);
+            let provider = OAuth2Provider {
+                device_authorization_endpoint: endpoint.to_owned(),
+                ..device_code_provider()
+            };
+            let error = parse_with(&provider, "").expect_err(endpoint);
             assert_eq!(error.sql_state, "IM001", "{endpoint}");
         }
     }
@@ -892,86 +1275,42 @@ mod tests {
     #[test]
     fn device_code_ignores_the_redirect_uri() {
         // A value the other flows reject is ignored, not validated, here.
-        let config = parse(
-            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://d;OAuth2TokenEndpoint=https://t;OAuth2RedirectUri=https://example.com/not-loopback",
-        )
-        .expect("the redirect URI does not apply");
+        let provider = OAuth2Provider {
+            redirect_uri: "https://example.com/not-loopback".to_owned(),
+            ..device_code_provider()
+        };
+        let config = parse_with(&provider, "").expect("the redirect URI does not apply");
         assert_eq!(config.flow, Flow::DeviceCode);
+
+        let error = crate::odbc::auth::infer_family(&cs("OAuth2RedirectUri=http://127.0.0.1/cb"))
+            .expect_err("sidecar-owned redirect key");
+        assert_eq!(error.sql_state, "IM001");
     }
 
     #[test]
-    fn endpoints_must_be_https() {
-        for text in [
-            "OAuth2AccessToken=t;OAuth2AuthorizationEndpoint=http://issuer/authorize",
-            "OAuth2AccessToken=t;OAuth2TokenEndpoint=http://issuer/token",
-        ] {
-            let error = parse(text).expect_err(text);
-            assert_eq!(error.sql_state, "IM001", "{text}");
-        }
-        parse("OAuth2AccessToken=t;OAuth2TokenEndpoint=https://issuer/token").expect("https");
-    }
-
-    #[test]
-    fn non_https_discovery_url_is_im001() {
-        // Validated whenever present, including with a literal pre-acquired
-        // token that short-circuits discovery (fail closed).
-        for text in [
-            "OAuth2AccessToken=t;OAuth2DiscoveryUrl=http://issuer/.well-known/openid-configuration",
-            "OAuth2Preset=client_credentials;OAuth2ClientId=c;OAuth2ClientSecret=s;OAuth2DiscoveryUrl=http://issuer/.well-known/openid-configuration",
-        ] {
-            let error = parse(text).expect_err(text);
-            assert_eq!(error.sql_state, "IM001", "{text}");
-        }
-        let config = parse("OAuth2AccessToken=t;OAuth2DiscoveryUrl=https://issuer/oidc-config")
-            .expect("https discovery URL");
-        assert_eq!(
-            config.discovery_url.as_deref(),
-            Some("https://issuer/oidc-config")
-        );
-    }
-
-    #[test]
-    fn non_https_endpoint_diagnostic_names_the_connection_string_key() {
-        for (text, key) in [
-            (
-                "OAuth2AccessToken=t;OAuth2DiscoveryUrl=http://issuer/config",
-                "OAuth2DiscoveryUrl",
-            ),
-            (
-                "OAuth2AccessToken=t;OAuth2AuthorizationEndpoint=http://issuer/authorize",
-                "OAuth2AuthorizationEndpoint",
-            ),
-            (
-                "OAuth2AccessToken=t;OAuth2TokenEndpoint=http://issuer/token",
-                "OAuth2TokenEndpoint",
-            ),
-            (
-                "OAuth2AccessToken=t;OAuth2DeviceAuthorizationEndpoint=http://issuer/device",
-                "OAuth2DeviceAuthorizationEndpoint",
-            ),
-        ] {
-            let error = parse(text).expect_err(text);
-            assert_eq!(error.sql_state, "IM001", "{text}");
-            assert!(error.message.contains(key), "{}", error.message);
-        }
-    }
-
-    #[test]
-    fn discovery_url_is_a_discovery_point_for_presets() {
-        // `oidc` accepts a discovery URL instead of an issuer.
-        let config = parse(
-            "OAuth2Preset=oidc;OAuth2DiscoveryUrl=https://issuer/oidc-config;OAuth2ClientId=c",
-        )
-        .expect("a discovery URL supplies the endpoints");
+    fn discovery_url_is_a_discovery_point_for_provider() {
+        let provider = OAuth2Provider {
+            discovery_url: "https://issuer.example/oidc-config".to_owned(),
+            default_client_id: "client".to_owned(),
+            ..Default::default()
+        };
+        let config = parse_with(&provider, "").expect("a discovery URL supplies the endpoints");
         assert!(config.has_discovery_point());
         assert_eq!(config.issuer, None);
 
         // Any endpoint requirement is satisfiable from the discovery URL.
-        parse(
-            "OAuth2Preset=client_credentials;OAuth2DiscoveryUrl=https://issuer/oidc-config;OAuth2ClientId=c;OAuth2ClientSecret=s",
-        )
-        .expect("client credentials discovers the token endpoint");
-        parse("OAuth2Preset=oidc;OAuth2ClientId=c").expect_err("no discovery point");
+        let client = OAuth2Provider {
+            default_flow: OAuth2Flow::Oauth2FlowClientCredentials as i32,
+            ..provider
+        };
+        parse_with(&client, "OAuth2ClientSecret=s")
+            .expect("client credentials discovers the token endpoint");
+
+        let no_point = OAuth2Provider {
+            default_client_id: "client".to_owned(),
+            ..Default::default()
+        };
+        parse_with(&no_point, "").expect_err("no discovery point");
     }
 
     #[test]
@@ -980,67 +1319,67 @@ mod tests {
         // discovery URL is still a host configuration defect (fail closed).
         let config = parse("OAuth2AccessToken=t").expect("literal token");
         assert!(config.has_pre_acquired_access_token());
-        let error = parse("OAuth2AccessToken=t;OAuth2DiscoveryUrl=http://issuer/config")
-            .expect_err("non-https discovery URL");
+        let provider = OAuth2Provider {
+            discovery_url: "http://issuer.example/config".to_owned(),
+            ..Default::default()
+        };
+        let error =
+            parse_with(&provider, "OAuth2AccessToken=t").expect_err("non-https discovery URL");
         assert_eq!(error.sql_state, "IM001");
     }
 
     #[test]
-    fn redirect_must_be_http_loopback_without_query_or_fragment() {
-        let over_long_uri = format!("myapp:/{}", "a".repeat(2048));
-        for text in [
-            "OAuth2AccessToken=t;OAuth2RedirectUri=https://127.0.0.1/callback",
-            "OAuth2AccessToken=t;OAuth2RedirectUri=http://example.com/callback",
-            "OAuth2AccessToken=t;OAuth2RedirectUri=http://127.0.0.1/callback?x=1",
-            "OAuth2AccessToken=t;OAuth2RedirectUri=http://127.0.0.1/callback#fragment",
-            "OAuth2AccessToken=t;OAuth2RedirectUri=myapp:/callback",
-            "OAuth2AccessToken=t;OAuth2RedirectUri=myapp://callback",
-            "OAuth2AccessToken=t;OAuth2RedirectUri=http:/cb",
-            "OAuth2AccessToken=t;OAuth2RedirectUri=https:/cb",
-            "OAuth2AccessToken=t;OAuth2RedirectUri=file:/cb",
-            "OAuth2AccessToken=t;OAuth2RedirectUri=m:/cb",
-            "OAuth2AccessToken=t;OAuth2RedirectUri=myapp:/callb\u{e4}ck",
-            &format!("OAuth2AccessToken=t;OAuth2RedirectUri={over_long_uri}"),
-        ] {
-            let error = parse(text).expect_err(text);
-            assert_eq!(error.sql_state, "IM001", "{text}");
-        }
-        for text in [
-            "OAuth2AccessToken=t;OAuth2RedirectUri=http://127.0.0.1:1234/callback",
-            "OAuth2AccessToken=t;OAuth2RedirectUri=http://[::1]:1234/callback",
-            "OAuth2AccessToken=t;OAuth2RedirectUri=http://localhost/callback",
-        ] {
-            parse(text).expect(text);
-        }
-    }
-
-    #[test]
-    fn redirect_defaults_to_ephemeral_loopback_callback() {
+    fn provider_redirect_uri_loopback_grammar_and_default() {
         let config = parse("OAuth2AccessToken=t").expect("default redirect");
         assert_eq!(config.redirect_uri, DEFAULT_REDIRECT_URI);
         assert!(config.redirect_uri.starts_with("http://127.0.0.1:0/"));
         assert!(config.redirect_uri.ends_with("/callback"));
 
         // An explicit redirect without a path gets the default path.
-        let config =
-            parse("OAuth2AccessToken=t;OAuth2RedirectUri=http://127.0.0.1").expect("path default");
+        let no_path = OAuth2Provider {
+            redirect_uri: "http://127.0.0.1".to_owned(),
+            ..Default::default()
+        };
+        let config = parse_with(&no_path, "OAuth2AccessToken=t").expect("path default");
         assert_eq!(config.redirect_uri, "http://127.0.0.1/callback");
+
+        let over_long_uri = format!("myapp:/{}", "a".repeat(2048));
+        for value in [
+            "https://127.0.0.1/callback",
+            "http://example.com/callback",
+            "http://127.0.0.1/callback?x=1",
+            "http://127.0.0.1/callback#fragment",
+            "myapp:/callback",
+            "myapp://callback",
+            "http:/cb",
+            "https:/cb",
+            "file:/cb",
+            "m:/cb",
+            "myapp:/callb\u{e4}ck",
+            over_long_uri.as_str(),
+        ] {
+            let provider = OAuth2Provider {
+                redirect_uri: value.to_owned(),
+                ..Default::default()
+            };
+            let error = parse_with(&provider, "OAuth2AccessToken=t").expect_err(value);
+            assert_eq!(error.sql_state, "IM001", "{value}");
+        }
+        for value in [
+            "http://127.0.0.1:1234/callback",
+            "http://[::1]:1234/callback",
+            "http://localhost/callback",
+        ] {
+            let provider = OAuth2Provider {
+                redirect_uri: value.to_owned(),
+                ..Default::default()
+            };
+            parse_with(&provider, "OAuth2AccessToken=t").expect(value);
+        }
     }
 
     #[test]
-    fn timeouts_must_be_positive_integers() {
-        for text in [
-            "OAuth2AccessToken=t;OAuth2HttpTimeoutMs=0",
-            "OAuth2AccessToken=t;OAuth2HttpTimeoutMs=-1",
-            "OAuth2AccessToken=t;OAuth2HttpTimeoutMs=soon",
-            "OAuth2AccessToken=t;OAuth2InteractiveTimeoutMs=0",
-            "OAuth2AccessToken=t;OAuth2InteractiveTimeoutMs=-1",
-            "OAuth2AccessToken=t;OAuth2InteractiveTimeoutMs=soon",
-        ] {
-            let error = parse(text).expect_err(text);
-            assert_eq!(error.sql_state, "IM001", "{text}");
-        }
-
+    fn provider_timeouts_default_when_zero_and_apply_when_set() {
         let config = parse("OAuth2AccessToken=t").expect("defaults");
         assert_eq!(
             config.http_timeout,
@@ -1051,27 +1390,14 @@ mod tests {
             Duration::from_millis(DEFAULT_INTERACTIVE_TIMEOUT_MS)
         );
 
-        let config =
-            parse("OAuth2AccessToken=t;OAuth2HttpTimeoutMs=1500;OAuth2InteractiveTimeoutMs=2500")
-                .expect("explicit");
+        let explicit = OAuth2Provider {
+            http_timeout_ms: 1500,
+            interactive_timeout_ms: 2500,
+            ..Default::default()
+        };
+        let config = parse_with(&explicit, "OAuth2AccessToken=t").expect("explicit");
         assert_eq!(config.http_timeout, Duration::from_millis(1500));
         assert_eq!(config.interactive_timeout, Duration::from_millis(2500));
-    }
-
-    #[test]
-    fn client_auth_defaults_to_basic_and_accepts_post() {
-        let config = parse("OAuth2AccessToken=t").expect("default");
-        assert_eq!(config.client_auth, ClientAuth::Basic);
-
-        let config = parse("OAuth2AccessToken=t;OAuth2ClientAuth=post").expect("post");
-        assert_eq!(config.client_auth, ClientAuth::Post);
-
-        let config = parse("OAuth2AccessToken=t;OAuth2ClientAuth=BASIC").expect("basic");
-        assert_eq!(config.client_auth, ClientAuth::Basic);
-
-        let error =
-            parse("OAuth2AccessToken=t;OAuth2ClientAuth=digest").expect_err("unknown client auth");
-        assert_eq!(error.sql_state, "IM001");
     }
 
     #[test]
@@ -1199,7 +1525,28 @@ mod tests {
             let text = format!("OAuth2AccessToken=t;OAuth2Proxy={value}");
             let error = parse(&text).expect_err(value);
             assert_eq!(error.sql_state, "IM001", "{value}");
+            assert_eq!(
+                error.message,
+                "OAuth2Proxy is invalid; expected 'system', 'none', or 'http://host:port'",
+                "{value}"
+            );
         }
+
+        // A userinfo credential sentinel must never reach the diagnostic.
+        let sentinel = "http://user:credential-sentinel@proxy.example:80";
+        let error = parse(&format!("OAuth2AccessToken=t;OAuth2Proxy={sentinel}"))
+            .expect_err("userinfo is invalid");
+        assert_eq!(error.sql_state, "IM001");
+        assert!(
+            !error.message.contains("credential-sentinel"),
+            "the diagnostic leaked the userinfo credential: {}",
+            error.message
+        );
+        assert!(
+            !error.message.contains(sentinel),
+            "the diagnostic echoed the raw proxy value: {}",
+            error.message
+        );
     }
 
     #[test]
@@ -1215,6 +1562,11 @@ mod tests {
             let text = format!("OAuth2AccessToken=t;OAuth2Proxy={value}");
             let error = parse(&text).expect_err(value);
             assert_eq!(error.sql_state, "IM001", "{value}");
+            assert_eq!(
+                error.message,
+                "OAuth2Proxy is invalid; expected 'system', 'none', or 'http://host:port'",
+                "{value}"
+            );
         }
     }
 
@@ -1224,6 +1576,11 @@ mod tests {
             let text = format!("OAuth2AccessToken=t;OAuth2Proxy={value}");
             let error = parse(&text).expect_err(value);
             assert_eq!(error.sql_state, "IM001", "{value}");
+            assert_eq!(
+                error.message,
+                "OAuth2Proxy is invalid; expected 'system', 'none', or 'http://host:port'",
+                "{value}"
+            );
         }
     }
 
@@ -1232,11 +1589,13 @@ mod tests {
         for text in [
             "OAuth2AccessToken=t",
             "OAuth2AccessToken=t;OAuth2Proxy=http://127.0.0.1:3128",
-            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c;OAuth2ClientSecret=s",
         ] {
             let config = parse(text).expect(text);
             assert_eq!(config.http_policy.tls, TlsPolicy::System, "{text}");
         }
+        let config = parse_with(&client_credentials_provider(), "OAuth2ClientSecret=s")
+            .expect("client credentials");
+        assert_eq!(config.http_policy.tls, TlsPolicy::System);
     }
 
     #[test]
@@ -1267,21 +1626,25 @@ mod tests {
 
     #[test]
     fn proxy_does_not_change_the_cache_partition_key() {
-        let base = "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c;OAuth2ClientSecret=s";
-        let without = parse(base).expect("no proxy");
-        let with = parse(&format!("{base};OAuth2Proxy=http://127.0.0.1:3128")).expect("proxy");
+        let provider = client_credentials_provider();
+        let without = parse_with(&provider, "OAuth2ClientSecret=s").expect("no proxy");
+        let with = parse_with(
+            &provider,
+            "OAuth2ClientSecret=s;OAuth2Proxy=http://127.0.0.1:3128",
+        )
+        .expect("proxy");
         assert_eq!(partition_key(&without), partition_key(&with));
     }
 
     #[test]
-    fn supplied_ca_keys_are_im001_and_name_the_system_store() {
+    fn supplied_ca_keys_are_im001_naming_the_system_store() {
         for extra in [
             "OAuth2CaFile=C:/does-not-exist.pem",
             "OAuth2CaCert=not-a-certificate",
             "OAuth2CaFile=C:/does-not-exist.pem;OAuth2CaCert=not-a-certificate",
         ] {
             let text = format!("OAuth2AccessToken=pre-acquired;{extra}");
-            let error = parse(&text).expect_err(extra);
+            let error = crate::odbc::auth::infer_family(&cs(&text)).expect_err(extra);
             assert_eq!(error.sql_state, "IM001", "{extra}");
             assert!(
                 error.message.contains("system trust store"),
@@ -1293,28 +1656,27 @@ mod tests {
 
     #[test]
     fn pre_acquired_tokens_are_literal_only() {
-        // A leftover file/env key is not a token source and is never read: the
-        // path below does not exist, so a file branch would be IM001.
-        let config = parse(
-            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c;OAuth2ClientSecret=s;OAuth2AccessTokenFile=missing.txt;OAuth2RefreshTokenEnv=FLEX_ODBC_UNSET_TOKEN",
-        )
-        .expect("no literal token");
-        assert!(config.access_token.is_none());
-        assert!(config.refresh_token.is_none());
+        // A leftover file/env key is removed and rejected before inference.
+        for key in [
+            "OAuth2AccessTokenFile=missing.txt",
+            "OAuth2AccessTokenEnv=FLEX_ODBC_UNSET_TOKEN",
+            "OAuth2RefreshTokenFile=missing.txt",
+            "OAuth2RefreshTokenEnv=FLEX_ODBC_UNSET_TOKEN",
+        ] {
+            let error = crate::odbc::auth::infer_family(&cs(key)).expect_err(key);
+            assert_eq!(error.sql_state, "IM001", "{key}");
+        }
 
         // An empty literal counts as absent.
-        let config = parse(
-            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c;OAuth2ClientSecret=s;OAuth2AccessToken=;OAuth2RefreshToken=",
+        let config = parse_with(
+            &client_credentials_provider(),
+            "OAuth2ClientSecret=s;OAuth2AccessToken=;OAuth2RefreshToken=",
         )
         .expect("empty literals");
         assert!(config.access_token.is_none());
         assert!(config.refresh_token.is_none());
 
-        // The literal wins even when a stale file/env key is also present.
-        let config = parse(
-            "OAuth2AccessToken=literal;OAuth2AccessTokenFile=missing.txt;OAuth2AccessTokenEnv=FLEX_ODBC_UNSET_TOKEN",
-        )
-        .expect("literal token");
+        let config = parse("OAuth2AccessToken=literal").expect("literal token");
         assert_eq!(
             config.access_token.as_ref().expect("access token").expose(),
             "literal"
@@ -1323,21 +1685,34 @@ mod tests {
 
     #[test]
     fn pre_acquired_refresh_token_requires_a_token_endpoint_and_client_id() {
-        let config =
-            parse("OAuth2RefreshToken=r;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=c")
-                .expect("silent refresh");
+        let provider = OAuth2Provider {
+            token_endpoint: "https://issuer.example/token".to_owned(),
+            default_client_id: "client".to_owned(),
+            ..Default::default()
+        };
+        let config = parse_with(&provider, "OAuth2RefreshToken=r").expect("silent refresh");
 
         // A confidential client may also carry a secret.
-        parse(
-            "OAuth2RefreshToken=r;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=c;OAuth2ClientSecret=s",
-        )
-        .expect("confidential client");
+        parse_with(&provider, "OAuth2RefreshToken=r;OAuth2ClientSecret=s")
+            .expect("confidential client");
 
-        for text in [
-            "OAuth2RefreshToken=r;OAuth2ClientId=c",
-            "OAuth2RefreshToken=r;OAuth2TokenEndpoint=https://issuer/token",
+        for (provider, text) in [
+            (
+                OAuth2Provider {
+                    token_endpoint: "https://issuer.example/token".to_owned(),
+                    ..Default::default()
+                },
+                "OAuth2RefreshToken=r",
+            ),
+            (
+                OAuth2Provider {
+                    default_client_id: "client".to_owned(),
+                    ..Default::default()
+                },
+                "OAuth2RefreshToken=r",
+            ),
         ] {
-            let error = parse(text).expect_err(text);
+            let error = parse_with(&provider, text).expect_err(text);
             assert_eq!(error.sql_state, "IM001", "{text}");
         }
 
@@ -1351,22 +1726,29 @@ mod tests {
         let config = parse("OAuth2AccessToken=t").expect("default redirect");
         assert_eq!(config.redirect_uri, DEFAULT_REDIRECT_URI);
 
-        for text in [
+        for value in [
             "http://127.0.0.1:1234/callback",
             "http://localhost/callback",
             "http://[::1]:1234/callback",
         ] {
-            parse(&format!("OAuth2AccessToken=t;OAuth2RedirectUri={text}")).expect("loopback");
+            let provider = OAuth2Provider {
+                redirect_uri: value.to_owned(),
+                ..Default::default()
+            };
+            parse_with(&provider, "OAuth2AccessToken=t").expect("loopback");
         }
-        for text in [
+        for value in [
             "https://127.0.0.1/callback",
             "http://example.com/callback",
             "myapp:/callback",
             "myapp://callback",
         ] {
-            let error =
-                parse(&format!("OAuth2AccessToken=t;OAuth2RedirectUri={text}")).expect_err(text);
-            assert_eq!(error.sql_state, "IM001", "{text}");
+            let provider = OAuth2Provider {
+                redirect_uri: value.to_owned(),
+                ..Default::default()
+            };
+            let error = parse_with(&provider, "OAuth2AccessToken=t").expect_err(value);
+            assert_eq!(error.sql_state, "IM001", "{value}");
         }
     }
 
@@ -1374,14 +1756,175 @@ mod tests {
     fn redirect_uri_is_ignored_for_client_credentials_and_device_code() {
         // A value the authorization-code flow rejects is ignored, not
         // validated, by the flows that make no redirect request.
-        parse(
-            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c;OAuth2ClientSecret=s;OAuth2RedirectUri=http://example.com/callback",
-        )
-        .expect("client credentials ignore the redirect URI");
+        let client = OAuth2Provider {
+            redirect_uri: "http://example.com/callback".to_owned(),
+            ..client_credentials_provider()
+        };
+        parse_with(&client, "OAuth2ClientSecret=s")
+            .expect("client credentials ignore the redirect URI");
 
-        parse(
-            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://d;OAuth2TokenEndpoint=https://t;OAuth2RedirectUri=http://example.com/callback",
+        let device = OAuth2Provider {
+            redirect_uri: "http://example.com/callback".to_owned(),
+            ..device_code_provider()
+        };
+        parse_with(&device, "").expect("device code ignores the redirect URI");
+    }
+
+    #[test]
+    fn sidecar_owned_oauth2_keys_are_im001() {
+        const KEYS: [&str; 13] = [
+            "OAuth2Preset",
+            "OAuth2Flow",
+            "OAuth2ClientId",
+            "OAuth2ClientAuth",
+            "OAuth2DiscoveryUrl",
+            "OAuth2Issuer",
+            "OAuth2AuthorizationEndpoint",
+            "OAuth2TokenEndpoint",
+            "OAuth2DeviceAuthorizationEndpoint",
+            "OAuth2Scope",
+            "OAuth2RedirectUri",
+            "OAuth2HttpTimeoutMs",
+            "OAuth2InteractiveTimeoutMs",
+        ];
+        for key in KEYS {
+            for text in [
+                format!("{key}=value"),
+                format!("{}={}", key.to_ascii_lowercase(), "value"),
+                format!("{key}="),
+                format!("OAuth2AccessToken=t;{key}=value"),
+            ] {
+                let error = crate::odbc::auth::infer_family(&cs(&text)).expect_err(&text);
+                assert_eq!(error.sql_state, "IM001", "{text}");
+                assert!(error.message.contains(key), "{}", error.message);
+                assert!(
+                    error
+                        .message
+                        .contains("sidecar owns OAuth2 provider configuration"),
+                    "{}",
+                    error.message
+                );
+                assert!(!error.message.contains("value"), "{}", error.message);
+            }
+        }
+    }
+
+    #[test]
+    fn removed_oauth2_keys_are_im001_naming_the_replacement() {
+        for (key, expected) in [
+            ("OAuth2CaFile", "system trust store"),
+            ("OAuth2CaCert", "system trust store"),
+            ("OAuth2AccessTokenFile", "OAuth2AccessToken"),
+            ("OAuth2AccessTokenEnv", "OAuth2AccessToken"),
+            ("OAuth2RefreshTokenFile", "OAuth2RefreshToken"),
+            ("OAuth2RefreshTokenEnv", "OAuth2RefreshToken"),
+        ] {
+            let text = format!("{key}=value");
+            let error = crate::odbc::auth::infer_family(&cs(&text)).expect_err(&text);
+            assert_eq!(error.sql_state, "IM001", "{text}");
+            assert!(error.message.contains(key), "{}", error.message);
+            assert!(error.message.contains(expected), "{}", error.message);
+        }
+
+        // A removed key wins over a sidecar-owned key when both appear.
+        let error = crate::odbc::auth::infer_family(&cs(
+            "OAuth2CaFile=value;OAuth2DiscoveryUrl=https://issuer.example/config",
+        ))
+        .expect_err("removed key wins");
+        assert_eq!(error.sql_state, "IM001");
+        assert!(error.message.contains("OAuth2CaFile"), "{}", error.message);
+    }
+
+    #[test]
+    fn reserved_cross_name_token_response_field_name_is_im001() {
+        for (slot, name) in [
+            ("access_token", "refresh_token"),
+            ("refresh_token", "access_token"),
+            ("token_type", "scope"),
+            ("scope", "expires_in"),
+            ("expires_in", "token_type"),
+        ] {
+            let mut fields = OAuth2TokenResponseFields::default();
+            match slot {
+                "access_token" => fields.access_token = name.to_owned(),
+                "refresh_token" => fields.refresh_token = name.to_owned(),
+                "token_type" => fields.token_type = name.to_owned(),
+                "scope" => fields.scope = name.to_owned(),
+                "expires_in" => fields.expires_in = name.to_owned(),
+                _ => unreachable!(),
+            }
+            let error = TokenResponseFields::from_provider(&fields).expect_err(name);
+            assert_eq!(error.sql_state, "IM001", "{slot}={name}");
+            assert!(
+                !error.message.contains(name),
+                "diagnostics must not echo the name value: {}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn token_response_field_map_is_validated_without_a_token_request() {
+        // With a literal access token no response is parsed, but an invalid
+        // map is still a host configuration defect (fail closed).
+        for fields in [
+            OAuth2TokenResponseFields {
+                access_token: "x".repeat(129),
+                ..Default::default()
+            },
+            OAuth2TokenResponseFields {
+                access_token: "refresh_token".to_owned(),
+                ..Default::default()
+            },
+            OAuth2TokenResponseFields {
+                expiry_mode: 99,
+                ..Default::default()
+            },
+        ] {
+            let provider = OAuth2Provider {
+                token_response_fields: Some(fields),
+                ..Default::default()
+            };
+            let error = parse_with(&provider, "OAuth2AccessToken=t").expect_err("invalid map");
+            assert_eq!(error.sql_state, "IM001");
+        }
+    }
+
+    #[test]
+    fn host_side_oauth2_keys_remain_available() {
+        let config = parse(
+            "OAuth2ClientSecret=secret-sentinel;OAuth2AccessToken=access-sentinel;OAuth2RefreshToken=refresh-sentinel;OAuth2Proxy=http://127.0.0.1:3128;UID=user",
         )
-        .expect("device code ignores the redirect URI");
+        .expect("host-side keys");
+        assert_eq!(
+            config.client_secret.as_ref().expect("secret").expose(),
+            "secret-sentinel"
+        );
+        assert_eq!(
+            config.access_token.as_ref().expect("access").expose(),
+            "access-sentinel"
+        );
+        assert_eq!(
+            config.refresh_token.as_ref().expect("refresh").expose(),
+            "refresh-sentinel"
+        );
+        assert_eq!(
+            config.http_policy.proxy,
+            ProxyPolicy::Explicit {
+                host: "127.0.0.1".to_owned(),
+                port: 3128,
+            }
+        );
+        let debug = format!("{config:?}");
+        for secret in ["secret-sentinel", "access-sentinel", "refresh-sentinel"] {
+            assert!(!debug.contains(secret), "Debug leaked {secret}: {debug}");
+        }
+        assert_eq!(
+            crate::odbc::auth::infer_family(&cs(
+                "OAuth2ClientSecret=secret-sentinel;OAuth2AccessToken=access-sentinel;OAuth2RefreshToken=refresh-sentinel;OAuth2Proxy=http://127.0.0.1:3128;UID=user"
+            ))
+            .expect("family"),
+            crate::odbc::auth::Family::OAuth2
+        );
     }
 }
