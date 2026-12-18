@@ -34,6 +34,8 @@ struct Exports {
 
 static EXPORTS: LazyLock<Exports> = LazyLock::new(parse_exports);
 
+// The checked-in export list is a build-time fixture; a malformed line is a
+// fixture defect, not a runtime condition.
 #[allow(clippy::expect_used)]
 fn parse_exports() -> Exports {
     let mut exports = Exports {
