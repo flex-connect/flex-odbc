@@ -197,7 +197,8 @@ fn run_probe(
     };
     let dbc_id = match connect::alloc_connect_with_deadline(env_id, env, Some(remaining)) {
         Ok(allocated) => allocated.id,
-        Err(_) => {
+        Err(error) => {
+            let _ = connect::finish_alloc_connect_error(env, error);
             let outcome = if budget.remaining().is_none() {
                 probe_timeout("the probe timed out during alloc_connect")
             } else {

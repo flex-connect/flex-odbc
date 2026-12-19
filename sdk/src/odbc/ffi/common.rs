@@ -9,6 +9,7 @@ use flex_odbc_proto::{AttributeResponse, request, response};
 
 use crate::odbc::attributes::{AttributeValue, value_width};
 use crate::odbc::diag::{DiagSink, SqlState};
+use crate::odbc::error::OdbcError;
 use crate::odbc::handles::{self, HandleObject};
 use crate::odbc::*;
 
@@ -123,6 +124,16 @@ impl DbcCtx {
         let dbc = handles::get_dbc(handles::DbcId::from(dbc_id)).ok_or(SQL_INVALID_HANDLE)?;
         Ok(Self { dbc_id, dbc })
     }
+}
+
+/// Post a connection-local error through [`finish`] when the environment is live.
+pub(super) fn finish_connection_error(dbc: &handles::Connection, error: OdbcError) -> SQLRETURN {
+    if let Some(env) = handles::get_env(dbc.env()) {
+        return finish(dbc.diags(), &env, Err(error));
+    }
+    dbc.diags()
+        .set(error.state, error.native, error.message.as_ref());
+    SQL_ERROR
 }
 
 /// Resolve the environment that owns `dbc`, posting `08001` when it is gone.

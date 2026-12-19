@@ -22,6 +22,9 @@ pub const SQL_STATE_LEN: usize = 5;
 /// The standard message for a right-truncated character value.
 pub const STRING_TRUNCATED_MESSAGE: &str = "String data, right truncated";
 
+/// The standard message for an invalid string or buffer length.
+pub const INVALID_LENGTH_MESSAGE: &str = "Invalid string or buffer length";
+
 /// Every SQLSTATE code the host posts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SqlState {
@@ -400,7 +403,7 @@ impl DiagSink {
         self.set(
             SqlState::InvalidStringOrBufferLength,
             0,
-            "Invalid string or buffer length",
+            INVALID_LENGTH_MESSAGE,
         );
     }
 
@@ -409,7 +412,7 @@ impl DiagSink {
         self.set(
             SqlState::InvalidStringOrBufferLength,
             0,
-            format!("Invalid string or buffer length: {detail}"),
+            format!("{INVALID_LENGTH_MESSAGE}: {detail}"),
         );
     }
 
@@ -587,6 +590,81 @@ pub fn state_bytes(sql_state: &str) -> [u8; SQL_STATE_LEN] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sql_state_round_trips_through_from_code() {
+        let all = [
+            SqlState::GeneralWarning,
+            SqlState::DisconnectError,
+            SqlState::StringDataRightTruncated,
+            SqlState::ErrorInRow,
+            SqlState::OptionValueChanged,
+            SqlState::AttemptToFetchBeforeFirst,
+            SqlState::FractionalTruncation,
+            SqlState::PreparedStatementNotCursorSpec,
+            SqlState::RestrictedDataTypeAttribute,
+            SqlState::InvalidDescriptorIndex,
+            SqlState::InvalidUseOfDefaultParameter,
+            SqlState::UnableToConnect,
+            SqlState::ConnectionNameInUse,
+            SqlState::ConnectionNotOpen,
+            SqlState::CommunicationLinkFailure,
+            SqlState::DegreeOfDerivedTableDoesNotMatch,
+            SqlState::StringDataRightTruncation,
+            SqlState::IndicatorVariableRequired,
+            SqlState::NumericValueOutOfRange,
+            SqlState::InvalidDatetimeFormat,
+            SqlState::DatetimeFieldOverflow,
+            SqlState::IntervalFieldOverflow,
+            SqlState::InvalidCharacterValueForCast,
+            SqlState::InvalidCursorState,
+            SqlState::InvalidAuthorizationSpecification,
+            SqlState::InvalidCursorName,
+            SqlState::DuplicateCursorName,
+            SqlState::GeneralError,
+            SqlState::InvalidApplicationBufferType,
+            SqlState::InvalidSqlDataType,
+            SqlState::AssociatedStatementNotPrepared,
+            SqlState::OperationCanceled,
+            SqlState::InvalidUseOfNullPointer,
+            SqlState::FunctionSequenceError,
+            SqlState::AttributeCannotBeSetNow,
+            SqlState::InvalidTransactionOperationCode,
+            SqlState::CannotModifyImplementationRowDesc,
+            SqlState::InvalidUseOfAutoAllocatedDesc,
+            SqlState::NonCharacterDataSentInParts,
+            SqlState::AttemptToConcatenateNullValue,
+            SqlState::InternalDescriptorDoesNotMatch,
+            SqlState::InvalidAttributeValue,
+            SqlState::InvalidStringOrBufferLength,
+            SqlState::InvalidDescriptorFieldIdentifier,
+            SqlState::InvalidAttributeIdentifier,
+            SqlState::FunctionTypeOutOfRange,
+            SqlState::InvalidInformationType,
+            SqlState::ColumnTypeOutOfRange,
+            SqlState::InvalidPrecisionOrScaleValue,
+            SqlState::InvalidParameterType,
+            SqlState::FetchTypeOutOfRange,
+            SqlState::RowValueOutOfRange,
+            SqlState::InvalidCursorPosition,
+            SqlState::InvalidDriverCompletion,
+            SqlState::InvalidBookmarkValue,
+            SqlState::OptionalFeatureNotImplemented,
+            SqlState::TimeoutExpired,
+            SqlState::ConnectionTimeoutExpired,
+            SqlState::DriverDoesNotSupportFunction,
+            SqlState::DataSourceNameNotFound,
+            SqlState::DialogFailed,
+        ];
+        for state in all {
+            assert_eq!(
+                SqlState::from_code(state.as_str()),
+                Some(state),
+                "{} must round-trip",
+                state.as_str()
+            );
+        }
+    }
 
     #[test]
     fn state_is_padded_and_truncated() {

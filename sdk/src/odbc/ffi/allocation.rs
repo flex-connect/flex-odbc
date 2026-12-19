@@ -1,12 +1,12 @@
 //! Handle allocation and teardown entrypoints.
 
-use crate::odbc::connect::alloc_connect;
+use crate::odbc::connect::{alloc_connect, finish_alloc_connect_error};
 use crate::odbc::diag::SqlState;
 use crate::odbc::handles;
 use crate::odbc::*;
 use crate::sidecar::env_handshake_deadline;
 
-use super::common::guard_with_handle;
+use super::common::{finish, guard_with_handle};
 use super::statement::notify_free_stmt;
 
 #[cfg(test)]
@@ -107,9 +107,9 @@ pub unsafe extern "system" fn SQLAllocHandle(
                     Ok(allocated) => {
                         // SAFETY: checked non-null above.
                         unsafe { *output_handle = handles::to_handle(allocated.id.get()) };
-                        allocated.return_code
+                        finish(env.diags(), &env, Ok(allocated.outcome))
                     }
-                    Err(return_code) => return_code,
+                    Err(error) => finish_alloc_connect_error(&env, error),
                 }
             }
             SQL_HANDLE_STMT | SQL_HANDLE_DESC => {

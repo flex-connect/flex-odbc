@@ -106,6 +106,7 @@ pub enum SqlOk {
 pub fn finish(diags: &DiagSink, env: &Environment, result: Result<SqlOk, OdbcError>) -> SQLRETURN {
     match result {
         Ok(SqlOk::Success) => {
+            diags.clear();
             diags.record_return(SQL_SUCCESS);
             SQL_SUCCESS
         }
@@ -114,10 +115,12 @@ pub fn finish(diags: &DiagSink, env: &Environment, result: Result<SqlOk, OdbcErr
             SQL_SUCCESS_WITH_INFO
         }
         Ok(SqlOk::NoData) => {
+            diags.clear();
             diags.record_return(SQL_NO_DATA);
             SQL_NO_DATA
         }
         Ok(SqlOk::NeedData) => {
+            diags.clear();
             diags.record_return(SQL_NEED_DATA);
             SQL_NEED_DATA
         }

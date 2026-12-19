@@ -26,7 +26,7 @@ use crate::odbc::descriptor::{
     is_header_field, set_field_value_kind,
 };
 use crate::odbc::diag::{STRING_TRUNCATED_MESSAGE, SqlState};
-use crate::odbc::error::OdbcError;
+use crate::odbc::error::{OdbcError, SqlOk};
 use crate::odbc::handles::{self, DescriptorParent, WireStmtId};
 use crate::odbc::parameters;
 use crate::odbc::result_set::{
@@ -477,7 +477,7 @@ fn exec_direct(
             bindings,
             data_at_execution,
         ));
-        return SQL_NEED_DATA;
+        return finish(stmt.diags(), &env, Ok(SqlOk::NeedData));
     }
 
     // Reserve the envelope and query text in the parameter budget so the
@@ -658,8 +658,7 @@ fn run_exec_direct(
                 };
                 stmt.mark_executed(row_count);
                 stmt.mark_direct_executed(direct_query);
-                stmt.diags().record_return(SQL_NO_DATA);
-                return SQL_NO_DATA;
+                return finish(stmt.diags(), &env, Ok(SqlOk::NoData));
             }
             handle_statement_operation(stmt, &operation)
         }
@@ -1165,7 +1164,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 bindings,
                 data_at_execution,
             ));
-            return SQL_NEED_DATA;
+            return finish(stmt.diags(), &env, Ok(SqlOk::NeedData));
         }
 
         // The execute request carries no query text; reserve the envelope and
@@ -1336,8 +1335,7 @@ fn run_execute(
                 return SQL_ERROR;
             };
             stmt.mark_executed(row_count);
-            stmt.diags().record_return(SQL_NO_DATA);
-            SQL_NO_DATA
+            finish(stmt.diags(), &env, Ok(SqlOk::NoData))
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
@@ -1743,8 +1741,13 @@ fn more_results(
     statement_id: usize,
 ) -> SQLRETURN {
     if !stmt.is_executed() {
-        stmt.diags().record_return(SQL_NO_DATA);
-        return SQL_NO_DATA;
+        return match handles::get_env(dbc.env()) {
+            Some(env) => finish(stmt.diags(), &env, Ok(SqlOk::NoData)),
+            None => {
+                stmt.diags().record_return(SQL_NO_DATA);
+                SQL_NO_DATA
+            }
+        };
     }
     let Some(env) = handles::get_env(dbc.env()) else {
         stmt.diags().set(
@@ -1826,8 +1829,7 @@ fn more_results(
             // state; a repeated call asks again and stays SQL_NO_DATA.
             *stmt.lock_result() = None;
             stmt.ird().clear_records();
-            stmt.diags().record_return(SQL_NO_DATA);
-            SQL_NO_DATA
+            finish(stmt.diags(), &env, Ok(SqlOk::NoData))
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
@@ -4915,12 +4917,12 @@ unsafe fn tables(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        let raw = RawArgs::new(&filters, wide);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<TablesCall>(&raw) } {
             Ok(filters) => filters,
-            Err(code) => return code,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
         run_catalog::<TablesCall>(cx, filters)
     })
@@ -5027,12 +5029,12 @@ unsafe fn columns(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        let raw = RawArgs::new(&filters, wide);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<ColumnsCall>(&raw) } {
             Ok(filters) => filters,
-            Err(code) => return code,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
         run_catalog::<ColumnsCall>(cx, filters)
     })
@@ -5144,12 +5146,12 @@ unsafe fn primary_keys(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        let raw = RawArgs::new(&filters, wide);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<PrimaryKeysCall>(&raw) } {
             Ok(filters) => filters,
-            Err(code) => return code,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
         run_catalog::<PrimaryKeysCall>(cx, filters)
     })
@@ -5258,12 +5260,12 @@ unsafe fn statistics(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide).with_statistics(unique, reserved);
+        let raw = RawArgs::new(&filters, wide).with_statistics(unique, reserved);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<StatisticsCall>(&raw) } {
             Ok(filters) => filters,
-            Err(code) => return code,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
         run_catalog::<StatisticsCall>(cx, filters)
     })
@@ -5387,16 +5389,13 @@ unsafe fn special_columns(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide).with_special_columns(
-            identifier_type,
-            scope,
-            nullable,
-        );
+        let raw =
+            RawArgs::new(&filters, wide).with_special_columns(identifier_type, scope, nullable);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<SpecialColumnsCall>(&raw) } {
             Ok(filters) => filters,
-            Err(code) => return code,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
         run_catalog::<SpecialColumnsCall>(cx, filters)
     })
@@ -5517,12 +5516,12 @@ unsafe fn foreign_keys(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        let raw = RawArgs::new(&filters, wide);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<ForeignKeysCall>(&raw) } {
             Ok(filters) => filters,
-            Err(code) => return code,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
         run_catalog::<ForeignKeysCall>(cx, filters)
     })
@@ -5647,12 +5646,12 @@ unsafe fn procedures(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        let raw = RawArgs::new(&filters, wide);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<ProceduresCall>(&raw) } {
             Ok(filters) => filters,
-            Err(code) => return code,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
         run_catalog::<ProceduresCall>(cx, filters)
     })
@@ -5763,12 +5762,12 @@ unsafe fn table_privileges(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        let raw = RawArgs::new(&filters, wide);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<TablePrivilegesCall>(&raw) } {
             Ok(filters) => filters,
-            Err(code) => return code,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
         run_catalog::<TablePrivilegesCall>(cx, filters)
     })
@@ -5881,12 +5880,12 @@ unsafe fn column_privileges(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        let raw = RawArgs::new(&filters, wide);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<ColumnPrivilegesCall>(&raw) } {
             Ok(filters) => filters,
-            Err(code) => return code,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
         run_catalog::<ColumnPrivilegesCall>(cx, filters)
     })
@@ -6005,12 +6004,12 @@ unsafe fn procedure_columns(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        let raw = RawArgs::new(&filters, wide);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<ProcedureColumnsCall>(&raw) } {
             Ok(filters) => filters,
-            Err(code) => return code,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
         run_catalog::<ProcedureColumnsCall>(cx, filters)
     })
@@ -6623,43 +6622,22 @@ fn forward_set_attribute(
     }
 }
 
-/// Forward a statement attribute get and return the reply's value. A success
-/// reply without a value is malformed and `HY000`.
+/// Forward a statement attribute get and return the sidecar's reply.
 fn forward_get_attribute(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
     env: &handles::Environment,
     statement_id: WireStmtId,
     attribute: SQLINTEGER,
-) -> Result<AttributeValue, SQLRETURN> {
-    let reply = match attribute_reply(stmt, dbc, env, |connection_id| {
+) -> Result<AttributeResponse, OdbcError> {
+    attribute_reply(stmt, dbc, env, |connection_id| {
         request::Body::GetAttribute(GetAttributeRequest {
             scope: AttributeScope::Statement as i32,
             connection_id,
             statement_id: statement_id.get(),
             attribute,
         })
-    }) {
-        Ok(reply) => reply,
-        Err(error) => return Err(finish(stmt.diags(), env, Err(error))),
-    };
-    match map_reply(stmt.diags(), &reply) {
-        SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
-            Some(attribute_response::Value::Integer(value)) => {
-                Ok(AttributeValue::Integer(value as isize))
-            }
-            Some(attribute_response::Value::Text(text)) => Ok(AttributeValue::Text(text)),
-            Some(attribute_response::Value::Null(_)) | None => {
-                stmt.diags().set(
-                    SqlState::GeneralError,
-                    0,
-                    "The sidecar returned no attribute value",
-                );
-                Err(SQL_ERROR)
-            }
-        },
-        code => Err(code),
-    }
+    })
 }
 
 /// Shared body of `SQLSetStmtAttr` / `SQLSetStmtAttrW`.
@@ -6932,9 +6910,28 @@ unsafe fn get_stmt_attr(
             );
             return SQL_ERROR;
         };
-        match forward_get_attribute(&stmt, &dbc, &env, WireStmtId::from(stmt_id), attribute) {
-            Ok(value) => value,
-            Err(code) => return code,
+        let reply =
+            match forward_get_attribute(&stmt, &dbc, &env, WireStmtId::from(stmt_id), attribute) {
+                Ok(reply) => reply,
+                Err(error) => return finish(stmt.diags(), &env, Err(error)),
+            };
+        match map_reply(stmt.diags(), &reply) {
+            SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
+                Some(attribute_response::Value::Integer(value)) => {
+                    AttributeValue::Integer(value as isize)
+                }
+                Some(attribute_response::Value::Text(text)) => AttributeValue::Text(text),
+                Some(attribute_response::Value::Null(_)) | None => {
+                    stmt.diags().set(
+                        SqlState::GeneralError,
+                        0,
+                        "The sidecar returned no attribute value",
+                    );
+                    return SQL_ERROR;
+                }
+            },
+            SQL_NO_DATA => return finish(stmt.diags(), &env, Ok(SqlOk::NoData)),
+            code => return code,
         }
     };
     // SAFETY: forwarded from the caller.

@@ -13,6 +13,7 @@ use crate::odbc::connect::{
     ConnectPlan, connect, connect_forwarded, plan_connect, report_config_failure,
 };
 use crate::odbc::diag::SqlState;
+use crate::odbc::error::SqlOk;
 use crate::odbc::handles::{self, Connection};
 use crate::odbc::info::{self, InfoError, InfoValue};
 use crate::odbc::sql_normalize::mappings;
@@ -21,8 +22,8 @@ use crate::platform::encode_ansi;
 use crate::sidecar::NotifyOutcome;
 
 use super::common::{
-    DbcCtx, ResolveFailure, finish, guard, guard_with_handle, map_reply, request_attribute,
-    request_failure, write_attribute_output,
+    DbcCtx, ResolveFailure, finish, finish_connection_error, guard, guard_with_handle, map_reply,
+    request_attribute, request_failure, write_attribute_output,
 };
 use super::strings::{
     quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
@@ -263,7 +264,7 @@ pub unsafe extern "system" fn SQLDriverConnect(
 
         let plan = match plan_connect(&dbc, &connection_string, driver_completion, window_handle) {
             Ok(plan) => plan,
-            Err(return_code) => return return_code,
+            Err(error) => return finish_connection_error(&dbc, error),
         };
         let allow_interactive = crate::oauth::interactive::interactive_allowed(driver_completion);
 
@@ -369,7 +370,7 @@ pub unsafe extern "system" fn SQLDriverConnectW(
 
         let plan = match plan_connect(&dbc, &connection_string, driver_completion, window_handle) {
             Ok(plan) => plan,
-            Err(return_code) => return return_code,
+            Err(error) => return finish_connection_error(&dbc, error),
         };
         let allow_interactive = crate::oauth::interactive::interactive_allowed(driver_completion);
 
@@ -1216,10 +1217,7 @@ unsafe fn get_connect_attr(
                     return SQL_ERROR;
                 }
             },
-            SQL_NO_DATA => {
-                dbc.diags().record_return(SQL_NO_DATA);
-                return SQL_NO_DATA;
-            }
+            SQL_NO_DATA => return finish(dbc.diags(), &env, Ok(SqlOk::NoData)),
             code => return code,
         }
     };

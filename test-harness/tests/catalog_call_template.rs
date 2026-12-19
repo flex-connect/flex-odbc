@@ -1175,10 +1175,10 @@ fn catalog_call_trait_and_runner_shape() {
                             match sig.ret.as_deref() {
                                 Some(ret)
                                     if ret.starts_with("Result<")
-                                        && ret.ends_with("SQLRETURN>")
+                                        && ret.ends_with("OdbcError>")
                                         && ret.contains("Self::Filters") => {}
                                 other => failures.push(format!(
-                                    "{label}: CatalogCall::read must return `Result<Self::Filters, SQLRETURN>`, found {other:?}"
+                                    "{label}: CatalogCall::read must return `Result<Self::Filters, OdbcError>`, found {other:?}"
                                 )),
                             }
                             let generic = fn_generic_tokens(&body, "read");
@@ -1189,7 +1189,7 @@ fn catalog_call_trait_and_runner_shape() {
                             }
                         }
                         None => failures.push(format!(
-                            "{label}: CatalogCall must declare `unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN>`"
+                            "{label}: CatalogCall must declare `unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, OdbcError>`"
                         )),
                     }
                     match sigs.get("body") {
