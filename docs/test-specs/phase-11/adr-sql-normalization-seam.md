@@ -88,10 +88,10 @@ the forced T-SQL half with **current** `file:line` anchors:
   `:192` `skip_bracketed`, `:246` `push_bracket_identifier`, `:119`
   `starts_construct`;
 - `sdk/src/odbc/sql_normalize/mod.rs:11-12` module declarations;
-- callers: `sdk/src/odbc/ffi/statement.rs:663` `normalize_ansi_statement`,
-  `:672` `normalize_wide_statement`, `:732`, `:800`, `:963`, `:1044`;
-  `sdk/src/odbc/ffi/connection.rs:1256`, `:1366`; imports
-  `statement.rs:37`, `connection.rs:19`.
+- callers: `sdk/src/odbc/ffi/statement.rs:664` `normalize_ansi_statement`,
+  `:673` `normalize_wide_statement`, `:733`, `:801`, `:959`, `:1035`;
+  `sdk/src/odbc/ffi/connection.rs:1263`, `:1376`; imports
+  `statement.rs:35`, `connection.rs:17`.
 
 The G8-8 anchors are stale (the finding cites `map_escape` 318,
 `CONVERT_TYPES` 31, `top_rewrite` 92, `rewrite_count_big` 231,

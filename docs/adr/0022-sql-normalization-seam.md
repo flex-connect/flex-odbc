@@ -35,12 +35,12 @@ seam. In `sdk/src/odbc/sql_normalize/`:
   `engine.rs:119` `starts_construct` (the scanner's bracket-identifier rule);
 - `mod.rs:11-12` module declarations.
 
-The FFI calls the free functions directly: `ffi/statement.rs:663`
-`normalize_ansi_statement` and `:672` `normalize_wide_statement`, called from
-`SQLExecDirect` (`:732`), `SQLExecDirectW` (`:800`), `SQLPrepare` (`:963`),
-and `SQLPrepareW` (`:1044`); `ffi/connection.rs:1256` and `:1366` in
-`SQLNativeSql`/`SQLNativeSqlW`; imports at `statement.rs:37` and
-`connection.rs:19`.
+The FFI calls the free functions directly: `ffi/statement.rs:664`
+`normalize_ansi_statement` and `:673` `normalize_wide_statement`, called from
+`SQLExecDirect` (`:733`), `SQLExecDirectW` (`:801`), `SQLPrepare` (`:959`),
+and `SQLPrepareW` (`:1035`); `ffi/connection.rs:1263` and `:1376` in
+`SQLNativeSql`/`SQLNativeSqlW`; imports at `statement.rs:35` and
+`connection.rs:17`.
 
 The design tension (G8-8 / S2): the host is dialect-agnostic, yet it
 unconditionally applies T-SQL rewrites. The bracket rewrite in particular hits
@@ -126,6 +126,7 @@ The input dialect is selected by a new driver-key value `SqlDialect`:
 - When the sidecar advertises `supports_raw_sql`, the host forwards raw text
   and the profile is not applied; the `SqlDialect` value is still validated at
   configuration load.
+- The capture corpus stays ANSI/ODBC; only the host output target changes.
 
 ### 3. The `Rewrite` trait and `Normalizer` seam
 
@@ -216,8 +217,8 @@ impl Normalizer {
   sidecar-owned and follow the profile they serve (the mock and the three
   samples use the default `tsql` profile); the non-T-SQL behavior is
   documented in `docs/sidecar-guide.md` §5b.
-- The FFI call sites (`statement.rs:663,672,732,800,963,1044`;
-  `connection.rs:1256,1366`) call the connection's `Normalizer` instead of
+- The FFI call sites (`statement.rs:664,673,733,801,959,1035`;
+  `connection.rs:1263,1376`) call the connection's `Normalizer` instead of
   `mappings::normalize_ansi`/`normalize_units`. The environment owns the
   default `Normalizer` built from the resolved driver key's `SqlDialect`; a
   connection with a `SqlDialect` override resolves its own `Normalizer` from
@@ -225,7 +226,7 @@ impl Normalizer {
   `Mode::Raw` versus `Mode::Normalized`.
 - Plumbing: `sdk/src/config.rs:63-76,413-430,748-818` (the `SqlDialect` key,
   the connection-string/DSN override, and a new `ConfigError` variant),
-  `sdk/src/odbc/handles/env.rs:38-55,122-143,267-271` (the environment's
+  `sdk/src/odbc/handles/env.rs:39-56,143-164,288-292` (the environment's
   `Normalizer` and `supports_raw_sql` accessor), and `sdk/src/sidecar.rs:99,255-262,831`
   (the capability storage and handshake).
 - A later implementation injects its parser/translator by implementing
@@ -250,10 +251,11 @@ impl Normalizer {
 - proto3 default false means an existing sidecar that does not set the field
   gets the normalized default. Every exhaustive Rust `HelloResponse` struct
   literal adds `supports_raw_sql: false` (`sdk/src/odbc/connect.rs:680-696`,
-  `sdk/src/odbc/ffi/env.rs:600-616,657-673,849-865`,
+  `sdk/src/odbc/ffi/env.rs:602-618,659-675,854-870`,
   `sdk/src/odbc/ffi/cancel.rs:444-460`, `sdk/src/ipc/grpc.rs:1358-1374`,
   `crates/flex-odbc-server/src/tests.rs:169-185`,
   `test-harness/src/grpc_conformance.rs:616-633,675-691`,
+  `test-harness/src/bin/mock_sidecar/mod.rs:3581-3610`,
   `tools/perf/src/mock/server.rs:342-358`,
   `samples/rust-sample/src/view/response_factory.rs:218-251`); literals using
   `..Default::default()` are unaffected. The C# and Java generated bindings
@@ -310,7 +312,8 @@ The follow-up implementation must satisfy:
   bracket context (G1-9: `[...]` is a T-SQL/ODBC rewrite, not a shared scanner
   rule; a non-T-SQL profile leaves it unchanged).
 - The captured Power BI Import and DirectQuery corpus replayed through the
-  normalizer.
+  normalizer. The capture corpus stays ANSI/ODBC; only the host output target
+  changes.
 - Dual-path tests (raw and normalized), a handshake-negative test, and
   capability-bit tests; `SQLNativeSql`/`SQLNativeSqlW` in both modes;
   `SqlDialect` configuration validation tests; `SQLNumParams` marker counting
