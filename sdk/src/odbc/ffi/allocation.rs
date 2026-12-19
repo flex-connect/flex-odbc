@@ -1,7 +1,5 @@
 //! Handle allocation and teardown entrypoints.
 
-use std::sync::atomic::Ordering;
-
 use crate::odbc::connect::alloc_connect;
 use crate::odbc::handles;
 use crate::odbc::*;
@@ -32,12 +30,12 @@ fn panic_after_establish() -> bool {
 /// Frees a freshly allocated environment token unless it is committed to the
 /// caller's output handle.
 struct EnvRollback {
-    id: usize,
+    id: handles::EnvId,
     armed: bool,
 }
 
 impl EnvRollback {
-    fn new(id: usize) -> Self {
+    fn new(id: handles::EnvId) -> Self {
         Self { id, armed: true }
     }
 
@@ -49,7 +47,7 @@ impl EnvRollback {
 impl Drop for EnvRollback {
     fn drop(&mut self) {
         if self.armed {
-            let _ = handles::free(SQL_HANDLE_ENV, handles::to_handle(self.id));
+            let _ = handles::free(SQL_HANDLE_ENV, handles::to_handle(self.id.get()));
         }
     }
 }
@@ -93,11 +91,12 @@ pub unsafe extern "system" fn SQLAllocHandle(
                 }
                 rollback.commit();
                 // SAFETY: checked non-null above.
-                unsafe { *output_handle = handles::to_handle(env_id) };
+                unsafe { *output_handle = handles::to_handle(env_id.get()) };
                 SQL_SUCCESS
             }
             SQL_HANDLE_DBC => {
-                let Some(env_id) = handles::from_handle(input_handle) else {
+                let Some(env_id) = handles::from_handle(input_handle).map(handles::EnvId::from)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 let Some(env) = handles::get_env(env_id) else {
@@ -106,31 +105,32 @@ pub unsafe extern "system" fn SQLAllocHandle(
                 match alloc_connect(env_id, &env) {
                     Ok((id, return_code)) => {
                         // SAFETY: checked non-null above.
-                        unsafe { *output_handle = handles::to_handle(id) };
+                        unsafe { *output_handle = handles::to_handle(id.get()) };
                         return_code
                     }
                     Err(return_code) => return_code,
                 }
             }
             SQL_HANDLE_STMT | SQL_HANDLE_DESC => {
-                let Some(dbc_id) = handles::from_handle(input_handle) else {
+                let Some(dbc_id) = handles::from_handle(input_handle).map(handles::DbcId::from)
+                else {
                     return SQL_INVALID_HANDLE;
                 };
                 let Some(dbc) = handles::get_dbc(dbc_id) else {
                     return SQL_INVALID_HANDLE;
                 };
                 // Diagnostics belong on the parent handle this call operates on.
-                dbc.diags.clear();
-                if !dbc.connected.load(Ordering::Acquire) {
-                    dbc.diags.set("08003", 0, "Connection not open");
+                dbc.diags().clear();
+                if !dbc.is_connected() {
+                    dbc.diags().set("08003", 0, "Connection not open");
                     return SQL_ERROR;
                 }
                 // Statements and descriptors share the connection's
                 // allocation gate and diagnostic behavior.
                 let allocated = if handle_type == SQL_HANDLE_STMT {
-                    handles::alloc_stmt(dbc_id)
+                    handles::alloc_stmt(dbc_id).map(handles::StmtId::get)
                 } else {
-                    handles::alloc_desc(dbc_id)
+                    handles::alloc_desc(dbc_id).map(handles::DescId::get)
                 };
                 match allocated {
                     Some(id) => {
@@ -158,17 +158,17 @@ pub unsafe extern "system" fn SQLFreeHandle(
 
         match handle_type {
             SQL_HANDLE_DBC => {
-                if let Some(dbc) = handles::get_dbc(id) {
-                    if !handles::lock(&dbc.statements).is_empty() {
-                        dbc.diags.set(
+                if let Some(dbc) = handles::get_dbc(handles::DbcId::from(id)) {
+                    if !handles::lock(dbc.statements()).is_empty() {
+                        dbc.diags().set(
                             "HY010",
                             0,
                             "Function sequence error: the connection still has allocated statements",
                         );
                         return SQL_ERROR;
                     }
-                    if !handles::lock(&dbc.descriptors).is_empty() {
-                        dbc.diags.set(
+                    if !handles::lock(dbc.descriptors()).is_empty() {
+                        dbc.diags().set(
                             "HY010",
                             0,
                             "Function sequence error: the connection still has allocated descriptors",
@@ -179,9 +179,9 @@ pub unsafe extern "system" fn SQLFreeHandle(
                 }
             }
             SQL_HANDLE_ENV => {
-                if let Some(env) = handles::get_env(id) {
-                    if !handles::lock(&env.connections).is_empty() {
-                        env.diags.set(
+                if let Some(env) = handles::get_env(handles::EnvId::from(id)) {
+                    if !handles::lock(env.connections()).is_empty() {
+                        env.diags().set(
                             "HY010",
                             0,
                             "Function sequence error: the environment still has allocated connections",
@@ -197,10 +197,10 @@ pub unsafe extern "system" fn SQLFreeHandle(
             SQL_HANDLE_STMT => {
                 // A statement in `SQL_NEED_DATA` cannot be freed; the handle
                 // stays valid so the sequence can continue or be cancelled.
-                if let Some(stmt) = handles::get_stmt(id)
+                if let Some(stmt) = handles::get_stmt(handles::StmtId::from(id))
                     && stmt.has_data_at_execution()
                 {
-                    stmt.diags.set(
+                    stmt.diags().set(
                         "HY010",
                         0,
                         "Function sequence error: the statement is in SQL_NEED_DATA",
@@ -255,11 +255,11 @@ mod tests {
         let dbc_handle = allocate_dbc(env_handle);
 
         let dbc_id = env_id(dbc_handle);
-        let dbc = handles::get_dbc(dbc_id).expect("dbc");
-        assert_eq!(dbc.connection_id(), 0);
-        assert!(!dbc.connected.load(Ordering::Acquire));
-        let env = handles::get_env(env_id(env_handle)).expect("env");
-        assert!(handles::lock(&env.connections).contains(&dbc_id));
+        let dbc = handles::get_dbc(handles::DbcId::from(dbc_id)).expect("dbc");
+        assert_eq!(dbc.connection_id(), handles::WireConnId::new(0));
+        assert!(!dbc.is_connected());
+        let env = handles::get_env(handles::EnvId::from(env_id(env_handle))).expect("env");
+        assert!(handles::lock(env.connections()).contains(&dbc_id));
 
         assert_eq!(
             unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc_handle) },
@@ -283,8 +283,8 @@ mod tests {
             SQL_ERROR
         );
         assert!(stmt.is_null());
-        let dbc = handles::get_dbc(env_id(dbc_handle)).expect("dbc");
-        assert_eq!(dbc.diags.records()[0].state_str(), "08003");
+        let dbc = handles::get_dbc(handles::DbcId::from(env_id(dbc_handle))).expect("dbc");
+        assert_eq!(dbc.diags().records()[0].state_str(), "08003");
 
         assert_eq!(
             unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc_handle) },
@@ -308,8 +308,8 @@ mod tests {
             SQL_ERROR
         );
         assert!(desc.is_null());
-        let dbc = handles::get_dbc(env_id(dbc_handle)).expect("dbc");
-        assert_eq!(dbc.diags.records()[0].state_str(), "08003");
+        let dbc = handles::get_dbc(handles::DbcId::from(env_id(dbc_handle))).expect("dbc");
+        assert_eq!(dbc.diags().records()[0].state_str(), "08003");
 
         assert_eq!(
             unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc_handle) },
@@ -331,8 +331,8 @@ mod tests {
             unsafe { SQLFreeHandle(SQL_HANDLE_ENV, env_handle) },
             SQL_ERROR
         );
-        let env = handles::get_env(env_id(env_handle)).expect("env");
-        assert_eq!(env.diags.records()[0].state_str(), "HY010");
+        let env = handles::get_env(handles::EnvId::from(env_id(env_handle))).expect("env");
+        assert_eq!(env.diags().records()[0].state_str(), "HY010");
 
         assert_eq!(
             unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc_handle) },
@@ -354,8 +354,8 @@ mod tests {
             unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc_handle) },
             SQL_SUCCESS
         );
-        let env = handles::get_env(env_id(env_handle)).expect("env");
-        assert!(handles::lock(&env.connections).is_empty());
+        let env = handles::get_env(handles::EnvId::from(env_id(env_handle))).expect("env");
+        assert!(handles::lock(env.connections()).is_empty());
         assert!(!env.has_sidecar());
 
         assert_eq!(
@@ -370,7 +370,7 @@ mod tests {
     #[test]
     fn free_handle_stmt_is_hy010_during_need_data_and_keeps_the_handle() {
         let env = handles::alloc_env();
-        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
         let stmt = handles::alloc_stmt(dbc).expect("stmt");
         let statement = handles::get_stmt(stmt).expect("stmt");
         statement.begin_data_at_execution(handles::DataAtExecutionState::new(
@@ -379,7 +379,7 @@ mod tests {
             vec![1],
         ));
 
-        let handle = handles::to_handle(stmt);
+        let handle = handles::to_handle(stmt.get());
         // SAFETY: the statement handle is live.
         assert_eq!(
             unsafe { SQLFreeHandle(SQL_HANDLE_STMT, handle) },
@@ -389,7 +389,7 @@ mod tests {
         let statement = handles::get_stmt(stmt).expect("the handle stays valid");
         assert_eq!(
             statement
-                .diags
+                .diags()
                 .records()
                 .first()
                 .map(|record| record.state_str()),
@@ -407,11 +407,11 @@ mod tests {
         assert!(handles::get_stmt(stmt).is_none());
 
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
     }

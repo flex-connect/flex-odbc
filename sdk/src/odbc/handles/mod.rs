@@ -10,6 +10,7 @@
 mod channel;
 mod connection;
 mod env;
+mod ids;
 mod registry;
 mod statement;
 
@@ -17,6 +18,7 @@ pub(crate) use channel::Channel;
 pub use connection::Connection;
 pub(crate) use env::connect_plan;
 pub use env::{ConfigFailure, Environment};
+pub use ids::{DbcId, DescId, DescriptorParent, EnvId, StmtId, WireConnId, WireStmtId};
 pub use registry::{
     HandleObject, alloc_dbc, alloc_desc, alloc_env, alloc_stmt, free, free_descriptors,
     free_statements, from_handle, get, get_dbc, get_desc, get_env, get_stmt, get_stmt_and_dbc,

@@ -35,7 +35,7 @@ use crate::odbc::convert::types::{
     SQL_WLONGVARCHAR, SQL_WVARCHAR, descriptor_c_type_size, is_known_c_type, is_known_sql_type,
 };
 use crate::odbc::diag::DiagSink;
-use crate::odbc::handles::lock;
+use crate::odbc::handles::{DbcId, DescriptorParent, StmtId, lock};
 use crate::odbc::result_set::BookmarkMode;
 use crate::odbc::{
     SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE, SQL_DESC_ALLOC_AUTO,
@@ -157,7 +157,7 @@ impl BookmarkRecordFields {
 /// A descriptor object with its own diagnostics and parent token.
 pub struct Descriptor {
     kind: Option<DescriptorKind>,
-    parent: usize,
+    parent: DescriptorParent,
     /// One record per descriptor column. A record owns the column metadata and,
     /// for an application descriptor, the application's binding.
     records: Mutex<Vec<DescriptorRecord>>,
@@ -180,10 +180,10 @@ pub struct HeaderSnapshot {
 
 impl Descriptor {
     /// One of the four implicit descriptors owned by a statement.
-    pub fn implicit(kind: DescriptorKind, statement: usize) -> Self {
+    pub fn implicit(kind: DescriptorKind, statement: StmtId) -> Self {
         Self {
             kind: Some(kind),
-            parent: statement,
+            parent: DescriptorParent::Statement(statement),
             records: Mutex::new(Vec::new()),
             header: Mutex::new(HeaderFields::defaults(Some(kind))),
             bookmark: Mutex::new(BookmarkRecordFields::default()),
@@ -193,10 +193,10 @@ impl Descriptor {
 
     /// An explicitly allocated descriptor owned by a connection. Its ARD/APD
     /// role is assigned when it is bound to a statement.
-    pub fn explicit(connection: usize) -> Self {
+    pub fn explicit(connection: DbcId) -> Self {
         Self {
             kind: None,
-            parent: connection,
+            parent: DescriptorParent::Connection(connection),
             records: Mutex::new(Vec::new()),
             header: Mutex::new(HeaderFields::defaults(None)),
             bookmark: Mutex::new(BookmarkRecordFields::default()),
@@ -208,9 +208,9 @@ impl Descriptor {
         self.kind
     }
 
-    /// The parent handle token: the statement for an implicit descriptor, the
+    /// The parent handle: the statement for an implicit descriptor, the
     /// connection for an explicit one.
-    pub fn parent(&self) -> usize {
+    pub fn parent(&self) -> DescriptorParent {
         self.parent
     }
 
@@ -1559,6 +1559,7 @@ mod tests {
         SQL_C_TYPE_TIMESTAMP, SQL_C_ULONG, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP,
         SQL_DATETIME, SQL_INTEGER, SQL_NUMERIC,
     };
+    use crate::odbc::handles::{DbcId, DescriptorParent, StmtId};
     use crate::odbc::result_set::BookmarkMode;
     use crate::odbc::*;
 
@@ -1579,23 +1580,26 @@ mod tests {
 
     #[test]
     fn implicit_descriptors_carry_their_kind_and_statement_parent() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(7));
         assert_eq!(ard.kind(), Some(DescriptorKind::Ard));
-        assert_eq!(ard.parent(), 7);
+        assert_eq!(ard.parent(), DescriptorParent::Statement(StmtId::from(7)));
         assert!(ard.records().is_empty());
         assert_eq!(ard.record_count(), 0);
     }
 
     #[test]
     fn an_explicit_descriptor_has_no_role_until_it_is_bound() {
-        let descriptor = Descriptor::explicit(3);
+        let descriptor = Descriptor::explicit(DbcId::from(3));
         assert_eq!(descriptor.kind(), None);
-        assert_eq!(descriptor.parent(), 3);
+        assert_eq!(
+            descriptor.parent(),
+            DescriptorParent::Connection(DbcId::from(3))
+        );
     }
 
     #[test]
     fn records_are_addressed_by_one_based_column_number() {
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         ird.materialize(&[
             Column {
                 name: "first".to_owned(),
@@ -1616,7 +1620,7 @@ mod tests {
 
     #[test]
     fn materializing_replaces_records_with_one_per_column() {
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         let first = Column {
             name: "customer_id".to_owned(),
             ..Default::default()
@@ -1965,7 +1969,7 @@ mod tests {
 
     #[test]
     fn materialize_rejects_a_malformed_nullability_without_touching_records() {
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         assert!(ird.materialize(std::slice::from_ref(&integer())));
 
         assert!(!ird.materialize(&[Column {
@@ -1986,7 +1990,7 @@ mod tests {
 
     #[test]
     fn bindings_live_in_the_descriptor_records_and_replace_by_column() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 4);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(4));
         let first = super::ColumnBinding {
             target_type: 1,
             target_value: 0x1000,
@@ -2035,7 +2039,7 @@ mod tests {
 
     #[test]
     fn unbind_column_resets_the_count_only_for_the_count_record() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 4);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(4));
         let bound = super::ColumnBinding {
             target_type: SQL_C_CHAR,
             target_value: 0x1000,
@@ -2089,7 +2093,7 @@ mod tests {
 
     #[test]
     fn record_overrides_synthesize_the_fetch_binding_and_separate_lengths() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 4);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(4));
         let bound = super::ColumnBinding {
             target_type: SQL_C_CHAR,
             target_value: 0x1000,
@@ -2186,7 +2190,7 @@ mod tests {
         };
         // SQLSMALLINT::MAX is the inclusive upper bound; the record list grows
         // to that column.
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 4);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(4));
         let highest = SQLSMALLINT::MAX as SQLUSMALLINT;
         assert_eq!(ard.bind_column(highest, binding), Ok(()));
         assert_eq!(ard.record_count(), usize::from(highest));
@@ -2197,7 +2201,7 @@ mod tests {
 
         // One past the cap is an invalid descriptor index, and the record list
         // does not grow.
-        let capped = Descriptor::implicit(DescriptorKind::Ard, 5);
+        let capped = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(5));
         assert_eq!(
             capped.bind_column(highest + 1, binding),
             Err(DescriptorSetError::InvalidIndex)
@@ -2207,7 +2211,7 @@ mod tests {
 
     #[test]
     fn parameter_bindings_live_in_the_apd_records_and_reset_by_number() {
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 5);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(5));
         let first = super::ParameterBinding {
             value_type: 1,
             parameter_type: 12,
@@ -2268,7 +2272,7 @@ mod tests {
         };
         // SQLSMALLINT::MAX is the inclusive upper bound; the record list grows
         // to that parameter.
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 4);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(4));
         let highest = SQLSMALLINT::MAX as SQLUSMALLINT;
         assert_eq!(apd.bind_parameter(highest, binding), Ok(()));
         assert_eq!(apd.record_count(), usize::from(highest));
@@ -2279,7 +2283,7 @@ mod tests {
 
         // One past the cap is an invalid descriptor index, and the record list
         // does not grow.
-        let capped = Descriptor::implicit(DescriptorKind::Apd, 5);
+        let capped = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(5));
         assert_eq!(
             capped.bind_parameter(highest + 1, binding),
             Err(DescriptorSetError::InvalidIndex)
@@ -2289,7 +2293,7 @@ mod tests {
 
     #[test]
     fn numeric_struct_source_precision_and_scale_come_from_the_apd() {
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 1);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(1));
         apd.bind_parameter(
             1,
             super::ParameterBinding {
@@ -2339,7 +2343,7 @@ mod tests {
 
     #[test]
     fn materializing_metadata_records_clears_application_bindings() {
-        let descriptor = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let descriptor = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
         let binding = super::ColumnBinding {
             target_type: 1,
             target_value: 0x1000,
@@ -2360,7 +2364,7 @@ mod tests {
         // null-pointer default on both the IRD and IPD, so an unset header
         // reads back as the null pointer rather than an undefined field.
         for kind in [DescriptorKind::Ird, DescriptorKind::Ipd] {
-            let descriptor = Descriptor::implicit(kind, 1);
+            let descriptor = Descriptor::implicit(kind, StmtId::from(1));
             assert_eq!(
                 descriptor.header_pointer(SQL_DESC_ROWS_PROCESSED_PTR),
                 Some(0)
@@ -2372,7 +2376,7 @@ mod tests {
     fn ipd_rows_processed_pointer_ignores_rec_number_zero() {
         // The reference says RecNumber is ignored for header fields, so setting
         // the IPD's rows-processed pointer at record 0 succeeds and reads back.
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1));
         assert_eq!(
             ipd.set_field(
                 0,
@@ -2391,7 +2395,7 @@ mod tests {
 
     #[test]
     fn bind_type_header_defaults_and_round_trips() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
         assert_eq!(ard.bind_type(), 0);
         assert_eq!(ard.header_numeric(SQL_DESC_BIND_TYPE), Some(0));
         ard.set_bind_type(8);
@@ -2401,7 +2405,7 @@ mod tests {
 
     #[test]
     fn bind_offset_ptr_header_defaults_and_round_trips() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
         assert_eq!(ard.bind_offset_ptr(), 0);
         assert_eq!(ard.header_pointer(SQL_DESC_BIND_OFFSET_PTR), Some(0));
         ard.set_bind_offset_ptr(0x2000);
@@ -2416,7 +2420,7 @@ mod tests {
         // The statement-attribute helpers and the descriptor-field API write
         // and read one ARD header. `SQL_ATTR_APP_ROW_DESC` stays HYC00 for an
         // explicit assignment, so this is an internal cross-check only.
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
 
         crate::odbc::attributes::set_row_bind_type(&ard, 8).expect("row bind type");
         crate::odbc::attributes::set_row_bind_offset_ptr(&ard, 0x2000);
@@ -2437,7 +2441,7 @@ mod tests {
 
     #[test]
     fn array_size_header_defaults_and_round_trips() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
         assert_eq!(ard.array_size(), 1);
         assert_eq!(ard.header_numeric(SQL_DESC_ARRAY_SIZE), Some(1));
         ard.set_array_size(4);
@@ -2447,7 +2451,7 @@ mod tests {
 
     #[test]
     fn header_snapshot_reads_the_three_fetch_fields() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
         ard.set_array_size(4);
         ard.set_bind_type(16);
         ard.set_bind_offset_ptr(0x3000);
@@ -2468,7 +2472,7 @@ mod tests {
 
     #[test]
     fn ird_pointer_headers_default_to_null_and_round_trip() {
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         assert_eq!(ird.array_status_ptr(), 0);
         assert_eq!(ird.rows_processed_ptr(), 0);
         assert_eq!(ird.header_pointer(SQL_DESC_ARRAY_STATUS_PTR), Some(0));
@@ -2492,8 +2496,8 @@ mod tests {
     fn set_stmt_attr_and_desc_field_share_the_block_headers() {
         // The statement attributes and `SQLSetDescField`/`SQLGetDescField` use
         // one ARD array-size header and the IRD's two pointer headers.
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
 
         crate::odbc::attributes::set_row_array_size(&ard, 4).expect("row array size");
         crate::odbc::attributes::set_row_status_ptr(&ird, 0x1000);
@@ -2526,7 +2530,7 @@ mod tests {
 
     #[test]
     fn array_size_rejects_values_above_the_host_cap() {
-        let descriptor = Descriptor::explicit(1);
+        let descriptor = Descriptor::explicit(DbcId::from(1));
         descriptor
             .set_field(0, SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(65535))
             .expect("array size at the host cap");
@@ -2540,7 +2544,7 @@ mod tests {
 
     #[test]
     fn header_and_record_writes_round_trip() {
-        let descriptor = Descriptor::explicit(1);
+        let descriptor = Descriptor::explicit(DbcId::from(1));
         descriptor
             .set_field(0, SQL_DESC_COUNT, DescriptorFieldValue::Integer(3))
             .expect("count");
@@ -2578,17 +2582,17 @@ mod tests {
         let descriptors = [
             (
                 Some(DescriptorKind::Ard),
-                Descriptor::implicit(DescriptorKind::Ard, 1),
+                Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1)),
             ),
             (
                 Some(DescriptorKind::Apd),
-                Descriptor::implicit(DescriptorKind::Apd, 1),
+                Descriptor::implicit(DescriptorKind::Apd, StmtId::from(1)),
             ),
             (
                 Some(DescriptorKind::Ipd),
-                Descriptor::implicit(DescriptorKind::Ipd, 1),
+                Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1)),
             ),
-            (None, Descriptor::explicit(1)),
+            (None, Descriptor::explicit(DbcId::from(1))),
         ];
         let fields = [
             (SQL_DESC_PRECISION, 10),
@@ -2614,7 +2618,7 @@ mod tests {
 
     #[test]
     fn ipd_parameter_type_and_unnamed_round_trip() {
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1));
         for (field, value) in [(SQL_DESC_PARAMETER_TYPE, 2), (SQL_DESC_UNNAMED, 1)] {
             ipd.set_field(1, field, DescriptorFieldValue::Integer(value))
                 .expect("ipd field");
@@ -2630,9 +2634,9 @@ mod tests {
     #[test]
     fn parameter_type_and_unnamed_are_rejected_on_non_ipd_descriptors() {
         let descriptors = [
-            Descriptor::implicit(DescriptorKind::Ard, 1),
-            Descriptor::implicit(DescriptorKind::Apd, 1),
-            Descriptor::explicit(1),
+            Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1)),
+            Descriptor::implicit(DescriptorKind::Apd, StmtId::from(1)),
+            Descriptor::explicit(DbcId::from(1)),
         ];
         for descriptor in &descriptors {
             for field in [SQL_DESC_PARAMETER_TYPE, SQL_DESC_UNNAMED] {
@@ -2648,7 +2652,7 @@ mod tests {
 
     #[test]
     fn ipd_unnamed_named_is_invalid_attribute() {
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1));
         assert_eq!(
             ipd.set_field(1, SQL_DESC_UNNAMED, DescriptorFieldValue::Integer(0)),
             Err(DescriptorSetError::InvalidAttribute)
@@ -2662,7 +2666,7 @@ mod tests {
 
     #[test]
     fn implementation_row_rejects_every_writable_record_field() {
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         for field in [
             SQL_DESC_PRECISION,
             SQL_DESC_SCALE,
@@ -2701,7 +2705,7 @@ mod tests {
 
     #[test]
     fn datetime_interval_code_override_wins_over_the_derived_code() {
-        let descriptor = Descriptor::explicit(1);
+        let descriptor = Descriptor::explicit(DbcId::from(1));
         descriptor
             .set_field(
                 1,
@@ -2722,7 +2726,7 @@ mod tests {
 
     #[test]
     fn record_zero_is_an_invalid_index_for_a_record_field() {
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1));
         assert_eq!(
             ipd.set_field(0, SQL_DESC_CONCISE_TYPE, DescriptorFieldValue::Integer(1)),
             Err(DescriptorSetError::InvalidIndex)
@@ -2731,13 +2735,13 @@ mod tests {
 
     #[test]
     fn read_only_and_implementation_row_fields_are_rejected() {
-        let descriptor = Descriptor::explicit(1);
+        let descriptor = Descriptor::explicit(DbcId::from(1));
         assert_eq!(
             descriptor.set_field(0, SQL_DESC_ALLOC_TYPE, DescriptorFieldValue::Integer(1)),
             Err(DescriptorSetError::ReadOnly)
         );
 
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         assert_eq!(
             ird.set_field(1, SQL_DESC_CONCISE_TYPE, DescriptorFieldValue::Integer(1)),
             Err(DescriptorSetError::ImplementationRow)
@@ -2755,7 +2759,7 @@ mod tests {
 
     #[test]
     fn ipd_name_is_writable_and_reads_back() {
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1));
         ipd.set_field(
             1,
             SQL_DESC_NAME,
@@ -2783,7 +2787,7 @@ mod tests {
 
     #[test]
     fn name_field_validity_outranks_the_identifier_length() {
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1));
         assert_eq!(MAX_IDENTIFIER_LEN, 128);
         assert_eq!(ipd.check_name_field(1, 128), Ok(()));
         assert_eq!(
@@ -2802,10 +2806,10 @@ mod tests {
             Err(DescriptorSetError::InvalidIndex)
         );
         // An over-long write elsewhere keeps the field-validity outcome.
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 1);
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
-        let explicit = Descriptor::explicit(1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(1));
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
+        let explicit = Descriptor::explicit(DbcId::from(1));
         for descriptor in [&ard, &apd] {
             assert_eq!(
                 descriptor.check_name_field(1, 129),
@@ -2824,7 +2828,7 @@ mod tests {
 
     #[test]
     fn data_ptr_check_accepts_default_and_consistent_records() {
-        let explicit = Descriptor::explicit(1);
+        let explicit = Descriptor::explicit(DbcId::from(1));
         // A fresh application record is `SQL_C_DEFAULT` with no length.
         assert_eq!(explicit.check_data_ptr_record(1), Ok(()));
 
@@ -2841,7 +2845,7 @@ mod tests {
         assert_eq!(explicit.check_data_ptr_record(1), Ok(()));
 
         // A character target accepts any non-negative length.
-        let character = Descriptor::explicit(2);
+        let character = Descriptor::explicit(DbcId::from(2));
         character
             .set_field(
                 1,
@@ -2855,7 +2859,7 @@ mod tests {
         assert_eq!(character.check_data_ptr_record(1), Ok(()));
 
         // An implicit ARD binding declares its buffer length.
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 3);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(3));
         ard.bind_column(
             1,
             ColumnBinding {
@@ -2870,7 +2874,7 @@ mod tests {
         assert_eq!(ard.check_data_ptr_record(1), Ok(()));
 
         // A consistent IPD record passes; the forced check stores nothing.
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 4);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(4));
         ipd.set_field(
             1,
             SQL_DESC_CONCISE_TYPE,
@@ -2891,7 +2895,7 @@ mod tests {
     fn data_ptr_check_uses_the_fixed_type_size_of_an_ard_binding() {
         // `BufferLength` is ignored for a fixed-size target, so a legal
         // `SQLBindCol(SQL_C_SLONG, ..., 0)` must not declare a zero length.
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 2);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(2));
         ard.bind_column(
             1,
             ColumnBinding {
@@ -2917,7 +2921,7 @@ mod tests {
 
     #[test]
     fn data_ptr_check_rejects_inconsistent_type_and_length() {
-        let explicit = Descriptor::explicit(1);
+        let explicit = Descriptor::explicit(DbcId::from(1));
         // A fixed-size type requires its byte size.
         explicit
             .set_field(
@@ -2965,7 +2969,7 @@ mod tests {
 
         // An IPD record with no declared SQL type is inconsistent, and its
         // length must match a fixed-size SQL type.
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 2);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(2));
         assert_eq!(
             ipd.check_data_ptr_record(1),
             Err(DescriptorSetError::InconsistentData)
@@ -2987,7 +2991,7 @@ mod tests {
         assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
 
         // An IRD never runs the check, and record/index errors precede it.
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 3);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(3));
         assert_eq!(
             ird.check_data_ptr_record(1),
             Err(DescriptorSetError::ImplementationRow)
@@ -3007,7 +3011,7 @@ mod tests {
 
     #[test]
     fn data_ptr_write_runs_the_check_on_the_shared_set_path() {
-        let explicit = Descriptor::explicit(1);
+        let explicit = Descriptor::explicit(DbcId::from(1));
         explicit
             .set_field(
                 1,
@@ -3025,7 +3029,7 @@ mod tests {
 
         // A null pointer write is still a write; a fresh record passes and
         // stores the null pointer.
-        let null_explicit = Descriptor::explicit(2);
+        let null_explicit = Descriptor::explicit(DbcId::from(2));
         assert_eq!(
             null_explicit.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0)),
             Ok(())
@@ -3042,7 +3046,7 @@ mod tests {
 
     #[test]
     fn copy_replaces_the_target_fields_but_keeps_its_allocation_type() {
-        let source = Descriptor::explicit(1);
+        let source = Descriptor::explicit(DbcId::from(1));
         source
             .set_field(0, SQL_DESC_COUNT, DescriptorFieldValue::Integer(2))
             .expect("count");
@@ -3066,7 +3070,7 @@ mod tests {
             .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
             .expect("data pointer");
 
-        let target = Descriptor::explicit(2);
+        let target = Descriptor::explicit(DbcId::from(2));
         target
             .set_field(0, SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(7))
             .expect("target array size");
@@ -3100,7 +3104,7 @@ mod tests {
 
     #[test]
     fn copying_an_ard_binding_into_an_apd_exposes_the_ard_fields() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(7));
         ard.bind_column(
             1,
             ColumnBinding {
@@ -3112,7 +3116,7 @@ mod tests {
             },
         )
         .expect("bind column");
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(8));
 
         apd.copy_from(&ard).expect("copy");
 
@@ -3165,7 +3169,7 @@ mod tests {
 
     #[test]
     fn copying_an_ard_binding_into_an_apd_materializes_an_executable_parameter() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(7));
         ard.bind_column(
             1,
             ColumnBinding {
@@ -3177,7 +3181,7 @@ mod tests {
             },
         )
         .expect("bind column");
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(8));
 
         apd.copy_from(&ard).expect("copy");
 
@@ -3206,7 +3210,7 @@ mod tests {
 
     #[test]
     fn copying_an_ard_binding_with_a_null_indicator_materializes_nothing() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(7));
         ard.bind_column(
             1,
             ColumnBinding {
@@ -3218,7 +3222,7 @@ mod tests {
             },
         )
         .expect("bind column");
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(8));
 
         apd.copy_from(&ard).expect("copy");
 
@@ -3234,7 +3238,7 @@ mod tests {
 
     #[test]
     fn copying_an_ard_binding_onto_a_bound_apd_retains_the_sql_side() {
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(8));
         apd.bind_parameter(
             1,
             ParameterBinding {
@@ -3251,7 +3255,7 @@ mod tests {
             },
         )
         .expect("bind parameter");
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(7));
         ard.bind_column(
             1,
             ColumnBinding {
@@ -3293,7 +3297,7 @@ mod tests {
         // `SQLBindCol(SQL_C_SLONG, ..., 0)` is a legal binding: the effective
         // `SQL_DESC_OCTET_LENGTH` is the C type's fixed size, not the ignored
         // `BufferLength`, so copying it into an APD passes the target check.
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(7));
         ard.bind_column(
             1,
             ColumnBinding {
@@ -3305,7 +3309,7 @@ mod tests {
             },
         )
         .expect("bind column");
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(8));
 
         apd.copy_from(&ard).expect("copy");
 
@@ -3320,7 +3324,7 @@ mod tests {
     fn copying_an_apd_data_ptr_record_into_an_ipd_is_inconsistent() {
         // `SQL_C_SLONG` (-16) is a valid C type but not an SQL type, so the
         // copy into an IPD fails the target consistency check.
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 7);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(7));
         apd.set_field(
             1,
             SQL_DESC_CONCISE_TYPE,
@@ -3332,7 +3336,7 @@ mod tests {
         apd.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
             .expect("data pointer");
 
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 8);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(8));
         assert_eq!(
             ipd.copy_from(&apd),
             Err(DescriptorSetError::InconsistentData)
@@ -3343,7 +3347,7 @@ mod tests {
     fn copying_a_consistent_cross_kind_data_ptr_record_succeeds() {
         // `SQL_C_BIT` (-7) is also `SQL_BIT`, with a one-byte fixed size in
         // both roles, so the APD-to-IPD copy passes the target check.
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 7);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(7));
         apd.set_field(
             1,
             SQL_DESC_CONCISE_TYPE,
@@ -3355,7 +3359,7 @@ mod tests {
         apd.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
             .expect("data pointer");
 
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 8);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(8));
         assert_eq!(ipd.copy_from(&apd), Ok(()));
         let record = ipd.record(1).expect("record 1");
         assert_eq!(
@@ -3373,7 +3377,7 @@ mod tests {
     fn copying_a_record_without_a_data_ptr_runs_no_check() {
         // No source `SQL_DESC_DATA_PTR` means no target consistency check, so
         // the invalid-as-SQL-type record is copied unvalidated into the IPD.
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 7);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(7));
         apd.set_field(
             1,
             SQL_DESC_CONCISE_TYPE,
@@ -3381,7 +3385,7 @@ mod tests {
         )
         .expect("type");
 
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 8);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(8));
         assert_eq!(ipd.copy_from(&apd), Ok(()));
         let record = ipd.record(1).expect("record 1");
         assert_eq!(
@@ -3396,7 +3400,7 @@ mod tests {
         // `BufferLength` is ignored for a fixed-size target. An explicit record
         // can: the data-pointer check runs only on the DATA_PTR write, so a
         // later type/length write leaves the record inconsistent.
-        let source = Descriptor::explicit(3);
+        let source = Descriptor::explicit(DbcId::from(3));
         source
             .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
             .expect("data pointer");
@@ -3410,7 +3414,7 @@ mod tests {
         source
             .set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(8))
             .expect("length");
-        let target = Descriptor::explicit(4);
+        let target = Descriptor::explicit(DbcId::from(4));
         assert_eq!(
             target.copy_from(&source),
             Err(DescriptorSetError::InconsistentData)
@@ -3419,7 +3423,7 @@ mod tests {
 
     #[test]
     fn get_desc_rec_length_is_octet_length_on_every_descriptor_type() {
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         ird.materialize(&[
             integer(),
             Column {
@@ -3440,7 +3444,7 @@ mod tests {
             Some(16)
         );
 
-        let descriptor = Descriptor::explicit(9);
+        let descriptor = Descriptor::explicit(DbcId::from(9));
         descriptor
             .set_field(1, SQL_DESC_CONCISE_TYPE, DescriptorFieldValue::Integer(4))
             .expect("concise type");
@@ -3456,7 +3460,7 @@ mod tests {
 
     #[test]
     fn get_desc_rec_type_defaults_and_datetime_subtypes() {
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         ird.materialize(&[
             integer(),
             Column {
@@ -3489,7 +3493,7 @@ mod tests {
 
         // An explicit record inside SQL_DESC_COUNT that was never written
         // reports the application default SQL_C_DEFAULT.
-        let descriptor = Descriptor::explicit(9);
+        let descriptor = Descriptor::explicit(DbcId::from(9));
         descriptor
             .set_field(0, SQL_DESC_COUNT, DescriptorFieldValue::Integer(2))
             .expect("count");
@@ -3500,7 +3504,7 @@ mod tests {
         );
 
         // An ARD binding overrides the type; the subtype stays 0.
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(7));
         ard.bind_column(
             1,
             ColumnBinding {
@@ -3522,7 +3526,7 @@ mod tests {
 
     #[test]
     fn get_desc_rec_datetime_subtype_maps_date_and_time() {
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         ird.materialize(&[
             Column {
                 name: "a_date".to_owned(),
@@ -3549,7 +3553,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_writes_the_record_fields_and_grows_the_count() {
-        let descriptor = Descriptor::explicit(3);
+        let descriptor = Descriptor::explicit(DbcId::from(3));
 
         descriptor
             .set_desc_rec(3, 1, 0, 8, 0, 0, Some(0x1000), Some(0x2000), Some(0x3000))
@@ -3582,7 +3586,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_stores_numeric_precision_and_scale() {
-        let descriptor = Descriptor::explicit(3);
+        let descriptor = Descriptor::explicit(DbcId::from(3));
 
         descriptor
             .set_desc_rec(1, 2, 0, 16, 10, 2, Some(1), Some(2), Some(3))
@@ -3603,7 +3607,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_null_data_ptr_unbinds_and_drops_the_count() {
-        let descriptor = Descriptor::explicit(3);
+        let descriptor = Descriptor::explicit(DbcId::from(3));
         descriptor
             .set_desc_rec(1, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3))
             .expect("bound record");
@@ -3618,7 +3622,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_accepts_a_consistent_fixed_length_record() {
-        let descriptor = Descriptor::explicit(3);
+        let descriptor = Descriptor::explicit(DbcId::from(3));
         assert_eq!(
             descriptor.set_desc_rec(1, SQL_C_SLONG, 0, 4, 0, 0, Some(1), Some(2), Some(3)),
             Ok(())
@@ -3637,7 +3641,7 @@ mod tests {
     #[test]
     fn set_desc_rec_rejects_inconsistent_type_and_length() {
         // A fixed-size C type requires its byte size.
-        let descriptor = Descriptor::explicit(3);
+        let descriptor = Descriptor::explicit(DbcId::from(3));
         assert_eq!(
             descriptor.set_desc_rec(1, SQL_C_SLONG, 0, 2, 0, 0, Some(1), Some(2), Some(3)),
             Err(DescriptorSetError::InconsistentData)
@@ -3657,7 +3661,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_checks_the_datetime_interval_code_bullet() {
-        let descriptor = Descriptor::explicit(1);
+        let descriptor = Descriptor::explicit(DbcId::from(1));
         assert_eq!(
             descriptor.set_desc_rec(
                 1,
@@ -3680,7 +3684,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_checks_the_numeric_precision_scale_bullet() {
-        let descriptor = Descriptor::explicit(1);
+        let descriptor = Descriptor::explicit(DbcId::from(1));
         assert_eq!(
             descriptor.set_desc_rec(1, SQL_C_NUMERIC, 0, 16, 10, 2, Some(1), Some(2), Some(3)),
             Ok(())
@@ -3693,7 +3697,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_checks_the_seconds_precision_bullet() {
-        let descriptor = Descriptor::explicit(1);
+        let descriptor = Descriptor::explicit(DbcId::from(1));
         assert_eq!(
             descriptor.set_desc_rec(
                 1,
@@ -3727,7 +3731,7 @@ mod tests {
     #[test]
     fn data_ptr_record_check_applies_the_datetime_and_precision_bullets() {
         // Bullet (1): an explicit datetime code override is checked.
-        let datetime = Descriptor::explicit(1);
+        let datetime = Descriptor::explicit(DbcId::from(1));
         datetime
             .set_field(
                 1,
@@ -3756,7 +3760,7 @@ mod tests {
         );
 
         // Bullet (2): explicit precision and scale overrides are checked.
-        let numeric = Descriptor::explicit(2);
+        let numeric = Descriptor::explicit(DbcId::from(2));
         numeric
             .set_field(
                 1,
@@ -3781,7 +3785,7 @@ mod tests {
 
         // Bullet (2): an APD parameter binding's ColumnSize/DecimalDigits are
         // the declared precision and scale when no override exists.
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 3);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(3));
         let mut parameter = ParameterBinding {
             value_type: SQL_C_NUMERIC,
             parameter_type: SQL_NUMERIC,
@@ -3804,7 +3808,7 @@ mod tests {
         assert_eq!(apd.check_data_ptr_record(1), Ok(()));
 
         // Bullet (3): an explicit precision override on a timestamp is checked.
-        let timestamp = Descriptor::explicit(4);
+        let timestamp = Descriptor::explicit(DbcId::from(4));
         timestamp
             .set_field(
                 1,
@@ -3830,7 +3834,7 @@ mod tests {
         // `SQL_DESC_TYPE` may name a valid ODBC SQL type; the datetime and
         // interval verbose codes are not C targets, so the check accepts them
         // without widening `is_known_c_type`.
-        let descriptor = Descriptor::explicit(3);
+        let descriptor = Descriptor::explicit(DbcId::from(3));
         assert_eq!(
             descriptor.set_desc_rec(1, SQL_DATETIME, 3, 16, 0, 0, Some(1), Some(2), Some(3)),
             Ok(())
@@ -3853,7 +3857,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_stores_and_derives_datetime_and_interval_subtypes() {
-        let descriptor = Descriptor::explicit(3);
+        let descriptor = Descriptor::explicit(DbcId::from(3));
         descriptor
             .set_desc_rec(1, SQL_DATETIME, 3, 16, 0, 0, Some(1), Some(2), Some(3))
             .expect("datetime record");
@@ -3926,7 +3930,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_ignores_subtype_for_a_non_datetime_type() {
-        let descriptor = Descriptor::explicit(3);
+        let descriptor = Descriptor::explicit(DbcId::from(3));
         descriptor
             .set_desc_rec(1, SQL_C_CHAR, 3, 32, 0, 0, Some(1), Some(2), Some(3))
             .expect("character record");
@@ -3943,7 +3947,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_checks_ipd_records_and_does_not_store_data_ptr() {
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1));
         // SQL_INTEGER with a 2-byte length is inconsistent.
         assert_eq!(
             ipd.set_desc_rec(1, SQL_INTEGER, 0, 2, 0, 0, Some(1), Some(2), Some(3)),
@@ -3964,7 +3968,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_ipd_verbose_datetime_fixed_length_uses_the_concise_type() {
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1));
         // SQL_DATETIME + SQL_CODE_TIMESTAMP derives SQL_TYPE_TIMESTAMP (16
         // bytes), not the same-numbered concise SQL_DATE (6 bytes).
         assert_eq!(
@@ -4031,7 +4035,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_clears_datetime_interval_code_on_a_non_datetime_rewrite() {
-        let descriptor = Descriptor::explicit(3);
+        let descriptor = Descriptor::explicit(DbcId::from(3));
         descriptor
             .set_desc_rec(
                 1,
@@ -4066,7 +4070,7 @@ mod tests {
             Some(0)
         );
 
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1));
         ipd.set_desc_rec(
             1,
             SQL_INTERVAL_TYPE_CODE,
@@ -4104,7 +4108,7 @@ mod tests {
 
     #[test]
     fn set_desc_rec_record_zero_on_an_implicit_apd_is_rejected_for_every_pointer_set() {
-        let apd = Descriptor::implicit(DescriptorKind::Apd, 1);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(1));
         for (data, string_length, indicator) in [(Some(1), Some(2), Some(3)), (None, None, None)] {
             assert_eq!(
                 apd.set_desc_rec(0, 1, 0, 32, 0, 0, data, string_length, indicator),
@@ -4116,19 +4120,19 @@ mod tests {
 
     #[test]
     fn set_desc_rec_rejects_negative_implicit_and_ird_records() {
-        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1));
         assert_eq!(
             ipd.set_desc_rec(0, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3)),
             Err(DescriptorSetError::InvalidIndex)
         );
 
-        let descriptor = Descriptor::explicit(1);
+        let descriptor = Descriptor::explicit(DbcId::from(1));
         assert_eq!(
             descriptor.set_desc_rec(-1, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3)),
             Err(DescriptorSetError::InvalidIndex)
         );
 
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         assert_eq!(
             ird.set_desc_rec(1, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3)),
             Err(DescriptorSetError::ImplementationRow)
@@ -4137,7 +4141,7 @@ mod tests {
 
     #[test]
     fn bookmark_record_shape_follows_the_use_bookmarks_mode() {
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         for (mode, type_code, octet_length, precision, display_size) in [
             (BookmarkMode::Variable, SQL_BINARY, 8, 0, 16),
             (BookmarkMode::Fixed, SQL_INTEGER, 4, 10, 11),
@@ -4180,7 +4184,7 @@ mod tests {
 
     #[test]
     fn bookmark_record_does_not_change_the_descriptor_count() {
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         let second = Column {
             name: "name".to_owned(),
             type_code: 12,
@@ -4192,7 +4196,7 @@ mod tests {
         ird.materialize(&[integer(), second]);
         assert_eq!(ird.record_count(), 2);
 
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
         assert_eq!(
             ard.set_field(0, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(8)),
             Ok(())
@@ -4209,7 +4213,7 @@ mod tests {
 
     #[test]
     fn ard_bookmark_record_reflects_the_bind_col_binding() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
         ard.bind_bookmark(ColumnBinding {
             target_type: SQL_C_BINARY,
             target_value: 0x1000,
@@ -4274,7 +4278,7 @@ mod tests {
 
     #[test]
     fn ard_bookmark_record_zero_data_ptr_written_while_off_is_stored_but_inactive() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
         assert_eq!(
             ard.bookmark_numeric(BookmarkMode::Off, SQL_DESC_TYPE),
             Some(SQLLEN::from(SQL_C_DEFAULT))
@@ -4329,7 +4333,7 @@ mod tests {
 
     #[test]
     fn ird_bookmark_record_write_is_rejected() {
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         for value in [
             (
                 SQL_DESC_TYPE,
@@ -4359,7 +4363,7 @@ mod tests {
 
     #[test]
     fn explicit_descriptor_accepts_a_bookmark_record_while_apd_and_ipd_reject_it() {
-        let explicit = Descriptor::explicit(1);
+        let explicit = Descriptor::explicit(DbcId::from(1));
         assert_eq!(
             explicit.set_field(0, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(8)),
             Ok(())
@@ -4382,8 +4386,8 @@ mod tests {
         );
 
         for descriptor in [
-            Descriptor::implicit(DescriptorKind::Apd, 1),
-            Descriptor::implicit(DescriptorKind::Ipd, 1),
+            Descriptor::implicit(DescriptorKind::Apd, StmtId::from(1)),
+            Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(1)),
         ] {
             assert_eq!(
                 descriptor.set_field(0, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(8)),

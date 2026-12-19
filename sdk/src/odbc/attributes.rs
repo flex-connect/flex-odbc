@@ -827,6 +827,7 @@ impl Default for ConnectionAttributes {
 mod tests {
     use super::*;
     use crate::odbc::descriptor::DescriptorKind;
+    use crate::odbc::handles::StmtId;
 
     #[test]
     fn statement_defaults_are_reported() {
@@ -1505,7 +1506,7 @@ mod tests {
 
     #[test]
     fn row_bind_type_accepts_column_and_positive_sizes() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
         // Column-wise (0) and positive row sizes are stored in the ARD header;
         // the statement getter writes only the value's low 32 bits.
         for value in [0, 8, (SQLUINTEGER::MAX as isize) + 1] {
@@ -1523,7 +1524,7 @@ mod tests {
 
     #[test]
     fn row_bind_offset_ptr_is_a_pointer_attribute() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
         set_row_bind_offset_ptr(&ard, 0x2000);
         assert_eq!(ard.bind_offset_ptr(), 0x2000);
         set_row_bind_offset_ptr(&ard, 0);
@@ -1536,7 +1537,7 @@ mod tests {
 
     #[test]
     fn row_array_size_rejects_zero_and_negatives() {
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
         for value in [1, 4, 1000] {
             assert_eq!(set_row_array_size(&ard, value), Ok(AttributeSet::Applied));
             assert_eq!(ard.array_size(), value as SQLLEN);
@@ -1553,7 +1554,7 @@ mod tests {
     #[test]
     fn row_array_size_rejects_values_above_the_host_cap() {
         assert_eq!(MAX_ROW_ARRAY_SIZE, 65_535);
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
         assert_eq!(
             set_row_array_size(&ard, MAX_ROW_ARRAY_SIZE as isize),
             Ok(AttributeSet::Applied)
@@ -1568,7 +1569,7 @@ mod tests {
 
     #[test]
     fn row_status_and_rows_fetched_ptr_are_pointer_attributes() {
-        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, StmtId::from(1));
         assert_eq!(ird.array_status_ptr(), 0);
         assert_eq!(ird.rows_processed_ptr(), 0);
         set_row_status_ptr(&ird, 0x2000);

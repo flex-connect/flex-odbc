@@ -9,7 +9,7 @@ use crate::odbc::connect::{
     ConnectPlan, alloc_connect, connect, connect_precheck, free_test_connection,
     free_test_environment,
 };
-use crate::odbc::handles::{self, Connection};
+use crate::odbc::handles::{self, Connection, DbcId, EnvId};
 use crate::odbc::*;
 
 #[cfg(windows)]
@@ -55,7 +55,7 @@ pub(in crate::odbc) fn plan_connect(
     let prompting = driver_completion != SQL_DRIVER_NOPROMPT;
     let Ok(explicit) = ConnectionString::parse(input) else {
         if prompting {
-            dbc.diags
+            dbc.diags()
                 .set("08001", 0, "The connection string could not be parsed");
             return Err(SQL_ERROR);
         }
@@ -80,7 +80,7 @@ pub(in crate::odbc) fn plan_connect(
             Ok(entry) => entry,
             Err(error) => {
                 if prompting {
-                    dbc.diags.set(
+                    dbc.diags().set(
                         "08001",
                         0,
                         format!("Could not read the data source: {error}"),
@@ -101,7 +101,7 @@ pub(in crate::odbc) fn plan_connect(
 
     let Some(engine) = load_setup_engine(identity).ok() else {
         return if driver_completion == SQL_DRIVER_PROMPT {
-            dbc.diags
+            dbc.diags()
                 .set("IM008", 0, "Dialog failed: no setup schema is configured");
             Err(SQL_ERROR)
         } else {
@@ -129,7 +129,7 @@ pub(in crate::odbc) fn plan_connect(
     let needs_prompt = match driver_completion {
         SQL_DRIVER_NOPROMPT => {
             if !completed.is_complete() {
-                dbc.diags.set(
+                dbc.diags().set(
                     "08001",
                     0,
                     missing_required_message(&completed.missing_required),
@@ -157,7 +157,7 @@ pub(in crate::odbc) fn plan_connect(
     )
     .map_err(|error| {
         let (state, message) = prompt_error(&error);
-        dbc.diags.set(state, 0, message);
+        dbc.diags().set(state, 0, message);
         SQL_ERROR
     })?;
 
@@ -175,7 +175,7 @@ pub(in crate::odbc) fn plan_connect(
         }
         Outcome::Cancelled => Ok(ConnectPlan::Cancel),
         Outcome::Invalid { .. } | Outcome::InvalidDsn { .. } | Outcome::DsnNotFound { .. } => {
-            dbc.diags
+            dbc.diags()
                 .set("08001", 0, "The connection values are invalid");
             Err(SQL_ERROR)
         }
@@ -420,16 +420,16 @@ fn test_connection_string(request: &TestRequest) -> String {
 /// Allocate the test connection through the shared `SQLAllocHandle(DBC)` path.
 #[cfg(windows)]
 fn allocate_test_connection(
-    env_id: usize,
+    env_id: EnvId,
     env: &handles::Environment,
-) -> Result<usize, TestOutcome> {
+) -> Result<DbcId, TestOutcome> {
     alloc_connect(env_id, env)
         .map(|(dbc_id, _)| dbc_id)
-        .map_err(|_| test_outcome_from_diagnostics(&env.diags))
+        .map_err(|_| test_outcome_from_diagnostics(env.diags()))
 }
 
 #[cfg(windows)]
-fn connect_test_connection(dbc_id: usize, connection_string: &str) -> TestOutcome {
+fn connect_test_connection(dbc_id: DbcId, connection_string: &str) -> TestOutcome {
     let Some(dbc) = handles::get_dbc(dbc_id) else {
         return test_failed(None, "the test connection handle is not available");
     };
@@ -447,13 +447,13 @@ fn connect_test_connection(dbc_id: usize, connection_string: &str) -> TestOutcom
         Ok(ConnectPlan::Cancel) => {
             return test_failed(None, "the connection test was canceled");
         }
-        Err(_) => return test_outcome_from_diagnostics(&dbc.diags),
+        Err(_) => return test_outcome_from_diagnostics(dbc.diags()),
     };
     let (return_code, _) = connect(&dbc, &forwarded, false);
     if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
         return TestOutcome::Success;
     }
-    test_outcome_from_diagnostics(&dbc.diags)
+    test_outcome_from_diagnostics(dbc.diags())
 }
 
 #[cfg(windows)]

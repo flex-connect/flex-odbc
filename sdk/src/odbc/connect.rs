@@ -8,7 +8,6 @@
 //! The C-ABI entrypoints in `odbc::ffi` are thin adapters: they validate
 //! handles and arguments, then call into this module (ADR 0003 §4).
 
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use flex_odbc_proto::{
@@ -20,7 +19,7 @@ use crate::error::IpcError;
 use crate::oauth::ConnectCancel;
 use crate::oauth::cache::CacheKey;
 use crate::odbc::auth;
-use crate::odbc::handles::{self, Connection};
+use crate::odbc::handles::{self, Connection, DbcId, EnvId, WireConnId};
 use crate::odbc::*;
 use crate::sidecar::env_handshake_deadline;
 
@@ -58,7 +57,8 @@ pub(in crate::odbc) fn connect(
     }
 
     if connection_string.trim().is_empty() {
-        dbc.diags.set("08001", 0, "The connection string is empty");
+        dbc.diags()
+            .set("08001", 0, "The connection string is empty");
         return (SQL_ERROR, None);
     }
 
@@ -75,16 +75,16 @@ pub(super) fn connect_precheck(dbc: &Connection) -> Option<SQLRETURN> {
     if report_config_failure(dbc) {
         return Some(SQL_ERROR);
     }
-    if dbc.connected.load(Ordering::Acquire) {
-        dbc.diags.set(
+    if dbc.is_connected() {
+        dbc.diags().set(
             "08002",
             0,
             "Connection name in use: the connection is already open",
         );
         return Some(SQL_ERROR);
     }
-    if handles::get_env(dbc.env).is_none() {
-        dbc.diags
+    if handles::get_env(dbc.env()).is_none() {
+        dbc.diags()
             .set("08001", 0, "The environment is not available");
         return Some(SQL_ERROR);
     }
@@ -113,12 +113,12 @@ fn panic_after_alloc_dbc() -> bool {
 /// Frees a freshly allocated connection token unless it is committed to the
 /// caller's output handle.
 struct DbcRollback {
-    id: usize,
+    id: DbcId,
     armed: bool,
 }
 
 impl DbcRollback {
-    fn new(id: usize) -> Self {
+    fn new(id: DbcId) -> Self {
         Self { id, armed: true }
     }
 
@@ -130,7 +130,7 @@ impl DbcRollback {
 impl Drop for DbcRollback {
     fn drop(&mut self) {
         if self.armed {
-            let _ = handles::free(SQL_HANDLE_DBC, handles::to_handle(self.id));
+            let _ = handles::free(SQL_HANDLE_DBC, handles::to_handle(self.id.get()));
         }
     }
 }
@@ -144,9 +144,9 @@ impl Drop for DbcRollback {
 /// `SQL_SUCCESS_WITH_INFO`). On failure the parent diagnostic is already
 /// posted, and the error is the ODBC return code for the caller.
 pub(crate) fn alloc_connect(
-    env_id: usize,
+    env_id: EnvId,
     env: &handles::Environment,
-) -> Result<(usize, SQLRETURN), SQLRETURN> {
+) -> Result<(DbcId, SQLRETURN), SQLRETURN> {
     alloc_connect_with_deadline(env_id, env, Some(env_handshake_deadline()))
 }
 
@@ -156,13 +156,13 @@ pub(crate) fn alloc_connect(
 /// `alloc_connect` cannot outlive the probe; the regular `SQLAllocHandle`
 /// path keeps the fixed handshake deadline.
 pub(crate) fn alloc_connect_with_deadline(
-    env_id: usize,
+    env_id: EnvId,
     env: &handles::Environment,
     deadline: Option<Duration>,
-) -> Result<(usize, SQLRETURN), SQLRETURN> {
-    env.diags.clear();
+) -> Result<(DbcId, SQLRETURN), SQLRETURN> {
+    env.diags().clear();
     if env.config_failure().is_some() {
-        return match handles::alloc_dbc(env_id, 0) {
+        return match handles::alloc_dbc(env_id, WireConnId::new(0)) {
             Some(id) => {
                 let mut rollback = DbcRollback::new(id);
                 #[cfg(test)]
@@ -181,30 +181,30 @@ pub(crate) fn alloc_connect_with_deadline(
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             if operation.connection_id == 0 {
-                env.diags.set(
+                env.diags().set(
                     "08001",
                     0,
                     "The sidecar returned an invalid connection id (0)",
                 );
                 return Err(SQL_ERROR);
             }
-            match handles::alloc_dbc(env_id, operation.connection_id) {
+            match handles::alloc_dbc(env_id, WireConnId::from(operation.connection_id)) {
                 Some(id) => {
                     let mut rollback = DbcRollback::new(id);
                     #[cfg(test)]
                     if panic_after_alloc_dbc() {
                         panic!("test panic after dbc allocation");
                     }
-                    let return_code = handle_operation_ref(&env.diags, &operation);
+                    let return_code = handle_operation_ref(env.diags(), &operation);
                     rollback.commit();
                     Ok((id, return_code))
                 }
                 None => Err(SQL_INVALID_HANDLE),
             }
         }
-        Ok(response::Body::Operation(operation)) => Err(handle_operation(&env.diags, &operation)),
+        Ok(response::Body::Operation(operation)) => Err(handle_operation(env.diags(), &operation)),
         Ok(_) => {
-            env.diags.set(
+            env.diags().set(
                 "08001",
                 0,
                 "The sidecar returned an unexpected response to alloc_connect",
@@ -219,7 +219,7 @@ pub(crate) fn alloc_connect_with_deadline(
             } else {
                 "08001"
             };
-            env.diags.set(
+            env.diags().set(
                 sql_state,
                 0,
                 format!("Sidecar communication failed: {error}"),
@@ -245,7 +245,7 @@ pub(in crate::odbc) fn connect_forwarded(
     forwarded: &str,
     allow_interactive: bool,
 ) -> SQLRETURN {
-    let login_deadline = dbc.attributes.login_timeout();
+    let login_deadline = dbc.attributes().login_timeout();
     connect_forwarded_with_deadline(dbc, forwarded, allow_interactive, login_deadline)
 }
 
@@ -261,8 +261,8 @@ fn connect_forwarded_with_deadline(
     allow_interactive: bool,
     login_deadline: Option<Duration>,
 ) -> SQLRETURN {
-    let Some(env) = handles::get_env(dbc.env) else {
-        dbc.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        dbc.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -277,11 +277,11 @@ fn connect_forwarded_with_deadline(
         if matches!(error, IpcError::Reestablish(_))
             && let Some(failure) = env.config_failure()
         {
-            dbc.diags.set(failure.sql_state, 0, failure.message);
+            dbc.diags().set(failure.sql_state, 0, failure.message);
             return SQL_ERROR;
         }
         return handle_request_failure(
-            &dbc.diags,
+            dbc.diags(),
             &env,
             &error,
             "08001",
@@ -305,7 +305,7 @@ fn connect_forwarded_with_deadline(
         Some(connection_string) => match auth::infer_family(connection_string) {
             Ok(family) => family,
             Err(error) => {
-                dbc.diags.set(error.sql_state, 0, error.message);
+                dbc.diags().set(error.sql_state, 0, error.message);
                 return SQL_ERROR;
             }
         },
@@ -315,7 +315,7 @@ fn connect_forwarded_with_deadline(
     let mut selection = auth::Selection::Family(inferred);
     if capabilities.sends_auth_config() {
         if cancel.is_cancelled() {
-            dbc.diags.set("HY008", 0, "Operation canceled");
+            dbc.diags().set("HY008", 0, "Operation canceled");
             return SQL_ERROR;
         }
         let auth_is_structured = capabilities.sends_connect_auth() && parsed.is_some();
@@ -330,7 +330,7 @@ fn connect_forwarded_with_deadline(
             Ok(response::Body::AuthConfig(reply)) => {
                 if !reply.success {
                     let (state, message) = auth::auth_config_failure(&reply);
-                    dbc.diags.set_reply(
+                    dbc.diags().set_reply(
                         &reply.diagnostics,
                         crate::odbc::diag::DiagRecord::new(state, 0, message),
                         SQL_ERROR,
@@ -340,7 +340,7 @@ fn connect_forwarded_with_deadline(
                 match auth::merge_selection(inferred, &reply) {
                     Ok(merged) => selection = merged,
                     Err(error) => {
-                        dbc.diags.set(error.sql_state, 0, error.message);
+                        dbc.diags().set(error.sql_state, 0, error.message);
                         return SQL_ERROR;
                     }
                 }
@@ -353,11 +353,11 @@ fn connect_forwarded_with_deadline(
                 } else {
                     operation.error_message.as_str()
                 };
-                dbc.diags.set("HY008", 0, message);
+                dbc.diags().set("HY008", 0, message);
                 return SQL_ERROR;
             }
             Ok(_) => {
-                dbc.diags.set(
+                dbc.diags().set(
                     "HY000",
                     0,
                     "The sidecar returned an unexpected response to auth_config",
@@ -371,7 +371,7 @@ fn connect_forwarded_with_deadline(
                     "08001"
                 };
                 return handle_request_failure(
-                    &dbc.diags,
+                    dbc.diags(),
                     &env,
                     &error,
                     "HYT00",
@@ -402,7 +402,7 @@ fn connect_forwarded_with_deadline(
                 || oauth2_unavailable
             {
                 if family.requires_auth_material() {
-                    dbc.diags.set(
+                    dbc.diags().set(
                         "IM001",
                         0,
                         format!(
@@ -423,7 +423,7 @@ fn connect_forwarded_with_deadline(
                         match auth::build_validated_material(family, connection_string) {
                             Ok(material) => Some(material),
                             Err(error) => {
-                                dbc.diags.set(error.sql_state, 0, error.message);
+                                dbc.diags().set(error.sql_state, 0, error.message);
                                 return SQL_ERROR;
                             }
                         }
@@ -434,7 +434,7 @@ fn connect_forwarded_with_deadline(
         }
         auth::Selection::OAuth2Acquire(provider) => {
             if !capabilities.sends_connect_auth() || !capabilities.sends_auth_config() {
-                dbc.diags.set(
+                dbc.diags().set(
                     "IM001",
                     0,
                     "The sidecar does not support OAuth2 authentication",
@@ -455,7 +455,7 @@ fn connect_forwarded_with_deadline(
     // A cancel during the host-side consent or token wait abandons the connect
     // here: no `connect` request is sent (ADR 0009 decision 11).
     if cancel.is_cancelled() {
-        dbc.diags.set("HY008", 0, "Operation canceled");
+        dbc.diags().set("HY008", 0, "Operation canceled");
         return SQL_ERROR;
     }
 
@@ -477,20 +477,20 @@ fn connect_forwarded_with_deadline(
             if let response::Body::Operation(operation) = reply
                 && operation_succeeded(operation)
             {
-                dbc.connected.store(true, Ordering::Release);
+                dbc.mark_connected();
                 env.connection_connected();
             }
         },
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            dbc.ever_connected.store(true, Ordering::Release);
+            dbc.mark_ever_connected();
             if let Some(key) = cache_key {
                 dbc.remember_oauth2_cache_key(key);
             }
             if let Some(context) = refresh_context {
                 dbc.remember_refresh_context(std::sync::Arc::new(context));
             }
-            handle_operation_ref(&dbc.diags, &operation)
+            handle_operation_ref(dbc.diags(), &operation)
         }
         Ok(response::Body::Operation(operation)) => {
             // A token the sidecar rejected must not be served from the cache
@@ -500,10 +500,10 @@ fn connect_forwarded_with_deadline(
                     crate::oauth::cache::TokenCache::global().evict(&key);
                 }
             }
-            handle_operation(&dbc.diags, &operation)
+            handle_operation(dbc.diags(), &operation)
         }
         Ok(_) => {
-            dbc.diags.set(
+            dbc.diags().set(
                 "08001",
                 0,
                 "The sidecar returned an unexpected response to connect",
@@ -517,7 +517,7 @@ fn connect_forwarded_with_deadline(
                 "08001"
             };
             handle_request_failure(
-                &dbc.diags,
+                dbc.diags(),
                 &env,
                 &error,
                 "HYT00",
@@ -546,7 +546,7 @@ fn acquire_oauth2(
 ) -> Result<(AuthMaterial, Option<CacheKey>, auth::RefreshContext), SQLRETURN> {
     let explicit = parsed.cloned().unwrap_or_else(empty_connection_string);
     auth::oauth2_material(&explicit, provider, allow_interactive, Some(cancel)).map_err(|error| {
-        dbc.diags.set(error.sql_state, 0, error.message);
+        dbc.diags().set(error.sql_state, 0, error.message);
         SQL_ERROR
     })
 }
@@ -561,12 +561,12 @@ fn empty_connection_string() -> ConnectionString {
 /// whether there was one. A config-failed environment never spawned a sidecar,
 /// so this check precedes every request and DSN resolution.
 pub(in crate::odbc) fn report_config_failure(dbc: &Connection) -> bool {
-    let Some(env) = handles::get_env(dbc.env) else {
+    let Some(env) = handles::get_env(dbc.env()) else {
         return false;
     };
     match env.config_failure() {
         Some(failure) => {
-            dbc.diags.set(failure.sql_state, 0, failure.message);
+            dbc.diags().set(failure.sql_state, 0, failure.message);
             true
         }
         None => false,
@@ -589,20 +589,20 @@ pub(crate) fn connect_with_string(
 /// reaps the sidecar. The DBC must go first because a live child blocks the ENV
 /// free.
 #[cfg(windows)]
-pub(crate) fn free_test_connection(dbc_id: usize, env_id: usize) {
+pub(crate) fn free_test_connection(dbc_id: DbcId, env_id: EnvId) {
     if let Some(dbc) = handles::get_dbc(dbc_id) {
         dbc.release();
     }
-    let _ = handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id));
+    let _ = handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get()));
     free_test_environment(env_id);
 }
 
 #[cfg(windows)]
-pub(crate) fn free_test_environment(env_id: usize) {
+pub(crate) fn free_test_environment(env_id: EnvId) {
     if let Some(env) = handles::get_env(env_id) {
         env.dissolve(env_handshake_deadline());
     }
-    let _ = handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id));
+    let _ = handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get()));
 }
 
 #[cfg(test)]
@@ -726,8 +726,8 @@ mod tests {
     }
 
     struct Fixture {
-        env_id: usize,
-        dbc_id: usize,
+        env_id: EnvId,
+        dbc_id: DbcId,
         dbc: Arc<crate::odbc::handles::Connection>,
         state: Arc<Mutex<Recorded>>,
         _server: TestServer,
@@ -764,7 +764,7 @@ mod tests {
                 launch: None,
             };
             env.install_sidecar(Arc::new(sidecar), plan, next_request_id);
-            let dbc_id = handles::alloc_dbc(env_id, 7).expect("connection");
+            let dbc_id = handles::alloc_dbc(env_id, WireConnId::new(7)).expect("connection");
             let dbc = handles::get_dbc(dbc_id).expect("connection object");
             Self {
                 env_id,
@@ -793,7 +793,7 @@ mod tests {
 
         fn diagnostic(&self) -> String {
             self.dbc
-                .diags
+                .diags()
                 .records()
                 .first()
                 .map(|record| format!("{}: {}", record.state_str(), record.message))
@@ -804,11 +804,11 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             assert_eq!(
-                handles::free(SQL_HANDLE_DBC, handles::to_handle(self.dbc_id)),
+                handles::free(SQL_HANDLE_DBC, handles::to_handle(self.dbc_id.get())),
                 SQL_SUCCESS
             );
             assert_eq!(
-                handles::free(SQL_HANDLE_ENV, handles::to_handle(self.env_id)),
+                handles::free(SQL_HANDLE_ENV, handles::to_handle(self.env_id.get())),
                 SQL_SUCCESS
             );
         }

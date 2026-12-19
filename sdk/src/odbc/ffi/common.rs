@@ -51,9 +51,9 @@ pub(super) fn guard_with_handle(
             if let Some(id) = handles::from_handle(handle) {
                 if let Some(object) = handles::get(id) {
                     let diags = match (handle_type, &object) {
-                        (SQL_HANDLE_ENV, HandleObject::Env(env)) => Some(&env.diags),
-                        (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => Some(&dbc.diags),
-                        (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => Some(&stmt.diags),
+                        (SQL_HANDLE_ENV, HandleObject::Env(env)) => Some(env.diags()),
+                        (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => Some(dbc.diags()),
+                        (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => Some(stmt.diags()),
                         (SQL_HANDLE_DESC, HandleObject::Desc(desc)) => Some(&desc.diags),
                         _ => None,
                     };
@@ -300,13 +300,13 @@ mod tests {
     #[test]
     fn panic_leaves_a_diagnostic_on_the_handle() {
         let env = handles::alloc_env();
-        let handle = handles::to_handle(env);
+        let handle = handles::to_handle(env.get());
 
         assert_eq!(
             guard_with_handle(SQL_HANDLE_ENV, handle, || panic!("boom")),
             SQL_ERROR
         );
-        let records = handles::get_env(env).expect("env").diags.records();
+        let records = handles::get_env(env).expect("env").diags().records();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].state_str(), "HY000");
 

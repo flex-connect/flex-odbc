@@ -23,6 +23,7 @@ use crate::transport::GrpcClientPlan;
 
 use super::channel::{Active, Channel, Reopen, Reservation};
 use super::connection::Connection;
+use super::ids::WireConnId;
 use super::lock;
 
 /// A driver-configuration failure discovered while allocating an environment.
@@ -36,9 +37,9 @@ pub struct ConfigFailure {
 }
 
 pub struct Environment {
-    pub odbc_version: Mutex<SQLINTEGER>,
+    odbc_version: Mutex<SQLINTEGER>,
     /// Connections allocated under this environment.
-    pub connections: Mutex<HashSet<usize>>,
+    connections: Mutex<HashSet<usize>>,
     /// The single channel and its idle-close lifecycle.
     channel: Arc<Channel>,
     /// The configuration failure that prevented spawning a sidecar, if any.
@@ -48,7 +49,7 @@ pub struct Environment {
     /// at allocation. Read once per environment; a later registry edit affects
     /// only a later environment.
     info_overrides: Mutex<Vec<(SQLUSMALLINT, InfoValue)>>,
-    pub diags: DiagSink,
+    diags: DiagSink,
     next_request_id: AtomicU64,
     /// The launcher was released once, on free or drop.
     launcher_released: AtomicBool,
@@ -68,10 +69,30 @@ impl Environment {
         }
     }
 
+    /// The environment's ODBC version attribute.
+    pub fn odbc_version(&self) -> SQLINTEGER {
+        *lock(&self.odbc_version)
+    }
+
+    /// Set the environment's ODBC version attribute.
+    pub fn set_odbc_version(&self, version: SQLINTEGER) {
+        *lock(&self.odbc_version) = version;
+    }
+
+    /// Connections allocated under this environment.
+    pub fn connections(&self) -> &Mutex<HashSet<usize>> {
+        &self.connections
+    }
+
+    /// The environment's diagnostic sink.
+    pub fn diags(&self) -> &DiagSink {
+        &self.diags
+    }
+
     /// Whether the application selected the ODBC 2.x environment attribute
     /// (`SQL_OV_ODBC2`). The default is `SQL_OV_ODBC3`.
     pub fn is_odbc2(&self) -> bool {
-        *lock(&self.odbc_version) == crate::odbc::SQL_OV_ODBC2
+        self.odbc_version() == crate::odbc::SQL_OV_ODBC2
     }
 
     /// The SQL type a metadata or catalog DATA_TYPE cell reports to the
@@ -428,7 +449,7 @@ impl Environment {
     ) -> Result<u64, EstablishFailure> {
         let ids: Vec<usize> = lock(&self.connections).iter().copied().collect();
         for id in ids {
-            let Some(dbc) = super::get_dbc(id) else {
+            let Some(dbc) = super::get_dbc(super::DbcId::from(id)) else {
                 continue;
             };
             let request_id = next_request_id;
@@ -441,7 +462,7 @@ impl Environment {
                 Ok(response::Body::Operation(operation))
                     if operation.connection_id != 0 && operation_succeeded(&operation) =>
                 {
-                    dbc.set_connection_id(operation.connection_id);
+                    dbc.set_connection_id(WireConnId::from(operation.connection_id));
                 }
                 Ok(_) => {
                     return Err(EstablishFailure::Transport(
@@ -512,7 +533,7 @@ impl Environment {
     ) -> Result<response::Body, IpcError> {
         let deadline = self.call_deadline(deadline);
         let active = self.acquire(deadline.at)?;
-        let body = build(dbc.connection_id());
+        let body = build(dbc.connection_id().get());
         let request_id = self.next_request_id();
         let reply = active.sidecar.request_until(request_id, body, deadline);
         if let Ok(reply) = &reply {
@@ -564,7 +585,7 @@ impl Environment {
             Reservation::Dead => return NotifyOutcome::Failed(IpcError::Closed),
         };
         let active = self.channel.finish_acquired(sidecar);
-        let body = build(dbc.connection_id());
+        let body = build(dbc.connection_id().get());
         let request_id = self.next_request_id();
         active.sidecar.notify(request_id, body, Some(deadline.at))
     }
@@ -586,7 +607,7 @@ impl Environment {
     ) -> Result<response::Body, IpcError> {
         let deadline = self.call_deadline(deadline);
         let active = self.acquire(deadline.at)?;
-        let connection_id = dbc.connection_id();
+        let connection_id = dbc.connection_id().get();
         let refresh = dbc.refresh_context();
         let sidecar = &active.sidecar;
         let send = |body: request::Body, internal: bool| {
@@ -807,7 +828,7 @@ mod tests {
             assert_eq!(env.sql_type_for_app(sql_type), sql_type);
         }
 
-        *lock(&env.odbc_version) = crate::odbc::SQL_OV_ODBC2;
+        env.set_odbc_version(crate::odbc::SQL_OV_ODBC2);
         assert_eq!(env.sql_type_for_app(SQL_TYPE_DATE), SQL_DATE);
         assert_eq!(env.sql_type_for_app(SQL_TYPE_TIME), SQL_TIME);
         assert_eq!(env.sql_type_for_app(SQL_TYPE_TIMESTAMP), SQL_TIMESTAMP);
@@ -823,7 +844,7 @@ mod tests {
         // freeing a connection or statement is a clean no-op, not a leak that
         // posts 08S01 on the surviving environment handle.
         let env = Environment::new();
-        let dbc = Connection::new(0, 0);
+        let dbc = Connection::new(crate::odbc::handles::EnvId::from(1), WireConnId::new(0));
         let outcome = env.notify(
             &dbc,
             |_| unreachable!("a channel-less environment invokes no body"),
@@ -848,7 +869,7 @@ mod tests {
             env.channel.stop_and_take().is_none(),
             "a host-only channel has no sidecar to take"
         );
-        let dbc = Connection::new(0, 0);
+        let dbc = Connection::new(crate::odbc::handles::EnvId::from(1), WireConnId::new(0));
         let outcome = env.notify(
             &dbc,
             |_| unreachable!("a dead channel invokes no body"),

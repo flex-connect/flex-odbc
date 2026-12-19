@@ -22,7 +22,7 @@ use crate::config::DriverConfig;
 use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::odbc::connect;
 use crate::odbc::diag::DiagSink;
-use crate::odbc::handles::{self, Environment};
+use crate::odbc::handles::{self, DbcId, EnvId, Environment};
 use crate::odbc::{SQL_SUCCESS, SQL_SUCCESS_WITH_INFO};
 use crate::platform;
 use crate::setup_engine::enumerate::{
@@ -165,7 +165,7 @@ fn establish(
 
 /// Check the capability, allocate one connection, probe it, then free both.
 fn run_probe(
-    env_id: usize,
+    env_id: EnvId,
     env: &Environment,
     values: &BTreeMap<String, String>,
     scope: EnumerateScope,
@@ -190,7 +190,7 @@ fn run_probe(
             let outcome = if budget.remaining().is_none() {
                 probe_timeout("the probe timed out during alloc_connect")
             } else {
-                outcome_from_diagnostics(&env.diags)
+                outcome_from_diagnostics(env.diags())
             };
             connect::free_test_environment(env_id);
             return outcome;
@@ -205,7 +205,7 @@ fn run_probe(
 /// the remaining probe budget.
 fn probe_connection(
     env: &Environment,
-    dbc_id: usize,
+    dbc_id: DbcId,
     values: &BTreeMap<String, String>,
     scope: EnumerateScope,
     limits: EnumerateLimits,
@@ -221,7 +221,7 @@ fn probe_connection(
     let return_code =
         connect::connect_with_string(&dbc, &connection_string, Some(connect_deadline));
     if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
-        return outcome_from_diagnostics(&dbc.diags);
+        return outcome_from_diagnostics(dbc.diags());
     }
 
     let Some(enumerate_deadline) = budget.remaining() else {

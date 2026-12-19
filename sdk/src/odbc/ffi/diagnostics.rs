@@ -428,7 +428,7 @@ mod tests {
             assert_eq!(
                 SQLGetDiagRec(
                     SQL_HANDLE_ENV,
-                    handles::to_handle(env),
+                    handles::to_handle(env.get()),
                     0,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
@@ -440,7 +440,7 @@ mod tests {
             );
         }
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
     }
@@ -448,9 +448,9 @@ mod tests {
     #[test]
     fn diag_field_reads_number_state_and_message() {
         let env = handles::alloc_env();
-        let handle = handles::to_handle(env);
+        let handle = handles::to_handle(env.get());
         let env_object = handles::get_env(env).expect("env");
-        env_object.diags.set("28000", 7, "login failed");
+        env_object.diags().set("28000", 7, "login failed");
 
         let mut number: SQLINTEGER = 0;
         // SAFETY: buffers are sized for each call and the handle is valid.
@@ -557,14 +557,14 @@ mod tests {
 
     /// A host-only DBC whose connect failed because its environment could not
     /// load the driver configuration.
-    fn dbc_with_config_failure() -> (usize, usize) {
+    fn dbc_with_config_failure() -> (handles::EnvId, handles::DbcId) {
         use crate::odbc::connect;
         let env_id = handles::alloc_env();
         let env = handles::get_env(env_id).expect("env");
         env.record_config_failure(&crate::error::ConfigError::NotFound {
             key: r"HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
         });
-        let dbc_id = handles::alloc_dbc(env_id, 0).expect("dbc");
+        let dbc_id = handles::alloc_dbc(env_id, handles::WireConnId::new(0)).expect("dbc");
         let dbc = handles::get_dbc(dbc_id).expect("dbc");
         let (return_code, _) = connect::connect(&dbc, "DSN=missing", false);
         assert_eq!(return_code, SQL_ERROR);
@@ -575,7 +575,7 @@ mod tests {
     fn get_diag_rec_reads_config_failure() {
         let (env_id, dbc_id) = dbc_with_config_failure();
         let dbc = handles::get_dbc(dbc_id).expect("dbc");
-        let message = dbc.diags.records()[0].message.clone();
+        let message = dbc.diags().records()[0].message.clone();
 
         let mut state = [0u8; 6];
         let mut native: SQLINTEGER = -1;
@@ -586,7 +586,7 @@ mod tests {
             unsafe {
                 SQLGetDiagRec(
                     SQL_HANDLE_DBC,
-                    handles::to_handle(dbc_id),
+                    handles::to_handle(dbc_id.get()),
                     1,
                     state.as_mut_ptr(),
                     &mut native,
@@ -607,7 +607,7 @@ mod tests {
             unsafe {
                 SQLGetDiagRec(
                     SQL_HANDLE_DBC,
-                    handles::to_handle(dbc_id),
+                    handles::to_handle(dbc_id.get()),
                     2,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
@@ -620,11 +620,11 @@ mod tests {
         );
 
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
             SQL_SUCCESS
         );
     }
@@ -633,7 +633,7 @@ mod tests {
     fn get_diag_recw_reads_config_failure() {
         let (env_id, dbc_id) = dbc_with_config_failure();
         let dbc = handles::get_dbc(dbc_id).expect("dbc");
-        let message = dbc.diags.records()[0].message.clone();
+        let message = dbc.diags().records()[0].message.clone();
 
         let mut state = [0u16; 6];
         let mut native: SQLINTEGER = -1;
@@ -644,7 +644,7 @@ mod tests {
             unsafe {
                 SQLGetDiagRecW(
                     SQL_HANDLE_DBC,
-                    handles::to_handle(dbc_id),
+                    handles::to_handle(dbc_id.get()),
                     1,
                     state.as_mut_ptr(),
                     &mut native,
@@ -665,11 +665,11 @@ mod tests {
         assert_eq!(text, message);
 
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
             SQL_SUCCESS
         );
     }
@@ -706,9 +706,9 @@ mod tests {
         use flex_odbc_proto::Diagnostic;
 
         let env = handles::alloc_env();
-        let handle = handles::to_handle(env);
+        let handle = handles::to_handle(env.get());
         let env_object = handles::get_env(env).expect("env");
-        env_object.diags.set_reply(
+        env_object.diags().set_reply(
             &[Diagnostic {
                 sql_state: "22003".to_owned(),
                 native_error: 208,
@@ -772,7 +772,7 @@ mod tests {
 
         // A record with no association reports the SQL_NO_* sentinels, and an
         // explicit class origin is passed through.
-        env_object.diags.set_reply(
+        env_object.diags().set_reply(
             &[Diagnostic {
                 sql_state: "HY000".to_owned(),
                 native_error: 0,
@@ -833,7 +833,7 @@ mod tests {
     #[test]
     fn cursor_row_count_is_a_statement_header_field() {
         let env = handles::alloc_env();
-        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
         let stmt = handles::alloc_stmt(dbc).expect("stmt");
 
         // A statement before execute reports the driver-defined unknown value,
@@ -846,7 +846,7 @@ mod tests {
                     unsafe {
                         SQLGetDiagField(
                             SQL_HANDLE_STMT,
-                            handles::to_handle(stmt),
+                            handles::to_handle(stmt.get()),
                             rec_number,
                             SQL_DIAG_CURSOR_ROW_COUNT,
                             (&mut value as *mut SQLLEN).cast(),
@@ -865,7 +865,7 @@ mod tests {
             unsafe {
                 SQLGetDiagFieldW(
                     SQL_HANDLE_STMT,
-                    handles::to_handle(stmt),
+                    handles::to_handle(stmt.get()),
                     0,
                     SQL_DIAG_CURSOR_ROW_COUNT,
                     (&mut value as *mut SQLLEN).cast(),
@@ -884,7 +884,7 @@ mod tests {
             unsafe {
                 SQLGetDiagField(
                     SQL_HANDLE_STMT,
-                    handles::to_handle(stmt),
+                    handles::to_handle(stmt.get()),
                     0,
                     SQL_DIAG_CURSOR_ROW_COUNT,
                     std::ptr::null_mut(),
@@ -899,7 +899,7 @@ mod tests {
             unsafe {
                 SQLGetDiagField(
                     SQL_HANDLE_ENV,
-                    handles::to_handle(env),
+                    handles::to_handle(env.get()),
                     0,
                     SQL_DIAG_CURSOR_ROW_COUNT,
                     (&mut value as *mut SQLLEN).cast(),
@@ -911,15 +911,15 @@ mod tests {
         );
 
         assert_eq!(
-            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt)),
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
     }

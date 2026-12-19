@@ -17,7 +17,9 @@ const MOCK: &str = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
 fn read_unimplemented_functions() -> Vec<String> {
     let env = alloc_env();
     let functions = {
-        let environment = flex_odbc::odbc::handles::get_env(env as usize).expect("environment");
+        let environment =
+            flex_odbc::odbc::handles::get_env(flex_odbc::odbc::handles::EnvId::from(env as usize))
+                .expect("environment");
         environment.unimplemented_functions()
     };
     assert_eq!(
