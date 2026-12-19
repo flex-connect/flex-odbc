@@ -952,9 +952,10 @@ pub unsafe extern "system" fn SQLSetConnectAttrW(
 
 /// Shared body of `SQLSetConnectAttr` / `SQLSetConnectAttrW`.
 ///
-/// The host keeps only the ABI gates its own machinery needs: the pending
-/// result `24000` for the catalog, the post-connect `HY011` for the packet
-/// size, and the read-only `HY092` for `SQL_ATTR_CONNECTION_DEAD`. Every other
+/// The host keeps only the ABI gates its own machinery needs: the need-data
+/// `HY010` while a statement on the connection is in `SQL_NEED_DATA`, the
+/// pending result `24000` for the catalog, the post-connect `HY011` for the
+/// packet size, and the read-only `HY092` for `SQL_ATTR_CONNECTION_DEAD`. Every other
 /// identifier is forwarded to the sidecar by its raw value (ADR 0012 decision
 /// 3); only the catalog's application pointer is read, and its value travels
 /// as `text` or the `null` oneof.
@@ -974,6 +975,17 @@ unsafe fn set_connect_attr<E: OdbcText>(
         return SQL_INVALID_HANDLE;
     };
     dbc.diags().clear();
+
+    // A statement on the connection in `SQL_NEED_DATA` gates every
+    // connection-attribute set (`HY010`) before any request or state change.
+    if has_pending_need_data(&dbc) {
+        dbc.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: a statement is in SQL_NEED_DATA",
+        );
+        return SQL_ERROR;
+    }
 
     // The reference forbids changing the catalog while a result set is
     // pending (`24000`), and packet size is a pre-connect attribute
