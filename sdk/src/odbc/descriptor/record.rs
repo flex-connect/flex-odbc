@@ -121,19 +121,38 @@ impl DescriptorRecord {
     }
 
     /// The fetch binding this ARD record describes, or `None` when the record
-    /// has no application data pointer. A direct `SQL_DESC_DATA_PTR` write
-    /// synthesizes a binding; per-record type and pointer overrides win over
-    /// the `SQLBindCol` binding.
+    /// has no binding state. A direct `SQL_DESC_DATA_PTR` write synthesizes a
+    /// binding; per-record type and pointer overrides win over the `SQLBindCol`
+    /// binding. An indicator-only binding (a null data pointer with a non-zero
+    /// indicator or octet-length pointer) is a binding, not an unbound record.
     pub(super) fn effective_column_binding(&self) -> Option<ColumnBinding> {
         let binding = match self.binding {
             RecordBinding::Column(binding) => Some(binding),
             _ => None,
         };
+        let has_binding_state = binding.is_some()
+            || self.overrides.data_ptr.is_some()
+            || self.overrides.indicator_ptr.is_some()
+            || self.overrides.octet_length_ptr.is_some();
+        if !has_binding_state {
+            return None;
+        }
         let data_ptr = self
             .overrides
             .data_ptr
-            .or_else(|| binding.map(|binding| binding.target_value))?;
-        if data_ptr == 0 {
+            .or_else(|| binding.map(|binding| binding.target_value))
+            .unwrap_or(0);
+        let indicator = self
+            .overrides
+            .indicator_ptr
+            .or_else(|| binding.map(|binding| binding.indicator))
+            .unwrap_or(0);
+        let octet_length = self
+            .overrides
+            .octet_length_ptr
+            .or_else(|| binding.map(|binding| binding.octet_length))
+            .unwrap_or(0);
+        if data_ptr == 0 && indicator == 0 && octet_length == 0 {
             return None;
         }
         Some(ColumnBinding {
@@ -146,14 +165,8 @@ impl DescriptorRecord {
                 .overrides
                 .octet_length
                 .unwrap_or_else(|| binding.map_or(0, |binding| binding.buffer_length)),
-            indicator: self
-                .overrides
-                .indicator_ptr
-                .unwrap_or_else(|| binding.map_or(0, |binding| binding.indicator)),
-            octet_length: self
-                .overrides
-                .octet_length_ptr
-                .unwrap_or_else(|| binding.map_or(0, |binding| binding.octet_length)),
+            indicator,
+            octet_length,
         })
     }
 

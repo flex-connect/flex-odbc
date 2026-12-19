@@ -627,7 +627,9 @@ impl Descriptor {
     /// Bind one column to an application buffer, replacing an earlier binding
     /// for the same column. The record for the column is created (with empty
     /// metadata) when the descriptor does not have one yet, so the record
-    /// count grows to the highest bound column. Descriptor column 0 is the
+    /// count grows to the highest bound column. An indicator-only binding
+    /// (`target_value` zero with a non-zero indicator/octet-length pointer) is
+    /// stored the same way and grows the count. Descriptor column 0 is the
     /// bookmark, which `SQLBindCol` rejects, so it creates no record.
     ///
     /// `ColumnNumber` is a `SQLUSMALLINT`, but the ARD `SQL_DESC_COUNT` header
@@ -2137,6 +2139,133 @@ mod tests {
         ard.unbind_column(1);
         assert_eq!(ard.record_count(), 3);
         assert!(ard.bound_columns().is_empty());
+    }
+
+    #[test]
+    fn indicator_only_binding_is_effective_and_grows_the_count() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(4));
+        let indicator_only = super::ColumnBinding {
+            target_type: SQL_C_CHAR,
+            target_value: 0,
+            buffer_length: 64,
+            indicator: 0x2000,
+            octet_length: 0x2000,
+        };
+
+        ard.bind_column(2, indicator_only).expect("bind column 2");
+        assert_eq!(ard.record_count(), 2);
+        assert_eq!(ard.bound_columns(), vec![(2, indicator_only)]);
+
+        let record = ard.record(2).expect("record 2");
+        assert_eq!(
+            record.descriptor_pointer(Some(DescriptorKind::Ard), SQL_DESC_DATA_PTR),
+            Some(0)
+        );
+        assert_eq!(
+            record.descriptor_pointer(Some(DescriptorKind::Ard), SQL_DESC_INDICATOR_PTR),
+            Some(0x2000)
+        );
+        assert_eq!(
+            record.descriptor_pointer(Some(DescriptorKind::Ard), SQL_DESC_OCTET_LENGTH_PTR),
+            Some(0x2000)
+        );
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ard), SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_C_CHAR))
+        );
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ard), SQL_DESC_OCTET_LENGTH),
+            Some(64)
+        );
+
+        // A full unbind clears the indicator-only binding and trims the count.
+        ard.unbind_column(2);
+        assert_eq!(ard.record_count(), 0);
+        assert!(ard.bound_columns().is_empty());
+    }
+
+    #[test]
+    fn unbind_column_trims_trailing_records_but_keeps_indicator_only_columns() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(4));
+        let real = super::ColumnBinding {
+            target_type: SQL_C_CHAR,
+            target_value: 0x1000,
+            buffer_length: 64,
+            indicator: 0x2000,
+            octet_length: 0x2000,
+        };
+        let indicator_only = super::ColumnBinding {
+            target_value: 0,
+            ..real
+        };
+
+        // An indicator-only column below the count survives the unbind of the
+        // highest real column and becomes the new count.
+        ard.bind_column(1, indicator_only).expect("bind column 1");
+        ard.bind_column(2, real).expect("bind column 2");
+        assert_eq!(ard.record_count(), 2);
+        ard.unbind_column(2);
+        assert_eq!(ard.record_count(), 1);
+        assert_eq!(ard.bound_columns(), vec![(1, indicator_only)]);
+
+        // An indicator-only column at the count is trimmed only by its own
+        // full unbind.
+        ard.bind_column(2, indicator_only).expect("bind column 2");
+        assert_eq!(ard.record_count(), 2);
+        ard.unbind_column(2);
+        assert_eq!(ard.record_count(), 1);
+        assert_eq!(ard.bound_columns(), vec![(1, indicator_only)]);
+        ard.unbind_column(1);
+        assert_eq!(ard.record_count(), 0);
+        assert!(ard.bound_columns().is_empty());
+    }
+
+    #[test]
+    fn effective_column_binding_returns_none_only_without_binding_state() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(4));
+
+        // A metadata-only record has no binding.
+        ard.set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        assert!(ard.bound_columns().is_empty());
+
+        // A type override alone is still metadata, not a binding.
+        ard.set_field(
+            1,
+            SQL_DESC_CONCISE_TYPE,
+            DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_CHAR)),
+        )
+        .expect("concise type");
+        assert!(ard.bound_columns().is_empty());
+
+        // An indicator pointer alone is an indicator-only binding.
+        ard.set_field(
+            1,
+            SQL_DESC_INDICATOR_PTR,
+            DescriptorFieldValue::Pointer(0x3000),
+        )
+        .expect("indicator pointer");
+        assert_eq!(
+            ard.bound_columns(),
+            vec![(
+                1,
+                super::ColumnBinding {
+                    target_type: SQL_C_CHAR,
+                    target_value: 0,
+                    buffer_length: 0,
+                    indicator: 0x3000,
+                    octet_length: 0,
+                }
+            )]
+        );
+
+        // A null data pointer with no indicator/octet-length pointer is
+        // unbound.
+        let explicit = Descriptor::explicit(DbcId::from(1));
+        explicit
+            .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0))
+            .expect("null data pointer");
+        assert!(explicit.bound_columns().is_empty());
     }
 
     #[test]

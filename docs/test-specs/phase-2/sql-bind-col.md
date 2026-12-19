@@ -14,11 +14,14 @@ remain deferred.
 Captured from the SQL Server driver `SQLSRV32.DLL` 10.00.26100 against SQL
 Server 16.00.4245. `test-data/expected/function-baselines.json` has 961
 scenarios; the 36 `bind_col_*` scenarios include the four pre-execute additions
-in this revision.
+in this revision. This revision specifies the reference's indicator-only
+binding (a null *TargetValuePtr* with a non-null *StrLen_or_IndPtr*); it is
+host-local ARD state with no new scenario, baseline, or mock change.
 
 ## Reference
 
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-from-sql-to-c-data-types?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-character?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-numeric?view=sql-server-ver17
@@ -26,6 +29,7 @@ in this revision.
 - https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-timestamp?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdescfield-function?view=sql-server-ver17
 
 ## Reference digest
 
@@ -96,18 +100,58 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
 - Rebinding: "A column can be bound, unbound, or rebound at any time, even
   after data has been fetched from the result set. The new binding takes effect
   the next time that a function that uses bindings is called."
+- Buffer addresses: "If the bound address is 0, no data value is returned, even
+  if the address as calculated by the previous formula is nonzero."
 
-### Argument mappings and failed-bind rule
+### Argument Mappings
 
 Verbatim from the "Argument Mappings" section.
 
-- "Calls **SQLGetDescField** to get this descriptor's SQL_DESC_COUNT field, and
-  if the value in the *ColumnNumber* argument exceeds the value of
-  SQL_DESC_COUNT, calls **SQLSetDescField** to increase the value of
-  SQL_DESC_COUNT to *ColumnNumber*."
-- "If the call to **SQLBindCol** fails, the content of the descriptor fields
-  that it would have set in the ARD are undefined and the value of the
-  SQL_DESC_COUNT field of the ARD is unchanged."
+Conceptually, **SQLBindCol** performs the following steps in sequence:
+
+1. Calls **SQLGetStmtAttr** to obtain the ARD handle.
+2. Calls **SQLGetDescField** to get this descriptor's SQL_DESC_COUNT field, and
+   if the value in the *ColumnNumber* argument exceeds the value of
+   SQL_DESC_COUNT, calls **SQLSetDescField** to increase the value of
+   SQL_DESC_COUNT to *ColumnNumber*.
+3. Calls **SQLSetDescField** multiple times to assign values to the following
+   fields of the ARD:
+   - Sets SQL_DESC_TYPE and SQL_DESC_CONCISE_TYPE to the value of *TargetType*,
+     except that if *TargetType* is one of the concise identifiers of a datetime
+     or interval subtype, it sets SQL_DESC_TYPE to SQL_DATETIME or SQL_INTERVAL,
+     respectively; sets SQL_DESC_CONCISE_TYPE to the concise identifier; and
+     sets SQL_DESC_DATETIME_INTERVAL_CODE to the corresponding datetime or
+     interval subcode.
+   - Sets one or more of SQL_DESC_LENGTH, SQL_DESC_PRECISION, SQL_DESC_SCALE,
+     and SQL_DESC_DATETIME_INTERVAL_PRECISION, as appropriate for *TargetType*.
+   - Sets the SQL_DESC_OCTET_LENGTH field to the value of *BufferLength*.
+   - Sets the SQL_DESC_DATA_PTR field to the value of *TargetValuePtr*.
+   - Sets the SQL_DESC_INDICATOR_PTR field to the value of *StrLen_or_IndPtr*.
+     (See the following paragraph.)
+   - Sets the SQL_DESC_OCTET_LENGTH_PTR field to the value of *StrLen_or_IndPtr*.
+     (See the following paragraph.)
+
+The variable that the *StrLen_or_IndPtr* argument refers to is used for both
+indicator and length information. If a fetch encounters a null value for the
+column, it stores SQL_NULL_DATA in this variable; otherwise, it stores the data
+length in this variable. Passing a null pointer as *StrLen_or_IndPtr* keeps the
+fetch operation from returning the data length but makes the fetch fail if it
+encounters a null value and has no way to return SQL_NULL_DATA.
+
+If the call to **SQLBindCol** fails, the content of the descriptor fields that
+it would have set in the ARD are undefined and the value of the SQL_DESC_COUNT
+field of the ARD is unchanged.
+
+### Implicit Resetting of COUNT Field
+
+Verbatim from the "Implicit Resetting of COUNT Field" section.
+
+**SQLBindCol** sets SQL_DESC_COUNT to the value of the *ColumnNumber* argument
+only when this would increase the value of SQL_DESC_COUNT. If the value in the
+*TargetValuePtr* argument is a null pointer and the value in the *ColumnNumber*
+argument is equal to SQL_DESC_COUNT (that is, when unbinding the highest bound
+column), then SQL_DESC_COUNT is set to the number of the highest remaining bound
+column.
 
 Key points used here (the SQLBindCol reference):
 
@@ -122,9 +166,16 @@ Key points used here (the SQLBindCol reference):
   `SQLFetch`/`SQLFetchScroll`, `SQLBulkOperations`, or `SQLSetPos`, not during
   `SQLBindCol`. The application must keep the pointers valid while the binding
   is in effect.
-- A null `TargetValuePtr` unbinds the column and returns `SQL_SUCCESS` even if
-  the column was not bound. `SQLFreeStmt(SQL_UNBIND)` unbinds all columns; it
-  can also be done by setting `SQL_DESC_COUNT` of the ARD to zero.
+- A null `TargetValuePtr` with a null `StrLen_or_IndPtr` unbinds the column and
+  returns `SQL_SUCCESS` even if the column was not bound. A null
+  `TargetValuePtr` with a non-null `StrLen_or_IndPtr` is an indicator-only
+  binding: the data buffer is unbound, the length/indicator binding stays, and
+  the next fetch writes the converted length or `SQL_NULL_DATA` to the
+  indicator with no data-buffer write. `SQLFreeStmt(SQL_UNBIND)` unbinds all
+  columns; it can also be done by setting `SQL_DESC_COUNT` of the ARD to zero.
+- `SQL_DESC_COUNT` grows to `ColumnNumber` only when that increases it; a full
+  unbind of the highest bound column drops it to the highest remaining bound
+  column (indicator-only columns count as bound).
 - A column can be bound, unbound, or rebound at any time, even after rows have
   been fetched. A new binding takes effect on the next fetch, not the row just
   fetched.
@@ -138,7 +189,9 @@ Key points used here (the SQLBindCol reference):
 - The length/indicator buffer receives the length of the data available to
   return, `SQL_NO_TOTAL`, or `SQL_NULL_DATA`. If the buffer is too small for a
   character value, the driver truncates and returns
-  `SQL_SUCCESS_WITH_INFO`/`01004`.
+  `SQL_SUCCESS_WITH_INFO`/`01004`. For an indicator-only binding no data buffer
+  is written, so no truncation occurs: the fetch returns `SQL_SUCCESS` and the
+  indicator reports the full converted length (see Architect decisions).
 - The binding remains in effect until it is replaced, the column is unbound,
   or the statement is freed.
 - `SQLBindCol` failures leave the ARD fields it would have set undefined and
@@ -148,6 +201,55 @@ Key points used here (the SQLBindCol reference):
   "Host rule: ColumnNumber host cap").
 - `SQLGetData` on a bound column is `07009` (marked DM) unless the driver
   advertises `SQL_GD_BOUND`; SQL Server does not.
+
+### SQLFetch reference digest (bound-column indicator/truncation rules)
+
+Verbatim from the SQLFetch page above.
+
+Returns: SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_STILL_EXECUTING,
+SQL_ERROR, or SQL_INVALID_HANDLE.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01004 | String data, right truncated | String or binary data returned for a column resulted in the truncation of nonblank character or non-NULL binary data. If it was a string value, it was right-truncated. |
+| 22002 | Indicator variable required but not supplied | NULL data was fetched into a column whose *StrLen_or_IndPtr* set by **SQLBindCol** (or SQL_DESC_INDICATOR_PTR set by **SQLSetDescField** or **SQLSetDescRec**) was a null pointer. |
+
+"Returning Data in Bound Columns" steps 1, 6, and 7:
+
+1. "Sets the length/indicator buffer to SQL_NULL_DATA and proceeds to the next
+   column if the data is NULL. If the data is NULL and no length/indicator
+   buffer was bound, **SQLFetch** returns SQLSTATE 22002 (Indicator variable
+   required but not supplied) for the row and proceeds to the next row."
+6. "Puts the length of the data in the length/indicator buffer. If the indicator
+   pointer and the length pointer were both set to the same buffer (as a call
+   to **SQLBindCol** does), the length is written in the buffer for valid data
+   and SQL_NULL_DATA is written in the buffer for NULL data. If no
+   length/indicator buffer was bound, **SQLFetch** does not return the length.
+   - For character or binary data, this is the length of the data after
+     conversion and before truncation because of the data buffer being too
+     small. If the driver cannot determine the length of the data after
+     conversion, as is sometimes the case with long data, it sets the length to
+     SQL_NO_TOTAL. If data was truncated because of the SQL_ATTR_MAX_LENGTH
+     statement attribute, the value of this attribute is put in the
+     length/indicator buffer instead of the actual length. This is because this
+     attribute is designed to truncate data on the server before conversion, so
+     that the driver has no way of figuring out what the actual length is.
+   - For all other data types, this is the length of the data after conversion;
+     that is, it is the size of the type to which the data was converted."
+7. "If the data is truncated during conversion without a loss of significant
+   digits (for example, the real number 1.234 is truncated to the integer 1
+   when converted), **SQLFetch** returns SQLSTATE 01S07 (Fractional truncation)
+   and SQL_SUCCESS_WITH_INFO. If the data is truncated because the length of
+   the data buffer is too small (for example, the string "abcdef" is put in a
+   4-byte buffer), **SQLFetch** returns SQLSTATE 01004 (Data truncated) and
+   SQL_SUCCESS_WITH_INFO. If data is truncated because of the
+   SQL_ATTR_MAX_LENGTH statement attribute, **SQLFetch** returns SQL_SUCCESS and
+   does not return SQLSTATE 01S07 (Fractional truncation) or SQLSTATE 01004
+   (Data truncated). If data is truncated during conversion with a loss of
+   significant digits (for example, if an SQL_INTEGER value greater than
+   100,000 were converted to an SQL_C_TINYINT), **SQLFetch** returns SQLSTATE
+   22003 (Numeric value out of range) and SQL_ERROR (if the rowset size is 1)
+   or SQL_SUCCESS_WITH_INFO (if the rowset size is greater than 1)."
 
 ## Scenarios
 
@@ -183,9 +285,12 @@ NULL and truncation:
 
 Unbind, rebind, and lifecycle:
 
-- `bind_col_unbind_null_target` (flex / portable) — bind, then unbind with a
-  null target twice (the second proves the reference's unbound-column
-  success), then fetch: success, no bound data.
+- `bind_col_unbind_null_target` (flex / portable) — bind, then call
+  `SQLBindCol` with a null target and a non-null indicator twice, then fetch:
+  success. Under the reference those two calls are indicator-only bindings, not
+  unbinds (the scenario name is historical); the fetch step matches only
+  `return`, so replay is unaffected and the scenario and baseline are
+  unchanged.
 - `bind_col_unbind_free_stmt` (flex / portable) — bind, fetch row 1, then
   `SQLFreeStmt(SQL_UNBIND)`; the next fetch succeeds and writes no data.
 - `bind_col_rebind` (flex / portable) — bind, fetch row 1 (`"Alice"`), rebind
@@ -267,8 +372,8 @@ asserted.
 | `bind_col_null_value_no_indicator` | `bind_col` | null `StrLen_or_IndPtr` | `SQL_SUCCESS` | — | — | return |
 | `bind_col_null_value_no_indicator` | `fetch` | `SQLFetch(stmt)` of NULL data | `SQL_ERROR` | `22002` | — | return, sql_state |
 | `bind_col_char_truncation` | `fetch` | `SQLFetch(stmt)` with a 3-byte buffer | `SQL_SUCCESS_WITH_INFO` | `01004` | indicator 8, text `"Al"` (not matched) | return, sql_state |
-| `bind_col_unbind_null_target` | `bind_col`, `bind_col_2`, `bind_col_3` | bind, then unbind with null target twice | `SQL_SUCCESS` | — | — | return |
-| `bind_col_unbind_null_target` | `fetch` | `SQLFetch(stmt)` with no target bound | `SQL_SUCCESS` | — | — | return |
+| `bind_col_unbind_null_target` | `bind_col`, `bind_col_2`, `bind_col_3` | bind, then two null-target calls with a non-null indicator (indicator-only bindings) | `SQL_SUCCESS` | — | — | return |
+| `bind_col_unbind_null_target` | `fetch` | `SQLFetch(stmt)` after the indicator-only binds | `SQL_SUCCESS` | — | — | return |
 | `bind_col_unbind_free_stmt` | `fetch` | `SQLFetch(stmt)` | `SQL_SUCCESS` | — | indicator 5, text `"Alice"` | return, result |
 | `bind_col_unbind_free_stmt` | `free_stmt_SQL_UNBIND` | `SQLFreeStmt(stmt, SQL_UNBIND)` | `SQL_SUCCESS` | — | — | return |
 | `bind_col_unbind_free_stmt` | `fetch_2` | `SQLFetch(stmt)` after unbinding | `SQL_SUCCESS` | — | — | return |
@@ -316,7 +421,9 @@ Captured detail the coder needs:
 |---|---|
 | Bind | `SQL_SUCCESS`; binding takes effect on the next fetch only. |
 | Bind before execute | `SQL_SUCCESS`; there is no result set to check, so the column-number check is deferred to the first fetch. |
-| Unbind via `SQLBindCol(..., TargetValuePtr = NULL, ...)` | `SQL_SUCCESS`, including when the column was not bound; no data on later fetches. |
+| Full unbind via `SQLBindCol(..., TargetValuePtr = NULL, StrLen_or_IndPtr = NULL)` | `SQL_SUCCESS`, including when the column was not bound; clears the binding; no data or indicator on later fetches. |
+| Indicator-only bind via `SQLBindCol(..., TargetValuePtr = NULL, StrLen_or_IndPtr != NULL)` | `SQL_SUCCESS`; keeps the length/indicator binding; the next fetch writes the converted length or `SQL_NULL_DATA` to the indicator and no data buffer; `SQL_DESC_DATA_PTR` is null, `SQL_DESC_INDICATOR_PTR`/`SQL_DESC_OCTET_LENGTH_PTR` are set, and `SQL_DESC_COUNT` grows to `ColumnNumber`. |
+| Column 0 null target | Releases the bookmark binding (no indicator-only bookmark binding), even with a non-null `StrLen_or_IndPtr`. |
 | Unbind via `SQLFreeStmt(SQL_UNBIND)` | `SQL_SUCCESS`; later fetches write no bound data. |
 | Rebind | `SQL_SUCCESS`; the already-fetched row is not written to the new buffer, the next row is. |
 | `SQLCloseCursor` | Binding survives; a later execute/fetch fills the same buffer. |
@@ -353,6 +460,13 @@ The host conversion module is shared with `SQLGetData`; the bind slice adds
 only the ARD record (`DATA_PTR`, `INDICATOR_PTR`, `OCTET_LENGTH`/`BufferLength`,
 concise type) and the fetch-time write.
 
+Indicator-only binding (null *TargetValuePtr*, non-null *StrLen_or_IndPtr*)
+writes only the indicator: the converted length (5 for `"Alice"` as
+`SQL_C_CHAR`, 10 as `SQL_C_WCHAR` bytes, 4 for `SQL_C_SLONG`) or
+`SQL_NULL_DATA`; no data buffer is written. A too-small `BufferLength` still
+reports the full converted length and returns `SQL_SUCCESS` (no `01004`),
+because no data is written.
+
 ## Truncation and indicator rules
 
 - The driver counts the NUL terminator in `BufferLength` for character data
@@ -377,6 +491,32 @@ concise type) and the fetch-time write.
   call's truncation (5). The host follows the reference and reports 5; the
   fixture records 8 but matches only the return and `01004` (see Architect
   decisions).
+- **Indicator-only binding.** A null `TargetValuePtr` with a non-null
+  `StrLen_or_IndPtr` keeps the length/indicator binding and unbinds only the
+  data buffer. The next fetch writes the converted length (or `SQL_NULL_DATA`)
+  to the indicator and writes no data buffer. `BufferLength` is validated at
+  bind time (negative is `HY090`) and stored in `SQL_DESC_OCTET_LENGTH`, but no
+  data is written, so a too-small `BufferLength` does not truncate anything:
+  the fetch returns `SQL_SUCCESS` (no `01004`) and the indicator reports the
+  full converted length (5 for `"Alice"` into a 3-byte buffer). Conversion
+  still runs, so conversion errors and warnings (`22018`, `22007`, `22003`,
+  `01S07`) still apply.
+- **Full unbind.** A null `TargetValuePtr` with a null `StrLen_or_IndPtr`
+  clears the column's binding (data and indicator). Column 0 with a null
+  `TargetValuePtr` releases the bookmark binding regardless of
+  `StrLen_or_IndPtr`.
+- **Descriptor reads after a full unbind.** A full unbind of the highest bound
+  column trims the record and drops `SQL_DESC_COUNT` to the highest remaining
+  bound column (0 when none remain). Per the SQLGetDescField reference,
+  `SQLGetDescField` on a record past `SQL_DESC_COUNT` returns `SQL_NO_DATA`
+  (the golden scenario `get_desc_field_explicit_descriptor_empty` pins this).
+  The cleared-pointer read within the count is covered by the existing
+  `bind_col_unbind_releases_a_descriptor_record_binding` test, which binds a
+  later column so the unbound record is not trailing. The host-local tests
+  `bind_col_indicator_only_descriptor_and_unbind` and
+  `bind_col_indicator_only_validation_and_unbind` assert `SQL_NO_DATA` for the
+  trimmed record and keep the `SQL_DESC_COUNT` assertions; the cleared binding
+  is also proved by the next fetch leaving the indicator untouched.
 
 ## SQLGetData on a bound column
 
@@ -401,23 +541,30 @@ defines no SQLSTATE for a value above the `SQL_DESC_COUNT` representable range,
 so this is a host policy bound, not a captured deviation (memory-audit
 finding M3).
 
-- A real bind (non-null *TargetValuePtr*) at `ColumnNumber` 1..=32767 succeeds
-  and grows the ARD record list to that column (subject to the existing
-  result-set column check).
-- A real bind (non-null *TargetValuePtr*) at `ColumnNumber` above 32767 (for
-  example 32768 or 65535) is `SQL_ERROR`/`07009` and the record list does not
-  grow: the check runs before the records are extended, so one high bind does
-  not allocate a 65535-record list. `07009` is the function's
-  invalid-descriptor-index state; the host uses it because the number gate and
-  the result-set column check already report `07009`, and the reference names no
-  other state for an invalid index. The cap is independent of the result set, so
-  it applies before an execute, when the column-count check cannot.
-- The cap applies only to a real bind (a non-null *TargetValuePtr*): a null
-  *TargetValuePtr* unbind at any *ColumnNumber*, including one above 32767,
-  still returns `SQL_SUCCESS`, grows nothing, and changes no record, so the
-  record-growth cap never rejects an unbind.
+- A bind that grows the record (a non-null *TargetValuePtr* OR a non-null
+  *StrLen_or_IndPtr*) at `ColumnNumber` 1..=32767 succeeds and grows the ARD
+  record list to that column (subject to the existing result-set column check).
+  This includes an indicator-only bind (null *TargetValuePtr*, non-null
+  *StrLen_or_IndPtr*).
+- A bind that grows the record at `ColumnNumber` above 32767 (for example 32768
+  or 65535) is `SQL_ERROR`/`07009` and the record list does not grow: the check
+  runs before the records are extended, so one high bind does not allocate a
+  65535-record list. `07009` is the function's invalid-descriptor-index state;
+  the host uses it because the number gate and the result-set column check
+  already report `07009`, and the reference names no other state for an invalid
+  index. The cap is independent of the result set, so it applies before an
+  execute, when the column-count check cannot.
+- The cap applies to any bind that grows the record: a non-null *TargetValuePtr*
+  (real bind) or a non-null *StrLen_or_IndPtr* (indicator-only bind). Only a
+  full unbind (both *TargetValuePtr* and *StrLen_or_IndPtr* null) is exempt: it
+  returns `SQL_SUCCESS` at any *ColumnNumber*, including one above 32767, grows
+  nothing, and changes no record.
 - A failed bind leaves every earlier binding and `SQL_DESC_COUNT` unchanged
   (the reference's failed-bind rule above).
+- `SQL_DESC_COUNT` follows the reference: an indicator-only bind grows it to
+  `ColumnNumber` only when that increases it; a full unbind of the highest bound
+  column drops it to the highest remaining bound column, including
+  indicator-only columns; a full unbind below the count leaves it unchanged.
 - No capture applies: a SQL Server capture cannot exercise a 65535-column bind,
   and the reference is silent above the range. This adds no `ScenarioDefinition`,
   no `REQUIRED_SCENARIOS` entry, no baseline change, and no mock change. The
@@ -426,9 +573,10 @@ finding M3).
   record-list non-growth and the inclusive 32767 boundary, and the SDK test
   `bind_col_rejects_a_column_number_above_the_host_cap` in
   `test-harness/tests/statement_bind_col.rs` pins `SQL_ERROR`/`07009` for a real
-  bind at 32768 and 65535, an unchanged `SQL_DESC_COUNT` after an earlier
-  in-range bind, and `SQLBindCol(stmt, 65535, ..., NULL, ...)` -> `SQL_SUCCESS`
-  with an unchanged `SQL_DESC_COUNT` (the unbind carve-out).
+  bind and an indicator-only bind at 32768 and 65535, an unchanged
+  `SQL_DESC_COUNT` after an earlier in-range bind, and a full unbind
+  (`SQLBindCol(stmt, 65535, ..., NULL, NULL)`) -> `SQL_SUCCESS` with an
+  unchanged `SQL_DESC_COUNT` (the unbind carve-out).
 
 ## Error precedence
 
@@ -437,15 +585,21 @@ finding M3).
    unknown `TargetType` (`HY003`), negative `BufferLength` (`HY090`).
 2. Driver bind validation: the host rejects a `ColumnNumber` past the result's
    column count with `SQL_ERROR`/`07009`. SQL Server deviates and accepts it
-   (`bind_col_column_out_of_range`, reference-only). A real bind at a
-   `ColumnNumber` above the host cap (`SQLSMALLINT::MAX`) is also
-   `SQL_ERROR`/`07009`, before any record growth; a null-target unbind is exempt
-   (see "Host rule: ColumnNumber host cap"). Both number checks precede the
-   C-type and buffer-length checks. No other captured portable bind fails at
-   bind time.
+   (`bind_col_column_out_of_range`, reference-only). A bind that grows the
+   record (non-null target OR non-null indicator) at a `ColumnNumber` above the
+   host cap (`SQLSMALLINT::MAX`) is also `SQL_ERROR`/`07009`, before any record
+   growth; only a full unbind (both null) is exempt (see "Host rule:
+   ColumnNumber host cap"). Both number checks precede the C-type and
+   buffer-length checks. An indicator-only bind (null target, non-null
+   indicator) runs the same validation as a real bind: host cap `07009`,
+   result-column check `07009`, unknown C type `HY003`, negative `BufferLength`
+   `HY090`. No other captured portable bind fails at bind time.
 3. Fetch-time: NULL data with a null indicator (`22002`); character truncation
-   (`01004`); the conversion errors (`22003`, `01S07`, `07006`) defined by the
-   SQLGetData matrix, which the bind path reuses.
+   (`01004`) for a real data buffer; the conversion errors (`22003`, `01S07`,
+   `07006`) defined by the SQLGetData matrix, which the bind path reuses. An
+   indicator-only binding writes no data buffer, so it does not truncate and
+   does not return `01004`; it still converts, so conversion errors and
+   warnings still apply.
 4. The binding is unchanged when `SQLBindCol` fails (reference); a failed bind
    does not clear an earlier binding, and `SQL_DESC_COUNT` does not grow.
 
@@ -456,8 +610,13 @@ finding M3).
     indicator_mode) -> SQLRETURN` (name after the entrypoint). The replay
     implementation allocates and retains the data/indicator buffers per
     statement and column; `target_mode == "null"` passes a null
-    `TargetValuePtr` (unbind), and `indicator_mode == "null"` passes a null
-    indicator pointer. `target_type` maps from the step's `targetType` symbol
+    `TargetValuePtr` (a full unbind when `indicator_mode` is also `"null"`,
+    indicator-only otherwise), and `indicator_mode == "null"` passes a null
+    indicator pointer. The replay driver's `bind_retained` currently passes a
+    null indicator whenever the target is null, so
+    `bind_col_unbind_null_target`'s null-target calls replay as full unbinds;
+    the fetch step matches only `return`, so replay is unaffected.
+    `target_type` maps from the step's `targetType` symbol
     (`SQL_C_CHAR` = 1, `SQL_C_WCHAR` = -8, …, `SQL_C_DEFAULT` = 99,
     `SQL_C_BINARY` = -2, `SQL_C_NUMERIC` = 2, `SQL_C_GUID` = -11,
     `SQL_C_INTERVAL_YEAR` = 101).
@@ -496,9 +655,16 @@ finding M3).
   needed its columns); adding them to the mock is part of the implementation
   commit, not this fixture.
 - Host cap: no replay change. The `ColumnNumber` cap has no captured scenario;
-  the planned host-local test (unit plus `statement_bind_col.rs`) covers the cap
-  and its null-target unbind carve-out, and lands with the implementation
-  commit. No `PENDING_REPLAY` entry is added and the golden set is unchanged.
+  the planned host-local test (unit plus `statement_bind_col.rs`) covers the cap,
+  the indicator-only bind above the cap, and the full-unbind carve-out, and
+  lands with the implementation commit. No `PENDING_REPLAY` entry is added and
+  the golden set is unchanged.
+- Indicator-only binding: host-local ARD state; no new scenario, no
+  `REQUIRED_SCENARIOS` change, no baseline change, and no mock change. The
+  host-local tests in `test-harness/tests/statement_bind_col.rs` (and
+  `statement_bookmarks.rs` for column 0) cover the fetch write-back, NULL,
+  truncation length, validation, descriptor reads, full unbind, `SQL_UNBIND`,
+  and the bookmark release.
 
 Per-scenario outcome at this fixture commit:
 
@@ -514,7 +680,7 @@ Per-scenario outcome at this fixture commit:
 | `bind_col_null_value` | flex / portable | auto-pending | **green** |
 | `bind_col_null_value_no_indicator` | flex / portable | auto-pending | **green** |
 | `bind_col_char_truncation` | flex / portable | auto-pending | **green** (matches return/SQLSTATE only) |
-| `bind_col_unbind_null_target` | flex / portable | auto-pending | **green** |
+| `bind_col_unbind_null_target` | flex / portable | auto-pending | **green** (the two null-target calls are indicator-only bindings under the reference; fetch matches only `return`) |
 | `bind_col_unbind_free_stmt` | flex / portable | auto-pending | **green** |
 | `bind_col_rebind` | flex / portable | auto-pending | **green** |
 | `bind_col_across_close_cursor` | flex / portable | auto-pending | **green** |
@@ -593,6 +759,40 @@ host-local ARD state), so no mock reply is needed for the new steps.
   fetch. `bind_col_before_execute_column_out_of_range` and
   `bind_col_before_prepare_execute_column_out_of_range` are `flex / dm` and
   reference-only.
+- **Indicator-only binding follows the reference.** A null `TargetValuePtr`
+  with a non-null `StrLen_or_IndPtr` keeps the length/indicator binding and
+  unbinds only the data buffer. The next fetch writes the converted length or
+  `SQL_NULL_DATA` to the indicator and writes no data buffer. A null
+  `TargetValuePtr` with a null `StrLen_or_IndPtr` is a full unbind. Column 0
+  with a null `TargetValuePtr` releases the bookmark binding regardless of
+  `StrLen_or_IndPtr` (no indicator-only bookmark binding).
+- **Indicator-only fetch return code when `BufferLength` is too small.** The
+  fetch returns `SQL_SUCCESS` (no `01004`) and the indicator reports the full
+  converted length (5 for `"Alice"` into a 3-byte buffer). No data buffer is
+  written, so no data is truncated; SQLFetch step 6 still reports the converted
+  length before truncation. Conversion still runs, so conversion errors and
+  warnings (`22018`, `22007`, `22003`, `01S07`) still apply.
+- **Indicator-only bind validation.** An indicator-only bind runs the same
+  validation as a real bind: host cap `07009`, result-column check `07009`,
+  unknown C type `HY003`, negative `BufferLength` `HY090`. It sets
+  `SQL_DESC_TYPE`/`SQL_DESC_CONCISE_TYPE`, `SQL_DESC_OCTET_LENGTH`,
+  `SQL_DESC_INDICATOR_PTR`, and `SQL_DESC_OCTET_LENGTH_PTR`, sets
+  `SQL_DESC_DATA_PTR` to null, and grows `SQL_DESC_COUNT` to `ColumnNumber` when
+  that increases it.
+- **`SQL_DESC_COUNT` for indicator-only bind and full unbind.** An
+  indicator-only bind grows `SQL_DESC_COUNT` to `ColumnNumber` per the
+  reference. A full unbind of the highest bound column drops it to the highest
+  remaining bound column, including indicator-only columns; a full unbind below
+  the count leaves it unchanged; a full unbind of an unbound column is
+  `SQL_SUCCESS` and changes nothing. A full unbind of the highest bound column
+  trims the record, so `SQLGetDescField` on that record (now past
+  `SQL_DESC_COUNT`) returns `SQL_NO_DATA` per the SQLGetDescField reference;
+  the cleared-pointer read within the count is covered by
+  `bind_col_unbind_releases_a_descriptor_record_binding`.
+- **`bind_col_unbind_null_target` is an indicator-only capture.** Its two
+  null-target calls carry a non-null indicator, so under the reference they are
+  indicator-only bindings, not unbinds. The fetch step matches only `return`,
+  so replay is unaffected; the scenario and baseline are unchanged.
 
 ## Conflicts / pending
 
@@ -615,3 +815,12 @@ host-local ARD state), so no mock reply is needed for the new steps.
   bound (`SQL_ERROR`/`07009`) is a host cap, not a capture deviation. No
   scenario, baseline, or mock change applies; the rejection test lands with the
   implementation commit (see "Host rule: ColumnNumber host cap").
+- **`bind_col_unbind_null_target` naming.** The scenario name and comment call
+  the null-target calls unbinds, but the captured args carry a non-null
+  indicator, so under the reference they are indicator-only bindings. The
+  capture's fetch step matches only `return`, so there is no capture
+  contradiction and no baseline change; the scenario is left as captured.
+- **Deferred entry resolved.** `DEF-2026-12-17-sqlbindcol-cannot-keep-an-indicator-only`
+  in `docs/deferred/open.md` is resolved by this task; the implementation
+  commit should close it (and the phase-10 note in
+  `docs/test-specs/phase-10/type-binding-conformance.md`).

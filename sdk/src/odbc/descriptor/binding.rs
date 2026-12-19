@@ -10,8 +10,9 @@ use super::*;
 pub struct ColumnBinding {
     /// The C target type the application requested for `SQLFetch`.
     pub target_type: SQLSMALLINT,
-    /// The application data buffer address. A null target unbinds instead of
-    /// storing a binding, so this is never zero for a bound column.
+    /// The application data buffer address. Zero for an indicator-only binding
+    /// (a null `TargetValuePtr` with a non-zero indicator/octet-length
+    /// pointer); an unbound column has no `ColumnBinding` at all.
     pub target_value: usize,
     /// `BufferLength` in bytes; ignored for fixed-size targets.
     pub buffer_length: SQLLEN,
@@ -22,6 +23,16 @@ pub struct ColumnBinding {
     /// same address as the indicator; a later descriptor write may separate
     /// them. Zero falls back to the indicator cell.
     pub octet_length: usize,
+}
+
+impl ColumnBinding {
+    /// Whether this is an indicator-only binding: the application unbound the
+    /// data buffer but kept the length/indicator binding. The fetch writes the
+    /// converted length or `SQL_NULL_DATA` to the indicator cells and no data
+    /// buffer.
+    pub fn is_indicator_only(&self) -> bool {
+        self.target_value == 0
+    }
 }
 
 /// One application-buffer binding on the APD (`SQLBindParameter`). It keeps the

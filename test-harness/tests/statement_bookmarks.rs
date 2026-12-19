@@ -831,3 +831,103 @@ fn bookmark_record_zero_data_ptr_written_while_off_does_not_fetch() {
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
+
+/// A null-target `SQLBindCol(0)` releases the bookmark binding even when
+/// `StrLen_or_IndPtr` is non-null: column 0 has no indicator-only binding.
+#[test]
+fn bookmark_null_target_releases_the_binding() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = open(dbc);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_VARIABLE),
+        SQL_SUCCESS
+    );
+
+    let mut bookmark = [0u8; 8];
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: a variable bookmark is an 8-byte SQL_C_VARBOOKMARK cell, and the
+    // caller keeps both buffers alive while the binding is in effect.
+    assert_eq!(
+        unsafe {
+            SQLBindCol(
+                stmt,
+                0,
+                SQL_C_VARBOOKMARK,
+                bookmark.as_mut_ptr().cast::<c_void>(),
+                8,
+                &mut indicator,
+            )
+        },
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        exec_query(stmt),
+        SQL_SUCCESS,
+        "exec: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 8);
+    assert_eq!(u64::from_le_bytes(bookmark), 1);
+
+    // A null target releases the bookmark binding even with a non-null
+    // indicator pointer.
+    // SAFETY: the statement is live and the null target releases the binding.
+    assert_eq!(
+        unsafe {
+            SQLBindCol(
+                stmt,
+                0,
+                SQL_C_VARBOOKMARK,
+                std::ptr::null_mut(),
+                8,
+                &mut indicator,
+            )
+        },
+        SQL_SUCCESS
+    );
+    bookmark = [0xAAu8; 8];
+    indicator = 77;
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(
+        bookmark, [0xAAu8; 8],
+        "the released bookmark buffer is not written"
+    );
+    assert_eq!(
+        indicator, 77,
+        "the released bookmark indicator is not written"
+    );
+
+    let (return_code, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(
+        get_desc_field_pointer(ard, 0, SQL_DESC_DATA_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false)
+    );
+    assert_eq!(
+        get_desc_field_pointer(ard, 0, SQL_DESC_INDICATOR_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false)
+    );
+    assert_eq!(
+        get_desc_field_pointer(ard, 0, SQL_DESC_OCTET_LENGTH_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false)
+    );
+    assert_eq!(
+        get_desc_field_numeric(ard, 0, SQL_DESC_COUNT as SQLSMALLINT),
+        (SQL_SUCCESS, 0)
+    );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}

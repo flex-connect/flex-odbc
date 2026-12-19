@@ -78,7 +78,8 @@ same commit that completes a phase.
   non-empty SELECT and a directly executed non-query. The count is `HY010`
   outside the executed state and fixed across fetches.
 - `SQLBindCol` is host-local: bindings live on the statement's
-  ARD, a null target unbinds, column 0 is `07006` and out-of-range columns are
+  ARD, a null target with a null indicator unbinds (a non-null indicator is an
+  indicator-only binding), column 0 is `07006` and out-of-range columns are
   `07009`, and `SQLFetch` writes the bound buffers with the SQLGetData
   conversion matrix (`SQL_NULL_DATA`, `22002` without an indicator, `01004`
   truncation). Bindings survive execute and both close paths; `SQL_UNBIND`

@@ -2063,16 +2063,24 @@ pub unsafe extern "system" fn SQLDescribeParam(
 ///
 /// This is host-local: the binding is ARD state that `SQLFetch` applies to the
 /// next row, and no request is sent to the sidecar. A null `TargetValuePtr`
-/// unbinds the column (and succeeds even when it was not bound); otherwise
-/// column 0 and a column past an executed result are `SQL_ERROR`/`07009`, an
+/// with a null `StrLen_or_IndPtr` unbinds the column (and succeeds even when it
+/// was not bound). A null `TargetValuePtr` with a non-null `StrLen_or_IndPtr`
+/// is an indicator-only binding: the data buffer is unbound, the
+/// length/indicator binding stays, and the next fetch writes the converted
+/// length or `SQL_NULL_DATA` to the indicator with no data-buffer write. Column
+/// 0 with a null `TargetValuePtr` releases the bookmark binding regardless of
+/// `StrLen_or_IndPtr` (there is no indicator-only bookmark binding).
+///
+/// A real or indicator-only bind validates its arguments: column 0 (bookmarks
+/// off) and a column past an executed result are `SQL_ERROR`/`07009`, an
 /// unknown C target is `SQL_ERROR`/`HY003`, and a negative `BufferLength` is
-/// `SQL_ERROR`/`HY090`. A real bind at a column above `SQLSMALLINT::MAX` is
-/// also `SQL_ERROR`/`07009` before any record growth, even before an execute
-/// when the result-column check cannot run; a null-target unbind at any column
-/// number is unaffected and succeeds. Known-but-deferred C targets bind
-/// successfully; their conversions remain deferred to the fetch. Before an
-/// execute the column count is unknown, so the binding is stored and the
-/// column check deferred.
+/// `SQL_ERROR`/`HY090`. A bind that grows the record at a column above
+/// `SQLSMALLINT::MAX` is also `SQL_ERROR`/`07009` before any record growth,
+/// even before an execute when the result-column check cannot run; a full
+/// unbind at any column number is unaffected and succeeds. Known-but-deferred C
+/// targets bind successfully; their conversions remain deferred to the fetch.
+/// Before an execute the column count is unknown, so the binding is stored and
+/// the column check deferred.
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLBindCol(
     statement_handle: SQLHSTMT,
@@ -2091,26 +2099,28 @@ pub unsafe extern "system" fn SQLBindCol(
             return return_code;
         }
 
-        // The reference ignores TargetType and BufferLength when the target
-        // pointer is null: the call unbinds the column. Column 0 releases the
-        // bookmark binding. An unbind grows no record, so the column-number
-        // cap below does not apply to it.
+        // A null target with a null indicator is a full unbind: the reference
+        // ignores TargetType and BufferLength and succeeds even when the column
+        // was not bound. Column 0 releases the bookmark binding regardless of
+        // StrLen_or_IndPtr (there is no indicator-only bookmark binding). A
+        // null target with a non-null indicator is an indicator-only binding
+        // and runs the same validation as a real bind below.
         let ard = stmt.effective_ard();
-        if target_value.is_null() {
-            if column_number == 0 {
-                ard.unbind_bookmark();
-            } else {
-                ard.unbind_column(column_number);
-            }
+        if target_value.is_null() && column_number == 0 {
+            ard.unbind_bookmark();
+            return SQL_SUCCESS;
+        }
+        if target_value.is_null() && length_or_indicator.is_null() {
+            ard.unbind_column(column_number);
             return SQL_SUCCESS;
         }
 
-        // Column 0 is the bookmark. For a real bind, the ARD `SQL_DESC_COUNT`
-        // header is a `SQLSMALLINT`, so a bindable column number above
-        // `SQLSMALLINT::MAX` is an invalid descriptor index. The cap is
-        // independent of the result set, so it applies before an execute, and
-        // it runs before any record growth so one high bind cannot size the
-        // list.
+        // Column 0 is the bookmark. For a real or indicator-only bind, the ARD
+        // `SQL_DESC_COUNT` header is a `SQLSMALLINT`, so a bindable column
+        // number above `SQLSMALLINT::MAX` is an invalid descriptor index. The
+        // cap is independent of the result set, so it applies before an
+        // execute, and it runs before any record growth so one high bind cannot
+        // size the list.
         if column_number > SQLSMALLINT::MAX as SQLUSMALLINT {
             stmt.diags().set(
                 SqlState::InvalidDescriptorIndex,

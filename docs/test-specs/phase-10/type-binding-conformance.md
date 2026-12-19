@@ -386,9 +386,9 @@ data buffer and the record's type, length, and pointer overrides (a direct
 `SQL_DESC_DATA_PTR` write included) and that a later `SQLBindCol` replaces the
 record's type and pointers instead of the stale descriptor override winning.
 The reference also allows an indicator-only binding (a null `TargetValuePtr`
-with a valid `StrLen_or_IndPtr`); this host releases the indicator pointer with
-the binding, matching the phase-2 pinned behavior, and that deviation is
-recorded in `docs/deferred.md`.
+with a valid `StrLen_or_IndPtr`); the host keeps the length/indicator binding
+and writes the converted length or `SQL_NULL_DATA` with no data buffer (task
+`2-sql-bind-col-indicator-only`).
 
 Chosen disposition for 4.7/4.8: reject with `HYC00` before the round trip. No
 processed-count or status array is written because no set is processed. The
