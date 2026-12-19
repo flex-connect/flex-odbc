@@ -1856,30 +1856,39 @@ fn ffi_and_perf_use_intent_methods() {
     let root = repo_root();
     let mut failures = Vec::new();
 
-    let ffi_statement_path = root.join("sdk/src/odbc/ffi/statement.rs");
-    match read_normalized(&ffi_statement_path) {
-        Ok(text) => {
-            let cleaned = strip_rust_comments_and_strings(&text);
-            let tokens = tokenize(&cleaned);
-            for ident in ["statement_id", "stmt_id"] {
-                if contains_cast_to_u64(&tokens, ident) {
-                    failures.push(format!(
-                        "sdk/src/odbc/ffi/statement.rs must not cast `{ident} as u64`"
-                    ));
+    let ffi_statement_dir = root.join("sdk/src/odbc/ffi/statement");
+    let mut ffi_statement_files = Vec::new();
+    if let Err(error) = collect_rs_files_recursive(&ffi_statement_dir, &mut ffi_statement_files) {
+        failures.push(error);
+    }
+    let mut statement_has_wire_stmt_id = false;
+    for ffi_statement_path in &ffi_statement_files {
+        match read_normalized(ffi_statement_path) {
+            Ok(text) => {
+                let cleaned = strip_rust_comments_and_strings(&text);
+                let tokens = tokenize(&cleaned);
+                for ident in ["statement_id", "stmt_id"] {
+                    if contains_cast_to_u64(&tokens, ident) {
+                        failures.push(format!(
+                            "sdk/src/odbc/ffi/statement/ must not cast `{ident} as u64`"
+                        ));
+                    }
+                }
+                let violations = direct_field_access_violations(&tokens);
+                failures.extend(summarize_violations(
+                    "sdk/src/odbc/ffi/statement/",
+                    &violations,
+                ));
+                let non_test = strip_test_code(&cleaned);
+                if contains_identifier(&non_test, "WireStmtId") {
+                    statement_has_wire_stmt_id = true;
                 }
             }
-            let violations = direct_field_access_violations(&tokens);
-            failures.extend(summarize_violations(
-                "sdk/src/odbc/ffi/statement.rs",
-                &violations,
-            ));
-            let non_test = strip_test_code(&cleaned);
-            if !contains_identifier(&non_test, "WireStmtId") {
-                failures
-                    .push("sdk/src/odbc/ffi/statement.rs must reference WireStmtId".to_string());
-            }
+            Err(error) => failures.push(error),
         }
-        Err(error) => failures.push(error),
+    }
+    if !statement_has_wire_stmt_id {
+        failures.push("sdk/src/odbc/ffi/statement/ must reference WireStmtId".to_string());
     }
 
     let perf_local_path = root.join("tools/perf/src/local.rs");
@@ -1902,7 +1911,10 @@ fn ffi_and_perf_use_intent_methods() {
         }
     }
     for file in files {
-        if file.starts_with(&handles_dir) || file == ffi_statement_path || file == perf_local_path {
+        if file.starts_with(&handles_dir)
+            || file.starts_with(&ffi_statement_dir)
+            || file == perf_local_path
+        {
             continue;
         }
         match read_normalized(&file) {

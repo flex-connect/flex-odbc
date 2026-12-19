@@ -1164,8 +1164,42 @@ fn odbc_text_is_generic() {
         }
     }
 
+    let statement_dir = root.join("sdk/src/odbc/ffi/statement");
+    let mut statement_files = Vec::new();
+    if let Err(error) = collect_rs_files_recursive(&statement_dir, &mut statement_files) {
+        failures.push(error);
+    }
+    let mut statement_tokens: Vec<(String, usize)> = Vec::new();
+    for path in &statement_files {
+        match read_non_test_with_strings(path) {
+            Ok(source) => {
+                statement_tokens.extend(tokenize_with_offsets(&source));
+            }
+            Err(error) => failures.push(error),
+        }
+    }
+    if statement_tokens
+        .windows(3)
+        .any(|window| window[0].0 == "wide" && window[1].0 == ":" && window[2].0 == "bool")
+    {
+        failures
+            .push("sdk/src/odbc/ffi/statement/ must not have `wide: bool` parameters".to_string());
+    }
+    if !has_fn_signature_mentioning(&statement_tokens, "OdbcText") {
+        failures.push(
+            "sdk/src/odbc/ffi/statement/ must use `OdbcText` as a generic parameter in a function signature"
+                .to_string(),
+        );
+    }
+    for type_name in ["Ansi", "Wide"] {
+        if !has_token(&statement_tokens, type_name) {
+            failures.push(format!(
+                "sdk/src/odbc/ffi/statement/ must use `{type_name}` at the ANSI/wide call sites"
+            ));
+        }
+    }
+
     for relative in [
-        "sdk/src/odbc/ffi/statement.rs",
         "sdk/src/odbc/ffi/connection.rs",
         "sdk/src/odbc/ffi/common.rs",
     ] {
@@ -1183,7 +1217,7 @@ fn odbc_text_is_generic() {
                         "{relative} must use `OdbcText` as a generic parameter in a function signature"
                     ));
                 }
-                if relative.ends_with("statement.rs") || relative.ends_with("connection.rs") {
+                if relative.ends_with("connection.rs") {
                     for type_name in ["Ansi", "Wide"] {
                         if !has_token(&tokens, type_name) {
                             failures.push(format!(

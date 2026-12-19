@@ -1090,10 +1090,6 @@ fn find_fn_body_tokens(tokens: &[(String, usize)], name: &str) -> Option<Vec<(St
     None
 }
 
-fn path_ends_with(path: &Path, suffix: &str) -> bool {
-    path.to_string_lossy().replace('\\', "/").ends_with(suffix)
-}
-
 fn strip_comment(line: &str) -> &str {
     match line.find('#') {
         Some(index) => &line[..index],
@@ -1177,28 +1173,33 @@ fn cursor_owns_rowset_rules() {
         failures.push("sdk/src must define `RowsetStep` (struct or enum)".to_string());
     }
 
-    let ffi_path = root.join("sdk/src/odbc/ffi/statement.rs");
-    match read_non_test_with_strings(&ffi_path) {
-        Ok(cleaned) => {
-            let tokens = tokenize_with_offsets(&cleaned);
-            for method in ["next_rowset", "needs_page", "absorb"] {
-                if !has_method_call(&tokens, method) {
-                    failures.push(format!(
-                        "sdk/src/odbc/ffi/statement.rs must call Cursor::{method}"
-                    ));
-                }
-            }
-            if !tokens.iter().any(|(token, _)| token == "RowsetStep") {
-                failures.push("sdk/src/odbc/ffi/statement.rs must use RowsetStep".to_string());
-            }
-            if has_field_access(&tokens, "cursor", "last_result_row") {
-                failures.push(
-                    "sdk/src/odbc/ffi/statement.rs must not access cursor.last_result_row directly"
-                        .to_string(),
-                );
+    let statement_dir = root.join("sdk/src/odbc/ffi/statement");
+    let mut statement_tokens: Vec<(String, usize)> = Vec::new();
+    for (path, tokens) in &cleaned_files {
+        if path.starts_with(&statement_dir) {
+            statement_tokens.extend(tokens.iter().cloned());
+        }
+    }
+    {
+        for method in ["next_rowset", "needs_page", "absorb"] {
+            if !has_method_call(&statement_tokens, method) {
+                failures.push(format!(
+                    "sdk/src/odbc/ffi/statement/ must call Cursor::{method}"
+                ));
             }
         }
-        Err(error) => failures.push(error),
+        if !statement_tokens
+            .iter()
+            .any(|(token, _)| token == "RowsetStep")
+        {
+            failures.push("sdk/src/odbc/ffi/statement/ must use RowsetStep".to_string());
+        }
+        if has_field_access(&statement_tokens, "cursor", "last_result_row") {
+            failures.push(
+                "sdk/src/odbc/ffi/statement/ must not access cursor.last_result_row directly"
+                    .to_string(),
+            );
+        }
     }
 
     let stmt_path = root.join("sdk/src/odbc/handles/statement.rs");
@@ -1322,7 +1323,7 @@ fn long_functions_are_extracted() {
     for (path, tokens) in &all_tokens {
         let count = count_allow_attributes(tokens, "too_many_arguments");
         total_allows += count;
-        if path_ends_with(path, "sdk/src/odbc/ffi/statement.rs") {
+        if path.starts_with(root.join("sdk/src/odbc/ffi/statement")) {
             ffi_allows += count;
         }
     }
@@ -1333,7 +1334,7 @@ fn long_functions_are_extracted() {
     }
     if ffi_allows >= FFI_TOO_MANY_ARGUMENTS_BOUND {
         failures.push(format!(
-            "ffi/statement.rs #[allow(clippy::too_many_arguments)] count is {ffi_allows}, expected < {FFI_TOO_MANY_ARGUMENTS_BOUND}"
+            "ffi/statement/ #[allow(clippy::too_many_arguments)] count is {ffi_allows}, expected < {FFI_TOO_MANY_ARGUMENTS_BOUND}"
         ));
     }
 

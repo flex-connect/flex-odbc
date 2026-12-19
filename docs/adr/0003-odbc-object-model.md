@@ -123,6 +123,10 @@ buffers and driver-reported columns; they are not sidecar wire state.
 validation, and pointer marshalling. It calls methods on the handle/domain
 objects. There is no object per function: `get_data.rs`'s policy moves onto the
 cursor/result object, leaving only the C-shaped buffer work at the boundary.
+Sub-domain FFI modules are allowed: a large entrypoint family may be split into
+sub-domain modules (for example, `ffi/statement/` with `exec`, `fetch`,
+`catalog`, `descriptor`, and `attributes`), while there is no module per
+function.
 
 Connection-open behavior follows the same rule. The completion-mode plan, DSN
 resolution, prompt run, and forwarded `connect` live in

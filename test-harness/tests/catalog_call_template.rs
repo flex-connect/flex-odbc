@@ -1497,66 +1497,73 @@ fn ctx_resolve_and_finish_replace_preamble_ladders() {
         failures.push("sdk/src/odbc/ffi must define a `finish()` helper".to_string());
     }
 
-    let statement_path = root.join("sdk/src/odbc/ffi/statement.rs");
-    match read_non_test_cleaned(&statement_path) {
-        Ok(cleaned) => {
-            let tokens = tokenize(&cleaned);
-            let old_ladder = count_token_sequence(
-                &tokens,
-                &[
-                    "handles",
-                    ":",
-                    ":",
-                    "from_handle",
-                    "(",
-                    "statement_handle",
-                    ")",
-                    "else",
-                    "{",
-                    "return",
-                    "SQL_INVALID_HANDLE",
-                    ";",
-                    "}",
-                ],
-            );
-            if old_ladder > 0 {
-                failures.push(format!(
-                    "sdk/src/odbc/ffi/statement.rs must not keep the `from_handle(statement_handle) else {{ return SQL_INVALID_HANDLE; }}` ladder ({old_ladder}x)"
-                ));
+    let statement_dir = root.join("sdk/src/odbc/ffi/statement");
+    let mut statement_files = Vec::new();
+    if let Err(error) = collect_rs_files_recursive(&statement_dir, &mut statement_files) {
+        failures.push(error);
+    }
+    let mut statement_cleaned = String::new();
+    for path in &statement_files {
+        match read_non_test_cleaned(path) {
+            Ok(cleaned) => {
+                statement_cleaned.push_str(&cleaned);
+                statement_cleaned.push('\n');
             }
-            let from_handle_count = count_token_sequence(
-                &tokens,
-                &[
-                    "handles",
-                    ":",
-                    ":",
-                    "from_handle",
-                    "(",
-                    "statement_handle",
-                    ")",
-                ],
-            );
-            if from_handle_count > 1 {
-                failures.push(format!(
-                    "sdk/src/odbc/ffi/statement.rs must replace the repeated `handles::from_handle(statement_handle)` ladder (found {from_handle_count}x; at most 1 for StmtCtx::resolve)"
-                ));
-            }
-            if !contains_identifier_tokens(&tokens, "StmtCtx") {
-                failures
-                    .push("sdk/src/odbc/ffi/statement.rs must use `StmtCtx::resolve`".to_string());
-            }
-            if !contains_resolve_with_question_mark(&tokens, "StmtCtx") {
-                failures.push(
-                    "sdk/src/odbc/ffi/statement.rs must call `StmtCtx::resolve(...)?`".to_string(),
-                );
-            }
-            if !contains_call(&tokens, "finish") {
-                failures.push(
-                    "sdk/src/odbc/ffi/statement.rs must use the `finish()` helper".to_string(),
-                );
-            }
+            Err(error) => failures.push(error),
         }
-        Err(error) => failures.push(error),
+    }
+    {
+        let tokens = tokenize(&statement_cleaned);
+        let old_ladder = count_token_sequence(
+            &tokens,
+            &[
+                "handles",
+                ":",
+                ":",
+                "from_handle",
+                "(",
+                "statement_handle",
+                ")",
+                "else",
+                "{",
+                "return",
+                "SQL_INVALID_HANDLE",
+                ";",
+                "}",
+            ],
+        );
+        if old_ladder > 0 {
+            failures.push(format!(
+                "sdk/src/odbc/ffi/statement/ must not keep the `from_handle(statement_handle) else {{ return SQL_INVALID_HANDLE; }}` ladder ({old_ladder}x)"
+            ));
+        }
+        let from_handle_count = count_token_sequence(
+            &tokens,
+            &[
+                "handles",
+                ":",
+                ":",
+                "from_handle",
+                "(",
+                "statement_handle",
+                ")",
+            ],
+        );
+        if from_handle_count > 1 {
+            failures.push(format!(
+                "sdk/src/odbc/ffi/statement/ must replace the repeated `handles::from_handle(statement_handle)` ladder (found {from_handle_count}x; at most 1 for StmtCtx::resolve)"
+            ));
+        }
+        if !contains_identifier_tokens(&tokens, "StmtCtx") {
+            failures.push("sdk/src/odbc/ffi/statement/ must use `StmtCtx::resolve`".to_string());
+        }
+        if !contains_resolve_with_question_mark(&tokens, "StmtCtx") {
+            failures
+                .push("sdk/src/odbc/ffi/statement/ must call `StmtCtx::resolve(...)?`".to_string());
+        }
+        if !contains_call(&tokens, "finish") {
+            failures.push("sdk/src/odbc/ffi/statement/ must use the `finish()` helper".to_string());
+        }
     }
 
     let connection_path = root.join("sdk/src/odbc/ffi/connection.rs");

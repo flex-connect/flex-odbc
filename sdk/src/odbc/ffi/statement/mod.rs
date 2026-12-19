@@ -1,0 +1,1636 @@
+//! Statement entrypoints: execute, fetch, get-data, metadata, and close/free.
+
+use flex_odbc_proto::{
+    AttributeResponse, AttributeScope, Cell, Column, DescribeParamRequest, ExecDirectRequest,
+    ExecuteRequest, FetchRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
+    MoreResultsRequest, OperationStatus, Page, PrepareRequest, Row, SetAttributeRequest,
+    SetPosOperation, SetPosRequest, SetPosValue, attribute_response, request, response,
+    set_attribute_request, value,
+};
+
+use crate::odbc::attributes::{AttributeSet, AttributeValue, CursorCapabilities};
+use crate::odbc::convert::parameter;
+use crate::odbc::convert::types::{
+    CType, SQL_APD_TYPE, SQL_ARD_TYPE, SQL_BINARY, SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL,
+    SQL_DOUBLE, SQL_FLOAT, SQL_INTERVAL_DAY, SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_DAY_TO_MINUTE,
+    SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR, SQL_INTERVAL_HOUR_TO_MINUTE,
+    SQL_INTERVAL_HOUR_TO_SECOND, SQL_INTERVAL_MINUTE, SQL_INTERVAL_MINUTE_TO_SECOND,
+    SQL_INTERVAL_MONTH, SQL_INTERVAL_SECOND, SQL_INTERVAL_YEAR, SQL_INTERVAL_YEAR_TO_MONTH,
+    SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_TIME, SQL_TIMESTAMP,
+    SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR,
+    SQL_WLONGVARCHAR, SQL_WVARCHAR, is_known_sql_type,
+};
+use crate::odbc::descriptor::{
+    ColumnBinding, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
+    DescriptorSetError, NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding, ParameterMetadata,
+    is_header_field, set_field_value_kind,
+};
+use crate::odbc::diag::{STRING_TRUNCATED_MESSAGE, SqlState};
+use crate::odbc::error::{OdbcError, SqlOk};
+use crate::odbc::handles::{self, DescriptorParent, WireStmtId};
+use crate::odbc::parameters;
+use crate::odbc::result_set::{
+    self, BookmarkMode, BoundRow, BoundRowLayout, CursorType, FetchMode, FetchOrientation,
+    ResultSet, RowOutcome, RowsetPosition, RowsetStep, rowset_return_code,
+};
+use crate::odbc::sql_normalize::mappings;
+use crate::odbc::*;
+use crate::platform::encode_ansi;
+use prost::Message as _;
+
+use super::catalog::{
+    Ansi, ColumnPrivilegesCall, ColumnsCall, ForeignKeysCall, OdbcText, PrimaryKeysCall,
+    ProcedureColumnsCall, ProceduresCall, RawArgs, SpecialColumnsCall, StatisticsCall,
+    TablePrivilegesCall, TablesCall, Wide, read_filters, run_catalog,
+};
+use super::common::{
+    ResolveFailure, StmtCtx, finish, guard_with_handle, handle_operation, map_reply,
+    operation_status, operation_succeeded, request_attribute, request_failure, resolve_env,
+    set_attribute_error, write_attribute_output,
+};
+use super::strings::{
+    read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
+    write_output_string_whole_chars, write_wide_output_string,
+    write_wide_output_string_bytes_whole_units,
+};
+use crate::odbc::handles::TEARDOWN_TIMEOUT;
+
+/// Map a statement operation reply onto ODBC state.
+///
+/// A `28000` reply means the data source rejected the connection's credential
+/// after connect; evict the cached OAuth2 token so a new connect refreshes
+/// (ADR 0009 decision 6).
+pub(super) fn handle_statement_operation(
+    stmt: &handles::Statement,
+    operation: &flex_odbc_proto::OperationResponse,
+) -> SQLRETURN {
+    if !operation.success
+        && operation.sql_state == crate::odbc::auth::STATE_AUTHORIZATION
+        && let Some(connection) = handles::get_dbc(stmt.connection())
+    {
+        connection.evict_oauth2_token();
+    }
+    handle_operation(stmt.diags(), operation)
+}
+
+/// Resolve a statement handle and run `body` with the resolved context.
+fn with_stmt(handle: SQLHSTMT, body: impl FnOnce(StmtCtx) -> SQLRETURN) -> SQLRETURN {
+    let result = (|| -> Result<SQLRETURN, ResolveFailure> {
+        let cx = StmtCtx::resolve(handle)?;
+        Ok(body(cx))
+    })();
+    match result {
+        Ok(code) => code,
+        Err(ResolveFailure(code)) => code,
+    }
+}
+
+/// Map a sidecar catalog page to the application's ODBC version.
+///
+/// Catalog results carry `DATA_TYPE` and (for `SQLColumns`,
+/// `SQLProcedureColumns`, and `SQLSpecialColumns`) `COLUMN_SIZE`. Under
+/// `SQL_OV_ODBC2` the datetime `DATA_TYPE` reports the 2.x concise code
+/// (9/10/11) and approximate-numeric `COLUMN_SIZE` is the binary precision
+/// (`SQL_REAL` 24, `SQL_FLOAT`/`SQL_DOUBLE` 53). Under `SQL_OV_ODBC3` the
+/// sidecar's `COLUMN_SIZE` passes through unchanged; `SQLGetTypeInfo` stays
+/// version-independent and declares the binary form through `NUM_PREC_RADIX`
+/// 2. A result without a `DATA_TYPE` column is untouched.
+fn map_catalog_page(env: &handles::Environment, columns: &[Column], page: &mut Page) {
+    let Some(data_type_index) = columns.iter().position(|column| column.name == "DATA_TYPE") else {
+        return;
+    };
+    let odbc2 = env.is_odbc2();
+    let column_size_index = columns
+        .iter()
+        .position(|column| column.name == "COLUMN_SIZE");
+    for row in &mut page.rows {
+        let Some(cell) = row.cells.get_mut(data_type_index) else {
+            continue;
+        };
+        let Some(data_type) = catalog_cell_integer(cell) else {
+            continue;
+        };
+        let Ok(data_type) = SQLSMALLINT::try_from(data_type) else {
+            continue;
+        };
+        let mapped = env.sql_type_for_app(data_type);
+        if mapped != data_type {
+            set_catalog_cell_integer(cell, i64::from(mapped));
+        }
+        if let Some(index) = column_size_index.filter(|_| odbc2) {
+            let binary_precision = match data_type {
+                SQL_REAL => Some(24),
+                SQL_FLOAT | SQL_DOUBLE => Some(53),
+                _ => None,
+            };
+            if let (Some(size), Some(cell)) = (binary_precision, row.cells.get_mut(index)) {
+                set_catalog_cell_integer(cell, size);
+            }
+        }
+    }
+}
+
+/// The integer value of a catalog cell, or `None` for a null or non-integer
+/// cell.
+fn catalog_cell_integer(cell: &Cell) -> Option<i64> {
+    match cell.value.as_ref()?.kind.as_ref()? {
+        value::Kind::Integer(value) => Some(*value),
+        _ => None,
+    }
+}
+
+/// Replace a catalog cell's integer value, preserving its non-null shape.
+fn set_catalog_cell_integer(cell: &mut Cell, integer: i64) {
+    cell.null = false;
+    cell.value = Some(flex_odbc_proto::Value {
+        kind: Some(value::Kind::Integer(integer)),
+    });
+}
+
+/// Install a successful sidecar-backed catalog reply.
+///
+/// A successful reply without `Result` column metadata is malformed: it must
+/// not open a zero-column cursor, so it posts `HY000` and returns `SQL_ERROR`.
+/// A missing `Page` with a present `Result` is a valid empty first page.
+pub(super) fn install_catalog_reply(
+    stmt: &handles::Statement,
+    env: &handles::Environment,
+    operation: flex_odbc_proto::OperationResponse,
+    request: &str,
+) -> SQLRETURN {
+    if operation.result.is_none() {
+        stmt.diags().set(
+            SqlState::GeneralError,
+            0,
+            format!("The sidecar returned a successful response to {request} without a result"),
+        );
+        return SQL_ERROR;
+    }
+    // A SUCCESS_WITH_INFO reply installs its payload exactly like SUCCESS and
+    // then returns the warning code with its diagnostic.
+    let return_code = handle_operation(stmt.diags(), &operation);
+    let result = operation.result.unwrap_or_default();
+    // A successful catalog reply always opens a cursor, even when the filtered
+    // list is empty.
+    let mut page = operation.page.unwrap_or_default();
+    map_catalog_page(env, &result.columns, &mut page);
+    let installed =
+        stmt.install_catalog_result(result, page, env.capabilities().supports_static_cursor);
+    if installed != SQL_SUCCESS {
+        return installed;
+    }
+    return_code
+}
+
+/// Best-effort `free_stmt` notification for a statement that is being dropped.
+///
+/// The reply and any IPC error are ignored; the local handle free decides the
+/// return code. The send runs under the fixed teardown deadline, not the DBC
+/// connection timeout, because the reply is discarded.
+pub(super) fn notify_free_stmt(statement_id: usize) {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(statement_id)) else {
+        return;
+    };
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
+        return;
+    };
+    let Some(env) = handles::get_env(dbc.env()) else {
+        return;
+    };
+    let outcome = env.notify(
+        &dbc,
+        |connection_id| {
+            request::Body::FreeStmt(FreeStmtRequest {
+                connection_id,
+                statement_id: WireStmtId::from(statement_id).get(),
+            })
+        },
+        Some(TEARDOWN_TIMEOUT),
+    );
+    env.record_teardown_failure("free_stmt", &outcome);
+}
+
+/// Whether a failed `free_cursor` keeps the buffered result set for a retry.
+///
+/// The page is retained only when the transport already applied the error's
+/// fate (`Timeout`, `Aborted`, `Server`, `Reestablish`). Every other failure is
+/// fatal and drops the page, so a page of up to 64 MiB is not held until the
+/// statement is freed, disconnected, or re-executed. `is_server_failure` is the
+/// wrong predicate: it is also true for the retryable variants.
+fn retains_result_after_release_failure(error: &crate::error::IpcError) -> bool {
+    error.transport_applied_fate()
+}
+
+/// The `SQL_NEED_DATA` gate for an entrypoint that cannot run while a
+/// data-at-execution sequence is open.
+///
+/// Returns `Some(SQL_ERROR)` and posts `HY010` when the statement is in
+/// `SQL_NEED_DATA`, so the caller returns before any request or state change.
+/// It runs after the handle and connection gates and the diagnostics clear.
+fn need_data_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
+    if stmt.has_data_at_execution() {
+        stmt.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: the statement is in SQL_NEED_DATA",
+        );
+        Some(SQL_ERROR)
+    } else {
+        None
+    }
+}
+
+/// Release the sidecar cursor state for a statement whose buffered cursor is
+/// open, and clear the buffer once the release succeeds.
+///
+/// `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` send `free_cursor` only when
+/// they hold a cursor. A sidecar error reply keeps the buffered cursor open
+/// (so a retry can release it) and is mapped through `OperationResponse`; a
+/// transport failure is `08S01` with the sidecar shut down and a missed
+/// deadline is `HYT00`. No object lock is held across the round trip.
+fn release_cursor(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    env: &handles::Environment,
+    statement_id: usize,
+) -> SQLRETURN {
+    let query_deadline = stmt.attributes().query_timeout();
+    match env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::FreeCursor(FreeCursorRequest {
+                connection_id,
+                statement_id: WireStmtId::from(statement_id).get(),
+            })
+        },
+        query_deadline,
+    ) {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply released the cursor and then reports
+            // its warning, exactly like the execute paths.
+            let return_code = handle_operation(stmt.diags(), &operation);
+            if stmt.take_cursor().is_some() {
+                stmt.close_cursor();
+            }
+            return_code
+        }
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
+        Ok(_) => {
+            stmt.diags()
+                .unexpected_reply(SqlState::GeneralError, "free_cursor");
+            SQL_ERROR
+        }
+        Err(error) => {
+            // A fatal failure shuts the sidecar down, so the buffered page can
+            // never be released; drop it instead of holding up to 64 MiB until
+            // the statement is freed, disconnected, or re-executed.
+            if !retains_result_after_release_failure(&error) {
+                let _ = stmt.take_cursor();
+            }
+            finish(
+                stmt.diags(),
+                env,
+                Err(request_failure(
+                    error,
+                    SqlState::TimeoutExpired,
+                    SqlState::CommunicationLinkFailure,
+                    "",
+                )),
+            )
+        }
+    }
+}
+
+/// Whether the statement's effective cursor type is static and the connected
+/// sidecar advertised static-cursor support (ADR 0010 decision 3).
+///
+/// A sidecar that did not advertise support never receives `static_cursor =
+/// true` or a position-addressed fetch.
+fn static_cursor_requested(env: &handles::Environment, stmt: &handles::Statement) -> bool {
+    stmt.attributes().cursor_type() == CursorType::Static
+        && env.capabilities().supports_static_cursor
+}
+
+/// The encoded length of a page-carrying request with no parameters.
+///
+/// The parameter budget subtracts this skeleton so the query text and fixed
+/// fields leave room inside the transport's message bound. `request_id` 0 is
+/// the smallest possible envelope; the final encoded-length check before
+/// enqueue is authoritative for the actual id.
+fn parameter_reserve(body: request::Body) -> usize {
+    let request = flex_odbc_proto::Request {
+        protocol_version: crate::ipc::PROTOCOL_VERSION,
+        request_id: 0,
+        body: Some(body),
+    };
+    request.encoded_len()
+}
+
+/// Install the execute reply's result set, recording the cursor type that was
+/// snapshotted for this cursor. A malformed static page or a column nullability
+/// outside `SQL_NO_NULLS`/`SQL_NULLABLE`/`SQL_NULLABLE_UNKNOWN` is `HY000`; in
+/// the latter case no result set or IRD record is installed.
+fn install_result(
+    stmt: &handles::Statement,
+    result: flex_odbc_proto::Result,
+    page: Page,
+    row_limit: usize,
+    cursor_type: CursorType,
+) -> SQLRETURN {
+    // Build the result set first: a malformed static page must install neither
+    // a cursor nor IRD records, leaving the statement's prepare-time IRD in
+    // place.
+    let result_set = match ResultSet::from_page(result, page, row_limit, cursor_type) {
+        Ok(result_set) => result_set,
+        Err(error) => {
+            stmt.diags().set(
+                SqlState::GeneralError,
+                0,
+                format!("Malformed static cursor page: {}", error.message),
+            );
+            return SQL_ERROR;
+        }
+    };
+    if !stmt.ird().materialize(&result_set.result.columns) {
+        stmt.diags().set(
+            SqlState::GeneralError,
+            0,
+            "The sidecar returned an invalid column nullability",
+        );
+        return SQL_ERROR;
+    }
+    stmt.attributes()
+        .substitute_for_open_cursor_with_capability(
+            cursor_type == CursorType::Static && stmt.supports_set_pos(),
+        );
+    let mut result_set = result_set;
+    result_set.bookmark_mode = stmt.attributes().bookmark_mode();
+    stmt.install_cursor(result_set);
+    SQL_SUCCESS
+}
+
+/// Resolve the row count an execute reply caches. A searched-DML
+/// `affected_rows` wins over the page-derived `fallback`; a searched DML whose
+/// count the backend could not report (`affected_rows_unavailable`) caches
+/// "not available"; a count that does not fit `SQLLEN` is a malformed reply
+/// (`HY000`).
+fn reply_row_count(
+    stmt: &handles::Statement,
+    operation: &flex_odbc_proto::OperationResponse,
+    fallback: SQLLEN,
+) -> Option<SQLLEN> {
+    match operation.affected_rows {
+        None if operation.affected_rows_unavailable == Some(true) => {
+            Some(handles::UNKNOWN_ROW_COUNT)
+        }
+        None => Some(fallback),
+        Some(count) => match SQLLEN::try_from(count) {
+            Ok(count) => Some(count),
+            Err(_) => {
+                stmt.diags().set(
+                    SqlState::GeneralError,
+                    0,
+                    format!("Malformed affected row count: {count}"),
+                );
+                None
+            }
+        },
+    }
+}
+
+/// The diagnostic message for a parameter conversion warning, input or output.
+fn conversion_warning_message(state: &str) -> &'static str {
+    match state {
+        "01004" => STRING_TRUNCATED_MESSAGE,
+        _ => "Fractional truncation",
+    }
+}
+
+/// Post a statement-local error through [`finish`] when the environment is live.
+///
+/// A missing environment is not this error; the original diagnostic is still
+/// the one the application sees, matching the pre-refactor order.
+fn finish_statement_error(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    error: OdbcError,
+) -> SQLRETURN {
+    if let Some(env) = handles::get_env(dbc.env()) {
+        return finish(stmt.diags(), &env, Err(error));
+    }
+    stmt.diags()
+        .set(error.state, error.native, error.message.as_ref());
+    SQL_ERROR
+}
+
+/// Post the diagnostic a rejected descriptor write reports.
+fn set_descriptor_set_error(diags: &crate::odbc::diag::DiagSink, error: DescriptorSetError) {
+    diags.set(error.sql_state(), 0, error.message());
+}
+
+mod attributes;
+mod catalog;
+mod descriptor;
+mod exec;
+mod fetch;
+
+pub use attributes::{
+    SQLCloseCursor, SQLFreeStmt, SQLGetCursorName, SQLGetCursorNameW, SQLGetStmtAttr,
+    SQLGetStmtAttrW, SQLSetCursorName, SQLSetCursorNameW, SQLSetStmtAttr, SQLSetStmtAttrW,
+};
+pub use catalog::{
+    SQLColumnPrivileges, SQLColumnPrivilegesW, SQLColumns, SQLColumnsW, SQLForeignKeys,
+    SQLForeignKeysW, SQLGetTypeInfo, SQLGetTypeInfoW, SQLPrimaryKeys, SQLPrimaryKeysW,
+    SQLProcedureColumns, SQLProcedureColumnsW, SQLProcedures, SQLProceduresW, SQLSpecialColumns,
+    SQLSpecialColumnsW, SQLStatistics, SQLStatisticsW, SQLTablePrivileges, SQLTablePrivilegesW,
+    SQLTables, SQLTablesW,
+};
+pub use descriptor::{
+    SQLCopyDesc, SQLGetDescField, SQLGetDescFieldW, SQLGetDescRec, SQLGetDescRecW, SQLSetDescField,
+    SQLSetDescFieldW, SQLSetDescRec,
+};
+pub use exec::{
+    SQLBindCol, SQLBindParameter, SQLDescribeParam, SQLExecDirect, SQLExecDirectW, SQLExecute,
+    SQLMoreResults, SQLNumParams, SQLParamData, SQLPrepare, SQLPrepareW, SQLPutData,
+};
+pub use fetch::{
+    SQLColAttribute, SQLColAttributeW, SQLDescribeCol, SQLDescribeColW, SQLExtendedFetch, SQLFetch,
+    SQLFetchScroll, SQLGetData, SQLNumResultCols, SQLRowCount, SQLSetPos,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::attributes::write_ansi_whole_chars;
+    use super::exec::{
+        exec_direct, invalid_statement_encoding, normalize_wide_statement, put_data_chunk,
+    };
+    use super::fetch::set_pos;
+    use super::*;
+    use crate::error::{ProtocolError, ReestablishError};
+    use crate::odbc::attributes;
+    use crate::odbc::convert::types::{
+        SQL_C_DATE, SQL_C_LONG, SQL_C_SHORT, SQL_C_SLONG, SQL_C_TIME, SQL_C_TIMESTAMP,
+        SQL_C_TINYINT, SQL_INTEGER, SQL_SMALLINT, SQL_TINYINT,
+    };
+
+    #[test]
+    fn header_field_ignores_rec_number_on_ard_and_explicit_descriptor() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let ard = handles::get_stmt(stmt).expect("stmt").descriptor_handles()[0];
+        let explicit = handles::alloc_desc(dbc).expect("explicit descriptor");
+
+        // A header field ignores RecNumber, so record 7 reads SQL_DESC_COUNT.
+        for handle in [ard, explicit.get()] {
+            let mut value: SQLUSMALLINT = 1;
+            // SAFETY: `value` is a writable SQLUSMALLINT buffer for COUNT.
+            let return_code = unsafe {
+                SQLGetDescField(
+                    handles::to_handle(handle),
+                    7,
+                    SQL_DESC_COUNT as SQLSMALLINT,
+                    std::ptr::addr_of_mut!(value).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(value, 0);
+        }
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DESC, handles::to_handle(explicit.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn cursor_name_copy_keeps_whole_encoded_characters() {
+        // Four characters cannot fit in two bytes under any ANSI code page,
+        // because every encoded character is at least one byte. The expected
+        // prefix is computed with the same active-code-page encoder, so the
+        // assertion holds under any `CP_ACP`.
+        let name = "aébc";
+        let buffer_length: SQLSMALLINT = 3;
+        let capacity = (buffer_length as usize) - 1;
+
+        let mut buffer = vec![0xAAu8; buffer_length as usize];
+        // SAFETY: `buffer` has `buffer_length` writable bytes.
+        let return_code =
+            unsafe { write_ansi_whole_chars(buffer.as_mut_ptr(), buffer_length, name) };
+
+        let mut expected = Vec::new();
+        let mut prefix = String::new();
+        for character in name.chars() {
+            let mut candidate = prefix.clone();
+            candidate.push(character);
+            let encoded = crate::platform::encode_ansi(&candidate);
+            if encoded.len() > capacity {
+                break;
+            }
+            prefix = candidate;
+            expected = encoded;
+        }
+
+        let full = crate::platform::encode_ansi(name);
+        assert!(
+            full.len() > capacity,
+            "the scenario needs a name whose encoding exceeds the buffer"
+        );
+        assert_eq!(&buffer[..expected.len()], expected.as_slice());
+        assert_eq!(buffer[expected.len()], 0);
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    }
+
+    /// A connected connection with one statement, so `SQLBindParameter` passes
+    /// its connection gate.
+    fn connected_statement() -> (handles::EnvId, handles::DbcId, handles::StmtId) {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        (env, dbc, stmt)
+    }
+
+    fn free_connected_statement(env: handles::EnvId, dbc: handles::DbcId, stmt: handles::StmtId) {
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn catalog_pages_map_datetime_codes_and_binary_precision() {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        let columns = [
+            Column {
+                name: "DATA_TYPE".to_owned(),
+                ..Default::default()
+            },
+            Column {
+                name: "COLUMN_SIZE".to_owned(),
+                ..Default::default()
+            },
+        ];
+        let cell = |value: i64| Cell {
+            null: false,
+            value: Some(flex_odbc_proto::Value {
+                kind: Some(value::Kind::Integer(value)),
+            }),
+        };
+        let mut page = Page {
+            rows: vec![
+                Row {
+                    bookmark: 0,
+                    cells: vec![cell(93), cell(23)],
+                },
+                Row {
+                    bookmark: 0,
+                    cells: vec![cell(8), cell(15)],
+                },
+                Row {
+                    bookmark: 0,
+                    cells: vec![cell(7), cell(7)],
+                },
+            ],
+            has_more: false,
+            ..Default::default()
+        };
+
+        // ODBC 3.x keeps the 3.x datetime code and passes the sidecar's
+        // approximate-numeric COLUMN_SIZE through unchanged.
+        map_catalog_page(&env, &columns, &mut page);
+        assert_eq!(catalog_cell_integer(&page.rows[0].cells[0]), Some(93));
+        assert_eq!(catalog_cell_integer(&page.rows[0].cells[1]), Some(23));
+        assert_eq!(catalog_cell_integer(&page.rows[1].cells[1]), Some(15));
+        assert_eq!(catalog_cell_integer(&page.rows[2].cells[1]), Some(7));
+
+        // ODBC 2.x maps the datetime DATA_TYPE to 11 and the approximate-numeric
+        // COLUMN_SIZE to the binary precision (SQL_DOUBLE 53, SQL_REAL 24).
+        env.set_odbc_version(crate::odbc::SQL_OV_ODBC2);
+        map_catalog_page(&env, &columns, &mut page);
+        assert_eq!(catalog_cell_integer(&page.rows[0].cells[0]), Some(11));
+        assert_eq!(catalog_cell_integer(&page.rows[0].cells[1]), Some(23));
+        assert_eq!(catalog_cell_integer(&page.rows[1].cells[1]), Some(53));
+        assert_eq!(catalog_cell_integer(&page.rows[2].cells[1]), Some(24));
+
+        // A result without DATA_TYPE is untouched.
+        let mut plain = page.clone();
+        map_catalog_page(
+            &env,
+            &[Column {
+                name: "COLUMN_SIZE".to_owned(),
+                ..Default::default()
+            }],
+            &mut plain,
+        );
+        assert_eq!(plain, page);
+        drop(env);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    /// Scenario 2.13: the approximate-numeric `COLUMN_SIZE` binary mapping is
+    /// an ODBC 2.x catalog-install step only. An ODBC 3.x application receives
+    /// the sidecar's value byte for byte, so a non-53 `SQL_DOUBLE` size stays.
+    #[test]
+    fn catalog_approximate_numeric_size_passes_through_under_odbc3() {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        let columns = [
+            Column {
+                name: "DATA_TYPE".to_owned(),
+                ..Default::default()
+            },
+            Column {
+                name: "COLUMN_SIZE".to_owned(),
+                ..Default::default()
+            },
+        ];
+        let cell = |value: i64| Cell {
+            null: false,
+            value: Some(flex_odbc_proto::Value {
+                kind: Some(value::Kind::Integer(value)),
+            }),
+        };
+        let mut page = Page {
+            rows: vec![Row {
+                bookmark: 0,
+                cells: vec![cell(i64::from(SQL_DOUBLE)), cell(99)],
+            }],
+            has_more: false,
+            ..Default::default()
+        };
+
+        map_catalog_page(&env, &columns, &mut page);
+        assert_eq!(
+            catalog_cell_integer(&page.rows[0].cells[1]),
+            Some(99),
+            "ODBC 3.x passes the sidecar's COLUMN_SIZE through unchanged"
+        );
+
+        env.set_odbc_version(crate::odbc::SQL_OV_ODBC2);
+        map_catalog_page(&env, &columns, &mut page);
+        assert_eq!(
+            catalog_cell_integer(&page.rows[0].cells[1]),
+            Some(53),
+            "ODBC 2.x maps SQL_DOUBLE to the binary precision"
+        );
+
+        drop(env);
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn a_multi_row_parameter_array_is_rejected_before_any_request() {
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let connection = handles::get_dbc(dbc).expect("dbc");
+        // The gate applies only to a bound parameter; the reference ignores
+        // the parameter-set size when nothing is bound.
+        assert_eq!(
+            bind_parameter(stmt, SQL_C_SLONG, SQL_INTEGER, 10, 0),
+            SQL_SUCCESS
+        );
+        statement.effective_apd().set_array_size(2);
+
+        let return_code = exec_direct(&connection, &statement, stmt.get(), "select 1".to_owned());
+
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(statement.diags().records()[0].state_str(), "HYC00");
+        // The gate precedes execution state, so no result was installed.
+        assert!(!statement.has_open_cursor());
+
+        // A size of 0 or 1 keeps the single-row path.
+        statement.effective_apd().set_array_size(0);
+        assert_eq!(statement.effective_apd().array_size(), 0);
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    /// Bind parameter 1 with a live value buffer and indicator.
+    fn bind_parameter(
+        stmt: handles::StmtId,
+        value_type: SQLSMALLINT,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLULEN,
+        decimal_digits: SQLSMALLINT,
+    ) -> SQLRETURN {
+        let mut value: i32 = 7;
+        let mut indicator: SQLLEN = 4;
+        // SAFETY: both buffers outlive the call and the statement token is live.
+        unsafe {
+            SQLBindParameter(
+                handles::to_handle(stmt.get()),
+                1,
+                SQL_PARAM_INPUT,
+                value_type,
+                parameter_type,
+                column_size,
+                decimal_digits,
+                std::ptr::addr_of_mut!(value).cast(),
+                std::mem::size_of::<i32>() as SQLLEN,
+                std::ptr::addr_of_mut!(indicator),
+            )
+        }
+    }
+
+    fn first_sql_state(stmt: handles::StmtId) -> String {
+        handles::get_stmt(stmt)
+            .expect("stmt")
+            .diags()
+            .records()
+            .first()
+            .map(|record| record.state_str().to_owned())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn sqlsetposirow_is_sqlulen_and_64_bit() {
+        assert_eq!(
+            std::mem::size_of::<SQLSETPOSIROW>(),
+            std::mem::size_of::<SQLULEN>()
+        );
+        assert_eq!(std::mem::size_of::<SQLSETPOSIROW>(), 8);
+    }
+
+    #[test]
+    fn set_pos_accepts_a_row_number_wider_than_16_bits() {
+        let (env, dbc, stmt_id) = connected_statement();
+        let stmt = handles::get_stmt(stmt_id).expect("stmt");
+        stmt.effective_ard().set_array_size(1);
+        let result = flex_odbc_proto::Result {
+            columns: vec![Column {
+                name: "c".to_owned(),
+                type_code: 4,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+                nullability: None,
+            }],
+        };
+        let page = Page {
+            rows: vec![Row {
+                bookmark: 0,
+                cells: vec![Cell {
+                    null: false,
+                    value: Some(flex_odbc_proto::Value {
+                        kind: Some(value::Kind::Integer(1)),
+                    }),
+                }],
+            }],
+            has_more: false,
+            first_row: 1,
+            row_count: 1,
+        };
+        assert_eq!(
+            install_result(&stmt, result, page, 0, CursorType::Static),
+            SQL_SUCCESS
+        );
+        {
+            let mut result = stmt.take_cursor();
+            let result_set = result.as_mut().expect("result set");
+            result_set.cursor.set_position(RowsetPosition::At(1));
+            stmt.restore_cursor(result);
+        }
+        let mut status = [SQL_ROW_SUCCESS; 1];
+        attributes::set_row_status_ptr(stmt.ird(), status.as_mut_ptr() as usize);
+
+        // 0x1_0001 would truncate to row 1 with a 16-bit parameter; the full
+        // width reaches the rowset bounds check and is HY107.
+        let return_code = unsafe {
+            set_pos(
+                handles::to_handle(stmt_id.get()),
+                0x1_0001usize,
+                SQL_DELETE,
+                SQL_LOCK_NO_CHANGE,
+            )
+        };
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(first_sql_state(stmt_id), "HY107");
+        assert_eq!(status, [SQL_ROW_SUCCESS]);
+
+        free_connected_statement(env, dbc, stmt_id);
+    }
+
+    #[test]
+    fn bind_parameter_validates_column_size_only_for_mapped_types() {
+        let (env, dbc, stmt) = connected_statement();
+
+        // A character type maps ColumnSize to SQL_DESC_LENGTH, so an
+        // unrepresentable value is HY104.
+        assert_eq!(
+            bind_parameter(stmt, SQL_C_CHAR, SQL_VARCHAR, SQLULEN::MAX, 0),
+            SQL_ERROR
+        );
+        assert_eq!(first_sql_state(stmt), "HY104");
+
+        // SQL_INTEGER ignores ColumnSize: the bind succeeds and records the
+        // unused field's placeholder.
+        assert_eq!(
+            bind_parameter(stmt, SQL_C_SLONG, SQL_INTEGER, SQLULEN::MAX, 0),
+            SQL_SUCCESS
+        );
+        let apd = handles::get_stmt(stmt).expect("stmt").effective_apd();
+        assert_eq!(apd.bound_parameters()[0].1.column_size, 0);
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn bind_parameter_validates_decimal_digits_only_for_mapped_types() {
+        let (env, dbc, stmt) = connected_statement();
+
+        // SQL_DECIMAL maps DecimalDigits to SQL_DESC_SCALE, so a negative
+        // value is HY104.
+        assert_eq!(
+            bind_parameter(stmt, SQL_C_CHAR, SQL_DECIMAL, 10, -1),
+            SQL_ERROR
+        );
+        assert_eq!(first_sql_state(stmt), "HY104");
+
+        // SQL_INTEGER ignores DecimalDigits: the bind succeeds.
+        assert_eq!(
+            bind_parameter(stmt, SQL_C_SLONG, SQL_INTEGER, 10, -1),
+            SQL_SUCCESS
+        );
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn bind_parameter_accepts_odbc2_temporal_c_types() {
+        let (env, dbc, stmt) = connected_statement();
+
+        // The ODBC 2.x C identifiers 9/10/11 are inside the known C-type set
+        // and bind like their 3.x counterparts.
+        for (value_type, parameter_type, column_size) in [
+            (SQL_C_DATE, SQL_TYPE_DATE, 10),
+            (SQL_C_TIME, SQL_TYPE_TIME, 8),
+            (SQL_C_TIMESTAMP, SQL_TYPE_TIMESTAMP, 23),
+        ] {
+            assert_eq!(
+                bind_parameter(stmt, value_type, parameter_type, column_size, 0),
+                SQL_SUCCESS,
+                "C type {value_type}"
+            );
+            let apd = handles::get_stmt(stmt).expect("stmt").effective_apd();
+            assert_eq!(apd.bound_parameters()[0].1.value_type, value_type);
+        }
+
+        // An identifier outside the known set still fails the ValueType gate.
+        for unknown in [-80, 9999] {
+            assert_eq!(
+                bind_parameter(stmt, unknown, SQL_TYPE_DATE, 10, 0),
+                SQL_ERROR,
+                "C type {unknown}"
+            );
+            assert_eq!(first_sql_state(stmt), "HY003", "C type {unknown}");
+        }
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn bind_parameter_accepts_odbc2_numeric_c_types() {
+        let (env, dbc, stmt) = connected_statement();
+
+        // The ODBC 2.x numeric identifiers 4/5/-6 are in the parameter's known
+        // C set and bind like their 3.x signed counterparts.
+        for (value_type, parameter_type) in [
+            (SQL_C_LONG, SQL_INTEGER),
+            (SQL_C_SHORT, SQL_SMALLINT),
+            (SQL_C_TINYINT, SQL_TINYINT),
+        ] {
+            assert_eq!(
+                bind_parameter(stmt, value_type, parameter_type, 0, 0),
+                SQL_SUCCESS,
+                "C type {value_type}"
+            );
+            let apd = handles::get_stmt(stmt).expect("stmt").effective_apd();
+            assert_eq!(apd.bound_parameters()[0].1.value_type, value_type);
+        }
+
+        // 3 and 6 are outside the parameter's known C set: the ValueType gate
+        // still answers HY003.
+        for unknown in [3, 6] {
+            assert_eq!(
+                bind_parameter(stmt, unknown, SQL_INTEGER, 0, 0),
+                SQL_ERROR,
+                "C type {unknown}"
+            );
+            assert_eq!(first_sql_state(stmt), "HY003", "C type {unknown}");
+        }
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn bind_parameter_apd_reports_odbc2_temporal_c_type_fields() {
+        let (env, dbc, stmt) = connected_statement();
+        // The implicit APD is the effective APD; its registry token is the
+        // second implicit descriptor handle.
+        let apd =
+            handles::to_handle(handles::get_stmt(stmt).expect("stmt").descriptor_handles()[1]);
+
+        for (value_type, parameter_type, column_size, expected_octet_length) in [
+            (SQL_C_DATE, SQL_TYPE_DATE, 10, 6),
+            (SQL_C_TIME, SQL_TYPE_TIME, 8, 6),
+            (SQL_C_TIMESTAMP, SQL_TYPE_TIMESTAMP, 23, 16),
+        ] {
+            assert_eq!(
+                bind_parameter(stmt, value_type, parameter_type, column_size, 0),
+                SQL_SUCCESS,
+                "bind C type {value_type}"
+            );
+
+            let mut concise_type: SQLUSMALLINT = SQLUSMALLINT::MAX;
+            // SAFETY: SQL_DESC_CONCISE_TYPE writes one SQLUSMALLINT.
+            let return_code = unsafe {
+                SQLGetDescField(
+                    apd,
+                    1,
+                    SQL_DESC_CONCISE_TYPE as SQLSMALLINT,
+                    std::ptr::addr_of_mut!(concise_type).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(concise_type, SQLUSMALLINT::try_from(value_type).unwrap());
+
+            let mut octet_length: SQLULEN = 0;
+            // SAFETY: SQL_DESC_OCTET_LENGTH writes one SQLULEN.
+            let return_code = unsafe {
+                SQLGetDescField(
+                    apd,
+                    1,
+                    SQL_DESC_OCTET_LENGTH as SQLSMALLINT,
+                    std::ptr::addr_of_mut!(octet_length).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(octet_length, expected_octet_length);
+        }
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn bind_parameter_accepts_a_null_indicator_with_a_non_null_value() {
+        let (env, dbc, stmt) = connected_statement();
+        let mut value = b"buffer\0".to_vec();
+
+        for kind in [SQL_PARAM_INPUT, SQL_PARAM_INPUT_OUTPUT, SQL_PARAM_OUTPUT] {
+            // SAFETY: the value buffer outlives the call and the indicator is
+            // null, so neither argument is dereferenced beyond the value's
+            // NUL terminator.
+            let return_code = unsafe {
+                SQLBindParameter(
+                    handles::to_handle(stmt.get()),
+                    1,
+                    kind,
+                    SQL_C_CHAR,
+                    SQL_VARCHAR,
+                    20,
+                    0,
+                    value.as_mut_ptr().cast(),
+                    value.len() as SQLLEN,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS, "kind {kind}");
+        }
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn bind_parameter_rejects_a_null_value_and_indicator_except_output() {
+        let (env, dbc, stmt) = connected_statement();
+
+        for kind in [SQL_PARAM_INPUT, SQL_PARAM_INPUT_OUTPUT] {
+            // SAFETY: both pointers are null, so the call dereferences neither.
+            let return_code = unsafe {
+                SQLBindParameter(
+                    handles::to_handle(stmt.get()),
+                    1,
+                    kind,
+                    SQL_C_CHAR,
+                    SQL_VARCHAR,
+                    20,
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(return_code, SQL_ERROR, "kind {kind}");
+            assert_eq!(first_sql_state(stmt), "HY009");
+        }
+
+        // SQL_PARAM_OUTPUT with both pointers null discards the output value.
+        // SAFETY: both pointers are null, so the call dereferences neither.
+        let return_code = unsafe {
+            SQLBindParameter(
+                handles::to_handle(stmt.get()),
+                1,
+                SQL_PARAM_OUTPUT,
+                SQL_C_CHAR,
+                SQL_VARCHAR,
+                20,
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn ird_nullability_reports_the_wire_tri_state_through_every_reader() {
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let column = Column {
+            name: "unknown_nullability".to_owned(),
+            type_code: 4,
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: false,
+            nullability: Some(i32::from(SQL_NULLABLE_UNKNOWN)),
+        };
+        assert!(statement.ird().materialize(std::slice::from_ref(&column)));
+        statement.mark_executed(0);
+
+        let mut name = [0u8; 64];
+        let mut name_length: SQLSMALLINT = 0;
+        let mut data_type: SQLSMALLINT = 0;
+        let mut column_size: SQLULEN = 0;
+        let mut decimal_digits: SQLSMALLINT = 0;
+        let mut nullable: SQLSMALLINT = -1;
+        // SAFETY: every output buffer is live for its documented width.
+        let return_code = unsafe {
+            SQLDescribeCol(
+                handles::to_handle(stmt.get()),
+                1,
+                name.as_mut_ptr().cast(),
+                name.len() as SQLSMALLINT,
+                &mut name_length,
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(nullable, SQL_NULLABLE_UNKNOWN);
+
+        let mut attribute: SQLLEN = -1;
+        // SAFETY: the numeric output pointer is live and the unused character
+        // arguments are null.
+        let return_code = unsafe {
+            SQLColAttribute(
+                handles::to_handle(stmt.get()),
+                1,
+                SQL_DESC_NULLABLE,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut attribute,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(attribute, SQLLEN::from(SQL_NULLABLE_UNKNOWN));
+
+        let ird = handles::to_handle(statement.descriptor_handles()[2]);
+        let mut field: SQLUSMALLINT = SQLUSMALLINT::MAX;
+        // SAFETY: SQL_DESC_NULLABLE is a SQLUSMALLINT field and `field` is live.
+        let return_code = unsafe {
+            SQLGetDescField(
+                ird,
+                1,
+                SQL_DESC_NULLABLE as SQLSMALLINT,
+                std::ptr::addr_of_mut!(field).cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(field, SQLUSMALLINT::try_from(SQL_NULLABLE_UNKNOWN).unwrap());
+
+        let mut desc_nullable: SQLSMALLINT = -1;
+        // SAFETY: every output pointer is null except the nullable one, which
+        // is live.
+        let return_code = unsafe {
+            SQLGetDescRec(
+                ird,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut desc_nullable,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(desc_nullable, SQL_NULLABLE_UNKNOWN);
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn invalid_column_nullability_is_a_malformed_reply() {
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let result = flex_odbc_proto::Result {
+            columns: vec![Column {
+                name: "bad".to_owned(),
+                type_code: 4,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+                nullability: Some(7),
+            }],
+        };
+
+        let return_code = install_result(
+            &statement,
+            result,
+            Page::default(),
+            0,
+            CursorType::ForwardOnly,
+        );
+
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(first_sql_state(stmt), "HY000");
+        assert!(!statement.has_open_cursor(), "no result set");
+        assert_eq!(statement.ird().record_count(), 0, "no IRD record");
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn data_at_execution_chunks_stop_at_the_total_request_limit() {
+        let binding = |value: usize| ParameterBinding {
+            value_type: 1,
+            parameter_type: 12,
+            parameter_kind: 1,
+            value,
+            buffer_length: 0,
+            indicator: 1,
+            column_size: 0,
+            decimal_digits: 0,
+            source_precision: 38,
+            source_scale: 0,
+        };
+        let parameters: Vec<usize> = (1..=65).collect();
+        let bindings = parameters
+            .iter()
+            .copied()
+            .map(|n| (n, binding(n)))
+            .collect();
+        let mut state = handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Prepared,
+            bindings,
+            parameters,
+        );
+
+        // Each of the first 64 parameters fills exactly the 1 MiB per-parameter
+        // cap, so 64 MiB is assembled with nothing yet rejected.
+        let buffer = vec![b'x'; 1 << 20];
+        for _ in 0..64 {
+            assert!(matches!(
+                state.advance(),
+                handles::ParamDataStep::NeedData(_)
+            ));
+            put_data_chunk(
+                &mut state,
+                buffer.as_ptr() as SQLPOINTER,
+                (1 << 20) as SQLLEN,
+            )
+            .expect("a 1 MiB chunk is within the per-parameter cap");
+        }
+
+        // The 65th 1 MiB chunk would push the request past the 64 MiB total.
+        assert!(matches!(
+            state.advance(),
+            handles::ParamDataStep::NeedData(_)
+        ));
+        let error = put_data_chunk(
+            &mut state,
+            buffer.as_ptr() as SQLPOINTER,
+            (1 << 20) as SQLLEN,
+        )
+        .expect_err("the 65th MiB exceeds the 64 MiB request limit");
+        assert_eq!(error.sql_state, "HY090");
+        assert_eq!(
+            error.message,
+            "the bound parameters exceed the 64 MiB request limit"
+        );
+    }
+
+    #[test]
+    fn wide_data_at_execution_chunks_shrink_on_the_wire_and_are_not_rejected() {
+        let binding = |value: usize| ParameterBinding {
+            value_type: SQL_C_WCHAR,
+            parameter_type: SQL_VARCHAR,
+            parameter_kind: 1,
+            value,
+            buffer_length: 0,
+            indicator: 1,
+            column_size: 1 << 20,
+            decimal_digits: 0,
+            source_precision: 38,
+            source_scale: 0,
+        };
+        let parameters: Vec<usize> = (1..=65).collect();
+        let bindings = parameters
+            .iter()
+            .copied()
+            .map(|n| (n, binding(n)))
+            .collect();
+        let mut state = handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Prepared,
+            bindings,
+            parameters,
+        );
+
+        // Each parameter fills the 1 MiB raw cap with ASCII UTF-16LE, which
+        // encodes to 512 KiB on the wire, so 65 of them fit in 64 MiB encoded.
+        let buffer: Vec<u8> = (0..(1 << 19)).flat_map(|_| [0x78u8, 0x00]).collect();
+        for _ in 0..65 {
+            assert!(matches!(
+                state.advance(),
+                handles::ParamDataStep::NeedData(_)
+            ));
+            put_data_chunk(
+                &mut state,
+                buffer.as_ptr() as SQLPOINTER,
+                (1 << 20) as SQLLEN,
+            )
+            .expect("ASCII UTF-16LE shrinks on the wire and is within the total");
+        }
+        assert_eq!(state.advance(), handles::ParamDataStep::Execute);
+
+        // The final encoded-length check accepts the same total.
+        let assembled = state.assembled_values();
+        let values = unsafe {
+            parameter::parameter_values_with_data_at_execution(
+                &state.bindings,
+                Some(&assembled),
+                false,
+                0,
+            )
+        };
+        assert!(
+            values.is_ok(),
+            "the encoded request is within 64 MiB: {:?}",
+            values.err()
+        );
+    }
+
+    #[test]
+    fn a_one_row_fetch_reuses_the_scratch_buffers() {
+        use flex_odbc_proto::Value;
+
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        let result = flex_odbc_proto::Result {
+            columns: vec![Column {
+                name: "id".to_owned(),
+                type_code: 4,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+                nullability: None,
+            }],
+        };
+        let row = |value| Row {
+            bookmark: 0,
+            cells: vec![Cell {
+                null: false,
+                value: Some(Value {
+                    kind: Some(flex_odbc_proto::value::Kind::Integer(value)),
+                }),
+            }],
+        };
+        let page = Page {
+            rows: vec![row(1), row(2)],
+            has_more: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            install_result(&statement, result, page, 0, CursorType::ForwardOnly),
+            SQL_SUCCESS
+        );
+
+        // SAFETY: the statement token is live and connected.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let (first_outcomes, first_statuses) = statement.fetch_scratch_snapshot();
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
+        let (second_outcomes, second_statuses) = statement.fetch_scratch_snapshot();
+
+        assert_eq!(
+            first_outcomes.0, second_outcomes.0,
+            "the outcome capacity is reused"
+        );
+        assert_eq!(
+            first_outcomes.1, second_outcomes.1,
+            "the outcome buffer is reused"
+        );
+        assert_eq!(
+            first_statuses.0, second_statuses.0,
+            "the row-status capacity is reused"
+        );
+        assert_eq!(
+            first_statuses.1, second_statuses.1,
+            "the row-status buffer is reused"
+        );
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn a_release_failure_keeps_the_page_only_when_the_transport_applied_fate() {
+        use crate::error::IpcError;
+
+        for error in [
+            IpcError::Timeout { deadline_ms: 1 },
+            IpcError::Aborted,
+            IpcError::Server {
+                request_id: 1,
+                code: "HY000".to_owned(),
+                message: String::new(),
+            },
+            IpcError::Reestablish(ReestablishError::new("retry")),
+        ] {
+            assert!(
+                retains_result_after_release_failure(&error),
+                "{error} is retryable, so the page is kept for a retry"
+            );
+        }
+
+        for error in [
+            IpcError::Closed,
+            IpcError::Protocol(ProtocolError::new("bad reply")),
+            IpcError::Unauthenticated,
+        ] {
+            assert!(
+                !retains_result_after_release_failure(&error),
+                "{error} is fatal, so the page is dropped"
+            );
+        }
+    }
+
+    /// A rejected static page must not leave its columns in the IRD: the
+    /// prepare-time metadata stays, so `SQLNumResultCols` reports the prepared
+    /// count rather than the rejected result's.
+    #[test]
+    fn install_result_leaves_no_ird_records_for_a_rejected_static_page() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        let stmt_id = handles::alloc_stmt(dbc).expect("stmt");
+        let stmt = handles::get_stmt(stmt_id).expect("stmt");
+
+        let prepared = [Column {
+            name: "prepared".to_owned(),
+            ..Default::default()
+        }];
+        assert!(stmt.ird().materialize(&prepared), "prepare-time IRD");
+
+        // A rejected static page whose reply names two columns. The host must
+        // not install them: the execute failed, so the statement stays
+        // prepared with its prepare-time metadata.
+        let rejected = flex_odbc_proto::Result {
+            columns: vec![
+                Column {
+                    name: "prepared".to_owned(),
+                    ..Default::default()
+                },
+                Column {
+                    name: "rejected".to_owned(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let malformed_page = Page {
+            rows: vec![Row::default()],
+            has_more: false,
+            first_row: 0,
+            row_count: 1,
+        };
+        let return_code = install_result(&stmt, rejected, malformed_page, 0, CursorType::Static);
+
+        assert_eq!(return_code, SQL_ERROR, "the malformed page is rejected");
+        assert_eq!(
+            stmt.ird().records().len(),
+            1,
+            "the rejected result must not reach the IRD"
+        );
+        assert!(
+            !stmt.has_open_cursor(),
+            "a rejected page installs no cursor"
+        );
+        assert_eq!(
+            stmt.diags()
+                .records()
+                .first()
+                .map(|record| record.state_str()),
+            Some("HY000")
+        );
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt_id.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
+            SQL_SUCCESS
+        );
+    }
+
+    /// While a statement is in `SQL_NEED_DATA`, every entrypoint that would
+    /// start a new operation or change state is `HY010`. The prepared query and
+    /// installed result set make each call otherwise succeed, so the assertion
+    /// pins the gate and not an incidental sequence error.
+    #[test]
+    fn need_data_blocks_the_statement_entrypoints() {
+        let (env, dbc, stmt) = connected_statement();
+        let statement = handles::get_stmt(stmt).expect("stmt");
+        statement.mark_prepared(
+            "insert into customers (customer_id) values (?)".to_owned(),
+            Vec::new(),
+        );
+        let enter_need_data = || {
+            statement.begin_data_at_execution(handles::DataAtExecutionState::new(
+                handles::DataAtExecutionTarget::Prepared,
+                Vec::new(),
+                vec![1],
+            ));
+        };
+        let assert_gate = |what: &str, return_code: SQLRETURN| {
+            assert_eq!(return_code, SQL_ERROR, "{what} must fail in need-data");
+            assert_eq!(
+                first_sql_state(stmt),
+                "HY010",
+                "{what} must post HY010 in need-data"
+            );
+        };
+
+        // SAFETY: the statement token is live and the text buffers outlive the
+        // calls. Each call is gated before it reads the buffer.
+        unsafe {
+            enter_need_data();
+            let mut direct = b"select 1\0".to_vec();
+            assert_gate(
+                "SQLExecDirect",
+                SQLExecDirect(
+                    handles::to_handle(stmt.get()),
+                    direct.as_mut_ptr(),
+                    SQL_NTS as SQLINTEGER,
+                ),
+            );
+
+            enter_need_data();
+            let mut prepare = b"select 2\0".to_vec();
+            assert_gate(
+                "SQLPrepare",
+                SQLPrepare(
+                    handles::to_handle(stmt.get()),
+                    prepare.as_mut_ptr(),
+                    SQL_NTS as SQLINTEGER,
+                ),
+            );
+
+            enter_need_data();
+            assert_gate("SQLExecute", SQLExecute(handles::to_handle(stmt.get())));
+
+            enter_need_data();
+            assert_gate(
+                "SQLBindParameter",
+                bind_parameter(stmt, SQL_C_LONG, SQL_INTEGER, 0, 0),
+            );
+
+            enter_need_data();
+            assert_gate(
+                "SQLSetStmtAttr",
+                SQLSetStmtAttr(
+                    handles::to_handle(stmt.get()),
+                    SQL_ATTR_QUERY_TIMEOUT,
+                    1 as SQLPOINTER,
+                    0,
+                ),
+            );
+        }
+
+        // A result set makes the remaining calls succeed without the gate.
+        let result = flex_odbc_proto::Result {
+            columns: vec![Column {
+                name: "value".to_owned(),
+                ..Default::default()
+            }],
+        };
+        let page = Page {
+            rows: vec![Row::default()],
+            has_more: false,
+            first_row: 0,
+            row_count: 1,
+        };
+        assert_eq!(
+            install_result(&statement, result, page, 0, CursorType::ForwardOnly),
+            SQL_SUCCESS
+        );
+        {
+            let mut guard = statement.take_cursor();
+            let result_set = guard.as_mut().expect("result set");
+            let _ = result_set.cursor.advance();
+            statement.restore_cursor(guard);
+        }
+
+        // SAFETY: the statement token is live; the output buffers are valid.
+        unsafe {
+            enter_need_data();
+            assert_gate("SQLFetch", SQLFetch(handles::to_handle(stmt.get())));
+
+            enter_need_data();
+            let mut value: i32 = 0;
+            let mut indicator: SQLLEN = 0;
+            assert_gate(
+                "SQLGetData",
+                SQLGetData(
+                    handles::to_handle(stmt.get()),
+                    1,
+                    SQL_C_LONG,
+                    std::ptr::addr_of_mut!(value).cast(),
+                    std::mem::size_of::<i32>() as SQLLEN,
+                    std::ptr::addr_of_mut!(indicator),
+                ),
+            );
+
+            enter_need_data();
+            assert_gate(
+                "SQLCloseCursor",
+                SQLCloseCursor(handles::to_handle(stmt.get())),
+            );
+        }
+
+        // The need-data state is still active; the registry free does not gate
+        // it (the FFI `SQLFreeHandle` gate is tested in `allocation.rs`).
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn invalid_statement_encoding_posts_22018() {
+        let error = invalid_statement_encoding();
+        assert_eq!(error.state, SqlState::InvalidCharacterValueForCast);
+
+        let error = normalize_wide_statement(&[b'S' as u16, 0xD800]).unwrap_err();
+        assert_eq!(error.state, SqlState::InvalidCharacterValueForCast);
+    }
+}

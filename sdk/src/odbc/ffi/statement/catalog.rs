@@ -1,0 +1,1304 @@
+use super::*;
+
+/// Return information about the SQL data types the driver supports.
+///
+/// Shared by `SQLGetTypeInfo` (ANSI) and `SQLGetTypeInfoW`: the two signatures
+/// are identical because the only argument is `DataType`, so the width changes
+/// nothing. This is host-local: the driver builds its basic-type catalog
+/// result set and sends nothing to the sidecar. `SQL_ALL_TYPES` returns every
+/// basic type, one of the seven supported type codes returns that type's row,
+/// and a valid ODBC SQL type the driver does not support returns the same 19
+/// columns with no rows. Any other value is `SQL_ERROR`/`HY004`. An open
+/// cursor is `SQL_ERROR`/`24000` before any state change, and a stale handle
+/// or disconnected connection is `SQL_INVALID_HANDLE`. A successful call
+/// replaces the statement's result and clears any prepared state, so a
+/// following `SQLExecute` is `SQL_ERROR`/`HY010`. The catalog is read through
+/// `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/`SQLDescribeCol`/`SQLColAttribute`
+/// like any other result set.
+fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETURN {
+    let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    stmt.diags().clear();
+
+    // The reference does not permit opening a catalog cursor over an open
+    // one; the check comes before any state change.
+    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+        return SQL_ERROR;
+    }
+
+    // An invalid DataType leaves the statement unchanged; a valid one
+    // replaces the query state below.
+    let catalog = match type_info::get_type_info(data_type) {
+        Ok(catalog) => catalog,
+        Err(type_info::TypeInfoError::InvalidType(_)) => {
+            stmt.diags().set(
+                SqlState::InvalidSqlDataType,
+                0,
+                format!("Invalid SQL data type: {data_type}"),
+            );
+            return SQL_ERROR;
+        }
+    };
+
+    // A catalog call replaces the prepared query and execution state. The
+    // IRD is materialized from the catalog columns so the metadata
+    // functions read them like any other result.
+    stmt.reset_execution();
+    stmt.clear_prepared();
+    // The row count is fixed when the result is installed: an empty initial
+    // page is a zero-row result set, and a non-empty one reports "not
+    // available".
+    let row_count = if catalog.page.rows.is_empty() && !catalog.page.has_more {
+        0
+    } else {
+        handles::UNKNOWN_ROW_COUNT
+    };
+    let env = match resolve_env(&stmt, &dbc) {
+        Ok(env) => env,
+        Err(return_code) => return return_code,
+    };
+    let cursor_type = if env.capabilities().supports_static_cursor
+        && stmt.attributes().cursor_type() == CursorType::Static
+    {
+        CursorType::Static
+    } else {
+        CursorType::ForwardOnly
+    };
+    let columns = catalog.result.columns.clone();
+    match ResultSet::from_page(
+        catalog.result,
+        catalog.page,
+        stmt.attributes().max_rows(),
+        cursor_type,
+    ) {
+        Ok(mut result_set) => {
+            // The catalog was built in the host; a static cursor serves it
+            // from the buffered page and never requests a sidecar snapshot.
+            result_set.host_local = true;
+            result_set.bookmark_mode = stmt.attributes().bookmark_mode();
+            // The catalog is built host-side with known nullability.
+            let installed = stmt.ird().materialize(&columns);
+            debug_assert!(installed);
+            stmt.attributes()
+                .substitute_for_open_cursor_with_capability(
+                    cursor_type == CursorType::Static && stmt.supports_set_pos(),
+                );
+            stmt.install_cursor(result_set);
+            stmt.mark_executed(row_count);
+            SQL_SUCCESS
+        }
+        Err(error) => finish(
+            stmt.diags(),
+            &env,
+            Err(OdbcError::new(
+                SqlState::GeneralError,
+                0,
+                format!("Malformed static cursor page: {}", error.message),
+            )),
+        ),
+    }
+}
+
+/// Return information about the SQL data types the driver supports.
+///
+/// See [`get_type_info`] for the behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLGetTypeInfo(
+    statement_handle: SQLHSTMT,
+    data_type: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        get_type_info(statement_handle, data_type)
+    })
+}
+
+/// Return information about the SQL data types the driver supports.
+///
+/// The wide form has the same `(SQLHSTMT, SQLSMALLINT)` signature as the ANSI
+/// form: there is no `SQLWCHAR` argument, and it installs the identical
+/// 19-column catalog. Unicode access to the text is a `SQL_C_WCHAR` target in
+/// `SQLGetData`/`SQLBindCol`. See [`get_type_info`] for the behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLGetTypeInfoW(
+    statement_handle: SQLHSTMT,
+    data_type: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        get_type_info(statement_handle, data_type)
+    })
+}
+
+/// Return the tables in the data source that match the four catalog filters.
+///
+/// Shared by `SQLTables` (ANSI) and `SQLTablesW`: `wide` selects the
+/// `SQLWCHAR`-unit reader, while the rest of the behavior is identical.
+///
+/// This is sidecar-backed: the host forwards the filters verbatim in a
+/// `get_tables` request and installs the returned `Result`/first `Page` like a
+/// query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
+/// `SQLDescribeCol`/`SQLColAttribute` read it as usual. A null filter pointer is
+/// the unconstrained filter; a non-null filter carries its text (including a
+/// zero-length string), and a negative length other than `SQL_NTS` is
+/// `SQL_ERROR`/`HY090`. An open cursor is `SQL_ERROR`/`24000` before any state
+/// change, and a successful call clears the statement's prepared state. A stale
+/// handle or disconnected connection is `SQL_INVALID_HANDLE`; a sidecar
+/// rejection is mapped from the operation reply; an unexpected response is
+/// `HY000`; and a transport failure is `08S01` with the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
+unsafe fn tables<E: OdbcText>(
+    statement_handle: SQLHSTMT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
+) -> SQLRETURN {
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
+
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
+
+        let raw = RawArgs::new(&filters);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<TablesCall, E>(&raw) } {
+            Ok(filters) => filters,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
+        };
+        run_catalog::<TablesCall>(cx, filters)
+    })
+}
+
+/// Return the tables in the data source that match the four ANSI filters.
+///
+/// The four name pointers are `SQLCHAR *` and `NameLength1..4` count bytes in
+/// the active code page. See [`tables`] for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLTables(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+    table_type: *mut SQLCHAR,
+    name_length4: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            tables::<Ansi>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                    (table_type.cast(), name_length4),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the tables in the data source that match the four wide filters.
+///
+/// The four name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..4`
+/// count `SQLWCHAR` units, not bytes. See [`tables`] for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLTablesW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    table_type: *mut SQLWCHAR,
+    name_length4: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            tables::<Wide>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                    (table_type.cast(), name_length4),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the columns in the data source that match the four catalog filters.
+///
+/// Shared by `SQLColumns` (ANSI) and `SQLColumnsW`: `wide` selects the
+/// `SQLWCHAR`-unit reader, while the rest of the behavior is identical.
+///
+/// This is sidecar-backed: the host forwards the filters verbatim in a
+/// `get_columns` request and installs the returned `Result`/first `Page` like a
+/// query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
+/// `SQLDescribeCol`/`SQLColAttribute` read it as usual. A null filter pointer is
+/// the unconstrained filter; a non-null filter carries its text (including a
+/// zero-length string), and a negative length other than `SQL_NTS` is
+/// `SQL_ERROR`/`HY090`. An open cursor is `SQL_ERROR`/`24000` before any state
+/// change, and a successful call clears the statement's prepared state. A stale
+/// handle or disconnected connection is `SQL_INVALID_HANDLE`; a sidecar
+/// rejection is mapped from the operation reply; an unexpected response is
+/// `HY000`; and a transport failure is `08S01` with the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
+unsafe fn columns<E: OdbcText>(
+    statement_handle: SQLHSTMT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
+) -> SQLRETURN {
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
+
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
+
+        let raw = RawArgs::new(&filters);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<ColumnsCall, E>(&raw) } {
+            Ok(filters) => filters,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
+        };
+        run_catalog::<ColumnsCall>(cx, filters)
+    })
+}
+
+/// Return the columns in the data source that match the four ANSI filters.
+///
+/// The four name pointers are `SQLCHAR *` and `NameLength1..4` count bytes in
+/// the active code page. `CatalogName` is a literal value; the other three are
+/// string search patterns. See [`columns`] for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLColumns(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+    column_name: *mut SQLCHAR,
+    name_length4: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            columns::<Ansi>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                    (column_name.cast(), name_length4),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the columns in the data source that match the four wide filters.
+///
+/// The four name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..4`
+/// count `SQLWCHAR` units, not bytes. `CatalogName` is a literal value; the
+/// other three are string search patterns. See [`columns`] for the shared
+/// behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLColumnsW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    column_name: *mut SQLWCHAR,
+    name_length4: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            columns::<Wide>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                    (column_name.cast(), name_length4),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the primary-key columns of one table.
+///
+/// Shared by `SQLPrimaryKeys` (ANSI) and `SQLPrimaryKeysW`: `wide` selects the
+/// `SQLWCHAR`-unit reader, while the rest of the behavior is identical.
+///
+/// This is sidecar-backed: the host forwards the three filters verbatim in a
+/// `get_primary_keys` request and installs the returned `Result`/first `Page`
+/// like a query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
+/// `SQLDescribeCol`/`SQLColAttribute` read it as usual. `CatalogName` and
+/// `SchemaName` are literal values whose null pointer is unconstrained;
+/// `TableName` is required, so a null pointer is `SQL_ERROR`/`HY009`. A
+/// non-null filter carries its text (including a zero-length string), and a
+/// negative length other than `SQL_NTS` is `SQL_ERROR`/`HY090`. An open cursor
+/// is `SQL_ERROR`/`24000` before any state change, and a successful call
+/// clears the statement's prepared state. A stale handle or disconnected
+/// connection is `SQL_INVALID_HANDLE`; a sidecar rejection is mapped from the
+/// operation reply; an unexpected response is `HY000`; and a transport failure
+/// is `08S01` with the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
+unsafe fn primary_keys<E: OdbcText>(
+    statement_handle: SQLHSTMT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
+) -> SQLRETURN {
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
+
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
+
+        let raw = RawArgs::new(&filters);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<PrimaryKeysCall, E>(&raw) } {
+            Ok(filters) => filters,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
+        };
+        run_catalog::<PrimaryKeysCall>(cx, filters)
+    })
+}
+
+/// Return the primary-key columns of one ANSI table.
+///
+/// The three name pointers are `SQLCHAR *` and `NameLength1..3` count bytes in
+/// the active code page. All three are literal value arguments, not search
+/// patterns; `TableName` is required. See [`primary_keys`] for the shared
+/// behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLPrimaryKeys(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            primary_keys::<Ansi>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the primary-key columns of one wide table.
+///
+/// The three name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..3`
+/// count `SQLWCHAR` units, not bytes. All three are literal value arguments,
+/// not search patterns; `TableName` is required. See [`primary_keys`] for the
+/// shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLPrimaryKeysW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            primary_keys::<Wide>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the statistics and indexes of one table.
+///
+/// Shared by `SQLStatistics` (ANSI) and `SQLStatisticsW`: `wide` selects the
+/// `SQLWCHAR`-unit reader, while the rest of the behavior is identical.
+///
+/// This is sidecar-backed: the host forwards the filters verbatim in a
+/// `get_statistics` request and installs the returned `Result`/first `Page`
+/// like a query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
+/// `SQLDescribeCol`/`SQLColAttribute` read it as usual. `CatalogName` and
+/// `SchemaName` are literal values whose null pointer is unconstrained;
+/// `TableName` is required, so a null pointer is `SQL_ERROR`/`HY009`. A
+/// non-null filter carries its text (including a zero-length string), and a
+/// negative length other than `SQL_NTS` is `SQL_ERROR`/`HY090`. An open cursor
+/// is `SQL_ERROR`/`24000` before any state change, and a successful call
+/// clears the statement's prepared state. A stale handle or disconnected
+/// connection is `SQL_INVALID_HANDLE`; a sidecar rejection is mapped from the
+/// operation reply; an unexpected response is `HY000`; and a transport failure
+/// is `08S01` with the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
+unsafe fn statistics<E: OdbcText>(
+    statement_handle: SQLHSTMT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
+    unique: SQLUSMALLINT,
+    reserved: SQLUSMALLINT,
+) -> SQLRETURN {
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
+
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
+
+        let raw = RawArgs::new(&filters).with_statistics(unique, reserved);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<StatisticsCall, E>(&raw) } {
+            Ok(filters) => filters,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
+        };
+        run_catalog::<StatisticsCall>(cx, filters)
+    })
+}
+
+/// Return the statistics and indexes of one ANSI table.
+///
+/// The three name pointers are `SQLCHAR *` and `NameLength1..3` count bytes in
+/// the active code page. All three are literal value arguments, not search
+/// patterns; `TableName` is required. `Unique` is `SQL_INDEX_UNIQUE` or
+/// `SQL_INDEX_ALL` and `Reserved` is `SQL_QUICK` or `SQL_ENSURE`. See
+/// [`statistics`] for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLStatistics(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+    unique: SQLUSMALLINT,
+    reserved: SQLUSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            statistics::<Ansi>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                ],
+                unique,
+                reserved,
+            )
+        }
+    })
+}
+
+/// Return the statistics and indexes of one wide table.
+///
+/// The three name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..3`
+/// count `SQLWCHAR` units, not bytes. All three are literal value arguments,
+/// not search patterns; `TableName` is required. `Unique` is
+/// `SQL_INDEX_UNIQUE` or `SQL_INDEX_ALL` and `Reserved` is `SQL_QUICK` or
+/// `SQL_ENSURE`. See [`statistics`] for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLStatisticsW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    unique: SQLUSMALLINT,
+    reserved: SQLUSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            statistics::<Wide>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                ],
+                unique,
+                reserved,
+            )
+        }
+    })
+}
+
+/// Return the special columns of one table.
+///
+/// Shared by `SQLSpecialColumns` (ANSI) and `SQLSpecialColumnsW`: `wide`
+/// selects the `SQLWCHAR`-unit reader, while the rest of the behavior is
+/// identical.
+///
+/// This is sidecar-backed: the host forwards `IdentifierType`, the three
+/// literal name filters, `Scope`, and `Nullable` in a `get_special_columns`
+/// request and installs the returned `Result`/first `Page` like a query
+/// execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/`SQLDescribeCol`/
+/// `SQLColAttribute` read it as usual. `CatalogName` and `SchemaName` are
+/// literal values whose null pointer is unconstrained; `TableName` is required,
+/// so a null pointer is `SQL_ERROR`/`HY009`. A non-null filter carries its text
+/// (including a zero-length string), and a negative length other than `SQL_NTS`
+/// is `SQL_ERROR`/`HY090`. An open cursor is `SQL_ERROR`/`24000` before any
+/// state change. `IdentifierType` must be `SQL_BEST_ROWID` or `SQL_ROWVER`;
+/// any other value is `SQL_ERROR`/`HY097` before the request. `Scope` and
+/// `Nullable` are forwarded verbatim. A successful call clears the statement's
+/// prepared state. A stale handle or disconnected connection is
+/// `SQL_INVALID_HANDLE`; a sidecar rejection is mapped from the operation
+/// reply; an unexpected response is `HY000`; and a transport failure is
+/// `08S01` with the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length, or
+/// NUL-terminated when its length is `SQL_NTS`.
+unsafe fn special_columns<E: OdbcText>(
+    statement_handle: SQLHSTMT,
+    identifier_type: SQLSMALLINT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
+    scope: SQLSMALLINT,
+    nullable: SQLSMALLINT,
+) -> SQLRETURN {
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
+
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
+
+        let raw = RawArgs::new(&filters).with_special_columns(identifier_type, scope, nullable);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<SpecialColumnsCall, E>(&raw) } {
+            Ok(filters) => filters,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
+        };
+        run_catalog::<SpecialColumnsCall>(cx, filters)
+    })
+}
+
+/// Return the special columns of one ANSI table.
+///
+/// The three name pointers are `SQLCHAR *` and `NameLength1..3` count bytes in
+/// the active code page. `IdentifierType` is `SQL_BEST_ROWID` or `SQL_ROWVER`,
+/// and `Scope`/`Nullable` carry their reference values. All three names are
+/// literal value arguments, not search patterns; `TableName` is required. See
+/// [`special_columns`] for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLSpecialColumns(
+    statement_handle: SQLHSTMT,
+    identifier_type: SQLSMALLINT,
+    catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+    scope: SQLSMALLINT,
+    nullable: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            special_columns::<Ansi>(
+                statement_handle,
+                identifier_type,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                ],
+                scope,
+                nullable,
+            )
+        }
+    })
+}
+
+/// Return the special columns of one wide table.
+///
+/// The three name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..3`
+/// count `SQLWCHAR` units, not bytes. `IdentifierType` is `SQL_BEST_ROWID` or
+/// `SQL_ROWVER`, and `Scope`/`Nullable` carry their reference values. All three
+/// names are literal value arguments, not search patterns; `TableName` is
+/// required. See [`special_columns`] for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLSpecialColumnsW(
+    statement_handle: SQLHSTMT,
+    identifier_type: SQLSMALLINT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    scope: SQLSMALLINT,
+    nullable: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            special_columns::<Wide>(
+                statement_handle,
+                identifier_type,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                ],
+                scope,
+                nullable,
+            )
+        }
+    })
+}
+
+/// Return the foreign keys that relate the primary-key and foreign-key tables.
+///
+/// Shared by `SQLForeignKeys` (ANSI) and `SQLForeignKeysW`: `wide` selects the
+/// `SQLWCHAR`-unit reader, while the rest of the behavior is identical.
+///
+/// This is sidecar-backed: the host forwards the six filters verbatim in a
+/// `get_foreign_keys` request and installs the returned `Result`/first `Page`
+/// like a query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
+/// `SQLDescribeCol`/`SQLColAttribute` read it as usual. All six names are
+/// literal value arguments. A null `PKTableName` or `FKTableName` selects a
+/// mode, but both null is `SQL_ERROR`/`HY009`; each non-null filter carries its
+/// text (including a zero-length string), and a negative length other than
+/// `SQL_NTS` is `SQL_ERROR`/`HY090`. An open cursor is `SQL_ERROR`/`24000`
+/// before any state change, and a successful call clears the statement's
+/// prepared state. A stale handle or disconnected connection is
+/// `SQL_INVALID_HANDLE`; a sidecar rejection is mapped from the operation
+/// reply; an unexpected response is `HY000`; and a transport failure is
+/// `08S01` with the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
+unsafe fn foreign_keys<E: OdbcText>(
+    statement_handle: SQLHSTMT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 6],
+) -> SQLRETURN {
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
+
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
+
+        let raw = RawArgs::new(&filters);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<ForeignKeysCall, E>(&raw) } {
+            Ok(filters) => filters,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
+        };
+        run_catalog::<ForeignKeysCall>(cx, filters)
+    })
+}
+
+/// Return the foreign keys that relate the two ANSI tables.
+///
+/// The six name pointers are `SQLCHAR *` and `NameLength1..6` count bytes in
+/// the active code page. All six are literal value arguments, not search
+/// patterns; at least one table name is required. See [`foreign_keys`] for the
+/// shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLForeignKeys(
+    statement_handle: SQLHSTMT,
+    pk_catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    pk_schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    pk_table_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+    fk_catalog_name: *mut SQLCHAR,
+    name_length4: SQLSMALLINT,
+    fk_schema_name: *mut SQLCHAR,
+    name_length5: SQLSMALLINT,
+    fk_table_name: *mut SQLCHAR,
+    name_length6: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            foreign_keys::<Ansi>(
+                statement_handle,
+                [
+                    (pk_catalog_name.cast(), name_length1),
+                    (pk_schema_name.cast(), name_length2),
+                    (pk_table_name.cast(), name_length3),
+                    (fk_catalog_name.cast(), name_length4),
+                    (fk_schema_name.cast(), name_length5),
+                    (fk_table_name.cast(), name_length6),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the foreign keys that relate the two wide tables.
+///
+/// The six name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..6`
+/// count `SQLWCHAR` units, not bytes. All six are literal value arguments, not
+/// search patterns; at least one table name is required. See [`foreign_keys`]
+/// for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLForeignKeysW(
+    statement_handle: SQLHSTMT,
+    pk_catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    pk_schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    pk_table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    fk_catalog_name: *mut SQLWCHAR,
+    name_length4: SQLSMALLINT,
+    fk_schema_name: *mut SQLWCHAR,
+    name_length5: SQLSMALLINT,
+    fk_table_name: *mut SQLWCHAR,
+    name_length6: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            foreign_keys::<Wide>(
+                statement_handle,
+                [
+                    (pk_catalog_name.cast(), name_length1),
+                    (pk_schema_name.cast(), name_length2),
+                    (pk_table_name.cast(), name_length3),
+                    (fk_catalog_name.cast(), name_length4),
+                    (fk_schema_name.cast(), name_length5),
+                    (fk_table_name.cast(), name_length6),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the procedures that match the three catalog filters.
+///
+/// Shared by `SQLProcedures` (ANSI) and `SQLProceduresW`: `wide` selects the
+/// `SQLWCHAR`-unit reader, while the rest of the behavior is identical.
+///
+/// This is sidecar-backed: the host forwards the filters verbatim in a
+/// `get_procedures` request and installs the returned `Result`/first `Page`
+/// like a query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
+/// `SQLDescribeCol`/`SQLColAttribute` read it as usual. `CatalogName` is a
+/// literal value and `SchemaName`/`ProcName` are string search patterns, but
+/// the host does not interpret any of them. A null filter pointer is
+/// unconstrained; a non-null filter carries its text (including a zero-length
+/// string), and a negative length other than `SQL_NTS` is `SQL_ERROR`/`HY090`.
+/// An open cursor is `SQL_ERROR`/`24000` before any state change, and a
+/// successful call clears the statement's prepared state. A stale handle or
+/// disconnected connection is `SQL_INVALID_HANDLE`; a sidecar rejection is
+/// mapped from the operation reply; an unexpected response is `HY000`; and a
+/// transport failure is `08S01` with the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
+unsafe fn procedures<E: OdbcText>(
+    statement_handle: SQLHSTMT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
+) -> SQLRETURN {
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
+
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
+
+        let raw = RawArgs::new(&filters);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<ProceduresCall, E>(&raw) } {
+            Ok(filters) => filters,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
+        };
+        run_catalog::<ProceduresCall>(cx, filters)
+    })
+}
+
+/// Return the procedures that match the three ANSI catalog filters.
+///
+/// The three name pointers are `SQLCHAR *` and `NameLength1..3` count bytes in
+/// the active code page. `CatalogName` is a literal value and
+/// `SchemaName`/`ProcName` are string search patterns; a null pointer leaves
+/// that dimension unconstrained. See [`procedures`] for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLProcedures(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    proc_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            procedures::<Ansi>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (proc_name.cast(), name_length3),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the procedures that match the three wide catalog filters.
+///
+/// The three name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..3`
+/// count `SQLWCHAR` units, not bytes. `CatalogName` is a literal value and
+/// `SchemaName`/`ProcName` are string search patterns; a null pointer leaves
+/// that dimension unconstrained and its length is ignored. See [`procedures`]
+/// for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLProceduresW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    proc_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            procedures::<Wide>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (proc_name.cast(), name_length3),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the table privileges that match the three catalog filters.
+///
+/// Shared by `SQLTablePrivileges` (ANSI) and `SQLTablePrivilegesW`: `wide`
+/// selects the `SQLWCHAR`-unit reader, while the rest of the behavior is
+/// identical.
+///
+/// This is sidecar-backed: the host forwards the filters verbatim in a
+/// `get_table_privileges` request and installs the returned `Result`/first
+/// `Page` like a query execution, so `SQLFetch`/`SQLGetData`/
+/// `SQLNumResultCols`/`SQLDescribeCol`/`SQLColAttribute` read it as usual.
+/// `CatalogName` is a literal value and `SchemaName`/`TableName` are string
+/// search patterns, but the host does not interpret any of them. A null filter
+/// pointer is unconstrained; a non-null filter carries its text (including a
+/// zero-length string), and a negative length other than `SQL_NTS` is
+/// `SQL_ERROR`/`HY090`. `SQL_ATTR_METADATA_ID` is not implemented and defaults
+/// to `SQL_FALSE`, so all three names may be null and `HY009` does not apply.
+/// An open cursor is `SQL_ERROR`/`24000` before any state change, and a
+/// successful call clears the statement's prepared state. A stale handle or
+/// disconnected connection is `SQL_INVALID_HANDLE`; a sidecar rejection is
+/// mapped from the operation reply; an unexpected response is `HY000`; and a
+/// transport failure is `08S01` with the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
+unsafe fn table_privileges<E: OdbcText>(
+    statement_handle: SQLHSTMT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
+) -> SQLRETURN {
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
+
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
+
+        let raw = RawArgs::new(&filters);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<TablePrivilegesCall, E>(&raw) } {
+            Ok(filters) => filters,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
+        };
+        run_catalog::<TablePrivilegesCall>(cx, filters)
+    })
+}
+
+/// Return the table privileges that match the three ANSI catalog filters.
+///
+/// The three name pointers are `SQLCHAR *` and `NameLength1..3` count bytes in
+/// the active code page. `CatalogName` is a literal value and
+/// `SchemaName`/`TableName` are string search patterns; a null pointer leaves
+/// that dimension unconstrained. See [`table_privileges`] for the shared
+/// behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLTablePrivileges(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            table_privileges::<Ansi>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the table privileges that match the three wide catalog filters.
+///
+/// The three name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..3`
+/// count `SQLWCHAR` units, not bytes. `CatalogName` is a literal value and
+/// `SchemaName`/`TableName` are string search patterns; a null pointer leaves
+/// that dimension unconstrained and its length is ignored. See
+/// [`table_privileges`] for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLTablePrivilegesW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            table_privileges::<Wide>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the column privileges that match the four catalog filters.
+///
+/// Shared by `SQLColumnPrivileges` (ANSI) and `SQLColumnPrivilegesW`: `wide`
+/// selects the `SQLWCHAR`-unit reader, while the rest of the behavior is
+/// identical.
+///
+/// This is sidecar-backed: the host forwards the filters verbatim in a
+/// `get_column_privileges` request and installs the returned `Result`/first
+/// `Page` like a query execution, so `SQLFetch`/`SQLGetData`/
+/// `SQLNumResultCols`/`SQLDescribeCol`/`SQLColAttribute` read it as usual.
+/// `CatalogName`, `SchemaName`, and `TableName` are literal value arguments and
+/// `ColumnName` is a string search pattern, but the host does not interpret any
+/// of them. `TableName` is required: a null pointer is `SQL_ERROR`/`HY009`. A
+/// null catalog, schema, or column pointer is unconstrained; a non-null filter
+/// carries its text (including a zero-length string), and a negative length
+/// other than `SQL_NTS` is `SQL_ERROR`/`HY090`. `SQL_ATTR_METADATA_ID` is not
+/// implemented and defaults to `SQL_FALSE`. An open cursor is
+/// `SQL_ERROR`/`24000` before any state change, and a successful call clears
+/// the statement's prepared state. A stale handle or disconnected connection is
+/// `SQL_INVALID_HANDLE`; a sidecar rejection is mapped from the operation
+/// reply; an unexpected response is `HY000`; and a transport failure is `08S01`
+/// with the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
+unsafe fn column_privileges<E: OdbcText>(
+    statement_handle: SQLHSTMT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
+) -> SQLRETURN {
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
+
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
+
+        let raw = RawArgs::new(&filters);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<ColumnPrivilegesCall, E>(&raw) } {
+            Ok(filters) => filters,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
+        };
+        run_catalog::<ColumnPrivilegesCall>(cx, filters)
+    })
+}
+
+/// Return the column privileges that match the four ANSI catalog filters.
+///
+/// The four name pointers are `SQLCHAR *` and `NameLength1..4` count bytes in
+/// the active code page. `CatalogName`, `SchemaName`, and `TableName` are
+/// literal value arguments and `TableName` is required; `ColumnName` is a
+/// string search pattern. A null catalog, schema, or column pointer leaves that
+/// dimension unconstrained. See [`column_privileges`] for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLColumnPrivileges(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+    column_name: *mut SQLCHAR,
+    name_length4: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            column_privileges::<Ansi>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                    (column_name.cast(), name_length4),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the column privileges that match the four wide catalog filters.
+///
+/// The four name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..4`
+/// count `SQLWCHAR` units, not bytes. `CatalogName`, `SchemaName`, and
+/// `TableName` are literal value arguments and `TableName` is required;
+/// `ColumnName` is a string search pattern. A null catalog, schema, or column
+/// pointer leaves that dimension unconstrained and its length is ignored. See
+/// [`column_privileges`] for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLColumnPrivilegesW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    column_name: *mut SQLWCHAR,
+    name_length4: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            column_privileges::<Wide>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                    (column_name.cast(), name_length4),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the procedure columns that match the four catalog filters.
+///
+/// Shared by `SQLProcedureColumns` (ANSI) and `SQLProcedureColumnsW`: `wide`
+/// selects the `SQLWCHAR`-unit reader, while the rest of the behavior is
+/// identical.
+///
+/// This is sidecar-backed: the host forwards the filters verbatim in a
+/// `get_procedure_columns` request and installs the returned `Result`/first
+/// `Page` like a query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
+/// `SQLDescribeCol`/`SQLColAttribute` read it as usual. `CatalogName` is a
+/// literal value and `SchemaName`/`ProcName`/`ColumnName` are string search
+/// patterns, but the host does not interpret any of them. A null filter pointer
+/// is unconstrained; a non-null filter carries its text (including a zero-length
+/// string), and a negative length other than `SQL_NTS` is `SQL_ERROR`/`HY090`.
+/// `SQL_ATTR_METADATA_ID` is not implemented and defaults to `SQL_FALSE`, so all
+/// four names may be null and `HY009` does not apply. An open cursor is
+/// `SQL_ERROR`/`24000` before any state change, and a successful call clears the
+/// statement's prepared state. A stale handle or disconnected connection is
+/// `SQL_INVALID_HANDLE`; a sidecar rejection is mapped from the operation reply;
+/// an unexpected response is `HY000`; and a transport failure is `08S01` with
+/// the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
+unsafe fn procedure_columns<E: OdbcText>(
+    statement_handle: SQLHSTMT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
+) -> SQLRETURN {
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
+
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
+
+        let raw = RawArgs::new(&filters);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<ProcedureColumnsCall, E>(&raw) } {
+            Ok(filters) => filters,
+            Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
+        };
+        run_catalog::<ProcedureColumnsCall>(cx, filters)
+    })
+}
+
+/// Return the procedure columns that match the four ANSI catalog filters.
+///
+/// The four name pointers are `SQLCHAR *` and `NameLength1..4` count bytes in
+/// the active code page. `CatalogName` is a literal value and
+/// `SchemaName`/`ProcName`/`ColumnName` are string search patterns; a null
+/// pointer leaves that dimension unconstrained. See [`procedure_columns`] for
+/// the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLProcedureColumns(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    proc_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+    column_name: *mut SQLCHAR,
+    name_length4: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            procedure_columns::<Ansi>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (proc_name.cast(), name_length3),
+                    (column_name.cast(), name_length4),
+                ],
+            )
+        }
+    })
+}
+
+/// Return the procedure columns that match the four wide catalog filters.
+///
+/// The four name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..4`
+/// count `SQLWCHAR` units, not bytes. `CatalogName` is a literal value and
+/// `SchemaName`/`ProcName`/`ColumnName` are string search patterns; a null
+/// pointer leaves that dimension unconstrained and its length is ignored. See
+/// [`procedure_columns`] for the shared behavior.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLProcedureColumnsW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    proc_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    column_name: *mut SQLWCHAR,
+    name_length4: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            procedure_columns::<Wide>(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (proc_name.cast(), name_length3),
+                    (column_name.cast(), name_length4),
+                ],
+            )
+        }
+    })
+}

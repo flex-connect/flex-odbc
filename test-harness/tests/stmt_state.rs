@@ -1625,43 +1625,50 @@ fn state_lock_is_not_held_across_io() {
         .map(|sig| sig.name.clone())
         .collect();
 
-    let ffi_path = root.join("sdk/src/odbc/ffi/statement.rs");
-    match read_non_test_stripped(&ffi_path) {
-        Ok(source) => {
-            let tokens = token_strings(&tokenize_with_offsets(&source));
-            for method in ["lock_result", "with_cursor"] {
-                if has_method_call(&tokens, method) {
-                    failures.push(format!(
-                        "sdk/src/odbc/ffi/statement.rs must not call `{method}`"
-                    ));
-                }
-            }
-            if !take_methods
-                .iter()
-                .any(|method| has_method_call(&tokens, method))
-            {
-                failures.push(
-                    "sdk/src/odbc/ffi/statement.rs must call a Statement take accessor returning ResultSet or StmtState"
-                        .to_string(),
-                );
-            }
-            if !restore_methods
-                .iter()
-                .any(|method| has_method_call(&tokens, method))
-            {
-                failures.push(
-                    "sdk/src/odbc/ffi/statement.rs must call a Statement restore accessor taking ResultSet or StmtState"
-                        .to_string(),
-                );
-            }
-        }
-        Err(error) => failures.push(error),
+    let statement_dir = root.join("sdk/src/odbc/ffi/statement");
+    let mut statement_files = Vec::new();
+    if let Err(error) = collect_rs_files_recursive(&statement_dir, &mut statement_files) {
+        failures.push(error);
     }
-    failures.extend(check_no_guard_across_ipc(
-        &ffi_path,
-        &guard_methods,
-        &closure_methods,
-    ));
+    let mut statement_tokens = Vec::new();
+    for path in &statement_files {
+        match read_non_test_stripped(path) {
+            Ok(source) => {
+                statement_tokens.extend(token_strings(&tokenize_with_offsets(&source)));
+            }
+            Err(error) => failures.push(error),
+        }
+        failures.extend(check_no_guard_across_ipc(
+            path,
+            &guard_methods,
+            &closure_methods,
+        ));
+    }
+    for method in ["lock_result", "with_cursor"] {
+        if has_method_call(&statement_tokens, method) {
+            failures.push(format!(
+                "sdk/src/odbc/ffi/statement/ must not call `{method}`"
+            ));
+        }
+    }
+    if !take_methods
+        .iter()
+        .any(|method| has_method_call(&statement_tokens, method))
+    {
+        failures.push(
+            "sdk/src/odbc/ffi/statement/ must call a Statement take accessor returning ResultSet or StmtState"
+                .to_string(),
+        );
+    }
+    if !restore_methods
+        .iter()
+        .any(|method| has_method_call(&statement_tokens, method))
+    {
+        failures.push(
+            "sdk/src/odbc/ffi/statement/ must call a Statement restore accessor taking ResultSet or StmtState"
+                .to_string(),
+        );
+    }
 
     assert!(
         failures.is_empty(),
