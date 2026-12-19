@@ -129,11 +129,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: a follow-up extends the gate matrix to the remaining entrypoints (fixture + cod…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-need-data-hy010-gate-covers-the-nine-lis`
 
-### DEF-2026-12-16-a-deferred-teardown-notice-s-failed-writ — A deferred teardown notice's failed wri… — open
-- Function: cross-cutting
-- Needed: if a stronger guarantee is wanted, add a one-shot flush at slot release that re…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-a-deferred-teardown-notice-s-failed-writ`
-
 ### DEF-2026-12-15-claude-rules-odbc-behavior-md-rowset-siz — `.claude/rules/odbc-behavior.md` rowset… — open
 - Function: docs
 - Needed: apply in the main session, the only actor allowed to write `.claude/`; a queue …
