@@ -7,7 +7,6 @@
 //! the timed row, and rows 1-3 exist for the fixture sanity checks.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use flex_odbc::odbc;
@@ -107,7 +106,7 @@ pub struct TimestampStruct {
 /// The local fixture: one environment, one connected connection, and the
 /// pristine page clones.
 pub struct Fixture {
-    dbc_id: usize,
+    dbc_id: handles::DbcId,
     dbc: SQLHDBC,
     result: ResultMeta,
     page: Page,
@@ -117,14 +116,15 @@ impl Fixture {
     /// Allocate the environment and a connected connection without a sidecar.
     pub fn new() -> Self {
         let env_id = handles::alloc_env();
-        let dbc_id = handles::alloc_dbc(env_id, 0).expect("a connection handle");
+        let dbc_id =
+            handles::alloc_dbc(env_id, handles::WireConnId::new(0)).expect("a connection handle");
         let dbc = handles::get_dbc(dbc_id).expect("the connection object");
-        dbc.connected.store(true, Ordering::Release);
-        dbc.ever_connected.store(true, Ordering::Release);
+        dbc.mark_connected();
+        dbc.mark_ever_connected();
         let (result, page) = crate::page::build();
         Self {
             dbc_id,
-            dbc: handles::to_handle(dbc_id),
+            dbc: handles::to_handle(dbc_id.get()),
             result,
             page,
         }
@@ -148,7 +148,7 @@ impl Fixture {
     /// Allocate a statement and install the prepared result.
     pub fn new_statement(&self) -> SQLHSTMT {
         let id = handles::alloc_stmt(self.dbc_id).expect("a statement handle");
-        let handle = handles::to_handle(id);
+        let handle = handles::to_handle(id.get());
         let statement = handles::get_stmt(id).expect("the statement object");
         assert_eq!(
             statement.install_catalog_result(self.result.clone(), self.page.clone(), false),
@@ -176,11 +176,8 @@ impl Fixture {
     /// own result.
     pub fn clear_cursor(&self, handle: SQLHSTMT) {
         let id = handles::from_handle(handle).expect("a statement token");
-        let statement = handles::get_stmt(id).expect("the statement object");
-        *statement
-            .result
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        let statement = handles::get_stmt(handles::StmtId::from(id)).expect("the statement object");
+        statement.with_cursor(|result| *result = None);
     }
 
     /// Run every phase in report order and collect the raw samples.
@@ -647,7 +644,7 @@ struct PhaseStmt {
 impl PhaseStmt {
     fn new(fixture: &Fixture) -> Self {
         let id = handles::alloc_stmt(fixture.dbc_id).expect("a statement handle");
-        let handle = handles::to_handle(id);
+        let handle = handles::to_handle(id.get());
         let statement = handles::get_stmt(id).expect("the statement object");
         assert_eq!(
             statement.install_catalog_result(fixture.result.clone(), fixture.page.clone(), false),
@@ -670,11 +667,7 @@ impl PhaseStmt {
     }
 
     fn clear_cursor(&self) {
-        *self
-            .statement
-            .result
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        self.statement.with_cursor(|result| *result = None);
     }
 }
 

@@ -1,7 +1,5 @@
 //! Connection entrypoints and their shared helpers.
 
-use std::sync::atomic::Ordering;
-
 use flex_odbc_proto::{
     AttributeScope, DisconnectRequest, GetAttributeRequest, SetAttributeRequest,
     attribute_response, request, set_attribute_request,
@@ -44,22 +42,22 @@ pub unsafe extern "system" fn SQLConnect(
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(dbc_id) else {
+        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
             return SQL_INVALID_HANDLE;
         };
         let Some(_window) = dbc.begin_connect() else {
-            dbc.diags.clear();
-            dbc.diags.set("HY010", 0, "Function sequence error");
+            dbc.diags().clear();
+            dbc.diags().set("HY010", 0, "Function sequence error");
             return SQL_ERROR;
         };
-        dbc.diags.clear();
+        dbc.diags().clear();
 
         let read = |ptr: *mut SQLCHAR, length: SQLSMALLINT, what: &str| -> Option<String> {
             // SAFETY: the caller guarantees the pointer/length pair is valid.
             match unsafe { read_string(ptr, i32::from(length)) } {
                 Ok(value) => Some(value),
                 Err(error) => {
-                    dbc.diags.set(
+                    dbc.diags().set(
                         "HY090",
                         0,
                         format!("Invalid {what} length or buffer: {error}"),
@@ -84,7 +82,7 @@ pub unsafe extern "system" fn SQLConnect(
         }
 
         if server.trim().is_empty() {
-            dbc.diags.set("IM002", 0, "The data source name is empty");
+            dbc.diags().set("IM002", 0, "The data source name is empty");
             return SQL_ERROR;
         }
 
@@ -124,22 +122,22 @@ pub unsafe extern "system" fn SQLConnectW(
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(dbc_id) else {
+        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
             return SQL_INVALID_HANDLE;
         };
         let Some(_window) = dbc.begin_connect() else {
-            dbc.diags.clear();
-            dbc.diags.set("HY010", 0, "Function sequence error");
+            dbc.diags().clear();
+            dbc.diags().set("HY010", 0, "Function sequence error");
             return SQL_ERROR;
         };
-        dbc.diags.clear();
+        dbc.diags().clear();
 
         let read = |ptr: *mut SQLWCHAR, length: SQLSMALLINT, what: &str| -> Option<String> {
             // SAFETY: the caller guarantees the pointer/length pair is valid.
             match unsafe { read_wide_string(ptr, i32::from(length)) } {
                 Ok(value) => Some(value),
                 Err(error) => {
-                    dbc.diags.set(
+                    dbc.diags().set(
                         "HY090",
                         0,
                         format!("Invalid {what} length or buffer: {error}"),
@@ -164,7 +162,7 @@ pub unsafe extern "system" fn SQLConnectW(
         }
 
         if server.trim().is_empty() {
-            dbc.diags.set("IM002", 0, "The data source name is empty");
+            dbc.diags().set("IM002", 0, "The data source name is empty");
             return SQL_ERROR;
         }
 
@@ -199,22 +197,23 @@ pub unsafe extern "system" fn SQLDriverConnect(
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(dbc_id) else {
+        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
             return SQL_INVALID_HANDLE;
         };
         let Some(_window) = dbc.begin_connect() else {
-            dbc.diags.clear();
-            dbc.diags.set("HY010", 0, "Function sequence error");
+            dbc.diags().clear();
+            dbc.diags().set("HY010", 0, "Function sequence error");
             return SQL_ERROR;
         };
-        dbc.diags.clear();
+        dbc.diags().clear();
 
         if !driver_completion_is_valid(driver_completion) {
-            dbc.diags.set("HY110", 0, "Invalid driver completion value");
+            dbc.diags()
+                .set("HY110", 0, "Invalid driver completion value");
             return SQL_ERROR;
         }
         if driver_completion != SQL_DRIVER_NOPROMPT && window_handle.is_null() {
-            dbc.diags.set(
+            dbc.diags().set(
                 "IM008",
                 0,
                 "Dialog failed: a prompting mode requires a window handle",
@@ -227,7 +226,7 @@ pub unsafe extern "system" fn SQLDriverConnect(
             match unsafe { read_string(in_connection_string, i32::from(string_length_1)) } {
                 Ok(value) => value,
                 Err(error) => {
-                    dbc.diags.set(
+                    dbc.diags().set(
                         "HY090",
                         0,
                         format!("Invalid connection string length or buffer: {error}"),
@@ -268,7 +267,7 @@ pub unsafe extern "system" fn SQLDriverConnect(
             )
         };
         if write_return == SQL_SUCCESS_WITH_INFO {
-            dbc.diags.push("01004", 0, "String data, right truncated");
+            dbc.diags().push("01004", 0, "String data, right truncated");
             return SQL_SUCCESS_WITH_INFO;
         }
         if write_return == SQL_ERROR {
@@ -300,22 +299,23 @@ pub unsafe extern "system" fn SQLDriverConnectW(
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(dbc_id) else {
+        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
             return SQL_INVALID_HANDLE;
         };
         let Some(_window) = dbc.begin_connect() else {
-            dbc.diags.clear();
-            dbc.diags.set("HY010", 0, "Function sequence error");
+            dbc.diags().clear();
+            dbc.diags().set("HY010", 0, "Function sequence error");
             return SQL_ERROR;
         };
-        dbc.diags.clear();
+        dbc.diags().clear();
 
         if !driver_completion_is_valid(driver_completion) {
-            dbc.diags.set("HY110", 0, "Invalid driver completion value");
+            dbc.diags()
+                .set("HY110", 0, "Invalid driver completion value");
             return SQL_ERROR;
         }
         if driver_completion != SQL_DRIVER_NOPROMPT && window_handle.is_null() {
-            dbc.diags.set(
+            dbc.diags().set(
                 "IM008",
                 0,
                 "Dialog failed: a prompting mode requires a window handle",
@@ -328,7 +328,7 @@ pub unsafe extern "system" fn SQLDriverConnectW(
             match unsafe { read_wide_string(in_connection_string, i32::from(string_length_1)) } {
                 Ok(value) => value,
                 Err(error) => {
-                    dbc.diags.set(
+                    dbc.diags().set(
                         "HY090",
                         0,
                         format!("Invalid connection string length or buffer: {error}"),
@@ -369,7 +369,7 @@ pub unsafe extern "system" fn SQLDriverConnectW(
             )
         };
         if write_return == SQL_SUCCESS_WITH_INFO {
-            dbc.diags.push("01004", 0, "String data, right truncated");
+            dbc.diags().push("01004", 0, "String data, right truncated");
             return SQL_SUCCESS_WITH_INFO;
         }
         if write_return == SQL_ERROR {
@@ -466,22 +466,22 @@ unsafe fn get_info(
     let Some(dbc_id) = handles::from_handle(connection_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(dbc_id) else {
+    let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    dbc.diags.clear();
+    dbc.diags().clear();
 
     // Host-owned values are available on an allocated-but-unconnected DBC:
     // the Windows DM probes SQL_DRIVER_ODBC_VER before connect to classify the
     // driver as ODBC 3.x. After a successful connect and a later disconnect,
     // the reference's 08003 applies again, except for SQL_ODBC_VER, which the
     // reference exempts from the open-connection rule in every state.
-    let connected = dbc.connected.load(Ordering::Acquire);
+    let connected = dbc.is_connected();
     let host_owned = info::is_host_owned(info_type);
-    let never_connected = !dbc.ever_connected.load(Ordering::Acquire);
+    let never_connected = !dbc.has_ever_connected();
     let available = connected || (host_owned && (never_connected || info_type == SQL_ODBC_VER));
     if !available {
-        dbc.diags.set("08003", 0, "Connection not open");
+        dbc.diags().set("08003", 0, "Connection not open");
         return SQL_ERROR;
     }
 
@@ -492,7 +492,8 @@ unsafe fn get_info(
             // for a null `InfoValuePtr`. The wide form additionally requires
             // an even byte length for its UTF-16LE buffer.
             if !info_value.is_null() && (buffer_length < 0 || (wide && buffer_length % 2 != 0)) {
-                dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                dbc.diags()
+                    .set("HY090", 0, "Invalid string or buffer length");
                 return SQL_ERROR;
             }
             let effective_length = if info_value.is_null() {
@@ -521,7 +522,7 @@ unsafe fn get_info(
                 }
             };
             if return_code == SQL_SUCCESS_WITH_INFO {
-                dbc.diags.push("01004", 0, "String data, right truncated");
+                dbc.diags().push("01004", 0, "String data, right truncated");
             }
             return_code
         }
@@ -532,12 +533,12 @@ unsafe fn get_info(
             unsafe { write_number(info_value, &value, string_length) }
         }
         Err(InfoError::Unsupported) => {
-            dbc.diags
+            dbc.diags()
                 .set("HYC00", 0, "Optional feature not implemented");
             SQL_ERROR
         }
         Err(InfoError::Reserved) => {
-            dbc.diags.set(
+            dbc.diags().set(
                 "HY096",
                 0,
                 "Information type out of range for the supported ODBC version",
@@ -545,7 +546,7 @@ unsafe fn get_info(
             SQL_ERROR
         }
         Err(InfoError::NoEnvironment) => {
-            dbc.diags
+            dbc.diags()
                 .set("08001", 0, "The environment is not available");
             SQL_ERROR
         }
@@ -560,7 +561,7 @@ unsafe fn get_info(
             } else {
                 &message
             };
-            dbc.diags.set_reply(
+            dbc.diags().set_reply(
                 &diagnostics,
                 crate::odbc::diag::DiagRecord::new(state, 0, message),
                 SQL_ERROR,
@@ -568,7 +569,7 @@ unsafe fn get_info(
             SQL_ERROR
         }
         Err(InfoError::Malformed) => {
-            dbc.diags.set(
+            dbc.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned a malformed information response",
@@ -583,9 +584,9 @@ unsafe fn get_info(
             } else {
                 "08S01"
             };
-            dbc.diags
+            dbc.diags()
                 .set(state, 0, format!("Sidecar communication failed: {error}"));
-            if let Some(env) = handles::get_env(dbc.env)
+            if let Some(env) = handles::get_env(dbc.env())
                 && !error.transport_applied_fate()
             {
                 env.shutdown();
@@ -643,16 +644,16 @@ pub unsafe extern "system" fn SQLGetFunctions(
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(dbc_id) else {
+        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        dbc.diags.clear();
+        dbc.diags().clear();
 
         // The reference reports a sequence error before the connection is
         // opened; the host enforces it for direct-FFI callers, which the
         // Driver Manager screens in the capture.
-        if !dbc.connected.load(Ordering::Acquire) {
-            dbc.diags.set("HY010", 0, "Function sequence error");
+        if !dbc.is_connected() {
+            dbc.diags().set("HY010", 0, "Function sequence error");
             return SQL_ERROR;
         }
 
@@ -691,7 +692,7 @@ pub unsafe extern "system" fn SQLGetFunctions(
                 SQL_SUCCESS
             }
             _ => {
-                dbc.diags.set("HY095", 0, "Function type out of range");
+                dbc.diags().set("HY095", 0, "Function type out of range");
                 SQL_ERROR
             }
         }
@@ -704,18 +705,18 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(dbc_id) else {
+        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        dbc.diags.clear();
+        dbc.diags().clear();
 
-        if !dbc.connected.load(Ordering::Acquire) {
-            dbc.diags.set("08003", 0, "Connection not open");
+        if !dbc.is_connected() {
+            dbc.diags().set("08003", 0, "Connection not open");
             return SQL_ERROR;
         }
 
-        let Some(env) = handles::get_env(dbc.env) else {
-            dbc.diags
+        let Some(env) = handles::get_env(dbc.env()) else {
+            dbc.diags()
                 .set("08001", 0, "The environment is not available");
             return SQL_ERROR;
         };
@@ -723,19 +724,19 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
         // Tear the connection down locally; the sidecar notice is
         // notification-only and never decides the host state.
         let teardown = || {
-            if dbc.connected.swap(false, Ordering::AcqRel) {
+            if dbc.take_connected() {
                 env.connection_disconnected();
             }
             dbc.clear_refresh_context();
             dbc.clear_dbms_cache();
-            handles::free_statements(dbc_id);
-            handles::free_descriptors(dbc_id);
+            handles::free_statements(handles::DbcId::from(dbc_id));
+            handles::free_descriptors(handles::DbcId::from(dbc_id));
         };
 
         match env.notify(
             &dbc,
             |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
-            dbc.attributes.connection_timeout(),
+            dbc.attributes().connection_timeout(),
         ) {
             NotifyOutcome::Sent | NotifyOutcome::Deferred => {
                 teardown();
@@ -745,7 +746,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                 // The reference's HYT01 row: the connection is still active.
                 // Keep the DBC connected and its children for a retry.
                 handle_request_failure(
-                    &dbc.diags,
+                    dbc.diags(),
                     &env,
                     &error,
                     "HYT01",
@@ -761,7 +762,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                     env.shutdown();
                 }
                 teardown();
-                dbc.diags.set(
+                dbc.diags().set(
                     "01002",
                     0,
                     format!("An error occurred during the disconnect, but the disconnect succeeded: {error}"),
@@ -847,10 +848,11 @@ fn driver_completion_is_valid(driver_completion: SQLUSMALLINT) -> bool {
 
 /// Whether any live statement on the connection has an open cursor.
 fn has_pending_result_set(dbc: &Connection) -> bool {
-    let statements: Vec<usize> = handles::lock(&dbc.statements).iter().copied().collect();
-    statements
-        .into_iter()
-        .any(|id| handles::get_stmt(id).is_some_and(|stmt| handles::lock(&stmt.result).is_some()))
+    let statements: Vec<usize> = handles::lock(dbc.statements()).iter().copied().collect();
+    statements.into_iter().any(|id| {
+        handles::get_stmt(handles::StmtId::from(id))
+            .is_some_and(|stmt| stmt.lock_result().is_some())
+    })
 }
 
 /// `SQLSetConnectAttr`: forward one connection attribute to the sidecar.
@@ -934,22 +936,22 @@ unsafe fn set_connect_attr(
     let Some(dbc_id) = handles::from_handle(connection_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(dbc_id) else {
+    let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    dbc.diags.clear();
+    dbc.diags().clear();
 
     // The reference forbids changing the catalog while a result set is
     // pending (`24000`), and packet size is a pre-connect attribute
     // (`HY011` once connected). Both run before the value check and send no
     // frame.
     if attribute == SQL_ATTR_CURRENT_CATALOG && has_pending_result_set(&dbc) {
-        dbc.diags
+        dbc.diags()
             .set("24000", 0, "Invalid cursor state: a result set is pending");
         return SQL_ERROR;
     }
-    if attribute == SQL_ATTR_PACKET_SIZE && dbc.connected.load(Ordering::Acquire) {
-        dbc.diags.set(
+    if attribute == SQL_ATTR_PACKET_SIZE && dbc.is_connected() {
+        dbc.diags().set(
             "HY011",
             0,
             "Attribute cannot be set now: the connection is open",
@@ -958,7 +960,7 @@ unsafe fn set_connect_attr(
     }
     // `SQL_ATTR_CONNECTION_DEAD` is read-only and answered by the host.
     if attribute == SQL_ATTR_CONNECTION_DEAD {
-        dbc.diags.set(
+        dbc.diags().set(
             "HY092",
             0,
             "Invalid attribute/option identifier: the attribute is read-only",
@@ -972,13 +974,15 @@ unsafe fn set_connect_attr(
         } else {
             let read = if wide {
                 if string_length < 0 && string_length != SQL_NTS as SQLINTEGER {
-                    dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                    dbc.diags()
+                        .set("HY090", 0, "Invalid string or buffer length");
                     return SQL_ERROR;
                 }
                 if string_length >= 0 && string_length % 2 != 0 {
                     // Reference gap: an odd byte count is not a whole UTF-16
                     // unit.
-                    dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                    dbc.diags()
+                        .set("HY090", 0, "Invalid string or buffer length");
                     return SQL_ERROR;
                 }
                 let units = if string_length == SQL_NTS as SQLINTEGER {
@@ -995,7 +999,7 @@ unsafe fn set_connect_attr(
             match read {
                 Ok(text) => set_attribute_request::Value::Text(text),
                 Err(error) => {
-                    dbc.diags.set(
+                    dbc.diags().set(
                         "HY090",
                         0,
                         format!("Invalid current catalog value: {error}"),
@@ -1008,13 +1012,13 @@ unsafe fn set_connect_attr(
         set_attribute_request::Value::Integer(value_pointer as usize as u64)
     };
 
-    let Some(env) = handles::get_env(dbc.env) else {
-        dbc.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        dbc.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
     match request_attribute(
-        &dbc.diags,
+        dbc.diags(),
         &env,
         &dbc,
         |connection_id| {
@@ -1026,13 +1030,13 @@ unsafe fn set_connect_attr(
                 value: Some(value),
             })
         },
-        dbc.attributes.connection_timeout(),
+        dbc.attributes().connection_timeout(),
     ) {
         Ok(reply) => {
-            let return_code = handle_attribute_reply(&dbc.diags, &reply);
+            let return_code = handle_attribute_reply(dbc.diags(), &reply);
             if matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
                 // Only a successful forwarded set changes the deadline mirror.
-                dbc.attributes
+                dbc.attributes()
                     .record_timeout(attribute, value_pointer as isize);
             }
             return_code
@@ -1122,25 +1126,25 @@ unsafe fn get_connect_attr(
     let Some(dbc_id) = handles::from_handle(connection_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(dbc_id) else {
+    let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    dbc.diags.clear();
+    dbc.diags().clear();
 
     let value = if attribute == SQL_ATTR_CONNECTION_DEAD {
-        AttributeValue::Integer(if dbc.connected.load(Ordering::Acquire) {
+        AttributeValue::Integer(if dbc.is_connected() {
             SQL_CD_FALSE
         } else {
             SQL_CD_TRUE
         })
     } else {
-        let Some(env) = handles::get_env(dbc.env) else {
-            dbc.diags
+        let Some(env) = handles::get_env(dbc.env()) else {
+            dbc.diags()
                 .set("08001", 0, "The environment is not available");
             return SQL_ERROR;
         };
         let reply = match request_attribute(
-            &dbc.diags,
+            dbc.diags(),
             &env,
             &dbc,
             |connection_id| {
@@ -1151,25 +1155,25 @@ unsafe fn get_connect_attr(
                     attribute,
                 })
             },
-            dbc.attributes.connection_timeout(),
+            dbc.attributes().connection_timeout(),
         ) {
             Ok(reply) => reply,
             Err(code) => return code,
         };
-        match handle_attribute_reply(&dbc.diags, &reply) {
+        match handle_attribute_reply(dbc.diags(), &reply) {
             SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
                 Some(attribute_response::Value::Integer(value)) => {
                     AttributeValue::Integer(value as isize)
                 }
                 Some(attribute_response::Value::Text(text)) => AttributeValue::Text(text),
                 Some(attribute_response::Value::Null(_)) | None => {
-                    dbc.diags
+                    dbc.diags()
                         .set("HY000", 0, "The sidecar returned no attribute value");
                     return SQL_ERROR;
                 }
             },
             SQL_NO_DATA => {
-                dbc.diags.record_return(SQL_NO_DATA);
+                dbc.diags().record_return(SQL_NO_DATA);
                 return SQL_NO_DATA;
             }
             code => return code,
@@ -1178,7 +1182,7 @@ unsafe fn get_connect_attr(
     // SAFETY: forwarded from the caller.
     unsafe {
         write_attribute_output(
-            &dbc.diags,
+            dbc.diags(),
             attribute,
             value,
             value_pointer,
@@ -1218,26 +1222,28 @@ pub unsafe extern "system" fn SQLNativeSql(
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(dbc_id) else {
+        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        dbc.diags.clear();
+        dbc.diags().clear();
 
-        if !dbc.connected.load(Ordering::Acquire) {
-            dbc.diags.set("08003", 0, "Connection not open");
+        if !dbc.is_connected() {
+            dbc.diags().set("08003", 0, "Connection not open");
             return SQL_ERROR;
         }
 
         if in_statement_text.is_null() {
-            dbc.diags.set("HY009", 0, "Invalid use of null pointer");
+            dbc.diags().set("HY009", 0, "Invalid use of null pointer");
             return SQL_ERROR;
         }
         if text_length_1 < 0 && text_length_1 != SQL_NTS as SQLINTEGER {
-            dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+            dbc.diags()
+                .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
         if !out_statement_text.is_null() && buffer_length < 0 {
-            dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+            dbc.diags()
+                .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
 
@@ -1246,7 +1252,8 @@ pub unsafe extern "system" fn SQLNativeSql(
         let text = match unsafe { read_bytes(in_statement_text, text_length_1) } {
             Ok(bytes) => bytes,
             Err(_) => {
-                dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                dbc.diags()
+                    .set("HY090", 0, "Invalid string or buffer length");
                 return SQL_ERROR;
             }
         };
@@ -1256,7 +1263,7 @@ pub unsafe extern "system" fn SQLNativeSql(
         let text = match mappings::normalize_ansi(&text) {
             Some(text) => text,
             None => {
-                dbc.diags
+                dbc.diags()
                     .set("22018", 0, "Invalid character value for cast specification");
                 return SQL_ERROR;
             }
@@ -1287,7 +1294,7 @@ pub unsafe extern "system" fn SQLNativeSql(
         }
 
         if full_length >= buffer_length {
-            dbc.diags
+            dbc.diags()
                 .set_warning("01004", 0, "String data, right truncated");
             SQL_SUCCESS_WITH_INFO
         } else {
@@ -1327,26 +1334,28 @@ pub unsafe extern "system" fn SQLNativeSqlW(
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(dbc_id) else {
+        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        dbc.diags.clear();
+        dbc.diags().clear();
 
-        if !dbc.connected.load(Ordering::Acquire) {
-            dbc.diags.set("08003", 0, "Connection not open");
+        if !dbc.is_connected() {
+            dbc.diags().set("08003", 0, "Connection not open");
             return SQL_ERROR;
         }
 
         if in_statement_text.is_null() {
-            dbc.diags.set("HY009", 0, "Invalid use of null pointer");
+            dbc.diags().set("HY009", 0, "Invalid use of null pointer");
             return SQL_ERROR;
         }
         if text_length_1 < 0 && text_length_1 != SQL_NTS as SQLINTEGER {
-            dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+            dbc.diags()
+                .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
         if !out_statement_text.is_null() && buffer_length < 0 {
-            dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+            dbc.diags()
+                .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
 
@@ -1356,7 +1365,8 @@ pub unsafe extern "system" fn SQLNativeSqlW(
         let units = match unsafe { read_wide_units(in_statement_text, text_length_1) } {
             Ok(units) => units,
             Err(_) => {
-                dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                dbc.diags()
+                    .set("HY090", 0, "Invalid string or buffer length");
                 return SQL_ERROR;
             }
         };
@@ -1389,7 +1399,7 @@ pub unsafe extern "system" fn SQLNativeSqlW(
         }
 
         if full_length >= buffer_length {
-            dbc.diags
+            dbc.diags()
                 .set_warning("01004", 0, "String data, right truncated");
             SQL_SUCCESS_WITH_INFO
         } else {
@@ -1473,7 +1483,7 @@ mod tests {
 
     fn dbc_object(handle: SQLHANDLE) -> std::sync::Arc<Connection> {
         let id = handles::from_handle(handle).expect("handle");
-        handles::get_dbc(id).expect("dbc")
+        handles::get_dbc(handles::DbcId::from(id)).expect("dbc")
     }
 
     fn free_pair(env: SQLHANDLE, dbc: SQLHANDLE) {
@@ -1505,12 +1515,12 @@ mod tests {
             SQL_ERROR
         );
         let connection = dbc_object(dbc);
-        let records = connection.diags.records();
+        let records = connection.diags().records();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].state_str(), "IM002");
         assert_eq!(records[0].native_error, 0);
         assert!(records[0].message.contains("flex-odbc"));
-        assert!(!connection.connected.load(Ordering::Acquire));
+        assert!(!connection.is_connected());
         free_pair(env, dbc);
     }
 
@@ -1534,14 +1544,14 @@ mod tests {
             SQL_ERROR
         );
         let connection = dbc_object(dbc);
-        let records = connection.diags.records();
+        let records = connection.diags().records();
         assert_eq!(records[0].state_str(), "IM001");
         assert!(
             records[0].message.contains("transport.endpoint"),
             "{}",
             records[0].message
         );
-        assert!(!connection.connected.load(Ordering::Acquire));
+        assert!(!connection.is_connected());
         free_pair(env, dbc);
     }
 
@@ -1565,8 +1575,8 @@ mod tests {
             SQL_ERROR
         );
         let connection = dbc_object(dbc);
-        assert_eq!(connection.diags.records()[0].state_str(), "IM002");
-        assert!(!connection.connected.load(Ordering::Acquire));
+        assert_eq!(connection.diags().records()[0].state_str(), "IM002");
+        assert!(!connection.is_connected());
         free_pair(env, dbc);
     }
 
@@ -1591,8 +1601,8 @@ mod tests {
             SQL_ERROR
         );
         let connection = dbc_object(dbc);
-        assert_eq!(connection.diags.records()[0].state_str(), "IM002");
-        assert!(!connection.connected.load(Ordering::Acquire));
+        assert_eq!(connection.diags().records()[0].state_str(), "IM002");
+        assert!(!connection.is_connected());
         free_pair(env, dbc);
     }
 
@@ -1617,8 +1627,8 @@ mod tests {
             SQL_ERROR
         );
         let connection = dbc_object(dbc);
-        assert_eq!(connection.diags.records()[0].state_str(), "IM001");
-        assert!(!connection.connected.load(Ordering::Acquire));
+        assert_eq!(connection.diags().records()[0].state_str(), "IM001");
+        assert!(!connection.is_connected());
         free_pair(env, dbc);
     }
 
@@ -1640,7 +1650,7 @@ mod tests {
             },
             SQL_ERROR
         );
-        assert_eq!(dbc_object(dbc).diags.records()[0].state_str(), "IM001");
+        assert_eq!(dbc_object(dbc).diags().records()[0].state_str(), "IM001");
         free_pair(env, dbc);
     }
 
@@ -1663,7 +1673,7 @@ mod tests {
             },
             SQL_ERROR
         );
-        assert_eq!(dbc_object(dbc).diags.records()[0].state_str(), "IM002");
+        assert_eq!(dbc_object(dbc).diags().records()[0].state_str(), "IM002");
         free_pair(env, dbc);
     }
 
@@ -1687,7 +1697,7 @@ mod tests {
             },
             SQL_ERROR
         );
-        assert_eq!(dbc_object(dbc).diags.records()[0].state_str(), "HY090");
+        assert_eq!(dbc_object(dbc).diags().records()[0].state_str(), "HY090");
         free_pair(env, dbc);
     }
 
@@ -1735,12 +1745,12 @@ mod tests {
                 },
                 SQL_ERROR
             );
-            let records = dbc_object(dbc).diags.records();
+            let records = dbc_object(dbc).diags().records();
             assert_eq!(records.len(), 1);
             assert_eq!(records[0].state_str(), "IM002");
             assert!(records[0].message.contains("flex-odbc"));
         }
-        assert!(!dbc_object(dbc).connected.load(Ordering::Acquire));
+        assert!(!dbc_object(dbc).is_connected());
         free_pair(env, dbc);
     }
 
@@ -1774,9 +1784,9 @@ mod tests {
             SQL_ERROR
         );
         let connection = dbc_object(dbc);
-        assert_eq!(connection.diags.records()[0].state_str(), "IM002");
-        assert!(!connection.connected.load(Ordering::Acquire));
-        let env_object = handles::get_env(connection.env).expect("env");
+        assert_eq!(connection.diags().records()[0].state_str(), "IM002");
+        assert!(!connection.is_connected());
+        let env_object = handles::get_env(connection.env()).expect("env");
         assert!(!env_object.has_sidecar());
 
         crate::platform::registry::delete(crate::platform::registry::Root::CurrentUser, &root)

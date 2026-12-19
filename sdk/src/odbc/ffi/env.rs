@@ -41,10 +41,10 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
         let Some(env_id) = handles::from_handle(environment_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(env) = handles::get_env(env_id) else {
+        let Some(env) = handles::get_env(handles::EnvId::from(env_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        env.diags.clear();
+        env.diags().clear();
 
         match attribute {
             SQL_ATTR_ODBC_VERSION => {
@@ -52,15 +52,15 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                 // pointer to it.
                 let version = value as isize as SQLINTEGER;
                 if version != SQL_OV_ODBC2 && version != SQL_OV_ODBC3 {
-                    env.diags.set(
+                    env.diags().set(
                         "HY024",
                         0,
                         format!("Invalid value {version} for SQL_ATTR_ODBC_VERSION"),
                     );
                     return SQL_ERROR;
                 }
-                if !handles::lock(&env.connections).is_empty() {
-                    env.diags.set(
+                if !handles::lock(env.connections()).is_empty() {
+                    env.diags().set(
                         "HY010",
                         0,
                         "Function sequence error: SQL_ATTR_ODBC_VERSION must be set before allocating connection handles",
@@ -70,7 +70,7 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                 if env.config_failure().is_some() {
                     // There is no sidecar to tell; the environment is host-only
                     // and the connect entrypoints report the stored failure.
-                    *handles::lock(&env.odbc_version) = version;
+                    env.set_odbc_version(version);
                     return SQL_SUCCESS;
                 }
                 match env.request(
@@ -81,14 +81,14 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                     Some(env_handshake_deadline()),
                 ) {
                     Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-                        *handles::lock(&env.odbc_version) = version;
-                        handle_operation_ref(&env.diags, &operation)
+                        env.set_odbc_version(version);
+                        handle_operation_ref(env.diags(), &operation)
                     }
                     Ok(response::Body::Operation(operation)) => {
-                        handle_operation(&env.diags, &operation)
+                        handle_operation(env.diags(), &operation)
                     }
                     Ok(_) => {
-                        env.diags.set(
+                        env.diags().set(
                             "08001",
                             0,
                             "The sidecar returned an unexpected response to set_env_attr",
@@ -103,7 +103,7 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                         } else {
                             "08001"
                         };
-                        env.diags.set(
+                        env.diags().set(
                             sql_state,
                             0,
                             format!("Sidecar communication failed: {error}"),
@@ -124,14 +124,14 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                 if requested == SQL_TRUE as SQLINTEGER {
                     SQL_SUCCESS
                 } else if requested == SQL_FALSE as SQLINTEGER {
-                    env.diags.set(
+                    env.diags().set(
                         "HYC00",
                         0,
                         "Optional feature not implemented: SQL_ATTR_OUTPUT_NTS cannot be SQL_FALSE",
                     );
                     SQL_ERROR
                 } else {
-                    env.diags.set(
+                    env.diags().set(
                         "HY024",
                         0,
                         format!("Invalid value {requested} for SQL_ATTR_OUTPUT_NTS"),
@@ -143,7 +143,7 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                 // A valid ODBC 3.0 environment attribute implemented by the
                 // Driver Manager, not the driver. The id is matched before the
                 // value, so any ValuePtr is HYC00 and no state is stored.
-                env.diags.set(
+                env.diags().set(
                     "HYC00",
                     0,
                     "Optional feature not implemented: SQL_ATTR_CP_MATCH is implemented by the Driver Manager",
@@ -151,7 +151,7 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                 SQL_ERROR
             }
             _ => {
-                env.diags.set(
+                env.diags().set(
                     "HY092",
                     0,
                     format!("Unsupported environment attribute {attribute}"),
@@ -186,16 +186,16 @@ pub unsafe extern "system" fn SQLGetEnvAttr(
         let Some(env_id) = handles::from_handle(environment_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(env) = handles::get_env(env_id) else {
+        let Some(env) = handles::get_env(handles::EnvId::from(env_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        env.diags.clear();
+        env.diags().clear();
 
         let value = match attribute {
-            SQL_ATTR_ODBC_VERSION => *handles::lock(&env.odbc_version) as SQLUINTEGER,
+            SQL_ATTR_ODBC_VERSION => env.odbc_version() as SQLUINTEGER,
             SQL_ATTR_OUTPUT_NTS => OUTPUT_NTS_TRUE,
             SQL_ATTR_CP_MATCH => {
-                env.diags.set(
+                env.diags().set(
                     "HYC00",
                     0,
                     "Optional feature not implemented: SQL_ATTR_CP_MATCH is implemented by the Driver Manager",
@@ -203,7 +203,7 @@ pub unsafe extern "system" fn SQLGetEnvAttr(
                 return SQL_ERROR;
             }
             _ => {
-                env.diags.set(
+                env.diags().set(
                     "HY092",
                     0,
                     format!("Unsupported environment attribute {attribute}"),
@@ -289,7 +289,9 @@ mod tests {
 
     fn stored_state(handle: SQLHANDLE) -> Option<crate::odbc::handles::ConfigFailure> {
         let id = handles::from_handle(handle).expect("handle");
-        handles::get_env(id).expect("env").config_failure()
+        handles::get_env(handles::EnvId::from(id))
+            .expect("env")
+            .config_failure()
     }
 
     fn free_environment(handle: SQLHANDLE) {
@@ -305,7 +307,7 @@ mod tests {
 
         let handle = allocate_environment();
         let id = handles::from_handle(handle).expect("handle");
-        let env = handles::get_env(id).expect("env");
+        let env = handles::get_env(handles::EnvId::from(id)).expect("env");
         assert!(!env.has_sidecar());
         free_environment(handle);
     }
@@ -428,8 +430,8 @@ mod tests {
         );
 
         let dbc_id = handles::from_handle(dbc).expect("dbc handle");
-        let connection = handles::get_dbc(dbc_id).expect("dbc");
-        let records = connection.diags.records();
+        let connection = handles::get_dbc(handles::DbcId::from(dbc_id)).expect("dbc");
+        let records = connection.diags().records();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].state_str(), "IM001");
         assert!(
@@ -439,9 +441,9 @@ mod tests {
             "{}",
             records[0].message
         );
-        assert!(!connection.connected.load(Ordering::Acquire));
+        assert!(!connection.is_connected());
         let env_id = handles::from_handle(env_handle).expect("env handle");
-        let env = handles::get_env(env_id).expect("env");
+        let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
         assert!(!env.has_sidecar());
 
         assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
@@ -476,7 +478,7 @@ mod tests {
 
         let env_handle = allocate_environment();
         let env_id = handles::from_handle(env_handle).expect("env handle");
-        let env = handles::get_env(env_id).expect("env");
+        let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
         assert!(!env.has_sidecar());
         let failure = stored_state(env_handle).expect("stored failure");
         assert_eq!(failure.sql_state, "IM001");
@@ -515,12 +517,12 @@ mod tests {
             SQL_ERROR
         );
         let dbc_id = handles::from_handle(dbc).expect("dbc handle");
-        let connection = handles::get_dbc(dbc_id).expect("dbc");
-        let records = connection.diags.records();
+        let connection = handles::get_dbc(handles::DbcId::from(dbc_id)).expect("dbc");
+        let records = connection.diags().records();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].state_str(), "IM001");
         assert_ne!(records[0].state_str(), "08001");
-        assert!(!connection.connected.load(Ordering::Acquire));
+        assert!(!connection.is_connected());
 
         assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
         free_environment(env_handle);
@@ -705,7 +707,7 @@ mod tests {
 
         let handle = allocate_environment();
         let id = handles::from_handle(handle).expect("handle");
-        let env = handles::get_env(id).expect("env");
+        let env = handles::get_env(handles::EnvId::from(id)).expect("env");
         assert!(env.has_sidecar());
         assert!(stored_state(handle).is_none());
 
@@ -715,7 +717,10 @@ mod tests {
             "free_env must reach the server"
         );
         wait_for_live(&server, 0);
-        assert!(handles::get_env(id).is_none(), "the handle is freed");
+        assert!(
+            handles::get_env(handles::EnvId::from(id)).is_none(),
+            "the handle is freed"
+        );
     }
 
     #[test]
@@ -729,7 +734,7 @@ mod tests {
 
         let env_handle = allocate_environment();
         let env_id = handles::from_handle(env_handle).expect("handle");
-        let env = handles::get_env(env_id).expect("env");
+        let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
         assert!(!env.has_sidecar(), "no session is installed");
         let failure = stored_state(env_handle).expect("stored failure");
         assert_eq!(failure.sql_state, "08001");
@@ -762,8 +767,8 @@ mod tests {
             SQL_ERROR
         );
         let dbc_id = handles::from_handle(dbc).expect("dbc handle");
-        let connection = handles::get_dbc(dbc_id).expect("dbc");
-        assert_eq!(connection.diags.records()[0].state_str(), "08001");
+        let connection = handles::get_dbc(handles::DbcId::from(dbc_id)).expect("dbc");
+        assert_eq!(connection.diags().records()[0].state_str(), "08001");
 
         assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
         free_environment(env_handle);
@@ -785,7 +790,7 @@ mod tests {
 
         let env_handle = allocate_environment();
         let env_id = handles::from_handle(env_handle).expect("handle");
-        let env = handles::get_env(env_id).expect("env");
+        let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
         assert!(env.has_sidecar());
 
         let mut dbc: SQLHANDLE = std::ptr::null_mut();
@@ -811,8 +816,8 @@ mod tests {
             SQL_ERROR
         );
         let dbc_id = handles::from_handle(dbc).expect("dbc handle");
-        let connection = handles::get_dbc(dbc_id).expect("dbc");
-        assert_eq!(connection.diags.records()[0].state_str(), "08S01");
+        let connection = handles::get_dbc(handles::DbcId::from(dbc_id)).expect("dbc");
+        assert_eq!(connection.diags().records()[0].state_str(), "08S01");
         assert!(!env.has_sidecar(), "the rejected session is shut down");
 
         let started = Instant::now();
@@ -911,7 +916,7 @@ mod tests {
 
         let env_handle = allocate_environment();
         let env_id = handles::from_handle(env_handle).expect("handle");
-        let env = handles::get_env(env_id).expect("env");
+        let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
 
         let mut dbc: SQLHANDLE = std::ptr::null_mut();
         // SAFETY: `dbc` is writable and the environment handle is live.
@@ -959,8 +964,8 @@ mod tests {
             "the delayed call misses the one-second query deadline"
         );
         let stmt_id = handles::from_handle(stmt).expect("stmt handle");
-        let statement = handles::get_stmt(stmt_id).expect("stmt");
-        assert_eq!(statement.diags.records()[0].state_str(), "HYT00");
+        let statement = handles::get_stmt(handles::StmtId::from(stmt_id)).expect("stmt");
+        assert_eq!(statement.diags().records()[0].state_str(), "HYT00");
 
         let sidecar = env
             .sidecar_handle()
@@ -1041,7 +1046,7 @@ mod tests {
         ENV_HANDSHAKE_TIMEOUT_OVERRIDE.with(|cell| cell.set(None));
 
         let env_id = handles::from_handle(env_handle).expect("handle");
-        let env = handles::get_env(env_id).expect("env");
+        let env = handles::get_env(handles::EnvId::from(env_id)).expect("env");
         assert!(
             !env.has_sidecar(),
             "a missed handshake leaves a host-only environment"
@@ -1075,8 +1080,8 @@ mod tests {
             SQL_ERROR
         );
         let dbc_id = handles::from_handle(dbc).expect("dbc handle");
-        let connection = handles::get_dbc(dbc_id).expect("dbc");
-        assert_eq!(connection.diags.records()[0].state_str(), "08001");
+        let connection = handles::get_dbc(handles::DbcId::from(dbc_id)).expect("dbc");
+        assert_eq!(connection.diags().records()[0].state_str(), "08001");
 
         assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
         free_environment(env_handle);
@@ -1086,7 +1091,7 @@ mod tests {
     #[test]
     fn set_env_attr_rejects_invalid_values_and_attributes() {
         let env = handles::alloc_env();
-        let handle = handles::to_handle(env);
+        let handle = handles::to_handle(env.get());
         let env_object = handles::get_env(env).expect("env");
 
         // SAFETY: freshly allocated handle and valid value pointer.
@@ -1096,7 +1101,7 @@ mod tests {
                 SQL_ERROR
             );
         }
-        assert_eq!(env_object.diags.records()[0].state_str(), "HY024");
+        assert_eq!(env_object.diags().records()[0].state_str(), "HY024");
 
         // SAFETY: as above.
         unsafe {
@@ -1105,7 +1110,7 @@ mod tests {
                 SQL_ERROR
             );
         }
-        assert_eq!(env_object.diags.records()[0].state_str(), "HY092");
+        assert_eq!(env_object.diags().records()[0].state_str(), "HY092");
 
         assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
     }
@@ -1113,13 +1118,13 @@ mod tests {
     #[test]
     fn set_env_attr_after_connection_is_a_sequence_error() {
         let env = handles::alloc_env();
-        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
 
         // SAFETY: valid handles and value pointer.
         unsafe {
             assert_eq!(
                 SQLSetEnvAttr(
-                    handles::to_handle(env),
+                    handles::to_handle(env.get()),
                     SQL_ATTR_ODBC_VERSION,
                     SQL_OV_ODBC3 as isize as SQLPOINTER,
                     0
@@ -1128,14 +1133,14 @@ mod tests {
             );
         }
         let env_object = handles::get_env(env).expect("env");
-        assert_eq!(env_object.diags.records()[0].state_str(), "HY010");
+        assert_eq!(env_object.diags().records()[0].state_str(), "HY010");
 
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
     }
@@ -1143,7 +1148,7 @@ mod tests {
     #[test]
     fn set_env_attr_output_nts_accepts_true_rejects_false_and_other() {
         let env = handles::alloc_env();
-        let handle = handles::to_handle(env);
+        let handle = handles::to_handle(env.get());
         let env_object = handles::get_env(env).expect("env");
 
         // SAFETY: freshly allocated live handle; ValuePtr is the integer
@@ -1174,7 +1179,7 @@ mod tests {
                 SQL_ERROR
             );
         }
-        assert_eq!(env_object.diags.records()[0].state_str(), "HYC00");
+        assert_eq!(env_object.diags().records()[0].state_str(), "HYC00");
         // SAFETY: as above; a null ValuePtr is the guarded case under test.
         unsafe {
             assert_eq!(
@@ -1182,7 +1187,7 @@ mod tests {
                 SQL_ERROR
             );
         }
-        assert_eq!(env_object.diags.records()[0].state_str(), "HYC00");
+        assert_eq!(env_object.diags().records()[0].state_str(), "HYC00");
 
         // Any other integer is HY024 and stores no state.
         for invalid in [2isize, -1] {
@@ -1194,7 +1199,7 @@ mod tests {
                 );
             }
             assert_eq!(
-                env_object.diags.records()[0].state_str(),
+                env_object.diags().records()[0].state_str(),
                 "HY024",
                 "value {invalid}"
             );
@@ -1209,7 +1214,7 @@ mod tests {
                 SQL_ERROR
             );
         }
-        assert_eq!(env_object.diags.records()[0].state_str(), "HY092");
+        assert_eq!(env_object.diags().records()[0].state_str(), "HY092");
 
         // SQL_ATTR_CP_MATCH is a valid ODBC 3.0 attribute the driver does not
         // implement. The id is matched before the value, so the defined match
@@ -1226,14 +1231,14 @@ mod tests {
                     SQL_ERROR
                 );
             }
-            assert_eq!(env_object.diags.records()[0].state_str(), "HYC00");
+            assert_eq!(env_object.diags().records()[0].state_str(), "HYC00");
         }
         assert_eq!(get_env_attr(handle, SQL_ATTR_CP_MATCH).0, SQL_ERROR);
-        assert_eq!(env_object.diags.records()[0].state_str(), "HYC00");
+        assert_eq!(env_object.diags().records()[0].state_str(), "HYC00");
 
         // The set is allowed after a connection handle is allocated; the
         // ODBC-version gate does not apply to it.
-        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
         // SAFETY: the environment handle is live and a DBC is allocated.
         unsafe {
             assert_eq!(
@@ -1248,7 +1253,7 @@ mod tests {
         }
         assert_eq!(get_env_attr(handle, SQL_ATTR_OUTPUT_NTS), (SQL_SUCCESS, 1));
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
             SQL_SUCCESS
         );
 
@@ -1265,7 +1270,7 @@ mod tests {
                 SQL_INVALID_HANDLE
             );
         }
-        let stale = handles::to_handle(handles::alloc_env());
+        let stale = handles::to_handle(handles::alloc_env().get());
         assert_eq!(handles::free(SQL_HANDLE_ENV, stale), SQL_SUCCESS);
         // SAFETY: the freed token is never dereferenced.
         unsafe {
@@ -1279,12 +1284,12 @@ mod tests {
                 SQL_INVALID_HANDLE
             );
         }
-        let wrong_type = handles::alloc_dbc(env, 1).expect("dbc");
+        let wrong_type = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
         // SAFETY: a DBC token is not an environment handle.
         unsafe {
             assert_eq!(
                 SQLSetEnvAttr(
-                    handles::to_handle(wrong_type),
+                    handles::to_handle(wrong_type.get()),
                     SQL_ATTR_OUTPUT_NTS,
                     SQL_TRUE as isize as SQLPOINTER,
                     0
@@ -1293,7 +1298,7 @@ mod tests {
             );
         }
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(wrong_type)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(wrong_type.get())),
             SQL_SUCCESS
         );
         assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
@@ -1302,7 +1307,7 @@ mod tests {
         let _key = TestDriverKey::empty();
         let host_handle = allocate_environment();
         let host_id = handles::from_handle(host_handle).expect("handle");
-        let host_env = handles::get_env(host_id).expect("env");
+        let host_env = handles::get_env(handles::EnvId::from(host_id)).expect("env");
         assert!(!host_env.has_sidecar());
         // SAFETY: the environment handle is live and host-only.
         unsafe {
@@ -1325,7 +1330,7 @@ mod tests {
                 SQL_ERROR
             );
         }
-        assert_eq!(host_env.diags.records()[0].state_str(), "HYC00");
+        assert_eq!(host_env.diags().records()[0].state_str(), "HYC00");
         free_environment(host_handle);
     }
 
@@ -1347,8 +1352,8 @@ mod tests {
             );
         }
         let id = handles::from_handle(handle).expect("handle");
-        let env = handles::get_env(id).expect("env");
-        assert_eq!(*handles::lock(&env.odbc_version), SQL_OV_ODBC3);
+        let env = handles::get_env(handles::EnvId::from(id)).expect("env");
+        assert_eq!(env.odbc_version(), SQL_OV_ODBC3);
         assert!(!env.has_sidecar());
         free_environment(handle);
     }
@@ -1366,8 +1371,8 @@ mod tests {
             );
         }
         let id = handles::from_handle(handle).expect("handle");
-        let env = handles::get_env(id).expect("env");
-        assert_eq!(env.diags.records()[0].state_str(), "HY024");
+        let env = handles::get_env(handles::EnvId::from(id)).expect("env");
+        assert_eq!(env.diags().records()[0].state_str(), "HY024");
         free_environment(handle);
     }
 
@@ -1384,8 +1389,8 @@ mod tests {
             );
         }
         let id = handles::from_handle(handle).expect("handle");
-        let env = handles::get_env(id).expect("env");
-        assert_eq!(env.diags.records()[0].state_str(), "HY092");
+        let env = handles::get_env(handles::EnvId::from(id)).expect("env");
+        assert_eq!(env.diags().records()[0].state_str(), "HY092");
         free_environment(handle);
     }
 
@@ -1409,7 +1414,7 @@ mod tests {
     #[test]
     fn get_env_attr_reports_defaults_on_a_fresh_env() {
         let env = handles::alloc_env();
-        let handle = handles::to_handle(env);
+        let handle = handles::to_handle(env.get());
 
         assert_eq!(
             get_env_attr(handle, SQL_ATTR_ODBC_VERSION),
@@ -1451,8 +1456,8 @@ mod tests {
             );
         }
         let id = handles::from_handle(handle).expect("handle");
-        let env = handles::get_env(id).expect("env");
-        assert_eq!(env.diags.records()[0].state_str(), "HY024");
+        let env = handles::get_env(handles::EnvId::from(id)).expect("env");
+        assert_eq!(env.diags().records()[0].state_str(), "HY024");
         assert_eq!(
             get_env_attr(handle, SQL_ATTR_ODBC_VERSION),
             (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER)
@@ -1496,8 +1501,8 @@ mod tests {
             );
         }
         let id = handles::from_handle(handle).expect("handle");
-        let env = handles::get_env(id).expect("env");
-        assert_eq!(env.diags.records()[0].state_str(), "HY024");
+        let env = handles::get_env(handles::EnvId::from(id)).expect("env");
+        assert_eq!(env.diags().records()[0].state_str(), "HY024");
         assert_eq!(
             get_env_attr(handle, SQL_ATTR_ODBC_VERSION),
             (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER)
@@ -1527,7 +1532,7 @@ mod tests {
     #[test]
     fn get_env_attr_ignores_buffer_length_and_string_length() {
         let env = handles::alloc_env();
-        let handle = handles::to_handle(env);
+        let handle = handles::to_handle(env.get());
         let mut value: SQLUINTEGER = 0;
         let mut length: SQLINTEGER = -777;
 
@@ -1553,7 +1558,7 @@ mod tests {
     #[test]
     fn get_env_attr_null_value_pointer_succeeds() {
         let env = handles::alloc_env();
-        let handle = handles::to_handle(env);
+        let handle = handles::to_handle(env.get());
 
         // SAFETY: a null output pointer is the guarded case under test.
         unsafe {
@@ -1585,11 +1590,11 @@ mod tests {
     #[test]
     fn get_env_attr_rejects_cp_match_and_unknown_attributes() {
         let env = handles::alloc_env();
-        let handle = handles::to_handle(env);
+        let handle = handles::to_handle(env.get());
         let env_object = handles::get_env(env).expect("env");
 
         assert_eq!(get_env_attr(handle, SQL_ATTR_CP_MATCH).0, SQL_ERROR);
-        assert_eq!(env_object.diags.records()[0].state_str(), "HYC00");
+        assert_eq!(env_object.diags().records()[0].state_str(), "HYC00");
 
         // `SQL_ATTR_CONCURRENCY` is 7 in the statement namespace, not an
         // environment attribute.
@@ -1601,7 +1606,7 @@ mod tests {
         ] {
             assert_eq!(get_env_attr(handle, attribute).0, SQL_ERROR);
             assert_eq!(
-                env_object.diags.records()[0].state_str(),
+                env_object.diags().records()[0].state_str(),
                 "HY092",
                 "attribute {attribute}"
             );
@@ -1618,7 +1623,7 @@ mod tests {
             SQL_INVALID_HANDLE
         );
 
-        let stale = handles::to_handle(handles::alloc_env());
+        let stale = handles::to_handle(handles::alloc_env().get());
         assert_eq!(handles::free(SQL_HANDLE_ENV, stale), SQL_SUCCESS);
         assert_eq!(
             get_env_attr(stale, SQL_ATTR_ODBC_VERSION).0,
@@ -1626,18 +1631,18 @@ mod tests {
         );
 
         let env = handles::alloc_env();
-        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
         assert_eq!(
-            get_env_attr(handles::to_handle(dbc), SQL_ATTR_ODBC_VERSION).0,
+            get_env_attr(handles::to_handle(dbc.get()), SQL_ATTR_ODBC_VERSION).0,
             SQL_INVALID_HANDLE
         );
 
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
     }

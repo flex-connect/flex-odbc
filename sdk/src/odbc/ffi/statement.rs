@@ -1,7 +1,5 @@
 //! Statement entrypoints: execute, fetch, get-data, metadata, and close/free.
 
-use std::sync::atomic::Ordering;
-
 use flex_odbc_proto::{
     AttributeResponse, AttributeScope, Cell, Column, DescribeParamRequest, ExecDirectRequest,
     ExecuteRequest, FetchRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
@@ -28,7 +26,7 @@ use crate::odbc::descriptor::{
     DescriptorSetError, NUMERIC_SOURCE_PRECISION_DEFAULT, ParameterBinding, ParameterMetadata,
     is_header_field, set_field_value_kind,
 };
-use crate::odbc::handles;
+use crate::odbc::handles::{self, DescriptorParent, WireStmtId};
 use crate::odbc::parameters;
 use crate::odbc::result_set::{
     self, BookmarkMode, BoundRow, CursorStep, CursorType, FetchMode, FetchOrientation, ResultSet,
@@ -62,11 +60,11 @@ fn handle_statement_operation(
     operation: &flex_odbc_proto::OperationResponse,
 ) -> SQLRETURN {
     if !operation.success && operation.sql_state == crate::odbc::auth::STATE_AUTHORIZATION {
-        if let Some(connection) = handles::get_dbc(stmt.connection) {
+        if let Some(connection) = handles::get_dbc(stmt.connection()) {
             connection.evict_oauth2_token();
         }
     }
-    handle_operation(&stmt.diags, operation)
+    handle_operation(stmt.diags(), operation)
 }
 
 /// Map a sidecar catalog page to the application's ODBC version.
@@ -143,7 +141,7 @@ fn install_catalog_reply(
     request: &str,
 ) -> SQLRETURN {
     if operation.result.is_none() {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY000",
             0,
             format!("The sidecar returned a successful response to {request} without a result"),
@@ -152,7 +150,7 @@ fn install_catalog_reply(
     }
     // A SUCCESS_WITH_INFO reply installs its payload exactly like SUCCESS and
     // then returns the warning code with its diagnostic.
-    let return_code = handle_operation_ref(&stmt.diags, &operation);
+    let return_code = handle_operation_ref(stmt.diags(), &operation);
     let result = operation.result.unwrap_or_default();
     // A successful catalog reply always opens a cursor, even when the filtered
     // list is empty.
@@ -171,13 +169,13 @@ fn install_catalog_reply(
 /// return code. The send runs under the fixed teardown deadline, not the DBC
 /// connection timeout, because the reply is discarded.
 pub(super) fn notify_free_stmt(statement_id: usize) {
-    let Some(stmt) = handles::get_stmt(statement_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(statement_id)) else {
         return;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return;
     };
-    let Some(env) = handles::get_env(dbc.env) else {
+    let Some(env) = handles::get_env(dbc.env()) else {
         return;
     };
     let outcome = env.notify(
@@ -185,7 +183,7 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
         |connection_id| {
             request::Body::FreeStmt(FreeStmtRequest {
                 connection_id,
-                statement_id: statement_id as u64,
+                statement_id: WireStmtId::from(statement_id).get(),
             })
         },
         Some(TEARDOWN_TIMEOUT),
@@ -212,7 +210,7 @@ fn retains_result_after_release_failure(error: &crate::error::IpcError) -> bool 
 /// It runs after the handle and connection gates and the diagnostics clear.
 fn need_data_gate(stmt: &handles::Statement) -> Option<SQLRETURN> {
     if stmt.has_data_at_execution() {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY010",
             0,
             "Function sequence error: the statement is in SQL_NEED_DATA",
@@ -237,13 +235,13 @@ fn release_cursor(
     env: &handles::Environment,
     statement_id: usize,
 ) -> SQLRETURN {
-    let query_deadline = stmt.attributes.query_timeout();
+    let query_deadline = stmt.attributes().query_timeout();
     match env.request_with_refresh(
         dbc,
         |connection_id| {
             request::Body::FreeCursor(FreeCursorRequest {
                 connection_id,
-                statement_id: statement_id as u64,
+                statement_id: WireStmtId::from(statement_id).get(),
             })
         },
         query_deadline,
@@ -251,15 +249,15 @@ fn release_cursor(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply released the cursor and then reports
             // its warning, exactly like the execute paths.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
-            if handles::lock(&stmt.result).take().is_some() {
+            let return_code = handle_operation_ref(stmt.diags(), &operation);
+            if stmt.lock_result().take().is_some() {
                 stmt.close_cursor();
             }
             return_code
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to free_cursor",
@@ -271,10 +269,10 @@ fn release_cursor(
             // never be released; drop it instead of holding up to 64 MiB until
             // the statement is freed, disconnected, or re-executed.
             if !retains_result_after_release_failure(&error) {
-                let _ = handles::lock(&stmt.result).take();
+                let _ = stmt.lock_result().take();
             }
             handle_request_failure(
-                &stmt.diags,
+                stmt.diags(),
                 env,
                 &error,
                 "HYT00",
@@ -291,7 +289,7 @@ fn release_cursor(
 /// A sidecar that did not advertise support never receives `static_cursor =
 /// true` or a position-addressed fetch.
 fn static_cursor_requested(env: &handles::Environment, stmt: &handles::Statement) -> bool {
-    stmt.attributes.cursor_type() == CursorType::Static && env.supports_static_cursor()
+    stmt.attributes().cursor_type() == CursorType::Static && env.supports_static_cursor()
 }
 
 /// The encoded length of a page-carrying request with no parameters.
@@ -326,7 +324,7 @@ fn install_result(
     let result_set = match ResultSet::with_cursor(result, page, row_limit, cursor_type) {
         Ok(result_set) => result_set,
         Err(error) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 format!("Malformed static cursor page: {}", error.message),
@@ -334,20 +332,21 @@ fn install_result(
             return SQL_ERROR;
         }
     };
-    if !stmt.ird.materialize(&result_set.result.columns) {
-        stmt.diags.set(
+    if !stmt.ird().materialize(&result_set.result.columns) {
+        stmt.diags().set(
             "HY000",
             0,
             "The sidecar returned an invalid column nullability",
         );
         return SQL_ERROR;
     }
-    stmt.attributes.substitute_for_open_cursor_with_capability(
-        cursor_type == CursorType::Static && stmt.supports_set_pos(),
-    );
+    stmt.attributes()
+        .substitute_for_open_cursor_with_capability(
+            cursor_type == CursorType::Static && stmt.supports_set_pos(),
+        );
     let mut result_set = result_set;
-    result_set.bookmark_mode = stmt.attributes.bookmark_mode();
-    *handles::lock(&stmt.result) = Some(result_set);
+    result_set.bookmark_mode = stmt.attributes().bookmark_mode();
+    *stmt.lock_result() = Some(result_set);
     SQL_SUCCESS
 }
 
@@ -369,7 +368,7 @@ fn reply_row_count(
         Some(count) => match SQLLEN::try_from(count) {
             Ok(count) => Some(count),
             Err(_) => {
-                stmt.diags
+                stmt.diags()
                     .set("HY000", 0, format!("Malformed affected row count: {count}"));
                 None
             }
@@ -399,8 +398,8 @@ fn exec_direct(
     statement_id: usize,
     query: String,
 ) -> SQLRETURN {
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -415,7 +414,7 @@ fn exec_direct(
     // is bound, so an unused APD array size keeps the single-row behavior; a
     // size of 0 or 1 does too.
     if apd.array_size() > 1 && !bindings.is_empty() {
-        stmt.diags.set(
+        stmt.diags().set(
             "HYC00",
             0,
             "Optional feature not implemented: multi-row parameter arrays",
@@ -434,13 +433,13 @@ fn exec_direct(
         // not read until their SQLPutData chunks arrive.
         // SAFETY: forwarded from the caller; only non-assembled buffers are read.
         if let Err(error) = unsafe { parameter::validate_parameter_values(&bindings) } {
-            stmt.diags.set(error.sql_state, 0, error.message);
+            stmt.diags().set(error.sql_state, 0, error.message);
             return SQL_ERROR;
         }
         // An output-capable binding needs a sidecar that returns output values;
         // reject before entering the need-data state.
         if has_output && !env.supports_output_parameters() {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HYC00",
                 0,
                 "Optional feature not implemented: the sidecar does not support output parameters",
@@ -458,14 +457,14 @@ fn exec_direct(
     // Reserve the envelope and query text in the parameter budget so the
     // assembled request fits the transport's message bound.
     let reserve = parameter_reserve(request::Body::ExecDirect(ExecDirectRequest {
-        connection_id: dbc.connection_id(),
-        statement_id: statement_id as u64,
+        connection_id: dbc.connection_id().get(),
+        statement_id: WireStmtId::from(statement_id).get(),
         max_rows: stmt.page_rows(),
         max_bytes: HOST_PAGE_BYTES,
         query: query.clone(),
         parameters: Vec::new(),
         static_cursor: static_cursor_requested(&env, stmt),
-        row_limit: stmt.attributes.max_rows() as u64,
+        row_limit: stmt.attributes().max_rows() as u64,
     }));
 
     // SAFETY: SQLBindParameter requires the application buffers to remain
@@ -479,7 +478,7 @@ fn exec_direct(
     } {
         Ok(values) => values,
         Err(error) => {
-            stmt.diags.set(error.sql_state, 0, error.message);
+            stmt.diags().set(error.sql_state, 0, error.message);
             return SQL_ERROR;
         }
     };
@@ -505,8 +504,8 @@ fn run_exec_direct(
     parameters: Vec<flex_odbc_proto::Parameter>,
     parameter_warning: Option<&'static str>,
 ) -> SQLRETURN {
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -517,7 +516,7 @@ fn run_exec_direct(
         .iter()
         .any(|(_, binding)| parameter::is_output_capable(binding));
     if has_output && !env.supports_output_parameters() {
-        stmt.diags.set(
+        stmt.diags().set(
             "HYC00",
             0,
             "Optional feature not implemented: the sidecar does not support output parameters",
@@ -533,17 +532,17 @@ fn run_exec_direct(
     stmt.begin_exec_direct(env.supports_static_cursor());
 
     let static_cursor = static_cursor_requested(&env, stmt);
-    let row_limit = stmt.attributes.max_rows();
+    let row_limit = stmt.attributes().max_rows();
     // Retain the original text (before parameter substitution on the sidecar)
     // so `SQLDescribeParam` can parse its markers while the cursor is live.
     let direct_query = query.clone();
-    let query_deadline = stmt.attributes.query_timeout();
+    let query_deadline = stmt.attributes().query_timeout();
     match env.request_with_refresh(
         dbc,
         |connection_id| {
             request::Body::ExecDirect(ExecDirectRequest {
                 connection_id,
-                statement_id: statement_id as u64,
+                statement_id: WireStmtId::from(statement_id).get(),
                 // The host drives bulk reads with a bounded page size.
                 max_rows: stmt.page_rows(),
                 max_bytes: HOST_PAGE_BYTES,
@@ -558,7 +557,7 @@ fn run_exec_direct(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
+            let return_code = handle_operation_ref(stmt.diags(), &operation);
             // The row count is fixed when the result is installed: a searched
             // DML reports its affected rows, an empty initial page is a
             // zero-row result set, and every other successful execute (a
@@ -587,7 +586,7 @@ fn run_exec_direct(
                     }
                 }
                 // A successful statement without a page has no result set.
-                None => *handles::lock(&stmt.result) = None,
+                None => *stmt.lock_result() = None,
             }
             // The statement is now in the executed state even when it
             // produced no result set.
@@ -602,16 +601,18 @@ fn run_exec_direct(
             } {
                 Ok(warning) => warning,
                 Err(error) => {
-                    stmt.diags.set(error.sql_state, 0, error.message);
+                    stmt.diags().set(error.sql_state, 0, error.message);
                     return SQL_ERROR;
                 }
             };
             if let Some(state) = output_warning {
-                stmt.diags.push(state, 0, conversion_warning_message(state));
+                stmt.diags()
+                    .push(state, 0, conversion_warning_message(state));
                 return SQL_SUCCESS_WITH_INFO;
             }
             if let Some(state) = parameter_warning {
-                stmt.diags.push(state, 0, conversion_warning_message(state));
+                stmt.diags()
+                    .push(state, 0, conversion_warning_message(state));
                 return SQL_SUCCESS_WITH_INFO;
             }
             return_code
@@ -628,13 +629,13 @@ fn run_exec_direct(
                 };
                 stmt.mark_executed(row_count);
                 stmt.mark_direct_executed(direct_query);
-                stmt.diags.record_return(SQL_NO_DATA);
+                stmt.diags().record_return(SQL_NO_DATA);
                 return SQL_NO_DATA;
             }
             handle_statement_operation(stmt, &operation)
         }
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to exec_direct",
@@ -642,7 +643,7 @@ fn run_exec_direct(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT00",
@@ -687,29 +688,29 @@ pub unsafe extern "system" fn SQLExecDirect(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
 
         if statement_text.is_null() {
-            stmt.diags.set("HY009", 0, "Invalid use of null pointer");
+            stmt.diags().set("HY009", 0, "Invalid use of null pointer");
             return SQL_ERROR;
         }
 
         if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -719,7 +720,7 @@ pub unsafe extern "system" fn SQLExecDirect(
         let bytes = match unsafe { read_bytes(statement_text, text_length) } {
             Ok(bytes) => bytes,
             Err(error) => {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY090",
                     0,
                     format!("Invalid string or buffer length: {error}"),
@@ -729,7 +730,7 @@ pub unsafe extern "system" fn SQLExecDirect(
         };
         // Decode the validated CP_ACP bytes strictly and normalize once before
         // the wire (ADR 0017 §2, §7). Invalid input is `22018` with no request.
-        let query = match normalize_ansi_statement(&stmt.diags, &bytes) {
+        let query = match normalize_ansi_statement(stmt.diags(), &bytes) {
             Ok(query) => query,
             Err(return_code) => return return_code,
         };
@@ -755,29 +756,29 @@ pub unsafe extern "system" fn SQLExecDirectW(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
 
         if statement_text.is_null() {
-            stmt.diags.set("HY009", 0, "Invalid use of null pointer");
+            stmt.diags().set("HY009", 0, "Invalid use of null pointer");
             return SQL_ERROR;
         }
 
         if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -787,7 +788,7 @@ pub unsafe extern "system" fn SQLExecDirectW(
         let units = match unsafe { read_wide_units(statement_text, text_length) } {
             Ok(units) => units,
             Err(error) => {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY090",
                     0,
                     format!("Invalid string or buffer length: {error}"),
@@ -797,7 +798,7 @@ pub unsafe extern "system" fn SQLExecDirectW(
         };
         // Normalize the validated code units and convert strictly to UTF-8
         // (ADR 0017 §2, §7). A lone surrogate is `22018` with no request.
-        let query = match normalize_wide_statement(&stmt.diags, &units) {
+        let query = match normalize_wide_statement(stmt.diags(), &units) {
             Ok(query) => query,
             Err(return_code) => return return_code,
         };
@@ -818,8 +819,8 @@ fn prepare(
     statement_id: usize,
     query: String,
 ) -> SQLRETURN {
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -829,16 +830,16 @@ fn prepare(
     // failure leaves the previous state unchanged.
     stmt.reset_execution();
     stmt.clear_prepared();
-    *handles::lock(&stmt.result) = None;
-    stmt.ird.clear_records();
+    *stmt.lock_result() = None;
+    stmt.ird().clear_records();
 
-    let query_deadline = stmt.attributes.query_timeout();
+    let query_deadline = stmt.attributes().query_timeout();
     match env.request_with_refresh(
         dbc,
         |connection_id| {
             request::Body::Prepare(PrepareRequest {
                 connection_id,
-                statement_id: statement_id as u64,
+                statement_id: WireStmtId::from(statement_id).get(),
                 query: query.clone(),
             })
         },
@@ -847,15 +848,15 @@ fn prepare(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
+            let return_code = handle_operation_ref(stmt.diags(), &operation);
             let result = operation.result.unwrap_or_default();
             // The IRD is the host's column-metadata source; a non-query or
             // an unknown statement returns no result and therefore no
             // columns. Server-side validation stays deferred to execute.
             // The columns are retained so a later cursor close restores
             // the prepared IRD. A malformed nullability installs nothing.
-            if !stmt.ird.materialize(&result.columns) {
-                stmt.diags.set(
+            if !stmt.ird().materialize(&result.columns) {
+                stmt.diags().set(
                     "HY000",
                     0,
                     "The sidecar returned an invalid column nullability",
@@ -867,7 +868,7 @@ fn prepare(
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to prepare",
@@ -875,7 +876,7 @@ fn prepare(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT00",
@@ -907,29 +908,29 @@ pub unsafe extern "system" fn SQLPrepare(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
 
         if statement_text.is_null() {
-            stmt.diags.set("HY009", 0, "Invalid use of null pointer");
+            stmt.diags().set("HY009", 0, "Invalid use of null pointer");
             return SQL_ERROR;
         }
 
         if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -939,7 +940,7 @@ pub unsafe extern "system" fn SQLPrepare(
         let bytes = match unsafe { read_bytes(statement_text, text_length) } {
             Ok(bytes) => bytes,
             Err(error) => {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY090",
                     0,
                     format!("Invalid string or buffer length: {error}"),
@@ -949,18 +950,13 @@ pub unsafe extern "system" fn SQLPrepare(
         };
         // The reference does not permit preparing over an open cursor, whether
         // it was fetched or not; close it first.
-        if handles::lock(&stmt.result).is_some() {
-            stmt.diags.set(
-                "24000",
-                0,
-                "Invalid cursor state: the statement has an open cursor",
-            );
+        if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
             return SQL_ERROR;
         }
 
         // Decode the validated CP_ACP bytes strictly and normalize once before
         // the wire (ADR 0017 §2, §7). Invalid input is `22018` with no request.
-        let query = match normalize_ansi_statement(&stmt.diags, &bytes) {
+        let query = match normalize_ansi_statement(stmt.diags(), &bytes) {
             Ok(query) => query,
             Err(return_code) => return return_code,
         };
@@ -988,29 +984,29 @@ pub unsafe extern "system" fn SQLPrepareW(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
 
         if statement_text.is_null() {
-            stmt.diags.set("HY009", 0, "Invalid use of null pointer");
+            stmt.diags().set("HY009", 0, "Invalid use of null pointer");
             return SQL_ERROR;
         }
 
         if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -1020,7 +1016,7 @@ pub unsafe extern "system" fn SQLPrepareW(
         let units = match unsafe { read_wide_units(statement_text, text_length) } {
             Ok(units) => units,
             Err(error) => {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY090",
                     0,
                     format!("Invalid string or buffer length: {error}"),
@@ -1030,18 +1026,13 @@ pub unsafe extern "system" fn SQLPrepareW(
         };
         // The reference does not permit preparing over an open cursor, whether
         // it was fetched or not; close it first.
-        if handles::lock(&stmt.result).is_some() {
-            stmt.diags.set(
-                "24000",
-                0,
-                "Invalid cursor state: the statement has an open cursor",
-            );
+        if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
             return SQL_ERROR;
         }
 
         // Normalize the validated code units and convert strictly to UTF-8
         // (ADR 0017 §2, §7). A lone surrogate is `22018` with no request.
-        let query = match normalize_wide_statement(&stmt.diags, &units) {
+        let query = match normalize_wide_statement(stmt.diags(), &units) {
             Ok(query) => query,
             Err(return_code) => return return_code,
         };
@@ -1099,18 +1090,18 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
@@ -1119,7 +1110,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         // the cursor check so a directly executed SELECT (which has an open
         // cursor but no prepared query) reports HY010, as captured.
         if !stmt.is_prepared() {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY010",
                 0,
                 "Function sequence error: the statement has not been prepared",
@@ -1129,17 +1120,12 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
 
         // A SELECT's cursor must be closed before it is executed again; a
         // non-query opens no cursor, so a second execute is not this path.
-        if handles::lock(&stmt.result).is_some() {
-            stmt.diags.set(
-                "24000",
-                0,
-                "Invalid cursor state: the statement has an open cursor",
-            );
+        if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
             return SQL_ERROR;
         }
 
-        let Some(env) = handles::get_env(dbc.env) else {
-            stmt.diags
+        let Some(env) = handles::get_env(dbc.env()) else {
+            stmt.diags()
                 .set("08001", 0, "The environment is not available");
             return SQL_ERROR;
         };
@@ -1154,7 +1140,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         // parameter is bound, so an unused APD array size keeps the single-row
         // behavior; a size of 0 or 1 does too.
         if apd.array_size() > 1 && !bindings.is_empty() {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HYC00",
                 0,
                 "Optional feature not implemented: multi-row parameter arrays",
@@ -1173,13 +1159,13 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             // SAFETY: forwarded from the caller; only non-assembled buffers are
             // read.
             if let Err(error) = unsafe { parameter::validate_parameter_values(&bindings) } {
-                stmt.diags.set(error.sql_state, 0, error.message);
+                stmt.diags().set(error.sql_state, 0, error.message);
                 return SQL_ERROR;
             }
             // An output-capable binding needs a sidecar that returns output
             // values; reject before entering the need-data state.
             if has_output && !env.supports_output_parameters() {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HYC00",
                     0,
                     "Optional feature not implemented: the sidecar does not support output parameters",
@@ -1197,13 +1183,13 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         // The execute request carries no query text; reserve the envelope and
         // fixed fields in the parameter budget.
         let reserve = parameter_reserve(request::Body::Execute(ExecuteRequest {
-            connection_id: dbc.connection_id(),
-            statement_id: stmt_id as u64,
+            connection_id: dbc.connection_id().get(),
+            statement_id: WireStmtId::from(stmt_id).get(),
             max_rows: stmt.page_rows(),
             max_bytes: HOST_PAGE_BYTES,
             parameters: Vec::new(),
             static_cursor: static_cursor_requested(&env, &stmt),
-            row_limit: stmt.attributes.max_rows() as u64,
+            row_limit: stmt.attributes().max_rows() as u64,
         }));
 
         // SAFETY: SQLBindParameter requires the application buffers to remain
@@ -1217,7 +1203,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         } {
             Ok(values) => values,
             Err(error) => {
-                stmt.diags.set(error.sql_state, 0, error.message);
+                stmt.diags().set(error.sql_state, 0, error.message);
                 return SQL_ERROR;
             }
         };
@@ -1242,8 +1228,8 @@ fn run_execute(
     parameters: Vec<flex_odbc_proto::Parameter>,
     parameter_warning: Option<&'static str>,
 ) -> SQLRETURN {
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -1254,7 +1240,7 @@ fn run_execute(
         .iter()
         .any(|(_, binding)| parameter::is_output_capable(binding));
     if has_output && !env.supports_output_parameters() {
-        stmt.diags.set(
+        stmt.diags().set(
             "HYC00",
             0,
             "Optional feature not implemented: the sidecar does not support output parameters",
@@ -1265,17 +1251,17 @@ fn run_execute(
     // A new execution clears the previous execution state but keeps the
     // prepared query and its IRD, so the statement stays re-executable.
     stmt.reset_execution();
-    *handles::lock(&stmt.result) = None;
+    *stmt.lock_result() = None;
 
     let static_cursor = static_cursor_requested(&env, stmt);
-    let row_limit = stmt.attributes.max_rows();
-    let query_deadline = stmt.attributes.query_timeout();
+    let row_limit = stmt.attributes().max_rows();
+    let query_deadline = stmt.attributes().query_timeout();
     match env.request_with_refresh(
         dbc,
         |connection_id| {
             request::Body::Execute(ExecuteRequest {
                 connection_id,
-                statement_id: statement_id as u64,
+                statement_id: WireStmtId::from(statement_id).get(),
                 // The host drives bulk reads with a bounded page size.
                 max_rows: stmt.page_rows(),
                 max_bytes: HOST_PAGE_BYTES,
@@ -1289,7 +1275,7 @@ fn run_execute(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs the prepared result
             // exactly like SUCCESS and then returns the warning code.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
+            let return_code = handle_operation_ref(stmt.diags(), &operation);
             // The row count is fixed when the result is installed: a
             // searched DML reports its affected rows, an empty initial page
             // is a zero-row result set, a prepared non-query with no page
@@ -1318,7 +1304,7 @@ fn run_execute(
                     }
                 }
                 // A successful statement without a page has no result set.
-                None => *handles::lock(&stmt.result) = None,
+                None => *stmt.lock_result() = None,
             }
             // The prepared state is retained so the statement can be
             // executed again after its cursor is closed.
@@ -1333,16 +1319,18 @@ fn run_execute(
             } {
                 Ok(warning) => warning,
                 Err(error) => {
-                    stmt.diags.set(error.sql_state, 0, error.message);
+                    stmt.diags().set(error.sql_state, 0, error.message);
                     return SQL_ERROR;
                 }
             };
             if let Some(state) = output_warning {
-                stmt.diags.push(state, 0, conversion_warning_message(state));
+                stmt.diags()
+                    .push(state, 0, conversion_warning_message(state));
                 return SQL_SUCCESS_WITH_INFO;
             }
             if let Some(state) = parameter_warning {
-                stmt.diags.push(state, 0, conversion_warning_message(state));
+                stmt.diags()
+                    .push(state, 0, conversion_warning_message(state));
                 return SQL_SUCCESS_WITH_INFO;
             }
             return_code
@@ -1357,12 +1345,12 @@ fn run_execute(
                 return SQL_ERROR;
             };
             stmt.mark_executed(row_count);
-            stmt.diags.record_return(SQL_NO_DATA);
+            stmt.diags().record_return(SQL_NO_DATA);
             SQL_NO_DATA
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to execute",
@@ -1370,7 +1358,7 @@ fn run_execute(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT00",
@@ -1401,21 +1389,21 @@ pub unsafe extern "system" fn SQLParamData(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
 
         // A null output pointer is an invalid argument while a value token
         // must be reported; outside the session the sequence error wins.
         if stmt.has_data_at_execution() && value_ptr_ptr.is_null() {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY009",
                 0,
                 "Invalid use of null pointer: ValuePtrPtr is null",
@@ -1435,7 +1423,7 @@ pub unsafe extern "system" fn SQLParamData(
 
         match outcome {
             None => {
-                stmt.diags
+                stmt.diags()
                     .set("HY010", 0, "Function sequence error: no SQL_NEED_DATA");
                 SQL_ERROR
             }
@@ -1458,7 +1446,7 @@ fn finish_data_at_execution(
     state: &handles::DataAtExecutionState,
 ) -> SQLRETURN {
     let assembled = state.assembled_values();
-    let env = handles::get_env(dbc.env);
+    let env = handles::get_env(dbc.env());
     let wide_decimal = env.as_ref().is_some_and(|env| env.supports_wide_decimal());
     let static_cursor = env
         .as_ref()
@@ -1466,25 +1454,25 @@ fn finish_data_at_execution(
     let reserve = match &state.target {
         handles::DataAtExecutionTarget::Direct(query) => {
             parameter_reserve(request::Body::ExecDirect(ExecDirectRequest {
-                connection_id: dbc.connection_id(),
-                statement_id: statement_id as u64,
+                connection_id: dbc.connection_id().get(),
+                statement_id: WireStmtId::from(statement_id).get(),
                 max_rows: stmt.page_rows(),
                 max_bytes: HOST_PAGE_BYTES,
                 query: query.clone(),
                 parameters: Vec::new(),
                 static_cursor,
-                row_limit: stmt.attributes.max_rows() as u64,
+                row_limit: stmt.attributes().max_rows() as u64,
             }))
         }
         handles::DataAtExecutionTarget::Prepared => {
             parameter_reserve(request::Body::Execute(ExecuteRequest {
-                connection_id: dbc.connection_id(),
-                statement_id: statement_id as u64,
+                connection_id: dbc.connection_id().get(),
+                statement_id: WireStmtId::from(statement_id).get(),
                 max_rows: stmt.page_rows(),
                 max_bytes: HOST_PAGE_BYTES,
                 parameters: Vec::new(),
                 static_cursor,
-                row_limit: stmt.attributes.max_rows() as u64,
+                row_limit: stmt.attributes().max_rows() as u64,
             }))
         }
     };
@@ -1500,7 +1488,7 @@ fn finish_data_at_execution(
     } {
         Ok(values) => values,
         Err(error) => {
-            stmt.diags.set(error.sql_state, 0, error.message);
+            stmt.diags().set(error.sql_state, 0, error.message);
             return SQL_ERROR;
         }
     };
@@ -1720,16 +1708,16 @@ pub unsafe extern "system" fn SQLPutData(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
 
         let outcome = stmt.with_data_at_execution(|slot| {
             let Some(state) = slot.as_mut() else {
@@ -1747,7 +1735,7 @@ pub unsafe extern "system" fn SQLPutData(
         match outcome {
             Ok(()) => SQL_SUCCESS,
             Err(error) => {
-                stmt.diags.set(error.sql_state, 0, error.message);
+                stmt.diags().set(error.sql_state, 0, error.message);
                 SQL_ERROR
             }
         }
@@ -1775,23 +1763,23 @@ fn more_results(
     statement_id: usize,
 ) -> SQLRETURN {
     if !stmt.is_executed() {
-        stmt.diags.record_return(SQL_NO_DATA);
+        stmt.diags().record_return(SQL_NO_DATA);
         return SQL_NO_DATA;
     }
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
 
-    let row_limit = stmt.attributes.max_rows();
-    let query_deadline = stmt.attributes.query_timeout();
+    let row_limit = stmt.attributes().max_rows();
+    let query_deadline = stmt.attributes().query_timeout();
     match env.request_with_refresh(
         dbc,
         |connection_id| {
             request::Body::MoreResults(MoreResultsRequest {
                 connection_id,
-                statement_id: statement_id as u64,
+                statement_id: WireStmtId::from(statement_id).get(),
                 max_rows: stmt.page_rows(),
                 max_bytes: HOST_PAGE_BYTES,
             })
@@ -1801,10 +1789,10 @@ fn more_results(
         Ok(response::Body::Operation(mut operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
+            let return_code = handle_operation_ref(stmt.diags(), &operation);
             // Advancing to another result discards the current one and its
             // fetch/get-data read state before the next one is installed.
-            *handles::lock(&stmt.result) = None;
+            *stmt.lock_result() = None;
             if let Some(page) = operation.page.take() {
                 // A result-set reply follows the execute row-count rule: an
                 // empty initial page is a zero-row result set and a non-empty
@@ -1832,14 +1820,14 @@ fn more_results(
                 // A row-count-only result carries no result set or page. A
                 // zero-row searched DML is still SQL_SUCCESS here; SQLRowCount
                 // reports SQL_NO_DATA for it.
-                stmt.ird.clear_records();
+                stmt.ird().clear_records();
                 let Some(row_count) = reply_row_count(stmt, &operation, 0) else {
                     return SQL_ERROR;
                 };
                 stmt.mark_more_results_count(row_count);
             } else {
-                stmt.ird.clear_records();
-                stmt.diags.set(
+                stmt.ird().clear_records();
+                stmt.diags().set(
                     "HY000",
                     0,
                     "The sidecar returned an empty result to more_results",
@@ -1853,14 +1841,14 @@ fn more_results(
         {
             // The batch is exhausted. The statement stays in the executed
             // state; a repeated call asks again and stays SQL_NO_DATA.
-            *handles::lock(&stmt.result) = None;
-            stmt.ird.clear_records();
-            stmt.diags.record_return(SQL_NO_DATA);
+            *stmt.lock_result() = None;
+            stmt.ird().clear_records();
+            stmt.diags().record_return(SQL_NO_DATA);
             SQL_NO_DATA
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to more_results",
@@ -1868,7 +1856,7 @@ fn more_results(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT00",
@@ -1885,18 +1873,18 @@ pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLR
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
         more_results(&dbc, &stmt, stmt_id)
     })
 }
@@ -1947,18 +1935,18 @@ pub unsafe extern "system" fn SQLBindParameter(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
@@ -1969,7 +1957,7 @@ pub unsafe extern "system" fn SQLBindParameter(
         // too. The gate runs before the kind and type checks and before either
         // record list grows.
         if parameter_number < 1 || parameter_number > SQLSMALLINT::MAX as SQLUSMALLINT {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            stmt.diags().set("07009", 0, "Invalid descriptor index");
             return SQL_ERROR;
         }
 
@@ -1982,7 +1970,7 @@ pub unsafe extern "system" fn SQLBindParameter(
             // The reference defines the streamed kinds; this driver does not
             // implement streaming, so they are unsupported rather than invalid.
             SQL_PARAM_INPUT_OUTPUT_STREAM | SQL_PARAM_OUTPUT_STREAM => {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HYC00",
                     0,
                     "Optional feature not implemented: streamed parameters",
@@ -1990,7 +1978,7 @@ pub unsafe extern "system" fn SQLBindParameter(
                 return SQL_ERROR;
             }
             _ => {
-                stmt.diags.set("HY105", 0, "Invalid parameter type");
+                stmt.diags().set("HY105", 0, "Invalid parameter type");
                 return SQL_ERROR;
             }
         }
@@ -2008,7 +1996,7 @@ pub unsafe extern "system" fn SQLBindParameter(
             };
             match resolved.and_then(|value| SQLSMALLINT::try_from(value).ok()) {
                 Some(0) | None => {
-                    stmt.diags.set(
+                    stmt.diags().set(
                         "HY003",
                         0,
                         "Invalid application buffer type: the APD record has no concise type",
@@ -2022,7 +2010,7 @@ pub unsafe extern "system" fn SQLBindParameter(
         };
 
         if !is_known_parameter_c_type(value_type) {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY003",
                 0,
                 format!("Invalid application buffer type: C type {value_type}"),
@@ -2030,7 +2018,7 @@ pub unsafe extern "system" fn SQLBindParameter(
             return SQL_ERROR;
         }
         if !is_known_sql_type(parameter_type) {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY004",
                 0,
                 format!("Invalid SQL data type: SQL type {parameter_type}"),
@@ -2047,7 +2035,7 @@ pub unsafe extern "system" fn SQLBindParameter(
             && parameter_value_ptr.is_null()
             && str_len_or_ind_ptr.is_null();
         if str_len_or_ind_ptr.is_null() && parameter_value_ptr.is_null() && !discards_output {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY009",
                 0,
                 "Invalid argument value: ParameterValuePtr and StrLen_or_IndPtr are null",
@@ -2055,7 +2043,7 @@ pub unsafe extern "system" fn SQLBindParameter(
             return SQL_ERROR;
         }
         if buffer_length < 0 {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -2070,7 +2058,7 @@ pub unsafe extern "system" fn SQLBindParameter(
         let column_size = match SQLLEN::try_from(column_size) {
             Ok(value) => value,
             Err(_) if column_size_is_mapped(parameter_type) => {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY104",
                     0,
                     "Invalid precision or scale value: ColumnSize is out of range",
@@ -2083,7 +2071,7 @@ pub unsafe extern "system" fn SQLBindParameter(
         // SQL_NUMERIC/SQL_DECIMAL scale; a negative value is `HY104` only for
         // those types and is ignored for every other type.
         if decimal_digits < 0 && decimal_digits_is_mapped(parameter_type) {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY104",
                 0,
                 "Invalid precision or scale value: DecimalDigits is negative",
@@ -2105,7 +2093,7 @@ pub unsafe extern "system" fn SQLBindParameter(
                 && indicator != SQL_DEFAULT_PARAM
                 && indicator > SQL_LEN_DATA_AT_EXEC_OFFSET
             {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY009",
                     0,
                     "Invalid argument value: ParameterValuePtr is null but the indicator is not SQL_NULL_DATA, SQL_DEFAULT_PARAM, or a data-at-execution marker",
@@ -2128,13 +2116,13 @@ pub unsafe extern "system" fn SQLBindParameter(
         };
         let apd = stmt.effective_apd();
         if let Err(error) = apd.bind_parameter(parameter_number, binding) {
-            set_descriptor_set_error(&stmt.diags, error);
+            set_descriptor_set_error(stmt.diags(), error);
             return SQL_ERROR;
         }
         // The IPD mirrors the parameter's SQL description. Its record carries
         // the parameter type and kind; the count follows the same number.
-        if let Err(error) = stmt.ipd.bind_parameter(parameter_number, binding) {
-            set_descriptor_set_error(&stmt.diags, error);
+        if let Err(error) = stmt.ipd().bind_parameter(parameter_number, binding) {
+            set_descriptor_set_error(stmt.diags(), error);
             return SQL_ERROR;
         }
         SQL_SUCCESS
@@ -2218,19 +2206,19 @@ pub unsafe extern "system" fn SQLNumParams(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
 
         if !stmt.is_prepared() {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY010",
                 0,
                 "Function sequence error: the statement has not been prepared",
@@ -2274,19 +2262,19 @@ pub unsafe extern "system" fn SQLDescribeParam(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
 
         if !stmt.can_describe() {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY010",
                 0,
                 "Function sequence error: the statement has not been prepared or executed",
@@ -2295,12 +2283,12 @@ pub unsafe extern "system" fn SQLDescribeParam(
         }
 
         if parameter_number < 1 {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            stmt.diags().set("07009", 0, "Invalid descriptor index");
             return SQL_ERROR;
         }
 
-        let Some(env) = handles::get_env(dbc.env) else {
-            stmt.diags
+        let Some(env) = handles::get_env(dbc.env()) else {
+            stmt.diags()
                 .set("08001", 0, "The environment is not available");
             return SQL_ERROR;
         };
@@ -2310,17 +2298,17 @@ pub unsafe extern "system" fn SQLDescribeParam(
             |connection_id| {
                 request::Body::DescribeParam(DescribeParamRequest {
                     connection_id,
-                    statement_id: stmt_id as u64,
+                    statement_id: WireStmtId::from(stmt_id).get(),
                     parameter_number: u32::from(parameter_number),
                 })
             },
-            dbc.attributes.connection_timeout(),
+            dbc.attributes().connection_timeout(),
         ) {
             Ok(response::Body::DescribeParam(reply)) if reply.success => match reply.parameter {
                 Some(parameter) => match parameter_metadata(parameter) {
                     Some(metadata) => metadata,
                     None => {
-                        stmt.diags.set(
+                        stmt.diags().set(
                             "HY000",
                             0,
                             "The sidecar returned malformed parameter metadata",
@@ -2329,7 +2317,7 @@ pub unsafe extern "system" fn SQLDescribeParam(
                     }
                 },
                 None => {
-                    stmt.diags
+                    stmt.diags()
                         .set("HY000", 0, "The sidecar returned no parameter metadata");
                     return SQL_ERROR;
                 }
@@ -2345,7 +2333,7 @@ pub unsafe extern "system" fn SQLDescribeParam(
                 } else {
                     reply.error_message.as_str()
                 };
-                stmt.diags.set_reply(
+                stmt.diags().set_reply(
                     &reply.diagnostics,
                     crate::odbc::diag::DiagRecord::new(state, 0, message),
                     SQL_ERROR,
@@ -2353,7 +2341,7 @@ pub unsafe extern "system" fn SQLDescribeParam(
                 return SQL_ERROR;
             }
             Ok(_) => {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY000",
                     0,
                     "The sidecar returned an unexpected response to describe_param",
@@ -2362,7 +2350,7 @@ pub unsafe extern "system" fn SQLDescribeParam(
             }
             Err(error) => {
                 return handle_request_failure(
-                    &stmt.diags,
+                    stmt.diags(),
                     &env,
                     &error,
                     "HYT01",
@@ -2426,18 +2414,18 @@ pub unsafe extern "system" fn SQLBindCol(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
 
         // The reference ignores TargetType and BufferLength when the target
         // pointer is null: the call unbinds the column. Column 0 releases the
@@ -2460,7 +2448,7 @@ pub unsafe extern "system" fn SQLBindCol(
         // it runs before any record growth so one high bind cannot size the
         // list.
         if column_number > SQLSMALLINT::MAX as SQLUSMALLINT {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            stmt.diags().set("07009", 0, "Invalid descriptor index");
             return SQL_ERROR;
         }
 
@@ -2468,7 +2456,7 @@ pub unsafe extern "system" fn SQLBindCol(
         // enabled and takes the C target its mode names (ADR 0010 decision 12).
         if column_number == 0 {
             if !is_known_c_type(target_type) {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY003",
                     0,
                     format!("Invalid application buffer type: C type {target_type}"),
@@ -2476,18 +2464,18 @@ pub unsafe extern "system" fn SQLBindCol(
                 return SQL_ERROR;
             }
             if buffer_length < 0 {
-                stmt.diags
+                stmt.diags()
                     .set("HY090", 0, "Invalid string or buffer length");
                 return SQL_ERROR;
             }
-            match stmt.attributes.bookmark_mode() {
+            match stmt.attributes().bookmark_mode() {
                 result_set::BookmarkMode::Off => {
-                    stmt.diags.set("07009", 0, "Invalid descriptor index");
+                    stmt.diags().set("07009", 0, "Invalid descriptor index");
                     return SQL_ERROR;
                 }
                 result_set::BookmarkMode::Variable => {
                     if target_type != SQL_C_VARBOOKMARK {
-                        stmt.diags.set(
+                        stmt.diags().set(
                             "07006",
                             0,
                             "Restricted data type attribute violation: a variable bookmark requires SQL_C_VARBOOKMARK",
@@ -2495,7 +2483,7 @@ pub unsafe extern "system" fn SQLBindCol(
                         return SQL_ERROR;
                     }
                     if buffer_length != 8 {
-                        stmt.diags.set(
+                        stmt.diags().set(
                             "HY090",
                             0,
                             "Invalid string or buffer length: a variable bookmark buffer must be 8 bytes",
@@ -2505,7 +2493,7 @@ pub unsafe extern "system" fn SQLBindCol(
                 }
                 result_set::BookmarkMode::Fixed => {
                     if target_type != SQL_C_BOOKMARK {
-                        stmt.diags.set(
+                        stmt.diags().set(
                             "07006",
                             0,
                             "Restricted data type attribute violation: a fixed bookmark requires SQL_C_BOOKMARK",
@@ -2525,13 +2513,13 @@ pub unsafe extern "system" fn SQLBindCol(
         }
         if let Some(count) = stmt.num_result_cols() {
             if usize::from(column_number) > usize::try_from(count).unwrap_or(0) {
-                stmt.diags.set("07009", 0, "Invalid descriptor index");
+                stmt.diags().set("07009", 0, "Invalid descriptor index");
                 return SQL_ERROR;
             }
         }
 
         if !is_known_c_type(target_type) {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY003",
                 0,
                 format!("Invalid application buffer type: C type {target_type}"),
@@ -2539,7 +2527,7 @@ pub unsafe extern "system" fn SQLBindCol(
             return SQL_ERROR;
         }
         if buffer_length < 0 {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -2556,7 +2544,7 @@ pub unsafe extern "system" fn SQLBindCol(
                 octet_length: length_or_indicator as usize,
             },
         ) {
-            set_descriptor_set_error(&stmt.diags, error);
+            set_descriptor_set_error(stmt.diags(), error);
             return SQL_ERROR;
         }
         SQL_SUCCESS
@@ -2583,14 +2571,14 @@ impl FetchContract {
 
     fn row_count_pointer(self, stmt: &handles::Statement) -> usize {
         match self {
-            FetchContract::Standard => stmt.ird.rows_processed_ptr(),
+            FetchContract::Standard => stmt.ird().rows_processed_ptr(),
             FetchContract::Extended { row_count, .. } => row_count,
         }
     }
 
     fn row_status_pointer(self, stmt: &handles::Statement) -> usize {
         match self {
-            FetchContract::Standard => stmt.ird.array_status_ptr(),
+            FetchContract::Standard => stmt.ird().array_status_ptr(),
             FetchContract::Extended { row_status, .. } => row_status,
         }
     }
@@ -2629,7 +2617,7 @@ unsafe fn write_row(
         // SAFETY: forwarded from the caller.
         return unsafe {
             result_set.write_bound_row(
-                &stmt.diags,
+                stmt.diags(),
                 row,
                 bindings,
                 layout.bookmark,
@@ -2656,11 +2644,11 @@ unsafe fn write_row(
     // A whole-function error is not a row group; only a row whose conversion
     // warned or failed gets the leading `01S01`.
     if matches!(outcome, BoundRow::Row(_)) && !records.is_empty() {
-        stmt.diags.push("01S01", 0, "Error in row");
+        stmt.diags().push("01S01", 0, "Error in row");
     }
     for record in records {
         let sql_state = record.state_str().to_owned();
-        stmt.diags
+        stmt.diags()
             .push(&sql_state, record.native_error, record.message);
     }
     outcome
@@ -2675,7 +2663,7 @@ unsafe fn write_row(
 /// A non-zero status pointer must address a `SQLUSMALLINT` array with at least
 /// `row_number` writable elements (the application's rowset contract).
 unsafe fn read_row_status(stmt: &handles::Statement, row_number: usize) -> Option<SQLUSMALLINT> {
-    let pointer = stmt.ird.array_status_ptr();
+    let pointer = stmt.ird().array_status_ptr();
     if pointer == 0 || row_number == 0 {
         return None;
     }
@@ -2689,7 +2677,7 @@ unsafe fn read_row_status(stmt: &handles::Statement, row_number: usize) -> Optio
 ///
 /// As [`read_row_status`], with a writable element.
 unsafe fn write_row_status(stmt: &handles::Statement, row_number: usize, status: SQLUSMALLINT) {
-    let pointer = stmt.ird.array_status_ptr();
+    let pointer = stmt.ird().array_status_ptr();
     if pointer == 0 || row_number == 0 {
         return;
     }
@@ -2710,14 +2698,14 @@ unsafe fn write_row_status(stmt: &handles::Statement, row_number: usize, status:
 fn collect_update_values(stmt: &handles::Statement) -> Result<Vec<SetPosValue>, SQLRETURN> {
     let ard = stmt.effective_ard();
     let bindings = ard.bound_columns();
-    let columns = match handles::lock(&stmt.result).as_ref() {
+    let columns = match stmt.lock_result().as_ref() {
         Some(result_set) => result_set.result.columns.clone(),
         None => Vec::new(),
     };
     let mut values = Vec::new();
     for (number, binding) in bindings {
         if number == 0 || number > columns.len() {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            stmt.diags().set("07009", 0, "Invalid descriptor index");
             return Err(SQL_ERROR);
         }
         let indicator = if binding.indicator == 0 {
@@ -2741,7 +2729,7 @@ fn collect_update_values(stmt: &handles::Statement) -> Result<Vec<SetPosValue>, 
             }
             Some(SQL_COLUMN_IGNORE) => continue,
             Some(length) if length == SQL_DATA_AT_EXEC || length <= SQL_LEN_DATA_AT_EXEC_OFFSET => {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HYC00",
                     0,
                     "Data-at-execution values are not supported by SQLSetPos",
@@ -2749,14 +2737,14 @@ fn collect_update_values(stmt: &handles::Statement) -> Result<Vec<SetPosValue>, 
                 return Err(SQL_ERROR);
             }
             Some(length) if length < 0 => {
-                stmt.diags
+                stmt.diags()
                     .set("HY090", 0, "Invalid string or buffer length");
                 return Err(SQL_ERROR);
             }
             _ => {}
         }
         if binding.target_value == 0 {
-            stmt.diags.set("HY009", 0, "Invalid use of null pointer");
+            stmt.diags().set("HY009", 0, "Invalid use of null pointer");
             return Err(SQL_ERROR);
         }
         let column = &columns[number - 1];
@@ -2771,13 +2759,13 @@ fn collect_update_values(stmt: &handles::Statement) -> Result<Vec<SetPosValue>, 
                 value: Some(cell),
             }),
             Err(error) => {
-                stmt.diags.set(error.sql_state, 0, error.message);
+                stmt.diags().set(error.sql_state, 0, error.message);
                 return Err(SQL_ERROR);
             }
         }
     }
     if values.is_empty() {
-        stmt.diags.set(
+        stmt.diags().set(
             "21S02",
             0,
             "The number of columns does not match the number of updatable columns",
@@ -2807,20 +2795,20 @@ unsafe fn set_pos(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     // 1. An open cursor at a positioned rowset.
     let cursor_shape = {
-        let result = handles::lock(&stmt.result);
+        let result = stmt.lock_result();
         result.as_ref().map(|result_set| {
             (
                 result_set.cursor_type,
@@ -2831,13 +2819,13 @@ unsafe fn set_pos(
     };
     let Some((cursor_type, position, last_result_row)) = cursor_shape else {
         if stmt.is_executed() {
-            stmt.diags.set(
+            stmt.diags().set(
                 "24000",
                 0,
                 "Invalid cursor state: the statement has no open cursor",
             );
         } else {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY010",
                 0,
                 "Function sequence error: the statement has no open cursor",
@@ -2853,7 +2841,7 @@ unsafe fn set_pos(
         SQL_UPDATE => Some(SetPosOperation::Update),
         SQL_DELETE => Some(SetPosOperation::Delete),
         SQL_ADD => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HYC00",
                 0,
                 "Optional feature not implemented: SQL_ADD is not supported",
@@ -2861,7 +2849,7 @@ unsafe fn set_pos(
             return SQL_ERROR;
         }
         _ => {
-            stmt.diags
+            stmt.diags()
                 .set("HY092", 0, "Invalid attribute or option identifier");
             return SQL_ERROR;
         }
@@ -2869,7 +2857,7 @@ unsafe fn set_pos(
     match lock_type {
         SQL_LOCK_NO_CHANGE => {}
         SQL_LOCK_EXCLUSIVE | SQL_LOCK_UNLOCK => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HYC00",
                 0,
                 "Optional feature not implemented: row locks are not supported",
@@ -2877,7 +2865,7 @@ unsafe fn set_pos(
             return SQL_ERROR;
         }
         _ => {
-            stmt.diags
+            stmt.diags()
                 .set("HY092", 0, "Invalid attribute or option identifier");
             return SQL_ERROR;
         }
@@ -2887,7 +2875,7 @@ unsafe fn set_pos(
     // has not positioned a rowset (or has run past its end) is 24000.
     match cursor_type {
         CursorType::ForwardOnly => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY109",
                 0,
                 "Invalid cursor position: the cursor is not scrollable",
@@ -2899,7 +2887,7 @@ unsafe fn set_pos(
                 position,
                 RowsetPosition::BeforeStart | RowsetPosition::AfterEnd
             ) {
-                stmt.diags
+                stmt.diags()
                     .set("24000", 0, "Invalid cursor state: no rowset is positioned");
                 return SQL_ERROR;
             }
@@ -2909,13 +2897,13 @@ unsafe fn set_pos(
     // 5. RowNumber 0 is the bulk form, which this slice defers.
     if row_number == 0 {
         if wire_operation.is_none() {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY109",
                 0,
                 "Invalid cursor position: SQL_POSITION requires RowNumber 1",
             );
         } else {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HYC00",
                 0,
                 "Optional feature not implemented: multirow SQLSetPos is not supported",
@@ -2930,7 +2918,7 @@ unsafe fn set_pos(
         .max(1);
     let index = row_number - 1;
     if index >= rowset_size {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY107",
             0,
             "Row value out of range: RowNumber is beyond the rowset",
@@ -2953,7 +2941,7 @@ unsafe fn set_pos(
         if status == Some(SQL_ROW_NOROW) || status == Some(SQL_ROW_DELETED) {
             // SAFETY: write the failing element within the same array.
             unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY109",
                 0,
                 "Invalid cursor position: the target row is not positioned",
@@ -2963,7 +2951,7 @@ unsafe fn set_pos(
         if absolute > last_result_row {
             // SAFETY: write the failing element within the application's array.
             unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY109",
                 0,
                 "Invalid cursor position: the target row is not positioned",
@@ -2976,9 +2964,9 @@ unsafe fn set_pos(
     if matches!(
         wire_operation,
         Some(SetPosOperation::Update | SetPosOperation::Delete)
-    ) && stmt.attributes.concurrency() == SQL_CONCUR_READ_ONLY
+    ) && stmt.attributes().concurrency() == SQL_CONCUR_READ_ONLY
     {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY092",
             0,
             "Invalid attribute or option identifier: the cursor is read-only",
@@ -2988,7 +2976,7 @@ unsafe fn set_pos(
 
     // 9. Refresh, update, and delete need the sidecar capability.
     if wire_operation.is_some() && !stmt.supports_set_pos() {
-        stmt.diags.set(
+        stmt.diags().set(
             "HYC00",
             0,
             "Optional feature not implemented: the sidecar does not support SQLSetPos",
@@ -2998,9 +2986,9 @@ unsafe fn set_pos(
 
     if wire_operation.is_none() {
         // `SQL_POSITION` is host-local: make the row the cursor's current row.
-        let mut result = handles::lock(&stmt.result);
+        let mut result = stmt.lock_result();
         let Some(result_set) = result.as_mut() else {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY010",
                 0,
                 "Function sequence error: the statement has no open cursor",
@@ -3008,7 +2996,7 @@ unsafe fn set_pos(
             return SQL_ERROR;
         };
         if result_set.cursor.take_positioned_row(absolute).is_none() {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY109",
                 0,
                 "Invalid cursor position: the target row is not buffered",
@@ -3029,18 +3017,18 @@ unsafe fn set_pos(
         Vec::new()
     };
 
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
-    let query_deadline = stmt.attributes.query_timeout();
+    let query_deadline = stmt.attributes().query_timeout();
     let reply = env.request_with_refresh(
         &dbc,
         |connection_id| {
             request::Body::SetPos(SetPosRequest {
                 connection_id,
-                statement_id: stmt_id as u64,
+                statement_id: WireStmtId::from(stmt_id).get(),
                 row_number: absolute as u64,
                 operation: operation_code as i32,
                 lock_type: u32::from(lock_type),
@@ -3052,14 +3040,14 @@ unsafe fn set_pos(
 
     match reply {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
+            let return_code = handle_operation_ref(stmt.diags(), &operation);
             let mut result_code = return_code;
             if operation_code == SetPosOperation::Refresh {
                 let page = operation.page.unwrap_or_default();
                 let Some(row) = page.rows.first().cloned() else {
                     // SAFETY: the status array is the application's contract.
                     unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
-                    stmt.diags.set(
+                    stmt.diags().set(
                         "HY000",
                         0,
                         "The sidecar returned no row for SQLSetPos refresh",
@@ -3070,9 +3058,9 @@ unsafe fn set_pos(
                 let bindings = ard.bound_columns();
                 // A record-0 pointer stored while bookmarks were off is not an
                 // active fetch binding (ADR 0010 decision 14).
-                let bookmark_binding = ard.bookmark_binding(stmt.attributes.bookmark_mode());
+                let bookmark_binding = ard.bookmark_binding(stmt.attributes().bookmark_mode());
                 let bind_type = ard.bind_type();
-                let retrieve_data = stmt.attributes.retrieve_data();
+                let retrieve_data = stmt.attributes().retrieve_data();
                 let bind_offset = if !retrieve_data || bindings.is_empty() {
                     0
                 } else {
@@ -3082,9 +3070,9 @@ unsafe fn set_pos(
                     unsafe { result_set::bind_offset(bind_type, ard.bind_offset_ptr()) }
                 };
                 if retrieve_data {
-                    let result = handles::lock(&stmt.result);
+                    let result = stmt.lock_result();
                     let Some(result_set) = result.as_ref() else {
-                        stmt.diags.set(
+                        stmt.diags().set(
                             "HY010",
                             0,
                             "Function sequence error: the statement has no open cursor",
@@ -3126,7 +3114,7 @@ unsafe fn set_pos(
                     }
                 }
                 // The refreshed row becomes the cursor's current row.
-                let mut result = handles::lock(&stmt.result);
+                let mut result = stmt.lock_result();
                 if let Some(result_set) = result.as_mut() {
                     result_set.cursor.install_rowset_current(row, absolute);
                 }
@@ -3148,7 +3136,7 @@ unsafe fn set_pos(
         Ok(_) => {
             // SAFETY: the status array is the application's contract.
             unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to SQLSetPos",
@@ -3159,7 +3147,7 @@ unsafe fn set_pos(
             // SAFETY: the status array is the application's contract.
             unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
             handle_request_failure(
-                &stmt.diags,
+                stmt.diags(),
                 &env,
                 &error,
                 "HYT00",
@@ -3234,10 +3222,10 @@ unsafe fn fetch_forward_only(
 ) -> SQLRETURN {
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     // The rowset attributes are read once and used for the whole call,
     // including rows that arrive from a later page. The ARD stores the
@@ -3251,11 +3239,11 @@ unsafe fn fetch_forward_only(
     let bindings = ard.bound_columns();
     // A record-0 pointer stored while bookmarks were off is not an active
     // fetch binding (ADR 0010 decision 14).
-    let bookmark_binding = ard.bookmark_binding(stmt.attributes.bookmark_mode());
+    let bookmark_binding = ard.bookmark_binding(stmt.attributes().bookmark_mode());
     let bind_type = header.bind_type;
     // `SQL_RD_OFF` positions without retrieving data, so no bound buffer
     // (and not even the bind-offset cell) is read or written.
-    let retrieve_data = stmt.attributes.retrieve_data();
+    let retrieve_data = stmt.attributes().retrieve_data();
     // `SQLExtendedFetch` ignores the row-wise bind offset (ADR 0010
     // decision 7). Otherwise the offset is read once per fetch and never
     // held under a lock. A column-wise binding (0) or no binding at all
@@ -3289,9 +3277,9 @@ unsafe fn fetch_forward_only(
     loop {
         let mut need_page = false;
         {
-            let mut result_set = handles::lock(&stmt.result);
+            let mut result_set = stmt.lock_result();
             let Some(result_set) = result_set.as_mut() else {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY010",
                     0,
                     "Function sequence error: the statement has no open cursor",
@@ -3362,19 +3350,19 @@ unsafe fn fetch_forward_only(
             break;
         }
 
-        let Some(env) = handles::get_env(dbc.env) else {
-            stmt.diags
+        let Some(env) = handles::get_env(dbc.env()) else {
+            stmt.diags()
                 .set("08001", 0, "The environment is not available");
             return SQL_ERROR;
         };
 
-        let query_deadline = stmt.attributes.query_timeout();
+        let query_deadline = stmt.attributes().query_timeout();
         let (mut page, page_return) = match env.request_with_refresh(
             dbc,
             |connection_id| {
                 request::Body::Fetch(FetchRequest {
                     connection_id,
-                    statement_id: stmt_id as u64,
+                    statement_id: WireStmtId::from(stmt_id).get(),
                     // The host drives bulk reads with a bounded page size.
                     max_rows: stmt.page_rows(),
                     max_bytes: HOST_PAGE_BYTES,
@@ -3386,11 +3374,11 @@ unsafe fn fetch_forward_only(
             query_deadline,
         ) {
             Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-                let page_return = handle_operation_ref(&stmt.diags, &operation);
+                let page_return = handle_operation_ref(stmt.diags(), &operation);
                 match operation.page {
                     Some(page) => (page, page_return),
                     None => {
-                        stmt.diags
+                        stmt.diags()
                             .set("HY000", 0, "The sidecar returned no page for fetch");
                         return SQL_ERROR;
                     }
@@ -3400,7 +3388,7 @@ unsafe fn fetch_forward_only(
                 return handle_statement_operation(stmt, &operation);
             }
             Ok(_) => {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY000",
                     0,
                     "The sidecar returned an unexpected response to fetch",
@@ -3409,7 +3397,7 @@ unsafe fn fetch_forward_only(
             }
             Err(error) => {
                 return handle_request_failure(
-                    &stmt.diags,
+                    stmt.diags(),
                     &env,
                     &error,
                     "HYT00",
@@ -3422,9 +3410,9 @@ unsafe fn fetch_forward_only(
             fetch_return = SQL_SUCCESS_WITH_INFO;
         }
 
-        let mut result_set = handles::lock(&stmt.result);
+        let mut result_set = stmt.lock_result();
         let Some(result_set) = result_set.as_mut() else {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY010",
                 0,
                 "Function sequence error: the statement has no open cursor",
@@ -3446,7 +3434,7 @@ unsafe fn fetch_forward_only(
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(error) => {
-                    stmt.diags.set(
+                    stmt.diags().set(
                         "HY000",
                         0,
                         format!("Malformed static cursor page: {}", error.message),
@@ -3466,16 +3454,16 @@ unsafe fn fetch_forward_only(
             // SAFETY: the application supplied a writable SQLULEN.
             unsafe { *(rows_fetched_pointer as *mut SQLULEN) = 0 };
         }
-        stmt.diags.record_return(SQL_NO_DATA);
+        stmt.diags().record_return(SQL_NO_DATA);
         return SQL_NO_DATA;
     }
 
     // The current row becomes the first row of the new rowset, not the last
     // one written.
     if let Some(first) = first_row {
-        let mut result_set = handles::lock(&stmt.result);
+        let mut result_set = stmt.lock_result();
         let Some(result_set) = result_set.as_mut() else {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY010",
                 0,
                 "Function sequence error: the statement has no open cursor",
@@ -3511,7 +3499,7 @@ unsafe fn fetch_forward_only(
     if return_code == SQL_SUCCESS {
         return_code = fetch_return;
     }
-    stmt.diags.record_return(return_code);
+    stmt.diags().record_return(return_code);
     return_code
 }
 
@@ -3591,13 +3579,13 @@ unsafe fn fetch_rowset(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some((stmt, dbc)) = handles::get_stmt_and_dbc(stmt_id) else {
+    let Some((stmt, dbc)) = handles::get_stmt_and_dbc(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
     if let Some(return_code) = need_data_gate(&stmt) {
         return return_code;
     }
@@ -3606,7 +3594,7 @@ unsafe fn fetch_rowset(
     // without a result set (a successful non-query) is 24000, per the
     // reference's invalid-cursor-state row.
     let (cursor_open, cursor_type, fetch_mode, bookmark_mode) = {
-        let result_set = handles::lock(&stmt.result);
+        let result_set = stmt.lock_result();
         match result_set.as_ref() {
             Some(result_set) => (
                 true,
@@ -3624,13 +3612,13 @@ unsafe fn fetch_rowset(
     };
     if !cursor_open {
         if stmt.row_count().is_some() {
-            stmt.diags.set(
+            stmt.diags().set(
                 "24000",
                 0,
                 "Invalid cursor state: the statement has no result set",
             );
         } else {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY010",
                 0,
                 "Function sequence error: the statement has no open cursor",
@@ -3647,7 +3635,7 @@ unsafe fn fetch_rowset(
         FetchMode::Standard => contract.is_extended(),
     };
     if mixed {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY010",
             0,
             "Function sequence error: the fetch entrypoints cannot be mixed",
@@ -3669,7 +3657,7 @@ unsafe fn fetch_rowset(
             if cursor_type == CursorType::ForwardOnly
                 || bookmark_mode == result_set::BookmarkMode::Off
             {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY106",
                     0,
                     "Fetch type out of range: SQL_FETCH_BOOKMARK requires a static cursor with bookmarks",
@@ -3682,14 +3670,14 @@ unsafe fn fetch_rowset(
                 match u64::try_from(offset) {
                     Ok(value) if value > 0 => value,
                     _ => {
-                        stmt.diags.set("HY111", 0, "Invalid bookmark value");
+                        stmt.diags().set("HY111", 0, "Invalid bookmark value");
                         return SQL_ERROR;
                     }
                 }
             } else {
-                let pointer = stmt.attributes.fetch_bookmark_ptr();
+                let pointer = stmt.attributes().fetch_bookmark_ptr();
                 if pointer == 0 {
-                    stmt.diags.set(
+                    stmt.diags().set(
                         "HY111",
                         0,
                         "Invalid bookmark value: the bookmark pointer is null",
@@ -3710,11 +3698,12 @@ unsafe fn fetch_rowset(
                     result_set::BookmarkMode::Off => unreachable!(),
                 }
             };
-            let last_result_row = handles::lock(&stmt.result)
+            let last_result_row = stmt
+                .lock_result()
                 .as_ref()
                 .map_or(0, |result_set| result_set.cursor.last_result_row);
             if bookmark == 0 || bookmark > last_result_row as u64 {
-                stmt.diags.set("HY111", 0, "Invalid bookmark value");
+                stmt.diags().set("HY111", 0, "Invalid bookmark value");
                 return SQL_ERROR;
             }
             let bookmark_offset = if contract.is_extended() {
@@ -3728,7 +3717,7 @@ unsafe fn fetch_rowset(
             }
         }
         _ => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY106",
                 0,
                 "Fetch type out of range: the orientation is invalid",
@@ -3737,7 +3726,7 @@ unsafe fn fetch_rowset(
         }
     };
     if cursor_type == CursorType::ForwardOnly && orientation != FetchOrientation::Next {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY106",
             0,
             "Fetch type out of range: the cursor is not scrollable",
@@ -3747,7 +3736,7 @@ unsafe fn fetch_rowset(
 
     // From here on the cursor is positioned by this entrypoint; a later fetch
     // through the other family is HY010 until the cursor closes.
-    if let Some(result_set) = handles::lock(&stmt.result).as_mut() {
+    if let Some(result_set) = stmt.lock_result().as_mut() {
         result_set.fetch_mode = if contract.is_extended() {
             FetchMode::Extended
         } else {
@@ -3780,11 +3769,11 @@ unsafe fn fetch_static(
     let bindings = ard.bound_columns();
     // A record-0 pointer stored while bookmarks were off is not an active
     // fetch binding (ADR 0010 decision 14).
-    let bookmark_binding = ard.bookmark_binding(stmt.attributes.bookmark_mode());
+    let bookmark_binding = ard.bookmark_binding(stmt.attributes().bookmark_mode());
     let bind_type = header.bind_type;
     // `SQL_RD_OFF` positions without retrieving data, so no bound buffer (and
     // not even the bind-offset cell) is read or written.
-    let retrieve_data = stmt.attributes.retrieve_data();
+    let retrieve_data = stmt.attributes().retrieve_data();
     let bind_offset = if !retrieve_data || contract.is_extended() || bindings.is_empty() {
         0
     } else {
@@ -3798,9 +3787,9 @@ unsafe fn fetch_static(
         _ => None,
     };
     let (outcome, last_result_row) = {
-        let result_set = handles::lock(&stmt.result);
+        let result_set = stmt.lock_result();
         let Some(result_set) = result_set.as_ref() else {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY010",
                 0,
                 "Function sequence error: the statement has no open cursor",
@@ -3825,7 +3814,7 @@ unsafe fn fetch_static(
             overlap_start,
         } => (start, overlap_start),
         result_set::OrientationOutcome::BeforeStart => {
-            let mut result_set = handles::lock(&stmt.result);
+            let mut result_set = stmt.lock_result();
             if let Some(result_set) = result_set.as_mut() {
                 result_set.cursor.set_position(RowsetPosition::BeforeStart);
                 result_set.cursor.clear_current();
@@ -3834,11 +3823,11 @@ unsafe fn fetch_static(
                 // SAFETY: the application supplied a writable SQLULEN.
                 unsafe { *(rows_fetched_pointer as *mut SQLULEN) = 0 };
             }
-            stmt.diags.record_return(SQL_NO_DATA);
+            stmt.diags().record_return(SQL_NO_DATA);
             return SQL_NO_DATA;
         }
         result_set::OrientationOutcome::AfterEnd => {
-            let mut result_set = handles::lock(&stmt.result);
+            let mut result_set = stmt.lock_result();
             if let Some(result_set) = result_set.as_mut() {
                 result_set.cursor.set_position(RowsetPosition::AfterEnd);
                 result_set.cursor.clear_current();
@@ -3847,7 +3836,7 @@ unsafe fn fetch_static(
                 // SAFETY: the application supplied a writable SQLULEN.
                 unsafe { *(rows_fetched_pointer as *mut SQLULEN) = 0 };
             }
-            stmt.diags.record_return(SQL_NO_DATA);
+            stmt.diags().record_return(SQL_NO_DATA);
             return SQL_NO_DATA;
         }
     };
@@ -3860,7 +3849,8 @@ unsafe fn fetch_static(
     //
     // A host-local result set never sent its rows to the sidecar, so it never
     // receives a `FetchRequest`; every orientation is served from the page.
-    let host_local = handles::lock(&stmt.result)
+    let host_local = stmt
+        .lock_result()
         .as_ref()
         .is_some_and(|result_set| result_set.host_local);
     let mut scratch = FetchScratchGuard::new(stmt);
@@ -3870,9 +3860,9 @@ unsafe fn fetch_static(
     // pages of the rowset use the absolute start row.
     let mut first_request = true;
     if host_local {
-        let mut result_set = handles::lock(&stmt.result);
+        let mut result_set = stmt.lock_result();
         let Some(result_set) = result_set.as_mut() else {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY010",
                 0,
                 "Function sequence error: the statement has no open cursor",
@@ -3918,13 +3908,13 @@ unsafe fn fetch_static(
             }
         }
     } else {
-        let Some(env) = handles::get_env(dbc.env) else {
-            stmt.diags
+        let Some(env) = handles::get_env(dbc.env()) else {
+            stmt.diags()
                 .set("08001", 0, "The environment is not available");
             return SQL_ERROR;
         };
         while scratch.outcomes.len() < rowset_size && next <= last_result_row {
-            let query_deadline = stmt.attributes.query_timeout();
+            let query_deadline = stmt.attributes().query_timeout();
             let (bookmark, bookmark_offset) = match bookmark_request {
                 Some((bookmark, offset)) if first_request => (bookmark, offset),
                 _ => (0, 0),
@@ -3935,7 +3925,7 @@ unsafe fn fetch_static(
                 |connection_id| {
                     request::Body::Fetch(FetchRequest {
                         connection_id,
-                        statement_id: stmt_id as u64,
+                        statement_id: WireStmtId::from(stmt_id).get(),
                         max_rows: stmt.page_rows(),
                         max_bytes: HOST_PAGE_BYTES,
                         start_row,
@@ -3949,7 +3939,7 @@ unsafe fn fetch_static(
                     match operation.page {
                         Some(page) => page,
                         None => {
-                            stmt.diags
+                            stmt.diags()
                                 .set("HY000", 0, "The sidecar returned no page for fetch");
                             return SQL_ERROR;
                         }
@@ -3959,7 +3949,7 @@ unsafe fn fetch_static(
                     return handle_statement_operation(stmt, &operation);
                 }
                 Ok(_) => {
-                    stmt.diags.set(
+                    stmt.diags().set(
                         "HY000",
                         0,
                         "The sidecar returned an unexpected response to fetch",
@@ -3968,7 +3958,7 @@ unsafe fn fetch_static(
                 }
                 Err(error) => {
                     return handle_request_failure(
-                        &stmt.diags,
+                        stmt.diags(),
                         &env,
                         &error,
                         "HYT00",
@@ -3979,9 +3969,9 @@ unsafe fn fetch_static(
             };
             first_request = false;
 
-            let mut result_set = handles::lock(&stmt.result);
+            let mut result_set = stmt.lock_result();
             let Some(result_set) = result_set.as_mut() else {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY010",
                     0,
                     "Function sequence error: the statement has no open cursor",
@@ -3995,7 +3985,7 @@ unsafe fn fetch_static(
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(error) => {
-                    stmt.diags.set(
+                    stmt.diags().set(
                         "HY000",
                         0,
                         format!("Malformed static cursor page: {}", error.message),
@@ -4050,7 +4040,7 @@ unsafe fn fetch_static(
     }
 
     if scratch.outcomes.is_empty() {
-        let mut result_set = handles::lock(&stmt.result);
+        let mut result_set = stmt.lock_result();
         if let Some(result_set) = result_set.as_mut() {
             result_set.cursor.set_position(RowsetPosition::AfterEnd);
             result_set.cursor.clear_current();
@@ -4059,15 +4049,15 @@ unsafe fn fetch_static(
             // SAFETY: the application supplied a writable SQLULEN.
             unsafe { *(rows_fetched_pointer as *mut SQLULEN) = 0 };
         }
-        stmt.diags.record_return(SQL_NO_DATA);
+        stmt.diags().record_return(SQL_NO_DATA);
         return SQL_NO_DATA;
     }
 
     // The current row becomes the first row of the new rowset.
     if let Some(first) = first_row {
-        let mut result_set = handles::lock(&stmt.result);
+        let mut result_set = stmt.lock_result();
         let Some(result_set) = result_set.as_mut() else {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY010",
                 0,
                 "Function sequence error: the statement has no open cursor",
@@ -4099,7 +4089,7 @@ unsafe fn fetch_static(
 
     let mut return_code = rowset_return_code(&scratch.outcomes, contract.is_extended());
     if overlap_start {
-        stmt.diags.push(
+        stmt.diags().push(
             "01S06",
             0,
             "Attempt to fetch before the result set returned the first rowset",
@@ -4108,7 +4098,7 @@ unsafe fn fetch_static(
             return_code = SQL_SUCCESS_WITH_INFO;
         }
     }
-    stmt.diags.record_return(return_code);
+    stmt.diags().record_return(return_code);
     return_code
 }
 
@@ -4129,32 +4119,32 @@ pub unsafe extern "system" fn SQLGetData(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some((stmt, dbc)) = handles::get_stmt_and_dbc(stmt_id) else {
+        let Some((stmt, dbc)) = handles::get_stmt_and_dbc(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
 
-        let mut result_set = handles::lock(&stmt.result);
+        let mut result_set = stmt.lock_result();
         let Some(result_set) = result_set.as_mut() else {
             // A successful non-query execute leaves the statement in the
             // executed state without a result set: 24000. A never-executed or
             // prepared-not-executed statement is HY010.
             if stmt.row_count().is_some() {
-                stmt.diags.set(
+                stmt.diags().set(
                     "24000",
                     0,
                     "Invalid cursor state: the statement has no result set",
                 );
             } else {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY010",
                     0,
                     "Function sequence error: the statement has no result set",
@@ -4174,13 +4164,13 @@ pub unsafe extern "system" fn SQLGetData(
             // reference's invalid cursor position); a scrollable block rowset
             // is HYC00 because SQL_GD_BLOCK stays unadvertised.
             if result_set.cursor_type == CursorType::Static {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HYC00",
                     0,
                     "Optional feature not implemented: SQLGetData is not valid for a scrollable block rowset",
                 );
             } else {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY109",
                     0,
                     "Invalid cursor position: SQLGetData is not valid for a block rowset",
@@ -4195,7 +4185,7 @@ pub unsafe extern "system" fn SQLGetData(
         // zero concise type is HY003; a column past the ARD count is 07009.
         let target_type = match target_type {
             SQL_APD_TYPE => {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY003",
                     0,
                     "Invalid application buffer type: SQL_APD_TYPE is not a column target",
@@ -4205,10 +4195,10 @@ pub unsafe extern "system" fn SQLGetData(
             SQL_ARD_TYPE => {
                 let ard = stmt.effective_ard();
                 let resolved = if column_number == 0 {
-                    ard.bookmark_numeric(stmt.attributes.bookmark_mode(), SQL_DESC_CONCISE_TYPE)
+                    ard.bookmark_numeric(stmt.attributes().bookmark_mode(), SQL_DESC_CONCISE_TYPE)
                 } else {
                     if usize::from(column_number) > ard.record_count() {
-                        stmt.diags.set("07009", 0, "Invalid descriptor index");
+                        stmt.diags().set("07009", 0, "Invalid descriptor index");
                         return SQL_ERROR;
                     }
                     ard.record(column_number).and_then(|record| {
@@ -4217,7 +4207,7 @@ pub unsafe extern "system" fn SQLGetData(
                 };
                 match resolved.and_then(|value| SQLSMALLINT::try_from(value).ok()) {
                     Some(0) | None => {
-                        stmt.diags.set(
+                        stmt.diags().set(
                             "HY003",
                             0,
                             "Invalid application buffer type: the ARD record has no concise type",
@@ -4235,7 +4225,7 @@ pub unsafe extern "system" fn SQLGetData(
         // writable, as documented on the export.
         unsafe {
             result_set.get_data(
-                &stmt.diags,
+                stmt.diags(),
                 column_number,
                 target_type,
                 target_value,
@@ -4261,21 +4251,21 @@ pub unsafe extern "system" fn SQLNumResultCols(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
 
         let Some(count) = stmt.num_result_cols() else {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY010",
                 0,
                 "Function sequence error: the statement has not been executed",
@@ -4402,21 +4392,21 @@ unsafe fn describe_col(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     let Some(count) = stmt.num_result_cols() else {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY010",
             0,
             "Function sequence error: the statement has not been executed",
@@ -4427,7 +4417,7 @@ unsafe fn describe_col(
     // A successful non-query execute has no result set; report that before the
     // descriptor-index check so a non-query is `07005`.
     if count == 0 {
-        stmt.diags.set(
+        stmt.diags().set(
             "07005",
             0,
             "Prepared statement is not a cursor-specification",
@@ -4439,27 +4429,27 @@ unsafe fn describe_col(
     // Column 0 is the bookmark column (ADR 0010 decision 14). It is describeable
     // once the statement has a result set and is `07009` only while bookmarks
     // are off.
-    let bookmark_mode = stmt.attributes.bookmark_mode();
+    let bookmark_mode = stmt.attributes().bookmark_mode();
     if column_number == 0 && bookmark_mode == BookmarkMode::Off {
-        stmt.diags.set("07009", 0, "Invalid descriptor index");
+        stmt.diags().set("07009", 0, "Invalid descriptor index");
         return SQL_ERROR;
     }
     if column_number > count {
-        stmt.diags.set("07009", 0, "Invalid descriptor index");
+        stmt.diags().set("07009", 0, "Invalid descriptor index");
         return SQL_ERROR;
     }
 
     if buffer_length < 0 {
-        stmt.diags
+        stmt.diags()
             .set("HY090", 0, "Invalid string or buffer length");
         return SQL_ERROR;
     }
 
     let record = if column_number == 0 {
-        stmt.ird.bookmark_record(bookmark_mode)
+        stmt.ird().bookmark_record(bookmark_mode)
     } else {
-        let Some(record) = stmt.ird.record(column_number) else {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
+        let Some(record) = stmt.ird().record(column_number) else {
+            stmt.diags().set("07009", 0, "Invalid descriptor index");
             return SQL_ERROR;
         };
         record
@@ -4478,7 +4468,7 @@ unsafe fn describe_col(
 
     if !data_type_ptr.is_null() {
         // The ODBC 2.x environment reports the 2.x datetime concise codes.
-        let data_type = handles::get_env(dbc.env).map_or_else(
+        let data_type = handles::get_env(dbc.env()).map_or_else(
             || narrow(column.type_code),
             |env| env.sql_type_for_app(narrow(column.type_code)),
         );
@@ -4501,7 +4491,8 @@ unsafe fn describe_col(
     }
 
     if return_code == SQL_SUCCESS_WITH_INFO {
-        stmt.diags.push("01004", 0, "String data, right truncated");
+        stmt.diags()
+            .push("01004", 0, "String data, right truncated");
     }
     return_code
 }
@@ -4619,21 +4610,21 @@ unsafe fn col_attribute(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     let Some(count) = stmt.num_result_cols() else {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY010",
             0,
             "Function sequence error: the statement has not been executed",
@@ -4654,7 +4645,7 @@ unsafe fn col_attribute(
     // A successful non-query execute has no result set; report that before
     // the descriptor-index check so a non-query is `07005`.
     if count == 0 {
-        stmt.diags.set(
+        stmt.diags().set(
             "07005",
             0,
             "Prepared statement is not a cursor-specification",
@@ -4665,21 +4656,21 @@ unsafe fn col_attribute(
     let count = SQLUSMALLINT::try_from(count).unwrap_or(SQLUSMALLINT::MAX);
     // Column 0 is the bookmark column (ADR 0010 decision 14); it is `07009`
     // only while bookmarks are off.
-    let bookmark_mode = stmt.attributes.bookmark_mode();
+    let bookmark_mode = stmt.attributes().bookmark_mode();
     if column_number == 0 && bookmark_mode == BookmarkMode::Off {
-        stmt.diags.set("07009", 0, "Invalid descriptor index");
+        stmt.diags().set("07009", 0, "Invalid descriptor index");
         return SQL_ERROR;
     }
     if column_number > count {
-        stmt.diags.set("07009", 0, "Invalid descriptor index");
+        stmt.diags().set("07009", 0, "Invalid descriptor index");
         return SQL_ERROR;
     }
 
     let record = if column_number == 0 {
-        stmt.ird.bookmark_record(bookmark_mode)
+        stmt.ird().bookmark_record(bookmark_mode)
     } else {
-        let Some(record) = stmt.ird.record(column_number) else {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
+        let Some(record) = stmt.ird().record(column_number) else {
+            stmt.diags().set("07009", 0, "Invalid descriptor index");
             return SQL_ERROR;
         };
         record
@@ -4689,7 +4680,7 @@ unsafe fn col_attribute(
         // The ODBC 2.x environment reports the 2.x datetime concise code.
         if field_identifier == SQL_DESC_CONCISE_TYPE {
             if let Ok(sql_type) = SQLSMALLINT::try_from(value) {
-                let mapped = handles::get_env(dbc.env)
+                let mapped = handles::get_env(dbc.env())
                     .map_or(sql_type, |env| env.sql_type_for_app(sql_type));
                 return SQLLEN::from(mapped);
             }
@@ -4702,7 +4693,7 @@ unsafe fn col_attribute(
         None
     };
     if numeric.is_none() && character.is_none() {
-        stmt.diags
+        stmt.diags()
             .set("HY091", 0, "Invalid descriptor field identifier");
         return SQL_ERROR;
     }
@@ -4711,7 +4702,7 @@ unsafe fn col_attribute(
     // BufferLength. A character field's byte length must be non-negative and,
     // for the wide form, even.
     if numeric.is_none() && (buffer_length < 0 || (wide && buffer_length % 2 != 0)) {
-        stmt.diags
+        stmt.diags()
             .set("HY090", 0, "Invalid string or buffer length");
         return SQL_ERROR;
     }
@@ -4749,7 +4740,8 @@ unsafe fn col_attribute(
         }
     };
     if return_code == SQL_SUCCESS_WITH_INFO {
-        stmt.diags.push("01004", 0, "String data, right truncated");
+        stmt.diags()
+            .push("01004", 0, "String data, right truncated");
     }
     return_code
 }
@@ -4773,21 +4765,21 @@ pub unsafe extern "system" fn SQLRowCount(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
 
         let Some(row_count) = stmt.row_count() else {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY010",
                 0,
                 "Function sequence error: the statement has not been executed",
@@ -4804,7 +4796,7 @@ pub unsafe extern "system" fn SQLRowCount(
                 // SAFETY: the caller supplies a writable SQLLEN output buffer.
                 unsafe { *row_count_ptr = 0 };
             }
-            stmt.diags.record_return(SQL_NO_DATA);
+            stmt.diags().record_return(SQL_NO_DATA);
             return SQL_NO_DATA;
         }
         if !row_count_ptr.is_null() {
@@ -4834,27 +4826,22 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     // The reference does not permit opening a catalog cursor over an open
     // one; the check comes before any state change.
-    if handles::lock(&stmt.result).is_some() {
-        stmt.diags.set(
-            "24000",
-            0,
-            "Invalid cursor state: the statement has an open cursor",
-        );
+    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
         return SQL_ERROR;
     }
 
@@ -4863,7 +4850,7 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
     let catalog = match type_info::get_type_info(data_type) {
         Ok(catalog) => catalog,
         Err(type_info::TypeInfoError::InvalidType(_)) => {
-            stmt.diags
+            stmt.diags()
                 .set("HY004", 0, format!("Invalid SQL data type: {data_type}"));
             return SQL_ERROR;
         }
@@ -4882,13 +4869,13 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
     } else {
         handles::UNKNOWN_ROW_COUNT
     };
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
     let cursor_type =
-        if env.supports_static_cursor() && stmt.attributes.cursor_type() == CursorType::Static {
+        if env.supports_static_cursor() && stmt.attributes().cursor_type() == CursorType::Static {
             CursorType::Static
         } else {
             CursorType::ForwardOnly
@@ -4897,26 +4884,27 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
     match ResultSet::with_cursor(
         catalog.result,
         catalog.page,
-        stmt.attributes.max_rows(),
+        stmt.attributes().max_rows(),
         cursor_type,
     ) {
         Ok(mut result_set) => {
             // The catalog was built in the host; a static cursor serves it from
             // the buffered page and never requests a sidecar snapshot.
             result_set.host_local = true;
-            result_set.bookmark_mode = stmt.attributes.bookmark_mode();
+            result_set.bookmark_mode = stmt.attributes().bookmark_mode();
             // The catalog is built host-side with known nullability.
-            let installed = stmt.ird.materialize(&columns);
+            let installed = stmt.ird().materialize(&columns);
             debug_assert!(installed);
-            stmt.attributes.substitute_for_open_cursor_with_capability(
-                cursor_type == CursorType::Static && stmt.supports_set_pos(),
-            );
-            *handles::lock(&stmt.result) = Some(result_set);
+            stmt.attributes()
+                .substitute_for_open_cursor_with_capability(
+                    cursor_type == CursorType::Static && stmt.supports_set_pos(),
+                );
+            *stmt.lock_result() = Some(result_set);
             stmt.mark_executed(row_count);
             SQL_SUCCESS
         }
         Err(error) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 format!("Malformed static cursor page: {}", error.message),
@@ -5028,27 +5016,22 @@ unsafe fn tables(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     // The reference does not permit opening a catalog cursor over an open
     // one; the check comes before any state change.
-    if handles::lock(&stmt.result).is_some() {
-        stmt.diags.set(
-            "24000",
-            0,
-            "Invalid cursor state: the statement has an open cursor",
-        );
+    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
         return SQL_ERROR;
     }
 
@@ -5092,14 +5075,14 @@ unsafe fn tables(
             table_type,
         },
         _ => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
     };
 
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -5114,19 +5097,19 @@ unsafe fn tables(
         |connection_id| {
             request::Body::GetTables(filters.request(
                 connection_id,
-                stmt_id as u64,
+                WireStmtId::from(stmt_id).get(),
                 stmt.page_rows(),
                 HOST_PAGE_BYTES,
             ))
         },
-        dbc.attributes.connection_timeout(),
+        dbc.attributes().connection_timeout(),
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_tables")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to get_tables",
@@ -5134,7 +5117,7 @@ unsafe fn tables(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT01",
@@ -5239,27 +5222,22 @@ unsafe fn columns(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     // The reference does not permit opening a catalog cursor over an open
     // one; the check comes before any state change.
-    if handles::lock(&stmt.result).is_some() {
-        stmt.diags.set(
-            "24000",
-            0,
-            "Invalid cursor state: the statement has an open cursor",
-        );
+    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
         return SQL_ERROR;
     }
 
@@ -5303,14 +5281,14 @@ unsafe fn columns(
             column,
         },
         _ => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
     };
 
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -5325,19 +5303,19 @@ unsafe fn columns(
         |connection_id| {
             request::Body::GetColumns(filters.request(
                 connection_id,
-                stmt_id as u64,
+                WireStmtId::from(stmt_id).get(),
                 stmt.page_rows(),
                 HOST_PAGE_BYTES,
             ))
         },
-        dbc.attributes.connection_timeout(),
+        dbc.attributes().connection_timeout(),
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_columns")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to get_columns",
@@ -5345,7 +5323,7 @@ unsafe fn columns(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT01",
@@ -5455,27 +5433,22 @@ unsafe fn primary_keys(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     // The reference does not permit opening a catalog cursor over an open
     // one; the check comes before any state change.
-    if handles::lock(&stmt.result).is_some() {
-        stmt.diags.set(
-            "24000",
-            0,
-            "Invalid cursor state: the statement has an open cursor",
-        );
+    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
         return SQL_ERROR;
     }
 
@@ -5501,7 +5474,7 @@ unsafe fn primary_keys(
     let catalog = match catalog {
         Ok(catalog) => catalog,
         Err(()) => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -5518,7 +5491,7 @@ unsafe fn primary_keys(
     let schema = match schema {
         Ok(schema) => schema,
         Err(()) => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -5527,7 +5500,7 @@ unsafe fn primary_keys(
     // HY009, distinct from a valid zero-length name. The check precedes
     // reading its length.
     if table_name.is_null() {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY009",
             0,
             "Invalid use of null pointer: TableName is required",
@@ -5547,7 +5520,7 @@ unsafe fn primary_keys(
         Ok(Some(table)) => table,
         // A non-null pointer only fails here on an invalid length.
         _ => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -5558,8 +5531,8 @@ unsafe fn primary_keys(
         table,
     };
 
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -5574,19 +5547,19 @@ unsafe fn primary_keys(
         |connection_id| {
             request::Body::GetPrimaryKeys(filters.request(
                 connection_id,
-                stmt_id as u64,
+                WireStmtId::from(stmt_id).get(),
                 stmt.page_rows(),
                 HOST_PAGE_BYTES,
             ))
         },
-        dbc.attributes.connection_timeout(),
+        dbc.attributes().connection_timeout(),
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_primary_keys")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to get_primary_keys",
@@ -5594,7 +5567,7 @@ unsafe fn primary_keys(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT01",
@@ -5701,27 +5674,22 @@ unsafe fn statistics(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     // The reference does not permit opening a catalog cursor over an open
     // one; the check comes before any state change.
-    if handles::lock(&stmt.result).is_some() {
-        stmt.diags.set(
-            "24000",
-            0,
-            "Invalid cursor state: the statement has an open cursor",
-        );
+    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
         return SQL_ERROR;
     }
 
@@ -5745,7 +5713,7 @@ unsafe fn statistics(
     let catalog = match read(catalog_name, name_length1) {
         Ok(catalog) => catalog,
         Err(()) => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -5753,7 +5721,7 @@ unsafe fn statistics(
     let schema = match read(schema_name, name_length2) {
         Ok(schema) => schema,
         Err(()) => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -5762,7 +5730,7 @@ unsafe fn statistics(
     // HY009, distinct from a valid zero-length name. The check precedes
     // reading its length.
     if table_name.is_null() {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY009",
             0,
             "Invalid use of null pointer: TableName is required",
@@ -5773,7 +5741,7 @@ unsafe fn statistics(
         Ok(Some(table)) => table,
         // A non-null pointer only fails here on an invalid length.
         _ => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -5786,8 +5754,8 @@ unsafe fn statistics(
         reserved,
     };
 
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -5802,19 +5770,19 @@ unsafe fn statistics(
         |connection_id| {
             request::Body::GetStatistics(filters.request(
                 connection_id,
-                stmt_id as u64,
+                WireStmtId::from(stmt_id).get(),
                 stmt.page_rows(),
                 HOST_PAGE_BYTES,
             ))
         },
-        dbc.attributes.connection_timeout(),
+        dbc.attributes().connection_timeout(),
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_statistics")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to get_statistics",
@@ -5822,7 +5790,7 @@ unsafe fn statistics(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT01",
@@ -5944,34 +5912,29 @@ unsafe fn special_columns(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     // The reference does not permit opening a catalog cursor over an open
     // one; the check comes before any state change.
-    if handles::lock(&stmt.result).is_some() {
-        stmt.diags.set(
-            "24000",
-            0,
-            "Invalid cursor state: the statement has an open cursor",
-        );
+    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
         return SQL_ERROR;
     }
 
     // The reference makes IdentifierType one of two values; the Driver Manager
     // screens the rest with HY097, which a direct-FFI caller also sees here.
     if !matches!(identifier_type, SQL_BEST_ROWID | SQL_ROWVER) {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY097",
             0,
             "Column type out of range: IdentifierType must be SQL_BEST_ROWID or SQL_ROWVER",
@@ -5999,7 +5962,7 @@ unsafe fn special_columns(
     let catalog = match read(catalog_name, name_length1) {
         Ok(catalog) => catalog,
         Err(()) => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -6007,7 +5970,7 @@ unsafe fn special_columns(
     let schema = match read(schema_name, name_length2) {
         Ok(schema) => schema,
         Err(()) => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -6016,7 +5979,7 @@ unsafe fn special_columns(
     // HY009, distinct from a valid zero-length name. The check precedes
     // reading its length.
     if table_name.is_null() {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY009",
             0,
             "Invalid use of null pointer: TableName is required",
@@ -6027,7 +5990,7 @@ unsafe fn special_columns(
         Ok(Some(table)) => table,
         // A non-null pointer only fails here on an invalid length.
         _ => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -6041,8 +6004,8 @@ unsafe fn special_columns(
         nullable: nullable as u16,
     };
 
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -6057,19 +6020,19 @@ unsafe fn special_columns(
         |connection_id| {
             request::Body::GetSpecialColumns(filters.request(
                 connection_id,
-                stmt_id as u64,
+                WireStmtId::from(stmt_id).get(),
                 stmt.page_rows(),
                 HOST_PAGE_BYTES,
             ))
         },
-        dbc.attributes.connection_timeout(),
+        dbc.attributes().connection_timeout(),
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_special_columns")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to get_special_columns",
@@ -6077,7 +6040,7 @@ unsafe fn special_columns(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT01",
@@ -6196,27 +6159,22 @@ unsafe fn foreign_keys(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     // The reference does not permit opening a catalog cursor over an open
     // one; the check comes before any state change.
-    if handles::lock(&stmt.result).is_some() {
-        stmt.diags.set(
-            "24000",
-            0,
-            "Invalid cursor state: the statement has an open cursor",
-        );
+    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
         return SQL_ERROR;
     }
 
@@ -6262,7 +6220,7 @@ unsafe fn foreign_keys(
             fk_table,
         },
         _ => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -6271,7 +6229,7 @@ unsafe fn foreign_keys(
     // The reference makes at least one table name required: two null pointers
     // are HY009, while a single null table selects a mode.
     if filters.pk_table.is_none() && filters.fk_table.is_none() {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY009",
             0,
             "Invalid use of null pointer: PKTableName and FKTableName cannot both be null",
@@ -6279,8 +6237,8 @@ unsafe fn foreign_keys(
         return SQL_ERROR;
     }
 
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -6295,19 +6253,19 @@ unsafe fn foreign_keys(
         |connection_id| {
             request::Body::GetForeignKeys(filters.request(
                 connection_id,
-                stmt_id as u64,
+                WireStmtId::from(stmt_id).get(),
                 stmt.page_rows(),
                 HOST_PAGE_BYTES,
             ))
         },
-        dbc.attributes.connection_timeout(),
+        dbc.attributes().connection_timeout(),
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_foreign_keys")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to get_foreign_keys",
@@ -6315,7 +6273,7 @@ unsafe fn foreign_keys(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT01",
@@ -6438,27 +6396,22 @@ unsafe fn procedures(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     // The reference does not permit opening a catalog cursor over an open
     // one; the check comes before any state change.
-    if handles::lock(&stmt.result).is_some() {
-        stmt.diags.set(
-            "24000",
-            0,
-            "Invalid cursor state: the statement has an open cursor",
-        );
+    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
         return SQL_ERROR;
     }
 
@@ -6501,14 +6454,14 @@ unsafe fn procedures(
             proc,
         },
         _ => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
     };
 
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -6523,19 +6476,19 @@ unsafe fn procedures(
         |connection_id| {
             request::Body::GetProcedures(filters.request(
                 connection_id,
-                stmt_id as u64,
+                WireStmtId::from(stmt_id).get(),
                 stmt.page_rows(),
                 HOST_PAGE_BYTES,
             ))
         },
-        dbc.attributes.connection_timeout(),
+        dbc.attributes().connection_timeout(),
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_procedures")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to get_procedures",
@@ -6543,7 +6496,7 @@ unsafe fn procedures(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT01",
@@ -6652,27 +6605,22 @@ unsafe fn table_privileges(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     // The reference does not permit opening a catalog cursor over an open
     // one; the check comes before any state change.
-    if handles::lock(&stmt.result).is_some() {
-        stmt.diags.set(
-            "24000",
-            0,
-            "Invalid cursor state: the statement has an open cursor",
-        );
+    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
         return SQL_ERROR;
     }
 
@@ -6715,14 +6663,14 @@ unsafe fn table_privileges(
             table,
         },
         _ => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
     };
 
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -6737,19 +6685,19 @@ unsafe fn table_privileges(
         |connection_id| {
             request::Body::GetTablePrivileges(filters.request(
                 connection_id,
-                stmt_id as u64,
+                WireStmtId::from(stmt_id).get(),
                 stmt.page_rows(),
                 HOST_PAGE_BYTES,
             ))
         },
-        dbc.attributes.connection_timeout(),
+        dbc.attributes().connection_timeout(),
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_table_privileges")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to get_table_privileges",
@@ -6757,7 +6705,7 @@ unsafe fn table_privileges(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT01",
@@ -6868,27 +6816,22 @@ unsafe fn column_privileges(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     // The reference does not permit opening a catalog cursor over an open
     // one; the check comes before any state change.
-    if handles::lock(&stmt.result).is_some() {
-        stmt.diags.set(
-            "24000",
-            0,
-            "Invalid cursor state: the statement has an open cursor",
-        );
+    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
         return SQL_ERROR;
     }
 
@@ -6915,7 +6858,7 @@ unsafe fn column_privileges(
     let catalog = match read(catalog_name, name_length1) {
         Ok(catalog) => catalog,
         Err(()) => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -6923,7 +6866,7 @@ unsafe fn column_privileges(
     let schema = match read(schema_name, name_length2) {
         Ok(schema) => schema,
         Err(()) => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -6932,7 +6875,7 @@ unsafe fn column_privileges(
     // HY009, distinct from a valid zero-length name. The check precedes
     // reading its length.
     if table_name.is_null() {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY009",
             0,
             "Invalid use of null pointer: TableName is required",
@@ -6943,7 +6886,7 @@ unsafe fn column_privileges(
         Ok(Some(table)) => table,
         // A non-null pointer only fails here on an invalid length.
         _ => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -6951,7 +6894,7 @@ unsafe fn column_privileges(
     let column = match read(column_name, name_length4) {
         Ok(column) => column,
         Err(()) => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -6963,8 +6906,8 @@ unsafe fn column_privileges(
         column,
     };
 
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -6979,19 +6922,19 @@ unsafe fn column_privileges(
         |connection_id| {
             request::Body::GetColumnPrivileges(filters.request(
                 connection_id,
-                stmt_id as u64,
+                WireStmtId::from(stmt_id).get(),
                 stmt.page_rows(),
                 HOST_PAGE_BYTES,
             ))
         },
-        dbc.attributes.connection_timeout(),
+        dbc.attributes().connection_timeout(),
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_column_privileges")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to get_column_privileges",
@@ -6999,7 +6942,7 @@ unsafe fn column_privileges(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT01",
@@ -7116,27 +7059,22 @@ unsafe fn procedure_columns(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     // The reference does not permit opening a catalog cursor over an open
     // one; the check comes before any state change.
-    if handles::lock(&stmt.result).is_some() {
-        stmt.diags.set(
-            "24000",
-            0,
-            "Invalid cursor state: the statement has an open cursor",
-        );
+    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
         return SQL_ERROR;
     }
 
@@ -7183,14 +7121,14 @@ unsafe fn procedure_columns(
             column,
         },
         _ => {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
     };
 
-    let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags()
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
@@ -7205,19 +7143,19 @@ unsafe fn procedure_columns(
         |connection_id| {
             request::Body::GetProcedureColumns(filters.request(
                 connection_id,
-                stmt_id as u64,
+                WireStmtId::from(stmt_id).get(),
                 stmt.page_rows(),
                 HOST_PAGE_BYTES,
             ))
         },
-        dbc.attributes.connection_timeout(),
+        dbc.attributes().connection_timeout(),
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, "get_procedure_columns")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY000",
                 0,
                 "The sidecar returned an unexpected response to get_procedure_columns",
@@ -7225,7 +7163,7 @@ unsafe fn procedure_columns(
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
-            &stmt.diags,
+            stmt.diags(),
             &env,
             &error,
             "HYT01",
@@ -7333,26 +7271,26 @@ pub unsafe extern "system" fn SQLSetCursorName(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
 
         if cursor_name.is_null() {
-            stmt.diags.set("HY009", 0, "Invalid use of null pointer");
+            stmt.diags().set("HY009", 0, "Invalid use of null pointer");
             return SQL_ERROR;
         }
 
         if name_length < 0 && name_length != SQL_NTS {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -7362,7 +7300,7 @@ pub unsafe extern "system" fn SQLSetCursorName(
         let name = match unsafe { read_string(cursor_name, SQLINTEGER::from(name_length)) } {
             Ok(name) => name,
             Err(error) => {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY090",
                     0,
                     format!("Invalid string or buffer length: {error}"),
@@ -7396,26 +7334,26 @@ pub unsafe extern "system" fn SQLSetCursorNameW(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
 
         if cursor_name.is_null() {
-            stmt.diags.set("HY009", 0, "Invalid use of null pointer");
+            stmt.diags().set("HY009", 0, "Invalid use of null pointer");
             return SQL_ERROR;
         }
 
         if name_length < 0 && name_length != SQL_NTS {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -7425,7 +7363,7 @@ pub unsafe extern "system" fn SQLSetCursorNameW(
         let name = match unsafe { read_wide_string(cursor_name, SQLINTEGER::from(name_length)) } {
             Ok(name) => name,
             Err(error) => {
-                stmt.diags.set(
+                stmt.diags().set(
                     "HY090",
                     0,
                     format!("Invalid string or buffer length: {error}"),
@@ -7549,21 +7487,21 @@ pub unsafe extern "system" fn SQLGetCursorName(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
 
         if buffer_length < 0 {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -7585,7 +7523,7 @@ pub unsafe extern "system" fn SQLGetCursorName(
         // null pointer was handled above.
         let return_code = unsafe { write_ansi_whole_chars(cursor_name, buffer_length, &name) };
         if return_code == SQL_SUCCESS_WITH_INFO {
-            stmt.diags
+            stmt.diags()
                 .set_warning("01004", 0, "String data, right truncated");
         }
         return_code
@@ -7617,21 +7555,21 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
 
         if buffer_length < 0 {
-            stmt.diags
+            stmt.diags()
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
@@ -7652,7 +7590,7 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
         // null pointer was handled above.
         let return_code = unsafe { write_wide_cursor_name(cursor_name, buffer_length, &name) };
         if return_code == SQL_SUCCESS_WITH_INFO {
-            stmt.diags
+            stmt.diags()
                 .set_warning("01004", 0, "String data, right truncated");
         }
         return_code
@@ -7672,31 +7610,31 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
 
-        if handles::lock(&stmt.result).is_none() {
-            stmt.diags.set(
+        if stmt.lock_result().is_none() {
+            stmt.diags().set(
                 "24000",
                 0,
                 "Invalid cursor state: the statement has no open cursor",
             );
             return SQL_ERROR;
         }
-        let Some(env) = handles::get_env(dbc.env) else {
+        let Some(env) = handles::get_env(dbc.env()) else {
             return SQL_INVALID_HANDLE;
         };
         // Closing the cursor returns the statement to its prepared state (with
@@ -7720,18 +7658,18 @@ pub unsafe extern "system" fn SQLFreeStmt(
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
             return SQL_INVALID_HANDLE;
         };
         // A disconnected connection has no live statement handles; the same
         // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
+        if !dbc.is_connected() {
             return SQL_INVALID_HANDLE;
         }
-        stmt.diags.clear();
+        stmt.diags().clear();
 
         match option {
             SQL_CLOSE => {
@@ -7740,10 +7678,10 @@ pub unsafe extern "system" fn SQLFreeStmt(
                 // cursor (`HY010`). A prepared statement keeps its query and
                 // returns to the prepared IRD. With no cursor open the option
                 // has no effect and sends nothing.
-                if handles::lock(&stmt.result).is_none() {
+                if stmt.lock_result().is_none() {
                     return SQL_SUCCESS;
                 }
-                let Some(env) = handles::get_env(dbc.env) else {
+                let Some(env) = handles::get_env(dbc.env()) else {
                     return SQL_INVALID_HANDLE;
                 };
                 release_cursor(&stmt, &dbc, &env, stmt_id)
@@ -7757,7 +7695,7 @@ pub unsafe extern "system" fn SQLFreeStmt(
             // succeeds. `SQL_DESC_COUNT` of the APD returns to 0.
             SQL_RESET_PARAMS => {
                 stmt.effective_apd().clear_parameters();
-                stmt.ipd.clear_parameters();
+                stmt.ipd().clear_parameters();
                 SQL_SUCCESS
             }
             SQL_DROP => {
@@ -7766,7 +7704,7 @@ pub unsafe extern "system" fn SQLFreeStmt(
                 handles::free(SQL_HANDLE_STMT, statement_handle)
             }
             _ => {
-                stmt.diags.set("HY092", 0, "Option type out of range");
+                stmt.diags().set("HY092", 0, "Option type out of range");
                 SQL_ERROR
             }
         }
@@ -7832,8 +7770,8 @@ fn set_app_descriptor(
         stmt.clear_app_descriptor(attribute);
         return SQL_SUCCESS;
     };
-    let Some(descriptor) = handles::get_desc(handle) else {
-        stmt.diags.set(
+    let Some(descriptor) = handles::get_desc(handles::DescId::from(handle)) else {
+        stmt.diags().set(
             "HY024",
             0,
             "Invalid attribute value: ValuePtr is not a descriptor handle",
@@ -7847,22 +7785,22 @@ fn set_app_descriptor(
             stmt.clear_app_descriptor(attribute);
             return SQL_SUCCESS;
         }
-        stmt.diags.set(
+        stmt.diags().set(
             "HY017",
             0,
             "Invalid use of an automatically allocated descriptor handle",
         );
         return SQL_ERROR;
     }
-    if descriptor.parent() != stmt.connection {
-        stmt.diags.set(
+    if descriptor.parent() != DescriptorParent::Connection(stmt.connection()) {
+        stmt.diags().set(
             "HY024",
             0,
             "Invalid attribute value: the descriptor is not on the statement's connection",
         );
         return SQL_ERROR;
     }
-    stmt.associate_app_descriptor(attribute, handle, descriptor);
+    stmt.associate_app_descriptor(attribute, handles::DescId::from(handle), descriptor);
     SQL_SUCCESS
 }
 
@@ -7881,11 +7819,11 @@ fn attribute_reply(
     build: impl FnOnce(u64) -> request::Body,
 ) -> Result<AttributeResponse, SQLRETURN> {
     request_attribute(
-        &stmt.diags,
+        stmt.diags(),
         env,
         dbc,
         build,
-        stmt.attributes.query_timeout(),
+        stmt.attributes().query_timeout(),
     )
 }
 
@@ -7895,7 +7833,7 @@ fn forward_set_attribute(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
     env: &handles::Environment,
-    statement_id: u64,
+    statement_id: WireStmtId,
     attribute: SQLINTEGER,
     value_pointer: SQLPOINTER,
 ) -> SQLRETURN {
@@ -7903,7 +7841,7 @@ fn forward_set_attribute(
         request::Body::SetAttribute(SetAttributeRequest {
             scope: AttributeScope::Statement as i32,
             connection_id,
-            statement_id,
+            statement_id: statement_id.get(),
             attribute,
             value: Some(set_attribute_request::Value::Integer(
                 value_pointer as usize as u64,
@@ -7911,7 +7849,7 @@ fn forward_set_attribute(
         })
     });
     match reply {
-        Ok(reply) => handle_attribute_reply(&stmt.diags, &reply),
+        Ok(reply) => handle_attribute_reply(stmt.diags(), &reply),
         Err(code) => code,
     }
 }
@@ -7922,25 +7860,25 @@ fn forward_get_attribute(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
     env: &handles::Environment,
-    statement_id: u64,
+    statement_id: WireStmtId,
     attribute: SQLINTEGER,
 ) -> Result<AttributeValue, SQLRETURN> {
     let reply = attribute_reply(stmt, dbc, env, |connection_id| {
         request::Body::GetAttribute(GetAttributeRequest {
             scope: AttributeScope::Statement as i32,
             connection_id,
-            statement_id,
+            statement_id: statement_id.get(),
             attribute,
         })
     })?;
-    match handle_attribute_reply(&stmt.diags, &reply) {
+    match handle_attribute_reply(stmt.diags(), &reply) {
         SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
             Some(attribute_response::Value::Integer(value)) => {
                 Ok(AttributeValue::Integer(value as isize))
             }
             Some(attribute_response::Value::Text(text)) => Ok(AttributeValue::Text(text)),
             Some(attribute_response::Value::Null(_)) | None => {
-                stmt.diags
+                stmt.diags()
                     .set("HY000", 0, "The sidecar returned no attribute value");
                 Err(SQL_ERROR)
             }
@@ -7958,16 +7896,16 @@ unsafe fn set_stmt_attr(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
     if let Some(return_code) = need_data_gate(&stmt) {
         return return_code;
     }
@@ -7976,7 +7914,7 @@ unsafe fn set_stmt_attr(
     // owned by the statement, so binding one is invalid use of an
     // automatically allocated descriptor handle.
     if matches!(attribute, SQL_ATTR_IMP_ROW_DESC | SQL_ATTR_IMP_PARAM_DESC) {
-        stmt.diags.set(
+        stmt.diags().set(
             "HY017",
             0,
             "Invalid use of an automatically allocated descriptor handle",
@@ -8004,8 +7942,8 @@ unsafe fn set_stmt_attr(
             | SQL_ATTR_SIMULATE_CURSOR
             | SQL_ATTR_USE_BOOKMARKS
     ) {
-        if handles::lock(&stmt.result).is_some() {
-            stmt.diags.set(
+        if stmt.lock_result().is_some() {
+            stmt.diags().set(
                 "24000",
                 0,
                 "Invalid cursor state: the attribute cannot be set while a cursor is open",
@@ -8013,7 +7951,7 @@ unsafe fn set_stmt_attr(
             return SQL_ERROR;
         }
         if stmt.is_prepared() {
-            stmt.diags.set(
+            stmt.diags().set(
                 "HY011",
                 0,
                 "Attribute cannot be set now: the statement is prepared",
@@ -8034,10 +7972,10 @@ unsafe fn set_stmt_attr(
             return match attributes::set_row_bind_type(&ard, value_pointer as isize) {
                 Ok(AttributeSet::Applied) => SQL_SUCCESS,
                 Ok(AttributeSet::Substituted(message)) => {
-                    stmt.diags.push("01S02", 0, message);
+                    stmt.diags().push("01S02", 0, message);
                     SQL_SUCCESS_WITH_INFO
                 }
-                Err(error) => set_attribute_error(&stmt.diags, &error),
+                Err(error) => set_attribute_error(stmt.diags(), &error),
             };
         }
         SQL_ATTR_ROW_BIND_OFFSET_PTR => {
@@ -8047,15 +7985,15 @@ unsafe fn set_stmt_attr(
         SQL_ATTR_ROW_ARRAY_SIZE | SQL_ROWSET_SIZE => {
             return match attributes::set_row_array_size(&ard, value_pointer as isize) {
                 Ok(_) => SQL_SUCCESS,
-                Err(error) => set_attribute_error(&stmt.diags, &error),
+                Err(error) => set_attribute_error(stmt.diags(), &error),
             };
         }
         SQL_ATTR_ROW_STATUS_PTR => {
-            attributes::set_row_status_ptr(&stmt.ird, value_pointer as usize);
+            attributes::set_row_status_ptr(stmt.ird(), value_pointer as usize);
             return SQL_SUCCESS;
         }
         SQL_ATTR_ROWS_FETCHED_PTR => {
-            attributes::set_rows_fetched_ptr(&stmt.ird, value_pointer as usize);
+            attributes::set_rows_fetched_ptr(stmt.ird(), value_pointer as usize);
             return SQL_SUCCESS;
         }
         _ => {}
@@ -8066,12 +8004,19 @@ unsafe fn set_stmt_attr(
     // The host never pre-checks a forwarded value; a rejection is mapped from
     // the reply.
     if !attributes::StatementAttributes::owns(attribute) {
-        let Some(env) = handles::get_env(dbc.env) else {
-            stmt.diags
+        let Some(env) = handles::get_env(dbc.env()) else {
+            stmt.diags()
                 .set("08001", 0, "The environment is not available");
             return SQL_ERROR;
         };
-        return forward_set_attribute(&stmt, &dbc, &env, stmt_id as u64, attribute, value_pointer);
+        return forward_set_attribute(
+            &stmt,
+            &dbc,
+            &env,
+            WireStmtId::from(stmt_id),
+            attribute,
+            value_pointer,
+        );
     }
 
     // Every statement attribute this host accepts is an integer (or a
@@ -8081,13 +8026,14 @@ unsafe fn set_stmt_attr(
     // keep the effective value the open cursor was installed with (ADR 0012
     // decision 2).
     let cursor_open = matches!(attribute, SQL_ATTR_MAX_ROWS | SQL_ATTR_KEYSET_SIZE)
-        && handles::lock(&stmt.result).is_some();
+        && stmt.lock_result().is_some();
     let static_supported =
-        handles::get_env(dbc.env).is_some_and(|env| env.supports_static_cursor());
-    let bookmarks_supported = handles::get_env(dbc.env).is_some_and(|env| env.supports_bookmarks());
+        handles::get_env(dbc.env()).is_some_and(|env| env.supports_static_cursor());
+    let bookmarks_supported =
+        handles::get_env(dbc.env()).is_some_and(|env| env.supports_bookmarks());
     let set_pos_supported =
-        static_supported && handles::get_env(dbc.env).is_some_and(|env| env.supports_set_pos());
-    match stmt.attributes.set_with_all_cursor_capabilities(
+        static_supported && handles::get_env(dbc.env()).is_some_and(|env| env.supports_set_pos());
+    match stmt.attributes().set_with_all_cursor_capabilities(
         attribute,
         value_pointer as isize,
         static_supported,
@@ -8097,10 +8043,10 @@ unsafe fn set_stmt_attr(
     ) {
         Ok(AttributeSet::Applied) => SQL_SUCCESS,
         Ok(AttributeSet::Substituted(message)) => {
-            stmt.diags.push("01S02", 0, message);
+            stmt.diags().push("01S02", 0, message);
             SQL_SUCCESS_WITH_INFO
         }
-        Err(error) => set_attribute_error(&stmt.diags, &error),
+        Err(error) => set_attribute_error(stmt.diags(), &error),
     }
 }
 
@@ -8171,16 +8117,16 @@ unsafe fn get_stmt_attr(
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(stmt_id) else {
+    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
         return SQL_INVALID_HANDLE;
     };
-    if !dbc.connected.load(Ordering::Acquire) {
+    if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags.clear();
+    stmt.diags().clear();
 
     let value = if attribute == SQL_ATTR_ROW_BIND_TYPE {
         // The statement getter writes SQLUINTEGER (4 bytes), so a stored value
@@ -8191,9 +8137,9 @@ unsafe fn get_stmt_attr(
     } else if attribute == SQL_ATTR_ROW_ARRAY_SIZE || attribute == SQL_ROWSET_SIZE {
         AttributeValue::Integer(stmt.effective_ard().array_size())
     } else if attribute == SQL_ATTR_ROW_STATUS_PTR {
-        AttributeValue::Integer(stmt.ird.array_status_ptr() as isize)
+        AttributeValue::Integer(stmt.ird().array_status_ptr() as isize)
     } else if attribute == SQL_ATTR_ROWS_FETCHED_PTR {
-        AttributeValue::Integer(stmt.ird.rows_processed_ptr() as isize)
+        AttributeValue::Integer(stmt.ird().rows_processed_ptr() as isize)
     } else if let Some(handle) = stmt.descriptor_handle(attribute) {
         // The four implicit descriptors are reachable through a stable token,
         // written at SQLULEN width.
@@ -8202,23 +8148,23 @@ unsafe fn get_stmt_attr(
         match stmt.row_number() {
             Some(row) => AttributeValue::Integer(row as isize),
             None => {
-                stmt.diags
+                stmt.diags()
                     .set("24000", 0, "Invalid cursor state: no row is positioned");
                 return SQL_ERROR;
             }
         }
     } else if attributes::StatementAttributes::owns(attribute) {
-        match stmt.attributes.get(attribute) {
+        match stmt.attributes().get(attribute) {
             Ok(value) => value,
-            Err(error) => return set_attribute_error(&stmt.diags, &error),
+            Err(error) => return set_attribute_error(stmt.diags(), &error),
         }
     } else {
-        let Some(env) = handles::get_env(dbc.env) else {
-            stmt.diags
+        let Some(env) = handles::get_env(dbc.env()) else {
+            stmt.diags()
                 .set("08001", 0, "The environment is not available");
             return SQL_ERROR;
         };
-        match forward_get_attribute(&stmt, &dbc, &env, stmt_id as u64, attribute) {
+        match forward_get_attribute(&stmt, &dbc, &env, WireStmtId::from(stmt_id), attribute) {
             Ok(value) => value,
             Err(code) => return code,
         }
@@ -8226,7 +8172,7 @@ unsafe fn get_stmt_attr(
     // SAFETY: forwarded from the caller.
     unsafe {
         write_attribute_output(
-            &stmt.diags,
+            stmt.diags(),
             attribute,
             value,
             value_pointer,
@@ -8341,16 +8287,18 @@ unsafe fn get_desc_field(
     let Some(desc_id) = handles::from_handle(descriptor_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(desc) = handles::get_desc(desc_id) else {
+    let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
         return SQL_INVALID_HANDLE;
     };
     // A descriptor associated with a statement (the four implicit descriptors)
     // posts its diagnostics on the parent statement, where the reference says
     // SQLGetDiagRec reads them. A standalone explicit descriptor has no
     // statement handle, so it keeps its own sink.
-    let statement = desc.kind().and_then(|_| handles::get_stmt(desc.parent()));
+    let statement = desc
+        .kind()
+        .and_then(|_| desc.parent().statement().and_then(handles::get_stmt));
     let diags = match &statement {
-        Some(stmt) => &stmt.diags,
+        Some(stmt) => stmt.diags(),
         None => &desc.diags,
     };
     diags.clear();
@@ -8391,11 +8339,11 @@ unsafe fn get_desc_field(
     if bookmark {
         match desc.kind() {
             Some(DescriptorKind::Ird) => {
-                let Some(stmt) = handles::get_stmt(desc.parent()) else {
+                let Some(stmt) = desc.parent().statement().and_then(handles::get_stmt) else {
                     diags.set("HY007", 0, "Associated statement is not prepared");
                     return SQL_NO_DATA;
                 };
-                bookmark_mode = stmt.attributes.bookmark_mode();
+                bookmark_mode = stmt.attributes().bookmark_mode();
                 if bookmark_mode == BookmarkMode::Off {
                     diags.set("07009", 0, "Invalid descriptor index");
                     return SQL_ERROR;
@@ -8406,7 +8354,7 @@ unsafe fn get_desc_field(
                 }
                 // The metadata is known after prepare/execute, but the record
                 // itself exists only while the cursor is open.
-                if handles::lock(&stmt.result).is_none() {
+                if stmt.lock_result().is_none() {
                     return SQL_NO_DATA;
                 }
             }
@@ -8422,7 +8370,10 @@ unsafe fn get_desc_field(
     // The state check precedes the record-count check: an empty IRD before
     // prepare reports HY007 rather than a bare SQL_NO_DATA.
     if !bookmark && desc.kind() == Some(DescriptorKind::Ird) {
-        let prepared_or_executed = handles::get_stmt(desc.parent())
+        let prepared_or_executed = desc
+            .parent()
+            .statement()
+            .and_then(handles::get_stmt)
             .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
         if !prepared_or_executed {
             diags.set("HY007", 0, "Associated statement is not prepared");
@@ -8630,7 +8581,7 @@ unsafe fn get_desc_rec(
     let Some(desc_id) = handles::from_handle(descriptor_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(desc) = handles::get_desc(desc_id) else {
+    let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
         return SQL_INVALID_HANDLE;
     };
     desc.diags.clear();
@@ -8649,12 +8600,12 @@ unsafe fn get_desc_rec(
     if bookmark {
         match desc.kind() {
             Some(DescriptorKind::Ird) => {
-                let Some(stmt) = handles::get_stmt(desc.parent()) else {
+                let Some(stmt) = desc.parent().statement().and_then(handles::get_stmt) else {
                     desc.diags
                         .set("HY007", 0, "Associated statement is not prepared");
                     return SQL_NO_DATA;
                 };
-                bookmark_mode = stmt.attributes.bookmark_mode();
+                bookmark_mode = stmt.attributes().bookmark_mode();
                 if bookmark_mode == BookmarkMode::Off {
                     desc.diags.set("07009", 0, "Invalid descriptor index");
                     return SQL_ERROR;
@@ -8664,7 +8615,7 @@ unsafe fn get_desc_rec(
                         .set("HY007", 0, "Associated statement is not prepared");
                     return SQL_NO_DATA;
                 }
-                if handles::lock(&stmt.result).is_none() {
+                if stmt.lock_result().is_none() {
                     return SQL_NO_DATA;
                 }
             }
@@ -8679,7 +8630,10 @@ unsafe fn get_desc_rec(
     // statement returns to idle on SQLCloseCursor, so it also reports HY007.
     // The state check precedes the record-count check.
     if !bookmark && desc.kind() == Some(DescriptorKind::Ird) {
-        let prepared_or_executed = handles::get_stmt(desc.parent())
+        let prepared_or_executed = desc
+            .parent()
+            .statement()
+            .and_then(handles::get_stmt)
             .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
         if !prepared_or_executed {
             desc.diags
@@ -8826,7 +8780,7 @@ fn set_desc_rec(
     let Some(desc_id) = handles::from_handle(descriptor_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(desc) = handles::get_desc(desc_id) else {
+    let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
         return SQL_INVALID_HANDLE;
     };
     desc.diags.clear();
@@ -8947,10 +8901,10 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
     let Some(target_id) = handles::from_handle(target_desc_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(source) = handles::get_desc(source_id) else {
+    let Some(source) = handles::get_desc(handles::DescId::from(source_id)) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(target) = handles::get_desc(target_id) else {
+    let Some(target) = handles::get_desc(handles::DescId::from(target_id)) else {
         return SQL_INVALID_HANDLE;
     };
     target.diags.clear();
@@ -8965,7 +8919,10 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
     // An IRD source needs a prepared or executed statement. An IPD source has
     // no such gate.
     if source.kind() == Some(DescriptorKind::Ird) {
-        let prepared_or_executed = handles::get_stmt(source.parent())
+        let prepared_or_executed = source
+            .parent()
+            .statement()
+            .and_then(handles::get_stmt)
             .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
         if !prepared_or_executed {
             target
@@ -9003,7 +8960,7 @@ unsafe fn set_desc_field(
     let Some(desc_id) = handles::from_handle(descriptor_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(desc) = handles::get_desc(desc_id) else {
+    let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
         return SQL_INVALID_HANDLE;
     };
     desc.diags.clear();
@@ -9168,13 +9125,13 @@ mod tests {
     #[test]
     fn header_field_ignores_rec_number_on_ard_and_explicit_descriptor() {
         let env = handles::alloc_env();
-        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
         let stmt = handles::alloc_stmt(dbc).expect("stmt");
         let ard = handles::get_stmt(stmt).expect("stmt").descriptor_handles()[0];
         let explicit = handles::alloc_desc(dbc).expect("explicit descriptor");
 
         // A header field ignores RecNumber, so record 7 reads SQL_DESC_COUNT.
-        for handle in [ard, explicit] {
+        for handle in [ard, explicit.get()] {
             let mut value: SQLUSMALLINT = 1;
             // SAFETY: `value` is a writable SQLUSMALLINT buffer for COUNT.
             let return_code = unsafe {
@@ -9192,19 +9149,19 @@ mod tests {
         }
 
         assert_eq!(
-            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt)),
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_DESC, handles::to_handle(explicit)),
+            handles::free(SQL_HANDLE_DESC, handles::to_handle(explicit.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
     }
@@ -9249,28 +9206,25 @@ mod tests {
 
     /// A connected connection with one statement, so `SQLBindParameter` passes
     /// its connection gate.
-    fn connected_statement() -> (usize, usize, usize) {
+    fn connected_statement() -> (handles::EnvId, handles::DbcId, handles::StmtId) {
         let env = handles::alloc_env();
-        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
-        handles::get_dbc(dbc)
-            .expect("dbc")
-            .connected
-            .store(true, Ordering::Release);
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
+        handles::get_dbc(dbc).expect("dbc").mark_connected();
         let stmt = handles::alloc_stmt(dbc).expect("stmt");
         (env, dbc, stmt)
     }
 
-    fn free_connected_statement(env: usize, dbc: usize, stmt: usize) {
+    fn free_connected_statement(env: handles::EnvId, dbc: handles::DbcId, stmt: handles::StmtId) {
         assert_eq!(
-            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt)),
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
     }
@@ -9324,7 +9278,7 @@ mod tests {
 
         // ODBC 2.x maps the datetime DATA_TYPE to 11 and the approximate-numeric
         // COLUMN_SIZE to the binary precision (SQL_DOUBLE 53, SQL_REAL 24).
-        *handles::lock(&env.odbc_version) = crate::odbc::SQL_OV_ODBC2;
+        env.set_odbc_version(crate::odbc::SQL_OV_ODBC2);
         map_catalog_page(&env, &columns, &mut page);
         assert_eq!(catalog_cell_integer(&page.rows[0].cells[0]), Some(11));
         assert_eq!(catalog_cell_integer(&page.rows[0].cells[1]), Some(23));
@@ -9344,7 +9298,7 @@ mod tests {
         assert_eq!(plain, page);
         drop(env);
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
             SQL_SUCCESS
         );
     }
@@ -9388,7 +9342,7 @@ mod tests {
             "ODBC 3.x passes the sidecar's COLUMN_SIZE through unchanged"
         );
 
-        *handles::lock(&env.odbc_version) = crate::odbc::SQL_OV_ODBC2;
+        env.set_odbc_version(crate::odbc::SQL_OV_ODBC2);
         map_catalog_page(&env, &columns, &mut page);
         assert_eq!(
             catalog_cell_integer(&page.rows[0].cells[1]),
@@ -9398,7 +9352,7 @@ mod tests {
 
         drop(env);
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id.get())),
             SQL_SUCCESS
         );
     }
@@ -9416,12 +9370,12 @@ mod tests {
         );
         statement.effective_apd().set_array_size(2);
 
-        let return_code = exec_direct(&connection, &statement, stmt, "select 1".to_owned());
+        let return_code = exec_direct(&connection, &statement, stmt.get(), "select 1".to_owned());
 
         assert_eq!(return_code, SQL_ERROR);
-        assert_eq!(statement.diags.records()[0].state_str(), "HYC00");
+        assert_eq!(statement.diags().records()[0].state_str(), "HYC00");
         // The gate precedes execution state, so no result was installed.
-        assert!(handles::lock(&statement.result).is_none());
+        assert!(statement.lock_result().is_none());
 
         // A size of 0 or 1 keeps the single-row path.
         statement.effective_apd().set_array_size(0);
@@ -9431,7 +9385,7 @@ mod tests {
 
     /// Bind parameter 1 with a live value buffer and indicator.
     fn bind_parameter(
-        stmt: usize,
+        stmt: handles::StmtId,
         value_type: SQLSMALLINT,
         parameter_type: SQLSMALLINT,
         column_size: SQLULEN,
@@ -9442,7 +9396,7 @@ mod tests {
         // SAFETY: both buffers outlive the call and the statement token is live.
         unsafe {
             SQLBindParameter(
-                handles::to_handle(stmt),
+                handles::to_handle(stmt.get()),
                 1,
                 SQL_PARAM_INPUT,
                 value_type,
@@ -9456,10 +9410,10 @@ mod tests {
         }
     }
 
-    fn first_sql_state(stmt: usize) -> String {
+    fn first_sql_state(stmt: handles::StmtId) -> String {
         handles::get_stmt(stmt)
             .expect("stmt")
-            .diags
+            .diags()
             .records()
             .first()
             .map(|record| record.state_str().to_owned())
@@ -9509,18 +9463,18 @@ mod tests {
             SQL_SUCCESS
         );
         {
-            let mut result = handles::lock(&stmt.result);
+            let mut result = stmt.lock_result();
             let result_set = result.as_mut().expect("result set");
             result_set.cursor.set_position(RowsetPosition::At(1));
         }
         let mut status = [SQL_ROW_SUCCESS; 1];
-        attributes::set_row_status_ptr(&stmt.ird, status.as_mut_ptr() as usize);
+        attributes::set_row_status_ptr(stmt.ird(), status.as_mut_ptr() as usize);
 
         // 0x1_0001 would truncate to row 1 with a 16-bit parameter; the full
         // width reaches the rowset bounds check and is HY107.
         let return_code = unsafe {
             set_pos(
-                handles::to_handle(stmt_id),
+                handles::to_handle(stmt_id.get()),
                 0x1_0001usize,
                 SQL_DELETE,
                 SQL_LOCK_NO_CHANGE,
@@ -9709,7 +9663,7 @@ mod tests {
             // NUL terminator.
             let return_code = unsafe {
                 SQLBindParameter(
-                    handles::to_handle(stmt),
+                    handles::to_handle(stmt.get()),
                     1,
                     kind,
                     SQL_C_CHAR,
@@ -9735,7 +9689,7 @@ mod tests {
             // SAFETY: both pointers are null, so the call dereferences neither.
             let return_code = unsafe {
                 SQLBindParameter(
-                    handles::to_handle(stmt),
+                    handles::to_handle(stmt.get()),
                     1,
                     kind,
                     SQL_C_CHAR,
@@ -9755,7 +9709,7 @@ mod tests {
         // SAFETY: both pointers are null, so the call dereferences neither.
         let return_code = unsafe {
             SQLBindParameter(
-                handles::to_handle(stmt),
+                handles::to_handle(stmt.get()),
                 1,
                 SQL_PARAM_OUTPUT,
                 SQL_C_CHAR,
@@ -9784,7 +9738,7 @@ mod tests {
             nullable: false,
             nullability: Some(i32::from(SQL_NULLABLE_UNKNOWN)),
         };
-        assert!(statement.ird.materialize(std::slice::from_ref(&column)));
+        assert!(statement.ird().materialize(std::slice::from_ref(&column)));
         statement.mark_executed(0);
 
         let mut name = [0u8; 64];
@@ -9796,7 +9750,7 @@ mod tests {
         // SAFETY: every output buffer is live for its documented width.
         let return_code = unsafe {
             SQLDescribeCol(
-                handles::to_handle(stmt),
+                handles::to_handle(stmt.get()),
                 1,
                 name.as_mut_ptr().cast(),
                 name.len() as SQLSMALLINT,
@@ -9815,7 +9769,7 @@ mod tests {
         // arguments are null.
         let return_code = unsafe {
             SQLColAttribute(
-                handles::to_handle(stmt),
+                handles::to_handle(stmt.get()),
                 1,
                 SQL_DESC_NULLABLE,
                 std::ptr::null_mut(),
@@ -9892,8 +9846,8 @@ mod tests {
 
         assert_eq!(return_code, SQL_ERROR);
         assert_eq!(first_sql_state(stmt), "HY000");
-        assert!(handles::lock(&statement.result).is_none(), "no result set");
-        assert_eq!(statement.ird.record_count(), 0, "no IRD record");
+        assert!(statement.lock_result().is_none(), "no result set");
+        assert_eq!(statement.ird().record_count(), 0, "no IRD record");
 
         free_connected_statement(env, dbc, stmt);
     }
@@ -10054,10 +10008,16 @@ mod tests {
         );
 
         // SAFETY: the statement token is live and connected.
-        assert_eq!(unsafe { SQLFetch(handles::to_handle(stmt)) }, SQL_SUCCESS);
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
         let (first_outcomes, first_statuses) = statement.fetch_scratch_snapshot();
         // SAFETY: as above.
-        assert_eq!(unsafe { SQLFetch(handles::to_handle(stmt)) }, SQL_SUCCESS);
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt.get())) },
+            SQL_SUCCESS
+        );
         let (second_outcomes, second_statuses) = statement.fetch_scratch_snapshot();
 
         assert_eq!(
@@ -10118,7 +10078,7 @@ mod tests {
     #[test]
     fn install_result_leaves_no_ird_records_for_a_rejected_static_page() {
         let env = handles::alloc_env();
-        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
         let stmt_id = handles::alloc_stmt(dbc).expect("stmt");
         let stmt = handles::get_stmt(stmt_id).expect("stmt");
 
@@ -10126,7 +10086,7 @@ mod tests {
             name: "prepared".to_owned(),
             ..Default::default()
         }];
-        assert!(stmt.ird.materialize(&prepared), "prepare-time IRD");
+        assert!(stmt.ird().materialize(&prepared), "prepare-time IRD");
 
         // A rejected static page whose reply names two columns. The host must
         // not install them: the execute failed, so the statement stays
@@ -10153,16 +10113,16 @@ mod tests {
 
         assert_eq!(return_code, SQL_ERROR, "the malformed page is rejected");
         assert_eq!(
-            stmt.ird.records().len(),
+            stmt.ird().records().len(),
             1,
             "the rejected result must not reach the IRD"
         );
         assert!(
-            handles::lock(&stmt.result).is_none(),
+            stmt.lock_result().is_none(),
             "a rejected page installs no cursor"
         );
         assert_eq!(
-            stmt.diags
+            stmt.diags()
                 .records()
                 .first()
                 .map(|record| record.state_str()),
@@ -10170,15 +10130,15 @@ mod tests {
         );
 
         assert_eq!(
-            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt_id)),
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt_id.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
     }
@@ -10219,7 +10179,7 @@ mod tests {
             assert_gate(
                 "SQLExecDirect",
                 SQLExecDirect(
-                    handles::to_handle(stmt),
+                    handles::to_handle(stmt.get()),
                     direct.as_mut_ptr(),
                     SQL_NTS as SQLINTEGER,
                 ),
@@ -10230,14 +10190,14 @@ mod tests {
             assert_gate(
                 "SQLPrepare",
                 SQLPrepare(
-                    handles::to_handle(stmt),
+                    handles::to_handle(stmt.get()),
                     prepare.as_mut_ptr(),
                     SQL_NTS as SQLINTEGER,
                 ),
             );
 
             enter_need_data();
-            assert_gate("SQLExecute", SQLExecute(handles::to_handle(stmt)));
+            assert_gate("SQLExecute", SQLExecute(handles::to_handle(stmt.get())));
 
             enter_need_data();
             assert_gate(
@@ -10249,7 +10209,7 @@ mod tests {
             assert_gate(
                 "SQLSetStmtAttr",
                 SQLSetStmtAttr(
-                    handles::to_handle(stmt),
+                    handles::to_handle(stmt.get()),
                     SQL_ATTR_QUERY_TIMEOUT,
                     1 as SQLPOINTER,
                     0,
@@ -10275,7 +10235,7 @@ mod tests {
             SQL_SUCCESS
         );
         {
-            let mut guard = handles::lock(&statement.result);
+            let mut guard = statement.lock_result();
             let result_set = guard.as_mut().expect("result set");
             let _ = result_set.cursor.advance();
         }
@@ -10283,7 +10243,7 @@ mod tests {
         // SAFETY: the statement token is live; the output buffers are valid.
         unsafe {
             enter_need_data();
-            assert_gate("SQLFetch", SQLFetch(handles::to_handle(stmt)));
+            assert_gate("SQLFetch", SQLFetch(handles::to_handle(stmt.get())));
 
             enter_need_data();
             let mut value: i32 = 0;
@@ -10291,7 +10251,7 @@ mod tests {
             assert_gate(
                 "SQLGetData",
                 SQLGetData(
-                    handles::to_handle(stmt),
+                    handles::to_handle(stmt.get()),
                     1,
                     SQL_C_LONG,
                     std::ptr::addr_of_mut!(value).cast(),
@@ -10301,7 +10261,10 @@ mod tests {
             );
 
             enter_need_data();
-            assert_gate("SQLCloseCursor", SQLCloseCursor(handles::to_handle(stmt)));
+            assert_gate(
+                "SQLCloseCursor",
+                SQLCloseCursor(handles::to_handle(stmt.get())),
+            );
         }
 
         // The need-data state is still active; the registry free does not gate

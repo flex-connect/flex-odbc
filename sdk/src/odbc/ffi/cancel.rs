@@ -64,22 +64,22 @@ pub unsafe extern "system" fn SQLCancelHandle(
             let Some(id) = handles::from_handle(handle) else {
                 return SQL_INVALID_HANDLE;
             };
-            let Some(dbc) = handles::get_dbc(id) else {
+            let Some(dbc) = handles::get_dbc(handles::DbcId::from(id)) else {
                 return SQL_INVALID_HANDLE;
             };
             // A connect in progress owns the DBC's diagnostic records: on the
             // another-thread path SQLCancelHandle returns no records and must
             // neither clear nor append them (ADR 0009 decision 11).
             let in_connect = dbc.connect_cancel().in_progress();
-            let Some(env) = handles::get_env(dbc.env) else {
+            let Some(env) = handles::get_env(dbc.env()) else {
                 if !in_connect {
-                    dbc.diags.clear();
-                    dbc.diags
+                    dbc.diags().clear();
+                    dbc.diags()
                         .set("08001", 0, "The environment is not available");
                 }
                 return SQL_ERROR;
             };
-            let outcome = env.cancel(|| CancelTarget::Connection(dbc.connection_id()));
+            let outcome = env.cancel(|| CancelTarget::Connection(dbc.connection_id().get()));
             if in_connect {
                 // A connect with a matching sidecar round trip in flight goes
                 // through the ADR 0002 out-of-band path. With nothing in
@@ -107,27 +107,27 @@ pub unsafe extern "system" fn SQLCancelHandle(
                 {
                     return SQL_SUCCESS;
                 }
-                finish(outcome, &dbc.diags)
+                finish(outcome, dbc.diags())
             }
         }
         SQL_HANDLE_STMT => {
             let Some(id) = handles::from_handle(handle) else {
                 return SQL_INVALID_HANDLE;
             };
-            let Some(stmt) = handles::get_stmt(id) else {
+            let Some(stmt) = handles::get_stmt(handles::StmtId::from(id)) else {
                 return SQL_INVALID_HANDLE;
             };
-            let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            let Some(dbc) = handles::get_dbc(stmt.connection()) else {
                 return SQL_INVALID_HANDLE;
             };
-            let Some(env) = handles::get_env(dbc.env) else {
-                stmt.diags
+            let Some(env) = handles::get_env(dbc.env()) else {
+                stmt.diags()
                     .set("08001", 0, "The environment is not available");
                 return SQL_ERROR;
             };
             let outcome = env.cancel(|| CancelTarget::Statement {
-                connection_id: dbc.connection_id(),
-                statement_id: id as u64,
+                connection_id: dbc.connection_id().get(),
+                statement_id: handles::WireStmtId::from(id).get(),
             });
             // A `SQL_NEED_DATA` sequence has no request in flight, so a
             // statement cancel ends it in the host; the original operation owns
@@ -135,7 +135,7 @@ pub unsafe extern "system" fn SQLCancelHandle(
             if matches!(outcome, CancelOutcome::NoOperation) {
                 stmt.clear_data_at_execution();
             }
-            finish(outcome, &stmt.diags)
+            finish(outcome, stmt.diags())
         }
         // The reference reports `HY092` for a valid handle whose type
         // cancellation does not accept; a freed or unknown token is invalid.
@@ -143,11 +143,11 @@ pub unsafe extern "system" fn SQLCancelHandle(
             let Some(id) = handles::from_handle(handle) else {
                 return SQL_INVALID_HANDLE;
             };
-            let Some(env) = handles::get_env(id) else {
+            let Some(env) = handles::get_env(handles::EnvId::from(id)) else {
                 return SQL_INVALID_HANDLE;
             };
-            env.diags.clear();
-            env.diags
+            env.diags().clear();
+            env.diags()
                 .set("HY092", 0, "Invalid handle type for cancellation");
             SQL_ERROR
         }
@@ -155,7 +155,7 @@ pub unsafe extern "system" fn SQLCancelHandle(
             let Some(id) = handles::from_handle(handle) else {
                 return SQL_INVALID_HANDLE;
             };
-            let Some(desc) = handles::get_desc(id) else {
+            let Some(desc) = handles::get_desc(handles::DescId::from(id)) else {
                 return SQL_INVALID_HANDLE;
             };
             desc.diags.clear();
@@ -268,7 +268,7 @@ mod tests {
 
     fn dbc_object(handle: SQLHANDLE) -> Arc<handles::Connection> {
         let id = handles::from_handle(handle).expect("handle");
-        handles::get_dbc(id).expect("dbc")
+        handles::get_dbc(handles::DbcId::from(id)).expect("dbc")
     }
 
     fn allocate() -> (SQLHANDLE, SQLHANDLE) {
@@ -336,7 +336,7 @@ mod tests {
 
     fn first_state(dbc: SQLHANDLE) -> Option<String> {
         dbc_object(dbc)
-            .diags
+            .diags()
             .records()
             .first()
             .map(|record| record.state_str().to_owned())
@@ -643,7 +643,7 @@ mod tests {
             "the cancel must wake the consent wait promptly"
         );
         assert_eq!(first_state(dbc).as_deref(), Some("HY008"));
-        assert!(!dbc_object(dbc).connected.load(Ordering::Acquire));
+        assert!(!dbc_object(dbc).is_connected());
         free_pair(env, dbc);
     }
 
@@ -673,7 +673,7 @@ mod tests {
             "the cancel must wake the device-code wait promptly"
         );
         assert_eq!(first_state(dbc).as_deref(), Some("HY008"));
-        assert!(!dbc_object(dbc).connected.load(Ordering::Acquire));
+        assert!(!dbc_object(dbc).is_connected());
         free_pair(env, dbc);
     }
 
@@ -717,7 +717,7 @@ mod tests {
             connect_text(dbc as SQLHDBC, "DSN=mock;UID=u;PWD=p", SQL_DRIVER_NOPROMPT),
             SQL_SUCCESS
         );
-        assert!(dbc_object(dbc).connected.load(Ordering::Acquire));
+        assert!(dbc_object(dbc).is_connected());
         let after_retry = records
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -744,8 +744,8 @@ mod tests {
         // The connect already completed, so the cancel is advisory.
         // SAFETY: the DBC is live and used as an opaque token.
         assert_eq!(unsafe { SQLCancelHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
-        assert!(dbc_object(dbc).connected.load(Ordering::Acquire));
-        assert!(dbc_object(dbc).diags.records().is_empty());
+        assert!(dbc_object(dbc).is_connected());
+        assert!(dbc_object(dbc).diags().records().is_empty());
         free_pair(env, dbc);
     }
 
@@ -759,7 +759,7 @@ mod tests {
         let (env, dbc) = allocate();
         // SAFETY: the DBC is live and used as an opaque token.
         assert_eq!(unsafe { SQLCancelHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
-        assert!(dbc_object(dbc).diags.records().is_empty());
+        assert!(dbc_object(dbc).diags().records().is_empty());
         assert!(
             !records
                 .lock()
@@ -878,14 +878,14 @@ mod tests {
         wait_until("the consent browser launch", || {
             !browser.launched().is_empty()
         });
-        assert!(dbc_object(dbc).diags.records().is_empty());
+        assert!(dbc_object(dbc).diags().records().is_empty());
 
         // SAFETY: the DBC is live and used as an opaque token.
         assert_eq!(unsafe { SQLCancelHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
         // The cancel thread adds no record: any record present is the
         // connect's own HY008.
         let states: Vec<String> = dbc_object(dbc)
-            .diags
+            .diags()
             .records()
             .into_iter()
             .map(|record| record.state_str().to_owned())
@@ -896,7 +896,7 @@ mod tests {
         );
 
         assert_eq!(thread.join().expect("connect thread"), SQL_ERROR);
-        let records = dbc_object(dbc).diags.records();
+        let records = dbc_object(dbc).diags().records();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].state_str(), "HY008");
         free_pair(env, dbc);
@@ -974,15 +974,15 @@ mod tests {
     fn host_only_statement() -> (SQLHANDLE, SQLHANDLE, SQLHANDLE) {
         let (env, dbc) = allocate();
         let dbc_id = handles::from_handle(dbc).expect("dbc handle");
-        let stmt_id = handles::alloc_stmt(dbc_id).expect("statement");
-        (env, dbc, handles::to_handle(stmt_id))
+        let stmt_id = handles::alloc_stmt(handles::DbcId::from(dbc_id)).expect("statement");
+        (env, dbc, handles::to_handle(stmt_id.get()))
     }
 
     #[test]
     fn cancel_handle_stmt_ends_a_need_data_sequence() {
         let (env, dbc, statement_handle) = host_only_statement();
         let stmt_id = handles::from_handle(statement_handle).expect("statement handle");
-        let stmt = handles::get_stmt(stmt_id).expect("statement");
+        let stmt = handles::get_stmt(handles::StmtId::from(stmt_id)).expect("statement");
         stmt.begin_data_at_execution(handles::DataAtExecutionState::new(
             handles::DataAtExecutionTarget::Prepared,
             Vec::new(),
@@ -1014,10 +1014,10 @@ mod tests {
         // the original operation owns untouched.
         let (env, dbc, statement_handle) = host_only_statement();
         let stmt_id = handles::from_handle(statement_handle).expect("statement handle");
-        let stmt = handles::get_stmt(stmt_id).expect("statement");
-        stmt.diags.set("HY008", 0, "Operation canceled");
+        let stmt = handles::get_stmt(handles::StmtId::from(stmt_id)).expect("statement");
+        stmt.diags().set("HY008", 0, "Operation canceled");
         let dbc_object = dbc_object(dbc);
-        dbc_object.diags.set("HY008", 0, "Operation canceled");
+        dbc_object.diags().set("HY008", 0, "Operation canceled");
 
         // SAFETY: both handles are live and their types match.
         unsafe {
@@ -1029,8 +1029,8 @@ mod tests {
         }
 
         for (what, records) in [
-            ("statement", stmt.diags.records()),
-            ("connection", dbc_object.diags.records()),
+            ("statement", stmt.diags().records()),
+            ("connection", dbc_object.diags().records()),
         ] {
             assert_eq!(
                 records.len(),

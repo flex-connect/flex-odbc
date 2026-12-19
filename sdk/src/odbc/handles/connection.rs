@@ -12,28 +12,30 @@ use crate::odbc::auth::RefreshContext;
 use crate::odbc::diag::DiagSink;
 use crate::odbc::{SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT};
 
+use super::ids::{EnvId, WireConnId};
+
 pub struct Connection {
-    pub env: usize,
+    env: EnvId,
     /// Identifier assigned by the sidecar for this connection object.
     ///
     /// Re-allocated when an idle-closed channel is re-established.
     connection_id: AtomicU64,
     /// Statements allocated under this connection.
-    pub statements: Mutex<HashSet<usize>>,
+    statements: Mutex<HashSet<usize>>,
     /// Explicit descriptors allocated under this connection.
-    pub descriptors: Mutex<HashSet<usize>>,
-    pub connected: AtomicBool,
+    descriptors: Mutex<HashSet<usize>>,
+    connected: AtomicBool,
     /// Set on the first successful connect and never cleared. The Windows DM
     /// probes host-owned `SQLGetInfo` values on an allocated-but-unconnected
     /// DBC; after a later disconnect the reference's `08003` still applies.
-    pub ever_connected: AtomicBool,
+    ever_connected: AtomicBool,
     /// Host-local `SQLSetConnectAttr`/`SQLGetConnectAttr` state.
-    pub attributes: crate::odbc::attributes::ConnectionAttributes,
+    attributes: crate::odbc::attributes::ConnectionAttributes,
     /// Serializes `SQLSetCursorName`'s connection-wide duplicate check and
     /// store, so two concurrent sets cannot both win. It is taken before the
     /// statement-id snapshot and any sibling statement lock; see
     /// [`super::Statement::set_cursor_name`].
-    pub cursor_name_lock: Mutex<()>,
+    cursor_name_lock: Mutex<()>,
     /// The token-cache partition this connection acquired an OAuth2 token for.
     /// A data call reporting `28000` evicts it so a new connect refreshes.
     oauth2_cache_key: Mutex<Option<CacheKey>>,
@@ -46,7 +48,7 @@ pub struct Connection {
     /// cannot change for a connection. Each slot fills on its own first
     /// successful reply and is cleared on disconnect and teardown.
     dbms_cache: Mutex<DbmsCache>,
-    pub diags: DiagSink,
+    diags: DiagSink,
 }
 
 /// The cached `SQL_DBMS_NAME` and `SQL_DBMS_VER` values for one connection.
@@ -57,10 +59,10 @@ struct DbmsCache {
 }
 
 impl Connection {
-    pub(super) fn new(env: usize, connection_id: u64) -> Self {
+    pub(super) fn new(env: EnvId, connection_id: WireConnId) -> Self {
         Self {
             env,
-            connection_id: AtomicU64::new(connection_id),
+            connection_id: AtomicU64::new(connection_id.get()),
             statements: Mutex::new(HashSet::new()),
             descriptors: Mutex::new(HashSet::new()),
             connected: AtomicBool::new(false),
@@ -75,15 +77,71 @@ impl Connection {
         }
     }
 
+    /// The environment this connection belongs to.
+    pub fn env(&self) -> EnvId {
+        self.env
+    }
+
     /// The sidecar-assigned connection identifier, or 0 when the environment
     /// is host-only.
-    pub fn connection_id(&self) -> u64 {
-        self.connection_id.load(Ordering::Acquire)
+    pub fn connection_id(&self) -> WireConnId {
+        WireConnId::new(self.connection_id.load(Ordering::Acquire))
     }
 
     /// Record the server-side connection assigned when a channel reopens.
-    pub(crate) fn set_connection_id(&self, connection_id: u64) {
-        self.connection_id.store(connection_id, Ordering::Release);
+    pub(crate) fn set_connection_id(&self, connection_id: WireConnId) {
+        self.connection_id
+            .store(connection_id.get(), Ordering::Release);
+    }
+
+    /// Whether the connection is currently open.
+    pub fn is_connected(&self) -> bool {
+        self.connected.load(Ordering::Acquire)
+    }
+
+    /// Record that the connection opened.
+    pub fn mark_connected(&self) {
+        self.connected.store(true, Ordering::Release);
+    }
+
+    /// Clear the open state, returning whether it was open.
+    pub fn take_connected(&self) -> bool {
+        self.connected.swap(false, Ordering::AcqRel)
+    }
+
+    /// Whether the connection has ever been open.
+    pub fn has_ever_connected(&self) -> bool {
+        self.ever_connected.load(Ordering::Acquire)
+    }
+
+    /// Record that the connection has been open at least once.
+    pub fn mark_ever_connected(&self) {
+        self.ever_connected.store(true, Ordering::Release);
+    }
+
+    /// Statements allocated under this connection.
+    pub fn statements(&self) -> &Mutex<HashSet<usize>> {
+        &self.statements
+    }
+
+    /// Explicit descriptors allocated under this connection.
+    pub fn descriptors(&self) -> &Mutex<HashSet<usize>> {
+        &self.descriptors
+    }
+
+    /// Host-local `SQLSetConnectAttr`/`SQLGetConnectAttr` state.
+    pub fn attributes(&self) -> &crate::odbc::attributes::ConnectionAttributes {
+        &self.attributes
+    }
+
+    /// Serializes `SQLSetCursorName`'s connection-wide duplicate check.
+    pub fn cursor_name_lock(&self) -> &Mutex<()> {
+        &self.cursor_name_lock
+    }
+
+    /// The connection's diagnostic sink.
+    pub fn diags(&self) -> &DiagSink {
+        &self.diags
     }
 
     /// Best-effort release of a connection object before the host forgets it.
@@ -94,14 +152,14 @@ impl Connection {
     /// DBC connection timeout.
     pub(crate) fn release(&self) {
         self.clear_dbms_cache();
-        if self.connection_id() == 0 {
+        if self.connection_id().get() == 0 {
             return;
         }
         let Some(env) = super::registry::get_env(self.env) else {
             return;
         };
         let teardown_deadline = Some(super::TEARDOWN_TIMEOUT);
-        if self.connected.swap(false, Ordering::AcqRel) {
+        if self.take_connected() {
             env.connection_disconnected();
             let outcome = env.notify(
                 self,
@@ -204,7 +262,7 @@ impl Connection {
             );
             return SQL_ERROR;
         }
-        if !self.connected.load(Ordering::Acquire) {
+        if !self.is_connected() {
             self.diags.set("08003", 0, "Connection not open");
             return SQL_ERROR;
         }
@@ -290,10 +348,11 @@ impl Drop for ConnectWindowGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::Connection;
+    use crate::odbc::handles::ids::{EnvId, WireConnId};
 
     #[test]
     fn dbms_cache_set_reuse_and_clear() {
-        let connection = Connection::new(1, 1);
+        let connection = Connection::new(EnvId::from(1), WireConnId::new(1));
         assert_eq!(connection.cached_dbms(), None);
 
         connection.cache_dbms("Microsoft SQL Server", "16.00.4245");

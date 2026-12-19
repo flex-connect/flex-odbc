@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use flex_odbc_proto::{
     Column, GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest,
@@ -12,6 +12,7 @@ use flex_odbc_proto::{
 };
 
 use super::connection::Connection;
+use super::ids::{DbcId, DescId, StmtId};
 use super::lock;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind, ParameterBinding};
 use crate::odbc::diag::DiagSink;
@@ -405,7 +406,7 @@ impl ForeignKeyFilters {
 /// An explicitly allocated descriptor associated with an application
 /// descriptor attribute, with the registry token `SQLGetStmtAttr` reports.
 struct AssociatedDescriptor {
-    handle: usize,
+    handle: DescId,
     descriptor: Arc<Descriptor>,
 }
 
@@ -590,10 +591,10 @@ impl DataAtExecutionState {
 }
 
 pub struct Statement {
-    pub connection: usize,
+    connection: DbcId,
     /// The most recent result set. `None` means nothing has been executed or
     /// the statement has no result set.
-    pub result: Mutex<Option<ResultSet>>,
+    result: Mutex<Option<ResultSet>>,
     /// The most recent execute completed successfully. A successful non-query
     /// execute sets this even though it installs no result set, which
     /// distinguishes it from a never-executed or closed statement.
@@ -620,13 +621,13 @@ pub struct Statement {
     /// prepared statement's cursor restores the IRD from these columns.
     prepared_columns: Mutex<Vec<Column>>,
     /// Application row descriptor.
-    pub ard: Arc<Descriptor>,
+    ard: Arc<Descriptor>,
     /// Application parameter descriptor.
-    pub apd: Arc<Descriptor>,
+    apd: Arc<Descriptor>,
     /// Implementation row descriptor.
-    pub ird: Arc<Descriptor>,
+    ird: Arc<Descriptor>,
     /// Implementation parameter descriptor.
-    pub ipd: Arc<Descriptor>,
+    ipd: Arc<Descriptor>,
     /// The registry tokens for the four implicit descriptors, or zero before
     /// the registry assigns them. They are read by `SQLGetStmtAttr` and removed
     /// from the registry when the statement goes away.
@@ -638,7 +639,7 @@ pub struct Statement {
     /// any. The implicit APD stays in `apd` for the same revert.
     app_param_desc: Mutex<Option<AssociatedDescriptor>>,
     /// Host-local `SQLSetStmtAttr`/`SQLGetStmtAttr` state.
-    pub attributes: crate::odbc::attributes::StatementAttributes,
+    attributes: crate::odbc::attributes::StatementAttributes,
     /// The cursor name set by `SQLSetCursorName`. It survives prepare,
     /// execute, and cursor close, and is replaced by a rename; the statement
     /// free drops it.
@@ -655,11 +656,11 @@ pub struct Statement {
     /// fetch takes them out for its duration and returns them, so the lock is
     /// never held across I/O.
     fetch_scratch: Mutex<FetchScratch>,
-    pub diags: DiagSink,
+    diags: DiagSink,
 }
 
 impl Statement {
-    pub(super) fn new(handle: usize, connection: usize) -> Self {
+    pub(super) fn new(handle: StmtId, connection: DbcId) -> Self {
         Self {
             connection,
             result: Mutex::new(None),
@@ -679,11 +680,76 @@ impl Statement {
             app_param_desc: Mutex::new(None),
             attributes: crate::odbc::attributes::StatementAttributes::new(),
             cursor_name: Mutex::new(None),
-            generated_cursor_name: generated_cursor_name(handle),
+            generated_cursor_name: generated_cursor_name(handle.get()),
             data_at_execution: Mutex::new(None),
             fetch_scratch: Mutex::new(FetchScratch::default()),
             diags: DiagSink::new(),
         }
+    }
+
+    /// The connection this statement belongs to.
+    pub fn connection(&self) -> DbcId {
+        self.connection
+    }
+
+    /// The application row descriptor.
+    pub fn ard(&self) -> &Arc<Descriptor> {
+        &self.ard
+    }
+
+    /// The application parameter descriptor.
+    pub fn apd(&self) -> &Arc<Descriptor> {
+        &self.apd
+    }
+
+    /// The implementation row descriptor.
+    pub fn ird(&self) -> &Arc<Descriptor> {
+        &self.ird
+    }
+
+    /// The implementation parameter descriptor.
+    pub fn ipd(&self) -> &Arc<Descriptor> {
+        &self.ipd
+    }
+
+    /// Host-local `SQLSetStmtAttr`/`SQLGetStmtAttr` state.
+    pub fn attributes(&self) -> &crate::odbc::attributes::StatementAttributes {
+        &self.attributes
+    }
+
+    /// The statement's diagnostic sink.
+    pub fn diags(&self) -> &DiagSink {
+        &self.diags
+    }
+
+    /// Lock the statement's result slot.
+    pub fn lock_result(&self) -> MutexGuard<'_, Option<ResultSet>> {
+        lock(&self.result)
+    }
+
+    /// Whether a cursor is open on the statement.
+    pub fn has_open_cursor(&self) -> bool {
+        lock(&self.result).is_some()
+    }
+
+    /// Return `SQL_ERROR`/`24000` when a cursor is open, otherwise
+    /// `SQL_SUCCESS`.
+    pub fn ensure_no_open_cursor(&self) -> SQLRETURN {
+        if self.has_open_cursor() {
+            self.diags.set(
+                "24000",
+                0,
+                "Invalid cursor state: the statement has an open cursor",
+            );
+            SQL_ERROR
+        } else {
+            SQL_SUCCESS
+        }
+    }
+
+    /// Run `body` against the statement's result slot while holding its lock.
+    pub fn with_cursor<T>(&self, body: impl FnOnce(&mut Option<ResultSet>) -> T) -> T {
+        body(&mut lock(&self.result))
     }
 
     /// Record the registry tokens for the four implicit descriptors. The
@@ -746,8 +812,8 @@ impl Statement {
     /// descriptor, otherwise the implicit token.
     pub fn descriptor_handle(&self, attribute: SQLINTEGER) -> Option<usize> {
         let associated = match attribute {
-            SQL_ATTR_APP_ROW_DESC => lock(&self.app_row_desc).as_ref().map(|a| a.handle),
-            SQL_ATTR_APP_PARAM_DESC => lock(&self.app_param_desc).as_ref().map(|a| a.handle),
+            SQL_ATTR_APP_ROW_DESC => lock(&self.app_row_desc).as_ref().map(|a| a.handle.get()),
+            SQL_ATTR_APP_PARAM_DESC => lock(&self.app_param_desc).as_ref().map(|a| a.handle.get()),
             _ => None,
         };
         associated.or_else(|| self.implicit_descriptor_handle(attribute))
@@ -788,7 +854,7 @@ impl Statement {
     pub fn associate_app_descriptor(
         &self,
         attribute: SQLINTEGER,
-        handle: usize,
+        handle: DescId,
         descriptor: Arc<Descriptor>,
     ) {
         let slot = match attribute {
@@ -812,7 +878,7 @@ impl Statement {
     /// Drop this statement's association to the descriptor token `handle`,
     /// reverting the affected attribute to its implicit descriptor. Called when
     /// an explicit descriptor is freed while the statement is still live.
-    pub fn dissociate_descriptor(&self, handle: usize) {
+    pub fn dissociate_descriptor(&self, handle: DescId) {
         for slot in [&self.app_row_desc, &self.app_param_desc] {
             let mut association = lock(slot);
             if association
@@ -959,7 +1025,7 @@ impl Statement {
     /// statement reports false.
     pub fn supports_set_pos(&self) -> bool {
         super::get_dbc(self.connection)
-            .and_then(|dbc| super::get_env(dbc.env))
+            .and_then(|dbc| super::get_env(dbc.env()))
             .is_some_and(|env| env.supports_set_pos())
     }
 
@@ -1178,13 +1244,13 @@ impl Statement {
         // Serialize the check-and-store so two concurrent sets cannot both
         // observe the name as free. The snapshot is taken and released before
         // any sibling statement is locked.
-        let _serialized = lock(&dbc.cursor_name_lock);
-        let sibling_ids: Vec<usize> = lock(&dbc.statements).iter().copied().collect();
+        let _serialized = lock(dbc.cursor_name_lock());
+        let sibling_ids: Vec<usize> = lock(dbc.statements()).iter().copied().collect();
         for id in sibling_ids {
             if id == statement_id {
                 continue;
             }
-            let Some(sibling) = super::get_stmt(id) else {
+            let Some(sibling) = super::get_stmt(StmtId::from(id)) else {
                 continue;
             };
             if let Some(existing) = sibling.cursor_name() {
@@ -1207,7 +1273,7 @@ impl Statement {
         }
         // A descriptor cannot realistically exceed SQLSMALLINT, but the count
         // is not bounded by the wire, so clamp rather than wrap.
-        Some(SQLSMALLINT::try_from(self.ird.records().len()).unwrap_or(SQLSMALLINT::MAX))
+        Some(SQLSMALLINT::try_from(self.ird().records().len()).unwrap_or(SQLSMALLINT::MAX))
     }
 }
 
@@ -1252,12 +1318,13 @@ mod tests {
         DataAtExecutionTarget, ForeignKeyFilters, MAX_CURSOR_NAME_LENGTH, ParamDataStep,
         ParameterBinding, PrimaryKeyFilters, ProcedureColumnFilters, ProceduresFilters, ResultSet,
         SpecialColumnFilters, Statement, StatisticsFilters, TableFilters, TablePrivilegeFilters,
-        UNKNOWN_ROW_COUNT, lock,
+        UNKNOWN_ROW_COUNT,
     };
+    use crate::odbc::handles::ids::{DbcId, EnvId, StmtId, WireConnId};
 
     #[test]
     fn a_new_statement_is_unexecuted() {
-        let statement = Statement::new(1, 2);
+        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
 
         assert_eq!(statement.num_result_cols(), None);
         assert_eq!(statement.row_count(), None);
@@ -1297,7 +1364,7 @@ mod tests {
 
     #[test]
     fn resetting_execution_clears_the_data_at_execution_state() {
-        let statement = Statement::new(1, 2);
+        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
         let state = DataAtExecutionState::new(
             DataAtExecutionTarget::Direct("select ?".to_owned()),
             Vec::new(),
@@ -1312,7 +1379,7 @@ mod tests {
 
     #[test]
     fn the_cursor_row_count_is_the_static_snapshot_clamped_by_max_rows() {
-        let statement = Statement::new(1, 2);
+        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
         assert_eq!(statement.cursor_row_count(), UNKNOWN_ROW_COUNT);
 
         let static_page = || flex_odbc_proto::Page {
@@ -1321,26 +1388,26 @@ mod tests {
             first_row: 0,
             has_more: false,
         };
-        *lock(&statement.result) = Some(
+        *statement.lock_result() = Some(
             ResultSet::with_cursor(Default::default(), static_page(), 0, CursorType::Static)
                 .expect("a static page"),
         );
         assert_eq!(statement.cursor_row_count(), 6);
 
-        *lock(&statement.result) = Some(
+        *statement.lock_result() = Some(
             ResultSet::with_cursor(Default::default(), static_page(), 3, CursorType::Static)
                 .expect("a static page"),
         );
         assert_eq!(statement.cursor_row_count(), 3);
 
-        *lock(&statement.result) = Some(ResultSet::new(Default::default(), static_page()));
+        *statement.lock_result() = Some(ResultSet::new(Default::default(), static_page()));
         assert_eq!(statement.cursor_row_count(), UNKNOWN_ROW_COUNT);
     }
 
     #[test]
     fn a_successful_execute_reports_the_descriptor_count_until_it_is_reset() {
-        let statement = Statement::new(1, 2);
-        statement.ird.materialize(&[
+        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        statement.ird().materialize(&[
             flex_odbc_proto::Column {
                 name: "customer_id".to_owned(),
                 ..Default::default()
@@ -1355,7 +1422,7 @@ mod tests {
         statement.mark_executed(UNKNOWN_ROW_COUNT);
         assert_eq!(statement.num_result_cols(), Some(2));
 
-        statement.ird.clear_records();
+        statement.ird().clear_records();
         assert_eq!(statement.num_result_cols(), Some(0));
 
         statement.reset_execution();
@@ -1364,8 +1431,8 @@ mod tests {
 
     #[test]
     fn a_prepared_statement_reports_its_descriptor_without_a_row_count() {
-        let statement = Statement::new(1, 2);
-        statement.ird.materialize(&[
+        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        statement.ird().materialize(&[
             flex_odbc_proto::Column {
                 name: "customer_id".to_owned(),
                 ..Default::default()
@@ -1406,7 +1473,7 @@ mod tests {
 
     #[test]
     fn preparing_replaces_the_previous_execution_state() {
-        let statement = Statement::new(1, 2);
+        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
         statement.mark_executed(UNKNOWN_ROW_COUNT);
 
         statement.mark_prepared("select 1".to_owned(), Vec::new());
@@ -1417,7 +1484,7 @@ mod tests {
 
     #[test]
     fn closing_a_prepared_cursor_restores_the_prepare_time_ird() {
-        let statement = Statement::new(1, 2);
+        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
         let prepared = vec![
             flex_odbc_proto::Column {
                 name: "customer_id".to_owned(),
@@ -1428,12 +1495,12 @@ mod tests {
                 ..Default::default()
             },
         ];
-        statement.ird.materialize(&prepared);
+        statement.ird().materialize(&prepared);
         statement.mark_prepared("select customer_id, name".to_owned(), prepared);
 
         // An execution installs the executed IRD and a row count.
-        statement.ird.clear_records();
-        statement.ird.materialize(&[flex_odbc_proto::Column {
+        statement.ird().clear_records();
+        statement.ird().materialize(&[flex_odbc_proto::Column {
             name: "customer_id".to_owned(),
             ..Default::default()
         }]);
@@ -1452,8 +1519,8 @@ mod tests {
 
     #[test]
     fn closing_a_direct_cursor_clears_the_ird() {
-        let statement = Statement::new(1, 2);
-        statement.ird.materialize(&[flex_odbc_proto::Column {
+        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
+        statement.ird().materialize(&[flex_odbc_proto::Column {
             name: "customer_id".to_owned(),
             ..Default::default()
         }]);
@@ -1468,7 +1535,7 @@ mod tests {
 
     #[test]
     fn the_row_count_is_fixed_by_the_execute_until_the_statement_resets() {
-        let statement = Statement::new(1, 2);
+        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
 
         statement.mark_executed(0);
         assert_eq!(statement.row_count(), Some(0));
@@ -1485,7 +1552,10 @@ mod tests {
     }
 
     fn statement_and_connection() -> (Statement, Connection) {
-        (Statement::new(1, 2), Connection::new(3, 4))
+        (
+            Statement::new(StmtId::from(1), DbcId::from(2)),
+            Connection::new(EnvId::from(3), WireConnId::new(4)),
+        )
     }
 
     /// A connection with two registered statements, for the connection-wide
@@ -1498,25 +1568,25 @@ mod tests {
         Arc<Connection>,
     ) {
         let env = crate::odbc::handles::alloc_env();
-        let dbc_id = crate::odbc::handles::alloc_dbc(env, 1).expect("dbc");
+        let dbc_id = crate::odbc::handles::alloc_dbc(env, WireConnId::new(1)).expect("dbc");
         let first_id = crate::odbc::handles::alloc_stmt(dbc_id).expect("first statement");
         let second_id = crate::odbc::handles::alloc_stmt(dbc_id).expect("second statement");
         let dbc = crate::odbc::handles::get_dbc(dbc_id).expect("dbc");
         let first = crate::odbc::handles::get_stmt(first_id).expect("first statement");
         let second = crate::odbc::handles::get_stmt(second_id).expect("second statement");
-        (first, first_id, second, second_id, dbc)
+        (first, first_id.get(), second, second_id.get(), dbc)
     }
 
     #[test]
     fn a_new_statement_reports_a_generated_sql_cur_name() {
-        let statement = Statement::new(1, 2);
+        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
         let name = statement.effective_cursor_name();
         assert!(name.starts_with("SQL_CUR"), "unexpected name {name:?}");
         assert!(name.len() <= 18, "generated name {name:?} is too long");
         assert_eq!(statement.effective_cursor_name(), name);
 
         // A second statement gets a different generated name.
-        let other = Statement::new(2, 2);
+        let other = Statement::new(StmtId::from(2), DbcId::from(2));
         assert_ne!(other.effective_cursor_name(), name);
     }
 
@@ -1574,7 +1644,7 @@ mod tests {
                 "name {invalid:?} should be rejected"
             );
             assert_eq!(statement.cursor_name().as_deref(), Some("kept"));
-            let records = statement.diags.records();
+            let records = statement.diags().records();
             assert_eq!(records[0].state_str(), "34000");
         }
 
@@ -1602,7 +1672,7 @@ mod tests {
             statement.set_cursor_name_wide(&connection, 1, &too_long),
             crate::odbc::SQL_ERROR
         );
-        let records = statement.diags.records();
+        let records = statement.diags().records();
         assert_eq!(records[0].state_str(), "34000");
 
         // A surrogate pair is two units: 126 ASCII units plus one non-BMP
@@ -1618,7 +1688,7 @@ mod tests {
             statement.set_cursor_name_wide(&connection, 1, &pair_too_long),
             crate::odbc::SQL_ERROR
         );
-        let records = statement.diags.records();
+        let records = statement.diags().records();
         assert_eq!(records[0].state_str(), "34000");
     }
 
@@ -1632,7 +1702,7 @@ mod tests {
             crate::odbc::SQL_ERROR
         );
         assert_eq!(statement.cursor_name(), None);
-        let records = statement.diags.records();
+        let records = statement.diags().records();
         assert_eq!(records[0].state_str(), "24000");
 
         // A cursor close returns the statement to an unexecuted, settable
@@ -1687,7 +1757,7 @@ mod tests {
             crate::odbc::SQL_ERROR
         );
         assert_eq!(second.cursor_name(), None);
-        let records = second.diags.records();
+        let records = second.diags().records();
         assert_eq!(records[0].state_str(), "3C000");
     }
 
@@ -1704,7 +1774,7 @@ mod tests {
             crate::odbc::SQL_ERROR
         );
         assert_eq!(second.cursor_name(), None);
-        let records = second.diags.records();
+        let records = second.diags().records();
         assert_eq!(records[0].state_str(), "3C000");
     }
 
@@ -1736,7 +1806,7 @@ mod tests {
 
     #[test]
     fn page_rows_takes_the_larger_of_row_array_size_and_page_size() {
-        let statement = Statement::new(1, 2);
+        let statement = Statement::new(StmtId::from(1), DbcId::from(2));
         assert_eq!(statement.page_rows(), crate::odbc::PAGE_SIZE);
 
         statement.effective_ard().set_array_size(1_000);

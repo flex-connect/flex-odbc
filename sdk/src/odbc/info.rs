@@ -114,7 +114,7 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
             // InfoType's classification, format, and availability are
             // unchanged. It is consulted before the host-owned and default
             // values, so it reaches every defined InfoType the driver answers.
-            Some(format) => Ok(handles::get_env(dbc.env)
+            Some(format) => Ok(handles::get_env(dbc.env())
                 .and_then(|env| env.info_override(info_type))
                 .or_else(|| host_value(info_type))
                 .unwrap_or_else(|| format.default_value())),
@@ -150,11 +150,11 @@ fn static_cursor_attributes2(set_pos_supported: bool) -> SQLUINTEGER {
 /// require an open connection like any other connection-scoped value.
 fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> {
     let static_supported =
-        handles::get_env(dbc.env).is_some_and(|env| env.supports_static_cursor());
+        handles::get_env(dbc.env()).is_some_and(|env| env.supports_static_cursor());
     let bookmarks_supported =
-        static_supported && handles::get_env(dbc.env).is_some_and(|env| env.supports_bookmarks());
+        static_supported && handles::get_env(dbc.env()).is_some_and(|env| env.supports_bookmarks());
     let set_pos_supported =
-        static_supported && handles::get_env(dbc.env).is_some_and(|env| env.supports_set_pos());
+        static_supported && handles::get_env(dbc.env()).is_some_and(|env| env.supports_set_pos());
     let static_bits = if static_supported { SQL_SO_STATIC } else { 0 };
     let fetch_direction = SQL_FD_FETCH_NEXT
         | if static_supported {
@@ -676,7 +676,7 @@ fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoE
     if let Some(text) = cached {
         return Ok(InfoValue::Text(text));
     }
-    let env = handles::get_env(dbc.env).ok_or(InfoError::NoEnvironment)?;
+    let env = handles::get_env(dbc.env()).ok_or(InfoError::NoEnvironment)?;
     match env.request_with_refresh(
         dbc,
         |connection_id| {
@@ -685,7 +685,7 @@ fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoE
                 info_type: u32::from(info_type),
             })
         },
-        dbc.attributes.connection_timeout(),
+        dbc.attributes().connection_timeout(),
     ) {
         Ok(response::Body::GetInfo(reply)) if reply.success => match reply.value {
             Some(get_info_response::Value::Text(text)) => {
@@ -717,7 +717,7 @@ mod tests {
     #[test]
     fn cursor_attribute_masks_gate_the_crc_bits_on_static_support() {
         let env = handles::alloc_env();
-        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
         let connection = handles::get_dbc(dbc).expect("dbc");
         // A host-only environment advertises no static cursor, so the
         // forward-only pair keeps both CRC bits clear and the static pair is 0.
@@ -732,11 +732,11 @@ mod tests {
             Some(InfoValue::Integer(0))
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
     }
@@ -1038,7 +1038,7 @@ mod tests {
         // A host-owned value resolves without the environment, so an
         // allocated-but-never-connected DBC still returns it.
         let env = handles::alloc_env();
-        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
         let connection = handles::get_dbc(dbc).expect("dbc");
         assert_eq!(
             get_info(&connection, SQL_STRING_FUNCTIONS).unwrap(),
@@ -1049,11 +1049,11 @@ mod tests {
             InfoValue::Text("catalog".to_owned())
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
     }
@@ -1063,14 +1063,14 @@ mod tests {
         handles::get_env(env)
             .expect("env")
             .install_info_overrides(overrides);
-        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let dbc = handles::alloc_dbc(env, handles::WireConnId::new(1)).expect("dbc");
         body(&handles::get_dbc(dbc).expect("dbc"));
         assert_eq!(
-            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc.get())),
             SQL_SUCCESS
         );
         assert_eq!(
-            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env.get())),
             SQL_SUCCESS
         );
     }
@@ -1245,9 +1245,7 @@ mod tests {
                 (SQL_CURSOR_COMMIT_BEHAVIOR, InfoValue::SmallInt(0)),
             ],
             |connection| {
-                connection
-                    .connected
-                    .store(true, std::sync::atomic::Ordering::Release);
+                connection.mark_connected();
                 assert!(get_info(connection, SQL_DBMS_NAME).is_err());
                 assert_eq!(
                     get_info(connection, SQL_ROW_UPDATES).unwrap(),
