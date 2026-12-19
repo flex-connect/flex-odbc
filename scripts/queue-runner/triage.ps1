@@ -1,0 +1,936 @@
+
+# Substring marker matching is not enough: "not a spec/baseline/protocol
+# conflict" must not count as a substantive conflict. Treat a marker whose
+# preceding clause is negated, including by a contraction such as "cannot" or
+# "doesn't", as neutral.
+function Test-SubstantiveMarker([string]$Text, [string]$Marker) {
+    if (-not $Text -or -not $Marker) { return $false }
+    $index = $Text.IndexOf($Marker, [System.StringComparison]::OrdinalIgnoreCase)
+    while ($index -ge 0) {
+        $start = [Math]::Max(0, $index - 40)
+        $prefix = $Text.Substring($start, $index - $start)
+        if (-not (Test-NegatedPrefix $prefix)) {
+            return $true
+        }
+        $index = $Text.IndexOf($Marker, $index + $Marker.Length, [System.StringComparison]::OrdinalIgnoreCase)
+    }
+    return $false
+}
+
+function Get-ArchitectRepairFingerprints($Task) {
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return @() }
+    @($Task.progress |
+        Where-Object { [string]$_.event -eq 'architect-repair' -and $_.PSObject.Properties['fingerprint'] -and $_.fingerprint } |
+        ForEach-Object { [string]$_.fingerprint } |
+        Sort-Object -Unique)
+}
+
+# Empty string means the triage `fix` is acceptable; otherwise a one-line
+# refusal. The runner does not trust the child's word: it verifies that the
+# commit exists, is the branch tip, advanced the branch, left a clean tree,
+# and touched no forbidden path. The runner then runs the full gate itself.
+function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip, [string[]]$ChangedPaths, [bool]$TreeClean, [bool]$CommitExists, [bool]$OldTipIsAncestor = $true, [bool]$HeadOnTaskBranch = $true) {
+    if ([string]$Task.stage -notin @('reviewed', 'pr_open')) {
+        return ('not a delivery-stage block (stage {0})' -f $Task.stage)
+    }
+    $commit = if ($Verdict -and $Verdict.PSObject.Properties['Commit']) { [string]$Verdict.Commit } else { '' }
+    if (-not $commit) { return 'fix verdict has no commit' }
+    if (-not $CommitExists) { return ('fix commit {0} does not exist' -f $commit) }
+    if (-not $OldTip) { return 'the pre-triage tip is unknown; cannot verify the fix' }
+    if (-not $NewTip) { return 'the task branch has no tip after the fix' }
+    if ($NewTip -eq $OldTip) { return ('the fix commit is the pre-triage tip {0}; nothing changed' -f $OldTip) }
+    if ($NewTip -ne $commit) { return ('the task branch tip {0} is not the fix commit {1}' -f $NewTip, $commit) }
+    if (-not $OldTipIsAncestor) { return 'the fix does not descend from the pre-triage tip' }
+    if (-not $HeadOnTaskBranch) { return 'the worktree is not on the task branch' }
+    if (-not $TreeClean) { return 'the working tree is not clean after the fix' }
+    if (-not $ChangedPaths -or $ChangedPaths.Count -eq 0) { return 'the fix changed no files' }
+    # The gate result is verified by the runner on the committed tip, not
+    # trusted from the child.
+    $forbidden = @('.claude/', 'test-data/expected/', 'docs/test-specs/', 'proto/')
+    $taskTouches = @(Get-TaskTouches $Task)
+    foreach ($path in @($ChangedPaths)) {
+        $normalized = ([string]$path).Trim() -replace '\\', '/'
+        # Workflow changes belong to the architect/coder repair route, not the
+        # triage first responder.
+        if ($normalized.StartsWith('.github/workflows/', [StringComparison]::OrdinalIgnoreCase)) {
+            return ('fix touches a forbidden path: {0}; return repair so the architect handles workflow changes' -f $path)
+        }
+        foreach ($prefix in $forbidden) {
+            if ($normalized -eq $prefix.TrimEnd('/') -or $normalized.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+                return ('fix touches a forbidden path: {0}' -f $path)
+            }
+        }
+        # A tooling task may declare a scripts/ path in touches; a normal
+        # task may not silently edit scripts/.
+        if ($normalized.StartsWith('scripts/', [StringComparison]::OrdinalIgnoreCase)) {
+            $declared = $false
+            foreach ($touch in $taskTouches) {
+                if (Test-PathPrefixOverlap $normalized $touch) { $declared = $true; break }
+            }
+            if (-not $declared) {
+                return ('fix touches a scripts/ path outside the task touches: {0}' -f $path)
+            }
+        }
+    }
+    ''
+}
+
+# Blocked-task recovery: a triage verdict decides whether a blocked task is
+# fixed, retried, stays blocked, or is deferred. An escalation never stops the
+# lane.
+
+function Test-LastProgressTriage($Task) {
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return $false }
+    $entries = @($Task.progress)
+    if ($entries.Count -eq 0) { return $false }
+    $last = $entries[$entries.Count - 1]
+    ([string]$last.event) -eq 'triage'
+}
+
+function Test-TaskNeedsTriage($Task) {
+    if ([string]$Task.status -ne 'blocked') { return $false }
+    # An operator block is never triaged; only -Unblock clears it.
+    if ([string]$Task.last_error -match '^operator block:') { return $false }
+    -not (Test-LastProgressTriage $Task)
+}
+
+function Get-TriageRetryCount($Task) {
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return 0 }
+    @($Task.progress | Where-Object {
+            ([string]$_.event -eq 'triage') -and (([string]$_.detail) -match '^triage retry')
+        }).Count
+}
+
+# Trailing invalid verdicts. Two in a row settle the task so an invalid child
+# cannot respawn on every idle poll.
+function Get-ConsecutiveInvalidTriageCount($Task) {
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return 0 }
+    $entries = @($Task.progress)
+    $count = 0
+    for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+        if ([string]$entries[$i].event -ne 'triage-invalid') { break }
+        $count++
+    }
+    $count
+}
+
+# Architect repairs are counted only from `architect-repair` events. A
+# `pr-repair`, `pr-conflict`, or `conflict_repair_attempts` write is delivery
+# conflict repair and never spends this budget.
+function Get-ArchitectRepairCount($Task) {
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return 0 }
+    @($Task.progress | Where-Object { [string]$_.event -eq 'architect-repair' }).Count
+}
+
+# Tooling repairs are counted only from `tooling-fix-queued` events on the
+# blocked task. The fix task itself is the repair.
+function Get-ToolingRepairCount($Task) {
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return 0 }
+    @($Task.progress | Where-Object { [string]$_.event -eq 'tooling-fix-queued' }).Count
+}
+
+# Empty string means a tooling fix is allowed; otherwise a one-line refusal.
+# Only a delivery-stage block with budget left, no substantive spec/baseline/
+# protocol evidence, and no change to the dismissal policy qualifies.
+function Get-ToolingRepairRefusal($Task, $Verdict) {
+    if ([string]$Task.stage -notin @('reviewed', 'pr_open')) {
+        return ('not a delivery-stage block (stage {0})' -f $Task.stage)
+    }
+    # A tooling fix that itself fails delivery must not queue another one.
+    if ($Task.PSObject.Properties['tooling_fix_for'] -and $Task.tooling_fix_for) {
+        return ('the task is itself a tooling fix for {0}' -f $Task.tooling_fix_for)
+    }
+    $prior = Get-ToolingRepairCount $Task
+    if ($prior -ge $script:ToolingRepairLimit) {
+        return ('tooling repair budget spent ({0}/{1})' -f $prior, $script:ToolingRepairLimit)
+    }
+    $texts = @()
+    if ($Task.last_error) { $texts += [string]$Task.last_error }
+    if ($Verdict) {
+        if ($Verdict.PSObject.Properties['Reason'] -and $Verdict.Reason) { $texts += [string]$Verdict.Reason }
+        if ($Verdict.PSObject.Properties['Evidence'] -and $Verdict.Evidence) { $texts += [string]$Verdict.Evidence }
+    }
+    # Marker matching ignores a marker inside a negated clause, mirroring
+    # Get-ArchitectRepairRefusal: "not a test-data/expected/ change" is neutral.
+    # Each evidence field is evaluated on its own: a negation in one field
+    # must not neutralize a real marker in another.
+    foreach ($marker in @(
+            'test-data/expected/', 'function-baselines.json', 'query-baselines.json',
+            'docs/test-specs/', 'proto/', 'CodeQL dismissal', 'standing approval')) {
+        foreach ($text in $texts) {
+            if (Test-SubstantiveMarker $text $marker) {
+                return ('substantive item in the evidence: {0}' -f $marker)
+            }
+        }
+    }
+    ''
+}
+
+function Get-ToolingFixSlug([string]$TaskId) {
+    $slug = ($TaskId.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
+    if (-not $slug) { return 'task' }
+    if ($slug.Length -gt 40) { $slug = $slug.Substring(0, 40).Trim('-') }
+    $slug
+}
+
+# Builds the fix/ task that a `tooling` verdict appends to the queue. It carries
+# tooling_fix_for, so delivery resets the blocked task once the fix merges.
+function New-ToolingFixTask($BlockedTask, $Verdict, [int]$Lane) {
+    $n = (Get-ToolingRepairCount $BlockedTask) + 1
+    $slug = Get-ToolingFixSlug ([string]$BlockedTask.id)
+    $errorText = [string]$BlockedTask.last_error
+    $evidence = if ($Verdict -and $Verdict.PSObject.Properties['Evidence'] -and $Verdict.Evidence) { [string]$Verdict.Evidence } else { '(none)' }
+    $goal = @"
+The queue runner failed while delivering task '$($BlockedTask.id)' with:
+$errorText
+
+Triage evidence: $evidence
+
+This is tooling, not an ODBC function: skip the tester and fixture stages.
+Fix the mechanical defect, add a regression self-test, run the self-tests and
+the gate, then checkpoint reviewed.
+
+Scope:
+- Change only scripts/ (the queue runner and its helpers) and docs.
+- Add or extend a regression case under .\scripts\queue-runner.ps1 -SelfTestTooling
+  (or -SelfTestTriage when the defect is in triage routing).
+- Run the matching self-tests and .\scripts\gate.ps1.
+- Do not change ODBC behavior, tests, expectations, test-data/expected/,
+  tools/sqlserver-baseline/, docs/test-specs/, proto/, sdk/, samples/, or
+  test-harness/.
+- Do not change the gate, the CodeQL dismissal policy, its allowlist, or the
+  standing approval text. If the fix needs any of those, stop and report the
+  conflict instead of implementing it.
+"@
+    [pscustomobject]@{
+        id              = ('tooling-fix-{0}-{1}' -f $slug, $n)
+        title           = ('Tooling: repair the queue runner failure blocking {0}' -f $BlockedTask.id)
+        phase           = 0
+        goal            = $goal
+        reference_url   = ''
+        spec            = 'docs/queue-lanes.md'
+        branch          = ('fix/tooling-{0}-{1}' -f $slug, $n)
+        depends_on      = @()
+        queue           = $Lane
+        touches         = @('scripts/', 'docs/')
+        status          = 'pending'
+        stage           = 'fixture'
+        pr              = $null
+        attempts        = 0
+        claimed_by_pid  = $null
+        last_error      = $null
+        progress        = @()
+        notes           = ''
+        claimed_at      = $null
+        tooling_fix_for = [string]$BlockedTask.id
+    }
+}
+
+# A tooling fix may change only scripts/ and docs/. An empty list is refused:
+# a diff that cannot be read must not merge.
+function Test-ToolingFixDiff([string[]]$Paths) {
+    $items = @($Paths | Where-Object { $_ } | ForEach-Object { ([string]$_).Trim() -replace '\\', '/' })
+    if ($items.Count -eq 0) { return $false }
+    foreach ($path in $items) {
+        if ($path -notmatch '^(scripts|docs)/') { return $false }
+    }
+    $true
+}
+
+# A triage `repair` routes the task back through the normal claim and architect
+# run: status pending, stage implemented, plus one trailing `architect-repair`
+# event. Scan progress from the end; the first of the lifecycle events decides.
+function Test-PendingArchitectRepair($Task) {
+    if ([string]$Task.stage -ne 'implemented') { return $false }
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return $false }
+    $entries = @($Task.progress)
+    for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+        $event = [string]$entries[$i].event
+        if ($event -in @('architect-repair', 'reviewed', 'implemented', 'merged')) {
+            return ($event -eq 'architect-repair')
+        }
+    }
+    $false
+}
+
+function Get-ArchitectBriefKind($Task) {
+    if (Test-PendingArchitectRepair $Task) { return 'repair' }
+    'normal'
+}
+
+# Empty string means the architect repair is allowed; otherwise a one-line
+# refusal reason. Only a delivery-stage block with budget left, no substantive
+# spec/baseline/protocol evidence, and a recorded failure signal (a verified
+# `pr-conflict` event or a delivery-failure fingerprint) qualifies.
+function Get-ArchitectRepairRefusal($Task, $Verdict) {
+    if ([string]$Task.stage -notin @('reviewed', 'pr_open')) {
+        return ('not a delivery-stage block (stage {0})' -f $Task.stage)
+    }
+    $prior = Get-ArchitectRepairCount $Task
+    if ($prior -ge $script:ArchitectRepairLimit) {
+        return ('architect repair budget spent ({0}/{1})' -f $prior, $script:ArchitectRepairLimit)
+    }
+    # A triage verdict may carry a structured substantive flag. It is
+    # authoritative when present; legacy verdicts fall back to marker
+    # matching, which ignores a marker inside a negated clause.
+    $substantive = $null
+    if ($Verdict -and $Verdict.PSObject.Properties['Substantive'] -and $null -ne $Verdict.Substantive) {
+        $substantive = [bool]$Verdict.Substantive
+    }
+    $texts = @()
+    if ($Verdict) {
+        if ($Verdict.PSObject.Properties['Reason'] -and $Verdict.Reason) { $texts += [string]$Verdict.Reason }
+        if ($Verdict.PSObject.Properties['Evidence'] -and $Verdict.Evidence) { $texts += [string]$Verdict.Evidence }
+    }
+    if ($Task.PSObject.Properties['last_error'] -and $Task.last_error) { $texts += [string]$Task.last_error }
+    if ($Task.PSObject.Properties['progress'] -and $Task.progress) {
+        foreach ($entry in @($Task.progress)) {
+            if ([string]$entry.event -eq 'pr-conflict' -and $entry.detail) {
+                $texts += [string]$entry.detail
+            }
+        }
+    }
+    $haystack = $texts -join "`n"
+    $markers = @(
+        'test-data/expected/', 'function-baselines.json', 'query-baselines.json',
+        'docs/test-specs/', 'proto/', 'wire protocol', 'protocol conflict',
+        'spec conflict', 'baseline conflict'
+    )
+    if ($substantive -eq $true) {
+        foreach ($marker in $markers) {
+            if ($haystack.IndexOf($marker, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                return ('substantive spec/baseline/protocol item: {0}' -f $marker)
+            }
+        }
+        return 'triage marked the repair as substantive'
+    }
+    if ($substantive -ne $false) {
+        foreach ($marker in $markers) {
+            if (Test-SubstantiveMarker $haystack $marker) {
+                return ('substantive spec/baseline/protocol item: {0}' -f $marker)
+            }
+        }
+    }
+    # A repair needs a machine-checkable failure signal on the task record: a
+    # verified `pr-conflict` event or a delivery-failure fingerprint. A clean,
+    # healthily merging tree has nothing to repair. A fingerprint carried only
+    # by the triage verdict does not count; only the task record does.
+    $current = Get-DeliveryFailureInfo $Task
+    $hasConflict = $false
+    if ($Task.PSObject.Properties['progress'] -and $Task.progress) {
+        foreach ($entry in @($Task.progress)) {
+            if ([string]$entry.event -eq 'pr-conflict') { $hasConflict = $true; break }
+        }
+    }
+    if (-not $hasConflict -and -not $current.Fingerprint) {
+        return 'no machine-checkable failure signal (no pr-conflict event or delivery failure fingerprint)'
+    }
+    # A failure with the same fingerprint as an earlier repair is not a new
+    # defect: refuse so the same failure cannot loop. A newly revealed,
+    # distinct failure is allowed within the hard cap.
+    $fingerprint = if ($current.Fingerprint) { $current.Fingerprint }
+        elseif ($Verdict -and $Verdict.PSObject.Properties['Fingerprint'] -and $Verdict.Fingerprint) { [string]$Verdict.Fingerprint }
+        else { '' }
+    if ($fingerprint -and ((Get-ArchitectRepairFingerprints $Task) -contains $fingerprint)) {
+        return ('this failure signature was already repaired: {0}' -f $fingerprint)
+    }
+    ''
+}
+
+# The one transition shared by the triage `repair` verdict and the PR follow-up
+# repair route, so the budget and the identical-failure guard cannot diverge.
+# Get-ArchitectRepairRefusal stays the authority: a refusal returns without
+# mutating the task. On success the task restarts at `implemented` and one
+# trailing `architect-repair` event carries the failure identity.
+function Invoke-ArchitectRepairRoute($Task, $Verdict) {
+    $refusal = Get-ArchitectRepairRefusal $Task $Verdict
+    if ($refusal) {
+        return [pscustomobject]@{ Routed = $false; Refusal = $refusal; Detail = ''; Fingerprint = '' }
+    }
+    $reason = if ($Verdict -and $Verdict.PSObject.Properties['Reason'] -and $Verdict.Reason) { [string]$Verdict.Reason } else { '(no reason)' }
+    $evidence = if ($Verdict -and $Verdict.PSObject.Properties['Evidence'] -and $Verdict.Evidence) { [string]$Verdict.Evidence } else { '' }
+    $prior = Get-ArchitectRepairCount $Task
+    $Task.status = 'pending'
+    $Task.stage = 'implemented'
+    $Task.attempts = 0
+    $Task.claimed_at = $null
+    $Task.claimed_by_pid = $null
+    $Task.last_error = $null
+    $detail = 'architect repair {0}/{1}: {2}' -f ($prior + 1), $script:ArchitectRepairLimit, $reason
+    $failureInfo = Get-DeliveryFailureInfo $Task
+    $fingerprint = if ($failureInfo.Fingerprint) { $failureInfo.Fingerprint }
+        elseif ($Verdict -and $Verdict.PSObject.Properties['Fingerprint'] -and $Verdict.Fingerprint) { [string]$Verdict.Fingerprint }
+        else { '' }
+    $substantive = if ($Verdict -and $Verdict.PSObject.Properties['Substantive']) { $Verdict.Substantive } else { $null }
+    Add-TaskProgressEvent $Task 'architect-repair' $detail @{
+        fingerprint = $fingerprint
+        tip         = $failureInfo.Tip
+        kind        = $failureInfo.Kind
+        diagnosis   = ('{0} | {1}' -f $reason, $evidence)
+        substantive = $substantive
+    }
+    if ($fingerprint) {
+        $Task | Add-Member -NotePropertyName failure_signature -NotePropertyValue $fingerprint -Force
+    }
+    [pscustomobject]@{ Routed = $true; Refusal = ''; Detail = $detail; Fingerprint = $fingerprint }
+}
+
+# The triage fix gate is path-scoped: a docs change and a Java sample change
+# run a narrower command with a shorter cap than the full D3 gate. Command is
+# the argv array the gate child runs; the executable stays the current host.
+function Get-TriageGatePlan([string[]]$Paths) {
+    $gatePath = Join-Path $script:RepoRoot 'scripts\gate.ps1'
+    $gateCommand = @('-NoProfile', '-File', $gatePath, '-Base', 'origin/main')
+    $paths = @($Paths | ForEach-Object { ([string]$_).Trim() -replace '\\', '/' } | Where-Object { $_ })
+    if ($paths.Count -eq 0) {
+        return [pscustomobject]@{ Kind = 'full'; TimeoutMinutes = 20; Command = $gateCommand }
+    }
+    # Mirror scripts/gate.ps1 Test-DocsOnly: docs/ and *.md outside the tooling
+    # and configuration directories.
+    $docsOnly = $true
+    foreach ($path in $paths) {
+        if ($path -like 'docs/*') { continue }
+        if ($path -like '.claude/*' -or $path -like 'config/*' -or
+            $path -like 'scripts/*' -or $path -like '.github/*') {
+            $docsOnly = $false
+            break
+        }
+        if ($path -like '*.md') { continue }
+        $docsOnly = $false
+        break
+    }
+    if ($docsOnly) {
+        return [pscustomobject]@{ Kind = 'docs'; TimeoutMinutes = 5; Command = $gateCommand }
+    }
+    $javaOnly = $true
+    foreach ($path in $paths) {
+        if ($path -notlike 'samples/java-sample/*') { $javaOnly = $false; break }
+    }
+    if ($javaOnly) {
+        return [pscustomobject]@{
+            Kind           = 'java'
+            TimeoutMinutes = 12
+            Command        = @('-NoProfile', '-Command', 'mvn -B -f samples/java-sample/pom.xml verify')
+        }
+    }
+    [pscustomobject]@{ Kind = 'full'; TimeoutMinutes = 20; Command = $gateCommand }
+}
+
+# The refusal detail names the full fix commit and branch so the queue never
+# leaves a gated-but-refused fix unnamed.
+function Format-TriageFixRefusalDetail([string]$Reason, [string]$Commit, [string]$Branch) {
+    if ($Commit) {
+        return ('triage escalate: fix refused: {0}; fix commit {1} remains on {2}' -f $Reason, $Commit, $Branch)
+    }
+    'triage escalate: fix refused: {0}' -f $Reason
+}
+
+# Run the path-scoped gate on the fix commit in a child process. The runner is
+# the verification authority: a triage child cannot be trusted to report a gate
+# it did not run, and the lane's headless allowlist may not include gate.ps1.
+function Invoke-TriageFixGate([string]$Commit, [string[]]$Paths = @()) {
+    $plan = Get-TriageGatePlan $Paths
+    $command = @($plan.Command)
+    if ($plan.Kind -ne 'java' -and $script:TriageFixGatePath) {
+        # Test override: run the caller's gate script in place of scripts/gate.ps1.
+        $command[2] = [string]$script:TriageFixGatePath
+    }
+    if ($plan.Kind -ne 'java') {
+        $gatePath = [string]$command[2]
+        if (-not (Test-Path -LiteralPath $gatePath)) {
+            return [pscustomobject]@{ Ok = $false; Message = ("gate script not found: {0}" -f $gatePath) }
+        }
+    }
+    # The gate compares against origin/main; refresh it before the run. A
+    # fetch failure is not fatal (offline), but the gate then uses the local
+    # origin/main ref.
+    try { [void](& git -C $script:RepoRoot fetch origin 2>$null) } catch { }
+    $head = [string](& git -C $script:RepoRoot rev-parse HEAD 2>$null)
+    if ($head.Trim() -ne $Commit) {
+        return [pscustomobject]@{ Ok = $false; Message = ("the worktree HEAD {0} is not the fix commit {1}" -f $head.Trim(), $Commit) }
+    }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = (Get-Process -Id $PID).Path
+    foreach ($arg in @($command)) {
+        $psi.ArgumentList.Add([string]$arg)
+    }
+    $psi.WorkingDirectory = $script:RepoRoot
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $proc.StandardOutput.ReadToEndAsync()
+    $stderr = $proc.StandardError.ReadToEndAsync()
+    $timeoutMinutes = [int]$plan.TimeoutMinutes
+    $exited = $proc.WaitForExit([int]([Math]::Max(1, $timeoutMinutes) * 60 * 1000))
+    if (-not $exited) {
+        try { $proc.Kill($true) } catch { }
+        return [pscustomobject]@{ Ok = $false; Message = ("gate timed out after {0} minute(s)" -f $timeoutMinutes) }
+    }
+    $proc.WaitForExit()
+    $text = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
+    $tail = (@($text -split "`r?`n" | Where-Object { $_ } | Select-Object -Last 12) -join ' | ')
+    if ($proc.ExitCode -ne 0) {
+        return [pscustomobject]@{ Ok = $false; Message = (Remove-CredentialText ("gate exit {0}: {1}" -f $proc.ExitCode, $tail)) }
+    }
+    [pscustomobject]@{ Ok = $true; Message = 'gate pass' }
+}
+
+# The first complete top-level JSON object in $Text, or $null. String-aware so
+# a brace inside a quoted message does not end the object early.
+function Get-JsonObjectFromText([string]$Text) {
+    if (-not $Text) { return $null }
+    $start = $Text.IndexOf('{')
+    if ($start -lt 0) { return $null }
+    $depth = 0
+    $end = -1
+    $inString = $false
+    $escaped = $false
+    for ($i = $start; $i -lt $Text.Length; $i++) {
+        $ch = $Text[$i]
+        if ($inString) {
+            if ($escaped) {
+                $escaped = $false
+            } elseif ($ch -eq [char]'\') {
+                $escaped = $true
+            } elseif ($ch -eq [char]'"') {
+                $inString = $false
+            }
+            continue
+        }
+        if ($ch -eq [char]'"') {
+            $inString = $true
+        } elseif ($ch -eq [char]'{') {
+            $depth++
+        } elseif ($ch -eq [char]'}') {
+            $depth--
+            if ($depth -eq 0) { $end = $i; break }
+        }
+    }
+    if ($end -lt 0) { return $null }
+    $Text.Substring($start, $end - $start + 1)
+}
+
+# Every top-level JSON object in the text, in order. The follow-up architect's
+# stdout can carry more than one object (for example a relayed watcher report
+# before its own verdict), so the caller decides which one is authoritative.
+function Get-JsonObjectsFromText([string]$Text) {
+    $objects = [System.Collections.Generic.List[string]]::new()
+    if (-not $Text) { return @() }
+    $index = 0
+    while ($index -lt $Text.Length) {
+        $start = $Text.IndexOf('{', $index)
+        if ($start -lt 0) { break }
+        $depth = 0
+        $end = -1
+        $inString = $false
+        $escaped = $false
+        for ($i = $start; $i -lt $Text.Length; $i++) {
+            $ch = $Text[$i]
+            if ($inString) {
+                if ($escaped) {
+                    $escaped = $false
+                } elseif ($ch -eq [char]'\') {
+                    $escaped = $true
+                } elseif ($ch -eq [char]'"') {
+                    $inString = $false
+                }
+                continue
+            }
+            if ($ch -eq [char]'"') {
+                $inString = $true
+            } elseif ($ch -eq [char]'{') {
+                $depth++
+            } elseif ($ch -eq [char]'}') {
+                $depth--
+                if ($depth -eq 0) { $end = $i; break }
+            }
+        }
+        if ($end -lt 0) { break }
+        $objects.Add($Text.Substring($start, $end - $start + 1))
+        $index = $end + 1
+    }
+    return $objects.ToArray()
+}
+
+function ConvertFrom-TriageVerdict([string]$Text) {
+    $json = Get-JsonObjectFromText $Text
+    if (-not $json) { return $null }
+    try { $obj = $json | ConvertFrom-Json } catch { return $null }
+    if ($null -eq $obj -or -not $obj.PSObject.Properties['action']) { return $null }
+    $action = ([string]$obj.action).Trim().ToLowerInvariant()
+    if ($action -notin @('fix', 'retry', 'skip', 'defer', 'escalate', 'repair', 'tooling')) { return $null }
+    $reason = if ($obj.PSObject.Properties['reason']) { Remove-CredentialText ([string]$obj.reason) } else { '' }
+    $evidence = if ($obj.PSObject.Properties['evidence']) { Remove-CredentialText ([string]$obj.evidence) } else { '' }
+    $commit = if ($obj.PSObject.Properties['commit']) { ([string]$obj.commit).Trim() } else { '' }
+    $gate = if ($obj.PSObject.Properties['gate']) { Remove-CredentialText ([string]$obj.gate) } else { '' }
+    $substantive = $null
+    if ($obj.PSObject.Properties['substantive']) {
+        $raw = $obj.substantive
+        if ($raw -is [bool]) { $substantive = $raw }
+        elseif ([string]$raw -match '^(?i:true|yes|1)$') { $substantive = $true }
+        elseif ([string]$raw -match '^(?i:false|no|0)$') { $substantive = $false }
+    }
+    [pscustomobject]@{
+        Action      = $action
+        Reason      = $reason
+        Evidence    = $evidence
+        Commit      = $commit
+        Gate        = $gate
+        Substantive = $substantive
+    }
+}
+
+# The architect's delivery-follow-up decision after it watches the PR. The
+# architect's final answer is the last JSON object in stdout; an earlier object
+# may be a relayed watcher report, so take the last object that parses as a
+# valid verdict rather than the first.
+function ConvertFrom-PrFollowUpVerdict([string]$Text) {
+    $objects = @(Get-JsonObjectsFromText $Text)
+    for ($i = $objects.Count - 1; $i -ge 0; $i--) {
+        try { $obj = $objects[$i] | ConvertFrom-Json } catch { continue }
+        if ($null -eq $obj -or -not $obj.PSObject.Properties['action']) { continue }
+        $action = ([string]$obj.action).Trim().ToLowerInvariant()
+        if ($action -notin @('merge', 'pending', 'repair', 'blocked', 'escalate')) { continue }
+        $reason = if ($obj.PSObject.Properties['reason']) { Remove-CredentialText ([string]$obj.reason) } else { '' }
+        $evidence = if ($obj.PSObject.Properties['evidence']) { Remove-CredentialText ([string]$obj.evidence) } else { '' }
+        $substantive = $null
+        if ($obj.PSObject.Properties['substantive']) {
+            $raw = $obj.substantive
+            if ($raw -is [bool]) { $substantive = $raw }
+            elseif ([string]$raw -match '^(?i:true|yes|1)$') { $substantive = $true }
+            elseif ([string]$raw -match '^(?i:false|no|0)$') { $substantive = $false }
+        }
+        return [pscustomobject]@{
+            Action      = $action
+            Reason      = $reason
+            Evidence    = $evidence
+            Substantive = $substantive
+        }
+    }
+    return $null
+}
+
+# A follow-up repair runs the mechanical check wait first: the wait owns
+# CodeQL-only dismissal and the stale-base refresh, then routes the task to the
+# architect repair brief when the failure survives. Only blocked and escalate
+# stop delivery before that wait.
+function Get-PrFollowUpDeliveryStop([string]$Action) {
+    if ($Action -in @('blocked', 'escalate')) { return $Action }
+    return ''
+}
+
+function Add-AttemptLogLine([string]$Path, [string]$Text) {
+    if (-not $Path) { return }
+    try { Add-Content -LiteralPath $Path -Value (Format-LogLine 'triage' 'verdict' $Text) -Encoding utf8 } catch { }
+}
+
+function Add-TriageOutputToLog([string]$Path, $Result) {
+    if (-not $Path -or -not $Result) { return }
+    try {
+        Add-Content -LiteralPath $Path -Value '--- triage stdout ---' -Encoding utf8
+        if ($Result.Stdout) { Add-Content -LiteralPath $Path -Value $Result.Stdout -Encoding utf8 }
+        Add-Content -LiteralPath $Path -Value '--- triage stderr ---' -Encoding utf8
+        if ($Result.Stderr) { Add-Content -LiteralPath $Path -Value $Result.Stderr -Encoding utf8 }
+    } catch { }
+}
+
+# A `fix` verdict is validated and gated before the shared queue lock is
+# taken: the gate can take minutes, and the other lane must not wait on it.
+function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [string]$TipBefore) {
+    $reason = if ($Verdict.Reason) { [string]$Verdict.Reason } else { '(no reason)' }
+    $task = Find-Task (Read-Queue) $TaskId
+    if (-not $task -or -not (Test-TaskNeedsTriage $task)) { return }
+
+    $commit = if ($Verdict.PSObject.Properties['Commit']) { ([string]$Verdict.Commit).Trim() } else { '' }
+    $commitExists = $false
+    if ($commit -match '^[0-9a-fA-F]{7,40}$') {
+        $resolved = [string](& git -C $script:RepoRoot rev-parse --verify --quiet ($commit + '^{commit}') 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $resolved) {
+            $commit = $resolved.Trim()
+            $commitExists = $true
+            # Compare the branch tip against the resolved full SHA, not the
+            # short form the child reported.
+            $Verdict.Commit = $commit
+        }
+    }
+    $newTip = Get-TaskBranchTip ([string]$task.branch)
+    $treeClean = ((@(& git -C $script:RepoRoot status --porcelain --untracked-files=no 2>$null) | Where-Object { $_ }).Count -eq 0)
+    $changedPaths = @()
+    if ($commitExists -and $TipBefore) {
+        $changedPaths = @(& git -C $script:RepoRoot diff --name-only ("{0}..{1}" -f $TipBefore, $commit) 2>$null |
+            ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    }
+    $oldTipIsAncestor = $false
+    if ($commitExists -and $TipBefore) {
+        & git -C $script:RepoRoot merge-base --is-ancestor $TipBefore $commit 2>$null
+        $oldTipIsAncestor = ($LASTEXITCODE -eq 0)
+    }
+    $headBranch = [string](& git -C $script:RepoRoot symbolic-ref --short -q HEAD 2>$null)
+    $headOnTaskBranch = ($headBranch.Trim() -eq [string]$task.branch)
+    $refusal = Get-TriageFixRefusal $task $Verdict $TipBefore $newTip $changedPaths $treeClean $commitExists $oldTipIsAncestor $headOnTaskBranch
+    $gateResult = $null
+    $gateRefusal = $false
+    if (-not $refusal) {
+        # The runner, not the child, is the gate authority. The gate is scoped
+        # to the paths the fix changed.
+        $gateResult = Invoke-TriageFixGate $commit -Paths $changedPaths
+        if (-not $gateResult.Ok) {
+            $refusal = 'runner gate failed: {0}' -f $gateResult.Message
+            $gateRefusal = $true
+        }
+    }
+
+    $detail = ''
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $task = Find-Task $queue $TaskId
+        if (-not $task -or -not (Test-TaskNeedsTriage $task)) {
+            # The state changed while the gate ran (operator unblock, another
+            # triage, remove). Record the commit so it is not delivered
+            # unreported.
+            if ($task) {
+                Add-TaskProgressEvent $task 'triage-fix-abandoned' ('state changed during the gate; commit {0} remains on {1}' -f $commit, $task.branch)
+                Save-Queue $queue
+            } else {
+                Write-Stamped ('triage {0}: fix abandoned; task removed during the gate (commit {1})' -f $TaskId, $commit)
+            }
+            return
+        }
+        if (-not $refusal) {
+            $task.status = 'pending'
+            $task.stage = 'reviewed'
+            $task.attempts = 0
+            $task.claimed_at = $null
+            $task.claimed_by_pid = $null
+            $task.last_error = $null
+            Clear-FailureFields $task
+            $short = $commit.Substring(0, [Math]::Min(12, $commit.Length))
+            $gateText = if ($gateResult) { [string]$gateResult.Message } else { 'gate pass' }
+            $detail = 'triage fix {0}: {1} (gate: {2})' -f $short, $reason, $gateText
+            Add-TaskProgressEvent $task 'triage-fix' $detail @{
+                commit    = $commit
+                gate      = $gateText
+                paths     = @($changedPaths)
+                diagnosis = ('{0} | {1}' -f $reason, $(if ($Verdict.Evidence) { [string]$Verdict.Evidence } else { '' }))
+            }
+        } else {
+            $task.status = 'blocked'
+            # A gate-timeout or gate-failure refusal names the full commit so
+            # the queue never leaves a gated-but-refused fix unnamed.
+            $detail = if ($gateRefusal) { Format-TriageFixRefusalDetail $refusal $commit ([string]$task.branch) }
+                else { 'triage escalate: fix refused: {0}' -f $refusal }
+            $task.last_error = $detail
+            # Settle the refusal so the idle poll does not respawn triage and
+            # re-run a multi-minute gate forever.
+            Add-TaskProgressEvent $task 'triage' $detail
+        }
+        Save-Queue $queue
+    } finally {
+        $lock.Dispose()
+    }
+    if ($detail) {
+        Write-Stamped ('triage {0}: {1}' -f $TaskId, $detail)
+        Add-AttemptLogLine $LogPath $detail
+    }
+}
+
+function Invoke-TriageVerdict([string]$TaskId, $Verdict, [string]$LogPath, [string]$TipBefore = '') {
+    if ($Verdict.Action -eq 'fix') {
+        Invoke-TriageFixVerdict $TaskId $Verdict $LogPath $TipBefore
+        return
+    }
+    $reason = if ($Verdict.Reason) { [string]$Verdict.Reason } else { '(no reason)' }
+    $detail = ''
+    $deferred = $null
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $task = Find-Task $queue $TaskId
+        if (-not $task -or -not (Test-TaskNeedsTriage $task)) { return }
+        $settle = $true
+        switch ($Verdict.Action) {
+            'retry' {
+                $prior = Get-TriageRetryCount $task
+                $retryTip = Get-TaskBranchTip ([string]$task.branch)
+                if (Get-IdenticalDeliveryBlock $task $retryTip) {
+                    $task.status = 'blocked'
+                    $detail = 'triage retry refused: identical deterministic failure on unchanged tip {0}' -f $retryTip
+                    $task.last_error = $detail
+                } elseif ($prior -lt 2) {
+                    $task.status = 'pending'
+                    $task.attempts = 0
+                    $task.claimed_at = $null
+                    $task.claimed_by_pid = $null
+                    $detail = 'triage retry {0}/2: {1}' -f ($prior + 1), $reason
+                } else {
+                    $detail = 'triage retry budget exhausted: {0}' -f $reason
+                    $task.last_error = $detail
+                }
+            }
+            'skip' {
+                $task.status = 'blocked'
+                $task.last_error = 'triage skip: {0}' -f $reason
+                $detail = 'triage skip: {0}' -f $reason
+            }
+            'defer' {
+                $detail = 'triage defer: {0}' -f $reason
+                $deferred = [pscustomobject]@{
+                    Title     = [string]$task.title
+                    Body      = ('Task {0} is blocked at {1}/{2}: {3}' -f $task.id, $task.stage, $task.status, $task.last_error)
+                    Rationale = ('Triage deferred with evidence: {0}' -f $(if ($Verdict.Evidence) { [string]$Verdict.Evidence } else { '(none)' }))
+                }
+            }
+            'escalate' {
+                $task.status = 'blocked'
+                $task.last_error = 'triage escalate: {0}' -f $reason
+                $detail = 'triage escalate: {0}' -f $reason
+            }
+            'repair' {
+                $route = Invoke-ArchitectRepairRoute $task $Verdict
+                if ($route.Routed) {
+                    $detail = $route.Detail
+                    $settle = $false
+                } else {
+                    $task.status = 'blocked'
+                    $task.last_error = 'triage escalate: architect repair refused: {0}' -f $route.Refusal
+                    $detail = $task.last_error
+                }
+            }
+            'tooling' {
+                $refusal = Get-ToolingRepairRefusal $task $Verdict
+                if (-not $refusal) {
+                    $fix = New-ToolingFixTask $task $Verdict (Get-TaskLane $task)
+                    if (-not (Find-Task $queue $fix.id)) {
+                        $queue.tasks = @($queue.tasks) + $fix
+                    }
+                    $task.status = 'blocked'
+                    $detail = 'triage tooling: fix queued as {0}' -f $fix.id
+                    $task.last_error = $detail
+                    Add-TaskProgressEvent $task 'tooling-fix-queued' $detail
+                } else {
+                    $task.status = 'blocked'
+                    $task.last_error = 'triage escalate: tooling repair refused: {0}' -f $refusal
+                    $detail = $task.last_error
+                }
+            }
+        }
+        if ($settle) { Add-TaskProgressEvent $task 'triage' $detail }
+        Save-Queue $queue
+    } finally {
+        $lock.Dispose()
+    }
+    if (-not $detail) { return }
+
+    Write-Stamped ('triage {0}: {1}' -f $TaskId, $detail)
+    Add-AttemptLogLine $LogPath $detail
+    if ($deferred) {
+        $block = @(
+            ('--- docs/deferred.md entry for {0} ---' -f $TaskId),
+            ('## {0}' -f $deferred.Title),
+            '',
+            $deferred.Body,
+            '',
+            ('Rationale: {0}' -f $deferred.Rationale),
+            '--- end deferred entry ---'
+        ) -join "`n"
+        Write-Host $block
+        Add-AttemptLogLine $LogPath $block
+    }
+    if ($Verdict.Action -eq 'escalate') {
+        $note = ('operator note: triage escalated {0}; task stays blocked' -f $TaskId)
+        Write-Host $note
+        Add-AttemptLogLine $LogPath $note
+    }
+}
+
+function Register-InvalidTriageVerdict([string]$TaskId, [string]$Detail, [string]$LogPath) {
+    $Detail = Remove-CredentialText ([string]$Detail)
+    if (-not $Detail) { $Detail = 'no verdict returned' }
+    $line = 'triage invalid: {0}' -f $Detail
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $task = Find-Task $queue $TaskId
+        if ($task -and (Test-TaskNeedsTriage $task)) {
+            Add-TaskProgressEvent $task 'triage-invalid' $line
+            if ((Get-ConsecutiveInvalidTriageCount $task) -ge 2) {
+                Add-TaskProgressEvent $task 'triage' ('triage invalid budget exhausted: {0}' -f $Detail)
+            }
+            Save-Queue $queue
+        }
+    } finally {
+        $lock.Dispose()
+    }
+    Write-Stamped ('triage {0}: {1}' -f $TaskId, $line)
+    Add-AttemptLogLine $LogPath $line
+}
+
+function Invoke-TriageTask([string]$TaskId) {
+    $queue = Read-Queue
+    $task = Find-Task $queue $TaskId
+    if (-not $task -or -not (Test-TaskNeedsTriage $task)) { return }
+    $logPath = Get-TriageLogPath $TaskId
+    $timeout = Get-StageTimeout $queue
+    # Capture the branch tip before the child runs so a `fix` verdict can be
+    # verified as a new commit on the task branch.
+    $tipBefore = Get-TaskBranchTip ([string]$task.branch)
+    $brief = Build-ArchitectRecoveryBrief $task $logPath
+    # acceptEdits: the architect is the recovery orchestrator and may repair a
+    # mechanical failure directly or through task-triage. The disallow list
+    # enforces the brief: it cannot push, mutate a PR, rewrite a branch, or
+    # mutate the queue itself. Read-only gh pr view/list/checks/diff stays
+    # available so it can spawn task-pr-watcher. The runner owns delivery and
+    # remains the sole queue mutator.
+    $denied = @(
+        'Bash(git push:*)', 'PowerShell(git push:*)',
+        'Bash(gh pr create:*)', 'PowerShell(gh pr create:*)',
+        'Bash(gh pr merge:*)', 'PowerShell(gh pr merge:*)',
+        'Bash(gh pr comment:*)', 'PowerShell(gh pr comment:*)',
+        'Bash(gh pr ready:*)', 'PowerShell(gh pr ready:*)',
+        'Bash(git reset:*)', 'PowerShell(git reset:*)',
+        'Bash(git checkout -B:*)', 'PowerShell(git checkout -B:*)',
+        'Bash(git branch -f:*)', 'PowerShell(git branch -f:*)',
+        'Bash(git worktree:*)', 'PowerShell(git worktree:*)',
+        'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
+        'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
+    )
+    $result = Invoke-Claude $brief $timeout '' 0 'acceptEdits' $denied 'task-architect' 'triage'
+    Add-TriageOutputToLog $logPath $result
+    if ($result.TimedOut) {
+        Register-InvalidTriageVerdict $TaskId ('triage timed out after {0} minutes' -f $timeout) $logPath
+        return
+    }
+    $verdict = ConvertFrom-TriageVerdict $result.Stdout
+    if ($null -eq $verdict) {
+        $first = ($result.Stdout -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1)
+        if (-not $first) { $first = Get-MeaningfulError $result.Stderr }
+        Register-InvalidTriageVerdict $TaskId $first $logPath
+        return
+    }
+    Invoke-TriageVerdict $TaskId $verdict $logPath $tipBefore
+}
+
+function Get-TriageCandidates($queue) {
+    @(Get-Tasks $queue | Where-Object { (Get-TaskLane $_) -eq $QueueNumber -and (Test-TaskNeedsTriage $_) })
+}
+
+function Invoke-TriageForTask([string]$TaskId) {
+    if (-not $script:TriageEnabled) { return }
+    # Honor an operator stop: do not start a triage child after a drain.
+    if ($script:DrainRequested -or $script:InterruptCount -ge 1) { return }
+    $fresh = Find-Task (Read-Queue) $TaskId
+    if (-not $fresh -or -not (Test-TaskNeedsTriage $fresh)) { return }
+    Write-Stamped ('triage {0}: spawning architect recovery (last error: {1})' -f $fresh.id, $fresh.last_error)
+    Invoke-TriageTask $TaskId
+}
+
+function Invoke-TriageCycle {
+    if (-not $script:TriageEnabled) { return }
+    $queue = Read-Queue
+    foreach ($candidate in (Get-TriageCandidates $queue)) {
+        Invoke-TriageForTask $candidate.id
+    }
+}

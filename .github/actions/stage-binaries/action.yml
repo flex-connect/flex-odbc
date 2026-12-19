@@ -17,3 +17,25 @@ runs:
         Copy-Item "artifacts\rust-sidecar.exe" "target\debug\"
         # The Driver Manager tier registers and injects the test DLL.
         Copy-Item "artifacts\flex_odbc_test.dll" "target\test-dll\debug\flex_odbc.dll"
+
+    # The launch-path check accepts write access only for the current user,
+    # Administrators, and SYSTEM. A cache-restored or downloaded file can
+    # inherit a broader DACL from the runner workspace, so pin the staged mock
+    # sidecar to exactly the accepted principals.
+    - name: Restrict the staged mock sidecar DACL
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        $path = "target\debug\flex-odbc-mock-sidecar.exe"
+        $acl = Get-Acl -Path $path
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($rule in @($acl.Access)) {
+            [void]$acl.RemoveAccessRule($rule)
+        }
+        $full = [System.Security.AccessControl.FileSystemRights]::FullControl
+        $allow = [System.Security.AccessControl.AccessControlType]::Allow
+        $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($current, $full, $allow))
+        $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'), $full, $allow))
+        $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'), $full, $allow))
+        Set-Acl -Path $path -AclObject $acl

@@ -418,6 +418,13 @@ actor/status labels. See `docs/queue-progress.md` for the full mapping.
 The queue has a small control surface. Run these from the repository root in
 PowerShell, because the build tree and the queue are both local to it.
 
+`scripts/queue-runner.ps1` is the entry point; its functions live in nine
+dot-sourced submodules under `scripts/queue-runner/` (`queue-store.ps1`,
+`task-state.ps1`, `claude-invoke.ps1`, `lane-loop.ps1`, `delivery.ps1`,
+`triage.ps1`, `briefs.ps1`, `progress.ps1`, `selftest.ps1`). The entry point
+keeps the help, param block, state setup, dot-sources, `Invoke-QueueRunnerMain`,
+and the final guard; `-SelfTestSplit` verifies the split.
+
 ```powershell
 # Seed or advance the queue through the proposer and queue control.
 /queue init
@@ -669,6 +676,7 @@ Run these before merging a workflow change; all must exit 0.
 .\scripts\queue-runner.ps1 -SelfTestGracefulStop
 .\scripts\queue-runner.ps1 -SelfTestProcessReap
 .\scripts\queue-runner.ps1 -SelfTestFixtureFreeze
+.\scripts\queue-runner.ps1 -SelfTestSplit
 .\scripts\queue-control.ps1 -SelfTest
 .\scripts\queue-proposer.ps1 -SelfTest
 .\scripts\check-fixture-freeze.ps1 -SelfTest
@@ -686,7 +694,7 @@ Run these before merging a workflow change; all must exit 0.
 
 | Concept | Code | Self-tests | User-facing doc |
 |---|---|---|---|
-| Claims, lanes, delivery, merge | `scripts/queue-runner.ps1` claim/delivery loop | `-SelfTestLaneWorktree`, `-SelfTestCheckWait`, `-SelfTestRepair` | `docs/queue-lanes.md` |
+| Claims, lanes, delivery, merge | `scripts/queue-runner.ps1` (entry point) plus `scripts/queue-runner/` submodules (`queue-store.ps1`, `task-state.ps1`, `claude-invoke.ps1`, `lane-loop.ps1`, `delivery.ps1`, `triage.ps1`, `briefs.ps1`, `progress.ps1`, `selftest.ps1`) | `-SelfTestLaneWorktree`, `-SelfTestCheckWait`, `-SelfTestRepair`, `-SelfTestSplit` | `docs/queue-lanes.md` |
 | Locked queue mutations | `scripts/queue-control.ps1`, `Enter-QueueLock` | `queue-control.ps1 -SelfTest` | `docs/queue-lanes.md` locking contract |
 | Blocked-task recovery (`task-architect`, `task-triage`) | `Invoke-TriageTask`, `Build-ArchitectRecoveryBrief`, `Invoke-TriageVerdict`, `Invoke-TriageFixVerdict`, `Invoke-ArchitectRepairRoute`, `Invoke-TriageFixGate`, `Get-TriageGatePlan`, `Format-TriageFixRefusalDetail` | `-SelfTestTriage` (`triage-brief-agent`, `triage-repair-brief-agent`), `-SelfTestTooling` (`triage-gate-scope`, `triage-gate-refusal-detail`) | `docs/queue-lanes.md` triage section |
 | Failure fingerprints and identical guard | `Get-CiFailureFingerprint`, `Get-IdenticalDeliveryBlock` | `-SelfTestTooling` | `docs/queue-progress.md` |

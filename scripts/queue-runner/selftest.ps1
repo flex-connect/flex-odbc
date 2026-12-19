@@ -1,0 +1,3427 @@
+
+# Deterministic check-wait cases: no Pester, gh, real sleep, queue file, or
+# network. Probe/Sleep/UtcNow are fakes; each case prints PASS and the first
+# failure throws.
+function Invoke-CheckWaitSelfTests {
+    function Assert-CwTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    function Assert-CwEqual {
+        param($Actual, $Expected, [string]$Case, [string]$Detail)
+        if ($Actual -ne $Expected) {
+            throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+        }
+    }
+
+    function New-CwClock {
+        @{
+            Now    = [DateTime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+            Probes = 0
+            Sleeps = 0
+        }
+    }
+
+    # --- first-probe-registers ---------------------------------------------
+    $clock = New-CwClock
+    $probe = {
+        $clock.Probes = $clock.Probes + 1
+        [pscustomobject]@{ Output = @('build	pass	1s	https://example.test/1'); Code = 0 }
+    }.GetNewClosure()
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    $result = Wait-ForCheckRegistration -PrNumber '42' -WaitMinutes 1 -Probe $probe -Sleep $sleep -UtcNow $utcNow
+    Assert-CwTrue ($null -ne $result) 'first-probe-registers' 'expected the first probe result'
+    Assert-CwTrue ([bool](@($result.Output) -match 'build')) 'first-probe-registers' 'expected the real check line'
+    Assert-CwEqual $clock.Probes 1 'first-probe-registers' 'probe call count'
+    Assert-CwEqual $clock.Sleeps 0 'first-probe-registers' 'Sleep must not be called'
+    Write-Host 'PASS first-probe-registers'
+
+    # --- registration-succeeds-after-retries -------------------------------
+    $clock = New-CwClock
+    $base = $clock.Now
+    $probe = {
+        $clock.Probes = $clock.Probes + 1
+        if ($clock.Probes -lt 3) {
+            [pscustomobject]@{ Output = @('no checks reported'); Code = 0 }
+        } else {
+            [pscustomobject]@{ Output = @('build	pass	12s	https://example.test/1'); Code = 0 }
+        }
+    }.GetNewClosure()
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    $result = Wait-ForCheckRegistration -PrNumber '42' -WaitMinutes 1 -Probe $probe -Sleep $sleep -UtcNow $utcNow
+    Assert-CwTrue ($null -ne $result) 'registration-succeeds-after-retries' 'expected a registered result'
+    Assert-CwTrue ([bool](@($result.Output) -match 'build')) 'registration-succeeds-after-retries' 'expected the third result'
+    Assert-CwEqual $clock.Probes 3 'registration-succeeds-after-retries' 'probe call count'
+    $advance = ($clock.Now - $base).TotalSeconds
+    Assert-CwEqual ([int]$advance) 20 'registration-succeeds-after-retries' 'clock advance'
+    Write-Host 'PASS registration-succeeds-after-retries'
+
+    # --- registration-budget-expires ---------------------------------------
+    $clock = New-CwClock
+    $base = $clock.Now
+    $probe = {
+        $clock.Probes = $clock.Probes + 1
+        [pscustomobject]@{ Output = @('no checks reported'); Code = 1 }
+    }.GetNewClosure()
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    $result = Wait-ForCheckRegistration -PrNumber '42' -WaitMinutes 1 -Probe $probe -Sleep $sleep -UtcNow $utcNow
+    Assert-CwTrue ($null -eq $result) 'registration-budget-expires' 'expected $null after the budget'
+    Assert-CwEqual $clock.Probes 6 'registration-budget-expires' 'probe call count (t=0,10,20,30,40,50)'
+    $advance = ($clock.Now - $base).TotalSeconds
+    Assert-CwEqual ([int]$advance) 60 'registration-budget-expires' 'clock at the deadline'
+    Write-Host 'PASS registration-budget-expires'
+
+    # --- setting-precedence ------------------------------------------------
+    $queue = [pscustomobject]@{ tasks = @() }
+    Assert-CwEqual (Get-CheckWaitMinutes $queue) 15 'setting-precedence' 'default when absent'
+    $queue = [pscustomobject]@{ tasks = @(); check_wait_minutes = 12 }
+    Assert-CwEqual (Get-CheckWaitMinutes $queue) 12 'setting-precedence' 'queue check_wait_minutes'
+    Write-Host 'PASS setting-precedence'
+
+    # --- completed-failure-blocks ------------------------------------------
+    $failure = [pscustomobject]@{ __typename = 'CheckRun'; name = 'build'; status = 'COMPLETED'; conclusion = 'FAILURE' }
+    $verdict = Get-CheckVerdict -Rollup @($failure)
+    Assert-CwTrue (-not $verdict.Ok) 'completed-failure-blocks' 'COMPLETED/FAILURE must block'
+    Assert-CwEqual (@($verdict.Failures).Count) 1 'completed-failure-blocks' 'COMPLETED/FAILURE must be a failure'
+    $success = [pscustomobject]@{ __typename = 'CheckRun'; name = 'build'; status = 'COMPLETED'; conclusion = 'SUCCESS' }
+    $verdict = Get-CheckVerdict -Rollup @($success)
+    Assert-CwTrue ($verdict.Ok) 'completed-failure-blocks' 'COMPLETED/SUCCESS must pass'
+    Write-Host 'PASS completed-failure-blocks'
+
+    # --- pending-is-not-failed ---------------------------------------------
+    $running = [pscustomobject]@{ __typename = 'CheckRun'; name = 'build'; status = 'IN_PROGRESS'; conclusion = $null }
+    $queued = [pscustomobject]@{ __typename = 'CheckRun'; name = 'test'; status = 'QUEUED'; conclusion = $null }
+    $verdict = Get-CheckVerdict -Rollup @($running, $queued)
+    Assert-CwTrue (-not $verdict.Ok) 'pending-is-not-failed' 'a running check must not pass yet'
+    Assert-CwEqual (@($verdict.Failures).Count) 0 'pending-is-not-failed' 'IN_PROGRESS/QUEUED must not be failures'
+    Assert-CwEqual (@($verdict.Pending).Count) 2 'pending-is-not-failed' 'both checks must be pending'
+    $contextPending = [pscustomobject]@{ __typename = 'StatusContext'; context = 'lint'; state = 'PENDING' }
+    $contextExpected = [pscustomobject]@{ __typename = 'StatusContext'; context = 'docs'; state = 'EXPECTED' }
+    $contextError = [pscustomobject]@{ __typename = 'StatusContext'; context = 'scan'; state = 'ERROR' }
+    $verdict = Get-CheckVerdict -Rollup @($contextPending, $contextExpected, $contextError)
+    Assert-CwEqual (@($verdict.Pending).Count) 2 'pending-is-not-failed' 'PENDING/EXPECTED contexts are pending'
+    Assert-CwEqual (@($verdict.Failures).Count) 1 'pending-is-not-failed' 'an ERROR context is a failure'
+    Write-Host 'PASS pending-is-not-failed'
+
+    # --- conflict-stops-registration-wait ----------------------------------
+    $clock = New-CwClock
+    $probe = {
+        $clock.Probes = $clock.Probes + 1
+        [pscustomobject]@{ Output = @('no checks reported'); Code = 0 }
+    }.GetNewClosure()
+    $mergeable = { $true }.GetNewClosure()
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    $result = Wait-ForCheckRegistration -PrNumber '42' -WaitMinutes 1 -Probe $probe -Sleep $sleep -UtcNow $utcNow -MergeableProbe $mergeable
+    Assert-CwTrue ($null -ne $result -and $result.Conflict) 'conflict-stops-registration-wait' 'expected a conflict sentinel'
+    Assert-CwEqual $clock.Sleeps 0 'conflict-stops-registration-wait' 'no sleep before stopping'
+    Write-Host 'PASS conflict-stops-registration-wait'
+
+    # --- unknown-then-clean ------------------------------------------------
+    $clock = New-CwClock
+    $base = $clock.Now
+    $probe = {
+        $clock.Probes = $clock.Probes + 1
+        if ($clock.Probes -le 2) {
+            '{"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN"}'
+        } else {
+            '{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}'
+        }
+    }.GetNewClosure()
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    $state = Resolve-MergeConflictState -Probe $probe -WaitSeconds 60 -IntervalSeconds 10 -Sleep $sleep -UtcNow $utcNow
+    Assert-CwEqual $state 'MERGEABLE' 'unknown-then-clean' 'the resolved state'
+    Assert-CwEqual $clock.Probes 3 'unknown-then-clean' 'probe call count'
+    $advance = ($clock.Now - $base).TotalSeconds
+    Assert-CwEqual ([int]$advance) 20 'unknown-then-clean' 'clock advance'
+    Write-Host 'PASS unknown-then-clean'
+
+    # --- unknown-until-timeout ---------------------------------------------
+    $clock = New-CwClock
+    $base = $clock.Now
+    $probe = {
+        $clock.Probes = $clock.Probes + 1
+        '{"mergeable":"UNKNOWN","mergeStateStatus":"DIRTY"}'
+    }.GetNewClosure()
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    Assert-CwEqual $script:MergeConflictWaitSeconds 60 'unknown-until-timeout' 'fixed mergeability wait window'
+    Assert-CwEqual $script:MergeConflictPollSeconds 10 'unknown-until-timeout' 'fixed mergeability poll interval'
+    $state = Resolve-MergeConflictState -Probe $probe -WaitSeconds 60 -IntervalSeconds 10 -Sleep $sleep -UtcNow $utcNow
+    Assert-CwEqual $state 'UNKNOWN' 'unknown-until-timeout' 'the state stays UNKNOWN, never CONFLICTING'
+    Assert-CwEqual $clock.Probes 6 'unknown-until-timeout' 'probe call count (t=0,10,20,30,40,50)'
+    $advance = ($clock.Now - $base).TotalSeconds
+    Assert-CwEqual ([int]$advance) 60 'unknown-until-timeout' 'clock at the deadline'
+    $clock = New-CwClock
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    $state = Resolve-MergeConflictState -Probe { $null } -WaitSeconds 60 -IntervalSeconds 10 -Sleep $sleep -UtcNow $utcNow
+    Assert-CwEqual $state 'UNKNOWN' 'unknown-until-timeout' 'an unreadable probe is UNKNOWN'
+    Assert-CwEqual $clock.Sleeps 0 'unknown-until-timeout' 'an unreadable probe does not poll'
+    Write-Host 'PASS unknown-until-timeout'
+
+    # --- missing-rollup-is-pending -----------------------------------------
+    $verdict = Get-CheckVerdict -Rollup $null
+    Assert-CwTrue (-not $verdict.Ok) 'missing-rollup-is-pending' 'null rollup must not pass'
+    Assert-CwEqual (@($verdict.Pending).Count) 1 'missing-rollup-is-pending' 'null rollup is pending, not failed'
+    $verdict = Get-CheckVerdict -Rollup @()
+    Assert-CwTrue (-not $verdict.Ok) 'missing-rollup-is-pending' 'empty rollup must not pass'
+    Assert-CwEqual (@($verdict.Pending).Count) 1 'missing-rollup-is-pending' 'empty rollup is pending, not failed'
+    Write-Host 'PASS missing-rollup-is-pending'
+
+    # --- required-contexts-compared ----------------------------------------
+    $missing = @(Get-MissingCheckContexts -Required @('Unit tests', 'Rust sample') -Reported @('Unit tests', 'Rust sample', 'Build'))
+    Assert-CwEqual $missing.Count 0 'required-contexts-compared' 'extra reported checks are fine'
+    $missing = @(Get-MissingCheckContexts -Required @('Unit tests', 'Rust sample', 'Driver Manager tier') -Reported @('Unit tests', 'Rust sample', 'Client simulator'))
+    Assert-CwEqual ($missing -join ',') 'Driver Manager tier' 'required-contexts-compared' 'the absent context is named'
+    $missing = @(Get-MissingCheckContexts -Required @() -Reported @('Build'))
+    Assert-CwEqual $missing.Count 0 'required-contexts-compared' 'no requirements means nothing is missing'
+    $missing = @(Get-MissingCheckContexts -Required @('Build') -Reported @())
+    Assert-CwEqual ($missing -join ',') 'Build' 'required-contexts-compared' 'an empty rollup misses every context'
+    Write-Host 'PASS required-contexts-compared'
+
+    # --- stale-base-refresh-decision ---------------------------------------
+    $decision = Get-StaleBaseRefreshDecision -Behind $true -AttemptsUsed 0
+    Assert-CwEqual $decision.Action 'update' 'stale-base-refresh-decision' 'behind and not attempted updates'
+    Assert-CwTrue ([bool]$decision.Update) 'stale-base-refresh-decision' 'behind and not attempted must set Update'
+    $decision = Get-StaleBaseRefreshDecision -Behind $false -AttemptsUsed 0
+    Assert-CwEqual $decision.Action 'fail' 'stale-base-refresh-decision' 'up to date fails without an update'
+    Assert-CwTrue (-not $decision.Update) 'stale-base-refresh-decision' 'up to date must not update'
+    $decision = Get-StaleBaseRefreshDecision -Behind $true -AttemptsUsed 1
+    Assert-CwEqual $decision.Action 'fail' 'stale-base-refresh-decision' 'a second failure fails without a second update'
+    Assert-CwTrue (-not $decision.Update) 'stale-base-refresh-decision' 'an already-attempted branch must not update again'
+    Write-Host 'PASS stale-base-refresh-decision'
+
+    # --- stale-base-update-fails -------------------------------------------
+    $calls = @{ Update = 0; FastForward = 0 }
+    $updateProbe = { $calls.Update = $calls.Update + 1; [pscustomobject]@{ Output = @('update-branch: boom'); Code = 1 } }
+    $fastForward = { $calls.FastForward = $calls.FastForward + 1; [pscustomobject]@{ Output = @(); Code = 0 } }
+    $refresh = Invoke-StaleBaseRefresh -PrNumber '42' -Branch 'fix/stale' -UpdateProbe $updateProbe -FastForward $fastForward
+    Assert-CwTrue (-not $refresh.Ok) 'stale-base-update-fails' 'a failed update fails the refresh'
+    Assert-CwTrue ($refresh.Message -match 'boom') 'stale-base-update-fails' 'the update error is carried'
+    Assert-CwEqual $calls.Update 1 'stale-base-update-fails' 'the update probe runs once, no retry'
+    Assert-CwEqual $calls.FastForward 0 'stale-base-update-fails' 'no fast-forward after a failed update'
+    $calls = @{ Update = 0; FastForward = 0 }
+    $updateProbe = { $calls.Update = $calls.Update + 1; [pscustomobject]@{ Output = @('updated'); Code = 0 } }
+    $fastForward = { $calls.FastForward = $calls.FastForward + 1; [pscustomobject]@{ Output = @('cannot fast-forward'); Code = 1 } }
+    $refresh = Invoke-StaleBaseRefresh -PrNumber '42' -Branch 'fix/stale' -UpdateProbe $updateProbe -FastForward $fastForward
+    Assert-CwTrue (-not $refresh.Ok) 'stale-base-update-fails' 'a failed fast-forward fails the refresh'
+    Assert-CwTrue ($refresh.Message -match 'cannot fast-forward') 'stale-base-update-fails' 'the fast-forward error is carried'
+    Assert-CwEqual $calls.Update 1 'stale-base-update-fails' 'the update probe runs once, no retry'
+    Assert-CwEqual $calls.FastForward 1 'stale-base-update-fails' 'the fast-forward runs once, no retry'
+    $refresh = Invoke-StaleBaseRefresh -PrNumber '42' -Branch 'fix/stale' -UpdateProbe { [pscustomobject]@{ Output = @(); Code = 0 } } -FastForward { [pscustomobject]@{ Output = @(); Code = 0 } }
+    Assert-CwTrue ($refresh.Ok) 'stale-base-update-fails' 'a clean update succeeds'
+    Assert-CwTrue ($refresh.Detail -match 'behind origin/main') 'stale-base-update-fails' 'the success detail names the stale base'
+    Write-Host 'PASS stale-base-update-fails'
+}
+
+# Deterministic rebalance cases: no queue file or network.
+function Invoke-RebalanceSelfTests {
+    function Assert-RbTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    function Assert-RbEqual {
+        param($Actual, $Expected, [string]$Case, [string]$Detail)
+        if ($Actual -ne $Expected) {
+            throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+        }
+    }
+
+    function New-RbTask([string]$Id, [int]$Lane, [string]$Status, $Touches, [string[]]$DependsOn = @()) {
+        $task = [pscustomobject]@{ id = $Id; status = $Status; queue = $Lane; stage = 'fixture'; attempts = 0 }
+        if ($null -ne $Touches) { $task | Add-Member -NotePropertyName touches -NotePropertyValue @($Touches) }
+        if ($DependsOn.Count -gt 0) { $task | Add-Member -NotePropertyName depends_on -NotePropertyValue @($DependsOn) }
+        $task
+    }
+
+    function New-RbQueue([object[]]$Tasks) { [pscustomobject]@{ tasks = @($Tasks) } }
+
+    # --- disjoint-files -----------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'busy' 2 'claimed' @('sdk/b.rs'))
+    )
+    $pick = Get-StealableTask $q 1
+    Assert-RbTrue ($null -ne $pick) 'disjoint-files' 'expected a stealable candidate'
+    Assert-RbEqual $pick.id 'cand' 'disjoint-files' 'candidate id'
+    Write-Host 'PASS disjoint-files'
+
+    # --- same-file ----------------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'busy' 2 'claimed' @('sdk/a.rs'))
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'same-file' 'overlapping files must block'
+    Write-Host 'PASS same-file'
+
+    # --- prefix-overlap -----------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/src/config.rs')),
+        (New-RbTask 'busy' 2 'claimed' @('sdk'))
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'prefix-overlap' 'a directory prefix must block'
+    Write-Host 'PASS prefix-overlap'
+
+    # --- separator-and-case -------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk\src\A.rs')),
+        (New-RbTask 'busy' 2 'claimed' @('sdk/src/a.rs'))
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'separator-and-case' 'separators and case must not defeat the check'
+    Write-Host 'PASS separator-and-case'
+
+    # --- missing-candidate-touches -----------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' $null),
+        (New-RbTask 'busy' 2 'claimed' @('sdk/b.rs'))
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'missing-candidate-touches' 'a task without touches must not move'
+    Write-Host 'PASS missing-candidate-touches'
+
+    # --- missing-sibling-touches -------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'busy' 2 'claimed' $null)
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'missing-sibling-touches' 'an unfinished task without touches must block'
+    Write-Host 'PASS missing-sibling-touches'
+
+    # --- dependency-blocks --------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/a.rs') @('dep')),
+        (New-RbTask 'busy' 2 'claimed' @('sdk/c.rs')),
+        (New-RbTask 'dep' 1 'pending' @('sdk/b.rs'))
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'dependency-blocks' 'a non-runnable candidate must not move'
+    Write-Host 'PASS dependency-blocks'
+
+    # --- target-overlap-blocks ---------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'busy' 2 'claimed' @('sdk/b.rs')),
+        (New-RbTask 'target' 1 'pending' @('sdk/a.rs'))
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'target-overlap-blocks' 'a target-lane overlap must block'
+    Write-Host 'PASS target-overlap-blocks'
+
+    # --- done-source-ignored ------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'finished' 2 'done' @('sdk/a.rs'))
+    )
+    $pick = Get-StealableTask $q 1
+    Assert-RbTrue ($null -ne $pick) 'done-source-ignored' 'finished tasks do not conflict'
+    Write-Host 'PASS done-source-ignored'
+}
+
+# Deterministic lane-worktree cases: a throwaway repo under %TEMP%, no queue
+# file and no network.
+function Invoke-LaneWorktreeSelfTests {
+    function Assert-LaneTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    $savedRoot = $script:RepoRoot
+    $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-lane-wt-' + [guid]::NewGuid().ToString('N'))
+    $repo = Join-Path $temp 'repo'
+    $remote = Join-Path $temp 'remote.git'
+    $lane = Join-Path $repo '.worktrees\lane1'
+    New-Item -ItemType Directory -Path $temp | Out-Null
+    try {
+        & git init --bare --quiet $remote
+        Assert-LaneTrue ($LASTEXITCODE -eq 0) 'init-remote' 'git init --bare failed'
+        & git init --quiet $repo
+        Assert-LaneTrue ($LASTEXITCODE -eq 0) 'init' 'git init failed'
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'test' -Encoding utf8
+        & git -C $repo add README.md
+        & git -C $repo -c user.name=test -c user.email=test@example.com commit -qm init
+        Assert-LaneTrue ($LASTEXITCODE -eq 0) 'commit' 'git commit failed'
+        & git -C $repo remote add origin $remote
+        & git -C $repo push --quiet -u origin HEAD:main
+        Assert-LaneTrue ($LASTEXITCODE -eq 0) 'push' 'git push failed'
+
+        $script:RepoRoot = $repo
+        Use-LaneWorktree 1
+        Assert-LaneTrue (Test-Path -LiteralPath (Join-Path $lane '.git')) 'worktree-created' 'lane worktree was not created'
+        Assert-LaneTrue (([System.IO.Path]::GetFullPath($script:RepoRoot)) -eq ([System.IO.Path]::GetFullPath($lane))) 'repo-root-switched' 'RepoRoot was not switched to the lane worktree'
+        Write-Host 'PASS worktree-created'
+
+        Use-LaneWorktree 1
+        Assert-LaneTrue (([System.IO.Path]::GetFullPath($script:RepoRoot)) -eq ([System.IO.Path]::GetFullPath($lane))) 'worktree-reused' 'existing lane worktree was not reused'
+        Write-Host 'PASS worktree-reused'
+
+        $settingsDir = Join-Path $repo '.claude'
+        New-Item -ItemType Directory -Force -Path $settingsDir | Out-Null
+        $primarySettings = Join-Path $settingsDir 'settings.local.json'
+        $copiedSettings = Join-Path $lane '.claude\settings.local.json'
+        Set-Content -LiteralPath $primarySettings -Value '{"env":{"A":"1"}}' -Encoding utf8
+        Use-LaneWorktree 1
+        Assert-LaneTrue (Test-Path -LiteralPath $copiedSettings) 'settings-seeded' 'settings.local.json was not copied into the lane worktree'
+        Set-Content -LiteralPath $primarySettings -Value '{"env":{"A":"2"}}' -Encoding utf8
+        Use-LaneWorktree 1
+        Assert-LaneTrue ((Get-Content -LiteralPath $copiedSettings -Raw) -match '"2"') 'settings-refreshed' 'a stale settings.local.json was not refreshed'
+        Write-Host 'PASS settings-sync'
+    } finally {
+        $script:RepoRoot = $savedRoot
+        if (Test-Path -LiteralPath $repo) {
+            & git -C $repo worktree remove --force $lane 2>$null
+        }
+        if (Test-Path -LiteralPath $temp) {
+            Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# Deterministic repair-replay cases: a throwaway repo under %TEMP% whose
+# origin/<branch> carries a commit the local branch lacks. No queue file, gh,
+# or network beyond the local bare repository.
+function Invoke-RepairSelfTests {
+    function Assert-RpTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    function Assert-RpEqual {
+        param($Actual, $Expected, [string]$Case, [string]$Detail)
+        if ($Actual -ne $Expected) {
+            throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+        }
+    }
+
+    function New-RpCommit([string]$Repo, [string]$File, [string]$Content, [string]$Message) {
+        Set-Content -LiteralPath (Join-Path $Repo $File) -Value $Content -Encoding utf8
+        & git -C $Repo add $File
+        & git -C $Repo -c user.name=test -c user.email=test@example.com commit -qm $Message
+        if ($LASTEXITCODE -ne 0) { throw "FAIL repair-setup: git commit '$Message' failed" }
+    }
+
+    $savedRoot = $script:RepoRoot
+    $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-repair-' + [guid]::NewGuid().ToString('N'))
+    $repo = Join-Path $temp 'repo'
+    $remote = Join-Path $temp 'remote.git'
+    $other = Join-Path $temp 'other'
+    New-Item -ItemType Directory -Path $temp | Out-Null
+    try {
+        & git init --bare --quiet $remote
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git init --bare failed'
+        & git --git-dir $remote symbolic-ref HEAD refs/heads/main
+        & git init --quiet $repo
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git init failed'
+        # The replay cherry-picks without -c, so the throwaway repo carries its
+        # own identity instead of depending on the host's global config.
+        & git -C $repo config user.name test
+        & git -C $repo config user.email test@example.com
+        New-RpCommit $repo 'README.md' 'test' 'init'
+        & git -C $repo remote add origin $remote
+        & git -C $repo push --quiet -u origin HEAD:main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git push main failed'
+
+        # The reviewed branch commit exists on both tips.
+        & git -C $repo checkout -q -b fix/x
+        New-RpCommit $repo 'reviewed.txt' 'reviewed' 'reviewed change'
+        & git -C $repo push --quiet origin fix/x
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git push fix/x failed'
+        $localTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+
+        # Another session pushes a replay commit, so origin/fix/x is ahead of the
+        # local branch; replaying from the local tip would omit that commit.
+        & git clone --quiet $remote $other
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git clone failed'
+        & git -C $other checkout -q fix/x
+        New-RpCommit $other 'remote-only.txt' 'remote' 'remote-only replay'
+        & git -C $other push --quiet origin fix/x
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git push remote-only failed'
+        $remoteTip = ((& git -C $other rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpTrue ($localTip -ne $remoteTip) 'repair-setup' 'the remote tip must be ahead of the local tip'
+
+        $script:RepoRoot = $repo
+        & git -C $repo fetch --quiet origin
+        $plan = Get-RepairReplayPlan 'fix/x'
+        Assert-RpTrue ([bool]$plan.Ok) 'repair-plan' ("the plan resolves (reason: {0})" -f $plan.Reason)
+        Assert-RpEqual $plan.SourceTip $remoteTip 'repair-plan' 'the replay source is the remote tip'
+        $subjects = @($plan.Subjects)
+        Assert-RpTrue ($subjects -contains 'reviewed change') 'repair-plan' 'the shared commit is a reviewed subject'
+        Assert-RpTrue ($subjects -contains 'remote-only replay') 'repair-plan' 'the remote-only commit is a reviewed subject'
+        Write-Host 'PASS repair-plan'
+
+        # Replay the plan's source exactly as the repair brief instructs; the
+        # remote-only commit and the shared commit must survive.
+        & git -C $repo checkout -q -B fix/x origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-replay' 'git checkout -B origin/main failed'
+        $commits = @(& git -C $repo rev-list --reverse "origin/main..$($plan.SourceTip)")
+        foreach ($commit in $commits) {
+            $pick = @(& git -C $repo -c user.name=test -c user.email=test@example.com cherry-pick $commit 2>&1)
+            if ($LASTEXITCODE -ne 0) {
+                throw ("FAIL repair-replay: git cherry-pick {0} failed: {1}" -f $commit, (@($pick) -join ' '))
+            }
+        }
+        $replayed = @(Get-BranchCommitSubjects 'fix/x')
+        $missing = @(Get-MissingReplaySubjects -Reviewed $subjects -Replayed $replayed)
+        Assert-RpEqual $missing.Count 0 'repair-replay' 'the replay carries every reviewed subject'
+        Assert-RpTrue ($replayed -contains 'remote-only replay') 'repair-replay' 'the remote-only commit survives the replay'
+        Write-Host 'PASS repair-replay'
+
+        # Conflict repair is architect-led: the runner starts task-architect in
+        # delivery-conflict-repair mode, and the architect spawns task-coder.
+        $briefTask = [pscustomobject]@{ id = 'rb'; branch = 'feat/rb' }
+        $repairBrief = Build-ArchitectConflictRepairBrief $briefTask '77' @('sdk/src/lib.rs') 'abc1234' '' $false
+        Assert-RpTrue (Test-ArchitectConflictRepairBrief $repairBrief) 'repair-brief-agent' 'the brief names task-architect delivery repair'
+        Assert-RpTrue ($repairBrief -match 'You are the task architect in delivery-conflict-repair mode') 'repair-brief-agent' 'the brief names the delivery mode'
+        Assert-RpTrue ($repairBrief -match 'spawn task-coder in its delivery-conflict-repair') 'repair-brief-agent' 'the brief hands the replay to task-coder'
+        Assert-RpTrue ($repairBrief -match '\.claude/agents/task-architect\.md') 'repair-brief-agent' 'the brief points at the agent file'
+        Assert-RpTrue ($repairBrief -match 'PR #77') 'repair-brief-agent' 'the brief carries the PR number'
+        Assert-RpTrue ($repairBrief -match 'sdk/src/lib\.rs') 'repair-brief-agent' 'the brief carries the conflict paths'
+        Assert-RpTrue ($repairBrief -match 'abc1234') 'repair-brief-agent' 'the brief carries the replay source'
+        Assert-RpTrue (-not (Test-ArchitectConflictRepairBrief 'You are the merge-conflict repair agent for queued task.')) 'repair-brief-agent' 'the old standalone repair prompt is refused'
+        Assert-RpTrue (-not (Test-ArchitectConflictRepairBrief 'You are task-coder in delivery-conflict-repair mode for queued task.')) 'repair-brief-agent' 'the coder-level prompt is not mistaken for the architect brief'
+        $denied = @(Get-ConflictRepairDeniedTools)
+        Assert-RpTrue ($denied -contains 'Bash(git push:*)') 'repair-brief-agent' 'the coder still cannot push'
+        Assert-RpTrue ($denied -contains 'Bash(gh pr:*)') 'repair-brief-agent' 'the coder still cannot touch the PR'
+        Assert-RpTrue ($denied -contains 'Bash(git reset:*)') 'repair-brief-agent' 'the coder still cannot rewrite the branch'
+        Assert-RpTrue ($denied -contains 'Bash(git rebase:*)') 'repair-brief-agent' 'the coder still cannot rebase the branch'
+        Assert-RpTrue ($denied -contains 'Bash(git merge:*)') 'repair-brief-agent' 'the coder still cannot merge into the branch'
+        Write-Host 'PASS repair-brief-agent'
+
+        # A reviewed tip amended after the early PR push: the pushed commit is
+        # replaced by a replay that keeps every reviewed subject.
+        & git -C $repo checkout -q -B fix/amend origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'git checkout -B fix/amend failed'
+        New-RpCommit $repo 'fixture.txt' 'fixture' 'fixture change'
+        New-RpCommit $repo 'impl.txt' 'impl-v1' 'implementation change'
+        & git -C $repo push --quiet -u origin fix/amend
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'git push fix/amend failed'
+        $pushedTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        # Advance main so a fallback push of the un-integrated amended tip
+        # cannot satisfy the replay assertion.
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q main
+        New-RpCommit $other 'main-only.txt' 'main' 'main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'git push main advance failed'
+        & git -C $repo fetch --quiet origin
+        $advancedMain = ((& git -C $repo rev-parse origin/main) | Select-Object -First 1).Trim()
+        Set-Content -LiteralPath (Join-Path $repo 'impl.txt') -Value 'impl-v2' -Encoding utf8
+        & git -C $repo add impl.txt
+        & git -C $repo -c user.name=test -c user.email=test@example.com commit -q --amend --no-edit
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'git commit --amend failed'
+        $amendedTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpTrue ($pushedTip -ne $amendedTip) 'delivery-amend' 'the amend changes the tip'
+        & git -C $repo fetch --quiet origin
+
+        $amendState = Get-DeliveryPushState 'fix/amend'
+        Assert-RpEqual $amendState.Kind 'amended' 'delivery-amend' 'the rewritten reviewed tip is classified as amended'
+        Assert-RpEqual $amendState.RemoteTip $pushedTip 'delivery-amend' 'the lease is the fetched remote tip'
+        Assert-RpEqual $amendState.LocalTip $amendedTip 'delivery-amend' 'the local tip is the amended tip'
+
+        $amendSync = Sync-DeliveryBranch 'fix/amend'
+        Assert-RpTrue ([bool]$amendSync.Ok) 'delivery-amend' ("the amended tip is delivered (reason: {0})" -f $amendSync.Message)
+        Assert-RpTrue ($amendSync.Detail -match 'replayed the reviewed commits onto origin/main') 'delivery-amend' 'the successful replay is reported, not the fallback'
+        $newRemote = ((& git -C $repo rev-parse origin/fix/amend) | Select-Object -First 1).Trim()
+        Assert-RpTrue ($newRemote -ne $pushedTip) 'delivery-amend' 'the pushed commit is replaced'
+        $content = @(& git -C $repo show 'origin/fix/amend:impl.txt' 2>$null)
+        Assert-RpTrue (($content -join "`n") -match 'impl-v2') 'delivery-amend' 'the reviewed amend content survives the replacement'
+        & git -C $repo merge-base --is-ancestor $advancedMain origin/fix/amend
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'the replayed tip contains the advanced origin/main'
+        $deliveredSubjects = @(Get-BranchCommitSubjects 'fix/amend')
+        Assert-RpTrue ($deliveredSubjects -contains 'fixture change') 'delivery-amend' 'the fixture subject survives'
+        Assert-RpTrue ($deliveredSubjects -contains 'implementation change') 'delivery-amend' 'the implementation subject survives'
+        Write-Host 'PASS delivery-amend'
+
+        # A remote-only commit with no local counterpart must never be forced
+        # over: the delivery fails and leaves the remote tip alone.
+        & git -C $repo checkout -q -B fix/div origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-diverge' 'git checkout -B fix/div failed'
+        New-RpCommit $repo 'local.txt' 'local' 'local work'
+        & git -C $repo push --quiet -u origin fix/div
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-diverge' 'git push fix/div failed'
+        New-RpCommit $repo 'local2.txt' 'local2' 'local work 2'
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B fix/div origin/fix/div
+        New-RpCommit $other 'remote.txt' 'remote' 'remote work'
+        & git -C $other push --quiet origin fix/div
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-diverge' 'git push remote work failed'
+        $divRemote = ((& git -C $other rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo fetch --quiet origin
+
+        $divState = Get-DeliveryPushState 'fix/div'
+        Assert-RpEqual $divState.Kind 'diverged' 'delivery-diverge' 'unmatched remote work is not an amend'
+        $divSync = Sync-DeliveryBranch 'fix/div'
+        Assert-RpTrue (-not $divSync.Ok) 'delivery-diverge' 'the delivery refuses to force over remote-only work'
+        $divAfter = ((& git -C $repo rev-parse origin/fix/div) | Select-Object -First 1).Trim()
+        Assert-RpEqual $divAfter $divRemote 'delivery-diverge' 'the remote tip is unchanged'
+        Write-Host 'PASS delivery-diverge'
+
+        # A stale lease is a failed push, never an overwrite.
+        $staleLease = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $leaseResult = Push-BranchWithLease 'fix/div' $staleLease
+        Assert-RpTrue (-not $leaseResult.Ok) 'delivery-lease' 'a stale lease fails instead of overwriting'
+        $leaseAfter = ((& git -C $repo rev-parse origin/fix/div) | Select-Object -First 1).Trim()
+        Assert-RpEqual $leaseAfter $divRemote 'delivery-lease' 'the failed lease leaves the remote tip alone'
+        Write-Host 'PASS delivery-lease'
+
+        # A local branch behind its remote ref is fast-forwarded, not rewritten.
+        & git -C $repo checkout -q -B fix/behind origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-behind' 'git checkout -B fix/behind failed'
+        New-RpCommit $repo 'behind.txt' 'one' 'behind change'
+        & git -C $repo push --quiet -u origin fix/behind
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-behind' 'git push fix/behind failed'
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B fix/behind origin/fix/behind
+        New-RpCommit $other 'behind2.txt' 'two' 'remote ahead'
+        & git -C $other push --quiet origin fix/behind
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-behind' 'git push remote ahead failed'
+        $aheadTip = ((& git -C $other rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo fetch --quiet origin
+
+        $behindState = Get-DeliveryPushState 'fix/behind'
+        Assert-RpEqual $behindState.Kind 'behind' 'delivery-behind' 'the local branch is behind its remote ref'
+        $behindSync = Sync-DeliveryBranch 'fix/behind'
+        Assert-RpTrue ([bool]$behindSync.Ok) 'delivery-behind' ("the local branch fast-forwards (reason: {0})" -f $behindSync.Message)
+        $behindLocal = ((& git -C $repo rev-parse fix/behind) | Select-Object -First 1).Trim()
+        Assert-RpEqual $behindLocal $aheadTip 'delivery-behind' 'the local branch matches the remote tip'
+        Write-Host 'PASS delivery-behind'
+
+        # A conflict-repair replay rewrites every parent, so the amend key
+        # cannot match. The delivery recognizes the replayed reviewed commits
+        # and replaces the remote tip under a lease instead of refusing as a
+        # divergence. A reviewed commit whose patch already landed upstream is
+        # an empty pick the replay drops, so it is not work the replay lost.
+        & git -C $repo checkout -q -B fix/replay origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'git checkout -B fix/replay failed'
+        New-RpCommit $repo 'replay-fixture.txt' 'fixture' 'replay fixture change'
+        New-RpCommit $repo 'replay-impl.txt' 'impl' 'replay implementation change'
+        New-RpCommit $repo 'replay-equiv.txt' 'shared' 'replay equivalent change'
+        & git -C $repo push --quiet -u origin fix/replay
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'git push fix/replay failed'
+        $replayPushedTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+
+        # Advance main and land the equivalent patch there under another subject.
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B main origin/main
+        New-RpCommit $other 'main-replay.txt' 'main' 'replay main advance'
+        New-RpCommit $other 'replay-equiv.txt' 'shared' 'upstream equivalent replay (#10)'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'git push main failed'
+        & git -C $repo fetch --quiet origin
+
+        # Replay the unique reviewed commits onto the advanced main; the
+        # equivalent commit is an empty pick and is dropped, as the conflict
+        # repair does.
+        & git -C $repo checkout -q -B fix/replay origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'git checkout -B fix/replay origin/main failed'
+        & git -C $repo -c user.name=test -c user.email=test@example.com cherry-pick "$replayPushedTip~2" "$replayPushedTip~1" 2>&1 | Out-Null
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-replay' 'the unique reviewed commits replay'
+        $replayTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpTrue ($replayTip -ne $replayPushedTip) 'delivery-replay' 'the replay changes the tip'
+
+        $replayState = Get-DeliveryPushState 'fix/replay'
+        Assert-RpEqual $replayState.Kind 'replayed' 'delivery-replay' 'the replayed reviewed commits are not a divergence'
+        Assert-RpEqual $replayState.RemoteTip $replayPushedTip 'delivery-replay' 'the lease is the fetched remote tip'
+        $replaySync = Sync-DeliveryBranch 'fix/replay'
+        Assert-RpTrue ([bool]$replaySync.Ok) 'delivery-replay' ("the replayed tip is delivered (reason: {0})" -f $replaySync.Message)
+        $replayRemote = ((& git -C $repo rev-parse origin/fix/replay) | Select-Object -First 1).Trim()
+        Assert-RpEqual $replayRemote $replayTip 'delivery-replay' 'the replayed tip replaces the remote tip'
+        $replayContent = @(& git -C $repo show 'origin/fix/replay:replay-impl.txt' 2>$null)
+        Assert-RpTrue (($replayContent -join "`n") -match 'impl') 'delivery-replay' 'the replayed implementation content survives'
+        Write-Host 'PASS delivery-replay'
+
+        # A reviewed commit whose patch already landed upstream is not a
+        # reviewed subject: the replay cherry-picks it empty and drops it, so
+        # listing subjects by ancestry alone reports it missing after a
+        # successful replay (#743 landed upstream of the call-lifetime branch).
+        & git -C $repo fetch --quiet origin
+        & git -C $repo checkout -q -B fix/equiv origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-equivalent' 'git checkout -B fix/equiv failed'
+        New-RpCommit $repo 'equiv.txt' 'shared' 'branch equivalent change'
+        New-RpCommit $repo 'unique.txt' 'unique' 'reviewed unique change'
+        $equivTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        # Land the same patch on main as a distinct commit with a distinct subject.
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B main origin/main
+        New-RpCommit $other 'equiv.txt' 'shared' 'upstream equivalent change (#9)'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-equivalent' 'git push main failed'
+        & git -C $repo fetch --quiet origin
+
+        $equivSubjects = @(Get-BranchCommitSubjects $equivTip)
+        Assert-RpTrue ($equivSubjects -contains 'reviewed unique change') 'repair-equivalent' 'the unique reviewed subject is recorded'
+        Assert-RpTrue (-not ($equivSubjects -contains 'branch equivalent change')) 'repair-equivalent' 'an upstream-equivalent patch is not a reviewed subject'
+
+        # Replay onto origin/main keeps only the unique commit; the equivalent
+        # patch is already present, so a replay of it is an empty pick.
+        & git -C $repo checkout -q -B fix/equiv origin/main
+        & git -C $repo -c user.name=test -c user.email=test@example.com cherry-pick $equivTip 2>&1 | Out-Null
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-equivalent' 'the unique reviewed commit replays'
+        $equivReplayed = @(Get-BranchCommitSubjects 'fix/equiv')
+        $equivMissing = @(Get-MissingReplaySubjects -Reviewed $equivSubjects -Replayed $equivReplayed)
+        Assert-RpEqual $equivMissing.Count 0 'repair-equivalent' 'the upstream-equivalent patch is not reported missing'
+        Write-Host 'PASS repair-equivalent'
+    } finally {
+        $script:RepoRoot = $savedRoot
+        if (Test-Path -LiteralPath $temp) {
+            Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# Deterministic tooling cases: diagram lines, attempt summary, merge-conflict
+# classification, and setting precedence. No queue file, gh, git, or network.
+function Invoke-ToolingSelfTests {
+    function Assert-TlTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    function Assert-TlEqual {
+        param($Actual, $Expected, [string]$Case, [string]$Detail)
+        if ($Actual -ne $Expected) {
+            throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+        }
+    }
+
+    function New-DgTask([string]$Id, [int]$Lane, [string]$Status, [string]$Stage, [int]$Attempts, [string[]]$DependsOn = @()) {
+        $task = [pscustomobject]@{ id = $Id; status = $Status; stage = $Stage; attempts = $Attempts; queue = $Lane }
+        if ($DependsOn.Count -gt 0) {
+            $task | Add-Member -NotePropertyName depends_on -NotePropertyValue @($DependsOn)
+        }
+        $task
+    }
+
+    function New-NormTask([string]$Id, [int]$Lane, [string]$Status, [string[]]$DependsOn = @(), $Progress = $null, [string]$FinishedAt = '') {
+        $task = [pscustomobject]@{ id = $Id; status = $Status; stage = 'fixture'; attempts = 0; queue = $Lane }
+        if ($DependsOn.Count -gt 0) {
+            $task | Add-Member -NotePropertyName depends_on -NotePropertyValue @($DependsOn)
+        }
+        if ($null -ne $Progress) {
+            $task | Add-Member -NotePropertyName progress -NotePropertyValue @($Progress)
+        }
+        if ($FinishedAt) {
+            $task | Add-Member -NotePropertyName finished_at -NotePropertyValue $FinishedAt
+        }
+        $task
+    }
+
+    function New-NormQueue([object[]]$Tasks) { [pscustomobject]@{ tasks = @($Tasks) } }
+
+    # Row of the first diagram line that renders the given task id.
+    function Get-DgRow([object[]]$Lines, [string]$Id) {
+        $pattern = '\[[^\]]+\]\s+' + [regex]::Escape($Id) + '(?:\s|$)'
+        for ($i = 0; $i -lt $Lines.Count; $i++) {
+            if ($Lines[$i] -match $pattern) { return $i }
+        }
+        return -1
+    }
+
+    function Get-NormOrder($queue) {
+        $tasks = if ($queue.PSObject.Properties['Tasks']) { @($queue.Tasks) } else { @($queue.tasks) }
+        (@($tasks | ForEach-Object { $_.id }) -join ',')
+    }
+
+    function Apply-NormOrder($queue) {
+        $normalized = Get-NormalizedTaskOrder $queue
+        foreach ($task in $normalized.Tasks) {
+            if ($normalized.FinishedAt.ContainsKey([string]$task.id)) {
+                $task | Add-Member -NotePropertyName finished_at -NotePropertyValue $normalized.FinishedAt[[string]$task.id] -Force
+            }
+        }
+        $queue.tasks = @($normalized.Tasks)
+        $normalized
+    }
+
+    # --- diagram-order-and-badges ------------------------------------------
+    $tasks = @(
+        (New-DgTask 'dependent' 1 'pending' 'fixture' 0 @('dependency')),
+        (New-DgTask 'dependency' 1 'done' 'merged' 1),
+        (New-DgTask 'unrelated' 2 'done' 'merged' 1)
+    )
+    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
+    Assert-TlTrue ($text -match '(?m)^LANE 1[ \t]+LANE 2\r?$') 'diagram-order-and-badges' ('expected LANE 1 and LANE 2 side by side on one line; got: ' + $text)
+    Assert-TlTrue ($text.Contains('[done] dependency  stage merged  attempts 1')) 'diagram-order-and-badges' ('done badge with stage and attempts; got: ' + $text)
+    Assert-TlTrue ($text.Contains('[pending] dependent  stage fixture  attempts 0')) 'diagram-order-and-badges' 'pending badge with stage and attempts'
+    Assert-TlTrue ($text.IndexOf('dependency  stage merged') -lt $text.IndexOf('dependent  stage fixture')) 'diagram-order-and-badges' 'a dependency must precede its dependent'
+    Assert-TlTrue ($text -match '\|\s*\r?\n\s*v') 'diagram-order-and-badges' 'expected | and v arrows between the chain entries'
+    Assert-TlTrue (-not $text.Contains('[done] unrelated')) 'diagram-order-and-badges' 'finished tasks with no unfinished dependent are hidden by default'
+    Write-Host 'PASS diagram-order-and-badges'
+
+    # --- diagram-cross-lane-and-filters ------------------------------------
+    $tasks = @(
+        (New-DgTask 'code' 2 'pending' 'fixture' 0 @('spec')),
+        (New-DgTask 'spec' 1 'done' 'merged' 1),
+        (New-DgTask 'other' 1 'done' 'merged' 1)
+    )
+    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
+    Assert-TlTrue ($text -match '-+>[ \t]*\[pending\] code') 'diagram-cross-lane-and-filters' ('expected a drawn arrow into [pending] code; got: ' + $text)
+    Assert-TlTrue (-not $text.Contains('code (lane 2) -> spec (lane 1)')) 'diagram-cross-lane-and-filters' 'a drawn edge is not repeated as a text edge'
+    Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-cross-lane-and-filters' 'no text section when every cross-lane edge is drawn'
+    Assert-TlTrue (-not $text.Contains('other (lane 1)')) 'diagram-cross-lane-and-filters' 'unrelated done tasks are not selected'
+    $text = (@(Get-DiagramLines $tasks 2 $false)) -join "`n"
+    Assert-TlTrue (-not $text.Contains('LANE 1')) 'diagram-cross-lane-and-filters' '-QueueNumber 2 draws only lane 2'
+    Assert-TlTrue ($text.Contains('LANE 2')) 'diagram-cross-lane-and-filters' 'lane 2 section is present'
+    Assert-TlTrue ($text.Contains('CROSS-LANE')) 'diagram-cross-lane-and-filters' 'an edge with a filtered-out endpoint stays a text edge'
+    Assert-TlTrue ($text.Contains('code (lane 2) -> spec (lane 1)')) 'diagram-cross-lane-and-filters' 'the lane-filtered view lists the cross-lane edge'
+    Assert-TlTrue (-not ($text -match '-+>[ \t]*\[pending\]')) 'diagram-cross-lane-and-filters' 'the single-lane view draws no arrow'
+    $text = (@(Get-DiagramLines $tasks 0 $true)) -join "`n"
+    Assert-TlTrue ($text.Contains('[done] other  stage merged  attempts 1')) 'diagram-cross-lane-and-filters' '-All includes finished tasks'
+    Write-Host 'PASS diagram-cross-lane-and-filters'
+
+    # --- diagram-cross-lane-shared-row -------------------------------------
+    # One shared row grid: a cross-lane dependent takes its provider's row when
+    # that row is free in the dependent's lane, otherwise the nearest free row
+    # below (never provider.row+1, so a multi-row edge keeps a connector row).
+    $tasks = @(
+        (New-DgTask 'provider' 1 'pending' 'fixture' 0),
+        (New-DgTask 'first' 2 'pending' 'fixture' 0 @('provider')),
+        (New-DgTask 'second' 2 'pending' 'fixture' 0 @('provider')),
+        (New-DgTask 'tail' 2 'pending' 'fixture' 0 @('second'))
+    )
+    $lines = @(Get-DiagramLines $tasks 0 $false)
+    $text = $lines -join "`n"
+    $providerRow = Get-DgRow $lines 'provider'
+    $firstRow = Get-DgRow $lines 'first'
+    $secondRow = Get-DgRow $lines 'second'
+    $tailRow = Get-DgRow $lines 'tail'
+    Assert-TlTrue ($providerRow -ge 0 -and $firstRow -ge 0 -and $secondRow -ge 0 -and $tailRow -ge 0) 'diagram-cross-lane-shared-row' ('every task must render on its own row; rows: provider {0}, first {1}, second {2}, tail {3}; got: {4}' -f $providerRow, $firstRow, $secondRow, $tailRow, $text)
+    Assert-TlTrue ($providerRow -eq $firstRow -and $lines[$providerRow] -match '\[pending\] provider' -and $lines[$providerRow] -match '\[pending\] first') 'diagram-cross-lane-shared-row' ('the first cross-lane dependent shares the provider row; provider row {0}, first row {1}, provider line: [{2}]' -f $providerRow, $firstRow, $lines[$providerRow])
+    Assert-TlTrue ($secondRow -eq $providerRow + 2) 'diagram-cross-lane-shared-row' ('a second dependent on one provider takes the nearest free row below, provider.row+2, never provider.row+1; provider row {0}, second row {1}' -f $providerRow, $secondRow)
+    Assert-TlTrue ($secondRow -lt $tailRow) 'diagram-cross-lane-shared-row' ('the second dependent precedes its own dependent; second row {0}, tail row {1}' -f $secondRow, $tailRow)
+    $providerLine = $lines[$providerRow]
+    Assert-TlTrue ($providerLine -match '-+' -and $providerLine.Contains('+') -and $providerLine -match '>[ \t]*\[pending\] first') 'diagram-cross-lane-shared-row' ('the provider row carries a horizontal run with a + branch and an arrowhead into [pending] first; got: [{0}]' -f $providerLine)
+    Assert-TlTrue ($lines[$secondRow] -match '\+-*>[ \t]*\[pending\] second') 'diagram-cross-lane-shared-row' ('the second dependent row carries the + corner and arrowhead; got: [{0}]' -f $lines[$secondRow])
+    $between = @()
+    for ($r = $secondRow + 1; $r -lt $tailRow; $r++) { $between += $lines[$r] }
+    $hasPipe = @($between | Where-Object { $_ -match '(?<![A-Za-z])\|(?![A-Za-z])' }).Count -gt 0
+    $hasV = @($between | Where-Object { $_ -match '(?<![A-Za-z])v(?![A-Za-z])' }).Count -gt 0
+    Assert-TlTrue ($hasPipe -and $hasV) 'diagram-cross-lane-shared-row' ('the existing | then v connector rows sit between second and tail; between: [{0}]' -f ($between -join '] ['))
+    Assert-TlTrue (-not ($text.Contains('\') -or $text.Contains('/'))) 'diagram-cross-lane-shared-row' 'connectors use only ASCII |, +, -, and the arrowheads'
+    foreach ($pair in @(@('first', 'provider'), @('second', 'provider'), @('tail', 'second'))) {
+        $depRow = Get-DgRow $lines $pair[0]
+        $provRow = Get-DgRow $lines $pair[1]
+        Assert-TlTrue ($depRow -ge $provRow) 'diagram-cross-lane-shared-row' ('dependent {0} (row {1}) must not sit above provider {2} (row {3})' -f $pair[0], $depRow, $pair[1], $provRow)
+    }
+    Write-Host 'PASS diagram-cross-lane-shared-row'
+
+    # --- diagram-cross-lane-riser ------------------------------------------
+    # A provider that must stay above a multi-row cross-lane edge keeps a riser
+    # after row alignment: the dependent is below it with a + corner, and a row
+    # between them carries | at that column.
+    $tasks = @(
+        (New-DgTask 'spec' 1 'pending' 'fixture' 0),
+        (New-DgTask 'p1' 2 'pending' 'fixture' 0),
+        (New-DgTask 'p2' 2 'pending' 'fixture' 0 @('p1')),
+        (New-DgTask 'code' 2 'pending' 'fixture' 0 @('p2', 'spec'))
+    )
+    $lines = @(Get-DiagramLines $tasks 0 $false)
+    $text = $lines -join "`n"
+    $specRow = Get-DgRow $lines 'spec'
+    $codeRow = Get-DgRow $lines 'code'
+    Assert-TlTrue ($specRow -ge 0 -and $codeRow -ge 0 -and $codeRow -gt $specRow) 'diagram-cross-lane-riser' ('the cross-lane dependent must render below its provider; spec row {0}, code row {1}; got: {2}' -f $specRow, $codeRow, $text)
+    $specLine = $lines[$specRow]
+    $codeLine = $lines[$codeRow]
+    $sourceCol = $specLine.IndexOf('+')
+    $cornerCol = $codeLine.IndexOf('+')
+    Assert-TlTrue ($sourceCol -ge 0) 'diagram-cross-lane-riser' ('the provider row carries the + gutter source marker; got: [{0}]' -f $specLine)
+    Assert-TlTrue ($sourceCol -eq $cornerCol) 'diagram-cross-lane-riser' ('the + source column on the provider must equal the + corner column on the dependent; source col {0}, corner col {1}, provider row: [{2}], dependent row: [{3}]' -f $sourceCol, $cornerCol, $specLine, $codeLine)
+    $riserRow = ''
+    for ($r = $specRow + 1; $r -lt $codeRow; $r++) {
+        if ([string]::IsNullOrEmpty($riserRow) -and $lines[$r].Length -gt $sourceCol -and $lines[$r][$sourceCol] -eq '|') { $riserRow = $lines[$r] }
+    }
+    Assert-TlTrue (-not [string]::IsNullOrEmpty($riserRow)) 'diagram-cross-lane-riser' ('an intermediate row must carry the riser | at the edge column {0}; provider row: [{1}], dependent row: [{2}]' -f $sourceCol, $specLine, $codeLine)
+    Assert-TlTrue ($codeLine -match '\+-*>[ \t]*\[pending\] code') 'diagram-cross-lane-riser' ('the arrowhead is adjacent to [pending] code; got: [{0}]' -f $codeLine)
+    Assert-TlTrue (-not $text.Contains('code (lane 2) -> spec (lane 1)')) 'diagram-cross-lane-riser' 'a drawn edge is not repeated as a text edge'
+    Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-cross-lane-riser' 'no text section when every cross-lane edge is drawn'
+    Write-Host 'PASS diagram-cross-lane-riser'
+
+    # --- diagram-cross-lane-reverse ----------------------------------------
+    $tasks = @(
+        (New-DgTask 'consumer' 1 'pending' 'fixture' 0 @('provider')),
+        (New-DgTask 'provider' 2 'pending' 'fixture' 0)
+    )
+    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
+    Assert-TlTrue ($text -match '(?m)^\s+\[pending\] consumer[^\r\n]*<-+') 'diagram-cross-lane-reverse' ('the lane-1 dependent carries a left arrowhead; got: ' + $text)
+    Assert-TlTrue (-not $text.Contains('consumer (lane 1) -> provider (lane 2)')) 'diagram-cross-lane-reverse' 'a drawn edge is not repeated as a text edge'
+    Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-cross-lane-reverse' 'no text section when every cross-lane edge is drawn'
+    Write-Host 'PASS diagram-cross-lane-reverse'
+
+    # --- diagram-cross-lane-reverse-riser ----------------------------------
+    # A lane-1 dependent that must stay below a lane-2 provider keeps the
+    # reverse riser after row alignment: + on the provider row, a + corner and
+    # left arrowhead on the dependent row, and | between them at that column.
+    $tasks = @(
+        (New-DgTask 'p1' 2 'pending' 'fixture' 0),
+        (New-DgTask 'p2' 2 'pending' 'fixture' 0 @('p1')),
+        (New-DgTask 'c0' 1 'pending' 'fixture' 0),
+        (New-DgTask 'c1' 1 'pending' 'fixture' 0 @('c0')),
+        (New-DgTask 'consumer' 1 'pending' 'fixture' 0 @('c1', 'p2'))
+    )
+    $lines = @(Get-DiagramLines $tasks 0 $false)
+    $text = $lines -join "`n"
+    $p2Row = Get-DgRow $lines 'p2'
+    $consumerRow = Get-DgRow $lines 'consumer'
+    Assert-TlTrue ($p2Row -ge 0 -and $consumerRow -ge 0 -and $consumerRow -gt $p2Row) 'diagram-cross-lane-reverse-riser' ('the lane-1 dependent must render below its lane-2 provider; p2 row {0}, consumer row {1}; got: {2}' -f $p2Row, $consumerRow, $text)
+    $p2Line = $lines[$p2Row]
+    $consumerLine = $lines[$consumerRow]
+    Assert-TlTrue ($consumerLine -match 'consumer[^\r\n]*<' -and $consumerLine -match '<-+') 'diagram-cross-lane-reverse-riser' ('the consumer row carries a left arrowhead and a rightward run toward the riser; got: [{0}]' -f $consumerLine)
+    $sourceCol = $p2Line.IndexOf('+')
+    $cornerCol = $consumerLine.IndexOf('+')
+    Assert-TlTrue ($sourceCol -ge 0 -and $cornerCol -ge 0 -and $sourceCol -eq $cornerCol) 'diagram-cross-lane-reverse-riser' ('the + source column on the provider must equal the + corner column on the dependent; source col {0}, corner col {1}, provider row: [{2}], dependent row: [{3}]' -f $sourceCol, $cornerCol, $p2Line, $consumerLine)
+    $riserRow = ''
+    for ($r = $p2Row + 1; $r -lt $consumerRow; $r++) {
+        if ([string]::IsNullOrEmpty($riserRow) -and $lines[$r].Length -gt $sourceCol -and $lines[$r][$sourceCol] -eq '|') { $riserRow = $lines[$r] }
+    }
+    Assert-TlTrue (-not [string]::IsNullOrEmpty($riserRow)) 'diagram-cross-lane-reverse-riser' ('an intermediate row must carry the riser | at the edge column {0}; provider row: [{1}], dependent row: [{2}]' -f $sourceCol, $p2Line, $consumerLine)
+    Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-cross-lane-reverse-riser' 'a drawn edge is not repeated as a text edge'
+    Assert-TlTrue (-not ($text.Contains('\') -or $text.Contains('/'))) 'diagram-cross-lane-reverse-riser' 'connectors use only ASCII |, +, -, and the arrowheads'
+    Write-Host 'PASS diagram-cross-lane-reverse-riser'
+
+    # --- diagram-cross-lane-mixed ------------------------------------------
+    # t1 (lane 1) waits on t3 (lane 2) and t2 (lane 2) waits on t1, so t3 must
+    # precede t2 in lane 2 even though the task list names t2 first. The shared
+    # grid must keep that dependency order, put t1 on t3's row, keep t2 below
+    # t1, and stay bounded instead of climbing an ever-growing column.
+    $tasks = @(
+        (New-DgTask 't1' 1 'pending' 'fixture' 0 @('t3')),
+        (New-DgTask 't2' 2 'pending' 'fixture' 0 @('t1')),
+        (New-DgTask 't3' 2 'pending' 'fixture' 0)
+    )
+    $lines = @(Get-DiagramLines $tasks 0 $false)
+    $text = $lines -join "`n"
+    $t1RowIndex = Get-DgRow $lines 't1'
+    $t2RowIndex = Get-DgRow $lines 't2'
+    $t3RowIndex = Get-DgRow $lines 't3'
+    Assert-TlTrue ($t1RowIndex -ge 0 -and $t2RowIndex -ge 0 -and $t3RowIndex -ge 0) 'diagram-cross-lane-mixed' ('every task must render; rows: t1 {0}, t2 {1}, t3 {2}; got: {3}' -f $t1RowIndex, $t2RowIndex, $t3RowIndex, $text)
+    Assert-TlTrue ($t1RowIndex -eq $t3RowIndex) 'diagram-cross-lane-mixed' ('t1 waits on t3, so it shares t3''s row; t1 row {0}, t3 row {1}' -f $t1RowIndex, $t3RowIndex)
+    Assert-TlTrue ($t3RowIndex -lt $t2RowIndex) 'diagram-cross-lane-mixed' ('t2 waits on t1 which waits on t3, so t3 stays above t2; t3 row {0}, t2 row {1}' -f $t3RowIndex, $t2RowIndex)
+    Assert-TlTrue ($t2RowIndex -ge $t1RowIndex + 2) 'diagram-cross-lane-mixed' ('a multi-row edge keeps a row between t1 and t2; t1 row {0}, t2 row {1}' -f $t1RowIndex, $t2RowIndex)
+    Assert-TlTrue ($lines[$t1RowIndex].Contains('<')) 'diagram-cross-lane-mixed' ('the [pending] t1 row carries a left arrowhead in the gutter; got: ' + $lines[$t1RowIndex])
+    Assert-TlTrue ($lines[$t2RowIndex] -match '>[ \t]*\[pending\] t2') 'diagram-cross-lane-mixed' ('the lane-2 dependent carries a right arrowhead beside its cell; got: ' + $lines[$t2RowIndex])
+    Assert-TlTrue ($text.Contains('>') -and $text.Contains('<')) 'diagram-cross-lane-mixed' 'both arrowheads survive'
+    Assert-TlTrue ($lines.Count -le 8) 'diagram-cross-lane-mixed' ('the layout must stay bounded, not diverge into a huge column; line count {0}' -f $lines.Count)
+    Assert-TlTrue (-not ($text.Contains('\') -or $text.Contains('/'))) 'diagram-cross-lane-mixed' 'connectors use only ASCII |, +, -, and the arrowheads'
+    Assert-TlTrue (-not $text.Contains('CROSS-LANE')) 'diagram-cross-lane-mixed' 'no text section when every cross-lane edge is drawn'
+    Write-Host 'PASS diagram-cross-lane-mixed'
+
+    # --- diagram-connectors -------------------------------------------------
+    $tasks = @(
+        (New-DgTask 'alpha' 1 'pending' 'fixture' 0),
+        (New-DgTask 'beta' 1 'pending' 'fixture' 0)
+    )
+    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
+    Assert-TlTrue (-not ($text -match '\|\s*\r?\n\s*v')) 'diagram-connectors' 'independent tasks must not draw a connector'
+    Assert-TlTrue (-not ($text -match '-+>')) 'diagram-connectors' 'independent tasks must not draw a cross-lane arrow'
+    Assert-TlTrue (-not ($text -match '<+-')) 'diagram-connectors' 'independent tasks must not draw a reverse cross-lane arrow'
+    $tasks = @(
+        (New-DgTask 'dependency' 1 'pending' 'fixture' 0),
+        (New-DgTask 'dependent' 1 'pending' 'fixture' 0 @('dependency'))
+    )
+    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
+    Assert-TlTrue ($text -match '\|\s*\r?\n\s*v') 'diagram-connectors' 'a dependency pair must draw a connector'
+    Write-Host 'PASS diagram-connectors'
+
+    # --- diagram-cross-lane-unselected -------------------------------------
+    $tasks = @(
+        (New-DgTask 'consumer' 1 'pending' 'fixture' 0 @('provider')),
+        (New-DgTask 'provider' 2 'pending' 'fixture' 0)
+    )
+    $text = (@(Get-DiagramLines $tasks 1 $true)) -join "`n"
+    Assert-TlTrue ($text.Contains('consumer (lane 1) -> provider (lane 2)')) 'diagram-cross-lane-unselected' 'a cross-lane edge is named even when the endpoint is not selected'
+    Assert-TlTrue (-not ($text -match '\[pending\] provider')) 'diagram-cross-lane-unselected' 'the unselected endpoint is not added to a lane chain'
+    Write-Host 'PASS diagram-cross-lane-unselected'
+
+    # --- attempt-summary----------------------------------------------------
+    $t0 = [DateTime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    $entries = @(
+        [pscustomobject]@{ event = 'claimed'; at = $t0 },
+        [pscustomobject]@{ event = 'tester-start'; at = $t0.AddSeconds(120) },
+        [pscustomobject]@{ event = 'coder-start'; at = $t0.AddSeconds(600) },
+        [pscustomobject]@{ event = 'sdk-implemented'; at = $t0.AddSeconds(900) },
+        [pscustomobject]@{ event = 'mock-implemented'; at = $t0.AddSeconds(1000) },
+        [pscustomobject]@{ event = 'sample-rust'; at = $t0.AddSeconds(1100) },
+        [pscustomobject]@{ event = 'sample-csharp'; at = $t0.AddSeconds(1200) },
+        [pscustomobject]@{ event = 'sample-java'; at = $t0.AddSeconds(1300) },
+        [pscustomobject]@{ event = 'gate-start'; at = $t0.AddSeconds(1400) },
+        [pscustomobject]@{ event = 'gate-done'; at = $t0.AddSeconds(1800) },
+        [pscustomobject]@{ event = 'reviewer-start'; at = $t0.AddSeconds(2100) },
+        [pscustomobject]@{ event = 'reviewed'; at = $t0.AddSeconds(2700) },
+        [pscustomobject]@{ event = 'pr-submitted'; at = $t0.AddSeconds(3000) },
+        [pscustomobject]@{ event = 'merged'; at = $t0.AddSeconds(3600) }
+    )
+    $summary = Get-AttemptSummary $entries
+    Assert-TlEqual $summary.Text 'setup 02:00 | fixture 08:00 | coder 20:00 | review 10:00 | delivery 10:00 | coder-events 7/7' 'attempt-summary' 'stage totals'
+    $empty = Get-AttemptSummary @()
+    Assert-TlEqual $empty.Text 'setup - | fixture - | coder - | review - | delivery - | coder-events 0/7' 'attempt-summary' 'an empty attempt prints dashes'
+    Write-Host 'PASS attempt-summary'
+
+    # --- claude-output ------------------------------------------------------
+    $parsed = ConvertFrom-ClaudeOutput '{"type":"result","subtype":"success","result":"hello","usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":5,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}},"total_cost_usd":0.25}'
+    Assert-TlEqual $parsed.Text 'hello' 'claude-output' 'the result text is unwrapped'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage 'input_tokens') 10 'claude-output' 'input tokens are read'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage 'cache_read_input_tokens') 5 'claude-output' 'cache reads are read'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage 'cache_creation_input_tokens') 2 'claude-output' 'cache writes are read'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage 'output_tokens') 3 'claude-output' 'output tokens are read'
+    Assert-TlEqual (Get-UsageNumber $parsed.Usage.output_tokens_details 'thinking_tokens') 1 'claude-output' 'thinking tokens are read'
+    Assert-TlTrue ([Math]::Abs([double]$parsed.CostUsd - 0.25) -lt 1e-9) 'claude-output' 'the CLI cost estimate is carried'
+    $plain = ConvertFrom-ClaudeOutput 'plain agent text'
+    Assert-TlEqual $plain.Text 'plain agent text' 'claude-output' 'non-JSON stdout is the text'
+    Assert-TlTrue ($null -eq $plain.Usage) 'claude-output' 'non-JSON stdout has no usage'
+    $partial = ConvertFrom-ClaudeOutput '{"type":"result","result":"cut'
+    Assert-TlEqual $partial.Text '{"type":"result","result":"cut' 'claude-output' 'partial JSON falls back to raw text'
+    Assert-TlTrue ($null -eq $partial.Usage) 'claude-output' 'partial JSON has no usage'
+    $script:UsageTotals = $null
+    Add-ClaudeUsage $parsed 'test'
+    Add-ClaudeUsage $parsed 'test'
+    Assert-TlEqual $script:UsageTotals.calls 2 'claude-usage' 'both invocations are counted'
+    Assert-TlEqual $script:UsageTotals.input 20 'claude-usage' 'input tokens accumulate'
+    Assert-TlEqual $script:UsageTotals.output 6 'claude-usage' 'output tokens accumulate'
+    Assert-TlEqual $script:UsageTotals.thinking 2 'claude-usage' 'thinking tokens accumulate'
+    Assert-TlTrue ((Format-UsageTotal $script:UsageTotals) -like 'usage total: calls=2*') 'claude-usage' 'the total line is formatted'
+    $script:UsageTotals = $null
+    Assert-TlEqual (Format-UsageTotal $script:UsageTotals) '' 'claude-usage' 'no invocations emit no total'
+    Write-Host 'PASS claude-usage'
+
+    # --- task-boundary ------------------------------------------------------
+    $begin = Format-TaskBoundary 'begin' '0-perf-mock' 1 'delivery, stage pr_open'
+    Assert-TlEqual $begin '====== begin task 0-perf-mock attempt 1 (delivery, stage pr_open) ======' 'task-boundary' 'the begin boundary names the task, attempt, and mode'
+    $end = Format-TaskBoundary 'end' '0-perf-mock' 2 'done, PR #563, 00:22'
+    Assert-TlEqual $end '====== end task 0-perf-mock attempt 2 (done, PR #563, 00:22) ======' 'task-boundary' 'the end boundary names the outcome and elapsed time'
+    $bare = Format-TaskBoundary 'begin' 'x' 1 ''
+    Assert-TlEqual $bare '====== begin task x attempt 1 ======' 'task-boundary' 'an empty detail leaves no empty parentheses'
+    Write-Host 'PASS task-boundary'
+
+    # --- delivery-checks-classification -----------------------------------
+    $ck0 = [DateTime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    function New-CkTask($events) { [pscustomobject]@{ progress = @($events) } }
+    function New-CkEntry([string]$event, [string]$detail, [int]$seconds) {
+        [pscustomobject]@{ event = $event; detail = $detail; at = $ck0.AddSeconds($seconds) }
+    }
+
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #1 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #1 checks failed: Build FAILURE' 60),
+        (New-CkEntry 'coder-start' 'spawning task-coder' 120),
+        (New-CkEntry 'checks-passed' 'PR #1 checks passed' 300)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.FirstRun 'real' 'delivery-checks-classification' 'a recorded fix recovers as real'
+    Assert-TlEqual @($result.Events).Count 1 'delivery-checks-classification' 'one checks-failed event'
+    Assert-TlEqual $result.Events[0].Category 'real' 'delivery-checks-classification' 'the fixed failure is real'
+    Assert-TlTrue $result.Recovered 'delivery-checks-classification' 'checks-passed recovers the delivery'
+    Assert-TlTrue ((Format-ChecksClassification $result).StartsWith('checks: first-run=real')) 'delivery-checks-classification' 'the per-task line names the first-run category'
+
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #2 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #2 checks failed: no checks in rollup' 60),
+        (New-CkEntry 'claimed' 'attempt 2' 61),
+        (New-CkEntry 'pr-submitted' 'PR #2 submitted' 62),
+        (New-CkEntry 'checks-passed' 'PR #2 checks passed' 300)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.FirstRun 'check-wait' 'delivery-checks-classification' 'an empty rollup is check-wait, not a failure'
+    Assert-TlEqual $result.Events[0].Category 'check-wait' 'delivery-checks-classification' 'no-rollup stays check-wait'
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #3 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #3 checks failed: Java sample IN_PROGRESS' 60),
+        (New-CkEntry 'checks-passed' 'PR #3 checks passed' 300)
+    )
+    Assert-TlEqual (Get-ProgressDeliveryClassification $task).Events[0].Category 'check-wait' 'delivery-checks-classification' 'IN_PROGRESS is check-wait even without no-rollup'
+
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #4 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #4 checks failed: Rust sample FAILURE' 60),
+        (New-CkEntry 'claimed' 'attempt 2' 61),
+        (New-CkEntry 'pr-submitted' 'PR #4 submitted' 62),
+        (New-CkEntry 'merged' 'PR #4 merged' 300)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.FirstRun 'retried' 'delivery-checks-classification' 'a rerun with no recorded fix is retried-to-green'
+    Assert-TlTrue $result.Recovered 'delivery-checks-classification' 'merged recovers the delivery'
+
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #5 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #5 checks failed: build-test FAILURE' 60)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.FirstRun 'superseded' 'delivery-checks-classification' 'an unresolved retired context is superseded'
+    Assert-TlTrue (-not $result.Recovered) 'delivery-checks-classification' 'an unresolved delivery is not recovered'
+
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #6 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #6 checks failed: Build FAILURE' 60)
+    )
+    Assert-TlEqual (Get-ProgressDeliveryClassification $task).FirstRun 'open' 'delivery-checks-classification' 'an unresolved current context is open'
+
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #7 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #7 checks failed: no checks in rollup' 60),
+        (New-CkEntry 'claimed' 'attempt 2' 61),
+        (New-CkEntry 'pr-submitted' 'PR #7 submitted' 62),
+        (New-CkEntry 'checks-failed' 'PR #7 checks failed: Build FAILURE' 120),
+        (New-CkEntry 'coder-start' 'spawning task-coder' 180),
+        (New-CkEntry 'checks-passed' 'PR #7 checks passed' 300)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.FirstRun 'check-wait' 'delivery-checks-classification' 'first-run keeps the first failure category'
+    Assert-TlEqual (@($result.Events | ForEach-Object { $_.Category }) -join ',') 'check-wait,real' 'delivery-checks-classification' 'later events keep their own category'
+    $text = Get-ChecksSummaryText @($result)
+    Assert-TlTrue ($text.Contains('1 delivery(s) with a failure')) 'delivery-checks-classification' ('aggregate delivery count; got: ' + $text)
+    Assert-TlTrue ($text.Contains('first-run real 0, retried 0, check-wait 1')) 'delivery-checks-classification' ('aggregate first-run counts; got: ' + $text)
+    Assert-TlTrue ($text.Contains('events real 1, retried 0, check-wait 1')) 'delivery-checks-classification' ('aggregate event counts; got: ' + $text)
+    Assert-TlTrue ($text.Contains('recovered 1/1')) 'delivery-checks-classification' ('aggregate recovery count; got: ' + $text)
+    Assert-TlEqual (Get-ChecksSummaryText @()) '' 'delivery-checks-classification' 'no failures means no summary line'
+
+    $contexts = @(Get-ProgressFailingContexts 'PR #8 checks failed: rust-sample FAILURE, csharp-sample FAILURE, java-sample FAILURE')
+    Assert-TlEqual ($contexts -join ',') 'rust-sample,csharp-sample,java-sample' 'delivery-checks-classification' 'every failing context is parsed'
+    Assert-TlTrue (Test-ProgressAllContextsRetired $contexts) 'delivery-checks-classification' 'all legacy sample contexts are retired'
+    $contexts = @(Get-ProgressFailingContexts 'PR #9 checks failed: Build FAILURE')
+    Assert-TlTrue (-not (Test-ProgressAllContextsRetired $contexts)) 'delivery-checks-classification' 'a current context is not retired'
+    Assert-TlEqual (@(Get-ProgressFailingContexts 'PR #10 checks still pending after 15 extra minute(s): Build IN_PROGRESS').Count) 0 'delivery-checks-classification' 'a pending detail has no failing-context list'
+    Write-Host 'PASS delivery-checks-classification'
+
+    # --- delivery-checks-recovered-state ----------------------------------
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #11 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #11 checks failed: Build FAILURE' 60),
+        (New-CkEntry 'checks-passed' 'PR #11 checks passed' 120),
+        (New-CkEntry 'checks-failed' 'PR #11 checks failed: Unit tests FAILURE' 180)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.Events[0].Category 'retried' 'delivery-checks-recovered-state' 'the early failure recovered'
+    Assert-TlEqual $result.Events[1].Category 'open' 'delivery-checks-recovered-state' 'the last failure is still open'
+    Assert-TlTrue (-not $result.Recovered) 'delivery-checks-recovered-state' 'a latest open failure is not recovered'
+    Assert-TlTrue ((Format-ChecksClassification $result).EndsWith('| unrecovered')) 'delivery-checks-recovered-state' 'the per-task line prints unrecovered'
+    Write-Host 'PASS delivery-checks-recovered-state'
+
+    # --- delivery-checks-pr-match -----------------------------------------
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #12 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #12 checks failed: Build FAILURE' 60),
+        (New-CkEntry 'pr-submitted' 'PR #99 submitted' 120),
+        (New-CkEntry 'checks-passed' 'PR #99 checks passed' 180),
+        (New-CkEntry 'merged' 'PR #99 merged' 240),
+        (New-CkEntry 'checks-failed' 'PR #12 checks failed: Build FAILURE' 300)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.Events[0].Category 'open' 'delivery-checks-pr-match' 'PR #99 does not recover PR #12'
+    Assert-TlEqual $result.Events[1].Category 'open' 'delivery-checks-pr-match' 'the later PR #12 failure is open'
+    Assert-TlTrue (-not $result.Recovered) 'delivery-checks-pr-match' 'another PR never recovers this one'
+    $task = New-CkTask @(
+        (New-CkEntry 'checks-failed' 'checks failed: Build FAILURE' 0),
+        (New-CkEntry 'merged' 'merged' 60)
+    )
+    Assert-TlTrue (Get-ProgressDeliveryClassification $task).Recovered 'delivery-checks-pr-match' 'unknown PR numbers stay permissive'
+    Write-Host 'PASS delivery-checks-pr-match'
+
+    # --- normalizer-lane-order ---------------------------------------------
+    $q = New-NormQueue @(
+        (New-NormTask 'late' 2 'pending' @('early')),
+        (New-NormTask 'early' 1 'pending')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'early,late' 'normalizer-lane-order' 'a lane depending on an earlier lane comes after it'
+    $q = New-NormQueue @(
+        (New-NormTask 'late' 1 'pending' @('early')),
+        (New-NormTask 'early' 2 'pending')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'early,late' 'normalizer-lane-order' 'the opposite cross-lane edge reverses the groups'
+    $q = New-NormQueue @(
+        (New-NormTask 'lane2a' 2 'pending'),
+        (New-NormTask 'lane1a' 1 'pending'),
+        (New-NormTask 'lane2b' 2 'pending')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'lane1a,lane2a,lane2b' 'normalizer-lane-order' 'the lane number is the tie-break and within-lane order is kept'
+    # Independent chains that point both ways between lanes are not a task
+    # cycle: the lane number breaks the tie and the write proceeds.
+    $q = New-NormQueue @(
+        (New-NormTask 'l1a' 1 'pending' @('l2a')),
+        (New-NormTask 'l1b' 1 'pending'),
+        (New-NormTask 'l2a' 2 'pending'),
+        (New-NormTask 'l2b' 2 'pending' @('l1b'))
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'l1a,l1b,l2a,l2b' 'normalizer-lane-order' 'mutual cross-lane edges fall back to the lane number'
+    Write-Host 'PASS normalizer-lane-order'
+
+    # --- normalizer-within-lane --------------------------------------------
+    $q = New-NormQueue @(
+        (New-NormTask 'b' 1 'pending' @('a')),
+        (New-NormTask 'a' 1 'pending'),
+        (New-NormTask 'c' 1 'pending')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'a,b,c' 'normalizer-within-lane' 'a dependency precedes its dependent; independent tasks keep relative order'
+    $q = New-NormQueue @(
+        (New-NormTask 'c' 1 'pending'),
+        (New-NormTask 'b' 1 'pending' @('a')),
+        (New-NormTask 'a' 1 'pending')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'c,a,b' 'normalizer-within-lane' 'stable order picks the earlier ready task'
+    Write-Host 'PASS normalizer-within-lane'
+
+    # --- normalizer-cycle ---------------------------------------------------
+    $q = New-NormQueue @(
+        (New-NormTask 'a' 1 'pending' @('b')),
+        (New-NormTask 'b' 1 'pending' @('a'))
+    )
+    $before = Get-NormOrder $q
+    $threw = $false
+    $message = ''
+    try { Get-NormalizedTaskOrder $q | Out-Null } catch { $threw = $true; $message = $_.Exception.Message }
+    Assert-TlTrue $threw 'normalizer-cycle' 'expected a cycle error'
+    Assert-TlTrue ($message.Contains('a') -and $message.Contains('b')) 'normalizer-cycle' ('the error names the cycle ids: ' + $message)
+    Assert-TlEqual (Get-NormOrder $q) $before 'normalizer-cycle' 'a refused write leaves the task order unchanged'
+    Assert-TlTrue (-not $q.tasks[0].PSObject.Properties['finished_at']) 'normalizer-cycle' 'a refused write adds no finished_at'
+    $q = New-NormQueue @(
+        (New-NormTask 'x' 1 'pending' @('y')),
+        (New-NormTask 'y' 2 'pending' @('x'))
+    )
+    $threw = $false
+    $message = ''
+    try { Get-NormalizedTaskOrder $q | Out-Null } catch { $threw = $true; $message = $_.Exception.Message }
+    Assert-TlTrue $threw 'normalizer-cycle' 'expected a cross-lane cycle error'
+    Assert-TlTrue ($message.Contains('x') -and $message.Contains('y')) 'normalizer-cycle' ('the cross-lane error names the cycle ids: ' + $message)
+    Write-Host 'PASS normalizer-cycle'
+
+    # --- normalizer-finished ------------------------------------------------
+    $progress = @(
+        [pscustomobject]@{ at = '2026-01-01T00:00:00.0000000Z'; event = 'claimed'; detail = 'start' },
+        [pscustomobject]@{ at = '2026-01-01T01:00:00.0000000Z'; event = 'merged'; detail = 'done' }
+    )
+    $q = New-NormQueue @(
+        (New-NormTask 'finished' 1 'done' @() $progress),
+        (New-NormTask 'open' 1 'pending')
+    )
+    $normalized = Apply-NormOrder $q
+    Assert-TlTrue $normalized.FinishedAt.ContainsKey('finished') 'normalizer-finished' 'finished_at migrates from the last progress entry'
+    Assert-TlEqual $normalized.FinishedAt['finished'] '2026-01-01T01:00:00.0000000Z' 'normalizer-finished' 'migrated timestamp'
+    Assert-TlEqual (Get-NormOrder $q) 'open,finished' 'normalizer-finished' 'unfinished tasks precede the finished section'
+    $q = New-NormQueue @(
+        (New-NormTask 'new' 1 'done' @() $null '2026-01-03T00:00:00.0000000Z'),
+        (New-NormTask 'old' 1 'done' @() $null '2026-01-01T00:00:00.0000000Z'),
+        (New-NormTask 'mid' 1 'done' @() $null '2026-01-02T00:00:00.0000000Z')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'old,mid,new' 'normalizer-finished' 'finished tasks sort oldest first, so the newest is appended last'
+    $q = New-NormQueue @(
+        (New-NormTask 'timed' 1 'done' @() $null '2026-01-05T00:00:00.0000000Z'),
+        (New-NormTask 'u1' 1 'done'),
+        (New-NormTask 'u2' 1 'done')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'u1,u2,timed' 'normalizer-finished' 'untimed done records keep their relative order at the front'
+    Write-Host 'PASS normalizer-finished'
+
+    # --- normalizer-idempotent ---------------------------------------------
+    $q = New-NormQueue @(
+        (New-NormTask 'dep' 1 'pending'),
+        (New-NormTask 'child' 2 'pending' @('dep')),
+        (New-NormTask 'done1' 1 'done' @() $progress),
+        (New-NormTask 'done2' 1 'done' @() $null '2026-01-02T00:00:00.0000000Z')
+    )
+    Apply-NormOrder $q | Out-Null
+    $firstOrder = Get-NormOrder $q
+    $second = Apply-NormOrder $q
+    Assert-TlEqual $second.FinishedAt.Count 0 'normalizer-idempotent' 'a second pass adds no finished_at'
+    Assert-TlEqual (Get-NormOrder $q) $firstOrder 'normalizer-idempotent' 'a second pass changes no order'
+    Write-Host 'PASS normalizer-idempotent'
+
+    # --- conflict-classification -------------------------------------------
+    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}') 'CONFLICTING' 'conflict-classification' 'CONFLICTING mergeable'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"UNKNOWN","mergeStateStatus":"DIRTY"}') 'UNKNOWN' 'conflict-classification' 'a transient UNKNOWN mergeable is not a conflict'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN"}') 'UNKNOWN' 'conflict-classification' 'UNKNOWN mergeable and merge state'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}') 'MERGEABLE' 'conflict-classification' 'mergeable PR'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"UNKNOWN","mergeStateStatus":"BLOCKED"}') 'UNKNOWN' 'conflict-classification' 'unknown mergeability'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeStateStatus":"DIRTY"}') 'UNKNOWN' 'conflict-classification' 'DIRTY without a mergeable state'
+    Assert-TlEqual (Get-MergeConflictState 'not json') 'UNKNOWN' 'conflict-classification' 'invalid JSON'
+    $stateProbe = { '{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}' }
+    Assert-TlTrue (-not (Test-PrConflicting -PrNumber '42' -Branch 'b' -StateProbe $stateProbe -PathProbe { @() })) 'conflict-classification' 'a conflict with no local paths is not verified'
+    Assert-TlTrue (Test-PrConflicting -PrNumber '42' -Branch 'b' -StateProbe $stateProbe -PathProbe { @('docs/a.md') }) 'conflict-classification' 'a conflict with a local path is verified'
+    Assert-TlTrue (-not (Test-PrConflicting -PrNumber '42' -Branch '' -StateProbe $stateProbe)) 'conflict-classification' 'the default path probe resolves Get-ConflictingPaths (an empty branch has no paths)'
+    $paths = @(Get-ConflictPathsFromMergeTree @('0123456789abcdef', 'docs/a.md', 'sdk/b.rs') 1)
+    Assert-TlEqual $paths.Count 2 'conflict-classification' 'two conflicted paths'
+    Assert-TlEqual $paths[0] 'docs/a.md' 'conflict-classification' 'first path'
+    Assert-TlEqual $paths[1] 'sdk/b.rs' 'conflict-classification' 'second path'
+    Assert-TlEqual (@(Get-ConflictPathsFromMergeTree @('0123456789abcdef') 0)).Count 0 'conflict-classification' 'a clean merge has no paths'
+    $mixed = @(
+        '0123456789abcdef',
+        'docs/a.md',
+        'Auto-merging docs/a.md',
+        'CONFLICT (content): Merge conflict in docs/a.md',
+        'sdk/b.rs'
+    )
+    $paths = @(Get-ConflictPathsFromMergeTree $mixed 1)
+    Assert-TlEqual $paths.Count 2 'conflict-classification' 'diagnostic messages are filtered from paths'
+    Assert-TlEqual $paths[0] 'docs/a.md' 'conflict-classification' 'first real path after diagnostics'
+    Assert-TlEqual $paths[1] 'sdk/b.rs' 'conflict-classification' 'second real path after diagnostics'
+    Assert-TlEqual (@(Get-ConflictPathsFromMergeTree @('0123', 'CONFLICT (content): Merge conflict in x') 1)).Count 0 'conflict-classification' 'a diagnostic-only conflict has no paths'
+    Assert-TlEqual (@(Get-ConflictPathsFromMergeTree @('0123', 'docs/a.md') 2)).Count 0 'conflict-classification' 'a git error is not a conflict'
+    Assert-TlEqual (Get-ConflictMergeRef 'feat/x' $true) 'origin/feat/x' 'conflict-classification' 'the remote tip is preferred'
+    Assert-TlEqual (Get-ConflictMergeRef 'feat/x' $false) 'feat/x' 'conflict-classification' 'the local branch is the fallback'
+    Assert-TlEqual (Get-ConflictMergeRef '' $true) '' 'conflict-classification' 'no branch has no merge ref'
+    Write-Host 'PASS conflict-classification'
+
+    # --- task-branch-gate --------------------------------------------------
+    Assert-TlTrue ($null -eq (Get-TaskBranchError 'feat/oauth-ca-proxy')) 'task-branch-gate' 'a feat/ branch is deliverable'
+    Assert-TlTrue ($null -eq (Get-TaskBranchError 'fix/queue-runner-hotfix')) 'task-branch-gate' 'a fix/ hotfix branch is deliverable'
+    Assert-TlTrue ($null -ne (Get-TaskBranchError 'test/smoke')) 'task-branch-gate' 'another prefix is refused'
+    Assert-TlTrue ($null -ne (Get-TaskBranchError 'feat')) 'task-branch-gate' 'a bare feat is refused'
+    Assert-TlTrue ($null -ne (Get-TaskBranchError 'feat/')) 'task-branch-gate' 'a prefix with no slug is refused'
+    Assert-TlTrue ($null -ne (Get-TaskBranchError '')) 'task-branch-gate' 'an empty branch is refused'
+    Write-Host 'PASS task-branch-gate'
+
+    # --- conflict-repair-setting -------------------------------------------
+    $queue = [pscustomobject]@{ tasks = @() }
+    Assert-TlEqual (Get-ConflictRepairAttempts $queue) 1 'conflict-repair-setting' 'default when absent'
+    $queue = [pscustomobject]@{ tasks = @(); conflict_repair_attempts = 2 }
+    Assert-TlEqual (Get-ConflictRepairAttempts $queue) 2 'conflict-repair-setting' 'queue conflict_repair_attempts'
+    $queue = [pscustomobject]@{ tasks = @(); conflict_repair_attempts = 0 }
+    Assert-TlEqual (Get-ConflictRepairAttempts $queue) 0 'conflict-repair-setting' 'an explicit zero disables repair'
+    Write-Host 'PASS conflict-repair-setting'
+
+    # --- architect-repair-budget ------------------------------------------
+    Assert-TlEqual $script:ArchitectRepairLimit 3 'architect-repair-budget' 'the hard cap is three'
+    $normal = [pscustomobject]@{
+        stage = 'implemented'
+        progress = @(
+            [pscustomobject]@{ event = 'claimed'; detail = 'attempt 1' },
+            [pscustomobject]@{ event = 'reviewed'; detail = 'reviewed' },
+            [pscustomobject]@{ event = 'implemented'; detail = 'implemented' }
+        )
+    }
+    Assert-TlEqual (Get-ArchitectRepairCount $normal) 0 'architect-repair-budget' 'no architect-repair events'
+    $conflictRepairs = [pscustomobject]@{
+        stage = 'pr_open'
+        progress = @(
+            [pscustomobject]@{ event = 'pr-conflict'; detail = 'conflict' },
+            [pscustomobject]@{ event = 'pr-repair'; detail = 'repair failed' },
+            [pscustomobject]@{ event = 'conflict_repair'; detail = 'attempt' }
+        )
+    }
+    Assert-TlEqual (Get-ArchitectRepairCount $conflictRepairs) 0 'architect-repair-budget' 'pr-repair and conflict_repair do not count'
+    $repaired = [pscustomobject]@{
+        stage = 'implemented'
+        progress = @(
+            [pscustomobject]@{ event = 'architect-repair'; detail = 'architect repair 1/3: build' },
+            [pscustomobject]@{ event = 'claimed'; detail = 'attempt 1' }
+        )
+    }
+    Assert-TlEqual (Get-ArchitectRepairCount $repaired) 1 'architect-repair-budget' 'one architect-repair event is counted'
+    Assert-TlTrue (Test-PendingArchitectRepair $repaired) 'architect-repair-budget' 'a claimed repair task is pending repair'
+    Assert-TlEqual (Get-ArchitectBriefKind $repaired) 'repair' 'architect-repair-budget' 'the repair brief is selected'
+    Assert-TlTrue (-not (Test-PendingArchitectRepair ([pscustomobject]@{ stage = 'implemented' }))) 'architect-repair-budget' 'no progress is not a repair'
+    $reviewedRepair = [pscustomobject]@{
+        stage = 'implemented'
+        progress = @(
+            [pscustomobject]@{ event = 'architect-repair'; detail = 'architect repair 1/3: build' },
+            [pscustomobject]@{ event = 'reviewed'; detail = 'reviewed' }
+        )
+    }
+    Assert-TlTrue (-not (Test-PendingArchitectRepair $reviewedRepair)) 'architect-repair-budget' 'a later reviewed event ends the repair'
+    $normalAfter = [pscustomobject]@{
+        stage = 'implemented'
+        progress = @(
+            [pscustomobject]@{ event = 'implemented'; detail = 'implemented' },
+            [pscustomobject]@{ event = 'claimed'; detail = 'attempt 1' }
+        )
+    }
+    Assert-TlTrue (-not (Test-PendingArchitectRepair $normalAfter)) 'architect-repair-budget' 'a normal implemented task is not a repair'
+    Assert-TlEqual (Get-ArchitectBriefKind $normalAfter) 'normal' 'architect-repair-budget' 'the normal brief is selected'
+    $nonDelivery = [pscustomobject]@{ stage = 'fixture'; progress = @() }
+    Assert-TlTrue ((Get-ArchitectRepairRefusal $nonDelivery ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) -like 'not a delivery-stage*') 'architect-repair-budget' 'a non-delivery stage is refused'
+    $exhausted = [pscustomobject]@{
+        stage = 'pr_open'
+        last_error = 'build failed'
+        progress = @(
+            [pscustomobject]@{ event = 'architect-repair'; detail = 'architect repair 1/3: a'; fingerprint = 'fp-a' },
+            [pscustomobject]@{ event = 'architect-repair'; detail = 'architect repair 2/3: b'; fingerprint = 'fp-b' },
+            [pscustomobject]@{ event = 'architect-repair'; detail = 'architect repair 3/3: c'; fingerprint = 'fp-c' }
+        )
+    }
+    Assert-TlTrue ((Get-ArchitectRepairRefusal $exhausted ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) -like 'architect repair budget spent*') 'architect-repair-budget' 'a spent budget is refused'
+    $allowed = [pscustomobject]@{
+        stage = 'pr_open'; last_error = 'build failed'
+        progress = @([pscustomobject]@{ event = 'checks-failed'; detail = 'build'; fingerprint = 'fp-x'; tip = 't'; kind = 'deterministic' })
+    }
+    Assert-TlEqual (Get-ArchitectRepairRefusal $allowed ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) '' 'architect-repair-budget' 'a delivery-stage block with budget is allowed'
+    $sameFingerprint = [pscustomobject]@{
+        stage = 'pr_open'; last_error = 'build failed'; failure_signature = 'fp-a'
+        progress = @([pscustomobject]@{ event = 'architect-repair'; detail = 'architect repair 1/3: a'; fingerprint = 'fp-a' })
+    }
+    Assert-TlTrue ((Get-ArchitectRepairRefusal $sameFingerprint ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) -like 'this failure signature was already repaired*') 'architect-repair-budget' 'the same failure signature is refused'
+    $newFingerprint = [pscustomobject]@{
+        stage = 'pr_open'; last_error = 'build failed'; failure_signature = 'fp-b'
+        progress = @([pscustomobject]@{ event = 'architect-repair'; detail = 'architect repair 1/3: a'; fingerprint = 'fp-a' })
+    }
+    Assert-TlEqual (Get-ArchitectRepairRefusal $newFingerprint ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) '' 'architect-repair-budget' 'a distinct failure signature gets a repair'
+    $negated = [pscustomobject]@{ stage = 'pr_open'; last_error = 'build failed'; failure_signature = 'fp-negated'; progress = @() }
+    Assert-TlEqual (Get-ArchitectRepairRefusal $negated ([pscustomobject]@{ Reason = 'this is CI wiring, not a spec/baseline/protocol conflict'; Evidence = 'Build FAILURE'; Substantive = $false })) '' 'architect-repair-budget' 'a negated marker is not substantive'
+    $conflictSignal = [pscustomobject]@{
+        stage = 'pr_open'; progress = @([pscustomobject]@{ event = 'pr-conflict'; detail = 'PR #1 conflicts in sdk/x.rs' })
+    }
+    Assert-TlEqual (Get-ArchitectRepairRefusal $conflictSignal ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) '' 'architect-repair-budget' 'a recorded pr-conflict event is a failure signal'
+    $noSignal = [pscustomobject]@{ stage = 'pr_open'; last_error = 'build failed'; progress = @() }
+    Assert-TlTrue ((Get-ArchitectRepairRefusal $noSignal ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) -like 'no machine-checkable failure signal*') 'architect-repair-budget' 'a healthy tree with no recorded failure is refused'
+    Assert-TlTrue (-not (Test-SubstantiveMarker 'this is not a protocol conflict' 'protocol conflict')) 'architect-repair-budget' 'a negated marker does not match'
+    Assert-TlTrue (Test-SubstantiveMarker 'this is a protocol conflict' 'protocol conflict') 'architect-repair-budget' 'an asserted marker matches'
+    Assert-TlTrue (-not (Test-SubstantiveMarker 'this cannot be a protocol conflict' 'protocol conflict')) 'architect-repair-budget' 'a cannot clause does not match a marker'
+    Assert-TlTrue (-not (Test-SubstantiveMarker "it doesn't touch the protocol conflict" 'protocol conflict')) 'architect-repair-budget' 'a doesn''t clause does not match a marker'
+    $nullSubstantive = [pscustomobject]@{ stage = 'pr_open'; last_error = 'build failed'; progress = @() }
+    $nullVerdict = [pscustomobject]@{ Action = 'repair'; Reason = 'spec conflict in the wire protocol'; Evidence = ''; Substantive = $null }
+    Assert-TlTrue ((Get-ArchitectRepairRefusal $nullSubstantive $nullVerdict) -like 'substantive*') 'architect-repair-budget' 'a null substantive flag still applies marker matching'
+    $parsedRepair = ConvertFrom-TriageVerdict '{"action":"repair","reason":"spec conflict in the wire protocol","evidence":""}'
+    Assert-TlTrue ((Get-ArchitectRepairRefusal $nullSubstantive $parsedRepair) -like 'substantive*') 'architect-repair-budget' 'a parser verdict without a substantive flag still applies marker matching'
+    Assert-TlEqual (Get-NormalizedFailureLine "`e[32m2026-12-13T06:31:36.147Z FAIL x in D:\a\b\c.txt 12ms") 'FAIL x in <path>' 'architect-repair-budget' 'a failure line is normalized for fingerprinting'
+    Assert-TlEqual (Get-NormalizedFailureLine 'FAIL src/x.rs:42:7') 'FAIL src/x.rs' 'architect-repair-budget' 'a file line and column are not part of the fingerprint'
+    $staleFailure = [pscustomobject]@{ failure_signature = 'fp'; failure_tip = 'tip'; failure_kind = 'deterministic' }
+    Clear-FailureFields $staleFailure
+    Assert-TlTrue (-not $staleFailure.PSObject.Properties['failure_signature']) 'architect-repair-budget' 'a success clears the stale failure signature'
+    Write-Host 'PASS architect-repair-budget'
+
+    # --- combined-replay-fix ------------------------------------------------
+    $knownTask = [pscustomobject]@{ stage = 'pr_open'; failure_signature = 'fp-x'; failure_kind = 'deterministic'; progress = @() }
+    $known = Get-KnownReplayFailure $knownTask 'FAIL SQLGetData(unicode_wchar): expected "hi😀", got "hi??"'
+    Assert-TlTrue $known.Available 'combined-replay-fix' 'a deterministic failure with an excerpt is fixable in the replay'
+    $noFp = [pscustomobject]@{ stage = 'pr_open'; progress = @() }
+    Assert-TlTrue (-not (Get-KnownReplayFailure $noFp 'FAIL x').Available) 'combined-replay-fix' 'no fingerprint is not fixable in the replay'
+    Assert-TlTrue (-not (Get-KnownReplayFailure $knownTask 'FAIL query-baselines.json').Available) 'combined-replay-fix' 'a substantive failure is not auto-fixed'
+    Assert-TlTrue (-not (Get-KnownReplayFailure $knownTask '').Available) 'combined-replay-fix' 'an absent excerpt is not auto-fixed'
+    $fixTask = [pscustomobject]@{ id = 'cr'; status = 'blocked'; stage = 'pr_open'; branch = 'feat/x' }
+    Assert-TlEqual (Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) '' 'combined-replay-fix' 'one fix commit on the replay is allowed'
+    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'samesha' 'samesha' 'x' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) -like '*no fix commit*') 'combined-replay-fix' 'a replay without a fix is refused'
+    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'Harness: mirror' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) -like '*reviewed commit*') 'combined-replay-fix' 'amending a reviewed commit is refused'
+    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'fix: other' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) -like '*exactly one fix commit*') 'combined-replay-fix' 'multiple fix commits are refused'
+    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('other') @('sdk/a.rs') $true $true $true $true) -like '*missing*') 'combined-replay-fix' 'a replay that drops a reviewed subject is refused'
+    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('scripts/x.ps1') $true $true $true $true) -like '*outside the task touches*') 'combined-replay-fix' 'an undeclared scripts/ path is refused'
+    Write-Host 'PASS combined-replay-fix'
+
+    # --- triage-fix-gate ---------------------------------------------------
+    $fixTask = [pscustomobject]@{ id = 'fix1'; branch = 'feat/x'; stage = 'pr_open' }
+    $fixVerdict = [pscustomobject]@{ Action = 'fix'; Commit = 'abc1234'; Gate = 'gate.ps1 pass'; Reason = 'r'; Evidence = 'e' }
+    Assert-TlEqual (Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true) '' 'triage-fix-gate' 'a verified clean fix is allowed'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('scripts/queue-runner.ps1') $true $true) -like 'fix touches a scripts/ path outside the task touches*') 'triage-fix-gate' 'an undeclared scripts/ fix is refused'
+    $toolingFix = [pscustomobject]@{ id = 'fix2'; branch = 'fix/x'; stage = 'pr_open'; touches = @('scripts/test-dm.ps1') }
+    Assert-TlEqual (Get-TriageFixRefusal $toolingFix $fixVerdict 'old' 'abc1234' @('scripts/test-dm.ps1') $true $true) '' 'triage-fix-gate' 'a scripts/ path declared in touches is allowed'
+    $fixtureFix = [pscustomobject]@{ id = 'fix0'; branch = 'feat/x'; stage = 'fixture' }
+    Assert-TlTrue ((Get-TriageFixRefusal $fixtureFix $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true) -like 'not a delivery-stage*') 'triage-fix-gate' 'a fixture-stage fix is refused'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'old' @('sdk/a.rs') $true $true) -like '*nothing changed*') 'triage-fix-gate' 'an unchanged tip is refused'
+    $noGate = [pscustomobject]@{ Action = 'fix'; Commit = 'abc1234'; Gate = ''; Reason = 'r'; Evidence = 'e' }
+    Assert-TlEqual (Get-TriageFixRefusal $fixTask $noGate 'old' 'abc1234' @('sdk/a.rs') $true $true) '' 'triage-fix-gate' 'the gate is verified by the runner, not the child'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask ([pscustomobject]@{ Action = 'fix'; Commit = ''; Gate = 'pass' }) 'old' 'abc1234' @('sdk/a.rs') $true $true) -like 'fix verdict has no commit*') 'triage-fix-gate' 'a missing commit is refused'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $false $true) -like '*not clean*') 'triage-fix-gate' 'a dirty tree is refused'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true $false $true) -like '*does not descend*') 'triage-fix-gate' 'a rewritten history is refused'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true $true $false) -like '*not on the task branch*') 'triage-fix-gate' 'a commit on another branch is refused'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('.github/workflows/ci.yml') $true $true) -like 'fix touches a forbidden path*return repair*') 'triage-fix-gate' 'a ci.yml fix is refused and points to repair'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('.github/workflows/codeql.yml') $true $true) -like 'fix touches a forbidden path*return repair*') 'triage-fix-gate' 'another workflow fix is refused and points to repair'
+    Write-Host 'PASS triage-fix-gate'
+
+    # --- identical-delivery-guard ------------------------------------------
+    $identical = [pscustomobject]@{
+        stage = 'pr_open'; branch = 'feat/x'
+        progress = @(
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'a'; fingerprint = 'fp'; tip = 'tip1'; kind = 'deterministic' },
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'b'; fingerprint = 'fp'; tip = 'tip1'; kind = 'deterministic' }
+        )
+    }
+    Assert-TlTrue (Get-IdenticalDeliveryBlock $identical 'tip1') 'identical-delivery-guard' 'two identical failures on the same tip block'
+    Assert-TlTrue (-not (Get-IdenticalDeliveryBlock $identical 'tip2')) 'identical-delivery-guard' 'a changed tip is allowed'
+    $oneFailure = [pscustomobject]@{
+        stage = 'pr_open'; branch = 'feat/x'
+        progress = @([pscustomobject]@{ event = 'checks-failed'; detail = 'a'; fingerprint = 'fp'; tip = 'tip1'; kind = 'deterministic' })
+    }
+    Assert-TlTrue (-not (Get-IdenticalDeliveryBlock $oneFailure 'tip1')) 'identical-delivery-guard' 'one failure is allowed one retry'
+    $different = [pscustomobject]@{
+        stage = 'pr_open'; branch = 'feat/x'
+        progress = @(
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'a'; fingerprint = 'fp1'; tip = 'tip1'; kind = 'deterministic' },
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'b'; fingerprint = 'fp2'; tip = 'tip1'; kind = 'deterministic' }
+        )
+    }
+    Assert-TlTrue (-not (Get-IdenticalDeliveryBlock $different 'tip1')) 'identical-delivery-guard' 'different fingerprints are allowed'
+    $checkWait = [pscustomobject]@{
+        stage = 'pr_open'; branch = 'feat/x'
+        progress = @(
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'a'; fingerprint = 'fp'; tip = 'tip1'; kind = 'check-wait' },
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'b'; fingerprint = 'fp'; tip = 'tip1'; kind = 'check-wait' }
+        )
+    }
+    Assert-TlTrue (-not (Get-IdenticalDeliveryBlock $checkWait 'tip1')) 'identical-delivery-guard' 'a pending check is not blocked'
+    $afterToolingFix = [pscustomobject]@{
+        stage = 'pr_open'; branch = 'feat/x'
+        progress = @(
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'a'; fingerprint = 'fp'; tip = 'tip1'; kind = 'deterministic' },
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'b'; fingerprint = 'fp'; tip = 'tip1'; kind = 'deterministic' },
+            [pscustomobject]@{ event = 'tooling-fix-merged'; detail = 'tooling fix merged' }
+        )
+    }
+    Assert-TlTrue (-not (Get-IdenticalDeliveryBlock $afterToolingFix 'tip1')) 'identical-delivery-guard' 'failures before a tooling fix merge do not block the retry'
+    $afterReload = [pscustomobject]@{
+        stage = 'pr_open'; branch = 'feat/x'
+        progress = @(
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'a'; fingerprint = 'fp'; tip = 'tip1'; kind = 'deterministic' },
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'b'; fingerprint = 'fp'; tip = 'tip1'; kind = 'deterministic' },
+            [pscustomobject]@{ event = 'runner-reloaded'; detail = 'runner reloaded' }
+        )
+    }
+    Assert-TlTrue (-not (Get-IdenticalDeliveryBlock $afterReload 'tip1')) 'identical-delivery-guard' 'failures before a runner reload do not block the retry'
+    $newFailures = [pscustomobject]@{
+        stage = 'pr_open'; branch = 'feat/x'
+        progress = @(
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'a'; fingerprint = 'fp'; tip = 'tip1'; kind = 'deterministic' },
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'b'; fingerprint = 'fp'; tip = 'tip1'; kind = 'deterministic' },
+            [pscustomobject]@{ event = 'tooling-fix-merged'; detail = 'tooling fix merged' },
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'c'; fingerprint = 'fp'; tip = 'tip1'; kind = 'deterministic' },
+            [pscustomobject]@{ event = 'checks-failed'; detail = 'd'; fingerprint = 'fp'; tip = 'tip1'; kind = 'deterministic' }
+        )
+    }
+    Assert-TlTrue (Get-IdenticalDeliveryBlock $newFailures 'tip1') 'identical-delivery-guard' 'two identical failures after the fix still block'
+    Write-Host 'PASS identical-delivery-guard'
+
+    # --- runner-script-reload ----------------------------------------------
+    Assert-TlTrue (Test-RunnerScriptChanged @('scripts/queue-runner.ps1')) 'runner-script-reload' 'the runner script path triggers a reload'
+    Assert-TlTrue (Test-RunnerScriptChanged @('docs/x.md', 'scripts/queue-runner.ps1')) 'runner-script-reload' 'the runner script is found in a mixed change list'
+    Assert-TlTrue (Test-RunnerScriptChanged @('scripts\queue-runner.ps1')) 'runner-script-reload' 'a backslash path is normalized'
+    Assert-TlTrue (-not (Test-RunnerScriptChanged @('scripts/test-dm.ps1'))) 'runner-script-reload' 'another scripts file does not reload the runner'
+    Assert-TlTrue (-not (Test-RunnerScriptChanged @())) 'runner-script-reload' 'an empty change list does not reload'
+    Assert-TlTrue (Test-RunnerScriptChanged @('scripts/queue-runner/delivery.ps1')) 'runner-script-reload' 'a submodule path triggers a reload'
+    Assert-TlTrue (Test-RunnerScriptChanged @('scripts\queue-runner\delivery.ps1')) 'runner-script-reload' 'a backslash submodule path is normalized'
+    Assert-TlTrue (Test-RunnerScriptChanged @('docs/x.md', 'scripts/queue-runner/delivery.ps1')) 'runner-script-reload' 'a submodule is found in a mixed change list'
+    Assert-TlTrue (-not (Test-RunnerScriptChanged @('scripts/queue-runner/readme.txt'))) 'runner-script-reload' 'a non-ps1 file under queue-runner does not reload'
+    Assert-TlTrue (-not (Test-RunnerScriptChanged @('scripts/queue-runner-other/x.ps1'))) 'runner-script-reload' 'a sibling directory does not reload'
+    Assert-TlTrue (-not (Test-RunnerScriptChanged @('scripts/other.ps1'))) 'runner-script-reload' 'another scripts file does not reload'
+    Write-Host 'PASS runner-script-reload'
+
+    # --- runner-script-hash ------------------------------------------------
+    $hash = Get-RunnerScriptHash
+    Assert-TlTrue ($hash -match '^[0-9A-Fa-f]{64}$') 'runner-script-hash' 'the runner hash is 64 hex characters'
+    $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-runner-hash-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $tempScripts = Join-Path $tempRoot 'scripts'
+        $tempSub = Join-Path $tempScripts 'queue-runner'
+        New-Item -ItemType Directory -Path $tempSub -Force | Out-Null
+        Copy-Item -LiteralPath $script:RunnerScriptPath -Destination (Join-Path $tempScripts 'queue-runner.ps1')
+        foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $script:ScriptRoot 'queue-runner') -Filter '*.ps1' -File)) {
+            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $tempSub $file.Name)
+        }
+        $tempEntry = Join-Path $tempScripts 'queue-runner.ps1'
+        $baseHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
+        Assert-TlTrue ($baseHash -match '^[0-9A-Fa-f]{64}$') 'runner-script-hash' 'the temp copy hash is 64 hex characters'
+        $delivery = Join-Path $tempSub 'delivery.ps1'
+        Add-Content -LiteralPath $delivery -Value '# changed'
+        $modifiedHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
+        Assert-TlTrue ($modifiedHash -ne $baseHash) 'runner-script-hash' 'modifying a submodule changes the hash'
+        $added = Join-Path $tempSub 'extra.ps1'
+        Set-Content -LiteralPath $added -Value 'function Test-Extra { }'
+        $addedHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
+        Assert-TlTrue ($addedHash -ne $modifiedHash) 'runner-script-hash' 'adding a submodule changes the hash'
+        Remove-Item -LiteralPath $added -Force
+        $removedHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
+        Assert-TlTrue ($removedHash -ne $addedHash) 'runner-script-hash' 'removing a submodule changes the hash'
+        Assert-TlEqual $removedHash $modifiedHash 'runner-script-hash' 'removing the added submodule restores the modified hash'
+    } finally {
+        if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Write-Host 'PASS runner-script-hash'
+
+    # --- sensitive-deliverable ---------------------------------------------
+    Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @('.claude/rules/') })) -like 'deliverable under .claude/*') 'sensitive-deliverable' 'a .claude touch is refused'
+    Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @('.claude-foo/') })) '' 'sensitive-deliverable' 'a .claude-foo path is allowed'
+    Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); goal = 'write a rule at .claude/rules/x.md' })) -like 'the task text asks*') 'sensitive-deliverable' 'a .claude goal is refused'
+    Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); goal = 'draft a rule in .claude/rules/x.md' })) -like 'the task text asks*') 'sensitive-deliverable' 'a draft verb is refused'
+    Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); goal = 'do not write under .claude/' })) '' 'sensitive-deliverable' 'a negated .claude instruction is allowed'
+    Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); notes = 'The lane cannot edit `.claude/rules/wire-protocol.md`, which lists the Value variants and the family rule.' })) '' 'sensitive-deliverable' 'a cannot clause is not a deliverable request'
+    Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); notes = "The lane can't edit .claude/rules/wire-protocol.md." })) '' 'sensitive-deliverable' 'a can''t clause is not a deliverable request'
+    Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); notes = 'The lane is unable to edit .claude/rules/wire-protocol.md.' })) '' 'sensitive-deliverable' 'an unable to clause is not a deliverable request'
+    Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); notes = 'Edit .claude/rules/wire-protocol.md to add the variant.' })) -like 'the task text asks*') 'sensitive-deliverable' 'a genuine .claude request is still refused'
+    Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @('sdk/.claude/rules/x.md') })) -like 'deliverable under .claude/*') 'sensitive-deliverable' 'a nested .claude path is refused'
+    Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @('./.claude/rules/') })) -like 'deliverable under .claude/*') 'sensitive-deliverable' 'a dot-slash .claude path is refused'
+    Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); goal = 'Address the .claude/ rules prompt' })) '' 'sensitive-deliverable' 'a verb substring is not a write instruction'
+    Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @('sdk/src/lib.rs') })) '' 'sensitive-deliverable' 'a normal path is allowed'
+    Write-Host 'PASS sensitive-deliverable'
+
+    # --- credential-and-stderr-hygiene -------------------------------------
+    $scrubbed = Remove-CredentialText 'https://x/?key=sk-or-v1-abcdef1234567890&foo=1 Authorization: Bearer abc.def'
+    Assert-TlTrue ($scrubbed -notmatch 'sk-or-v1-abcdef1234567890') 'credential-hygiene' 'the key is removed'
+    Assert-TlTrue ($scrubbed -match '<redacted') 'credential-hygiene' 'a redaction placeholder is present'
+    Assert-TlEqual (Remove-CredentialText 'task-runner') 'task-runner' 'credential-hygiene' 'an ordinary sk- word is not redacted'
+    $connectionSecret = Remove-CredentialText 'Password=hunter2; sig=abc123; https://user:pass@host/x'
+    Assert-TlTrue ($connectionSecret -notmatch 'hunter2') 'credential-hygiene' 'a connection password is removed'
+    Assert-TlTrue ($connectionSecret -notmatch 'abc123') 'credential-hygiene' 'a SAS signature is removed'
+    Assert-TlTrue ($connectionSecret -notmatch 'user:pass') 'credential-hygiene' 'URL userinfo is removed'
+    Assert-TlEqual (Get-MeaningfulError "[claude-code:unrecognized_model] x`nreal error") 'real error' 'credential-hygiene' 'the model banner is not the failure'
+    Write-Host 'PASS credential-hygiene'
+
+    # --- replay-subject-gate -----------------------------------------------
+    $missing = @(Get-MissingReplaySubjects -Reviewed @('feat: one', 'fix: two') -Replayed @('feat: one', 'fix: two', 'other'))
+    Assert-TlEqual $missing.Count 0 'replay-subject-gate' 'a replay that keeps every reviewed subject has none missing'
+    $missing = @(Get-MissingReplaySubjects -Reviewed @('feat: one', 'fix: two') -Replayed @('feat: one'))
+    Assert-TlEqual $missing.Count 1 'replay-subject-gate' 'a replay that dropped a reviewed subject reports one missing'
+    Assert-TlEqual $missing[0] 'fix: two' 'replay-subject-gate' 'the missing subject is named'
+    $missing = @(Get-MissingReplaySubjects -Reviewed @('feat: one', 'fix: two') -Replayed @())
+    Assert-TlEqual $missing.Count 2 'replay-subject-gate' 'an empty replayed range loses every reviewed subject'
+    Write-Host 'PASS replay-subject-gate'
+
+    # --- add-task-record ---------------------------------------------------
+    $q = New-NormQueue @(
+        (New-NormTask 'existing' 2 'pending')
+    )
+    $added = Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'audit'; queue = 2 })
+    Assert-TlEqual $added.status 'pending' 'add-task-record' 'a new task defaults to pending'
+    Assert-TlEqual $added.stage 'fixture' 'add-task-record' 'a new task defaults to the fixture stage'
+    Assert-TlEqual $added.attempts 0 'add-task-record' 'a new task starts at zero attempts'
+    Assert-TlEqual $added.pr $null 'add-task-record' 'a new task has no PR'
+    Assert-TlEqual (@($q.tasks).Count) 2 'add-task-record' 'the record is appended'
+    Apply-NormOrder $q | Out-Null
+    Assert-TlEqual (Get-NormOrder $q) 'existing,audit' 'add-task-record' 'the appended task stays last in its lane'
+    $addedHotfix = Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'hotfix'; queue = 2; branch = 'fix/tooling' })
+    Assert-TlEqual $addedHotfix.branch 'fix/tooling' 'add-task-record' 'a fix/ task branch is accepted'
+    $threw = $false
+    try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'bad-branch'; queue = 2; branch = 'test/smoke' }) } catch { $threw = $true }
+    Assert-TlTrue $threw 'add-task-record' 'a branch that is neither feat/ nor fix/ must be refused'
+    $threw = $false
+    try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'existing'; queue = 2 }) } catch { $threw = $true }
+    Assert-TlTrue $threw 'add-task-record' 'a duplicate id must be refused'
+    $threw = $false
+    try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'bad'; queue = 2; status = 'claimed' }) } catch { $threw = $true }
+    Assert-TlTrue $threw 'add-task-record' 'a non-pending status must be refused'
+    $threw = $false
+    try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'bad-lane'; queue = 3 }) } catch { $threw = $true }
+    Assert-TlTrue $threw 'add-task-record' 'an invalid lane must be refused'
+    $threw = $false
+    try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'fix/slash'; queue = 2 }) } catch { $threw = $true }
+    Assert-TlTrue $threw 'add-task-record' 'a slash in the task id must be refused'
+    Write-Host 'PASS add-task-record'
+
+    # --- task-log-path -----------------------------------------------------
+    Assert-TlEqual (Get-SafeTaskLogId 'fix/local-dm-provisioning') 'fix-local-dm-provisioning' 'task-log-path' 'a slash id is sanitized for the log name'
+    Assert-TlEqual (Get-SafeTaskLogId '0-query-fixture-cases') '0-query-fixture-cases' 'task-log-path' 'a normal id is unchanged for the log name'
+    $savedQueuePath = $script:QueuePath
+    $savedLogPath = $script:LogPath
+    $logDir = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-log-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    try {
+        $script:QueuePath = Join-Path $logDir 'tasks.json'
+        $script:LogPath = ''
+        Start-TaskLog 'fix/slash' 1
+        Assert-TlTrue (Test-Path -LiteralPath $script:LogPath) 'task-log-path' 'a slash id writes a log file instead of throwing'
+        Assert-TlTrue ((Split-Path -Leaf $script:LogPath) -like 'fix-slash-attempt1-*') 'task-log-path' 'the log file uses the sanitized id'
+    } finally {
+        $script:QueuePath = $savedQueuePath
+        $script:LogPath = $savedLogPath
+        Remove-Item -LiteralPath $logDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS task-log-path'
+
+    # --- log-format ---------------------------------------------------------
+    $expectedLog = "14:02:32 " + 'architect'.PadRight(9) + ": start - start"
+    Assert-TlEqual (Format-LogLine 'architect' 'start' 'start' '14:02:32') $expectedLog 'log-format' 'the log4j line shape is stable'
+    $fields = Get-EventLogFields 'tester-start' $null
+    Assert-TlEqual $fields.Actor 'tester' 'log-format' 'tester-start is a tester event'
+    Assert-TlEqual $fields.Stage 'start' 'log-format' 'tester-start is the start status'
+    $fields = Get-EventLogFields 'pr-submitted' $null
+    Assert-TlEqual $fields.Actor 'architect' 'log-format' 'pr-submitted is an architect event'
+    Assert-TlEqual $fields.Stage 'pr' 'log-format' 'pr-submitted is the pr status'
+    $fields = Get-EventLogFields 'merged' $null
+    Assert-TlEqual $fields.Stage 'merged' 'log-format' 'merged is the merged status'
+    $claimedTask = [pscustomobject]@{ stage = 'fixture' }
+    $fields = Get-EventLogFields 'claimed' $claimedTask
+    Assert-TlEqual $fields.Actor 'runner' 'log-format' 'a fixture claim is a runner event'
+    Assert-TlEqual $fields.Stage 'claim' 'log-format' 'a fixture claim is the claim status'
+    $fields = Get-EventLogFields 'claimed' ([pscustomobject]@{ stage = 'pr_open' })
+    Assert-TlEqual $fields.Stage 'start' 'log-format' 'a delivery claim starts delivery'
+    $fields = Get-EventLogFields 'reviewer-done' $null
+    Assert-TlEqual $fields.Actor 'reviewer' 'log-format' 'reviewer-done is a reviewer event'
+    Assert-TlEqual $fields.Stage 'done' 'log-format' 'reviewer-done is the done status'
+    $fields = Get-EventLogFields 'review-fix-start' $null 'task-coder: fix the finding'
+    Assert-TlEqual $fields.Actor 'coder' 'log-format' 'a coder review fix is a coder event'
+    Assert-TlEqual $fields.Stage 'fix' 'log-format' 'a review fix start is the fix status'
+    $fields = Get-EventLogFields 'review-fix-done' $null 'architect: fixed the finding; gate pass'
+    Assert-TlEqual $fields.Actor 'architect' 'log-format' 'an architect review fix is an architect event'
+    Assert-TlEqual $fields.Stage 'done' 'log-format' 'a review fix done is the done status'
+    Write-Host 'PASS log-format'
+
+    # --- architect-block ----------------------------------------------------
+    $blockedTask = [pscustomobject]@{ progress = @([pscustomobject]@{ event = 'architect-blocked'; detail = 'needs a human decision on the reference conflict' }) }
+    Assert-TlEqual (Get-ArchitectBlockReason $blockedTask) 'needs a human decision on the reference conflict' 'architect-block' 'a trailing architect-blocked event carries the question'
+    $normalTask = [pscustomobject]@{ progress = @([pscustomobject]@{ event = 'reviewed'; detail = 'reviewed' }) }
+    Assert-TlEqual (Get-ArchitectBlockReason $normalTask) '' 'architect-block' 'a normal trailing event is not a block'
+    Assert-TlEqual (Format-ArchitectBlockReason 'needs human input: sign off the ADR') 'architect needs human input: sign off the ADR' 'architect-block' 'an already-prefixed question is not doubled'
+    Assert-TlEqual (Format-ArchitectBlockReason 'sign off the ADR') 'architect needs human input: sign off the ADR' 'architect-block' 'a bare question gets the prefix once'
+    Write-Host 'PASS architect-block'
+
+    # --- display-state ------------------------------------------------------
+    $bt = [pscustomobject]@{ status = 'blocked'; last_error = 'checks failed for PR #1'; progress = @([pscustomobject]@{ event = 'checks-failed'; detail = 'x' }) }
+    Assert-TlEqual (Get-TaskDisplayState $bt) 'blocked (triaging)' 'display-state' 'a blocked task awaiting triage is triaging'
+    Assert-TlEqual (Get-TaskStatusColor $bt) 'Yellow' 'display-state' 'triaging is yellow'
+    $bt.last_error = 'triage escalate: needs an operator security decision'
+    Assert-TlEqual (Get-TaskDisplayState $bt) 'blocked (operator)' 'display-state' 'an escalated task is operator-blocked'
+    Assert-TlEqual (Get-TaskStatusColor $bt) 'Red' 'display-state' 'operator block is red'
+    $btTriage = [pscustomobject]@{ status = 'blocked'; last_error = 'checks failed'; progress = @([pscustomobject]@{ event = 'triage'; detail = 'triage escalate: x' }) }
+    Assert-TlEqual (Get-TaskDisplayState $btTriage) 'blocked (operator)' 'display-state' 'a trailing escalated triage event is operator-blocked'
+    $btOperator = [pscustomobject]@{ status = 'blocked'; last_error = 'operator block: x'; progress = @() }
+    Assert-TlEqual (Get-TaskDisplayState $btOperator) 'blocked (operator)' 'display-state' 'an operator block is operator-blocked'
+    $pending = [pscustomobject]@{ status = 'pending'; last_error = 'checks failed'; progress = @() }
+    Assert-TlEqual (Get-TaskDisplayState $pending) 'pending' 'display-state' 'a pending task keeps its status'
+    Assert-TlEqual (Get-TaskStatusColor $pending) 'Yellow' 'display-state' 'a pending task with an error is yellow'
+    $claimed = [pscustomobject]@{ status = 'claimed'; last_error = $null; progress = @() }
+    Assert-TlEqual (Get-TaskDisplayState $claimed) 'claimed' 'display-state' 'a claimed task keeps its status'
+    Assert-TlEqual (Get-TaskStatusColor $claimed) 'Green' 'display-state' 'a claimed task is green'
+    Write-Host 'PASS display-state'
+
+    # --- checkpoint-notes --------------------------------------------------
+    $task = [pscustomobject]@{ id = 'note-task'; status = 'claimed'; stage = 'fixture'; notes = $null }
+    Set-TaskCheckpoint -Task $task -Now '2026-12-10T00:00:00.0000000Z' `
+        -Event 'gate-done' -Detail 'gate green' -Stage 'reviewed' `
+        -Notes 'gate green: 88 exports' -SetNotes $true
+    Assert-TlEqual $task.notes 'gate green: 88 exports' 'checkpoint-notes' '-Notes sets the record notes'
+    Assert-TlEqual $task.stage 'reviewed' 'checkpoint-notes' '-Stage is applied in the same call'
+    Assert-TlEqual $task.claimed_at '2026-12-10T00:00:00.0000000Z' 'checkpoint-notes' 'claimed_at is refreshed in the same call'
+    Assert-TlEqual (@($task.progress).Count) 1 'checkpoint-notes' '-Event appends one progress entry'
+    Assert-TlEqual $task.progress[0].event 'gate-done' 'checkpoint-notes' 'the event slug is recorded'
+    Assert-TlEqual $task.progress[0].detail 'gate green' 'checkpoint-notes' 'the detail is recorded'
+    Set-TaskCheckpoint -Task $task -Now '2026-12-10T00:01:00.0000000Z' `
+        -Event 'reviewer-start' -Detail 'spawned reviewer' -SetNotes $false
+    Assert-TlEqual $task.notes 'gate green: 88 exports' 'checkpoint-notes' 'omitting -Notes leaves notes unchanged'
+    Assert-TlEqual $task.stage 'reviewed' 'checkpoint-notes' 'omitting -Stage leaves the stage unchanged'
+    $bare = [pscustomobject]@{ id = 'bare'; status = 'claimed'; stage = 'fixture' }
+    Set-TaskCheckpoint -Task $bare -Now '2026-12-10T00:02:00.0000000Z' -Notes 'created' -SetNotes $true
+    Assert-TlEqual $bare.notes 'created' 'checkpoint-notes' 'a record without notes gains the property'
+    Write-Host 'PASS checkpoint-notes'
+
+    # --- early-pr-submit ---------------------------------------------------
+    $early = [pscustomobject]@{ id = 'early'; status = 'claimed'; stage = 'implemented'; pr = $null; branch = 'feat/early' }
+    Assert-TlTrue (Test-EarlyPrSubmit $early $false) 'early-pr-submit' 'claimed/implemented with no PR qualifies'
+    Assert-TlTrue (-not (Test-EarlyPrSubmit ([pscustomobject]@{ status = 'claimed'; stage = 'reviewed'; pr = $null; branch = 'feat/early' }) $false)) 'early-pr-submit' 'a reviewed stage does not qualify'
+    Assert-TlTrue (-not (Test-EarlyPrSubmit ([pscustomobject]@{ status = 'claimed'; stage = 'implemented'; pr = 'https://github.com/flex-connect/flex-odbc/pull/1'; branch = 'feat/early' }) $false)) 'early-pr-submit' 'an existing PR does not qualify'
+    Assert-TlTrue (-not (Test-EarlyPrSubmit ([pscustomobject]@{ status = 'pending'; stage = 'implemented'; pr = $null; branch = 'feat/early' }) $false)) 'early-pr-submit' 'a pending task does not qualify'
+    Assert-TlTrue (-not (Test-EarlyPrSubmit $early $true)) 'early-pr-submit' 'an already submitted task does not qualify'
+    Write-Host 'PASS early-pr-submit'
+
+    # --- status-block ------------------------------------------------------
+    $blockTask = [pscustomobject]@{
+        id = 'block-me'; status = 'pending'; stage = 'fixture'; attempts = 2
+        claimed_at = '2026-12-10T00:00:00Z'; claimed_by_pid = 4242; last_error = $null
+    }
+    Set-TaskBlocked -Task $blockTask -Reason 'waiting on a spec'
+    Assert-TlEqual $blockTask.status 'blocked' 'status-block' 'a pending task becomes blocked'
+    Assert-TlEqual $blockTask.last_error 'operator block: waiting on a spec' 'status-block' 'the operator block prefix is recorded'
+    Assert-TlEqual $blockTask.claimed_at $null 'status-block' 'the claim timestamp is cleared'
+    Assert-TlEqual $blockTask.claimed_by_pid $null 'status-block' 'the claim pid is cleared'
+    Assert-TlEqual $blockTask.stage 'fixture' 'status-block' 'the stage is unchanged'
+    Assert-TlEqual $blockTask.attempts 2 'status-block' 'the attempt count is unchanged'
+    Assert-TlEqual (@($blockTask.progress).Count) 1 'status-block' 'one progress event is appended'
+    Assert-TlEqual $blockTask.progress[0].event 'blocked' 'status-block' 'the event is blocked'
+    Assert-TlEqual $blockTask.progress[0].detail 'operator: waiting on a spec' 'status-block' 'the detail names the operator reason'
+    Set-TaskBlocked -Task $blockTask -Reason 'still waiting'
+    Assert-TlEqual $blockTask.status 'blocked' 'status-block' 'a blocked task can be re-blocked'
+    Assert-TlEqual $blockTask.last_error 'operator block: still waiting' 'status-block' 're-blocking updates the reason'
+    Assert-TlEqual (@($blockTask.progress).Count) 2 'status-block' 're-blocking appends another event'
+    Write-Host 'PASS status-block'
+
+    # --- status-done -------------------------------------------------------
+    $doneTask = [pscustomobject]@{
+        id = 'done-me'; status = 'blocked'; stage = 'reviewed'; attempts = 2
+        claimed_at = '2026-12-10T00:00:00Z'; claimed_by_pid = 4242
+        last_error = 'operator block: waiting on a spec'
+    }
+    Set-TaskDone -Task $doneTask -Now '2026-12-11T00:02:00.0000000Z'
+    Assert-TlEqual $doneTask.status 'done' 'status-done' 'a blocked task can be marked done'
+    Assert-TlEqual $doneTask.stage 'merged' 'status-done' 'the stage is forced to merged'
+    Assert-TlEqual $doneTask.finished_at '2026-12-11T00:02:00.0000000Z' 'status-done' 'finished_at is the supplied time'
+    Assert-TlEqual $doneTask.last_error $null 'status-done' 'last_error is cleared'
+    Assert-TlEqual $doneTask.claimed_at $null 'status-done' 'the claim timestamp is cleared'
+    Assert-TlEqual $doneTask.claimed_by_pid $null 'status-done' 'the claim pid is cleared'
+    Assert-TlEqual (@($doneTask.progress).Count) 1 'status-done' 'one progress event is appended'
+    Assert-TlEqual $doneTask.progress[0].event 'done' 'status-done' 'the event is done'
+    Assert-TlTrue ([string]$doneTask.progress[0].detail).StartsWith('marked done by operator') 'status-done' 'the detail marks the operator action'
+    Write-Host 'PASS status-done'
+
+    # --- status-refused ----------------------------------------------------
+    function New-StatusTask([string]$Status) {
+        [pscustomobject]@{
+            id = 'refused'; status = $Status; stage = 'fixture'; attempts = 1
+            claimed_at = '2026-12-10T00:00:00Z'; claimed_by_pid = 4242; last_error = 'kept'
+        }
+    }
+    foreach ($case in @(
+            @{ Status = 'done'; Label = 'blocking a done task' },
+            @{ Status = 'claimed'; Label = 'blocking a claimed task' })) {
+        $refused = New-StatusTask $case.Status
+        $threw = $false
+        try { Set-TaskBlocked -Task $refused -Reason 'x' } catch { $threw = $true }
+        Assert-TlTrue $threw 'status-refused' $case.Label
+        Assert-TlEqual $refused.status $case.Status 'status-refused' ('the status is unchanged for ' + $case.Label)
+        Assert-TlEqual $refused.last_error 'kept' 'status-refused' ('last_error is unchanged for ' + $case.Label)
+        Assert-TlTrue (-not $refused.PSObject.Properties['progress']) 'status-refused' ('no progress is appended for ' + $case.Label)
+    }
+    foreach ($case in @(
+            @{ Status = 'done'; Label = 'marking a done task done' },
+            @{ Status = 'claimed'; Label = 'marking a claimed task done' })) {
+        $refused = New-StatusTask $case.Status
+        $threw = $false
+        try { Set-TaskDone -Task $refused -Now '2026-12-11T00:04:00.0000000Z' } catch { $threw = $true }
+        Assert-TlTrue $threw 'status-refused' $case.Label
+        Assert-TlEqual $refused.status $case.Status 'status-refused' ('the status is unchanged for ' + $case.Label)
+        Assert-TlEqual $refused.stage 'fixture' 'status-refused' ('the stage is unchanged for ' + $case.Label)
+        Assert-TlTrue (-not $refused.PSObject.Properties['finished_at']) 'status-refused' ('no finished_at is set for ' + $case.Label)
+    }
+    $emptyReason = New-StatusTask 'pending'
+    $threw = $false
+    try { Set-TaskBlocked -Task $emptyReason -Reason '   ' } catch { $threw = $true }
+    Assert-TlTrue $threw 'status-refused' 'an empty -Reason is refused'
+    Assert-TlEqual $emptyReason.status 'pending' 'status-refused' 'a refused empty reason leaves the status unchanged'
+    Assert-TlEqual $emptyReason.last_error 'kept' 'status-refused' 'a refused empty reason leaves last_error unchanged'
+    Write-Host 'PASS status-refused'
+
+    # --- operator-block-triage ---------------------------------------------
+    $operatorBlocked = [pscustomobject]@{ id = 'op'; status = 'blocked'; last_error = 'operator block: waiting on a spec'; progress = @() }
+    $runnerBlocked = [pscustomobject]@{ id = 'run'; status = 'blocked'; last_error = 'attempts exhausted'; progress = @() }
+    Assert-TlTrue (-not (Test-TaskNeedsTriage $operatorBlocked)) 'operator-block-triage' 'triage skips an operator block'
+    Assert-TlTrue (Test-TaskNeedsTriage $runnerBlocked) 'operator-block-triage' 'triage still handles a runner block'
+    Write-Host 'PASS operator-block-triage'
+
+    # --- delivery-codeql-dismissal ----------------------------------------
+    # Pure classifier only: alerts and file contents are injected, no network.
+    $cqFiles = @{
+        'sdk/src/test_only.rs' = @(
+            'pub fn live() {}',
+            '#[cfg(test)]',
+            'mod tests {',
+            '    fn a() { assert!(true); }',
+            '}',
+            'pub fn after() {}'
+        )
+        'sdk/src/shipped.rs' = @(
+            'pub fn log_thing() { eprintln!("sensitive"); }',
+            '#[cfg(test)]',
+            'mod tests { }'
+        )
+        'sdk/src/braces.rs' = @(
+            'pub fn live() { let x = "{"; }',
+            '#[cfg(test)]',
+            'mod tests {',
+            '    const S: &str = "}";',
+            '    fn a() {}',
+            '}'
+        )
+        'sdk/src/unbalanced.rs' = @(
+            'pub fn live() { }',
+            '}',
+            'pub fn after() {}'
+        )
+    }
+    $cqRead = {
+        param([string]$Path)
+        if ($cqFiles.ContainsKey($Path)) { $cqFiles[$Path] } else { $null }
+    }
+    function New-CqAlert([int]$Number, [string]$Rule, [string]$Path, [int]$Line, [int]$Pr = 7) {
+        [pscustomobject]@{
+            number              = $Number
+            rule                = [pscustomobject]@{ id = $Rule }
+            most_recent_instance = [pscustomobject]@{
+                ref      = "refs/pull/$Pr/merge"
+                location = [pscustomobject]@{ path = $Path; start_line = $Line }
+            }
+        }
+    }
+
+    $alerts = @(
+        (New-CqAlert 1 'rust/cleartext-logging' 'test-harness/tests/replay.rs' 12),
+        (New-CqAlert 2 'rust/cleartext-logging' 'sdk/abi-tests/tests/ffi.rs' 3),
+        (New-CqAlert 3 'rust/cleartext-logging' 'sdk/src/test_only.rs' 4),
+        (New-CqAlert 4 'rust/cleartext-logging' 'sdk/src/braces.rs' 5)
+    )
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 4 'delivery-codeql-dismissal' 'every provably test-only alert is dismissed'
+    Assert-TlEqual @($decision.Refusals).Count 0 'delivery-codeql-dismissal' 'a fully test-only set refuses nothing'
+    Assert-TlEqual (@($decision.Dismiss | ForEach-Object { $_.Number }) -join ',') '1,2,3,4' 'delivery-codeql-dismissal' 'dismissals name each alert'
+
+    $alerts = @(
+        (New-CqAlert 11 'rust/cleartext-logging' 'test-harness/tests/replay.rs' 12),
+        (New-CqAlert 12 'rust/cleartext-logging' 'sdk/src/shipped.rs' 1)
+    )
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' 'one shipped-code location refuses the whole set'
+    Assert-TlEqual @($decision.Refusals).Count 1 'delivery-codeql-dismissal' 'the shipped location is named'
+    Assert-TlTrue ((@($decision.Refusals) -join ' ').Contains('shipped code')) 'delivery-codeql-dismissal' 'the refusal names shipped code'
+
+    $alerts = @((New-CqAlert 21 'rust/path-injection' 'test-harness/tests/replay.rs' 12))
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' 'another rule is refused'
+    Assert-TlTrue ((@($decision.Refusals) -join ' ').Contains('rust/path-injection')) 'delivery-codeql-dismissal' 'the refusal names the rule'
+
+    $alerts = @((New-CqAlert 22 'rust/hard-coded-cryptographic-value' 'sdk/abi-tests/tests/statement.rs' 12))
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 1 'delivery-codeql-dismissal' 'a test-only hard-coded cryptographic value is dismissed'
+
+    Assert-TlEqual (Get-CodeQlAlertLocationClass -Path 'tools/perf/src/lib.rs' -Line 55 -ReadFile $cqRead) 'perf-tool' 'delivery-codeql-dismissal' 'the approved perf-tool path is classified'
+    $alerts = @((New-CqAlert 40 'rust/cleartext-logging' 'tools/perf/src/lib.rs' 55))
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 1 'delivery-codeql-dismissal' 'the approved perf-tool false positive is dismissed'
+    Assert-TlEqual @($decision.Refusals).Count 0 'delivery-codeql-dismissal' 'the approved perf-tool false positive refuses nothing'
+    $alerts = @((New-CqAlert 41 'rust/hard-coded-cryptographic-value' 'tools/perf/src/lib.rs' 55))
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' 'another rule in the perf tool is refused'
+    Assert-TlTrue ((@($decision.Refusals) -join ' ').Contains('not the approved perf-tool')) 'delivery-codeql-dismissal' 'the perf-tool refusal names the rule'
+    $alerts = @((New-CqAlert 42 'rust/cleartext-logging' 'tools/other/src/lib.rs' 55))
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' 'another tools path is not approved'
+
+    foreach ($ambiguous in @(
+            @{ Label = 'line 0'; Alert = (New-CqAlert 31 'rust/cleartext-logging' 'sdk/src/test_only.rs' 0) },
+            @{ Label = 'unreadable file'; Alert = (New-CqAlert 32 'rust/cleartext-logging' 'sdk/src/missing.rs' 1) },
+            @{ Label = 'not inside cfg(test)'; Alert = (New-CqAlert 33 'rust/cleartext-logging' 'sdk/src/shipped.rs' 1) },
+            @{ Label = 'neither test path'; Alert = (New-CqAlert 34 'rust/cleartext-logging' 'tools/sqlserver-baseline/Program.cs' 1) },
+            @{ Label = 'another PR ref'; Alert = (New-CqAlert 35 'rust/cleartext-logging' 'test-harness/tests/replay.rs' 12 99) },
+            @{ Label = 'line past end of file'; Alert = (New-CqAlert 36 'rust/cleartext-logging' 'sdk/src/test_only.rs' 99) },
+            @{ Label = 'untrackable brace state'; Alert = (New-CqAlert 37 'rust/cleartext-logging' 'sdk/src/unbalanced.rs' 3) })) {
+        $decision = Get-CodeQlDismissalDecision -Alerts @($ambiguous.Alert) -PrNumber 7 -ReadFile $cqRead
+        Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' ('an ambiguous location is refused: ' + $ambiguous.Label)
+        Assert-TlEqual @($decision.Refusals).Count 1 'delivery-codeql-dismissal' ('the refusal is recorded: ' + $ambiguous.Label)
+    }
+    $decision = Get-CodeQlDismissalDecision -Alerts @() -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' 'no listed alerts refuses rather than dismisses'
+
+    $codeQl = [pscustomobject]@{ __typename = 'CheckRun'; name = 'CodeQL'; workflowName = ''; status = 'COMPLETED'; conclusion = 'FAILURE' }
+    $check = Get-CodeQlOnlyFailure @($codeQl)
+    Assert-TlTrue ($null -ne $check) 'delivery-codeql-dismissal' 'a single failing code-scanning CodeQL check is recognized'
+    $other = [pscustomobject]@{ __typename = 'CheckRun'; name = 'Build'; workflowName = 'CI'; status = 'COMPLETED'; conclusion = 'FAILURE' }
+    Assert-TlTrue ($null -eq (Get-CodeQlOnlyFailure @($codeQl, $other))) 'delivery-codeql-dismissal' 'more than one failure is not a CodeQL-only failure'
+    $analyze = [pscustomobject]@{ __typename = 'CheckRun'; name = 'Analyze Rust'; workflowName = 'CodeQL'; status = 'COMPLETED'; conclusion = 'FAILURE' }
+    Assert-TlTrue ($null -eq (Get-CodeQlOnlyFailure @($analyze))) 'delivery-codeql-dismissal' 'the CodeQL actions job is not the code-scanning check'
+    Assert-TlEqual (Get-CodeQlAlertDismissUrl 42) 'repos/{owner}/{repo}/code-scanning/alerts/42' 'delivery-codeql-dismissal' 'the dismissal URL keeps the gh placeholders and appends the alert number'
+    Write-Host 'PASS delivery-codeql-dismissal'
+
+    # --- tooling-repair helpers -------------------------------------------
+    Assert-TlTrue (Test-ToolingFixDiff @('scripts/queue-runner.ps1', 'docs/queue-lanes.md')) 'tooling-repair' 'scripts and docs are in scope'
+    Assert-TlTrue (-not (Test-ToolingFixDiff @('sdk/abi-tests/tests/statement.rs'))) 'tooling-repair' 'sdk paths are refused'
+    Assert-TlTrue (-not (Test-ToolingFixDiff @('scripts/queue-runner.ps1', 'proto/driver.proto'))) 'tooling-repair' 'one outside path refuses the set'
+    Assert-TlTrue (-not (Test-ToolingFixDiff @())) 'tooling-repair' 'an unreadable diff is refused'
+
+    Assert-TlEqual (Get-RunnerReloadDecision 'a' 'a' 'main' $false) 'none' 'tooling-repair' 'an unchanged script does not reload'
+    Assert-TlEqual (Get-RunnerReloadDecision 'a' 'b' 'main' $false) 'reload' 'tooling-repair' 'a changed script reloads on clean main'
+    Assert-TlEqual (Get-RunnerReloadDecision 'a' 'b' 'fix/x' $false) 'restart' 'tooling-repair' 'another primary branch needs a restart'
+    Assert-TlEqual (Get-RunnerReloadDecision 'a' 'b' 'main' $true) 'restart' 'tooling-repair' 'a dirty primary needs a restart'
+
+    $fix = New-ToolingFixTask ([pscustomobject]@{ id = 'demo-task'; last_error = 'Error formatting a string near offset 7' }) ([pscustomobject]@{ Reason = 'runner crash'; Evidence = 'scripts/queue-runner.ps1:1863' }) 1
+    Assert-TlEqual $fix.id 'tooling-fix-demo-task-1' 'tooling-repair' 'the fix task id is deterministic'
+    Assert-TlEqual $fix.branch 'fix/tooling-demo-task-1' 'tooling-repair' 'the fix task uses a fix/ branch'
+    Assert-TlEqual $fix.queue 1 'tooling-repair' 'the fix task keeps the lane'
+    Assert-TlEqual $fix.status 'pending' 'tooling-repair' 'the fix task is pending'
+    Assert-TlEqual $fix.stage 'fixture' 'tooling-repair' 'the fix task starts at fixture'
+    Assert-TlTrue ($null -eq (Get-TaskBranchError $fix.branch)) 'tooling-repair' 'the fix branch passes the branch gate'
+    Assert-TlTrue ([string]$fix.goal -like '*Error formatting a string near offset 7*') 'tooling-repair' 'the goal carries the error'
+    Assert-TlTrue ([string]$fix.goal -like '*CodeQL dismissal policy*') 'tooling-repair' 'the goal forbids policy changes'
+    Write-Host 'PASS tooling-repair-helpers'
+
+    # --- normal-mode-denylist ----------------------------------------------
+    # The normal task-architect launch carries a base denylist so the runner
+    # remains the sole pusher, PR owner, branch rewriter, and runner invoker.
+    # Assert both Bash and PowerShell spellings so dropping one fails the suite.
+    $baseDenied = @(Get-BaseDeniedTools)
+    Assert-TlTrue ($baseDenied -contains 'Bash(git push:*)') 'normal-mode-denylist' 'the architect cannot push (Bash)'
+    Assert-TlTrue ($baseDenied -contains 'PowerShell(git push:*)') 'normal-mode-denylist' 'the architect cannot push (PowerShell)'
+    Assert-TlTrue ($baseDenied -contains 'Bash(gh pr create:*)') 'normal-mode-denylist' 'the architect cannot open a PR (Bash)'
+    Assert-TlTrue ($baseDenied -contains 'PowerShell(gh pr create:*)') 'normal-mode-denylist' 'the architect cannot open a PR (PowerShell)'
+    Assert-TlTrue ($baseDenied -contains 'Bash(gh pr merge:*)') 'normal-mode-denylist' 'the architect cannot merge a PR (Bash)'
+    Assert-TlTrue ($baseDenied -contains 'PowerShell(gh pr merge:*)') 'normal-mode-denylist' 'the architect cannot merge a PR (PowerShell)'
+    Assert-TlTrue ($baseDenied -contains 'Bash(gh pr comment:*)') 'normal-mode-denylist' 'the architect cannot comment on a PR (Bash)'
+    Assert-TlTrue ($baseDenied -contains 'PowerShell(gh pr comment:*)') 'normal-mode-denylist' 'the architect cannot comment on a PR (PowerShell)'
+    Assert-TlTrue ($baseDenied -contains 'Bash(gh pr ready:*)') 'normal-mode-denylist' 'the architect cannot mark a PR ready (Bash)'
+    Assert-TlTrue ($baseDenied -contains 'PowerShell(gh pr ready:*)') 'normal-mode-denylist' 'the architect cannot mark a PR ready (PowerShell)'
+    Assert-TlTrue ($baseDenied -contains 'Bash(git reset:*)') 'normal-mode-denylist' 'the architect cannot reset the branch (Bash)'
+    Assert-TlTrue ($baseDenied -contains 'PowerShell(git reset:*)') 'normal-mode-denylist' 'the architect cannot reset the branch (PowerShell)'
+    Assert-TlTrue ($baseDenied -contains 'Bash(git checkout -B:*)') 'normal-mode-denylist' 'the architect cannot recreate the branch (Bash)'
+    Assert-TlTrue ($baseDenied -contains 'PowerShell(git checkout -B:*)') 'normal-mode-denylist' 'the architect cannot recreate the branch (PowerShell)'
+    Assert-TlTrue ($baseDenied -contains 'Bash(git branch -f:*)') 'normal-mode-denylist' 'the architect cannot force the branch (Bash)'
+    Assert-TlTrue ($baseDenied -contains 'PowerShell(git branch -f:*)') 'normal-mode-denylist' 'the architect cannot force the branch (PowerShell)'
+    Assert-TlTrue ($baseDenied -contains 'Bash(git worktree:*)') 'normal-mode-denylist' 'the architect cannot manage worktrees (Bash)'
+    Assert-TlTrue ($baseDenied -contains 'PowerShell(git worktree:*)') 'normal-mode-denylist' 'the architect cannot manage worktrees (PowerShell)'
+    Assert-TlTrue ($baseDenied -contains 'Bash(*queue-runner.ps1*)') 'normal-mode-denylist' 'the architect cannot run the runner (Bash)'
+    Assert-TlTrue ($baseDenied -contains 'PowerShell(*queue-runner.ps1*)') 'normal-mode-denylist' 'the architect cannot run the runner (PowerShell)'
+    Assert-TlTrue (-not ($baseDenied -match 'queue-control\.ps1')) 'normal-mode-denylist' 'queue-control stays available for checkpoints'
+    Write-Host 'PASS normal-mode-denylist'
+
+    # --- delivery-followup-repair ------------------------------------------
+    # A follow-up repair runs the mechanical check wait first: it owns
+    # CodeQL-only dismissal and the stale-base refresh, then routes the task to
+    # the architect repair brief when the failure survives. Only blocked and
+    # escalate stop delivery before the wait. The route itself is exercised by
+    # followup-repair-route below.
+    Assert-TlEqual (Get-PrFollowUpDeliveryStop 'repair') '' 'delivery-followup-repair' 'repair proceeds to the mechanical wait'
+    Assert-TlEqual (Get-PrFollowUpDeliveryStop 'merge') '' 'delivery-followup-repair' 'merge proceeds to the mechanical wait'
+    Assert-TlEqual (Get-PrFollowUpDeliveryStop 'pending') '' 'delivery-followup-repair' 'pending proceeds to the mechanical wait'
+    Assert-TlEqual (Get-PrFollowUpDeliveryStop 'blocked') 'blocked' 'delivery-followup-repair' 'blocked stops delivery'
+    Assert-TlEqual (Get-PrFollowUpDeliveryStop 'escalate') 'escalate' 'delivery-followup-repair' 'escalate stops delivery'
+    $twoVerdicts = @'
+{"action":"repair","reason":"CodeQL check failed","evidence":"CodeQL"}
+{"action":"merge","reason":"only the non-required CodeQL check failed","evidence":"required checks green"}
+'@
+    $finalVerdict = ConvertFrom-PrFollowUpVerdict $twoVerdicts
+    Assert-TlEqual $finalVerdict.Action 'merge' 'delivery-followup-repair' 'the final verdict wins over an earlier relayed verdict'
+    $trailing = '{"action":"merge","reason":"r"}' + "`n" + '{"note":"not a verdict"}'
+    $trailingVerdict = ConvertFrom-PrFollowUpVerdict $trailing
+    Assert-TlEqual $trailingVerdict.Action 'merge' 'delivery-followup-repair' 'a trailing non-verdict object is skipped'
+    $singleRepair = ConvertFrom-PrFollowUpVerdict '{"action":"repair","reason":"r"}'
+    Assert-TlEqual $singleRepair.Action 'repair' 'delivery-followup-repair' 'a single repair verdict still parses'
+    Assert-TlTrue ($null -eq (ConvertFrom-PrFollowUpVerdict 'no verdict here')) 'delivery-followup-repair' 'missing JSON is still rejected'
+    Assert-TlTrue ($null -eq (ConvertFrom-PrFollowUpVerdict '{"action":"fix"}')) 'delivery-followup-repair' 'a triage-only action is still rejected'
+    $script:CiExcerptCache['pr:77'] = ''
+    $fuTask = [pscustomobject]@{ id = 'fu2'; branch = 'fix/fu2'; title = 'fu2' }
+    $fuBrief = Build-ArchitectPrFollowUpBrief $fuTask '77'
+    Assert-TlTrue ($fuBrief -match 'mechanical check wait') 'delivery-followup-repair' 'the brief says the mechanical wait runs before the repair route'
+    Write-Host 'PASS delivery-followup-repair'
+
+    # --- followup-repair-route ---------------------------------------------
+    # A follow-up `repair` verdict routes through the same transition as the
+    # triage `repair` verdict, so the budget and the identical-failure guard
+    # cannot diverge. The route is allowed only within the budget and the
+    # guard, and the follow-up parser carries the structured substantive flag.
+    function New-FrTask([string]$Id, [hashtable]$Extra = @{}) {
+        $task = [pscustomobject]@{
+            id = $Id; status = 'pending'; stage = 'pr_open'; attempts = 2
+            claimed_at = '2026-12-16T00:00:00Z'; claimed_by_pid = 4242
+            last_error = 'PR #729 checks failed: Java sample FAILURE'; queue = 1
+        }
+        foreach ($key in $Extra.Keys) { $task | Add-Member -NotePropertyName $key -NotePropertyValue $Extra[$key] -Force }
+        $task
+    }
+
+    $frVerdict = [pscustomobject]@{
+        Action = 'repair'; Reason = 'flaky Java test'; Evidence = 'Java sample FAILURE'; Substantive = $false
+    }
+    $frTask = New-FrTask 'fr1' @{
+        progress = @([pscustomobject]@{
+                at = 't'; event = 'checks-failed'; detail = 'PR #729 checks failed: Java sample FAILURE'
+                fingerprint = 'fp-java'; tip = 'tip-729'; kind = 'deterministic'
+            })
+    }
+    $route = Invoke-ArchitectRepairRoute $frTask $frVerdict
+    Assert-TlTrue ([bool]$route.Routed) 'followup-repair-route' 'a fresh fingerprint is routed'
+    Assert-TlEqual ([string]$frTask.status) 'pending' 'followup-repair-route' 'the routed task is pending'
+    Assert-TlEqual ([string]$frTask.stage) 'implemented' 'followup-repair-route' 'the routed task restarts at implemented'
+    Assert-TlEqual ([int]$frTask.attempts) 0 'followup-repair-route' 'attempts are reset'
+    Assert-TlTrue ($null -eq $frTask.claimed_at -and $null -eq $frTask.claimed_by_pid) 'followup-repair-route' 'the claim is cleared'
+    Assert-TlTrue ($null -eq $frTask.last_error) 'followup-repair-route' 'last_error is cleared'
+    $frEvents = @($frTask.progress | Where-Object { [string]$_.event -eq 'architect-repair' })
+    Assert-TlEqual $frEvents.Count 1 'followup-repair-route' 'one architect-repair event is recorded'
+    Assert-TlTrue ([string]$frEvents[0].detail -like 'architect repair 1/3: *') 'followup-repair-route' 'the detail counts the budget'
+    Assert-TlEqual ([string]$frEvents[0].fingerprint) 'fp-java' 'followup-repair-route' 'the event records the fingerprint'
+    Assert-TlEqual ([string]$frEvents[0].tip) 'tip-729' 'followup-repair-route' 'the event records the tip'
+    Assert-TlEqual ([string]$frEvents[0].kind) 'deterministic' 'followup-repair-route' 'the event records the kind'
+    Assert-TlEqual ([string]$frEvents[0].diagnosis) 'flaky Java test | Java sample FAILURE' 'followup-repair-route' 'the event records the reason and evidence diagnosis'
+    Assert-TlEqual $frEvents[0].substantive $false 'followup-repair-route' 'the event records the substantive flag'
+    Assert-TlEqual ([string]$frTask.failure_signature) 'fp-java' 'followup-repair-route' 'failure_signature mirrors the fingerprint'
+
+    $sameTask = New-FrTask 'fr2' @{
+        progress = @(
+            [pscustomobject]@{ at = 't'; event = 'checks-failed'; detail = 'x'; fingerprint = 'fp-java'; tip = 'tip-729'; kind = 'deterministic' },
+            [pscustomobject]@{ at = 't'; event = 'architect-repair'; detail = 'architect repair 1/3: prior'; fingerprint = 'fp-java'; tip = 'tip-729'; kind = 'deterministic' }
+        )
+    }
+    $sameRoute = Invoke-ArchitectRepairRoute $sameTask $frVerdict
+    Assert-TlTrue (-not [bool]$sameRoute.Routed) 'followup-repair-route' 'the same fingerprint is refused'
+    Assert-TlTrue ([string]$sameRoute.Refusal -like 'this failure signature was already repaired*') 'followup-repair-route' 'the signature refusal is returned'
+    Assert-TlEqual ([string]$sameTask.status) 'pending' 'followup-repair-route' 'a refusal mutates nothing'
+
+    $spentTask = New-FrTask 'fr3' @{
+        progress = @(
+            [pscustomobject]@{ at = 't'; event = 'checks-failed'; detail = 'x'; fingerprint = 'fp-new'; tip = 'tip-729'; kind = 'deterministic' },
+            [pscustomobject]@{ at = 't'; event = 'architect-repair'; detail = 'architect repair 1/3: a'; fingerprint = 'fp-a' },
+            [pscustomobject]@{ at = 't'; event = 'architect-repair'; detail = 'architect repair 2/3: b'; fingerprint = 'fp-b' },
+            [pscustomobject]@{ at = 't'; event = 'architect-repair'; detail = 'architect repair 3/3: c'; fingerprint = 'fp-c' }
+        )
+    }
+    $spentRoute = Invoke-ArchitectRepairRoute $spentTask $frVerdict
+    Assert-TlTrue (-not [bool]$spentRoute.Routed) 'followup-repair-route' 'the hard cap is enforced'
+    Assert-TlTrue ([string]$spentRoute.Refusal -like 'architect repair budget spent*') 'followup-repair-route' 'the budget refusal is returned'
+
+    $substantiveTask = New-FrTask 'fr4' @{
+        progress = @([pscustomobject]@{ at = 't'; event = 'checks-failed'; detail = 'x'; fingerprint = 'fp-java'; tip = 'tip-729'; kind = 'deterministic' })
+    }
+    $substantiveRoute = Invoke-ArchitectRepairRoute $substantiveTask ([pscustomobject]@{
+            Action = 'repair'; Reason = 'needs query-baselines.json regenerated'; Evidence = 'query-baselines.json'; Substantive = $true
+        })
+    Assert-TlTrue (-not [bool]$substantiveRoute.Routed) 'followup-repair-route' 'substantive evidence is refused'
+    Assert-TlTrue ([string]$substantiveRoute.Refusal -like 'substantive*') 'followup-repair-route' 'the substantive refusal is returned'
+
+    $parsedSub = ConvertFrom-PrFollowUpVerdict '{"action":"repair","reason":"r","substantive":false}'
+    Assert-TlTrue ($null -ne $parsedSub.PSObject.Properties['Substantive']) 'followup-repair-route' 'the follow-up verdict carries the substantive member'
+    Assert-TlTrue ($false -eq [bool]$parsedSub.Substantive) 'followup-repair-route' 'a JSON false substantive parses'
+    $parsedYes = ConvertFrom-PrFollowUpVerdict '{"action":"repair","reason":"r","substantive":"yes"}'
+    Assert-TlTrue ([bool]$parsedYes.Substantive) 'followup-repair-route' 'the yes spelling parses true'
+    $parsedZero = ConvertFrom-PrFollowUpVerdict '{"action":"repair","reason":"r","substantive":"0"}'
+    Assert-TlTrue ($false -eq [bool]$parsedZero.Substantive) 'followup-repair-route' 'the 0 spelling parses false'
+    $lastWithSub = ConvertFrom-PrFollowUpVerdict ('{"action":"repair","reason":"r","substantive":false}' + "`n" + '{"action":"merge","reason":"m"}')
+    Assert-TlEqual $lastWithSub.Action 'merge' 'followup-repair-route' 'the last verdict still wins'
+
+    $script:CiExcerptCache['pr:729'] = ''
+    $routeBriefTask = [pscustomobject]@{ id = 'fr5'; branch = 'fix/fr5'; title = 'fr5' }
+    $routeBrief = Build-ArchitectPrFollowUpBrief $routeBriefTask '729'
+    Assert-TlTrue ($routeBrief -match 'repair brief') 'followup-repair-route' 'the follow-up brief names the repair route'
+    Assert-TlTrue ($routeBrief -match 'hard cap 3') 'followup-repair-route' 'the follow-up brief states the repair budget'
+    Write-Host 'PASS followup-repair-route'
+
+    # --- triage-gate-scope -------------------------------------------------
+    # The triage fix gate is scoped to the changed paths: docs and Java pay a
+    # shorter cap and run only the Java CI job's test step; everything else runs
+    # the full D3 gate.
+    $docsPlan = Get-TriageGatePlan @('docs/queue-lanes.md', 'README.md')
+    Assert-TlEqual ([string]$docsPlan.Kind) 'docs' 'triage-gate-scope' 'docs and a root markdown file are a docs change'
+    Assert-TlEqual ([int]$docsPlan.TimeoutMinutes) 5 'triage-gate-scope' 'the docs cap is five minutes'
+    Assert-TlTrue ([int]$docsPlan.TimeoutMinutes -lt 20) 'triage-gate-scope' 'the docs cap is below twenty'
+    $docsCommand = (@($docsPlan.Command) -join ' ')
+    Assert-TlTrue ($docsCommand -match 'gate\.ps1' -and $docsCommand -match '-Base origin/main') 'triage-gate-scope' 'the docs command runs the gate against origin/main'
+
+    $javaPlan = Get-TriageGatePlan @('samples/java-sample/src/test/java/dev/flexconnect/odbc/server/GrpcTestSupport.java')
+    Assert-TlEqual ([string]$javaPlan.Kind) 'java' 'triage-gate-scope' 'a java-sample path is a java change'
+    Assert-TlEqual ([int]$javaPlan.TimeoutMinutes) 12 'triage-gate-scope' 'the java cap is twelve minutes'
+    Assert-TlTrue ([int]$javaPlan.TimeoutMinutes -lt 20) 'triage-gate-scope' 'the java cap is below twenty'
+    $javaCommand = (@($javaPlan.Command) -join ' ')
+    Assert-TlTrue ($javaCommand -match 'mvn -B -f samples/java-sample/pom\.xml verify') 'triage-gate-scope' 'the java command is the CI test step'
+
+    $fullPlan = Get-TriageGatePlan @('sdk/src/lib.rs')
+    Assert-TlEqual ([string]$fullPlan.Kind) 'full' 'triage-gate-scope' 'a driver path is a full change'
+    Assert-TlEqual ([int]$fullPlan.TimeoutMinutes) 20 'triage-gate-scope' 'the full cap is twenty minutes'
+
+    $mixedPlan = Get-TriageGatePlan @('docs/a.md', 'samples/java-sample/pom.xml')
+    Assert-TlEqual ([string]$mixedPlan.Kind) 'full' 'triage-gate-scope' 'a mixed docs and java change is full'
+
+    $emptyPlan = Get-TriageGatePlan @()
+    Assert-TlEqual ([string]$emptyPlan.Kind) 'full' 'triage-gate-scope' 'an empty path list is full'
+
+    $scriptPlan = Get-TriageGatePlan @('scripts/queue-runner.ps1')
+    Assert-TlEqual ([string]$scriptPlan.Kind) 'full' 'triage-gate-scope' 'a scripts path is not docs'
+    Write-Host 'PASS triage-gate-scope'
+
+    # --- triage-gate-refusal-detail ----------------------------------------
+    # A refused triage fix names the full commit SHA and branch so the queue
+    # never leaves a fix commit unnamed.
+    $sha = 'fa3fb2c9' + ('0' * 32)
+    $refusalDetail = Format-TriageFixRefusalDetail 'gate timed out after 5 minute(s)' $sha 'fix/java-flake'
+    Assert-TlEqual $refusalDetail ('triage escalate: fix refused: gate timed out after 5 minute(s); fix commit {0} remains on fix/java-flake' -f $sha) 'triage-gate-refusal-detail' 'the detail names the full SHA and branch'
+    Assert-TlEqual $sha.Length 40 'triage-gate-refusal-detail' 'the test SHA is 40 characters'
+    $noCommitDetail = Format-TriageFixRefusalDetail 'fix commit does not exist' '' 'fix/java-flake'
+    Assert-TlEqual $noCommitDetail 'triage escalate: fix refused: fix commit does not exist' 'triage-gate-refusal-detail' 'an empty commit has no SHA clause'
+    Write-Host 'PASS triage-gate-refusal-detail'
+
+}
+
+# Deterministic drain cases: the pure decision and the lane-scoped sentinel
+# path, with no queue file and no network.
+function Invoke-GracefulStopSelfTests {
+    function Assert-GsEqual {
+        param($Actual, $Expected, [string]$Case, [string]$Detail)
+        if ($Actual -ne $Expected) {
+            throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+        }
+    }
+
+    function Get-GsDecision([bool]$Signal, [bool]$InFlight, [int]$Interrupts) {
+        Get-GracefulStopDecision -StopSignal $Signal -TaskInFlight $InFlight -InterruptCount $Interrupts
+    }
+
+    # --- continue-when-idle -------------------------------------------------
+    Assert-GsEqual (Get-GsDecision $false $false 0) 'continue' 'continue-when-idle' 'no signal and no task keeps claiming'
+    Write-Host 'PASS continue-when-idle'
+
+    # --- continue-with-task -------------------------------------------------
+    Assert-GsEqual (Get-GsDecision $false $true 0) 'continue' 'continue-with-task' 'a task in flight does not stop the loop'
+    Write-Host 'PASS continue-with-task'
+
+    # --- signal-no-task-exits -----------------------------------------------
+    Assert-GsEqual (Get-GsDecision $true $false 0) 'exit' 'signal-no-task-exits' 'a stop file with nothing in flight exits at the loop check'
+    Write-Host 'PASS signal-no-task-exits'
+
+    # --- signal-in-flight-drains --------------------------------------------
+    Assert-GsEqual (Get-GsDecision $true $true 0) 'drain' 'signal-in-flight-drains' 'a stop file with a task in flight drains'
+    Write-Host 'PASS signal-in-flight-drains'
+
+    # --- first-interrupt-drains ---------------------------------------------
+    Assert-GsEqual (Get-GsDecision $false $true 1) 'drain' 'first-interrupt-drains' 'the first Ctrl+C drains an in-flight task'
+    Write-Host 'PASS first-interrupt-drains'
+
+    # --- first-interrupt-idle-exits -----------------------------------------
+    Assert-GsEqual (Get-GsDecision $false $false 1) 'exit' 'first-interrupt-idle-exits' 'the first Ctrl+C exits an idle lane'
+    Write-Host 'PASS first-interrupt-idle-exits'
+
+    # --- second-interrupt-aborts --------------------------------------------
+    Assert-GsEqual (Get-GsDecision $false $true 2) 'abort' 'second-interrupt-aborts' 'the second Ctrl+C aborts an in-flight task'
+    Assert-GsEqual (Get-GsDecision $false $false 2) 'abort' 'second-interrupt-aborts' 'the second Ctrl+C aborts an idle lane'
+    Write-Host 'PASS second-interrupt-aborts'
+
+    # --- lane-stop-path -----------------------------------------------------
+    $queuePath = Join-Path ([System.IO.Path]::GetTempPath()) 'tasks.json'
+    $queueDir = Split-Path -Parent $queuePath
+    Assert-GsEqual (Get-LaneStopPath $queuePath 1) (Join-Path $queueDir 'lane1.stop') 'lane-stop-path' 'lane 1 sentinel beside the queue'
+    Assert-GsEqual (Get-LaneStopPath $queuePath 2) (Join-Path $queueDir 'lane2.stop') 'lane-stop-path' 'lane 2 sentinel beside the queue'
+    Assert-GsEqual (Get-LaneStopPath $queuePath 1) (Get-LaneStopPath $queuePath 1) 'lane-stop-path' 'the path is stable'
+    Write-Host 'PASS lane-stop-path'
+}
+
+function Invoke-ProcessReapSelfTests {
+    function Assert-PrTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    function Test-PrAlive([int]$ProcessId) {
+        try { $null = Get-Process -Id $ProcessId -ErrorAction Stop; return $true } catch { return $false }
+    }
+
+    $pwshPath = (Get-Process -Id $PID).Path
+    $root = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-reap-' + [guid]::NewGuid().ToString('N'))
+    $lane = Join-Path $root 'lane1'
+    $outside = Join-Path $root 'outside'
+    New-Item -ItemType Directory -Force -Path (Join-Path $lane 'target'), $outside | Out-Null
+    $job = [IntPtr]::Zero
+    $parent = $null
+    $inside = $null
+    $outsideProc = $null
+    try {
+        # --- job-object-grandchild ------------------------------------------
+        # The parent joins the job before it spawns the grandchild, so the
+        # grandchild inherits job membership; the parent then exits. Closing
+        # the last job handle must kill the surviving grandchild.
+        $goFile = Join-Path $root 'go'
+        $gcPidFile = Join-Path $root 'grandchild.pid'
+        $escapedPwsh = $pwshPath -replace "'", "''"
+        $parentScript = @"
+while (-not (Test-Path -LiteralPath '$goFile')) { Start-Sleep -Milliseconds 50 }
+`$psi = [System.Diagnostics.ProcessStartInfo]::new()
+`$psi.FileName = '$escapedPwsh'
+`$psi.ArgumentList.Add('-NoProfile')
+`$psi.ArgumentList.Add('-Command')
+`$psi.ArgumentList.Add('Start-Sleep -Seconds 60')
+`$psi.UseShellExecute = `$false
+`$gc = [System.Diagnostics.Process]::Start(`$psi)
+Set-Content -LiteralPath '$gcPidFile' -Value `$gc.Id
+"@
+        $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($parentScript))
+        $job = New-FlexJobObject
+        $parent = Start-Process -FilePath $pwshPath `
+            -ArgumentList @('-NoProfile', '-EncodedCommand', $encoded) -PassThru -WindowStyle Hidden
+        Assert-PrTrue (Add-ProcessToFlexJobObject $job $parent) 'job-object-grandchild' 'the parent joins the job object'
+        Set-Content -LiteralPath $goFile -Value 'go'
+        Assert-PrTrue ($parent.WaitForExit(10000)) 'job-object-grandchild' 'the parent exits after spawning the grandchild'
+
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        while (-not (Test-Path -LiteralPath $gcPidFile) -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-PrTrue (Test-Path -LiteralPath $gcPidFile) 'job-object-grandchild' 'the grandchild writes its PID'
+        $grandchild = [int]((Get-Content -LiteralPath $gcPidFile -Raw).Trim())
+        Assert-PrTrue (Test-PrAlive $grandchild) 'job-object-grandchild' 'the grandchild survives its parent'
+
+        [void][FlexOdbcJobObject]::CloseHandle($job)
+        $job = [IntPtr]::Zero
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        while ((Test-PrAlive $grandchild) -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-PrTrue (-not (Test-PrAlive $grandchild)) 'job-object-grandchild' 'closing the job handle kills the grandchild'
+        Write-Host 'PASS job-object-grandchild'
+
+        # --- sweep-lane-scoped ----------------------------------------------
+        # An identically named image under this lane's target is stopped; the
+        # one outside the lane is left alone.
+        $ping = Join-Path $env:SystemRoot 'System32\ping.exe'
+        $laneExe = Join-Path $lane 'target\flex_odbc-selftest.exe'
+        $outsideExe = Join-Path $outside 'flex_odbc-selftest.exe'
+        Copy-Item -LiteralPath $ping -Destination $laneExe -Force
+        Copy-Item -LiteralPath $ping -Destination $outsideExe -Force
+        $inside = Start-Process -FilePath $laneExe -ArgumentList @('-n', '60', '127.0.0.1') -PassThru -WindowStyle Hidden
+        $outsideProc = Start-Process -FilePath $outsideExe -ArgumentList @('-n', '60', '127.0.0.1') -PassThru -WindowStyle Hidden
+        Start-Sleep -Milliseconds 300
+        $stopped = @(Invoke-LanePreflightSweep -LaneRoot $lane)
+        Assert-PrTrue (@($stopped | Where-Object { $_.Id -eq $inside.Id }).Count -eq 1) 'sweep-lane-scoped' 'the sweep stops the process under the lane target'
+        Assert-PrTrue (-not (Test-PrAlive $inside.Id)) 'sweep-lane-scoped' 'the lane process is gone'
+        Assert-PrTrue (Test-PrAlive $outsideProc.Id) 'sweep-lane-scoped' 'an identically named process outside the lane survives'
+        Write-Host 'PASS sweep-lane-scoped'
+
+        # --- sweep-no-match -------------------------------------------------
+        $stopped = @(Invoke-LanePreflightSweep -LaneRoot $lane)
+        Assert-PrTrue ($stopped.Count -eq 0) 'sweep-no-match' 'a sweep with nothing to stop is a no-op'
+        Write-Host 'PASS sweep-no-match'
+    } finally {
+        if ($job -ne [IntPtr]::Zero) {
+            try { [void][FlexOdbcJobObject]::CloseHandle($job) } catch { }
+        }
+        foreach ($process in @($parent, $inside, $outsideProc)) {
+            if ($process) {
+                try { if (-not $process.HasExited) { $process.Kill($true) } } catch { }
+            }
+        }
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-TriageSelfTests {
+    function Assert-TrTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    function Assert-TrEqual {
+        param($Actual, $Expected, [string]$Case, [string]$Detail)
+        if ($Actual -ne $Expected) {
+            throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+        }
+    }
+
+    # --- triage-guard-and-budget -------------------------------------------
+    $blocked = [pscustomobject]@{ id = 't'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x' }
+    Assert-TrTrue (Test-TaskNeedsTriage $blocked) 'triage-guard-and-budget' 'a blocked task with no progress needs triage'
+    foreach ($verdict in @('triage skip: permanent', 'triage defer: needs ADR', 'triage escalate: operator')) {
+        $settled = [pscustomobject]@{
+            id = 's'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x'
+            progress = @([pscustomobject]@{ event = 'triage'; detail = $verdict })
+        }
+        Assert-TrTrue (-not (Test-TaskNeedsTriage $settled)) 'triage-guard-and-budget' ('a settled verdict does not re-triage: ' + $verdict)
+    }
+    $invalid = [pscustomobject]@{
+        id = 'i'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x'
+        progress = @([pscustomobject]@{ event = 'triage-invalid'; detail = 'triage invalid: triage timed out after 40 minutes' })
+    }
+    Assert-TrTrue (Test-TaskNeedsTriage $invalid) 'triage-guard-and-budget' 'an invalid or timed-out triage stays eligible for triage'
+    $pending = [pscustomobject]@{ id = 'p'; status = 'pending'; stage = 'fixture'; attempts = 0 }
+    Assert-TrTrue (-not (Test-TaskNeedsTriage $pending)) 'triage-guard-and-budget' 'a non-blocked task is never triaged'
+    $retried = [pscustomobject]@{ id = 'r'; status = 'blocked'; stage = 'fixture'; attempts = 3 }
+    $retried | Add-Member -NotePropertyName progress -NotePropertyValue @(
+        [pscustomobject]@{ event = 'triage'; detail = 'triage retry 1/2: flake' },
+        [pscustomobject]@{ event = 'claimed'; detail = 'attempt 1 at stage fixture' },
+        [pscustomobject]@{ event = 'blocked'; detail = 'again' }
+    )
+    Assert-TrEqual (Get-TriageRetryCount $retried) 1 'triage-guard-and-budget' 'one prior retry is counted'
+    $retried.progress = @($retried.progress) + [pscustomobject]@{ event = 'triage'; detail = 'triage retry 2/2: flake' }
+    Assert-TrEqual (Get-TriageRetryCount $retried) 2 'triage-guard-and-budget' 'two prior retries are counted; the third draws the budget'
+    $twoInvalid = [pscustomobject]@{
+        id = 'ii'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x'
+        progress = @(
+            [pscustomobject]@{ event = 'triage-invalid'; detail = 'triage invalid: one' },
+            [pscustomobject]@{ event = 'triage-invalid'; detail = 'triage invalid: two' }
+        )
+    }
+    Assert-TrEqual (Get-ConsecutiveInvalidTriageCount $twoInvalid) 2 'triage-guard-and-budget' 'two trailing invalid verdicts are counted'
+    $twoInvalid.progress = @($twoInvalid.progress) + [pscustomobject]@{ event = 'triage'; detail = 'triage invalid budget exhausted: two' }
+    Assert-TrEqual (Get-ConsecutiveInvalidTriageCount $twoInvalid) 0 'triage-guard-and-budget' 'a settling triage event breaks the invalid run'
+    Assert-TrTrue (-not (Test-TaskNeedsTriage $twoInvalid)) 'triage-guard-and-budget' 'the invalid budget settles the task'
+    Write-Host 'PASS triage-guard-and-budget'
+
+    # --- triage-brief-agent ------------------------------------------------
+    # Recovery is architect-led: the runner starts task-architect, which may
+    # spawn task-triage. The brief names the architect and carries the verdict
+    # contract the runner parses.
+    $briefTask = [pscustomobject]@{
+        id = 'tb'; status = 'blocked'; stage = 'pr_open'; attempts = 2
+        branch = 'feat/brief'; title = 'brief'; last_error = 'checks failed'
+    }
+    $triageBrief = Build-ArchitectRecoveryBrief $briefTask ''
+    Assert-TrTrue ($triageBrief -match 'You are the task architect in blocked-task recovery mode') 'triage-brief-agent' 'the brief names architect recovery'
+    Assert-TrTrue ($triageBrief -match 'Read \.claude/agents/task-architect\.md and follow it') 'triage-brief-agent' 'the brief defers to the architect file'
+    Assert-TrTrue ($triageBrief -match 'spawn task-triage') 'triage-brief-agent' 'the brief lets the architect spawn task-triage'
+    Assert-TrTrue ($triageBrief -match 'task-pr-watcher') 'triage-brief-agent' 'the brief lets the architect spawn task-pr-watcher'
+    Assert-TrTrue ($triageBrief -match 'Return strict JSON only') 'triage-brief-agent' 'the brief carries the verdict contract'
+    Assert-TrTrue ($triageBrief -match 'Task record \(JSON\)') 'triage-brief-agent' 'the brief still carries the task context'
+    Write-Host 'PASS triage-brief-agent'
+
+    # --- escalate-keeps-lane-running ---------------------------------------
+    # An escalation settles the record as blocked; it must not stop the lane.
+    $savedQueuePath = $script:QueuePath
+    $savedLogPath = $script:LogPath
+    $selftestDir = Join-Path $script:RepoRoot ('.local\selftest-escalate-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Force -Path $selftestDir | Out-Null
+        $script:QueuePath = Join-Path $selftestDir 'tasks.json'
+        $script:LogPath = ''
+        @{
+            updated_at = (Get-UtcNow)
+            tasks = @(
+                [pscustomobject]@{
+                    id = 'esc'; status = 'blocked'; stage = 'pr_open'
+                    attempts = 1; last_error = 'checks failed'
+                }
+            )
+        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:QueuePath -Encoding utf8
+        Invoke-TriageVerdict 'esc' ([pscustomobject]@{
+                Action = 'escalate'; Reason = 'needs an operator'; Evidence = 'e'
+            }) ''
+        $record = Find-Task (Read-Queue) 'esc'
+        Assert-TrEqual ([string]$record.status) 'blocked' 'escalate-keeps-lane-running' 'the task stays blocked'
+        Assert-TrTrue ($record.last_error -like 'triage escalate: *') 'escalate-keeps-lane-running' 'the escalation reason is recorded'
+        Assert-TrTrue (-not (Test-TaskNeedsTriage $record)) 'escalate-keeps-lane-running' 'the settled task is not triaged again'
+    } finally {
+        $script:QueuePath = $savedQueuePath
+        $script:LogPath = $savedLogPath
+        Remove-Item -LiteralPath $selftestDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS escalate-keeps-lane-running'
+
+    # --- triage-repair-routing ---------------------------------------------
+    # A repair verdict routes a delivery-stage block back to the architect with
+    # one architect-repair event and no trailing triage event. Each case uses a
+    # throwaway queue so the real locked write path is exercised.
+    function Invoke-RepairTriageCase($Fields, $VerdictFields, $QueueExtras = $null) {
+        $dir = Join-Path $script:RepoRoot ('.local\selftest-repair-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $queuePath = Join-Path $dir 'tasks.json'
+        $queueObject = @{ updated_at = (Get-UtcNow); tasks = @([pscustomobject]$Fields) }
+        if ($QueueExtras) { foreach ($key in $QueueExtras.Keys) { $queueObject[$key] = $QueueExtras[$key] } }
+        $queueObject | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath -Encoding utf8
+        $savedQueuePath = $script:QueuePath
+        $savedLogPath = $script:LogPath
+        try {
+            $script:QueuePath = $queuePath
+            $script:LogPath = ''
+            Invoke-TriageVerdict ([string]$Fields.id) ([pscustomobject]$VerdictFields) ''
+            Find-Task (Read-Queue) ([string]$Fields.id)
+        } finally {
+            $script:QueuePath = $savedQueuePath
+            $script:LogPath = $savedLogPath
+            Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $record = Invoke-RepairTriageCase @{
+        id = 'rep1'; status = 'blocked'; stage = 'pr_open'; attempts = 2
+        claimed_at = '2026-12-10T00:00:00Z'; claimed_by_pid = 999
+        last_error = 'PR #1 checks failed: Build FAILURE'; queue = 1
+        failure_signature = 'fp-rep1'
+    } @{ Action = 'repair'; Reason = 'merged tree does not build'; Evidence = 'Build FAILURE' }
+    Assert-TrEqual $record.status 'pending' 'triage-repair-routing' 'an allowed repair goes pending'
+    Assert-TrEqual $record.stage 'implemented' 'triage-repair-routing' 'an allowed repair restarts at implemented'
+    Assert-TrEqual ([int]$record.attempts) 0 'triage-repair-routing' 'attempts are reset'
+    Assert-TrTrue ($null -eq $record.claimed_at) 'triage-repair-routing' 'the claim is cleared'
+    Assert-TrTrue ($null -eq $record.claimed_by_pid) 'triage-repair-routing' 'the claim pid is cleared'
+    Assert-TrTrue ($null -eq $record.last_error) 'triage-repair-routing' 'last_error is cleared'
+    $events = @($record.progress)
+    Assert-TrEqual (@($events | Where-Object { [string]$_.event -eq 'architect-repair' }).Count) 1 'triage-repair-routing' 'one architect-repair event is recorded'
+    Assert-TrEqual (@($events | Where-Object { [string]$_.event -eq 'triage' }).Count) 0 'triage-repair-routing' 'no trailing triage event is recorded'
+    $repairEvent = @($events | Where-Object { [string]$_.event -eq 'architect-repair' })[0]
+    Assert-TrTrue ([string]$repairEvent.detail -like 'architect repair 1/3: *') 'triage-repair-routing' 'the repair detail counts the budget'
+    Assert-TrEqual (Get-ArchitectRepairCount $record) 1 'triage-repair-routing' 'the budget count is one'
+
+    $record = Invoke-RepairTriageCase @{
+        id = 'rep2'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; last_error = 'checks failed'; queue = 1
+        failure_signature = 'fp-a'
+        progress = @([pscustomobject]@{ at = '2026-12-10T00:00:00Z'; event = 'architect-repair'; detail = 'architect repair 1/3: prior'; fingerprint = 'fp-a' })
+    } @{ Action = 'repair'; Reason = 'build still fails'; Evidence = 'e' }
+    Assert-TrEqual $record.status 'blocked' 'triage-repair-routing' 'a repeated failure signature keeps the task blocked'
+    Assert-TrTrue ([string]$record.last_error -like 'triage escalate: architect repair refused: *') 'triage-repair-routing' 'the signature refusal is recorded'
+    Assert-TrEqual (Get-ArchitectRepairCount $record) 1 'triage-repair-routing' 'the budget is not extended'
+    Assert-TrEqual (@($record.progress | Where-Object { [string]$_.event -eq 'triage' }).Count) 1 'triage-repair-routing' 'a settling triage event is recorded'
+
+    $record = Invoke-RepairTriageCase @{
+        id = 'rep2b'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; last_error = 'checks failed'; queue = 1
+        progress = @(
+            [pscustomobject]@{ at = 't'; event = 'architect-repair'; detail = 'architect repair 1/3: a'; fingerprint = 'fp-a' },
+            [pscustomobject]@{ at = 't'; event = 'architect-repair'; detail = 'architect repair 2/3: b'; fingerprint = 'fp-b' },
+            [pscustomobject]@{ at = 't'; event = 'architect-repair'; detail = 'architect repair 3/3: c'; fingerprint = 'fp-c' }
+        )
+    } @{ Action = 'repair'; Reason = 'build still fails'; Evidence = 'e' }
+    Assert-TrEqual $record.status 'blocked' 'triage-repair-routing' 'the hard cap keeps the task blocked'
+    Assert-TrTrue ([string]$record.last_error -like 'triage escalate: architect repair refused: *budget*') 'triage-repair-routing' 'the hard-cap refusal is recorded'
+
+    $record = Invoke-RepairTriageCase @{
+        id = 'rep3'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; last_error = 'checks failed'; queue = 1
+    } @{ Action = 'repair'; Reason = 'needs query-baselines.json regenerated'; Evidence = 'query-baselines.json' }
+    Assert-TrEqual $record.status 'blocked' 'triage-repair-routing' 'a substantive item keeps the task blocked'
+    Assert-TrTrue ([string]$record.last_error -like 'triage escalate: architect repair refused: *') 'triage-repair-routing' 'the substantive refusal is recorded'
+    Assert-TrEqual (Get-ArchitectRepairCount $record) 0 'triage-repair-routing' 'a refused repair spends no budget'
+
+    $record = Invoke-RepairTriageCase @{
+        id = 'rep4'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; last_error = 'checks failed'; queue = 1
+        progress = @(
+            [pscustomobject]@{ at = 't'; event = 'pr-conflict'; detail = 'PR #1 conflicts in sdk/x.rs' },
+            [pscustomobject]@{ at = 't'; event = 'pr-repair'; detail = 'PR #1 repair 1/1: failed' },
+            [pscustomobject]@{ at = 't'; event = 'conflict_repair'; detail = 'attempt' }
+        )
+    } @{ Action = 'repair'; Reason = 'merged tree does not build'; Evidence = 'Build FAILURE' } @{ conflict_repair_attempts = 3 }
+    Assert-TrEqual $record.status 'pending' 'triage-repair-routing' 'conflict repair state does not spend the architect budget'
+    Assert-TrEqual (Get-ArchitectRepairCount $record) 1 'triage-repair-routing' 'one architect-repair event follows conflict repair'
+
+    $record = Invoke-RepairTriageCase @{
+        id = 'rep5'; status = 'blocked'; stage = 'fixture'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; last_error = 'build failed'; queue = 1
+    } @{ Action = 'repair'; Reason = 'build'; Evidence = 'e' }
+    Assert-TrEqual $record.status 'blocked' 'triage-repair-routing' 'a non-delivery stage is refused'
+    Assert-TrTrue ([string]$record.last_error -like '*not a delivery-stage*') 'triage-repair-routing' 'the non-delivery refusal is recorded'
+    Assert-TrEqual (Get-ArchitectRepairCount $record) 0 'triage-repair-routing' 'a non-delivery refusal spends no budget'
+
+    $record = Invoke-RepairTriageCase @{
+        id = 'rep6'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; last_error = 'checks failed'; queue = 1
+    } @{ Action = 'repair'; Reason = 'build failed'; Evidence = 'e' }
+    Assert-TrEqual $record.status 'blocked' 'triage-repair-routing' 'a repair with no recorded failure signal keeps the task blocked'
+    Assert-TrTrue ([string]$record.last_error -like '*architect repair refused: *failure signal*') 'triage-repair-routing' 'the missing-signal refusal is recorded'
+    Assert-TrEqual (Get-ArchitectRepairCount $record) 0 'triage-repair-routing' 'a missing-signal refusal spends no budget'
+    Assert-TrEqual (@($record.progress | Where-Object { [string]$_.event -eq 'triage' }).Count) 1 'triage-repair-routing' 'a missing-signal refusal records one settling triage event'
+    Write-Host 'PASS triage-repair-routing'
+
+    # --- triage-tooling-routing --------------------------------------------
+    function Invoke-ToolingTriageCase($Fields, $VerdictFields) {
+        $dir = Join-Path $script:RepoRoot ('.local\selftest-tooling-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $queuePath = Join-Path $dir 'tasks.json'
+        @{ updated_at = (Get-UtcNow); tasks = @([pscustomobject]$Fields) } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath -Encoding utf8
+        $savedQueuePath = $script:QueuePath
+        $savedLogPath = $script:LogPath
+        try {
+            $script:QueuePath = $queuePath
+            $script:LogPath = ''
+            Invoke-TriageVerdict ([string]$Fields.id) ([pscustomobject]$VerdictFields) ''
+            $queue = Read-Queue
+            [pscustomobject]@{ Task = (Find-Task $queue ([string]$Fields.id)); Queue = $queue }
+        } finally {
+            $script:QueuePath = $savedQueuePath
+            $script:LogPath = $savedLogPath
+            Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool1'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1
+        last_error = 'delivery failed: Error formatting a string near offset 7'
+    } @{ Action = 'tooling'; Reason = 'runner format crash'; Evidence = 'scripts/queue-runner.ps1:1863 -f {owner}' }
+    Assert-TrEqual ([string]$case.Task.status) 'blocked' 'triage-tooling' 'the blocked task stays blocked'
+    Assert-TrTrue ([string]$case.Task.last_error -like 'triage tooling: fix queued as tooling-fix-tool1-1') 'triage-tooling' 'the fix is named in last_error'
+    $fix = @($case.Queue.tasks | Where-Object { $_.id -eq 'tooling-fix-tool1-1' })
+    Assert-TrEqual $fix.Count 1 'triage-tooling' 'one fix task is queued'
+    Assert-TrEqual ([string]$fix[0].status) 'pending' 'triage-tooling' 'the fix task is pending'
+    Assert-TrEqual ([string]$fix[0].branch) 'fix/tooling-tool1-1' 'triage-tooling' 'the fix task uses a fix/ branch'
+    Assert-TrEqual ([string]$fix[0].tooling_fix_for) 'tool1' 'triage-tooling' 'the fix task records its origin'
+    Assert-TrEqual (@($case.Task.progress | Where-Object { [string]$_.event -eq 'tooling-fix-queued' }).Count) 1 'triage-tooling' 'one queued event is recorded'
+    Assert-TrEqual (@($case.Task.progress | Where-Object { [string]$_.event -eq 'triage' }).Count) 1 'triage-tooling' 'the triage verdict settles'
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool2'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'runner crash'
+        progress = @([pscustomobject]@{ at = 't'; event = 'tooling-fix-queued'; detail = 'triage tooling: fix queued as tooling-fix-tool2-1' })
+    } @{ Action = 'tooling'; Reason = 'crash again'; Evidence = 'scripts/queue-runner.ps1' }
+    Assert-TrTrue ([string]$case.Task.last_error -like 'triage escalate: tooling repair refused: *budget*') 'triage-tooling' 'a spent budget refuses the repair'
+    Assert-TrEqual (@($case.Queue.tasks | Where-Object { $_.id -like 'tooling-fix-tool2-*' }).Count) 0 'triage-tooling' 'no second fix task is queued'
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool3'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'runner crash'
+    } @{ Action = 'tooling'; Reason = 'fix needs a new baseline'; Evidence = 'test-data/expected/function-baselines.json' }
+    Assert-TrTrue ([string]$case.Task.last_error -like '*substantive item*') 'triage-tooling' 'substantive evidence is refused'
+    Assert-TrEqual (@($case.Queue.tasks).Count) 1 'triage-tooling' 'a refused repair queues nothing'
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool4'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'runner crash'
+    } @{ Action = 'tooling'; Reason = 'CI wiring bug'; Evidence = 'this is a CI wiring bug, not a test-data/expected/ change' }
+    Assert-TrEqual ([string]$case.Task.status) 'blocked' 'triage-tooling' 'a negated marker keeps the task blocked while the fix is queued'
+    Assert-TrTrue ([string]$case.Task.last_error -like 'triage tooling: fix queued as tooling-fix-tool4-1') 'triage-tooling' 'the negated-marker fix is named in last_error'
+    Assert-TrEqual (@($case.Queue.tasks | Where-Object { $_.id -eq 'tooling-fix-tool4-1' }).Count) 1 'triage-tooling' 'exactly one negated-marker fix task is queued'
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool5'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'runner crash'
+    } @{ Action = 'tooling'; Reason = 'baseline change'; Evidence = 'the fix needs a new baseline: test-data/expected/function-baselines.json' }
+    Assert-TrTrue ([string]$case.Task.last_error -like '*substantive item*') 'triage-tooling' 'an asserted marker is refused'
+    Assert-TrEqual (@($case.Queue.tasks | Where-Object { $_.id -like 'tooling-fix-tool5-*' }).Count) 0 'triage-tooling' 'an asserted marker queues no fix task'
+
+    # A negation in one evidence field must not neutralize a real marker in
+    # another field: each field is evaluated separately.
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool8'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'the merged tree does not build'
+    } @{ Action = 'tooling'; Reason = 'build fix'; Evidence = 'test-data/expected/function-baselines.json' }
+    Assert-TrTrue ([string]$case.Task.last_error -like '*substantive item*') 'triage-tooling' 'a cross-field negated marker is still refused'
+    Assert-TrEqual (@($case.Queue.tasks | Where-Object { $_.id -like 'tooling-fix-tool8-*' }).Count) 0 'triage-tooling' 'a cross-field negated marker queues no fix task'
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool6'; status = 'blocked'; stage = 'fixture'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'runner crash'
+    } @{ Action = 'tooling'; Reason = 'crash'; Evidence = 'scripts/queue-runner.ps1' }
+    Assert-TrTrue ([string]$case.Task.last_error -like '*not a delivery-stage*') 'triage-tooling' 'a non-delivery stage is refused'
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool7'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'tooling fix PR #9 refused: paths outside scripts/ and docs/: sdk/x.rs'
+        tooling_fix_for = 'tool1'
+    } @{ Action = 'tooling'; Reason = 'guardrail refused'; Evidence = 'scripts/queue-runner.ps1' }
+    Assert-TrTrue ([string]$case.Task.last_error -like '*itself a tooling fix*') 'triage-tooling' 'a tooling fix cannot queue another tooling fix'
+    Assert-TrEqual (@($case.Queue.tasks).Count) 1 'triage-tooling' 'no recursive fix task is queued'
+    Write-Host 'PASS triage-tooling-routing'
+
+    # --- verdict-parsing ---------------------------------------------------
+    foreach ($action in @('retry', 'skip', 'defer', 'escalate', 'repair', 'tooling')) {
+        $parsed = ConvertFrom-TriageVerdict ('{"action":"' + $action + '","reason":"r","evidence":"e"}')
+        Assert-TrEqual $parsed.Action $action 'verdict-parsing' ('valid action ' + $action)
+        Assert-TrEqual $parsed.Reason 'r' 'verdict-parsing' 'reason is carried'
+    }
+    $fenced = @'
+Here is my verdict:
+```json
+{"action":"defer","reason":"needs ADR"}
+```
+Done.
+'@
+    $parsed = ConvertFrom-TriageVerdict $fenced
+    Assert-TrEqual $parsed.Action 'defer' 'verdict-parsing' 'prose and a code fence are stripped'
+    Assert-TrEqual (ConvertFrom-TriageVerdict 'not json at all') $null 'verdict-parsing' 'invalid JSON is rejected'
+    Assert-TrEqual (ConvertFrom-TriageVerdict '{"action":"merge","reason":"r"}') $null 'verdict-parsing' 'an action outside the four is rejected'
+    Assert-TrEqual (ConvertFrom-TriageVerdict '{"reason":"r"}') $null 'verdict-parsing' 'a missing action is rejected'
+    $braceReason = ConvertFrom-TriageVerdict '{"action":"skip","reason":"the { brace } is inside the string","evidence":"e"}'
+    Assert-TrEqual $braceReason.Action 'skip' 'verdict-parsing' 'braces inside a JSON string do not truncate the object'
+    Assert-TrEqual $braceReason.Reason 'the { brace } is inside the string' 'verdict-parsing' 'the braced reason is carried'
+    Write-Host 'PASS verdict-parsing'
+
+    # --- pr-followup-parsing -----------------------------------------------
+    # After submission the runner starts task-architect in follow-up mode; the
+    # architect spawns task-pr-watcher and returns one of five actions.
+    foreach ($action in @('merge', 'pending', 'repair', 'blocked', 'escalate')) {
+        $parsed = ConvertFrom-PrFollowUpVerdict ('{"action":"' + $action + '","reason":"r","evidence":"e"}')
+        Assert-TrEqual $parsed.Action $action 'pr-followup-parsing' ('valid follow-up action ' + $action)
+        Assert-TrEqual $parsed.Reason 'r' 'pr-followup-parsing' 'reason is carried'
+    }
+    Assert-TrEqual (ConvertFrom-PrFollowUpVerdict '{"action":"fix","reason":"r"}') $null 'pr-followup-parsing' 'a triage-only action is rejected'
+    Assert-TrEqual (ConvertFrom-PrFollowUpVerdict 'no verdict here') $null 'pr-followup-parsing' 'missing JSON is rejected'
+    $script:CiExcerptCache['pr:42'] = ''
+    $followBriefTask = [pscustomobject]@{ id = 'fu'; branch = 'feat/fu'; title = 'fu' }
+    $followBrief = Build-ArchitectPrFollowUpBrief $followBriefTask '42'
+    Assert-TrTrue ($followBrief -match 'task architect in delivery follow-up mode') 'pr-followup-parsing' 'the follow-up brief names the architect mode'
+    Assert-TrTrue ($followBrief -match 'Spawn task-pr-watcher') 'pr-followup-parsing' 'the follow-up brief spawns the watcher'
+    Assert-TrTrue ($followBrief -match 'PR: #42') 'pr-followup-parsing' 'the follow-up brief carries the PR number'
+    Assert-TrTrue ($followBrief -match 'merge\|pending\|repair\|blocked\|escalate') 'pr-followup-parsing' 'the follow-up brief carries the verdict contract'
+    $followDenied = @(Get-PrFollowUpDeniedTools)
+    Assert-TrTrue ($followDenied -contains 'Write') 'pr-followup-parsing' 'the follow-up cannot edit files'
+    Assert-TrTrue ($followDenied -contains 'Bash(git push:*)') 'pr-followup-parsing' 'the follow-up cannot push'
+    Assert-TrTrue ($followDenied -contains 'Bash(gh pr merge:*)') 'pr-followup-parsing' 'the follow-up cannot merge'
+    Assert-TrTrue ($followDenied -contains 'Bash(git checkout -B:*)') 'pr-followup-parsing' 'the follow-up cannot recreate the branch'
+    Assert-TrTrue ($followDenied -contains 'Bash(git branch -f:*)') 'pr-followup-parsing' 'the follow-up cannot force the branch'
+    Write-Host 'PASS pr-followup-parsing'
+
+    # --- triage-log-path ---------------------------------------------------
+    $savedQueuePath = $script:QueuePath
+    $savedLogPath = $script:LogPath
+    try {
+        $script:QueuePath = Join-Path $script:RepoRoot ('.local\selftest-triage-{0}\tasks.json' -f [guid]::NewGuid().ToString('N'))
+        $script:LogPath = Join-Path $script:RepoRoot '.local\other-task-attempt1.log'
+        $triagePath = Get-TriageLogPath 'task-x'
+        Assert-TrTrue ($triagePath -like '*\logs\task-x-triage.log') 'triage-log-path' 'no attempt log falls back to a task-specific triage log'
+        Assert-TrTrue ($triagePath -ne $script:LogPath) 'triage-log-path' 'another task''s attempt log is never used'
+        Assert-TrEqual (Get-TriageLogPath '') '' 'triage-log-path' 'an empty task id has no log path'
+    } finally {
+        $script:QueuePath = $savedQueuePath
+        $script:LogPath = $savedLogPath
+    }
+    Write-Host 'PASS triage-log-path'
+
+    # --- triage-fix-routing ------------------------------------------------
+    # A `fix` verdict is accepted only for a real new commit on the task
+    # branch, a clean tree, and a green gate; then the task is routed straight
+    # to delivery. Exercise the real git verification in a throwaway repo.
+    $fixDir = Join-Path $script:RepoRoot ('.local\selftest-triage-fix-' + [guid]::NewGuid().ToString('N'))
+    $savedRepoRoot = $script:RepoRoot
+    $savedQueuePath = $script:QueuePath
+    $savedLogPath = $script:LogPath
+    $savedGatePath = $script:TriageFixGatePath
+    try {
+        New-Item -ItemType Directory -Force -Path $fixDir | Out-Null
+        & git -C $fixDir init -q 2>$null
+        Add-Content -LiteralPath (Join-Path $fixDir '.git/info/exclude') -Value 'tasks.json*'
+        & git -C $fixDir config user.email 'selftest@example.invalid'
+        & git -C $fixDir config user.name 'selftest'
+        & git -C $fixDir config core.autocrlf false
+        & git -C $fixDir checkout -q -b 'feat/fix' 2>$null
+        Set-Content -LiteralPath (Join-Path $fixDir 'file.txt') -Value 'one' -NoNewline
+        & git -C $fixDir add file.txt
+        & git -C $fixDir commit -q -m 'base'
+        $oldTip = [string](& git -C $fixDir rev-parse HEAD)
+        Set-Content -LiteralPath (Join-Path $fixDir 'file.txt') -Value 'two' -NoNewline
+        & git -C $fixDir add file.txt
+        & git -C $fixDir commit -q -m 'fix'
+        $newTip = [string](& git -C $fixDir rev-parse HEAD)
+        $script:RepoRoot = $fixDir
+        $script:QueuePath = Join-Path $fixDir 'tasks.json'
+        $script:LogPath = ''
+        $gateOk = Join-Path $fixDir 'gate-ok.ps1'
+        Set-Content -LiteralPath $gateOk -Value 'exit 0'
+        $script:TriageFixGatePath = $gateOk
+        @{
+            updated_at = (Get-UtcNow)
+            tasks      = @([pscustomobject]@{
+                    id = 'fix1'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+                    branch = 'feat/fix'; queue = 1; last_error = 'checks failed'
+                    claimed_at = $null; claimed_by_pid = $null; progress = @()
+                })
+        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:QueuePath -Encoding utf8
+        Invoke-TriageVerdict 'fix1' ([pscustomobject]@{
+                Action = 'fix'; Reason = 'one-line'; Evidence = 'e'
+                Commit = $newTip; Gate = 'gate.ps1 pass'; Substantive = $false
+            }) '' $oldTip
+        $record = Find-Task (Read-Queue) 'fix1'
+        Assert-TrEqual ([string]$record.status) 'pending' 'triage-fix-routing' 'a verified fix goes pending'
+        Assert-TrEqual ([string]$record.stage) 'reviewed' 'triage-fix-routing' 'a verified fix goes to reviewed'
+        Assert-TrEqual ([int]$record.attempts) 0 'triage-fix-routing' 'a verified fix resets attempts'
+        $fixEvent = @($record.progress | Where-Object { [string]$_.event -eq 'triage-fix' })
+        Assert-TrEqual $fixEvent.Count 1 'triage-fix-routing' 'one triage-fix event is recorded'
+        Assert-TrEqual ([string]$fixEvent[0].commit) $newTip 'triage-fix-routing' 'the event records the commit'
+        Assert-TrEqual ([string]$fixEvent[0].gate) 'gate pass' 'triage-fix-routing' 'the event records the runner gate'
+
+        # A failing runner gate rejects the fix even when the child claims one.
+        $gateFail = Join-Path $fixDir 'gate-fail.ps1'
+        Set-Content -LiteralPath $gateFail -Value 'Write-Output "boom"; exit 1'
+        $script:TriageFixGatePath = $gateFail
+        $gateResult = Invoke-TriageFixGate $newTip
+        Assert-TrTrue (-not $gateResult.Ok) 'triage-fix-routing' 'a failing runner gate is rejected'
+        Assert-TrTrue ([string]$gateResult.Message -like 'gate exit 1*') 'triage-fix-routing' 'the gate failure names the exit code'
+
+        # A refused fix must settle the task: otherwise the idle poll
+        # repeatedly respawns triage and re-runs the gate.
+        $queue = Read-Queue
+        $queue.tasks = @($queue.tasks) + [pscustomobject]@{
+            id = 'fix2'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+            branch = 'feat/fix'; queue = 1; last_error = 'checks failed'
+            claimed_at = $null; claimed_by_pid = $null; progress = @()
+        }
+        Save-Queue $queue
+        $script:TriageFixGatePath = $gateOk
+        Invoke-TriageVerdict 'fix2' ([pscustomobject]@{
+                Action = 'fix'; Reason = 'bad commit'; Evidence = 'e'
+                Commit = '0000000000000000000000000000000000000000'; Gate = ''; Substantive = $false
+            }) '' $oldTip
+        $record2 = Find-Task (Read-Queue) 'fix2'
+        Assert-TrEqual ([string]$record2.status) 'blocked' 'triage-fix-routing' 'a refused fix stays blocked'
+        Assert-TrTrue (-not (Test-TaskNeedsTriage $record2)) 'triage-fix-routing' 'a refused fix is settled'
+        Assert-TrEqual (@($record2.progress | Where-Object { [string]$_.event -eq 'triage' }).Count) 1 'triage-fix-routing' 'a refused fix records a settling triage event'
+    } finally {
+        $script:RepoRoot = $savedRepoRoot
+        $script:QueuePath = $savedQueuePath
+        $script:LogPath = $savedLogPath
+        $script:TriageFixGatePath = $savedGatePath
+        Remove-Item -LiteralPath $fixDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS triage-fix-routing'
+
+    # --- triage-brief-agent (role boundary) --------------------------------
+    # The recovery brief limits direct architect/triage repair to scripts/,
+    # docs/, and configuration; driver, mock, and sample code go through
+    # task-coder. Appended after the existing cases so a red boundary does not
+    # skip them.
+    $boundaryBrief = Build-ArchitectRecoveryBrief $briefTask ''
+    Assert-TrTrue ($boundaryBrief -match '(?m)^.*samples/.*task-coder.*$') 'triage-brief-agent' 'the recovery brief names task-coder for samples/'
+    Assert-TrTrue ($boundaryBrief -match 'scripts/') 'triage-brief-agent' 'the recovery brief names the scripts/ limit'
+    Assert-TrTrue ($boundaryBrief -match 'docs/') 'triage-brief-agent' 'the recovery brief names the docs/ limit'
+    Write-Host 'PASS triage-brief-agent (role boundary)'
+
+    # --- triage-repair-brief-agent -----------------------------------------
+    $repairBriefTask = [pscustomobject]@{
+        id = 'rb'; status = 'blocked'; stage = 'pr_open'; attempts = 2
+        branch = 'feat/rb'; title = 'rb'; last_error = 'checks failed'
+    }
+    $repairBrief = Build-ArchitectRepairBrief $repairBriefTask '' 1
+    Assert-TrTrue ($repairBrief -match '(?m)^.*samples/.*task-coder.*$') 'triage-repair-brief-agent' 'the repair brief names task-coder for samples/'
+    Assert-TrTrue ($repairBrief -match 'scripts/') 'triage-repair-brief-agent' 'the repair brief names the scripts/ limit'
+    Assert-TrTrue ($repairBrief -match 'docs/') 'triage-repair-brief-agent' 'the repair brief names the docs/ limit'
+    Write-Host 'PASS triage-repair-brief-agent'
+}
+
+function Invoke-FixtureFreezeSelfTests {
+    function Assert-FfTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    function Assert-FfEqual {
+        param($Actual, $Expected, [string]$Case, [string]$Detail)
+        if ($Actual -ne $Expected) {
+            throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+        }
+    }
+
+    function New-FfRepo([string]$Path, [switch]$Violation) {
+        New-Item -ItemType Directory -Path $Path -Force | Out-Null
+        & git -C $Path init -q -b main 2>$null
+        & git -C $Path config user.name 'selftest'
+        & git -C $Path config user.email 'selftest@example.invalid'
+        & git -C $Path config core.autocrlf false
+        Set-Content -LiteralPath (Join-Path $Path 'base.txt') -Value 'base' -Encoding utf8
+        & git -C $Path add -- base.txt
+        & git -C $Path commit -q -m 'base'
+        $base = ((& git -C $Path rev-parse HEAD) | Select-Object -First 1).Trim()
+        Set-Content -LiteralPath (Join-Path $Path 'fixture.txt') -Value 'fixture' -Encoding utf8
+        & git -C $Path add -- fixture.txt
+        & git -C $Path commit -q -m 'fixture commit'
+        $fixture = ((& git -C $Path rev-parse HEAD) | Select-Object -First 1).Trim()
+        Set-Content -LiteralPath (Join-Path $Path 'impl.txt') -Value 'impl' -Encoding utf8
+        & git -C $Path add -- impl.txt
+        & git -C $Path commit -q -m 'implementation'
+        $head = ((& git -C $Path rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $Path checkout -q -b feat/ff
+        if ($Violation) {
+            $expectedDir = Join-Path $Path 'test-data\expected'
+            New-Item -ItemType Directory -Path $expectedDir -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $expectedDir 'function-baselines.json') -Value '{}' -Encoding utf8
+            & git -C $Path add -- test-data/expected/function-baselines.json
+            & git -C $Path commit -q -m 'baseline change'
+        }
+        [pscustomobject]@{ Base = $base; Fixture = $fixture; Head = $head }
+    }
+
+    function New-FfTask([string]$Id, [string]$Stage, [object[]]$Progress) {
+        [pscustomobject]@{
+            id = $Id; title = $Id; status = 'claimed'; stage = $Stage; attempts = 1; queue = 1
+            branch = 'feat/ff'; claimed_at = '2026-12-12T00:00:00Z'; claimed_by_pid = 1234
+            last_error = $null; notes = ''; progress = @($Progress)
+        }
+    }
+
+    function Write-FfQueue([object[]]$Tasks) {
+        $queue = [pscustomobject]@{
+            version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @($Tasks)
+        }
+        Set-Content -LiteralPath $QueuePath -Value ($queue | ConvertTo-Json -Depth 12) -Encoding utf8
+    }
+
+    $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-ff-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $temp -Force | Out-Null
+    $savedRepoRoot = $script:RepoRoot
+    $savedQueuePath = $QueuePath
+    try {
+        $repo = Join-Path $temp 'repo'
+        $info = New-FfRepo $repo
+        $violationRepo = Join-Path $temp 'violation'
+        $violationInfo = New-FfRepo $violationRepo -Violation
+        $script:RepoRoot = $repo
+        $QueuePath = Join-Path $temp 'tasks.json'
+
+        # --- reviewer-tree-unchanged ----------------------------------------
+        $noEvent = New-FfTask 'no-event' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $info.Fixture }
+        )
+        $r = Test-ReviewerTreeUnchanged $noEvent $repo
+        Assert-FfTrue ($r.Ok -and $r.Skipped -and $r.Reason -eq 'no reviewer-start') 'reviewer-tree-no-event' ("expected skipped/ok; got Ok=$($r.Ok) Skipped=$($r.Skipped) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-no-event'
+
+        $match = New-FfTask 'match' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Head; status = '' }
+        )
+        $r = Test-ReviewerTreeUnchanged $match $repo
+        Assert-FfTrue ($r.Ok -and -not $r.Skipped) 'reviewer-tree-match' ("expected ok; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-match'
+
+        $tipChanged = New-FfTask 'tip-changed' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Base; status = '' }
+        )
+        $r = Test-ReviewerTreeUnchanged $tipChanged $repo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq ("tip {0} -> {1}" -f $info.Base, $info.Head)) 'reviewer-tree-tip-changed' ("expected tip diff; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-tip-changed'
+
+        Set-Content -LiteralPath (Join-Path $repo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        $statusChanged = New-FfTask 'status-changed' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Head; status = '' }
+        )
+        $r = Test-ReviewerTreeUnchanged $statusChanged $repo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'working tree changed during review') 'reviewer-tree-status-changed' ("expected status diff; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Remove-Item -LiteralPath (Join-Path $repo 'dirty.txt') -Force
+        Write-Host 'PASS reviewer-tree-status-changed'
+
+        $missingTip = New-FfTask 'missing-tip' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; status = '' }
+        )
+        $r = Test-ReviewerTreeUnchanged $missingTip $repo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'reviewer-start has no recorded tip/status') 'reviewer-tree-missing-fields' ("missing tip: Ok=$($r.Ok) Reason=$($r.Reason)")
+        $missingStatus = New-FfTask 'missing-status' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Head }
+        )
+        $r = Test-ReviewerTreeUnchanged $missingStatus $repo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'reviewer-start has no recorded tip/status') 'reviewer-tree-missing-fields' ("missing status: Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-missing-fields'
+
+        $lastWins = New-FfTask 'last-wins' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'first'; tip = $info.Base; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'second'; tip = $info.Head; status = '' }
+        )
+        $r = Test-ReviewerTreeUnchanged $lastWins $repo
+        Assert-FfTrue $r.Ok 'reviewer-tree-last-wins' ("last matching event should win; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        $lastWinsBad = New-FfTask 'last-wins-bad' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'reviewer-start'; detail = 'first'; tip = $info.Head; status = '' },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'second'; tip = $info.Base; status = '' }
+        )
+        $r = Test-ReviewerTreeUnchanged $lastWinsBad $repo
+        Assert-FfTrue (-not $r.Ok) 'reviewer-tree-last-wins' ("last changed event should win; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS reviewer-tree-last-wins'
+
+        # --- fixture-freeze-for-task ----------------------------------------
+        $okTask = New-FfTask 'ff-ok' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $info.Fixture }
+        )
+        $r = Test-FixtureFreezeForTask $okTask $repo
+        Assert-FfTrue $r.Ok 'fixture-freeze-ok' ("expected ok; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS fixture-freeze-ok'
+
+        $noCommit = New-FfTask 'ff-no-commit' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture' }
+        )
+        $r = Test-FixtureFreezeForTask $noCommit $repo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -eq 'no recorded fixture commit (fixture-committed event has no commit)') 'fixture-freeze-no-commit' ("expected fail closed; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS fixture-freeze-no-commit'
+
+        $violationTask = New-FfTask 'ff-violation' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $violationInfo.Fixture }
+        )
+        $r = Test-FixtureFreezeForTask $violationTask $violationRepo
+        Assert-FfTrue ((-not $r.Ok) -and $r.Reason -match '^fixture freeze: test-data/expected/function-baselines\.json changed after fixture commit') 'fixture-freeze-violation' ("expected violation reason; got Ok=$($r.Ok) Reason=$($r.Reason)")
+        Write-Host 'PASS fixture-freeze-violation'
+
+        # --- runner behavior: reviewed with a changed tree ------------------
+        $reviewedDirty = New-FfTask 'reviewed-dirty' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $info.Fixture },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Head; status = '' }
+        )
+        Write-FfQueue @($reviewedDirty)
+        Set-Content -LiteralPath (Join-Path $repo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        $delivery = Invoke-Delivery 'reviewed-dirty'
+        $task = Find-Task (Read-Queue) 'reviewed-dirty'
+        Assert-FfTrue ((-not $delivery.Ok) -and ([string]$delivery.Message).StartsWith('reviewer tree changed during review:')) 'runner-reviewed-dirty' ("expected reviewer-tree block; got Ok=$($delivery.Ok) Message=$($delivery.Message)")
+        Assert-FfEqual $task.status 'blocked' 'runner-reviewed-dirty' 'the task is blocked'
+        Assert-FfTrue (([string]$task.last_error).StartsWith('reviewer tree changed during review:')) 'runner-reviewed-dirty' ("last_error: $($task.last_error)")
+        Assert-FfEqual ([string]$task.progress[-1].event) 'reviewer-tree-violation' 'runner-reviewed-dirty' 'the progress event is reviewer-tree-violation'
+        Assert-FfTrue ($null -eq $task.claimed_at -and $null -eq $task.claimed_by_pid) 'runner-reviewed-dirty' 'the claim is cleared'
+        Assert-FfTrue (-not ($task.PSObject.Properties['pr'] -and $task.pr)) 'runner-reviewed-dirty' 'no PR was opened'
+        Remove-Item -LiteralPath (Join-Path $repo 'dirty.txt') -Force
+        Write-Host 'PASS runner-reviewed-dirty'
+
+        # --- runner behavior: reviewed with an unchanged tree ---------------
+        $reviewedClean = New-FfTask 'reviewed-clean' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $info.Fixture },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Head; status = '' }
+        )
+        Write-FfQueue @($reviewedClean)
+        $guard = Test-DeliveryGuard 'reviewed-clean'
+        $task = Find-Task (Read-Queue) 'reviewed-clean'
+        Assert-FfTrue $guard.Ok 'runner-reviewed-clean' ("expected the guard to pass; got Ok=$($guard.Ok) Message=$($guard.Message)")
+        Assert-FfEqual $task.status 'claimed' 'runner-reviewed-clean' 'the task is not blocked'
+        Write-Host 'PASS runner-reviewed-clean'
+
+        # --- runner behavior: pr_open resumed with a changed tree -----------
+        $prOpenDirty = New-FfTask 'pr-open-dirty' 'pr_open' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $info.Fixture },
+            [pscustomobject]@{ at = '2026-12-12T00:01:00Z'; event = 'reviewer-start'; detail = 'review'; tip = $info.Head; status = '' }
+        )
+        Write-FfQueue @($prOpenDirty)
+        Set-Content -LiteralPath (Join-Path $repo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        $delivery = Invoke-Delivery 'pr-open-dirty'
+        $task = Find-Task (Read-Queue) 'pr-open-dirty'
+        Assert-FfTrue ((-not $delivery.Ok) -and ([string]$delivery.Message).StartsWith('reviewer tree changed during review:')) 'runner-pr-open-dirty' ("expected reviewer-tree block; got Ok=$($delivery.Ok) Message=$($delivery.Message)")
+        Assert-FfEqual $task.status 'blocked' 'runner-pr-open-dirty' 'the task is blocked'
+        Assert-FfEqual ([string]$task.progress[-1].event) 'reviewer-tree-violation' 'runner-pr-open-dirty' 'the progress event is reviewer-tree-violation'
+        Remove-Item -LiteralPath (Join-Path $repo 'dirty.txt') -Force
+        Write-Host 'PASS runner-pr-open-dirty'
+
+        # --- runner behavior: no reviewer-start proceeds --------------------
+        $noReviewer = New-FfTask 'no-reviewer' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $info.Fixture }
+        )
+        Write-FfQueue @($noReviewer)
+        $guard = Test-DeliveryGuard 'no-reviewer'
+        $task = Find-Task (Read-Queue) 'no-reviewer'
+        Assert-FfTrue $guard.Ok 'runner-no-reviewer' ("expected the guard to pass; got Ok=$($guard.Ok) Message=$($guard.Message)")
+        Assert-FfEqual $task.status 'claimed' 'runner-no-reviewer' 'the task is not blocked'
+        Write-Host 'PASS runner-no-reviewer'
+
+        # --- runner behavior: fixture-freeze violation ----------------------
+        $freezeViolation = New-FfTask 'freeze-violation' 'reviewed' @(
+            [pscustomobject]@{ at = '2026-12-12T00:00:00Z'; event = 'fixture-committed'; detail = 'fixture'; commit = $violationInfo.Fixture }
+        )
+        Write-FfQueue @($freezeViolation)
+        $script:RepoRoot = $violationRepo
+        $delivery = Invoke-Delivery 'freeze-violation'
+        $task = Find-Task (Read-Queue) 'freeze-violation'
+        Assert-FfTrue ((-not $delivery.Ok) -and ([string]$delivery.Message).StartsWith('fixture freeze:')) 'runner-freeze-violation' ("expected fixture-freeze block; got Ok=$($delivery.Ok) Message=$($delivery.Message)")
+        Assert-FfEqual $task.status 'blocked' 'runner-freeze-violation' 'the task is blocked'
+        Assert-FfTrue (([string]$task.last_error).StartsWith('fixture freeze:')) 'runner-freeze-violation' ("last_error: $($task.last_error)")
+        Assert-FfEqual ([string]$task.progress[-1].event) 'fixture-freeze-blocked' 'runner-freeze-violation' 'the progress event is fixture-freeze-blocked'
+        Write-Host 'PASS runner-freeze-violation'
+    } finally {
+        $script:RepoRoot = $savedRepoRoot
+        $QueuePath = $savedQueuePath
+        if (Test-Path -LiteralPath $temp) {
+            Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Invoke-SplitSelfTests {
+    function Assert-SpTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    function Assert-SpEqual {
+        param($Actual, $Expected, [string]$Case, [string]$Detail)
+        if ($Actual -ne $Expected) {
+            throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+        }
+    }
+
+    function Get-SpAst([string]$Path) {
+        $tokens = $null
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errors)
+        if ($errors.Count -gt 0) { throw "FAIL split-function-coverage: parse error in ${Path}: $($errors[0].Message)" }
+        return $ast
+    }
+
+    function Get-SpTopLevelFunctions($Ast) {
+        if ($null -eq $Ast.EndBlock) { return @() }
+        @($Ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] } | ForEach-Object { $_.Name })
+    }
+
+    function Invoke-SpBoundedChild([string]$FilePath, [string[]]$Arguments, [int]$TimeoutMs) {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName = $FilePath
+        foreach ($arg in $Arguments) { $psi.ArgumentList.Add($arg) }
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        try {
+            $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+            $stderrTask = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit($TimeoutMs)) {
+                try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
+                $proc.WaitForExit()
+                throw "child pwsh timed out after $TimeoutMs ms"
+            }
+            $proc.WaitForExit()
+            return [pscustomobject]@{
+                ExitCode = $proc.ExitCode
+                Stdout = $stdoutTask.GetAwaiter().GetResult()
+                Stderr = $stderrTask.GetAwaiter().GetResult()
+            }
+        } finally {
+            $proc.Dispose()
+        }
+    }
+
+    $expectedByModule = [ordered]@{
+        'queue-store.ps1' = @(
+            'Assert-QueueNumber', 'Get-TaskLane', 'Get-TaskBranchError', 'Get-UtcNow',
+            'Get-LogTimestamp', 'Format-LogLine', 'Format-TaskBoundary', 'Write-Stamped',
+            'Ensure-QueueDirectory', 'Get-LogDirectory', 'Ensure-LogDirectory',
+            'Get-SafeTaskLogId', 'Start-TaskLog', 'Write-RunnerLog', 'Write-TaskBoundary',
+            'Remove-CredentialText', 'Read-Queue', 'Get-TaskDependencyIds',
+            'Find-DependencyCycle', 'Get-NormalizedTaskOrder', 'Save-Queue', 'Get-Tasks',
+            'Find-Task', 'Add-QueueTaskRecord', 'Get-TaskTouches', 'Test-PathPrefixOverlap',
+            'Test-TouchesDisjoint', 'Test-TaskRunnable', 'Get-MaxAttempts', 'Get-TaskTimeout',
+            'Get-StageTimeout', 'Get-CheckWaitMinutes', 'Get-ConflictRepairAttempts',
+            'Get-LeaseMinutes', 'ConvertTo-UtcDateTime', 'Get-ClaudePath', 'Enter-QueueLock',
+            'Get-TaskAttemptLogPath', 'Get-TriageLogPath', 'Get-RepoHeadAndStatus'
+        )
+        'task-state.ps1' = @(
+            'Get-ArchitectBlockReason', 'Format-ArchitectBlockReason', 'Get-TaskDisplayState',
+            'Get-TaskStatusColor', 'Get-ReviewFixActor', 'Get-EventLogFields',
+            'Add-TaskProgressEvent', 'Set-TaskCheckpoint', 'Set-TaskBlocked', 'Set-TaskDone',
+            'Clear-FailureFields', 'Add-DeliveryProgress', 'Get-MeaningfulError',
+            'Get-TaskBranchTip', 'Get-CiFailureExcerpt', 'Get-NormalizedFailureLine',
+            'Get-CiFailureFingerprint', 'Add-ChecksFailedProgress', 'Get-DeliveryFailureInfo',
+            'Get-IdenticalDeliveryBlock', 'Test-SensitivePath', 'Test-NegatedPrefix',
+            'Get-SensitiveDeliverableReason', 'Set-TaskFailure'
+        )
+        'claude-invoke.ps1' = @(
+            'Write-ProcessOutput', 'New-FlexJobObject', 'Add-ProcessToFlexJobObject',
+            'Invoke-LanePreflightSweep', 'ConvertFrom-ClaudeOutput', 'Get-UsageNumber',
+            'Add-ClaudeUsage', 'Format-UsageTotal', 'Invoke-Claude'
+        )
+        'lane-loop.ps1' = @(
+            'Get-LaneStopPath', 'Get-GracefulStopDecision', 'Sync-LocalSettings',
+            'Use-LaneWorktree', 'Reset-StaleClaims', 'Block-Exhausted', 'Get-RunnableTask',
+            'Get-StealableTask', 'Get-RunnerReloadDecision', 'Test-RunnerScriptChanged',
+            'Update-RunnerScript', 'Get-RunnerScriptHash'
+        )
+        'delivery.ps1' = @(
+            'Get-CheckVerdict', 'Test-RustLineInCfgTestModule', 'Get-CodeQlAlertLocationClass',
+            'Find-CodeQlCheck', 'Get-CodeQlOnlyFailure', 'Get-CodeQlDismissalDecision',
+            'Get-CodeQlAlertDismissUrl', 'Invoke-CodeQlAlertDismissal',
+            'Wait-ForCodeQlCheckRestart', 'Get-MissingCheckContexts',
+            'Get-RequiredCheckContexts', 'Get-ReportedCheckNames', 'Get-MissingRequiredChecks',
+            'Wait-ForCheckRegistration', 'Get-MergeConflictState', 'Resolve-MergeConflictState',
+            'Test-PrConflicting', 'Get-ConflictMergeRef', 'Get-ConflictPathsFromMergeTree',
+            'Get-ConflictingPaths', 'Get-BranchCommitSubjects', 'Get-MissingReplaySubjects',
+            'Get-RepairReplayPlan', 'Get-KnownReplayFailure', 'Get-CombinedReplayFixRefusal',
+            'Invoke-ArchitectConflictRepair', 'Invoke-ConflictRepairCycle', 'Get-CommitRewriteKey',
+            'Get-CommitSubject', 'Get-UpstreamEquivalentCommits', 'Get-DeliveryPushState',
+            'Invoke-PlainDeliveryPush', 'Push-BranchWithLease', 'Invoke-AmendedTipReplay',
+            'Sync-DeliveryBranch', 'Test-BranchBehindBase', 'Get-StaleBaseRefreshDecision',
+            'Invoke-StaleBaseRefresh', 'Invoke-ArchitectPrFollowUp', 'Wait-ForChecks',
+            'Test-EarlyPrSubmit', 'Invoke-EarlyPrSubmit', 'Test-FixtureFreezeForTask',
+            'Test-ReviewerTreeUnchanged', 'Set-TaskGuardBlock', 'Test-DeliveryGuard',
+            'Invoke-Delivery'
+        )
+        'triage.ps1' = @(
+            'Get-TriageFixRefusal', 'Test-SubstantiveMarker', 'Get-ArchitectRepairFingerprints',
+            'Get-ToolingRepairRefusal', 'Get-ToolingFixSlug', 'New-ToolingFixTask',
+            'Test-ToolingFixDiff', 'Test-PendingArchitectRepair', 'Get-ArchitectBriefKind',
+            'Get-ArchitectRepairRefusal', 'Invoke-ArchitectRepairRoute', 'Get-TriageGatePlan',
+            'Format-TriageFixRefusalDetail', 'Invoke-TriageFixGate', 'Get-JsonObjectFromText',
+            'Get-JsonObjectsFromText', 'ConvertFrom-TriageVerdict',
+            'ConvertFrom-PrFollowUpVerdict', 'Get-PrFollowUpDeliveryStop', 'Add-AttemptLogLine',
+            'Add-TriageOutputToLog', 'Invoke-TriageFixVerdict', 'Invoke-TriageVerdict',
+            'Register-InvalidTriageVerdict', 'Invoke-TriageTask', 'Get-TriageCandidates',
+            'Invoke-TriageForTask', 'Invoke-TriageCycle', 'Test-LastProgressTriage',
+            'Test-TaskNeedsTriage', 'Get-TriageRetryCount', 'Get-ConsecutiveInvalidTriageCount',
+            'Get-ArchitectRepairCount', 'Get-ToolingRepairCount'
+        )
+        'briefs.ps1' = @(
+            'Build-ArchitectRepairBrief', 'Build-ArchitectBrief',
+            'Build-ArchitectConflictRepairBrief', 'Test-ArchitectConflictRepairBrief',
+            'Build-ArchitectPrFollowUpBrief', 'Get-BaseDeniedTools',
+            'Get-ConflictRepairDeniedTools', 'Get-PrFollowUpDeniedTools',
+            'Build-ArchitectRecoveryBrief', 'Get-ArchitectContext', 'Get-TaskCompact',
+            'Get-TriageTimeline', 'Get-LastCiConclusion'
+        )
+        'progress.ps1' = @(
+            'Write-Tail', 'Format-TimeSpan', 'Get-TaskProgress', 'Get-ProgressTime',
+            'Get-FirstProgressIndex', 'Get-LastProgressIndex', 'Get-ProgressInterval',
+            'Get-PrCommitHash', 'Get-TaskSamplesFlag', 'Get-AttemptSummary',
+            'Test-ProgressCheckWaitDetail', 'Test-ProgressRemediationEvent',
+            'Get-ProgressFailingContexts', 'Test-ProgressAllContextsRetired',
+            'Get-ProgressDetailPrNumber', 'Find-ProgressRecovery',
+            'Get-ProgressDeliveryClassification', 'Format-ChecksClassification',
+            'Get-ChecksSummaryText', 'Write-ChecksSummary', 'Write-CompletionSummary',
+            'Write-ProgressReport', 'Get-DependencyOrder', 'Test-TransitivelyDepends',
+            'Get-DiagramLaneOrder', 'Get-DiagramLaneCell', 'Get-DiagramLines',
+            'Write-StatusDiagram'
+        )
+        'selftest.ps1' = @(
+            'Invoke-CheckWaitSelfTests', 'Invoke-RebalanceSelfTests',
+            'Invoke-LaneWorktreeSelfTests', 'Invoke-RepairSelfTests',
+            'Invoke-ToolingSelfTests', 'Invoke-GracefulStopSelfTests',
+            'Invoke-ProcessReapSelfTests', 'Invoke-TriageSelfTests',
+            'Invoke-FixtureFreezeSelfTests', 'Invoke-SplitSelfTests'
+        )
+    }
+
+    $entryPath = $script:RunnerScriptPath
+    $scriptRoot = $script:ScriptRoot
+    $subDir = Join-Path $scriptRoot 'queue-runner'
+    $entryAst = Get-SpAst $entryPath
+    $entryFuncs = @(Get-SpTopLevelFunctions $entryAst)
+    $subFiles = @(Get-ChildItem -LiteralPath $subDir -Filter '*.ps1' -File | Sort-Object Name)
+
+    # --- split-function-coverage -------------------------------------------
+    Assert-SpEqual ($entryFuncs -join ',') 'Invoke-QueueRunnerMain' 'split-function-coverage' 'the entry point defines only Invoke-QueueRunnerMain'
+    Assert-SpEqual $subFiles.Count 9 'split-function-coverage' 'there are nine submodules'
+    $allNames = New-Object System.Collections.Generic.List[string]
+    foreach ($n in $entryFuncs) { $allNames.Add($n) }
+    foreach ($file in $subFiles) {
+        $ast = Get-SpAst $file.FullName
+        $names = @(Get-SpTopLevelFunctions $ast)
+        Assert-SpTrue ($names.Count -ge 1) 'split-function-coverage' ("submodule $($file.Name) defines no functions")
+        Assert-SpTrue ($expectedByModule.Contains($file.Name)) 'split-function-coverage' ("unexpected submodule $($file.Name)")
+        $expected = @($expectedByModule[$file.Name])
+        Assert-SpEqual (@($names | Sort-Object) -join ',') (@($expected | Sort-Object) -join ',') 'split-function-coverage' ("functions in $($file.Name) do not match the mapping")
+        foreach ($n in $names) { $allNames.Add($n) }
+    }
+    $expectedAll = New-Object System.Collections.Generic.List[string]
+    $expectedAll.Add('Invoke-QueueRunnerMain')
+    foreach ($m in $expectedByModule.Keys) {
+        foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
+    }
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 218'
+    $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
+    Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
+    $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })
+    Assert-SpTrue ($missing.Count -eq 0) 'split-function-coverage' ("missing functions: $($missing -join ', ')")
+    $unexpected = @($allNames | Where-Object { $expectedAll -notcontains $_ })
+    Assert-SpTrue ($unexpected.Count -eq 0) 'split-function-coverage' ("unexpected functions: $($unexpected -join ', ')")
+    Write-Host 'PASS split-function-coverage'
+
+    # --- split-submodule-purity --------------------------------------------
+    foreach ($file in $subFiles) {
+        $ast = Get-SpAst $file.FullName
+        Assert-SpTrue ($null -eq $ast.ParamBlock) 'split-submodule-purity' ("$($file.Name) has a param block")
+        Assert-SpTrue ($null -eq $ast.BeginBlock) 'split-submodule-purity' ("$($file.Name) has a begin block")
+        Assert-SpTrue ($null -eq $ast.ProcessBlock) 'split-submodule-purity' ("$($file.Name) has a process block")
+        Assert-SpTrue ($null -eq $ast.DynamicParamBlock) 'split-submodule-purity' ("$($file.Name) has a dynamic param block")
+        Assert-SpTrue ($null -eq $ast.ScriptRequirements) 'split-submodule-purity' ("$($file.Name) has a #requires statement")
+        Assert-SpTrue ($null -eq $ast.UsingStatements -or @($ast.UsingStatements).Count -eq 0) 'split-submodule-purity' ("$($file.Name) has a using statement")
+        $stmts = if ($null -eq $ast.EndBlock) { @() } else { @($ast.EndBlock.Statements) }
+        $nonFunc = @($stmts | Where-Object { $_ -isnot [System.Management.Automation.Language.FunctionDefinitionAst] })
+        Assert-SpTrue ($nonFunc.Count -eq 0) 'split-submodule-purity' ("$($file.Name) has top-level executable statements")
+    }
+    Write-Host 'PASS split-submodule-purity'
+
+    # --- split-entrypoint-contract -----------------------------------------
+    $entryText = [System.IO.File]::ReadAllText($entryPath)
+    $lines = [System.IO.File]::ReadAllLines($entryPath)
+    Assert-SpTrue ($entryText.TrimStart().StartsWith('<#')) 'split-entrypoint-contract' 'the entry point starts with comment-based help'
+    Assert-SpTrue ($entryText -match '(?s)^\s*<#.*?\.SYNOPSIS') 'split-entrypoint-contract' 'the help has .SYNOPSIS'
+    Assert-SpTrue ($entryText -match '\[CmdletBinding\(\)\]') 'split-entrypoint-contract' 'the entry point has [CmdletBinding()]'
+    $paramNames = @($entryAst.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+    $expectedParams = @('QueuePath', 'ClaudePath', 'QueueNumber', 'SelfTestCheckWait', 'SelfTestRebalance', 'SelfTestLaneWorktree', 'SelfTestRepair', 'SelfTestTooling', 'SelfTestTriage', 'SelfTestGracefulStop', 'SelfTestProcessReap', 'SelfTestFixtureFreeze', 'SelfTestSplit', 'NoTriageOnBlock', 'StopAfterCurrent', 'GracefullyStop', 'Once', 'Status', 'All', 'Diagram', 'Progress')
+    Assert-SpEqual $paramNames.Count 21 'split-entrypoint-contract' 'the param block has 21 parameters'
+    Assert-SpEqual ($paramNames -join ',') ($expectedParams -join ',') 'split-entrypoint-contract' 'the param block matches the expected 21 parameters'
+    Assert-SpTrue ($entryText -match '(?m)^#requires -Version 7\s*$') 'split-entrypoint-contract' 'the entry point has #requires -Version 7'
+    Assert-SpTrue ($entryText.Contains("`$ErrorActionPreference = 'Stop'")) 'split-entrypoint-contract' 'the entry point sets ErrorActionPreference'
+    $gitEnvNames = @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX')
+    $gitEnvArray = ($gitEnvNames | ForEach-Object { "'$_'" }) -join ', '
+    Assert-SpTrue ($entryText.Contains("foreach (`$gitEnvName in @($gitEnvArray))")) 'split-entrypoint-contract' 'the git env cleanup loop lists the five variables'
+    Assert-SpTrue ($entryText.Contains('Remove-Item -Path "Env:$gitEnvName" -ErrorAction SilentlyContinue')) 'split-entrypoint-contract' 'the git env cleanup loop removes each variable'
+    $stateAssignments = @(
+        "`$script:LogPath = ''",
+        '$script:PrCommitCache = @{}',
+        '$script:CiExcerptCache = @{}',
+        '$script:DrainRequested = $false',
+        '$script:InterruptCount = 0',
+        "`$script:CurrentTaskId = ''",
+        '$script:TriageEnabled = -not [bool]$NoTriageOnBlock',
+        '$script:ArchitectRepairLimit = 3',
+        '$script:IdenticalDeliveryFingerprints = 2',
+        '$script:CiExcerptMaxChars = 6000',
+        '$script:ToolingRepairLimit = 1',
+        '$script:ReloadCheckPending = $false',
+        '$script:FlexJobObjectTypeLoaded = $false',
+        '$script:MergeConflictWaitSeconds = 60',
+        '$script:MergeConflictPollSeconds = 10',
+        "`$script:RetiredCheckContexts = @('build-test', 'rust-sample', 'csharp-sample', 'java-sample')"
+    )
+    foreach ($assignment in $stateAssignments) {
+        $pattern = '(?m)^[ \t]*' + [regex]::Escape($assignment) + '[ \t]*$'
+        Assert-SpTrue ($entryText -match $pattern) 'split-entrypoint-contract' ("missing entry point assignment: $assignment")
+    }
+    Assert-SpTrue ($entryText -match "\.\s*\(Join-Path\s+\`$PSScriptRoot\s+'harness-invocation\.ps1'\)") 'split-entrypoint-contract' 'the entry point dot-sources harness-invocation.ps1'
+    foreach ($needle in @('$script:ScriptRoot = $PSScriptRoot', '$RepoRoot = Split-Path -Parent $PSScriptRoot', '$script:PrimaryRoot = Split-Path -Parent $PSScriptRoot', '$script:RunnerScriptPath = $PSCommandPath', '$script:RunnerScriptHash = Get-RunnerScriptHash', '$QueuePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($QueuePath)', '$script:QueueNumberSet = $PSBoundParameters.ContainsKey(''QueueNumber'')')) {
+        Assert-SpTrue ($entryText.Contains($needle)) 'split-entrypoint-contract' ("missing entry point statement: $needle")
+    }
+    $moduleOrder = @('queue-store.ps1', 'task-state.ps1', 'claude-invoke.ps1', 'lane-loop.ps1', 'delivery.ps1', 'triage.ps1', 'briefs.ps1', 'progress.ps1', 'selftest.ps1')
+    $dotLineByModule = @{}
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match "^\s*\.\s*\(Join-Path\s+\`$PSScriptRoot\s+'queue-runner\\(?<name>[^']+\.ps1)'\)\s*$") {
+            $name = $Matches['name']
+            Assert-SpTrue (-not $dotLineByModule.ContainsKey($name)) 'split-entrypoint-contract' ("duplicate dot-source for $name")
+            $dotLineByModule[$name] = $i
+        }
+    }
+    Assert-SpEqual $dotLineByModule.Count 9 'split-entrypoint-contract' 'exactly nine submodule dot-sources'
+    $lastDot = -1
+    foreach ($m in $moduleOrder) {
+        Assert-SpTrue ($dotLineByModule.ContainsKey($m)) 'split-entrypoint-contract' ("missing dot-source for $m")
+        $idx = $dotLineByModule[$m]
+        Assert-SpTrue ($idx -gt $lastDot) 'split-entrypoint-contract' ("submodule dot-source order is wrong at $m")
+        $lastDot = $idx
+    }
+    $hashLine = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^\s*\$script:RunnerScriptHash = Get-RunnerScriptHash\s*$') { $hashLine = $i; break }
+    }
+    Assert-SpTrue ($hashLine -gt $lastDot) 'split-entrypoint-contract' 'the runner hash is computed after the submodule dot-sources'
+    Assert-SpTrue ($entryFuncs -contains 'Invoke-QueueRunnerMain') 'split-entrypoint-contract' 'Invoke-QueueRunnerMain is defined in the entry point'
+    $nonEmpty = @($lines | Where-Object { $_.Trim() -ne '' })
+    Assert-SpEqual $nonEmpty[-1].Trim() "if (`$MyInvocation.InvocationName -ne '.') { Invoke-QueueRunnerMain }" 'split-entrypoint-contract' 'the final guard is present'
+    Write-Host 'PASS split-entrypoint-contract'
+
+    # --- split-dot-source-contract -----------------------------------------
+    foreach ($scriptName in @('queue-control.ps1', 'queue-proposer.ps1', 'queue-feeder.ps1', 'audit.ps1')) {
+        $path = Join-Path $scriptRoot $scriptName
+        $text = [System.IO.File]::ReadAllText($path)
+        Assert-SpTrue ($text -match "(?m)^\s*\.\s*\(Join-Path\s+\`$PSScriptRoot\s+'queue-runner\.ps1'\)\s*$") 'split-dot-source-contract' ("$scriptName does not dot-source queue-runner.ps1")
+    }
+    $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-split-dot-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+        $namesPath = Join-Path $tempDir 'names.json'
+        $expectedAll = @('Invoke-QueueRunnerMain') + @($expectedByModule.Values | ForEach-Object { $_ })
+        Set-Content -LiteralPath $namesPath -Value ($expectedAll | ConvertTo-Json) -Encoding utf8
+        $childPath = Join-Path $tempDir 'child.ps1'
+        $tempQueuePath = Join-Path $tempDir 'tasks.json'
+        $entryEscaped = $entryPath.Replace("'", "''")
+        $namesEscaped = $namesPath.Replace("'", "''")
+        $tempQueueEscaped = $tempQueuePath.Replace("'", "''")
+        $childScript = @"
+`$ErrorActionPreference = 'Stop'
+`$entry = '$entryEscaped'
+`$namesPath = '$namesEscaped'
+`$queuePath = '$tempQueueEscaped'
+`$names = @(Get-Content -LiteralPath `$namesPath -Raw | ConvertFrom-Json)
+if (Test-Path -LiteralPath `$queuePath) {
+    Write-Error 'temp queue path already exists'
+    exit 2
+}
+. `$entry -QueuePath `$queuePath
+if (Test-Path -LiteralPath `$queuePath) {
+    Write-Error 'queue file created during dot-source'
+    exit 2
+}
+`$missing = @()
+foreach (`$name in `$names) {
+    if (-not (Get-Command -Name `$name -CommandType Function -ErrorAction SilentlyContinue)) { `$missing += `$name }
+}
+if (`$missing.Count -gt 0) {
+    Write-Error ('missing functions: ' + (`$missing -join ', '))
+    exit 3
+}
+Write-Output 'SPLIT_DOT_SOURCE_OK'
+exit 0
+"@
+        Set-Content -LiteralPath $childPath -Value $childScript -Encoding utf8
+        $pwshPath = Join-Path $PSHOME 'pwsh.exe'
+        if (-not (Test-Path -LiteralPath $pwshPath)) { $pwshPath = (Get-Command pwsh -ErrorAction Stop).Source }
+        try {
+            $result = Invoke-SpBoundedChild $pwshPath @('-NoProfile', '-NonInteractive', '-File', $childPath) 60000
+        } catch {
+            throw "FAIL split-dot-source-contract: $($_.Exception.Message)"
+        }
+        Assert-SpEqual $result.ExitCode 0 'split-dot-source-contract' ("child pwsh exited $($result.ExitCode): $($result.Stderr)")
+        Assert-SpTrue ($result.Stdout -match 'SPLIT_DOT_SOURCE_OK') 'split-dot-source-contract' 'the child printed the sentinel after dot-sourcing'
+        $sleepChild = Join-Path $tempDir 'sleep-child.ps1'
+        $sleepPidPath = Join-Path $tempDir 'sleep-child.pid'
+        $sleepPidEscaped = $sleepPidPath.Replace("'", "''")
+        $sleepScript = @"
+`$PID | Set-Content -LiteralPath '$sleepPidEscaped'
+Start-Sleep -Seconds 30
+"@
+        Set-Content -LiteralPath $sleepChild -Value $sleepScript -Encoding utf8
+        $timeoutMessage = ''
+        try {
+            Invoke-SpBoundedChild $pwshPath @('-NoProfile', '-NonInteractive', '-File', $sleepChild) 8000 | Out-Null
+        } catch {
+            $timeoutMessage = $_.Exception.Message
+        }
+        Assert-SpTrue ($timeoutMessage -match 'timed out') 'split-dot-source-contract' ("expected a timeout throw; got '$timeoutMessage'")
+        Assert-SpTrue (Test-Path -LiteralPath $sleepPidPath) 'split-dot-source-contract' 'the sleeping child started and wrote its pid'
+        $sleepPid = [int](Get-Content -LiteralPath $sleepPidPath -Raw).Trim()
+        $reaped = $false
+        for ($attempt = 0; $attempt -lt 20; $attempt++) {
+            if (-not (Get-Process -Id $sleepPid -ErrorAction SilentlyContinue)) { $reaped = $true; break }
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-SpTrue $reaped 'split-dot-source-contract' 'the timed-out child is reaped'
+    } finally {
+        if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Write-Host 'PASS split-dot-source-contract'
+
+    # --- split-reload-coverage ---------------------------------------------
+    Assert-SpTrue (Test-RunnerScriptChanged @('scripts/queue-runner.ps1')) 'split-reload-coverage' 'entry path triggers reload'
+    Assert-SpTrue (Test-RunnerScriptChanged @('scripts/queue-runner/delivery.ps1')) 'split-reload-coverage' 'submodule path triggers reload'
+    Assert-SpTrue (Test-RunnerScriptChanged @('scripts\queue-runner\delivery.ps1')) 'split-reload-coverage' 'backslash submodule path triggers reload'
+    Assert-SpTrue (-not (Test-RunnerScriptChanged @('scripts/other.ps1'))) 'split-reload-coverage' 'other scripts file does not reload'
+    Assert-SpTrue (-not (Test-RunnerScriptChanged @('scripts/queue-runner/readme.txt'))) 'split-reload-coverage' 'non-ps1 file does not reload'
+    Assert-SpTrue (-not (Test-RunnerScriptChanged @('scripts/queue-runner-other/x.ps1'))) 'split-reload-coverage' 'sibling directory does not reload'
+    Assert-SpTrue (-not (Test-RunnerScriptChanged @('docs/x.md'))) 'split-reload-coverage' 'docs file does not reload'
+    Assert-SpTrue (-not (Test-RunnerScriptChanged @())) 'split-reload-coverage' 'empty list does not reload'
+    $hash = Get-RunnerScriptHash
+    Assert-SpTrue ($hash -match '^[0-9A-Fa-f]{64}$') 'split-reload-coverage' 'the runner hash is 64 hex characters'
+    $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-split-hash-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $tempScripts = Join-Path $tempRoot 'scripts'
+        $tempSub = Join-Path $tempScripts 'queue-runner'
+        New-Item -ItemType Directory -Path $tempSub -Force | Out-Null
+        Copy-Item -LiteralPath $entryPath -Destination (Join-Path $tempScripts 'queue-runner.ps1')
+        foreach ($file in (Get-ChildItem -LiteralPath $subDir -Filter '*.ps1' -File)) {
+            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $tempSub $file.Name)
+        }
+        $tempEntry = Join-Path $tempScripts 'queue-runner.ps1'
+        $baseHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
+        Add-Content -LiteralPath $tempEntry -Value '# changed entry'
+        $entryHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
+        Assert-SpTrue ($entryHash -ne $baseHash) 'split-reload-coverage' 'modifying the entry point changes the hash'
+        Add-Content -LiteralPath (Join-Path $tempSub 'delivery.ps1') -Value '# changed'
+        $modifiedHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
+        Assert-SpTrue ($modifiedHash -ne $entryHash) 'split-reload-coverage' 'modifying a submodule changes the hash'
+        $added = Join-Path $tempSub 'extra.ps1'
+        Set-Content -LiteralPath $added -Value 'function Test-Extra { }'
+        $addedHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
+        Assert-SpTrue ($addedHash -ne $modifiedHash) 'split-reload-coverage' 'adding a submodule changes the hash'
+        Remove-Item -LiteralPath $added -Force
+        $removedHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
+        Assert-SpTrue ($removedHash -ne $addedHash) 'split-reload-coverage' 'removing a submodule changes the hash'
+        $missingEntry = Join-Path $tempRoot 'missing-entry.ps1'
+        $threwMissingEntry = $false
+        try {
+            Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $missingEntry | Out-Null
+        } catch {
+            $threwMissingEntry = $true
+        }
+        Assert-SpTrue $threwMissingEntry 'split-reload-coverage' 'a missing entry script throws'
+        $noSubScripts = Join-Path $tempRoot 'nosub\scripts'
+        New-Item -ItemType Directory -Path $noSubScripts -Force | Out-Null
+        $noSubEntry = Join-Path $noSubScripts 'queue-runner.ps1'
+        Set-Content -LiteralPath $noSubEntry -Value '# entry'
+        $threwMissingSub = $false
+        try {
+            Get-RunnerScriptHash -ScriptRoot $noSubScripts -EntryPath $noSubEntry | Out-Null
+        } catch {
+            $threwMissingSub = $true
+        }
+        Assert-SpTrue $threwMissingSub 'split-reload-coverage' 'a missing submodule directory throws'
+    } finally {
+        if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Write-Host 'PASS split-reload-coverage'
+
+    # --- split-selftest-switches -------------------------------------------
+    $selfTestParams = @($paramNames | Where-Object { $_ -like 'SelfTest*' })
+    $expectedSwitches = @('SelfTestCheckWait', 'SelfTestRebalance', 'SelfTestLaneWorktree', 'SelfTestRepair', 'SelfTestTooling', 'SelfTestTriage', 'SelfTestGracefulStop', 'SelfTestProcessReap', 'SelfTestFixtureFreeze', 'SelfTestSplit')
+    Assert-SpEqual $selfTestParams.Count 10 'split-selftest-switches' 'the entry point declares ten SelfTest switches'
+    Assert-SpEqual (@($selfTestParams | Sort-Object) -join ',') (@($expectedSwitches | Sort-Object) -join ',') 'split-selftest-switches' 'the SelfTest switches match the expected ten'
+    $mainFunc = $entryAst.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Invoke-QueueRunnerMain' } | Select-Object -First 1
+    Assert-SpTrue ($null -ne $mainFunc) 'split-selftest-switches' 'Invoke-QueueRunnerMain is defined'
+    $dispatch = @{}
+    foreach ($stmt in $mainFunc.Body.EndBlock.Statements) {
+        if ($stmt -is [System.Management.Automation.Language.IfStatementAst]) {
+            $cond = $stmt.Clauses[0].Item1.Extent.Text.Trim()
+            if ($cond -match '^\$SelfTest\w+$') {
+                $dispatch[$cond.Substring(1)] = $stmt.Clauses[0].Item2.Extent.Text
+            }
+        }
+    }
+    $expectedDispatch = @{
+        SelfTestCheckWait = 'Invoke-CheckWaitSelfTests'
+        SelfTestRebalance = 'Invoke-RebalanceSelfTests'
+        SelfTestLaneWorktree = 'Invoke-LaneWorktreeSelfTests'
+        SelfTestRepair = 'Invoke-RepairSelfTests'
+        SelfTestTooling = 'Invoke-ToolingSelfTests'
+        SelfTestTriage = 'Invoke-TriageSelfTests'
+        SelfTestGracefulStop = 'Invoke-GracefulStopSelfTests'
+        SelfTestProcessReap = 'Invoke-ProcessReapSelfTests'
+        SelfTestFixtureFreeze = 'Invoke-FixtureFreezeSelfTests'
+        SelfTestSplit = 'Invoke-SplitSelfTests'
+    }
+    foreach ($sw in $expectedDispatch.Keys) {
+        Assert-SpTrue ($dispatch.ContainsKey($sw)) 'split-selftest-switches' ("missing dispatch for $sw")
+        Assert-SpTrue ($dispatch[$sw] -match [regex]::Escape($expectedDispatch[$sw])) 'split-selftest-switches' ("$sw does not dispatch to $($expectedDispatch[$sw])")
+    }
+    Write-Host 'PASS split-selftest-switches'
+}
