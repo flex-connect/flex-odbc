@@ -12,8 +12,9 @@ JSON, no `PENDING_REPLAY` work, and no `docs/deferred.md` change. Nothing under
 changes. The tester changes only this spec,
 `test-harness/tests/crate_surface.rs`, and
 `test-harness/tests/module_boundaries.rs`; the coder implements the manifests,
-`sdk/src/lib.rs` and `sdk/src/api.rs`, the setup imports, the seam gating, and
-the repo-hygiene docs.
+`sdk/src/lib.rs` and `sdk/src/api.rs`, the setup imports, the seam gating, the
+repo-hygiene docs, and any lint-only changes in `samples/rust-sample` (or
+another workspace member) required by the MSRV bump and `unreachable_pub`.
 
 ## Scope
 
@@ -61,6 +62,14 @@ change):
    - Fix `unreachable_pub` fallout: narrow `pub` items not reachable through
      `api` or `sdk-internals` to `pub(crate)`; workspace clippy with
      `-D warnings` must be clean in both feature-off and feature-on builds.
+     This includes lint-only changes in `samples/rust-sample` (and any other
+     workspace member) required by the MSRV bump and `unreachable_pub` — for
+     example `unreachable_pub` in
+     `samples/rust-sample/src/backend/held_token.rs`,
+     `samples/rust-sample/src/controller/*.rs`, and
+     `samples/rust-sample/src/lib.rs`, and `manual_is_multiple_of` in
+     `samples/rust-sample/src/data/value_parsers.rs:103` — with no behavior
+     change.
    - Update the existing structural tests that encode the old public paths:
      `test-harness/tests/module_boundaries.rs` `connstr_module_is_neutral`
      (now asserts `mod connstr;` with any visibility) and
@@ -78,9 +87,14 @@ change):
      `sdk/src/odbc/auth/seams.rs` (`SCRIPTED_TOKEN_CLOCK`,
      `clear_token_cache`), and `sdk/src/setup_engine/engine.rs`
      (`SCRIPTED_DIALOG`).
-   - Add a `Seams` value held by `Environment` (default = system
-     implementations; under `cfg(any(test, feature = "test-seams"))` it
-     captures the installed OAuth seams at `Environment::new()`). Build
+   - Add a `Seams` value held by `Environment`. Production `Seams` uses the
+     system implementations. Under `cfg(any(test, feature = "test-seams"))`,
+     `Seams` resolves the installed scripted OAuth seams at construction or at
+     use time (not a one-time snapshot at `Environment::new()`), so tests that
+     install a new scripted transport after `alloc_env()` and reconnect on the
+     same environment keep working (see `test-harness/tests/oauth_flows.rs`
+     `token_transport_failure_refetches_discovery_but_surfaces_08001` and
+     `invalid_grant_deletes_the_persisted_entry_before_reacquiring`). Build
      `AcquisitionSeams` at the connect call site (`odbc/connect.rs` /
      `oauth2_material`) from the environment's `Seams`; `refresh_oauth2` uses
      the `Seams` stored in `RefreshContext`; production code must not read the
@@ -107,7 +121,9 @@ Out of scope:
 
 - No logic, behavior, SQLSTATE, wire-protocol, or baseline change. Existing
   unit, ABI, SDK conformance, and golden suites are the behavior oracle.
-- No change to `scripts/`, `proto/`, `samples/`, or `test-data/`.
+- No change to `scripts/`, `proto/`, or `test-data/`. Lint-only changes in
+  `samples/rust-sample` (and any other workspace member) required by the MSRV
+  bump and `unreachable_pub` are allowed; no behavior change.
 - No change to `docs/deferred.md` or `docs/deferred/open.md`; the full-repo
   `.gitattributes` normalization stays deferred
   (`DEF-2026-12-18-gitattributes-normalize`).
@@ -162,6 +178,9 @@ Out of scope:
   dev-dependency enables `sdk-internals` and keeps `default-features = false`.
 - `tools/perf` does not reference `install_scripted_*`, `take_scripted_*`, or
   `clear_token_cache`.
+- Workspace clippy is clean under the new MSRV and `unreachable_pub`; any
+  lint-only changes in `samples/rust-sample` (or another workspace member)
+  required by those lints change no behavior.
 
 ### 2. Test-seams gate
 
@@ -172,10 +191,14 @@ Out of scope:
   `#[cfg(any(test, feature = "test-seams"))]` (directly or via an enclosing
   cfg-gated module).
 - `sdk/src` defines a `Seams` type. `Environment` holds a `Seams` value and
-  `Environment::new` initializes it. `sdk/src/odbc/connect.rs` uses the
-  environment's `Seams` and calls `oauth2_material`. `oauth2_material` takes a
-  `Seams` parameter and builds `AcquisitionSeams` from it. `RefreshContext`
-  stores the `Seams` value and `refresh_oauth2` uses it.
+  `Environment::new` initializes it. Production `Seams` uses the system
+  implementations; under `cfg(any(test, feature = "test-seams"))` it resolves
+  the installed scripted OAuth seams at construction or at use time, so a seam
+  installed after `alloc_env()` is observed on a later connect/refresh on the
+  same environment. `sdk/src/odbc/connect.rs` uses the environment's `Seams`
+  and calls `oauth2_material`. `oauth2_material` takes a `Seams` parameter and
+  builds `AcquisitionSeams` from it. `RefreshContext` stores the `Seams` value
+  and `refresh_oauth2` uses it.
 - The feature-off build (`cargo clippy -p flex-odbc --all-targets -- -D
   warnings`) proves production code does not read the gated statics.
 
@@ -201,6 +224,9 @@ Out of scope:
 - Production code does not read the test-seam statics when `test-seams` is
   off; `tools/perf` does not install seams.
 - No new dependencies.
+- Lint-only changes in `samples/rust-sample` (and any other workspace member)
+  required by the MSRV bump and `unreachable_pub` are allowed; no behavior
+  change.
 - `.gitattributes` is scoped to `*.ps1 text eol=lf` only; full-repo
   normalization stays deferred.
 
@@ -256,7 +282,7 @@ named module.
 | `api_facade_reexports_curated_surface` | `sdk/src/api.rs` (or `sdk/src/api/mod.rs`) exists and is non-empty; each of the 24 curated names is re-exported from its internal module path (`crate::config::DriverConfig`, `crate::error::ConfigError`, `crate::odbc::connect::{HostConnectionTester, HostEnumerator}`, `crate::platform::{decode_ansi, encode_ansi, registry}`, `crate::setup_engine::dialog::Win32Dialog`, `crate::setup_engine::dsn`, `crate::setup_engine::engine::{Confirmation, DialogOutcome, EngineError, Mode, NameField, Outcome, PWD_KEY, RunOptions, ScriptedDialog, SetupConfirm, SetupDialog, SetupEngine}`, `crate::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope}`) explicitly or via a glob from the named module |
 | `setup_imports_use_api_facade` | every `flex_odbc::` path in `setup/src/*.rs` starts with `flex_odbc::api`; no internal path remains; all 24 curated names are imported from `flex_odbc::api` |
 | `test_seams_are_cfg_gated` | the 7 `SCRIPTED_*` statics, the `install_scripted_*` / `take_scripted_*` functions, and `clear_token_cache` in `oauth/{browser,device,discovery,http}.rs`, `odbc/auth/seams.rs`, and `setup_engine/engine.rs` are gated with `#[cfg(any(test, feature = "test-seams"))]` (directly or via an enclosing cfg-gated module) |
-| `environment_holds_seams_and_connect_uses_them` | `sdk/src` defines a `Seams` type; `Environment` holds a `Seams` value and `Environment::new` initializes it; `odbc/connect.rs` uses `Seams` and calls `oauth2_material`; `oauth2_material` takes a `Seams` parameter and builds `AcquisitionSeams` from it; `RefreshContext` stores `Seams`; `refresh_oauth2` uses the stored `Seams` |
+| `environment_holds_seams_and_connect_uses_them` | `sdk/src` defines a `Seams` type; `Environment` holds a `Seams` value and `Environment::new` initializes it; production `Seams` uses the system implementations and under `cfg(any(test, feature = "test-seams"))` resolves the installed scripted OAuth seams at construction or use time (the test does not pin snapshot timing); `odbc/connect.rs` uses `Seams` and calls `oauth2_material`; `oauth2_material` takes a `Seams` parameter and builds `AcquisitionSeams` from it; `RefreshContext` stores `Seams`; `refresh_oauth2` uses the stored `Seams` |
 | `repo_hygiene_docs_and_gitattributes` | `AGENTS.md` exists, points to `CLAUDE.md`, and is at most 20 lines; `CONTRIBUTING.md` mentions `pwsh`, `gate.ps1`, and `worktree`/`.worktrees`, and does not contain `cargo test --workspace`; `.gitattributes` contains only `*.ps1 text eol=lf` (comments and blank lines allowed) |
 
 `test-harness/tests/module_boundaries.rs` is updated in the same fixture
@@ -328,6 +354,16 @@ Per-scenario outcome:
   builds `AcquisitionSeams` from it, `RefreshContext` stores it, and
   `refresh_oauth2` uses it; the field and accessor names are the coder's
   choice.
+- **`Seams` capture timing not pinned.** The spec requires `Environment` to
+  hold a `Seams` value and the connect/refresh paths to use it, but does not
+  require a one-time snapshot at `Environment::new()`. Two existing tests
+  (`test-harness/tests/oauth_flows.rs`
+  `token_transport_failure_refetches_discovery_but_surfaces_08001` and
+  `invalid_grant_deletes_the_persisted_entry_before_reacquiring`) install a new
+  scripted transport after `alloc_env()` and reconnect on the same environment,
+  so under `cfg(any(test, feature = "test-seams"))` the seams must resolve the
+  installed scripted seams at construction or at use time. The test checks only
+  that `Environment` holds `Seams` and the connect/refresh paths use it.
 - **`api.rs` nested structure not pinned.** The test checks that each curated
   name is re-exported from its internal module path and that setup imports
   only from `flex_odbc::api`; the coder may nest `pub mod` blocks or re-export

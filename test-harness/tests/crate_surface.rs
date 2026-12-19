@@ -187,12 +187,12 @@ fn parse_sections(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
         if line.is_empty() {
             continue;
         }
-        if let Some(rest) = line.strip_prefix('[') {
-            if let Some(name) = rest.strip_suffix(']') {
-                current = name.trim().to_string();
-                sections.entry(current.clone()).or_default();
-                continue;
-            }
+        if let Some(rest) = line.strip_prefix('[')
+            && let Some(name) = rest.strip_suffix(']')
+        {
+            current = name.trim().to_string();
+            sections.entry(current.clone()).or_default();
+            continue;
         }
         if let Some((key, value)) = line.split_once('=') {
             sections
@@ -775,10 +775,10 @@ fn collect_definitions(cleaned: &str) -> BTreeSet<String> {
                 index += 1;
                 continue;
             }
-            if let Some(name) = tokens.get(index + 1) {
-                if is_ident_start(name.as_bytes()[0]) {
-                    defined.insert(name.clone());
-                }
+            if let Some(name) = tokens.get(index + 1)
+                && is_ident_start(name.as_bytes()[0])
+            {
+                defined.insert(name.clone());
             }
         }
         index += 1;
@@ -970,11 +970,12 @@ fn strip_test_code(cleaned: &str) -> String {
                 while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
                     cursor += 1;
                 }
-                if cursor < bytes.len() && bytes[cursor] == b'#' {
-                    if let Some(end) = skip_attribute(cleaned, cursor) {
-                        cursor = end;
-                        continue;
-                    }
+                if cursor < bytes.len()
+                    && bytes[cursor] == b'#'
+                    && let Some(end) = skip_attribute(cleaned, cursor)
+                {
+                    cursor = end;
+                    continue;
                 }
                 break;
             }
@@ -1297,14 +1298,14 @@ fn collect_top_level_items(source: &str) -> Vec<TopLevelItem> {
         }
         let keyword = tokens.get(cursor).map(String::as_str);
         if keyword == Some("mod") {
-            if let Some(name) = tokens.get(cursor + 1) {
-                if is_ident_start(name.as_bytes()[0]) {
-                    items.push(TopLevelItem::Mod {
-                        name: name.clone(),
-                        visibility,
-                        attrs: pending_attrs.clone(),
-                    });
-                }
+            if let Some(name) = tokens.get(cursor + 1)
+                && is_ident_start(name.as_bytes()[0])
+            {
+                items.push(TopLevelItem::Mod {
+                    name: name.clone(),
+                    visibility,
+                    attrs: pending_attrs.clone(),
+                });
             }
             pending_attrs.clear();
             let mut j = cursor + 2;
@@ -1443,15 +1444,15 @@ fn collect_cfg_gated_items(source: &str) -> BTreeSet<String> {
             if tokens.get(name_index).map(String::as_str) == Some("mut") {
                 name_index += 1;
             }
-            if let Some(name) = tokens.get(name_index) {
-                if is_ident_start(name.as_bytes()[0]) {
-                    let is_gated = pending_attrs.iter().any(|attr| attr_is_test_seams(attr))
-                        || scopes
-                            .iter()
-                            .any(|scope| scope.iter().any(|attr| attr_is_test_seams(attr)));
-                    if is_gated {
-                        gated.insert(name.clone());
-                    }
+            if let Some(name) = tokens.get(name_index)
+                && is_ident_start(name.as_bytes()[0])
+            {
+                let is_gated = pending_attrs.iter().any(|attr| attr_is_test_seams(attr))
+                    || scopes
+                        .iter()
+                        .any(|scope| scope.iter().any(|attr| attr_is_test_seams(attr)));
+                if is_gated {
+                    gated.insert(name.clone());
                 }
             }
             index += 1;
@@ -1672,12 +1673,12 @@ fn dependent_crates_enable_required_features() {
         let path = root.join(manifest);
         if let Ok(text) = read_normalized(&path) {
             let sections = parse_sections(&text);
-            if let Some(spec) = dependency_spec(&sections, section, "flex-odbc") {
-                if spec.default_features != Some(false) {
-                    failures.push(format!(
-                        "{manifest}: flex-odbc must keep default-features = false"
-                    ));
-                }
+            if let Some(spec) = dependency_spec(&sections, section, "flex-odbc")
+                && spec.default_features != Some(false)
+            {
+                failures.push(format!(
+                    "{manifest}: flex-odbc must keep default-features = false"
+                ));
             }
         }
     }
@@ -1819,15 +1820,15 @@ fn sdk_lib_exposes_only_api_publicly() {
             visibility,
             attrs,
         } = item
+            && visibility == "pub"
+            && !has_cfg_attr(attrs)
         {
-            if visibility == "pub" && !has_cfg_attr(attrs) {
-                for import in imports {
-                    if INTERNAL_MODULES.contains(&import.name.as_str()) {
-                        failures.push(format!(
-                            "sdk/src/lib.rs must not unconditionally re-export internal module `{}`",
-                            import.name
-                        ));
-                    }
+            for import in imports {
+                if INTERNAL_MODULES.contains(&import.name.as_str()) {
+                    failures.push(format!(
+                        "sdk/src/lib.rs must not unconditionally re-export internal module `{}`",
+                        import.name
+                    ));
                 }
             }
         }
@@ -2084,11 +2085,11 @@ fn environment_holds_seams_and_connect_uses_them() {
     }
     let mut seams_defined = false;
     for file in sdk_files {
-        if let Ok(cleaned) = read_non_test_cleaned(&file) {
-            if collect_definitions(&cleaned).contains("Seams") {
-                seams_defined = true;
-                break;
-            }
+        if let Ok(cleaned) = read_non_test_cleaned(&file)
+            && collect_definitions(&cleaned).contains("Seams")
+        {
+            seams_defined = true;
+            break;
         }
     }
     if !seams_defined {

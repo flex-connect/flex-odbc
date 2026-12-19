@@ -458,11 +458,12 @@ fn strip_test_code(cleaned: &str) -> String {
             let mut cursor = attr_end;
             loop {
                 cursor = skip_ws(bytes, cursor);
-                if cursor < bytes.len() && bytes[cursor] == b'#' {
-                    if let Some(end) = skip_attribute(cleaned, cursor) {
-                        cursor = end;
-                        continue;
-                    }
+                if cursor < bytes.len()
+                    && bytes[cursor] == b'#'
+                    && let Some(end) = skip_attribute(cleaned, cursor)
+                {
+                    cursor = end;
+                    continue;
                 }
                 break;
             }
@@ -565,10 +566,10 @@ fn collect_definitions(cleaned: &str) -> BTreeSet<String> {
                 index += 1;
                 continue;
             }
-            if let Some(name) = tokens.get(index + 1) {
-                if is_ident_start(name.as_bytes()[0]) {
-                    defined.insert(name.clone());
-                }
+            if let Some(name) = tokens.get(index + 1)
+                && is_ident_start(name.as_bytes()[0])
+            {
+                defined.insert(name.clone());
             }
         }
         index += 1;
@@ -812,10 +813,10 @@ fn collect_pub_use_names(cleaned: &str) -> (BTreeSet<String>, BTreeSet<String>) 
                     }
                     let tree = &cleaned[index..end];
                     let names = identifiers(tree);
-                    if tree.contains('*') {
-                        if let Some(module) = names.last() {
-                            globs.insert(module.clone());
-                        }
+                    if tree.contains('*')
+                        && let Some(module) = names.last()
+                    {
+                        globs.insert(module.clone());
                     }
                     let mut cursor = 0;
                     while cursor < names.len() {
@@ -908,12 +909,10 @@ fn collect_pub_definitions(cleaned: &str) -> BTreeSet<String> {
         if matches!(
             keyword,
             "struct" | "enum" | "fn" | "const" | "static" | "type" | "trait"
-        ) {
-            if let Some(name) = tokens.get(cursor + 1) {
-                if is_ident_start(name.as_bytes()[0]) {
-                    defined.insert(name.clone());
-                }
-            }
+        ) && let Some(name) = tokens.get(cursor + 1)
+            && is_ident_start(name.as_bytes()[0])
+        {
+            defined.insert(name.clone());
         }
         index += 1;
     }
