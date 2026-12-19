@@ -1529,16 +1529,19 @@ unsafe fn fetch_rowset(
         unsafe { fetch_forward_only(&stmt, &dbc, stmt_id, &plan) }
     };
 
-    // The fetch family is recorded only after the fetch succeeds; a failed
-    // fetch clears it so the other family is not poisoned.
+    // The fetch family is recorded on the first call regardless of outcome:
+    // once either family has been called on this cursor, the other family is
+    // HY010 until SQLFreeStmt(SQL_CLOSE) closes the cursor, even when the
+    // first call failed.
     let mode = if contract.is_extended() {
         FetchMode::Extended
     } else {
         FetchMode::Standard
     };
     match return_code {
-        SQL_SUCCESS | SQL_SUCCESS_WITH_INFO | SQL_NO_DATA => stmt.set_fetch_mode(mode),
-        SQL_ERROR => stmt.set_fetch_mode(FetchMode::None),
+        SQL_SUCCESS | SQL_SUCCESS_WITH_INFO | SQL_NO_DATA | SQL_ERROR => {
+            stmt.set_fetch_mode(mode);
+        }
         _ => {}
     }
     return_code

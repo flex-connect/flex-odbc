@@ -18,11 +18,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: decide whether to keep the task-goal behavior (documented deviation) or keep `RowsetPosition` as the rowset start and track the cursor row separately; update the spec/test if changed.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sqlsetpos-position-moves-the-rowset`
 
-### DEF-2026-12-19-failed-fetch-clears-the-fetch-family — A failed fetch clears the fetch family — open
-- Function: SQLFetch / SQLExtendedFetch
-- Needed: decide whether to keep the task-goal behavior (documented deviation) or set the fetch mode on the first call regardless of success; update the spec/test if changed.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-failed-fetch-clears-the-fetch-family`
-
 ### DEF-2026-12-19-sql-describe-param-timeout-sqlstate — `SQLDescribeParam` timeout SQLSTATE `HYT00` vs the reference's `HYT01` — open
 - Function: SQLDescribeParam
 - Needed: decide whether to keep `HYT00` (documented deviation) or switch to `HYT01`; update the spec/test if changed.

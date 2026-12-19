@@ -1385,6 +1385,96 @@ mod tests {
         free_connected_statement(env, dbc, stmt);
     }
 
+    /// A failed fetch still records its family, so the other family is HY010
+    /// until the cursor is closed.
+    #[test]
+    fn a_failed_fetch_still_sets_the_fetch_family() {
+        let (env, dbc, stmt_id) = connected_statement();
+        let statement = handles::get_stmt(stmt_id).expect("stmt");
+        let result = || flex_odbc_proto::Result {
+            columns: vec![Column {
+                name: "id".to_owned(),
+                type_code: 4,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+                nullability: None,
+            }],
+        };
+        let page = || Page {
+            rows: vec![Row {
+                bookmark: 0,
+                cells: vec![Cell {
+                    null: false,
+                    value: Some(flex_odbc_proto::Value {
+                        kind: Some(flex_odbc_proto::value::Kind::Integer(1)),
+                    }),
+                }],
+            }],
+            has_more: true,
+            ..Default::default()
+        };
+        let extended_fetch = || unsafe {
+            SQLExtendedFetch(
+                handles::to_handle(stmt_id.get()),
+                SQL_FETCH_NEXT as SQLUSMALLINT,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+
+        // The first SQLFetch consumes the buffered row; the second asks for a
+        // page and fails because the environment has no sidecar channel.
+        assert_eq!(
+            install_result(&statement, result(), page(), 0, CursorType::ForwardOnly),
+            SQL_SUCCESS
+        );
+        // SAFETY: the statement token is live and connected.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt_id.get())) },
+            SQL_SUCCESS
+        );
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt_id.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_sql_state(stmt_id), "08S01");
+
+        // The failed SQLFetch still marked the standard family.
+        assert_eq!(extended_fetch(), SQL_ERROR);
+        assert_eq!(first_sql_state(stmt_id), "HY010");
+
+        // Closing the cursor clears the family; a new cursor can use the
+        // other family.
+        statement.close_cursor();
+        assert_eq!(
+            install_result(&statement, result(), page(), 0, CursorType::ForwardOnly),
+            SQL_SUCCESS
+        );
+        assert_eq!(extended_fetch(), SQL_SUCCESS);
+
+        // The reverse direction: a failed SQLExtendedFetch marks the extended
+        // family, so SQLFetch is HY010.
+        statement.close_cursor();
+        assert_eq!(
+            install_result(&statement, result(), page(), 0, CursorType::ForwardOnly),
+            SQL_SUCCESS
+        );
+        assert_eq!(extended_fetch(), SQL_SUCCESS);
+        assert_eq!(extended_fetch(), SQL_ERROR);
+        assert_eq!(first_sql_state(stmt_id), "08S01");
+        // SAFETY: the statement token is live and connected.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt_id.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_sql_state(stmt_id), "HY010");
+
+        free_connected_statement(env, dbc, stmt_id);
+    }
+
     /// A rejected static page must not leave its columns in the IRD: the
     /// prepare-time metadata stays, so `SQLNumResultCols` reports the prepared
     /// count rather than the rejected result's.
