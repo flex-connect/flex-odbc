@@ -627,6 +627,7 @@ impl SetupEngine {
         self.run_inner(ini, options, dialog, confirm, enumerator)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn run_inner(
         &self,
         ini: &registry::OdbcIni,

@@ -6,6 +6,8 @@
 //! feature, gates the test seams behind `test-seams`, and lands the repo
 //! hygiene items.
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

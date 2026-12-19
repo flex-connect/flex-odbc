@@ -482,6 +482,7 @@ impl StatementAttributes {
     /// `SQL_ATTR_MAX_ROWS` and `SQL_ATTR_KEYSET_SIZE` record only the
     /// application's request while the open cursor keeps its installed
     /// effective limit and keyset substitute.
+    #[allow(clippy::too_many_lines)]
     pub fn set(
         &self,
         attribute: SQLINTEGER,

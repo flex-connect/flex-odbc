@@ -766,7 +766,7 @@ impl Statement {
         let result = lock(&self.result);
         match result.as_ref() {
             Some(result_set) if result_set.cursor_type == CursorType::Static => {
-                SQLLEN::try_from(result_set.cursor.last_result_row).unwrap_or(SQLLEN::MAX)
+                SQLLEN::try_from(result_set.cursor.last_result_row()).unwrap_or(SQLLEN::MAX)
             }
             _ => UNKNOWN_ROW_COUNT,
         }

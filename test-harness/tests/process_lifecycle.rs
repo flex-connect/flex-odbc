@@ -7,6 +7,8 @@
 //! injection, and the ODBC 2.x wrappers. Statement-handle lifecycle is covered
 //! by the `statement_*` modules and the golden replay.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 
 #[test]

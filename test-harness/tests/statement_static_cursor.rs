@@ -9,6 +9,8 @@
 //! sidecar fetch. `SQLExtendedFetch` shares the positioning engine; its own
 //! row-diagnostic rules are covered in `statement_extended_fetch`.
 
+#![allow(clippy::too_many_lines)]
+
 use std::ffi::c_void;
 
 use flex_odbc::odbc::convert::types::SQL_C_SLONG;

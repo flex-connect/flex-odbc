@@ -5,6 +5,8 @@
 //! modes. There is no SQL Server capture; the frozen contract in
 //! `docs/test-specs/phase-8/certificate-auth.md` is the oracle.
 
+#![allow(clippy::too_many_lines)]
+
 use std::path::Path;
 
 use flex_odbc_test_harness::*;

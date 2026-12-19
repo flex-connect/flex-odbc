@@ -34,6 +34,7 @@ pub struct RequestRouter;
 impl RequestRouter {
     /// Route one envelope, installing the call's cancellation check on the
     /// backend so a scanning operation can stop early.
+    #[allow(clippy::too_many_lines)]
     pub fn route<B: Backend>(
         request: Request,
         backend: &mut B,

@@ -7,6 +7,8 @@
 //! handle struct fields private, and routes the FFI and perf fixture through
 //! the intent methods.
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

@@ -4,6 +4,8 @@
 //! The SQL Server capture sees only the local return code, so the notification
 //! is asserted here through the mock sidecar's report file instead.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 
 #[test]

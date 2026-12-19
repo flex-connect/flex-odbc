@@ -7,6 +7,8 @@
 //! the explicit-prefix `FAIL` marker, invalid handles, sidecar error
 //! propagation, and transport failure.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 use flex_odbc_test_support::EnvGuard;
 

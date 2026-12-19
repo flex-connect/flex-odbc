@@ -7,6 +7,8 @@
 //! `sdk/` unit test that mutates the buffered cell; this tier pins the wire
 //! behavior.
 
+#![allow(clippy::too_many_lines)]
+
 use std::path::Path;
 
 use flex_odbc_test_harness::*;

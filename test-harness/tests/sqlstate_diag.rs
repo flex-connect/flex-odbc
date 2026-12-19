@@ -7,6 +7,8 @@
 //! constructors and `truncated()`, renames `narrow` to `saturate_to_smallint`,
 //! keeps only `handle_operation`, and adds `StatusReply` and `map_reply`.
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

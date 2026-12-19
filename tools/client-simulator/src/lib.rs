@@ -7,6 +7,9 @@
 // The backend trait takes ODBC handles as raw pointers and assumes the caller
 // passes handles obtained from that backend, exactly as the harness does.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
+// The replay dispatcher is a long match-heavy driver; the host library's
+// ratchet does not apply to the simulator.
+#![allow(clippy::too_many_lines)]
 
 pub mod backend;
 pub mod cli;

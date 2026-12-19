@@ -4,6 +4,8 @@
 //! Rust/C#/Java samples. The mock serves the captured rows directly, so here it
 //! validates the SDK's execute -> fetch -> get-data translation.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 
 #[test]

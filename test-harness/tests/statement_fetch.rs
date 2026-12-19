@@ -6,6 +6,8 @@
 //! two cases a SQL Server capture cannot express: the `FetchRequest` path
 //! (`fetch-batches` mode) and statement invalidation after a disconnect.
 
+#![allow(clippy::too_many_lines)]
+
 use std::ffi::c_void;
 
 use flex_odbc::odbc::convert::types::{SQL_C_CHAR, SQL_C_SLONG};

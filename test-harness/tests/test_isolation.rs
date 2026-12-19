@@ -7,6 +7,7 @@
 //! and deletes the root on drop.
 
 #![cfg(windows)]
+#![allow(clippy::too_many_lines)]
 
 use flex_odbc::platform::registry::{self, Root};
 use flex_odbc::setup_engine::registry::{OdbcIni, Scope};

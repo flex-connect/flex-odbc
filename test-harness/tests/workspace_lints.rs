@@ -6,6 +6,8 @@
 //! coder adds the workspace lints, the member inheritance, the server crate
 //! attributes, and the test allowances.
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

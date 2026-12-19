@@ -6,6 +6,8 @@
 //! transitions, the prepared-state metadata and error behavior, the explicit
 //! length reaching the sidecar, and sidecar/transport failure mapping.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 use flex_odbc_test_support::EnvGuard;
 

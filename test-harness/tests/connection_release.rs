@@ -6,6 +6,8 @@
 //! failed send leaks the server connection, but the local free still succeeds
 //! and leaves the environment usable for another connection.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 
 fn connect(dbc: SQLHDBC) {

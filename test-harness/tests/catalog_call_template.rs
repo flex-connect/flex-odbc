@@ -8,6 +8,8 @@
 //! repeated FFI preamble ladders with `StmtCtx::resolve`/`DbcCtx::resolve` and
 //! `finish()`.
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

@@ -6,6 +6,8 @@
 //! row), and a per-row warning is `SQL_ROW_SUCCESS` in the status array while
 //! an all-error rowset is `SQL_SUCCESS_WITH_INFO`.
 
+#![allow(clippy::too_many_lines)]
+
 use std::ffi::c_void;
 
 use flex_odbc::odbc::convert::types::{SQL_C_CHAR, SQL_C_SLONG};

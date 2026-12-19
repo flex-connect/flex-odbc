@@ -13,6 +13,7 @@
 // The host reads several length/indicator buffers through the raw pointer bound
 // earlier, so the assignment to the local is never read again by this crate.
 #![allow(unused_assignments)]
+#![allow(clippy::too_many_lines)]
 
 use std::ffi::c_void;
 

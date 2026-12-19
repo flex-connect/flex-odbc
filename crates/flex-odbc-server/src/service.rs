@@ -58,6 +58,7 @@ impl SidecarService {
         )
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn dispatch(&self, request: Request) -> Result<Response, Status> {
         if request.protocol_version != PROTOCOL_VERSION {
             return Err(Status::failed_precondition("unsupported protocol_version"));

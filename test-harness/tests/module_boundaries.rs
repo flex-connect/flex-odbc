@@ -7,6 +7,8 @@
 //! `odbc/auth.rs` and `platform.rs`, and removes the duplicate connection-string
 //! scanner.
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

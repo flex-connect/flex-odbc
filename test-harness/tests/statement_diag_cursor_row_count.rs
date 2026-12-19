@@ -11,6 +11,8 @@
 //! advertises a static cursor and keeps both CRC bits clear in the
 //! forward-only mask.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;

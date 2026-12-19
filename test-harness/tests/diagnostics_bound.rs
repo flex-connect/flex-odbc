@@ -6,6 +6,8 @@
 //! character-boundary and control-character rules are proven by `sdk/` unit
 //! tests; this tier drives the oversized message through the wire.
 
+#![allow(clippy::too_many_lines)]
+
 use std::path::Path;
 
 use flex_odbc_test_harness::*;

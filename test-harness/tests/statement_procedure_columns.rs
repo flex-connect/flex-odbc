@@ -1,6 +1,7 @@
 // Integration-test helpers run only under `cargo test`; clippy's test
 // allowances do not cover helper functions outside `#[test]`.
 #![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::too_many_lines)]
 
 //! SDK conformance: the sidecar-backed `SQLProcedureColumns` catalog.
 //!

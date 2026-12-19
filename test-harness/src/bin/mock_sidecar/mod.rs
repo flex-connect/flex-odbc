@@ -122,6 +122,8 @@
 //! `SQLBindParameter` value round-trips through the wire. The mock advertises
 //! `HelloResponse.supports_wide_decimal` unless `MOCK_SIDECAR_WIDE_DECIMAL=0`.
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::HashMap;
 use std::io::Write;
 #[cfg(test)]

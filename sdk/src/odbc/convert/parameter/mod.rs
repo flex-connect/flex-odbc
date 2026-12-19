@@ -878,6 +878,7 @@ unsafe fn fixed<T: Copy>(bytes: &[u8]) -> Result<T, ConvertError> {
 /// (`SQL_NTS`) and a fixed C target as an ordinary length (the fixed read uses
 /// the C type's size and ignores the indicator), the rule
 /// [`bound_column_value`] applies for a bound column.
+#[allow(clippy::too_many_lines)]
 unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, ConvertError> {
     let local_indicator: SQLLEN;
     let indicator = if binding.indicator == 0 {
@@ -1174,6 +1175,7 @@ pub fn is_output_capable(binding: &ParameterBinding) -> bool {
 /// Every binding's data buffer and indicator must be writable for what the
 /// bound C type and `BufferLength` write, as `SQLBindParameter` requires them
 /// to remain valid until execution completes.
+#[allow(clippy::too_many_lines)]
 pub unsafe fn write_output_parameters(
     bindings: &[(usize, ParameterBinding)],
     outputs: &[OutputParameter],
@@ -2767,6 +2769,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn temporal_structures_convert_across_the_temporal_and_character_targets() {
         let mut date = DateStruct {
             year: 2024,

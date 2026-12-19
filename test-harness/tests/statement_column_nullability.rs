@@ -4,6 +4,8 @@
 //! whose nullability the backend cannot determine; a gRPC stub supplies the
 //! absent-field 0/1 fallback and a present value outside the three values.
 
+#![allow(clippy::too_many_lines)]
+
 use std::path::Path;
 
 use flex_odbc_proto::{Column, OperationResponse, Page, Result as ResultMeta};

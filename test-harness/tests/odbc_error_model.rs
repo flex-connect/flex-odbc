@@ -5,6 +5,8 @@
 //! and pass once the coder introduces `OdbcError`, `SqlOk`, `Fate`, the new
 //! `finish`, `EnvReady`, `classify`/`EstablishOutcome`, and typed error sources.
 
+#![allow(clippy::too_many_lines)]
+
 use std::path::{Path, PathBuf};
 
 fn repo_root() -> PathBuf {

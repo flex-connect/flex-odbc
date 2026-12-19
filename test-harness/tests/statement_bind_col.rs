@@ -1,6 +1,7 @@
 // Integration-test helpers run only under `cargo test`; clippy's test
 // allowances do not cover helper functions outside `#[test]`.
 #![allow(clippy::unwrap_used)]
+#![allow(clippy::too_many_lines)]
 
 //! SDK conformance: column-wise `SQLBindCol`.
 //!

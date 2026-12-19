@@ -5,6 +5,8 @@
 //! channel that disappears was closed by the host. Every test installs a
 //! process-global `GrpcConfig`; run with `--test-threads=1`.
 
+#![allow(clippy::too_many_lines)]
+
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 

@@ -43,6 +43,7 @@ use crate::setup_engine::registry::{OdbcIni, Scope};
 /// A prompt is cancelled with `SQL_NO_DATA`. The engine is loaded lazily: a
 /// mode that cannot need a prompt does not parse the schema.
 #[cfg(windows)]
+#[allow(clippy::too_many_lines)]
 pub(in crate::odbc) fn plan_connect(
     dbc: &Connection,
     input: &str,

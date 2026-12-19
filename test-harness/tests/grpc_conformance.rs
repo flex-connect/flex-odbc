@@ -2,6 +2,7 @@
 // allowances do not cover helper functions outside `#[test]`, and the DLL
 // calls are raw C ABI.
 #![allow(clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks)]
+#![allow(clippy::too_many_lines)]
 
 //! End-to-end gRPC conformance (Phase 7; ADR 0007, ADR 0008).
 //!
