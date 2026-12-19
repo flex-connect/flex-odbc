@@ -603,6 +603,7 @@ function Invoke-SelfTest {
             'docs/roadmap.md'                    = '# Roadmap'
             'README.md'                          = '# Readme'
             'DEVELOPMENT.md'                     = '# Development'
+            'docs/test-specs/phase-11/repo-hygiene-checks.md' = '# Spec'
             'docs/conformance-matrix.md'         = $MatrixText
         }
     }
@@ -664,6 +665,43 @@ function Invoke-SelfTest {
         $dir = New-BaseRepo $baseMatrix
         $result = Invoke-Check $dir
         Assert-Case 'unsupported-hyc00' ($result.Code -eq 0) $result.Output
+
+        # supported row with a SQLSTATE-only token is skipped, not a test ID
+        $rows = @($baseRows | ForEach-Object { $_ })
+        $rows[0] = '| `SQLGetData` | `SQL_C_DEFAULT` | supported | `HYC00` |'
+        $dir = New-BaseRepo (Get-MatrixText -CTypesRows $rows)
+        $result = Invoke-Check $dir
+        Assert-Case 'supported-sqlstate-only' ($result.Code -eq 1 -and $result.Output -match 'supported cell SQLGetData/SQL_C_DEFAULT has no existing test ID') $result.Output
+
+        # supported row with a ::-qualified test ID (and trailing ()) resolves
+        $rows = @($baseRows | ForEach-Object { $_ })
+        $rows[0] = '| `SQLGetData` | `SQL_C_DEFAULT` | supported | `sdk/src/lib.rs::existing_test()` |'
+        $dir = New-BaseRepo (Get-MatrixText -CTypesRows $rows)
+        $result = Invoke-Check $dir
+        Assert-Case 'supported-qualified-test-id' ($result.Code -eq 0) $result.Output
+
+        # unsupported row with a backticked existing spec path is evidence
+        $rows = @($baseRows | ForEach-Object { $_ })
+        $index = 0
+        for ($i = 0; $i -lt $rows.Count; $i++) {
+            if ($rows[$i] -match 'SQLBindParameter.*SQL_C_DEFAULT') { $index = $i; break }
+        }
+        $rows[$index] = '| `SQLBindParameter` | `SQL_C_DEFAULT` | unsupported | `docs/test-specs/phase-11/repo-hygiene-checks.md` |'
+        $dir = New-BaseRepo (Get-MatrixText -CTypesRows $rows)
+        $result = Invoke-Check $dir
+        Assert-Case 'unsupported-spec-path' ($result.Code -eq 0) $result.Output
+
+        # missing ## C type coverage heading
+        $noHeading = $baseMatrix.Replace('## C type coverage', '## Other section')
+        $dir = New-BaseRepo $noHeading
+        $result = Invoke-Check $dir
+        Assert-Case 'missing-ctype-heading' ($result.Code -eq 1 -and $result.Output -match 'the ## C type coverage section was not found') $result.Output
+
+        # missing C type coverage table header
+        $noHeader = $baseMatrix.Replace('| Function | C type | Status | Test of record / evidence |', '| Function | C type | Status | Evidence |')
+        $dir = New-BaseRepo $noHeader
+        $result = Invoke-Check $dir
+        Assert-Case 'missing-ctype-header' ($result.Code -eq 1 -and $result.Output -match 'the C type coverage table was not found') $result.Output
 
         # unsupported row with no evidence
         $rows = @($baseRows | ForEach-Object { $_ })

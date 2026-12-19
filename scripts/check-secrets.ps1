@@ -189,6 +189,18 @@ function Invoke-SelfTest {
         $result = Invoke-Check $dir
         Assert-Case 'github-token' ($result.Code -eq 1 -and $result.Output -match 'test-data/expected/leak\.json:1: github-token' -and $result.Output -notmatch 'ghp_') $result.Output
 
+        $dir = New-CaseRepo @{ 'test-data/expected/leak.json' = 'api_key=abcdefgh1234' }
+        $result = Invoke-Check $dir
+        Assert-Case 'api-key' ($result.Code -eq 1 -and $result.Output -match 'test-data/expected/leak\.json:1: api-key' -and $result.Output -notmatch 'abcdefgh1234') $result.Output
+
+        $dir = New-CaseRepo @{ 'test-data/expected/leak.json' = 'AKIAABCDEFGHIJKLMNOP' }
+        $result = Invoke-Check $dir
+        Assert-Case 'aws-access-key' ($result.Code -eq 1 -and $result.Output -match 'test-data/expected/leak\.json:1: aws-access-key' -and $result.Output -notmatch 'AKIAABCDEFGHIJKLMNOP') $result.Output
+
+        $dir = New-CaseRepo @{ 'test-data/expected/leak.json' = 'eyJabcdefghij.abcdefghij.abcdefghij' }
+        $result = Invoke-Check $dir
+        Assert-Case 'jwt' ($result.Code -eq 1 -and $result.Output -match 'test-data/expected/leak\.json:1: jwt' -and $result.Output -notmatch 'eyJabcdefghij') $result.Output
+
         $dir = New-CaseRepo @{ 'SQL.LOG' = 'hello' }
         $result = Invoke-Check $dir
         Assert-Case 'raw-sql-log' ($result.Code -eq 1 -and $result.Output -match 'SQL\.LOG:1: raw-capture-file') $result.Output
@@ -204,6 +216,42 @@ function Invoke-SelfTest {
         $dir = New-CaseRepo @{ 'connection-string.txt' = 'hello' }
         $result = Invoke-Check $dir
         Assert-Case 'raw-connection-string' ($result.Code -eq 1 -and $result.Output -match 'connection-string\.txt:1: raw-capture-file') $result.Output
+
+        $dir = New-CaseRepo @{ '.env.local' = 'hello' }
+        $result = Invoke-Check $dir
+        Assert-Case 'raw-env-local' ($result.Code -eq 1 -and $result.Output -match '\.env\.local:1: raw-capture-file') $result.Output
+
+        $dir = New-CaseRepo @{ 'foo.SQL.LOG' = 'hello' }
+        $result = Invoke-Check $dir
+        Assert-Case 'raw-sql-log-suffix' ($result.Code -eq 1 -and $result.Output -match 'foo\.SQL\.LOG:1: raw-capture-file') $result.Output
+
+        $dir = New-CaseRepo @{ 'foo.udl' = 'hello' }
+        $result = Invoke-Check $dir
+        Assert-Case 'raw-udl' ($result.Code -eq 1 -and $result.Output -match 'foo\.udl:1: raw-capture-file') $result.Output
+
+        $dir = New-CaseRepo @{ 'foo.conn' = 'hello' }
+        $result = Invoke-Check $dir
+        Assert-Case 'raw-conn' ($result.Code -eq 1 -and $result.Output -match 'foo\.conn:1: raw-capture-file') $result.Output
+
+        $dir = New-CaseRepo @{ 'foo.connstr' = 'hello' }
+        $result = Invoke-Check $dir
+        Assert-Case 'raw-connstr' ($result.Code -eq 1 -and $result.Output -match 'foo\.connstr:1: raw-capture-file') $result.Output
+
+        $dir = New-CaseRepo @{ 'foo.connection' = 'hello' }
+        $result = Invoke-Check $dir
+        Assert-Case 'raw-connection' ($result.Code -eq 1 -and $result.Output -match 'foo\.connection:1: raw-capture-file') $result.Output
+
+        $dir = New-CaseRepo @{ 'foo.connectionstring' = 'hello' }
+        $result = Invoke-Check $dir
+        Assert-Case 'raw-connectionstring' ($result.Code -eq 1 -and $result.Output -match 'foo\.connectionstring:1: raw-capture-file') $result.Output
+
+        $dir = New-CaseRepo @{ 'foo.connection-string' = 'hello' }
+        $result = Invoke-Check $dir
+        Assert-Case 'raw-connection-string-suffix' ($result.Code -eq 1 -and $result.Output -match 'foo\.connection-string:1: raw-capture-file') $result.Output
+
+        $dir = New-CaseRepo @{ 'connectionstring.txt' = 'hello' }
+        $result = Invoke-Check $dir
+        Assert-Case 'raw-connectionstring-ext' ($result.Code -eq 1 -and $result.Output -match 'connectionstring\.txt:1: raw-capture-file') $result.Output
 
         $dir = New-CaseRepo @{ 'dsn.ini' = 'DSN=foo' }
         $result = Invoke-Check $dir

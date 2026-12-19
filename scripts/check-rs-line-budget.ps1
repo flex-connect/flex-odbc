@@ -34,8 +34,14 @@ function Invoke-Scan {
     $rootFull = [System.IO.Path]::GetFullPath($Root)
     $resolved = & git -C $rootFull rev-parse --verify --quiet $Ref 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $resolved) {
-        Write-Output ("cannot resolve baseline ref '{0}'" -f $Ref)
-        return [pscustomobject]@{ Findings = @(); Files = 0; Warnings = 0; Failures = 0; InvalidRef = $true }
+        return [pscustomobject]@{
+            Findings   = @()
+            Files      = 0
+            Warnings   = 0
+            Failures   = 0
+            InvalidRef = $true
+            Message    = ("cannot resolve baseline ref '{0}'" -f $Ref)
+        }
     }
 
     $sourceRoot = Join-Path $rootFull 'sdk/src'
@@ -73,11 +79,12 @@ function Invoke-Scan {
         }
     }
     return [pscustomobject]@{
-        Findings  = @($findings | Sort-Object Path)
-        Files     = $files.Count
-        Warnings  = $warnings
-        Failures  = $failures
+        Findings   = @($findings | Sort-Object Path)
+        Files      = $files.Count
+        Warnings   = $warnings
+        Failures   = $failures
         InvalidRef = $false
+        Message    = ''
     }
 }
 
@@ -190,7 +197,10 @@ if ($SelfTest) {
 
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $result = Invoke-Scan -Root $RepoRoot -Ref $BaselineRef
-if ($result.InvalidRef) { exit 1 }
+if ($result.InvalidRef) {
+    Write-Output $result.Message
+    exit 1
+}
 foreach ($finding in $result.Findings) {
     Write-Output ("{0}:1: {1}" -f $finding.Path, $finding.Message)
 }
