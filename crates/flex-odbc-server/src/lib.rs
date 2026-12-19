@@ -48,6 +48,7 @@ pub use config::{
     DEFAULT_MAX_CONNECTIONS, DEFAULT_TCP_KEEPALIVE, MAX_MESSAGE_SIZE, ServerConfig, ServerError,
     TlsIdentity,
 };
+pub use flex_odbc_proto::Operation;
 pub use launch_material::LaunchMaterial;
 pub use server::{BoundServer, bind, serve_blocking};
 pub use session::{CancelToken, SessionFactory, SessionHandler, SessionReply};

@@ -260,33 +260,80 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
     /// <summary>The frozen entry name when the request is governed.</summary>
     private static string? GovernedOperation(Request request)
     {
-        return request.BodyCase switch
+        switch (request.BodyCase)
         {
-            Request.BodyOneofCase.Connect => "connect",
-            Request.BodyOneofCase.Prepare => "prepare",
-            Request.BodyOneofCase.Execute => "execute",
-            Request.BodyOneofCase.ExecDirect => "exec_direct",
-            Request.BodyOneofCase.Fetch => "fetch",
-            Request.BodyOneofCase.GetInfo => "get_info",
-            Request.BodyOneofCase.GetTables => "get_tables",
-            Request.BodyOneofCase.GetColumns => "get_columns",
-            Request.BodyOneofCase.GetPrimaryKeys => "get_primary_keys",
-            Request.BodyOneofCase.GetForeignKeys => "get_foreign_keys",
-            Request.BodyOneofCase.GetStatistics => "get_statistics",
-            Request.BodyOneofCase.GetProcedures => "get_procedures",
-            Request.BodyOneofCase.GetProcedureColumns => "get_procedure_columns",
-            Request.BodyOneofCase.GetTablePrivileges => "get_table_privileges",
-            Request.BodyOneofCase.GetColumnPrivileges => "get_column_privileges",
-            Request.BodyOneofCase.GetSpecialColumns => "get_special_columns",
-            Request.BodyOneofCase.DescribeParam => "describe_param",
-            Request.BodyOneofCase.SetAttribute => "set_attribute",
-            Request.BodyOneofCase.GetAttribute => "get_attribute",
-            Request.BodyOneofCase.RefreshAuth => "refresh_auth",
-            Request.BodyOneofCase.SetPos => "set_pos",
-            Request.BodyOneofCase.MoreResults => "more_results",
-            Request.BodyOneofCase.Enumerate => "enumerate",
-            _ => null,
-        };
+            case Request.BodyOneofCase.Connect:
+                return "connect";
+            case Request.BodyOneofCase.Prepare:
+                return "prepare";
+            case Request.BodyOneofCase.Execute:
+                return "execute";
+            case Request.BodyOneofCase.ExecDirect:
+                return "exec_direct";
+            case Request.BodyOneofCase.Fetch:
+                return "fetch";
+            case Request.BodyOneofCase.GetInfo:
+                return "get_info";
+            case Request.BodyOneofCase.GetTables:
+                return "get_tables";
+            case Request.BodyOneofCase.GetColumns:
+                return "get_columns";
+            case Request.BodyOneofCase.GetPrimaryKeys:
+                return "get_primary_keys";
+            case Request.BodyOneofCase.GetForeignKeys:
+                return "get_foreign_keys";
+            case Request.BodyOneofCase.GetStatistics:
+                return "get_statistics";
+            case Request.BodyOneofCase.GetProcedures:
+                return "get_procedures";
+            case Request.BodyOneofCase.GetProcedureColumns:
+                return "get_procedure_columns";
+            case Request.BodyOneofCase.GetTablePrivileges:
+                return "get_table_privileges";
+            case Request.BodyOneofCase.GetColumnPrivileges:
+                return "get_column_privileges";
+            case Request.BodyOneofCase.GetSpecialColumns:
+                return "get_special_columns";
+            case Request.BodyOneofCase.DescribeParam:
+                return "describe_param";
+            case Request.BodyOneofCase.SetAttribute:
+                return "set_attribute";
+            case Request.BodyOneofCase.GetAttribute:
+                return "get_attribute";
+            case Request.BodyOneofCase.RefreshAuth:
+                return "refresh_auth";
+            case Request.BodyOneofCase.SetPos:
+                return "set_pos";
+            case Request.BodyOneofCase.MoreResults:
+                return "more_results";
+            case Request.BodyOneofCase.Enumerate:
+                return "enumerate";
+            case Request.BodyOneofCase.Hello:
+                return null;
+            case Request.BodyOneofCase.AllocEnv:
+                return null;
+            case Request.BodyOneofCase.FreeEnv:
+                return null;
+            case Request.BodyOneofCase.SetEnvAttr:
+                return null;
+            case Request.BodyOneofCase.AllocConnect:
+                return null;
+            case Request.BodyOneofCase.Disconnect:
+                return null;
+            case Request.BodyOneofCase.FreeConnect:
+                return null;
+            case Request.BodyOneofCase.FreeStmt:
+                return null;
+            case Request.BodyOneofCase.FreeCursor:
+                return null;
+            case Request.BodyOneofCase.AuthConfig:
+                return null;
+            case Request.BodyOneofCase.Cancel:
+                return null;
+            case Request.BodyOneofCase.None:
+                return null;
+        }
+        return null;
     }
 
     private RequestContext BuildContext(Request request, string operation)

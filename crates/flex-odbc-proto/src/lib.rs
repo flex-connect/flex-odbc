@@ -11,6 +11,8 @@
 
 include!(concat!(env!("OUT_DIR"), "/dev.flexconnect.odbc.rs"));
 
+include!(concat!(env!("OUT_DIR"), "/operation.rs"));
+
 /// The page size a sidecar uses when a page-carrying request leaves
 /// `max_rows = 0`.
 pub const PROTOCOL_DEFAULT_MAX_ROWS: u32 = 500;
@@ -210,5 +212,268 @@ mod tests {
             "AuthConfigRequest { connection_id: 7, connection_string: \"<redacted>\" }"
         );
         assert!(!rendered.contains("auth-config-sentinel"));
+    }
+
+    #[test]
+    fn operation_maps_every_request_body_variant() {
+        let cases: [(Operation, request::Body, &str, bool); 34] = [
+            (
+                Operation::Hello,
+                request::Body::Hello(Default::default()),
+                "hello",
+                false,
+            ),
+            (
+                Operation::AllocEnv,
+                request::Body::AllocEnv(Default::default()),
+                "alloc_env",
+                false,
+            ),
+            (
+                Operation::FreeEnv,
+                request::Body::FreeEnv(Default::default()),
+                "free_env",
+                false,
+            ),
+            (
+                Operation::SetEnvAttr,
+                request::Body::SetEnvAttr(Default::default()),
+                "set_env_attr",
+                false,
+            ),
+            (
+                Operation::AllocConnect,
+                request::Body::AllocConnect(Default::default()),
+                "alloc_connect",
+                false,
+            ),
+            (
+                Operation::Connect,
+                request::Body::Connect(Default::default()),
+                "connect",
+                true,
+            ),
+            (
+                Operation::Disconnect,
+                request::Body::Disconnect(Default::default()),
+                "disconnect",
+                false,
+            ),
+            (
+                Operation::FreeConnect,
+                request::Body::FreeConnect(Default::default()),
+                "free_connect",
+                false,
+            ),
+            (
+                Operation::Prepare,
+                request::Body::Prepare(Default::default()),
+                "prepare",
+                true,
+            ),
+            (
+                Operation::Execute,
+                request::Body::Execute(Default::default()),
+                "execute",
+                true,
+            ),
+            (
+                Operation::ExecDirect,
+                request::Body::ExecDirect(Default::default()),
+                "exec_direct",
+                true,
+            ),
+            (
+                Operation::Fetch,
+                request::Body::Fetch(Default::default()),
+                "fetch",
+                true,
+            ),
+            (
+                Operation::FreeStmt,
+                request::Body::FreeStmt(Default::default()),
+                "free_stmt",
+                false,
+            ),
+            (
+                Operation::GetInfo,
+                request::Body::GetInfo(Default::default()),
+                "get_info",
+                true,
+            ),
+            (
+                Operation::GetTables,
+                request::Body::GetTables(Default::default()),
+                "get_tables",
+                true,
+            ),
+            (
+                Operation::GetColumns,
+                request::Body::GetColumns(Default::default()),
+                "get_columns",
+                true,
+            ),
+            (
+                Operation::DescribeParam,
+                request::Body::DescribeParam(Default::default()),
+                "describe_param",
+                true,
+            ),
+            (
+                Operation::GetPrimaryKeys,
+                request::Body::GetPrimaryKeys(Default::default()),
+                "get_primary_keys",
+                true,
+            ),
+            (
+                Operation::GetForeignKeys,
+                request::Body::GetForeignKeys(Default::default()),
+                "get_foreign_keys",
+                true,
+            ),
+            (
+                Operation::GetStatistics,
+                request::Body::GetStatistics(Default::default()),
+                "get_statistics",
+                true,
+            ),
+            (
+                Operation::GetProcedures,
+                request::Body::GetProcedures(Default::default()),
+                "get_procedures",
+                true,
+            ),
+            (
+                Operation::GetProcedureColumns,
+                request::Body::GetProcedureColumns(Default::default()),
+                "get_procedure_columns",
+                true,
+            ),
+            (
+                Operation::GetTablePrivileges,
+                request::Body::GetTablePrivileges(Default::default()),
+                "get_table_privileges",
+                true,
+            ),
+            (
+                Operation::GetColumnPrivileges,
+                request::Body::GetColumnPrivileges(Default::default()),
+                "get_column_privileges",
+                true,
+            ),
+            (
+                Operation::GetSpecialColumns,
+                request::Body::GetSpecialColumns(Default::default()),
+                "get_special_columns",
+                true,
+            ),
+            (
+                Operation::AuthConfig,
+                request::Body::AuthConfig(Default::default()),
+                "auth_config",
+                false,
+            ),
+            (
+                Operation::RefreshAuth,
+                request::Body::RefreshAuth(Default::default()),
+                "refresh_auth",
+                true,
+            ),
+            (
+                Operation::Cancel,
+                request::Body::Cancel(Default::default()),
+                "cancel",
+                false,
+            ),
+            (
+                Operation::SetAttribute,
+                request::Body::SetAttribute(Default::default()),
+                "set_attribute",
+                true,
+            ),
+            (
+                Operation::GetAttribute,
+                request::Body::GetAttribute(Default::default()),
+                "get_attribute",
+                true,
+            ),
+            (
+                Operation::FreeCursor,
+                request::Body::FreeCursor(Default::default()),
+                "free_cursor",
+                false,
+            ),
+            (
+                Operation::MoreResults,
+                request::Body::MoreResults(Default::default()),
+                "more_results",
+                true,
+            ),
+            (
+                Operation::SetPos,
+                request::Body::SetPos(Default::default()),
+                "set_pos",
+                true,
+            ),
+            (
+                Operation::Enumerate,
+                request::Body::Enumerate(Default::default()),
+                "enumerate",
+                true,
+            ),
+        ];
+        for (operation, body, name, governed) in cases {
+            assert_eq!(Operation::of(&body), operation);
+            assert_eq!(operation.as_str(), name);
+            assert_eq!(operation.governed(), governed);
+            assert_eq!(operation.to_string(), name);
+        }
+    }
+
+    #[test]
+    fn operation_governed_partition_is_23_and_11() {
+        let operations = [
+            Operation::Hello,
+            Operation::AllocEnv,
+            Operation::FreeEnv,
+            Operation::SetEnvAttr,
+            Operation::AllocConnect,
+            Operation::Connect,
+            Operation::Disconnect,
+            Operation::FreeConnect,
+            Operation::Prepare,
+            Operation::Execute,
+            Operation::ExecDirect,
+            Operation::Fetch,
+            Operation::FreeStmt,
+            Operation::GetInfo,
+            Operation::GetTables,
+            Operation::GetColumns,
+            Operation::DescribeParam,
+            Operation::GetPrimaryKeys,
+            Operation::GetForeignKeys,
+            Operation::GetStatistics,
+            Operation::GetProcedures,
+            Operation::GetProcedureColumns,
+            Operation::GetTablePrivileges,
+            Operation::GetColumnPrivileges,
+            Operation::GetSpecialColumns,
+            Operation::AuthConfig,
+            Operation::RefreshAuth,
+            Operation::Cancel,
+            Operation::SetAttribute,
+            Operation::GetAttribute,
+            Operation::FreeCursor,
+            Operation::MoreResults,
+            Operation::SetPos,
+            Operation::Enumerate,
+        ];
+        let governed = operations.iter().filter(|op| op.governed()).count();
+        assert_eq!(governed, 23);
+        assert_eq!(operations.len() - governed, 11);
+        let mut names: Vec<&str> = operations.iter().map(|op| op.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 34);
     }
 }
