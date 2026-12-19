@@ -3,6 +3,16 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-19-sql-unbind-clears-the-bookmark-record — `SQLFreeStmt(SQL_UNBIND)` clears the bookmark record — open
+- Function: SQLFreeStmt
+- Needed: keep the bookmark record on `SQL_UNBIND` (the reference says it does not unbind the bookmark column), correct the phase-0/phase-2 spec lines, and add a test; separate fix PR per D4.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sql-unbind-clears-the-bookmark-record`
+
+### DEF-2026-12-19-null-data-writes-the-separate-length-buffer — NULL data writes `SQL_NULL_DATA` to the separate octet-length buffer — open
+- Function: SQLFetch
+- Needed: leave the separate octet-length buffer unmodified on NULL data per the SQLFetch reference, update the pinned test, and add a test; separate fix PR per D4.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-null-data-writes-the-separate-length-buffer`
+
 ### DEF-2026-12-19-sqlsetpos-position-moves-the-rowset — `SQLSetPos(SQL_POSITION)` moves the rowset start — open
 - Function: SQLSetPos
 - Needed: decide whether to keep the task-goal behavior (documented deviation) or keep `RowsetPosition` as the rowset start and track the cursor row separately; update the spec/test if changed.
