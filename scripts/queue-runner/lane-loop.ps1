@@ -195,7 +195,12 @@ function Update-RunnerScript {
     $before = $script:RunnerScriptHash
     & git -C $primary pull --ff-only --quiet 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) { return $false }
-    $after = Get-RunnerScriptHash
+    try {
+        $after = Get-RunnerScriptHash
+    } catch {
+        Write-Stamped ('lane {0}: runner script hash failed after update ({1}); restart the lane to load it' -f $QueueNumber, $_.Exception.Message)
+        return $false
+    }
     $decision = Get-RunnerReloadDecision $before $after 'main' $false
     $script:RunnerScriptHash = $after
     if ($decision -eq 'reload') {

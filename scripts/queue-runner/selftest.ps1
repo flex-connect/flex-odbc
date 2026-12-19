@@ -3174,6 +3174,8 @@ function Invoke-SplitSelfTests {
         Assert-SpTrue ($null -eq $ast.BeginBlock) 'split-submodule-purity' ("$($file.Name) has a begin block")
         Assert-SpTrue ($null -eq $ast.ProcessBlock) 'split-submodule-purity' ("$($file.Name) has a process block")
         Assert-SpTrue ($null -eq $ast.DynamicParamBlock) 'split-submodule-purity' ("$($file.Name) has a dynamic param block")
+        Assert-SpTrue ($null -eq $ast.ScriptRequirements) 'split-submodule-purity' ("$($file.Name) has a #requires statement")
+        Assert-SpTrue ($null -eq $ast.UsingStatements -or @($ast.UsingStatements).Count -eq 0) 'split-submodule-purity' ("$($file.Name) has a using statement")
         $stmts = if ($null -eq $ast.EndBlock) { @() } else { @($ast.EndBlock.Statements) }
         $nonFunc = @($stmts | Where-Object { $_ -isnot [System.Management.Automation.Language.FunctionDefinitionAst] })
         Assert-SpTrue ($nonFunc.Count -eq 0) 'split-submodule-purity' ("$($file.Name) has top-level executable statements")
@@ -3192,8 +3194,31 @@ function Invoke-SplitSelfTests {
     Assert-SpEqual ($paramNames -join ',') ($expectedParams -join ',') 'split-entrypoint-contract' 'the param block matches the expected 21 parameters'
     Assert-SpTrue ($entryText -match '(?m)^#requires -Version 7\s*$') 'split-entrypoint-contract' 'the entry point has #requires -Version 7'
     Assert-SpTrue ($entryText.Contains("`$ErrorActionPreference = 'Stop'")) 'split-entrypoint-contract' 'the entry point sets ErrorActionPreference'
-    foreach ($envName in @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX')) {
-        Assert-SpTrue ($entryText.Contains($envName)) 'split-entrypoint-contract' ("missing git env cleanup for $envName")
+    $gitEnvNames = @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX')
+    $gitEnvArray = ($gitEnvNames | ForEach-Object { "'$_'" }) -join ', '
+    Assert-SpTrue ($entryText.Contains("foreach (`$gitEnvName in @($gitEnvArray))")) 'split-entrypoint-contract' 'the git env cleanup loop lists the five variables'
+    Assert-SpTrue ($entryText.Contains('Remove-Item -Path "Env:$gitEnvName" -ErrorAction SilentlyContinue')) 'split-entrypoint-contract' 'the git env cleanup loop removes each variable'
+    $stateAssignments = @(
+        "`$script:LogPath = ''",
+        '$script:PrCommitCache = @{}',
+        '$script:CiExcerptCache = @{}',
+        '$script:DrainRequested = $false',
+        '$script:InterruptCount = 0',
+        "`$script:CurrentTaskId = ''",
+        '$script:TriageEnabled = -not [bool]$NoTriageOnBlock',
+        '$script:ArchitectRepairLimit = 3',
+        '$script:IdenticalDeliveryFingerprints = 2',
+        '$script:CiExcerptMaxChars = 6000',
+        '$script:ToolingRepairLimit = 1',
+        '$script:ReloadCheckPending = $false',
+        '$script:FlexJobObjectTypeLoaded = $false',
+        '$script:MergeConflictWaitSeconds = 60',
+        '$script:MergeConflictPollSeconds = 10',
+        "`$script:RetiredCheckContexts = @('build-test', 'rust-sample', 'csharp-sample', 'java-sample')"
+    )
+    foreach ($assignment in $stateAssignments) {
+        $pattern = '(?m)^[ \t]*' + [regex]::Escape($assignment) + '[ \t]*$'
+        Assert-SpTrue ($entryText -match $pattern) 'split-entrypoint-contract' ("missing entry point assignment: $assignment")
     }
     Assert-SpTrue ($entryText -match "\.\s*\(Join-Path\s+\`$PSScriptRoot\s+'harness-invocation\.ps1'\)") 'split-entrypoint-contract' 'the entry point dot-sources harness-invocation.ps1'
     foreach ($needle in @('$script:ScriptRoot = $PSScriptRoot', '$RepoRoot = Split-Path -Parent $PSScriptRoot', '$script:PrimaryRoot = Split-Path -Parent $PSScriptRoot', '$script:RunnerScriptPath = $PSCommandPath', '$script:RunnerScriptHash = Get-RunnerScriptHash', '$QueuePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($QueuePath)', '$script:QueueNumberSet = $PSBoundParameters.ContainsKey(''QueueNumber'')')) {
@@ -3239,23 +3264,23 @@ function Invoke-SplitSelfTests {
         $expectedAll = @('Invoke-QueueRunnerMain') + @($expectedByModule.Values | ForEach-Object { $_ })
         Set-Content -LiteralPath $namesPath -Value ($expectedAll | ConvertTo-Json) -Encoding utf8
         $childPath = Join-Path $tempDir 'child.ps1'
+        $tempQueuePath = Join-Path $tempDir 'tasks.json'
         $entryEscaped = $entryPath.Replace("'", "''")
         $namesEscaped = $namesPath.Replace("'", "''")
+        $tempQueueEscaped = $tempQueuePath.Replace("'", "''")
         $childScript = @"
 `$ErrorActionPreference = 'Stop'
 `$entry = '$entryEscaped'
 `$namesPath = '$namesEscaped'
+`$queuePath = '$tempQueueEscaped'
 `$names = @(Get-Content -LiteralPath `$namesPath -Raw | ConvertFrom-Json)
-`$queuePath = Join-Path (Split-Path -Parent (Split-Path -Parent `$entry)) '.local\queue\tasks.json'
-`$beforeExists = Test-Path -LiteralPath `$queuePath
-`$beforeLength = if (`$beforeExists) { (Get-Item -LiteralPath `$queuePath).Length } else { -1 }
-`$beforeWrite = if (`$beforeExists) { (Get-Item -LiteralPath `$queuePath).LastWriteTimeUtc } else { [DateTime]::MinValue }
-. `$entry
-`$afterExists = Test-Path -LiteralPath `$queuePath
-`$afterLength = if (`$afterExists) { (Get-Item -LiteralPath `$queuePath).Length } else { -1 }
-`$afterWrite = if (`$afterExists) { (Get-Item -LiteralPath `$queuePath).LastWriteTimeUtc } else { [DateTime]::MinValue }
-if (`$beforeExists -ne `$afterExists -or `$beforeLength -ne `$afterLength -or `$beforeWrite -ne `$afterWrite) {
-    Write-Error 'queue file changed during dot-source'
+if (Test-Path -LiteralPath `$queuePath) {
+    Write-Error 'temp queue path already exists'
+    exit 2
+}
+. `$entry -QueuePath `$queuePath
+if (Test-Path -LiteralPath `$queuePath) {
+    Write-Error 'queue file created during dot-source'
     exit 2
 }
 `$missing = @()
@@ -3279,6 +3304,29 @@ exit 0
         }
         Assert-SpEqual $result.ExitCode 0 'split-dot-source-contract' ("child pwsh exited $($result.ExitCode): $($result.Stderr)")
         Assert-SpTrue ($result.Stdout -match 'SPLIT_DOT_SOURCE_OK') 'split-dot-source-contract' 'the child printed the sentinel after dot-sourcing'
+        $sleepChild = Join-Path $tempDir 'sleep-child.ps1'
+        $sleepPidPath = Join-Path $tempDir 'sleep-child.pid'
+        $sleepPidEscaped = $sleepPidPath.Replace("'", "''")
+        $sleepScript = @"
+`$PID | Set-Content -LiteralPath '$sleepPidEscaped'
+Start-Sleep -Seconds 30
+"@
+        Set-Content -LiteralPath $sleepChild -Value $sleepScript -Encoding utf8
+        $timeoutMessage = ''
+        try {
+            Invoke-SpBoundedChild $pwshPath @('-NoProfile', '-NonInteractive', '-File', $sleepChild) 8000 | Out-Null
+        } catch {
+            $timeoutMessage = $_.Exception.Message
+        }
+        Assert-SpTrue ($timeoutMessage -match 'timed out') 'split-dot-source-contract' ("expected a timeout throw; got '$timeoutMessage'")
+        Assert-SpTrue (Test-Path -LiteralPath $sleepPidPath) 'split-dot-source-contract' 'the sleeping child started and wrote its pid'
+        $sleepPid = [int](Get-Content -LiteralPath $sleepPidPath -Raw).Trim()
+        $reaped = $false
+        for ($attempt = 0; $attempt -lt 20; $attempt++) {
+            if (-not (Get-Process -Id $sleepPid -ErrorAction SilentlyContinue)) { $reaped = $true; break }
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-SpTrue $reaped 'split-dot-source-contract' 'the timed-out child is reaped'
     } finally {
         if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -3306,9 +3354,12 @@ exit 0
         }
         $tempEntry = Join-Path $tempScripts 'queue-runner.ps1'
         $baseHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
+        Add-Content -LiteralPath $tempEntry -Value '# changed entry'
+        $entryHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
+        Assert-SpTrue ($entryHash -ne $baseHash) 'split-reload-coverage' 'modifying the entry point changes the hash'
         Add-Content -LiteralPath (Join-Path $tempSub 'delivery.ps1') -Value '# changed'
         $modifiedHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
-        Assert-SpTrue ($modifiedHash -ne $baseHash) 'split-reload-coverage' 'modifying a submodule changes the hash'
+        Assert-SpTrue ($modifiedHash -ne $entryHash) 'split-reload-coverage' 'modifying a submodule changes the hash'
         $added = Join-Path $tempSub 'extra.ps1'
         Set-Content -LiteralPath $added -Value 'function Test-Extra { }'
         $addedHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
@@ -3316,6 +3367,25 @@ exit 0
         Remove-Item -LiteralPath $added -Force
         $removedHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
         Assert-SpTrue ($removedHash -ne $addedHash) 'split-reload-coverage' 'removing a submodule changes the hash'
+        $missingEntry = Join-Path $tempRoot 'missing-entry.ps1'
+        $threwMissingEntry = $false
+        try {
+            Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $missingEntry | Out-Null
+        } catch {
+            $threwMissingEntry = $true
+        }
+        Assert-SpTrue $threwMissingEntry 'split-reload-coverage' 'a missing entry script throws'
+        $noSubScripts = Join-Path $tempRoot 'nosub\scripts'
+        New-Item -ItemType Directory -Path $noSubScripts -Force | Out-Null
+        $noSubEntry = Join-Path $noSubScripts 'queue-runner.ps1'
+        Set-Content -LiteralPath $noSubEntry -Value '# entry'
+        $threwMissingSub = $false
+        try {
+            Get-RunnerScriptHash -ScriptRoot $noSubScripts -EntryPath $noSubEntry | Out-Null
+        } catch {
+            $threwMissingSub = $true
+        }
+        Assert-SpTrue $threwMissingSub 'split-reload-coverage' 'a missing submodule directory throws'
     } finally {
         if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
