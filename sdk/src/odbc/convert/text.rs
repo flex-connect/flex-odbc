@@ -348,7 +348,7 @@ mod alloc_counter {
 
     /// Run `render` and return its value with the number of allocations the
     /// call made on this thread.
-    pub fn count_allocations<T>(render: impl FnOnce() -> T) -> (T, usize) {
+    pub(crate) fn count_allocations<T>(render: impl FnOnce() -> T) -> (T, usize) {
         let before = COUNT.with(|count| count.get());
         let value = render();
         let after = COUNT.with(|count| count.get());

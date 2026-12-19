@@ -6,7 +6,7 @@
 /// The blob carries `dwSignature` at offset 0, `dwFileVersionMS` at 8, and
 /// `dwFileVersionLS` at 12, each little-endian. A short buffer or a wrong
 /// signature yields `unknown`.
-pub fn format_file_version(buffer: &[u8]) -> String {
+pub(crate) fn format_file_version(buffer: &[u8]) -> String {
     const SIGNATURE: u32 = 0xFEEF_04BD;
     const MIN_LENGTH: usize = 16;
     if buffer.len() < MIN_LENGTH {
@@ -24,7 +24,7 @@ pub fn format_file_version(buffer: &[u8]) -> String {
 /// The loaded `odbc32.dll` file version as `a.b.c.d`, or `unknown` when the
 /// module, its file, or its fixed file info is unavailable.
 #[cfg(windows)]
-pub fn dm_version() -> String {
+pub(crate) fn dm_version() -> String {
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
     };
@@ -83,7 +83,7 @@ pub fn dm_version() -> String {
 
 /// The loaded `odbc32.dll` file version, or `unknown` off Windows.
 #[cfg(not(windows))]
-pub fn dm_version() -> String {
+pub(crate) fn dm_version() -> String {
     "unknown".to_owned()
 }
 
@@ -91,7 +91,7 @@ pub fn dm_version() -> String {
 /// DLL. The DSN's `Driver` value may name a driver key whose `Driver` value is
 /// a DLL, or an existing DLL path directly.
 #[cfg(windows)]
-pub fn driver_registered(dsn: &str) -> bool {
+pub(crate) fn driver_registered(dsn: &str) -> bool {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
     driver_registered_at(
@@ -105,7 +105,7 @@ pub fn driver_registered(dsn: &str) -> bool {
 
 /// A DSN never resolves off Windows.
 #[cfg(not(windows))]
-pub fn driver_registered(_dsn: &str) -> bool {
+pub(crate) fn driver_registered(_dsn: &str) -> bool {
     false
 }
 

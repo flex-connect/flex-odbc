@@ -48,9 +48,9 @@ const WIDE_NAME_UNITS: SQLSMALLINT = 256;
 const WIDE_NAME_BYTES: SQLSMALLINT = 512;
 
 /// A failed coverage check, printed by the lifecycle runner as `FAIL`.
-pub struct Failure {
-    pub step: String,
-    pub detail: String,
+pub(crate) struct Failure {
+    pub(crate) step: String,
+    pub(crate) detail: String,
 }
 
 impl Failure {
@@ -96,7 +96,7 @@ fn dm_skip_reason(case: &QueryCase) -> Option<&'static str> {
 }
 
 /// Run every query-coverage scenario once, in order, reporting every failure.
-pub fn run_coverage(
+pub(crate) fn run_coverage(
     manager: &DriverManager,
     dbc: SQLHANDLE,
     cases: &[QueryCase],
@@ -1096,7 +1096,9 @@ fn read_column_wide_parts(
                     ));
                 }
                 let part: Vec<u16> = buffer
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                     .collect();
                 units.extend_from_slice(nul_terminated_units(&part));

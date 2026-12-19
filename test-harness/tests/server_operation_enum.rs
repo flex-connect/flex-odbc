@@ -559,10 +559,10 @@ fn proto_implements_display(root: &Path) -> bool {
         "crates/flex-odbc-proto/build.rs",
         "crates/flex-odbc-proto/src/lib.rs",
     ] {
-        if let Ok(text) = read_normalized(&root.join(relative)) {
-            if strip_rust_comments_only(&text).contains("Display") {
-                return true;
-            }
+        if let Ok(text) = read_normalized(&root.join(relative))
+            && strip_rust_comments_only(&text).contains("Display")
+        {
+            return true;
         }
     }
     false

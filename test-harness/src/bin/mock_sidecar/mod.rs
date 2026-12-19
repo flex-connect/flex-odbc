@@ -2891,10 +2891,9 @@ fn page_bounds_violation(body: &request::Body) -> Option<&'static str> {
     }
     if let Some(minimum) =
         env_var("MOCK_SIDECAR_REQUIRE_MAX_ROWS").and_then(|value| value.parse::<u32>().ok())
+        && max_rows < minimum
     {
-        if max_rows < minimum {
-            return Some("MOCK_SIDECAR_REQUIRE_MAX_ROWS: max_rows is below the minimum");
-        }
+        return Some("MOCK_SIDECAR_REQUIRE_MAX_ROWS: max_rows is below the minimum");
     }
     None
 }
@@ -3007,7 +3006,7 @@ fn typed_cell(type_code: i32, decimal_digits: i32, text: &str) -> Cell {
 #[allow(clippy::panic)]
 fn parse_hex_bytes(text: &str) -> Vec<u8> {
     assert!(
-        text.len() % 2 == 0,
+        text.len().is_multiple_of(2),
         "hex literal {text:?} must have an even number of digits"
     );
     (0..text.len())
@@ -3475,14 +3474,14 @@ impl MockState {
         // A function the mock advertises as unimplemented answers its mapped
         // request with SQL_ERROR/HYC00 before the normal handling (ADR 0015).
         let declared_functions = env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS");
-        if !declared_functions.is_empty() {
-            if let Some(reply) = unimplemented_reply(request_id, &body, &declared_functions) {
-                self.session = session;
-                self.env_live = env_live;
-                self.held_connect = held_connect;
-                self.held_operation = held_operation;
-                return Dispatch::new(reply);
-            }
+        if !declared_functions.is_empty()
+            && let Some(reply) = unimplemented_reply(request_id, &body, &declared_functions)
+        {
+            self.session = session;
+            self.env_live = env_live;
+            self.held_connect = held_connect;
+            self.held_operation = held_operation;
+            return Dispatch::new(reply);
         }
 
         if env_live && !matches!(&body, request::Body::AllocConnect(_)) {
@@ -5733,13 +5732,12 @@ mod grpc_mode {
 
     impl SessionHandler for MockSession {
         fn call(&mut self, request: Request, token: CancelToken) -> SessionReply {
-            if self.state.mode == "cancel-scan" {
-                if let Some(request::Body::ExecDirect(exec)) = &request.body {
-                    if exec.query.contains(CANCEL_SCAN_QUERY) {
-                        let connection_id = exec.connection_id;
-                        return Self::cancel_scan(&request, &token, connection_id);
-                    }
-                }
+            if self.state.mode == "cancel-scan"
+                && let Some(request::Body::ExecDirect(exec)) = &request.body
+                && exec.query.contains(CANCEL_SCAN_QUERY)
+            {
+                let connection_id = exec.connection_id;
+                return Self::cancel_scan(&request, &token, connection_id);
             }
             // A `die-after-*` reply is already on its way; the next request
             // finds a dead transport.

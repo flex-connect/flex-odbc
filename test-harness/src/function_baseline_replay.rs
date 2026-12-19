@@ -81,10 +81,10 @@ mod dsn_fixture {
     use flex_odbc::platform::registry::{self, Root};
     use flex_odbc::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 
-    pub const NAME: &str = "replay";
+    pub(crate) const NAME: &str = "replay";
     const DRIVER: &str = "flex-odbc";
 
-    pub struct Fixture {
+    pub(crate) struct Fixture {
         previous: Option<OsString>,
         root: String,
     }
@@ -93,7 +93,7 @@ mod dsn_fixture {
         // Test fixture setup: a failure to seed the throwaway DSN means the
         // test environment is broken, so panicking is the intended report.
         #[allow(clippy::expect_used)]
-        pub fn install() -> Self {
+        pub(crate) fn install() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let root = format!(
                 r"SOFTWARE\FlexOdbcTests\replay-{}-{}",
@@ -856,23 +856,22 @@ pub fn replay_document_with(
                 match failure {
                     None => summary.passed.push(scenario.name.clone()),
                     Some(failure) => {
-                        if skips_enabled {
-                            if let Some(step) = failure.step {
-                                if skip_for_unsupported(
-                                    options.declared,
-                                    &step.call,
-                                    step.expects_success,
-                                    step.return_code,
-                                    step.sql_state.as_deref(),
-                                ) {
-                                    summary.skipped.push(Skipped {
-                                        name: scenario.name.clone(),
-                                        call: step.call,
-                                        sql_state: step.sql_state.unwrap_or_default(),
-                                    });
-                                    continue;
-                                }
-                            }
+                        if skips_enabled
+                            && let Some(step) = failure.step
+                            && skip_for_unsupported(
+                                options.declared,
+                                &step.call,
+                                step.expects_success,
+                                step.return_code,
+                                step.sql_state.as_deref(),
+                            )
+                        {
+                            summary.skipped.push(Skipped {
+                                name: scenario.name.clone(),
+                                call: step.call,
+                                sql_state: step.sql_state.unwrap_or_default(),
+                            });
+                            continue;
                         }
                         summary.failed.push((scenario.name.clone(), failure.error));
                     }
@@ -1790,10 +1789,10 @@ fn execute_step(
             let attribute = statement_attribute_code(arg_str(step, "attribute")?)?;
             let (return_code, descriptor) = driver.get_stmt_attr_handle(handle, attribute);
             let success = return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO;
-            if success {
-                if let Some(output) = step.args.get("output").and_then(serde_json::Value::as_str) {
-                    state.remember_descriptor(output, descriptor)?;
-                }
+            if success
+                && let Some(output) = step.args.get("output").and_then(serde_json::Value::as_str)
+            {
+                state.remember_descriptor(output, descriptor)?;
             }
             // Descriptor attributes report a handle; integer attributes write
             // their value into the same pointer-sized output buffer.
@@ -3529,7 +3528,9 @@ fn get_data_result(target_type: SQLSMALLINT, indicator: SQLLEN, bytes: &[u8]) ->
 fn decode_target_text(target_type: SQLSMALLINT, bytes: &[u8]) -> String {
     if target_type == SQL_C_WCHAR {
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
             .take_while(|unit| *unit != 0)
             .collect();

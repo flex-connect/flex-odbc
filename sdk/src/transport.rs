@@ -400,7 +400,7 @@ mod plan {
 
     /// The process-lifecycle values of a host-launched sidecar (ADR 0021).
     #[derive(Debug, Clone)]
-    pub struct LaunchPlan {
+    pub(crate) struct LaunchPlan {
         /// The process-wide launcher key: the driver key only.
         pub key: LaunchKey,
         /// Absolute path of the sidecar executable.

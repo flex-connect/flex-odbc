@@ -603,12 +603,15 @@ impl DeviceCodeClock for Arc<ScriptedDeviceCodeClock> {
 }
 
 /// Test seam: the presenter the device flow uses instead of a message box.
+#[cfg(any(test, feature = "test-seams"))]
 static SCRIPTED_PRESENTER: Mutex<Option<Arc<ScriptedDeviceCodePresenter>>> = Mutex::new(None);
 /// Test seam: the clock the device flow uses instead of a real sleep.
+#[cfg(any(test, feature = "test-seams"))]
 static SCRIPTED_CLOCK: Mutex<Option<Arc<ScriptedDeviceCodeClock>>> = Mutex::new(None);
 
 /// Install a scripted device-code presenter and return a handle the caller
 /// keeps to inspect what it recorded.
+#[cfg(any(test, feature = "test-seams"))]
 pub fn install_scripted_device_code_presenter(
     presenter: ScriptedDeviceCodePresenter,
 ) -> Arc<ScriptedDeviceCodePresenter> {
@@ -620,6 +623,7 @@ pub fn install_scripted_device_code_presenter(
 }
 
 /// Remove and return the installed scripted device-code presenter, if any.
+#[cfg(any(test, feature = "test-seams"))]
 pub fn take_scripted_device_code_presenter() -> Option<Arc<ScriptedDeviceCodePresenter>> {
     SCRIPTED_PRESENTER
         .lock()
@@ -629,6 +633,7 @@ pub fn take_scripted_device_code_presenter() -> Option<Arc<ScriptedDeviceCodePre
 
 /// Install a scripted device-code clock and return a handle the caller keeps to
 /// inspect what it recorded.
+#[cfg(any(test, feature = "test-seams"))]
 pub fn install_scripted_device_code_clock(
     clock: ScriptedDeviceCodeClock,
 ) -> Arc<ScriptedDeviceCodeClock> {
@@ -640,6 +645,7 @@ pub fn install_scripted_device_code_clock(
 }
 
 /// Remove and return the installed scripted device-code clock, if any.
+#[cfg(any(test, feature = "test-seams"))]
 pub fn take_scripted_device_code_clock() -> Option<Arc<ScriptedDeviceCodeClock>> {
     SCRIPTED_CLOCK
         .lock()
@@ -647,26 +653,40 @@ pub fn take_scripted_device_code_clock() -> Option<Arc<ScriptedDeviceCodeClock>>
         .take()
 }
 
-/// The presenter the flow uses: the installed scripted one in tests, otherwise
-/// the Win32 message box.
-pub(crate) fn device_code_presenter() -> Box<dyn DeviceCodePresenter> {
-    let scripted = SCRIPTED_PRESENTER
+/// The installed scripted presenter, captured into an environment's seams.
+#[cfg(any(test, feature = "test-seams"))]
+pub(crate) fn installed_presenter() -> Option<Arc<ScriptedDeviceCodePresenter>> {
+    SCRIPTED_PRESENTER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
+        .clone()
+}
+
+/// The installed scripted clock, captured into an environment's seams.
+#[cfg(any(test, feature = "test-seams"))]
+pub(crate) fn installed_clock() -> Option<Arc<ScriptedDeviceCodeClock>> {
+    SCRIPTED_CLOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// The presenter the flow uses: the captured scripted one, otherwise the Win32
+/// message box.
+pub(crate) fn presenter_with(
+    scripted: Option<Arc<ScriptedDeviceCodePresenter>>,
+) -> Box<dyn DeviceCodePresenter> {
     match scripted {
         Some(presenter) => Box::new(presenter),
         None => Box::new(SystemDeviceCodePresenter::new()),
     }
 }
 
-/// The clock seam: the installed scripted clock, or `None` so production starts
+/// The clock seam: the captured scripted clock, or `None` so production starts
 /// its clock when the device authorization response arrives.
-pub(crate) fn device_code_clock() -> Option<Box<dyn DeviceCodeClock>> {
-    let scripted = SCRIPTED_CLOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
+pub(crate) fn clock_with(
+    scripted: Option<Arc<ScriptedDeviceCodeClock>>,
+) -> Option<Box<dyn DeviceCodeClock>> {
     scripted.map(|clock| Box::new(clock) as Box<dyn DeviceCodeClock>)
 }
 
@@ -772,6 +792,7 @@ mod tests {
                 interactive: None,
                 device: Some(seams),
                 cancel: None,
+                discovery_clock: &|| Duration::ZERO,
             },
         )
         .map(|acquisition| acquisition.auth)

@@ -458,11 +458,12 @@ fn strip_test_code(cleaned: &str) -> String {
             let mut cursor = attr_end;
             loop {
                 cursor = skip_ws(bytes, cursor);
-                if cursor < bytes.len() && bytes[cursor] == b'#' {
-                    if let Some(end) = skip_attribute(cleaned, cursor) {
-                        cursor = end;
-                        continue;
-                    }
+                if cursor < bytes.len()
+                    && bytes[cursor] == b'#'
+                    && let Some(end) = skip_attribute(cleaned, cursor)
+                {
+                    cursor = end;
+                    continue;
                 }
                 break;
             }
@@ -565,10 +566,10 @@ fn collect_definitions(cleaned: &str) -> BTreeSet<String> {
                 index += 1;
                 continue;
             }
-            if let Some(name) = tokens.get(index + 1) {
-                if is_ident_start(name.as_bytes()[0]) {
-                    defined.insert(name.clone());
-                }
+            if let Some(name) = tokens.get(index + 1)
+                && is_ident_start(name.as_bytes()[0])
+            {
+                defined.insert(name.clone());
             }
         }
         index += 1;
@@ -582,14 +583,6 @@ fn declares_mod(source: &str, name: &str) -> bool {
     tokens
         .windows(3)
         .any(|window| window[0] == "mod" && window[1] == name && window[2] == ";")
-}
-
-fn declares_pub_mod(source: &str, name: &str) -> bool {
-    let cleaned = strip_rust_comments_and_strings(source);
-    let tokens = tokenize(&cleaned);
-    tokens.windows(4).any(|window| {
-        window[0] == "pub" && window[1] == "mod" && window[2] == name && window[3] == ";"
-    })
 }
 
 fn defines_pub_fn(cleaned: &str, name: &str) -> bool {
@@ -820,10 +813,10 @@ fn collect_pub_use_names(cleaned: &str) -> (BTreeSet<String>, BTreeSet<String>) 
                     }
                     let tree = &cleaned[index..end];
                     let names = identifiers(tree);
-                    if tree.contains('*') {
-                        if let Some(module) = names.last() {
-                            globs.insert(module.clone());
-                        }
+                    if tree.contains('*')
+                        && let Some(module) = names.last()
+                    {
+                        globs.insert(module.clone());
                     }
                     let mut cursor = 0;
                     while cursor < names.len() {
@@ -916,12 +909,10 @@ fn collect_pub_definitions(cleaned: &str) -> BTreeSet<String> {
         if matches!(
             keyword,
             "struct" | "enum" | "fn" | "const" | "static" | "type" | "trait"
-        ) {
-            if let Some(name) = tokens.get(cursor + 1) {
-                if is_ident_start(name.as_bytes()[0]) {
-                    defined.insert(name.clone());
-                }
-            }
+        ) && let Some(name) = tokens.get(cursor + 1)
+            && is_ident_start(name.as_bytes()[0])
+        {
+            defined.insert(name.clone());
         }
         index += 1;
     }
@@ -1018,8 +1009,10 @@ fn connstr_module_is_neutral() {
     let lib_rs = root.join("sdk/src/lib.rs");
     match read_normalized(&lib_rs) {
         Ok(text) => {
-            if !declares_pub_mod(&text, "connstr") {
-                failures.push("sdk/src/lib.rs must declare `pub mod connstr;`".to_string());
+            if !declares_mod(&text, "connstr") {
+                failures.push(
+                    "sdk/src/lib.rs must declare `mod connstr;` (any visibility)".to_string(),
+                );
             }
         }
         Err(error) => failures.push(error),
@@ -1335,11 +1328,13 @@ fn external_import_paths_are_preserved() {
         Ok(imports) => {
             for name in ["HostConnectionTester", "HostEnumerator"] {
                 let found = imports.iter().any(|import| {
-                    path_is(&import.path, &["flex_odbc", "odbc", "connect"]) && import.name == name
+                    import.path.first().map(String::as_str) == Some("flex_odbc")
+                        && import.path.get(1).map(String::as_str) == Some("api")
+                        && import.name == name
                 });
                 if !found {
                     failures.push(format!(
-                        "setup/src/config_dsn.rs must import {name} from flex_odbc::odbc::connect"
+                        "setup/src/config_dsn.rs must import {name} from flex_odbc::api"
                     ));
                 }
             }

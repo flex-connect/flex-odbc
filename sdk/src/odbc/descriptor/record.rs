@@ -267,54 +267,54 @@ impl DescriptorRecord {
     ) -> Option<SQLLEN> {
         // An application write through `SQLSetDescField` wins over the
         // binding-derived and column-derived values.
-        if matches!(field, SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE) {
-            if let Some(type_code) = self.overrides.concise_type {
-                return Some(SQLLEN::from(if field == SQL_DESC_TYPE {
-                    verbose_type(type_code)
-                } else {
-                    type_code
-                }));
-            }
+        if matches!(field, SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE)
+            && let Some(type_code) = self.overrides.concise_type
+        {
+            return Some(SQLLEN::from(if field == SQL_DESC_TYPE {
+                verbose_type(type_code)
+            } else {
+                type_code
+            }));
         }
-        if field == SQL_DESC_OCTET_LENGTH {
-            if let Some(value) = self.overrides.octet_length {
-                return Some(value);
-            }
+        if field == SQL_DESC_OCTET_LENGTH
+            && let Some(value) = self.overrides.octet_length
+        {
+            return Some(value);
         }
-        if matches!(field, SQL_DESC_PRECISION | SQL_COLUMN_PRECISION) {
-            if let Some(value) = self.overrides.precision {
-                return Some(value);
-            }
+        if matches!(field, SQL_DESC_PRECISION | SQL_COLUMN_PRECISION)
+            && let Some(value) = self.overrides.precision
+        {
+            return Some(value);
         }
-        if matches!(field, SQL_DESC_SCALE | SQL_COLUMN_SCALE) {
-            if let Some(value) = self.overrides.scale {
-                return Some(value);
-            }
+        if matches!(field, SQL_DESC_SCALE | SQL_COLUMN_SCALE)
+            && let Some(value) = self.overrides.scale
+        {
+            return Some(value);
         }
-        if field == SQL_DESC_NUM_PREC_RADIX {
-            if let Some(value) = self.overrides.num_prec_radix {
-                return Some(value);
-            }
+        if field == SQL_DESC_NUM_PREC_RADIX
+            && let Some(value) = self.overrides.num_prec_radix
+        {
+            return Some(value);
         }
-        if field == SQL_DESC_LENGTH {
-            if let Some(value) = self.overrides.length {
-                return Some(value);
-            }
+        if field == SQL_DESC_LENGTH
+            && let Some(value) = self.overrides.length
+        {
+            return Some(value);
         }
-        if field == SQL_DESC_DATETIME_INTERVAL_CODE {
-            if let Some(value) = self.overrides.datetime_interval_code {
-                return Some(value);
-            }
+        if field == SQL_DESC_DATETIME_INTERVAL_CODE
+            && let Some(value) = self.overrides.datetime_interval_code
+        {
+            return Some(value);
         }
-        if field == SQL_DESC_PARAMETER_TYPE {
-            if let Some(value) = self.overrides.parameter_type {
-                return Some(value);
-            }
+        if field == SQL_DESC_PARAMETER_TYPE
+            && let Some(value) = self.overrides.parameter_type
+        {
+            return Some(value);
         }
-        if field == SQL_DESC_UNNAMED {
-            if let Some(value) = self.overrides.unnamed {
-                return Some(value);
-            }
+        if field == SQL_DESC_UNNAMED
+            && let Some(value) = self.overrides.unnamed
+        {
+            return Some(value);
         }
         match kind {
             Some(DescriptorKind::Ard) => {

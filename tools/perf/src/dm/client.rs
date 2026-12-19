@@ -13,7 +13,7 @@ use flex_odbc::odbc::{
 use crate::mock::client::{Dll, Transport};
 
 /// The system Driver Manager, loaded for one benchmark run.
-pub struct Dm {
+pub(crate) struct Dm {
     inner: Dll,
 }
 
@@ -21,7 +21,7 @@ impl Dm {
     /// Load `odbc32.dll` and resolve every export the workload drives. Loading
     /// needs no driver registration or DSN; the Driver Manager resolves those
     /// when the workload connects.
-    pub fn load() -> Result<Self, String> {
+    pub(crate) fn load() -> Result<Self, String> {
         Ok(Self {
             inner: Dll::load(Path::new("odbc32.dll"))?,
         })

@@ -751,7 +751,9 @@ unsafe fn input_from_bytes(
         SQL_C_CHAR => InputValue::Text(decode_ansi(bytes)),
         SQL_C_WCHAR => {
             let units: Vec<u16> = bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                 .collect();
             InputValue::Text(String::from_utf16_lossy(&units))
@@ -925,7 +927,9 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
             // SAFETY: forwarded from the caller.
             let bytes = unsafe { character_bytes(pointer, indicator, binding.buffer_length, 2)? };
             let units: Vec<u16> = bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                 .collect();
             InputValue::Text(String::from_utf16_lossy(&units))

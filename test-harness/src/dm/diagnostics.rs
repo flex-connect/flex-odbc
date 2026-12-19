@@ -91,7 +91,7 @@ pub(super) const CLEANUP_EXPECTATIONS: [CleanupExpectation; 4] = [
 ];
 
 /// Run the diagnostics coverage on the lifecycle's connected DBC.
-pub fn run_diagnostics(
+pub(crate) fn run_diagnostics(
     manager: &DriverManager,
     dbc: SQLHANDLE,
     cases: &[QueryCase],
@@ -135,7 +135,7 @@ pub fn run_diagnostics(
 ///
 /// `cleanup` is the lifecycle teardown: when the DM unexpectedly frees a
 /// handle, clear it there so the later `Drop` does not touch a freed handle.
-pub fn run_cleanup(
+pub(crate) fn run_cleanup(
     manager: &DriverManager,
     dbc: SQLHANDLE,
     env: SQLHANDLE,
@@ -191,7 +191,10 @@ pub fn run_cleanup(
 }
 
 /// Run the second `SQLDisconnect` check after the lifecycle's first one.
-pub fn run_second_disconnect(manager: &DriverManager, dbc: SQLHANDLE) -> Result<(), Failure> {
+pub(crate) fn run_second_disconnect(
+    manager: &DriverManager,
+    dbc: SQLHANDLE,
+) -> Result<(), Failure> {
     let expectation = &CLEANUP_EXPECTATIONS[3];
     let return_code = manager.disconnect(dbc);
     check_cleanup(manager, expectation, SQL_HANDLE_DBC, dbc, return_code)?;

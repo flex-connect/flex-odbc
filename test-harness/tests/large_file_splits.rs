@@ -254,10 +254,10 @@ fn collect_pub_use_names(source: &str) -> (BTreeSet<String>, BTreeSet<String>) {
                     }
                     let tree = &cleaned[index..end];
                     let names = identifiers(tree);
-                    if tree.contains('*') {
-                        if let Some(module) = names.last() {
-                            globs.insert(module.clone());
-                        }
+                    if tree.contains('*')
+                        && let Some(module) = names.last()
+                    {
+                        globs.insert(module.clone());
                     }
                     let mut cursor = 0;
                     while cursor < names.len() {
@@ -357,12 +357,10 @@ fn collect_pub_definitions(source: &str) -> BTreeSet<String> {
         if matches!(
             keyword,
             "struct" | "enum" | "fn" | "const" | "static" | "type" | "trait"
-        ) {
-            if let Some(name) = tokens.get(cursor + 1) {
-                if is_ident_start(name.as_bytes()[0]) {
-                    defined.insert(name.clone());
-                }
-            }
+        ) && let Some(name) = tokens.get(cursor + 1)
+            && is_ident_start(name.as_bytes()[0])
+        {
+            defined.insert(name.clone());
         }
         index += 1;
     }
@@ -412,29 +410,29 @@ fn parse_bin_tables(text: &str) -> Vec<BTreeMap<String, String>> {
         if line.is_empty() {
             continue;
         }
-        if let Some(rest) = line.strip_prefix("[[") {
-            if let Some(name) = rest.strip_suffix("]]") {
-                if let Some(bin) = current.take() {
-                    bins.push(bin);
-                }
-                if name.trim() == "bin" {
-                    current = Some(BTreeMap::new());
-                }
-                continue;
+        if let Some(rest) = line.strip_prefix("[[")
+            && let Some(name) = rest.strip_suffix("]]")
+        {
+            if let Some(bin) = current.take() {
+                bins.push(bin);
             }
+            if name.trim() == "bin" {
+                current = Some(BTreeMap::new());
+            }
+            continue;
         }
-        if let Some(rest) = line.strip_prefix('[') {
-            if rest.ends_with(']') {
-                if let Some(bin) = current.take() {
-                    bins.push(bin);
-                }
-                continue;
+        if let Some(rest) = line.strip_prefix('[')
+            && rest.ends_with(']')
+        {
+            if let Some(bin) = current.take() {
+                bins.push(bin);
             }
+            continue;
         }
-        if let Some(bin) = current.as_mut() {
-            if let Some((key, value)) = line.split_once('=') {
-                bin.insert(key.trim().to_string(), unquote(value.trim()).to_string());
-            }
+        if let Some(bin) = current.as_mut()
+            && let Some((key, value)) = line.split_once('=')
+        {
+            bin.insert(key.trim().to_string(), unquote(value.trim()).to_string());
         }
     }
     if let Some(bin) = current.take() {

@@ -1,6 +1,7 @@
 //! OAuth2 token acquisition, mid-session refresh, and the refresh/retry policy.
 
 use std::sync::Mutex;
+use std::time::Duration;
 
 use flex_odbc_proto::{
     AuthMaterial, Diagnostic, GetInfoResponse, OAuth2Auth, OAuth2Provider, OperationResponse,
@@ -19,7 +20,7 @@ use crate::oauth::{ConnectCancel, InteractiveConsent, device, discovery, token};
 use crate::secret::Secret;
 
 use super::material::{ResolvedAuth, validate_material};
-use super::seams::unix_now;
+use super::seams::Seams;
 use super::{AuthError, STATE_AUTHORIZATION, STATE_PROTOCOL, STATE_TIMEOUT, STATE_TRANSPORT};
 
 /// The endpoints a flow needs after discovery fills any absent value.
@@ -42,6 +43,7 @@ pub(crate) struct Endpoints {
 pub(crate) fn resolve_endpoints(
     config: &OAuth2Config,
     transport: &dyn HttpTransport,
+    discovery_clock: &dyn Fn() -> Duration,
 ) -> Result<Endpoints, AuthError> {
     // A pre-acquired refresh token runs the refresh grant, which needs only the
     // token endpoint; no other endpoint is part of that flow.
@@ -73,7 +75,8 @@ pub(crate) fn resolve_endpoints(
                 "the OAuth2 flow requires an endpoint, discovery_url, or issuer for discovery",
             )
         })?;
-        let metadata = discovery::discover(&point, transport, config.http_timeout)?;
+        let metadata =
+            discovery::discover(&point, transport, config.http_timeout, discovery_clock)?;
         Endpoints {
             issuer: Some(metadata.issuer),
             authorization: config
@@ -139,6 +142,8 @@ pub(crate) struct AcquisitionSeams<'a> {
     /// The DBC's connect-in-progress signal; a cancel wakes an interactive
     /// wait without a sidecar frame (ADR 0009 decision 11).
     pub cancel: Option<&'a ConnectCancel>,
+    /// The discovery TTL clock (the environment's seam).
+    pub discovery_clock: &'a dyn Fn() -> Duration,
 }
 
 /// Classify a token-exchange result against the connect window.
@@ -192,7 +197,7 @@ pub(crate) fn acquire_oauth2(
         });
     }
 
-    let endpoints = resolve_endpoints(config, transport)?;
+    let endpoints = resolve_endpoints(config, transport, seams.discovery_clock)?;
     let token_discovered = endpoints.token_discovered;
     let token_endpoint = endpoints.token.clone();
     let issuer = endpoints.issuer.clone();
@@ -210,13 +215,13 @@ pub(crate) fn acquire_oauth2(
     // error is still returned and the token request is never retried
     // (ADR 0009 decision 6).
     let refetch_point = endpoints.discovery.clone();
-    let refetch_clock = discovery::now;
+    let refetch_clock = seams.discovery_clock;
     let refetch = discovery::TokenFailureRefetch::new(
         discovery::global_cache(),
         refetch_point,
         transport,
         config.http_timeout,
-        &refetch_clock,
+        refetch_clock,
     );
 
     // A connect cancel aborts an in-flight token POST through the same
@@ -410,6 +415,8 @@ pub(crate) struct RefreshContext {
     /// check. `SQLCancelHandle(SQL_HANDLE_DBC, ...)` returns `SQL_SUCCESS`
     /// with no DBC diagnostic while it is open (ADR 0009 decisions 6 and 11).
     host: ConnectCancel,
+    /// The environment's OAuth2 seams (transport and token clock).
+    seams: Seams,
 }
 
 impl RefreshContext {
@@ -420,6 +427,7 @@ impl RefreshContext {
         access_token: Secret<String>,
         refresh_token: Option<Secret<String>>,
         issuer: String,
+        seams: Seams,
     ) -> Self {
         Self {
             config,
@@ -429,6 +437,7 @@ impl RefreshContext {
             current: Mutex::new(access_token),
             refresh_token: Mutex::new(refresh_token),
             host: ConnectCancel::new(),
+            seams,
         }
     }
 
@@ -909,10 +918,10 @@ pub(crate) fn refresh_oauth2(context: &RefreshContext) -> Result<RefreshedToken,
             "the OAuth2 access token refresh was canceled",
         ));
     }
-    let now = unix_now();
+    let now = context.seams.unix_now();
     let rejected = context.rejected();
     let fallback = context.fallback_refresh();
-    let transport = crate::oauth::http::transport(&context.config.http_policy);
+    let transport = context.seams.transport(&context.config.http_policy);
     let refresh = |refresh_token: &str| -> Result<token::AccessToken, AuthError> {
         // Re-check just before the POST: the cache may have done other work
         // first, and a cancel during that work must still win.
@@ -1025,12 +1034,13 @@ pub(crate) fn oauth2_material(
     provider: &OAuth2Provider,
     allow_interactive: bool,
     cancel: Option<&ConnectCancel>,
+    seams: &Seams,
 ) -> Result<(AuthMaterial, Option<CacheKey>, RefreshContext), AuthError> {
     let config = OAuth2Config::from_provider(provider, explicit)?;
     let uid = explicit.get("UID").filter(|uid| !uid.is_empty());
 
-    let transport = crate::oauth::http::transport(&config.http_policy);
-    let launcher = crate::oauth::browser::browser_launcher();
+    let transport = seams.transport(&config.http_policy);
+    let launcher = seams.browser_launcher();
     let consent: Box<dyn InteractiveConsent> =
         Box::new(crate::oauth::interactive::LoopbackConsent::new(
             config.redirect_uri.clone(),
@@ -1038,24 +1048,26 @@ pub(crate) fn oauth2_material(
             &*launcher,
             cancel,
         ));
-    let presenter = device::device_code_presenter();
-    let clock = device::device_code_clock();
-    let seams = DeviceFlowSeams {
+    let presenter = seams.device_code_presenter();
+    let clock = seams.device_code_clock();
+    let device_seams = DeviceFlowSeams {
         presenter: &*presenter,
         clock: clock.as_deref(),
         browser: &*launcher,
     };
+    let discovery_clock = || seams.discovery_now();
     let acquisition = acquire_oauth2(
         &config,
         &*transport,
         TokenCache::global(),
-        unix_now(),
+        seams.unix_now(),
         uid,
         allow_interactive,
         &AcquisitionSeams {
             interactive: Some(&*consent),
-            device: Some(seams),
+            device: Some(device_seams),
             cancel,
+            discovery_clock: &discovery_clock,
         },
     )?;
     let TokenAcquisition {
@@ -1080,6 +1092,7 @@ pub(crate) fn oauth2_material(
         access_token,
         refresh_token,
         issuer,
+        seams.clone(),
     );
     let material = auth.into_material();
     validate_material(&material)?;
@@ -1171,6 +1184,7 @@ mod tests {
                 interactive: None,
                 device: None,
                 cancel: None,
+                discovery_clock: &|| Duration::ZERO,
             },
         )
         .expect("refresh token acquired");
@@ -1309,7 +1323,7 @@ mod tests {
         let transport = DiscoveryTransport::new(
             br#"{"issuer":"https://issuer-no-authz.example","token_endpoint":"https://issuer-no-authz.example/token"}"#,
         );
-        let error = resolve_endpoints(&config, &transport)
+        let error = resolve_endpoints(&config, &transport, &|| Duration::ZERO)
             .expect_err("discovery has no authorization endpoint");
         assert_eq!(error.sql_state, "HY000");
         assert!(
@@ -1338,6 +1352,7 @@ mod tests {
                 interactive: Some(&consent),
                 device: None,
                 cancel: None,
+                discovery_clock: &|| Duration::ZERO,
             },
         )
         .expect("token acquired");
@@ -1398,6 +1413,7 @@ mod tests {
             Secret::new(format!("rejected-{unique}")),
             Some(Secret::new(format!("refresh-{unique}"))),
             String::new(),
+            Seams::capture(),
         )
     }
 

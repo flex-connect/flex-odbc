@@ -18,22 +18,29 @@ mod seams;
 // and device-code seams are re-exported so the SDK conformance tier can drive
 // interactive consent, token acquisition, and the device grant without a real
 // network, browser, message box, or clock.
-pub use crate::oauth::browser::{
-    LaunchRecord, ScriptedBrowser, install_scripted_browser, take_scripted_browser,
-};
+pub use crate::oauth::browser::{LaunchRecord, ScriptedBrowser};
+#[cfg(any(test, feature = "test-seams"))]
+pub use crate::oauth::browser::{install_scripted_browser, take_scripted_browser};
 pub use crate::oauth::device::{
     DeviceCodePrompt, ScriptedDeviceCodeClock, ScriptedDeviceCodePresenter,
+};
+#[cfg(any(test, feature = "test-seams"))]
+pub use crate::oauth::device::{
     install_scripted_device_code_clock, install_scripted_device_code_presenter,
     take_scripted_device_code_clock, take_scripted_device_code_presenter,
 };
+pub use crate::oauth::discovery::ScriptedDiscoveryClock;
+#[cfg(any(test, feature = "test-seams"))]
 pub use crate::oauth::discovery::{
-    ScriptedDiscoveryClock, install_scripted_discovery_clock, take_scripted_discovery_clock,
+    install_scripted_discovery_clock, take_scripted_discovery_clock,
 };
 pub use crate::oauth::http::{
     DeviceAuthorizationMode, DiscoveryMode, HttpPolicy, ProxyPolicy, RecordedHttpPolicy,
     RecordedHttpRequest, RecordedProxyPolicy, RecordedTlsPolicy, ScriptedTransport, TlsPolicy,
-    TokenMode, install_scripted_transport, take_scripted_transport,
+    TokenMode,
 };
+#[cfg(any(test, feature = "test-seams"))]
+pub use crate::oauth::http::{install_scripted_transport, take_scripted_transport};
 
 /// The hello capability bits that gate structured authentication.
 ///
@@ -51,9 +58,10 @@ pub(crate) use material::{auth_config_failure, resolve_token_source};
 #[cfg(test)]
 pub(crate) use oauth_flow::{AcquisitionSeams, DeviceFlowSeams, acquire_oauth2, resolve_endpoints};
 pub(crate) use oauth_flow::{RefreshContext, RetryPolicy, oauth2_material};
-pub use seams::{
-    ScriptedTokenClock, clear_token_cache, install_scripted_token_clock, take_scripted_token_clock,
-};
+pub use seams::ScriptedTokenClock;
+pub(crate) use seams::Seams;
+#[cfg(any(test, feature = "test-seams"))]
+pub use seams::{clear_token_cache, install_scripted_token_clock, take_scripted_token_clock};
 
 /// A host auth configuration defect (ADR 0009 decision 8).
 pub const STATE_CONFIG: &str = "IM001";

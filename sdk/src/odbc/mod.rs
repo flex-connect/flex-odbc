@@ -4,6 +4,11 @@
 //! the Driver Manager and carries `odbc32` link metadata, while a driver DLL
 //! must not import the Driver Manager. We only need a handful of aliases.
 
+// The ODBC C type names are fixed by the ABI. When the module is not publicly
+// reachable (the default build), Clippy no longer treats them as exported API
+// and would suggest renaming them.
+#![cfg_attr(not(feature = "sdk-internals"), allow(clippy::upper_case_acronyms))]
+
 use std::ffi::c_void;
 
 pub mod attributes;

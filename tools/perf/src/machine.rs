@@ -32,7 +32,7 @@ pub struct MachineTag {
 }
 
 /// `"debug"` for a `cfg!(debug_assertions)` build, otherwise `"release"`.
-pub fn cargo_profile() -> &'static str {
+pub(crate) fn cargo_profile() -> &'static str {
     if cfg!(debug_assertions) {
         "debug"
     } else {
@@ -41,7 +41,7 @@ pub fn cargo_profile() -> &'static str {
 }
 
 /// Assemble the tag once, before any timed phase.
-pub fn detect() -> MachineTag {
+pub(crate) fn detect() -> MachineTag {
     MachineTag {
         os: std::env::consts::OS.to_owned(),
         os_build: os_build(),

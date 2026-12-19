@@ -431,10 +431,10 @@ struct Shared {
 impl Shared {
     /// Queue one result and mark the transport dead when it is unrecoverable.
     fn record(&self, result: Result<Response, IpcError>) {
-        if let Err(error) = &result {
-            if is_fatal(error) {
-                self.dead.store(true, Ordering::Release);
-            }
+        if let Err(error) = &result
+            && is_fatal(error)
+        {
+            self.dead.store(true, Ordering::Release);
         }
         drop(self.results_tx.send(result));
     }

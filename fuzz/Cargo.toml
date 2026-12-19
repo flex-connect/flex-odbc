@@ -8,7 +8,7 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
-flex-odbc = { path = "../sdk" }
+flex-odbc = { path = "../sdk", features = ["sdk-internals"] }
 flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
 libfuzzer-sys = "0.4"
 prost = "0.14"

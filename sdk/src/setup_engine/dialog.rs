@@ -1401,7 +1401,7 @@ mod win32 {
         }
     }
 
-    pub fn run(
+    pub(crate) fn run(
         owner: isize,
         plan: &DialogPlan,
         tester: &mut dyn ConnectionTester,

@@ -665,10 +665,10 @@ fn validate_launch_args(raw: Option<&str>) -> Result<String, ConfigError> {
         } else {
             None
         };
-        if let Some(value) = value {
-            if !bind_is_loopback(value) {
-                return Err(invalid(args, "the bind address must be loopback"));
-            }
+        if let Some(value) = value
+            && !bind_is_loopback(value)
+        {
+            return Err(invalid(args, "the bind address must be loopback"));
         }
         index += 1;
     }

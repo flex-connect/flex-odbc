@@ -59,10 +59,11 @@ fn handle_statement_operation(
     stmt: &handles::Statement,
     operation: &flex_odbc_proto::OperationResponse,
 ) -> SQLRETURN {
-    if !operation.success && operation.sql_state == crate::odbc::auth::STATE_AUTHORIZATION {
-        if let Some(connection) = handles::get_dbc(stmt.connection()) {
-            connection.evict_oauth2_token();
-        }
+    if !operation.success
+        && operation.sql_state == crate::odbc::auth::STATE_AUTHORIZATION
+        && let Some(connection) = handles::get_dbc(stmt.connection())
+    {
+        connection.evict_oauth2_token();
     }
     handle_operation(stmt.diags(), operation)
 }
@@ -2511,11 +2512,11 @@ pub unsafe extern "system" fn SQLBindCol(
             });
             return SQL_SUCCESS;
         }
-        if let Some(count) = stmt.num_result_cols() {
-            if usize::from(column_number) > usize::try_from(count).unwrap_or(0) {
-                stmt.diags().set("07009", 0, "Invalid descriptor index");
-                return SQL_ERROR;
-            }
+        if let Some(count) = stmt.num_result_cols()
+            && usize::from(column_number) > usize::try_from(count).unwrap_or(0)
+        {
+            stmt.diags().set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
         }
 
         if !is_known_c_type(target_type) {
@@ -4678,12 +4679,12 @@ unsafe fn col_attribute(
 
     let numeric = record.numeric_attribute(field_identifier).map(|value| {
         // The ODBC 2.x environment reports the 2.x datetime concise code.
-        if field_identifier == SQL_DESC_CONCISE_TYPE {
-            if let Ok(sql_type) = SQLSMALLINT::try_from(value) {
-                let mapped = handles::get_env(dbc.env())
-                    .map_or(sql_type, |env| env.sql_type_for_app(sql_type));
-                return SQLLEN::from(mapped);
-            }
+        if field_identifier == SQL_DESC_CONCISE_TYPE
+            && let Ok(sql_type) = SQLSMALLINT::try_from(value)
+        {
+            let mapped =
+                handles::get_env(dbc.env()).map_or(sql_type, |env| env.sql_type_for_app(sql_type));
+            return SQLLEN::from(mapped);
         }
         value
     });
@@ -8985,11 +8986,11 @@ unsafe fn set_desc_field(
             // The ANSI identifier-length rule is checked before the text is
             // read, and field validity outranks it. `SQLSetDescFieldW` keeps
             // its own (wide) rules, so the gate is ANSI-only.
-            if matches!(text_width, DescriptorTextWidth::Ansi) {
-                if let Err(error) = desc.check_name_field(i32::from(rec_number), buffer_length) {
-                    set_descriptor_set_error(&desc.diags, error);
-                    return SQL_ERROR;
-                }
+            if matches!(text_width, DescriptorTextWidth::Ansi)
+                && let Err(error) = desc.check_name_field(i32::from(rec_number), buffer_length)
+            {
+                set_descriptor_set_error(&desc.diags, error);
+                return SQL_ERROR;
             }
             let text = match text_width {
                 // SAFETY: forwarded from the caller; `read_string` validates the

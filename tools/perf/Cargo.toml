@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish = false
 description = "Performance benchmark for the flex-odbc host library"
 
 [lib]
@@ -18,7 +19,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-flex-odbc = { path = "../../sdk", features = ["test-trust-roots"] }
+flex-odbc = { path = "../../sdk", features = ["sdk-internals", "test-trust-roots"] }
 flex-odbc-proto = { path = "../../crates/flex-odbc-proto" }
 flex-odbc-server = { path = "../../crates/flex-odbc-server" }
 flex-odbc-test-support = { path = "../../crates/flex-odbc-test-support" }

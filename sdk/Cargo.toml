@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish = false
 description = "ODBC driver host that delegates query work to a sidecar process"
 
 [lib]
@@ -21,6 +22,13 @@ driver-exports = []
 # The ADR 0008 decision 11 test-only trust-root seam. Off by default; the
 # release DLL and every shipped artifact are built without it.
 test-trust-roots = []
+# Expose the internal modules for the conformance harness, tools, and fuzz
+# targets. Off by default; the setup DLL and shipped artifacts use the `api`
+# facade only.
+sdk-internals = []
+# Expose the scripted OAuth2 and setup-dialog test seams. Off by default; the
+# release DLL and every shipped artifact are built without it.
+test-seams = []
 
 [dependencies]
 base64.workspace = true

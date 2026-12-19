@@ -16,6 +16,11 @@
 //! (request routing and handlers), and `grpc` (the server entry point). `run` is
 //! the entry point used by the binary.
 
+// The sample's internal modules are private; their `pub` items are crate-local
+// helpers, not a published API. The sample is an example sidecar, so it keeps
+// the shared sample layout rather than narrowing every helper to `pub(crate)`.
+#![allow(unreachable_pub)]
+
 mod backend;
 mod controller;
 mod data;

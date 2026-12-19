@@ -48,22 +48,22 @@ pub(super) fn guard_with_handle(
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(return_code) => return_code,
         Err(_) => {
-            if let Some(id) = handles::from_handle(handle) {
-                if let Some(object) = handles::get(id) {
-                    let diags = match (handle_type, &object) {
-                        (SQL_HANDLE_ENV, HandleObject::Env(env)) => Some(env.diags()),
-                        (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => Some(dbc.diags()),
-                        (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => Some(stmt.diags()),
-                        (SQL_HANDLE_DESC, HandleObject::Desc(desc)) => Some(&desc.diags),
-                        _ => None,
-                    };
-                    if let Some(diags) = diags {
-                        diags.set(
-                            "HY000",
-                            0,
-                            "Internal error: a panic was caught at the ODBC boundary",
-                        );
-                    }
+            if let Some(id) = handles::from_handle(handle)
+                && let Some(object) = handles::get(id)
+            {
+                let diags = match (handle_type, &object) {
+                    (SQL_HANDLE_ENV, HandleObject::Env(env)) => Some(env.diags()),
+                    (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => Some(dbc.diags()),
+                    (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => Some(stmt.diags()),
+                    (SQL_HANDLE_DESC, HandleObject::Desc(desc)) => Some(&desc.diags),
+                    _ => None,
+                };
+                if let Some(diags) = diags {
+                    diags.set(
+                        "HY000",
+                        0,
+                        "Internal error: a panic was caught at the ODBC boundary",
+                    );
                 }
             }
             SQL_ERROR

@@ -1578,6 +1578,7 @@ mod tests {
                 interactive: None,
                 device: None,
                 cancel: None,
+                discovery_clock: &|| std::time::Duration::ZERO,
             },
         )
         .expect("oauth2");
@@ -1935,7 +1936,8 @@ mod tests {
         };
         let config =
             OAuth2Config::from_provider(&authorization, &cs("")).expect("authorization code");
-        let endpoints = resolve_endpoints(&config, &PanicTransport).expect("no discovery");
+        let endpoints = resolve_endpoints(&config, &PanicTransport, &|| std::time::Duration::ZERO)
+            .expect("no discovery");
         assert_eq!(
             endpoints.authorization.as_deref(),
             Some("https://sidecar.example/authorize")
@@ -1951,7 +1953,8 @@ mod tests {
             ..Default::default()
         };
         let config = OAuth2Config::from_provider(&device, &cs("")).expect("device code");
-        let endpoints = resolve_endpoints(&config, &PanicTransport).expect("no discovery");
+        let endpoints = resolve_endpoints(&config, &PanicTransport, &|| std::time::Duration::ZERO)
+            .expect("no discovery");
         assert_eq!(
             endpoints.device_authorization.as_deref(),
             Some("https://sidecar.example/device")
@@ -1967,7 +1970,8 @@ mod tests {
         };
         let config = OAuth2Config::from_provider(&client_credentials, &cs("OAuth2ClientSecret=s"))
             .expect("client credentials");
-        let endpoints = resolve_endpoints(&config, &PanicTransport).expect("no discovery");
+        let endpoints = resolve_endpoints(&config, &PanicTransport, &|| std::time::Duration::ZERO)
+            .expect("no discovery");
         assert_eq!(endpoints.token, "https://sidecar.example/token");
         assert!(endpoints.discovery.is_none());
     }
@@ -2006,7 +2010,8 @@ mod tests {
         let transport = DiscoveryTransport::new(
             br#"{"issuer":"https://sidecar-issuer.example","authorization_endpoint":"https://sidecar-issuer.example/authorize","token_endpoint":"https://sidecar-issuer.example/token"}"#,
         );
-        let endpoints = resolve_endpoints(&config, &transport).expect("discovery");
+        let endpoints = resolve_endpoints(&config, &transport, &|| std::time::Duration::ZERO)
+            .expect("discovery");
         assert_eq!(
             transport.requests(),
             vec!["https://sidecar.example/oidc-config".to_owned()],
@@ -2032,7 +2037,7 @@ mod tests {
                 token_response_fields: Some(fields),
                 ..Default::default()
             };
-            let error = oauth2_material(&explicit, &provider, false, None)
+            let error = oauth2_material(&explicit, &provider, false, None, &Seams::capture())
                 .expect_err("an invalid map fails closed even with a literal token");
             assert_eq!(error.sql_state, "IM001");
         }
@@ -2047,7 +2052,8 @@ mod tests {
             ..Default::default()
         };
         let config = OAuth2Config::from_provider(&provider, &cs("")).expect("provider endpoints");
-        let endpoints = resolve_endpoints(&config, &PanicTransport).expect("no discovery");
+        let endpoints = resolve_endpoints(&config, &PanicTransport, &|| std::time::Duration::ZERO)
+            .expect("no discovery");
         assert_eq!(endpoints.token, "https://sidecar.example/token");
         assert!(endpoints.discovery.is_none());
     }

@@ -88,12 +88,12 @@ fn parse_sections(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
         if line.is_empty() {
             continue;
         }
-        if let Some(rest) = line.strip_prefix('[') {
-            if let Some(name) = rest.strip_suffix(']') {
-                current = name.trim().to_string();
-                sections.entry(current.clone()).or_default();
-                continue;
-            }
+        if let Some(rest) = line.strip_prefix('[')
+            && let Some(name) = rest.strip_suffix(']')
+        {
+            current = name.trim().to_string();
+            sections.entry(current.clone()).or_default();
+            continue;
         }
         if let Some((key, value)) = line.split_once('=') {
             sections

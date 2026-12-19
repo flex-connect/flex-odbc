@@ -10,7 +10,7 @@ use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, request, response};
 use crate::config::DriverConfig;
 use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::launcher;
-use crate::odbc::auth::AuthCapabilities;
+use crate::odbc::auth::{AuthCapabilities, Seams};
 use crate::odbc::diag::DiagSink;
 use crate::odbc::info::InfoValue;
 use crate::odbc::{
@@ -53,6 +53,8 @@ pub struct Environment {
     next_request_id: AtomicU64,
     /// The launcher was released once, on free or drop.
     launcher_released: AtomicBool,
+    /// The OAuth2 seams captured when the environment was allocated.
+    seams: Seams,
 }
 
 impl Environment {
@@ -66,7 +68,13 @@ impl Environment {
             diags: DiagSink::new(),
             next_request_id: AtomicU64::new(0),
             launcher_released: AtomicBool::new(false),
+            seams: Seams::capture(),
         }
+    }
+
+    /// The environment's OAuth2 seams.
+    pub(crate) fn seams(&self) -> &Seams {
+        &self.seams
     }
 
     /// The environment's ODBC version attribute.

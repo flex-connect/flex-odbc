@@ -27,7 +27,7 @@ use crate::ipc::PROTOCOL_VERSION;
 use crate::ipc::{SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport};
 use crate::session::{self, CallDeadline, InFlight, Session, bounded_instant, lock};
 
-pub use crate::session::{CancelOutcome, CancelTarget};
+pub(crate) use crate::session::{CancelOutcome, CancelTarget};
 
 /// The hello capability bits that gate structured authentication.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -726,7 +726,7 @@ impl Sidecar {
 /// handshake, and for environment-level lifecycle requests that have no DBC
 /// attribute yet. No ODBC timeout attribute applies before a DBC exists
 /// (ADR 0007 decision 7).
-pub const ENV_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const ENV_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 thread_local! {
@@ -736,7 +736,7 @@ thread_local! {
 
 /// The handshake deadline. A unit test can shorten it so the 30 s constant is
 /// not slept through.
-pub fn env_handshake_deadline() -> Duration {
+pub(crate) fn env_handshake_deadline() -> Duration {
     #[cfg(test)]
     if let Some(deadline) = ENV_HANDSHAKE_TIMEOUT_OVERRIDE.with(std::cell::Cell::get) {
         return deadline;
@@ -746,7 +746,7 @@ pub fn env_handshake_deadline() -> Duration {
 
 /// Why establishing a session failed.
 #[derive(Debug)]
-pub enum EstablishFailure {
+pub(crate) enum EstablishFailure {
     /// The channel, handshake, or first call failed at the transport level.
     Transport(String),
     /// The handshake deadline expired. It follows the establish-time rule
@@ -773,7 +773,7 @@ impl EstablishFailure {
 
     /// A transparent reopen failure is reported by the calling operation under
     /// its normal classification, and the idle environment stays able to retry.
-    pub fn into_ipc(self) -> IpcError {
+    pub(crate) fn into_ipc(self) -> IpcError {
         IpcError::Reestablish(self.to_string())
     }
 }
@@ -794,7 +794,7 @@ impl std::fmt::Display for EstablishFailure {
 ///
 /// `first_request_id` and the id after it are consumed by the two handshake
 /// frames, so a reopen keeps request numbering monotonic.
-pub fn run_handshake(
+pub(crate) fn run_handshake(
     sidecar: &Sidecar,
     first_request_id: u64,
     deadline: Duration,
@@ -1170,7 +1170,7 @@ mod tests {
 
     use crate::oauth::config::OAuth2Config;
     use crate::oauth::http::{self, ScriptedTransport, TokenMode};
-    use crate::odbc::auth::RefreshContext;
+    use crate::odbc::auth::{RefreshContext, Seams};
     use crate::secret::Secret;
     use crate::setup_engine::dsn::ConnectionString;
 
@@ -1516,6 +1516,7 @@ mod tests {
             Secret::new(access.to_owned()),
             refresh.map(|token| Secret::new(token.to_owned())),
             String::new(),
+            Seams::capture(),
         ))
     }
 
@@ -1984,21 +1985,27 @@ mod tests {
     #[test]
     fn cancel_between_the_token_post_and_the_refresh_frame_sends_no_frame_and_returns_hy008() {
         let _ = http::take_scripted_transport();
-        let context = Arc::new(refresh_context(
-            "post-cancel",
-            "post-cancel-access",
-            Some("post-cancel-refresh"),
-        ));
-        let signal = Arc::clone(&context);
+        let signal: Arc<std::sync::OnceLock<Arc<RefreshContext>>> =
+            Arc::new(std::sync::OnceLock::new());
+        let signal_for_callback = Arc::clone(&signal);
         let _ = http::install_scripted_transport(ScriptedTransport::new().after_token_post(
             move || {
                 assert!(
-                    signal.signal_host_work(),
+                    signal_for_callback
+                        .get()
+                        .expect("context installed")
+                        .signal_host_work(),
                     "the acquisition window is open after the POST"
                 );
             },
         ));
         let _guard = TransportGuard;
+        let context = Arc::new(refresh_context(
+            "post-cancel",
+            "post-cancel-access",
+            Some("post-cancel-refresh"),
+        ));
+        signal.set(Arc::clone(&context)).expect("context set once");
         let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
         sidecar.set_supports_auth_refresh(true);
         let next = AtomicU64::new(1);

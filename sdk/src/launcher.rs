@@ -34,8 +34,8 @@ use crate::transport::{GrpcClientPlan, LaunchPin, LaunchPlan};
 /// The process-wide launcher key: the driver key only. Each host process has
 /// its own entry and its own chosen port, so two applications do not collide.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct LaunchKey {
-    pub driver: String,
+pub(crate) struct LaunchKey {
+    pub(crate) driver: String,
 }
 
 /// The total spawn attempts one acquire makes when a child exits before it is
@@ -400,7 +400,7 @@ fn entry_for(plan: &LaunchPlan) -> Arc<Entry> {
 /// Acquire a sidecar for one environment. In launch mode this chooses a
 /// port, spawns the child if needed, dials it under the readiness deadline,
 /// and retries on a fresh port when the child exits before it is ready.
-pub fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarError> {
+pub(crate) fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarError> {
     let Some(launch) = plan.launch.as_ref() else {
         return Sidecar::connect_grpc(plan).map(Arc::new);
     };
@@ -445,7 +445,7 @@ fn launch_timeout_error(launch_timeout: Option<Duration>) -> SidecarError {
 
 /// Mark one environment's establishment in progress, so the idle stop does not
 /// end the child between spawn and channel install. Dropping the guard ends it.
-pub struct Establishing {
+pub(crate) struct Establishing {
     entry: Arc<Entry>,
 }
 
@@ -471,7 +471,7 @@ impl Drop for Establishing {
 }
 
 /// Hold the idle stop off for the environment that is establishing `plan`.
-pub fn establishing(plan: &LaunchPlan) -> Establishing {
+pub(crate) fn establishing(plan: &LaunchPlan) -> Establishing {
     let entry = entry_for(plan);
     {
         let mut state = entry.lock();
@@ -766,7 +766,7 @@ fn endpoint_accepts(plan: &GrpcClientPlan) -> bool {
 /// Register a channel so the process idle stop can close it. A first install
 /// also restarts the idle grace: the process is ready only now, so a slow
 /// startup must not count against the grace.
-pub fn register_channel(key: &LaunchKey, channel: Weak<Channel>) {
+pub(crate) fn register_channel(key: &LaunchKey, channel: Weak<Channel>) {
     let Some(entry) = lookup(key) else {
         return;
     };
@@ -791,7 +791,7 @@ pub fn register_channel(key: &LaunchKey, channel: Weak<Channel>) {
 }
 
 /// A connection opened: cancel the idle stop and count it.
-pub fn connection_opened(key: &LaunchKey) {
+pub(crate) fn connection_opened(key: &LaunchKey) {
     let Some(entry) = lookup(key) else {
         return;
     };
@@ -802,7 +802,7 @@ pub fn connection_opened(key: &LaunchKey) {
 }
 
 /// A connection closed: re-arm the idle stop when it was the last one.
-pub fn connection_closed(key: &LaunchKey) {
+pub(crate) fn connection_closed(key: &LaunchKey) {
     let Some(entry) = lookup(key) else {
         return;
     };
@@ -819,7 +819,7 @@ pub fn connection_closed(key: &LaunchKey) {
 
 /// A request completed: restart the idle grace, since the process is quiet
 /// only when no request is in flight either.
-pub fn request_completed(key: &LaunchKey) {
+pub(crate) fn request_completed(key: &LaunchKey) {
     let Some(entry) = lookup(key) else {
         return;
     };
@@ -835,7 +835,7 @@ pub fn request_completed(key: &LaunchKey) {
 
 /// An environment is freed or dropped: re-arm the idle stop when nothing is
 /// connected. The child keeps running.
-pub fn release(key: &LaunchKey) {
+pub(crate) fn release(key: &LaunchKey) {
     let Some(entry) = lookup(key) else {
         return;
     };
