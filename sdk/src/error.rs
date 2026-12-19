@@ -3,6 +3,7 @@
 //! Nothing here crosses the C ABI: an error is converted to an `SQLRETURN` plus a
 //! diagnostic record at the ODBC boundary.
 
+use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -299,7 +300,7 @@ pub enum IpcError {
     Decode(#[from] prost::DecodeError),
 
     #[error("protocol error: {0}")]
-    Protocol(String),
+    Protocol(#[source] ProtocolError),
 
     #[error("the sidecar transport is closed")]
     Closed,
@@ -327,7 +328,114 @@ pub enum IpcError {
     OversizeRequest { encoded_len: usize, limit: usize },
 
     #[error("could not re-establish the sidecar session: {0}")]
-    Reestablish(String),
+    Reestablish(#[source] ReestablishError),
+}
+
+/// A protocol violation reported by the transport or the sidecar.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct ProtocolError {
+    message: String,
+}
+
+impl ProtocolError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+/// A failed transparent reopen of the sidecar session.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct ReestablishError {
+    message: String,
+}
+
+impl ReestablishError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+/// A sidecar process launch failure.
+#[derive(Debug, thiserror::Error)]
+pub enum LaunchError {
+    #[error("the launched sidecar exited before it became ready")]
+    ChildExited,
+
+    #[error("the launched sidecar did not present the minted certificate")]
+    PinMismatch,
+
+    #[error("the launched sidecar did not become ready after {attempts} attempts")]
+    NotReady { attempts: u32 },
+
+    #[error("the launched sidecar did not accept a connection within {timeout_ms} ms")]
+    Timeout { timeout_ms: u128 },
+}
+
+/// A transport failure with its diagnostic message and optional typed source.
+#[derive(Debug)]
+pub(crate) struct TransportError {
+    message: String,
+    source: Option<Box<dyn Error + Send + Sync>>,
+}
+
+impl TransportError {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    pub(crate) fn with_source(
+        message: impl Into<String>,
+        source: impl Error + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            message: message.into(),
+            source: Some(Box::new(source)),
+        }
+    }
+}
+
+impl fmt::Display for TransportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl Error for TransportError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|error| error as &(dyn Error + 'static))
+    }
+}
+
+/// The classified outcome of a failed sidecar establishment.
+#[derive(Debug)]
+pub enum EstablishOutcome {
+    ConfigDefect(ConfigError),
+    LaunchFailed(LaunchError),
+    Transport(SidecarError),
+}
+
+/// Classify a sidecar establishment failure into its typed cause.
+pub fn classify(error: SidecarError) -> EstablishOutcome {
+    match error {
+        SidecarError::Config(error) => EstablishOutcome::ConfigDefect(error),
+        SidecarError::Launch(error) => EstablishOutcome::LaunchFailed(error),
+        error => EstablishOutcome::Transport(error),
+    }
 }
 
 /// The maximum bytes of diagnostic message text the host retains.
@@ -418,7 +526,7 @@ pub enum SidecarError {
     Thread(#[source] std::io::Error),
 
     #[error("could not start the sidecar process: {0}")]
-    Launch(String),
+    Launch(#[source] LaunchError),
 
     #[error("invalid gRPC client configuration: {0}")]
     Config(#[from] ConfigError),

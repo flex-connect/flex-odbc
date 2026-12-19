@@ -22,7 +22,9 @@ use flex_odbc_proto::{
 };
 use prost::Message as _;
 
-use crate::error::{IpcError, SidecarError};
+use crate::error::{
+    IpcError, LaunchError, ProtocolError, ReestablishError, SidecarError, TransportError,
+};
 use crate::ipc::PROTOCOL_VERSION;
 use crate::ipc::{SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport};
 use crate::session::{self, CallDeadline, InFlight, Session, bounded_instant, lock};
@@ -390,20 +392,20 @@ impl Sidecar {
         self.session.clear_in_flight_if(request_id);
 
         if response.protocol_version != PROTOCOL_VERSION {
-            return Err(IpcError::Protocol(format!(
+            return Err(IpcError::Protocol(ProtocolError::new(format!(
                 "sidecar replied with protocol version {} (expected {PROTOCOL_VERSION})",
                 response.protocol_version
-            )));
+            ))));
         }
         if response.request_id != request_id {
-            return Err(IpcError::Protocol(format!(
+            return Err(IpcError::Protocol(ProtocolError::new(format!(
                 "sidecar echoed request id {} (expected {request_id})",
                 response.request_id
-            )));
+            ))));
         }
         response
             .body
-            .ok_or_else(|| IpcError::Protocol("response carried no body".to_owned()))
+            .ok_or_else(|| IpcError::Protocol(ProtocolError::new("response carried no body")))
     }
 
     /// Send one internal refresh or retry frame.
@@ -508,10 +510,10 @@ impl Sidecar {
             }
         };
         if response.protocol_version != PROTOCOL_VERSION || response.request_id != request_id {
-            return NotifyOutcome::Failed(IpcError::Protocol(format!(
+            return NotifyOutcome::Failed(IpcError::Protocol(ProtocolError::new(format!(
                 "sidecar replied to a teardown notice with an unexpected envelope (request {})",
                 response.request_id
-            )));
+            ))));
         }
         match response.body {
             Some(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
@@ -524,9 +526,9 @@ impl Sidecar {
                 code: operation.sql_state,
                 message: operation.error_message,
             }),
-            _ => NotifyOutcome::Failed(IpcError::Protocol(
-                "the sidecar returned an unexpected response to a teardown notice".to_owned(),
-            )),
+            _ => NotifyOutcome::Failed(IpcError::Protocol(ProtocolError::new(
+                "the sidecar returned an unexpected response to a teardown notice",
+            ))),
         }
     }
 
@@ -698,47 +700,43 @@ pub(crate) fn env_handshake_deadline() -> Duration {
 }
 
 /// Why establishing a session failed.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum EstablishFailure {
     /// The channel, handshake, or first call failed at the transport level.
-    Transport(String),
+    #[error("{0}")]
+    Transport(#[source] TransportError),
     /// The handshake deadline expired. It follows the establish-time rule
     /// rather than failing the allocation.
+    #[error("{0}")]
     Timeout(String),
     /// The peer reported a per-request server failure. The response is a
     /// `HY000` failure of the establishing call, not a dead channel.
+    #[error("{0}")]
     Server(String),
     /// The sidecar answered `alloc_env` but rejected it.
+    #[error("{0}")]
     Rejected(String),
+    /// The sidecar process could not be launched.
+    #[error("{0}")]
+    Launch(#[source] LaunchError),
 }
 
 impl EstablishFailure {
-    pub(crate) fn from_ipc(context: &str, error: &IpcError) -> Self {
+    pub(crate) fn from_ipc(context: &str, error: IpcError) -> Self {
         let message = format!("{context}: {error}");
-        if matches!(error, IpcError::Timeout { .. }) {
+        if matches!(&error, IpcError::Timeout { .. }) {
             Self::Timeout(message)
         } else if error.is_server_failure() {
             Self::Server(message)
         } else {
-            Self::Transport(message)
+            Self::Transport(TransportError::with_source(message, error))
         }
     }
 
     /// A transparent reopen failure is reported by the calling operation under
     /// its normal classification, and the idle environment stays able to retry.
     pub(crate) fn into_ipc(self) -> IpcError {
-        IpcError::Reestablish(self.to_string())
-    }
-}
-
-impl std::fmt::Display for EstablishFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Transport(message)
-            | Self::Timeout(message)
-            | Self::Server(message)
-            | Self::Rejected(message) => formatter.write_str(message),
-        }
+        IpcError::Reestablish(ReestablishError::new(self.to_string()))
     }
 }
 
@@ -777,20 +775,20 @@ pub(crate) fn run_handshake(
             sidecar.install_capabilities(SidecarCapabilities::from(&hello));
         }
         Ok(response::Body::Hello(hello)) => {
-            return Err(EstablishFailure::Transport(format!(
+            return Err(EstablishFailure::Transport(TransportError::new(format!(
                 "sidecar selected unsupported protocol version {}",
                 hello.version
-            )));
+            ))));
         }
         Ok(_) => {
-            return Err(EstablishFailure::Transport(
-                "sidecar returned an unexpected handshake response".to_owned(),
-            ));
+            return Err(EstablishFailure::Transport(TransportError::new(
+                "sidecar returned an unexpected handshake response",
+            )));
         }
         Err(error) => {
             return Err(EstablishFailure::from_ipc(
                 "sidecar handshake failed",
-                &error,
+                error,
             ));
         }
     }
@@ -811,10 +809,10 @@ pub(crate) fn run_handshake(
                 operation.error_message
             },
         )),
-        Ok(_) => Err(EstablishFailure::Transport(
-            "sidecar returned an unexpected alloc_env response".to_owned(),
-        )),
-        Err(error) => Err(EstablishFailure::from_ipc("alloc_env failed", &error)),
+        Ok(_) => Err(EstablishFailure::Transport(TransportError::new(
+            "sidecar returned an unexpected alloc_env response",
+        ))),
+        Err(error) => Err(EstablishFailure::from_ipc("alloc_env failed", error)),
     }
 }
 

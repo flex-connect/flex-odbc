@@ -24,7 +24,7 @@ use rustls_pki_types::pem::PemObject;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
-use crate::error::{ConfigError, IpcError, SidecarError};
+use crate::error::{ConfigError, IpcError, LaunchError, SidecarError};
 use crate::odbc::handles::Channel;
 use crate::platform;
 use crate::secret::Secret;
@@ -355,13 +355,9 @@ enum DialFailure {
 impl DialFailure {
     fn into_error(self, launch_timeout: Option<Duration>) -> SidecarError {
         match self {
-            Self::ChildExited => SidecarError::Launch(
-                "the launched sidecar exited before it became ready".to_owned(),
-            ),
+            Self::ChildExited => SidecarError::Launch(LaunchError::ChildExited),
             Self::Deadline => launch_timeout_error(launch_timeout),
-            Self::PinMismatch => SidecarError::Launch(
-                "the launched sidecar did not present the minted certificate".to_owned(),
-            ),
+            Self::PinMismatch => SidecarError::Launch(LaunchError::PinMismatch),
             Self::Fatal(error) => error,
         }
     }
@@ -425,9 +421,9 @@ pub(crate) fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarErro
                 // draw a new one (with fresh material) for the next attempt.
                 entry.fail_launch();
                 if attempts >= MAX_LAUNCH_ATTEMPTS {
-                    return Err(SidecarError::Launch(format!(
-                        "the launched sidecar did not become ready after {attempts} attempts"
-                    )));
+                    return Err(SidecarError::Launch(LaunchError::NotReady {
+                        attempts: attempts as u32,
+                    }));
                 }
             }
             Err(other) => return Err(other.into_error(launch_timeout)),
@@ -437,10 +433,9 @@ pub(crate) fn acquire(plan: &GrpcClientPlan) -> Result<Arc<Sidecar>, SidecarErro
 
 /// The launch error for a readiness deadline that expired.
 fn launch_timeout_error(launch_timeout: Option<Duration>) -> SidecarError {
-    SidecarError::Launch(format!(
-        "the launched sidecar did not accept a connection within {} ms",
-        launch_timeout.map_or(0, |timeout| timeout.as_millis())
-    ))
+    SidecarError::Launch(LaunchError::Timeout {
+        timeout_ms: launch_timeout.map_or(0, |timeout| timeout.as_millis()),
+    })
 }
 
 /// Mark one environment's establishment in progress, so the idle stop does not

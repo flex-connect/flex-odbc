@@ -22,6 +22,9 @@ pub const SQL_STATE_LEN: usize = 5;
 /// The standard message for a right-truncated character value.
 pub const STRING_TRUNCATED_MESSAGE: &str = "String data, right truncated";
 
+/// The standard message for an invalid string or buffer length.
+pub const INVALID_LENGTH_MESSAGE: &str = "Invalid string or buffer length";
+
 /// Every SQLSTATE code the host posts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SqlState {
@@ -154,6 +157,76 @@ impl SqlState {
             Self::DataSourceNameNotFound => "IM002",
             Self::DialogFailed => "IM008",
         }
+    }
+
+    /// The [`SqlState`] for a five-character SQLSTATE code, or `None` when the
+    /// code is not one the host names.
+    pub fn from_code(code: &str) -> Option<Self> {
+        let state = match code {
+            "01000" => Self::GeneralWarning,
+            "01002" => Self::DisconnectError,
+            "01004" => Self::StringDataRightTruncated,
+            "01S01" => Self::ErrorInRow,
+            "01S02" => Self::OptionValueChanged,
+            "01S06" => Self::AttemptToFetchBeforeFirst,
+            "01S07" => Self::FractionalTruncation,
+            "07005" => Self::PreparedStatementNotCursorSpec,
+            "07006" => Self::RestrictedDataTypeAttribute,
+            "07009" => Self::InvalidDescriptorIndex,
+            "07S01" => Self::InvalidUseOfDefaultParameter,
+            "08001" => Self::UnableToConnect,
+            "08002" => Self::ConnectionNameInUse,
+            "08003" => Self::ConnectionNotOpen,
+            "08S01" => Self::CommunicationLinkFailure,
+            "21S02" => Self::DegreeOfDerivedTableDoesNotMatch,
+            "22001" => Self::StringDataRightTruncation,
+            "22002" => Self::IndicatorVariableRequired,
+            "22003" => Self::NumericValueOutOfRange,
+            "22007" => Self::InvalidDatetimeFormat,
+            "22008" => Self::DatetimeFieldOverflow,
+            "22015" => Self::IntervalFieldOverflow,
+            "22018" => Self::InvalidCharacterValueForCast,
+            "24000" => Self::InvalidCursorState,
+            "28000" => Self::InvalidAuthorizationSpecification,
+            "34000" => Self::InvalidCursorName,
+            "3C000" => Self::DuplicateCursorName,
+            "HY000" => Self::GeneralError,
+            "HY003" => Self::InvalidApplicationBufferType,
+            "HY004" => Self::InvalidSqlDataType,
+            "HY007" => Self::AssociatedStatementNotPrepared,
+            "HY008" => Self::OperationCanceled,
+            "HY009" => Self::InvalidUseOfNullPointer,
+            "HY010" => Self::FunctionSequenceError,
+            "HY011" => Self::AttributeCannotBeSetNow,
+            "HY012" => Self::InvalidTransactionOperationCode,
+            "HY016" => Self::CannotModifyImplementationRowDesc,
+            "HY017" => Self::InvalidUseOfAutoAllocatedDesc,
+            "HY019" => Self::NonCharacterDataSentInParts,
+            "HY020" => Self::AttemptToConcatenateNullValue,
+            "HY021" => Self::InternalDescriptorDoesNotMatch,
+            "HY024" => Self::InvalidAttributeValue,
+            "HY090" => Self::InvalidStringOrBufferLength,
+            "HY091" => Self::InvalidDescriptorFieldIdentifier,
+            "HY092" => Self::InvalidAttributeIdentifier,
+            "HY095" => Self::FunctionTypeOutOfRange,
+            "HY096" => Self::InvalidInformationType,
+            "HY097" => Self::ColumnTypeOutOfRange,
+            "HY104" => Self::InvalidPrecisionOrScaleValue,
+            "HY105" => Self::InvalidParameterType,
+            "HY106" => Self::FetchTypeOutOfRange,
+            "HY107" => Self::RowValueOutOfRange,
+            "HY109" => Self::InvalidCursorPosition,
+            "HY110" => Self::InvalidDriverCompletion,
+            "HY111" => Self::InvalidBookmarkValue,
+            "HYC00" => Self::OptionalFeatureNotImplemented,
+            "HYT00" => Self::TimeoutExpired,
+            "HYT01" => Self::ConnectionTimeoutExpired,
+            "IM001" => Self::DriverDoesNotSupportFunction,
+            "IM002" => Self::DataSourceNameNotFound,
+            "IM008" => Self::DialogFailed,
+            _ => return None,
+        };
+        Some(state)
     }
 }
 
@@ -297,6 +370,17 @@ impl DiagSink {
         state.last_return_code = SQL_ERROR;
     }
 
+    /// Replace all records with `records` in order and record `return_code` as
+    /// the operation's outcome.
+    pub fn set_records(&self, records: Vec<DiagRecord>, return_code: SQLRETURN) {
+        let mut state = self.lock();
+        state.records.clear();
+        for record in records {
+            push_bounded(&mut state.records, record);
+        }
+        state.last_return_code = return_code;
+    }
+
     /// Replace all records with a single warning one, recording
     /// `SQL_SUCCESS_WITH_INFO` as the operation's return code.
     pub fn set_warning(
@@ -319,7 +403,7 @@ impl DiagSink {
         self.set(
             SqlState::InvalidStringOrBufferLength,
             0,
-            "Invalid string or buffer length",
+            INVALID_LENGTH_MESSAGE,
         );
     }
 
@@ -328,7 +412,7 @@ impl DiagSink {
         self.set(
             SqlState::InvalidStringOrBufferLength,
             0,
-            format!("Invalid string or buffer length: {detail}"),
+            format!("{INVALID_LENGTH_MESSAGE}: {detail}"),
         );
     }
 
@@ -343,11 +427,7 @@ impl DiagSink {
 
     /// Post an unexpected-response diagnostic for `operation`.
     pub fn unexpected_reply(&self, state: impl Into<StateCode>, operation: &str) {
-        self.set(
-            state,
-            0,
-            format!("The sidecar returned an unexpected response to {operation}"),
-        );
+        self.set(state, 0, unexpected_reply_message(operation));
     }
 
     /// Post a transport-failure diagnostic with an optional context suffix.
@@ -480,6 +560,11 @@ impl Default for DiagSink {
     }
 }
 
+/// The standard unexpected-response message for `operation`.
+pub(crate) fn unexpected_reply_message(operation: &str) -> String {
+    format!("The sidecar returned an unexpected response to {operation}")
+}
+
 /// Append one record, evicting the oldest when the list is full.
 ///
 /// The message is bounded and sanitized here so every entry point (`set`,
@@ -505,6 +590,81 @@ pub fn state_bytes(sql_state: &str) -> [u8; SQL_STATE_LEN] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sql_state_round_trips_through_from_code() {
+        let all = [
+            SqlState::GeneralWarning,
+            SqlState::DisconnectError,
+            SqlState::StringDataRightTruncated,
+            SqlState::ErrorInRow,
+            SqlState::OptionValueChanged,
+            SqlState::AttemptToFetchBeforeFirst,
+            SqlState::FractionalTruncation,
+            SqlState::PreparedStatementNotCursorSpec,
+            SqlState::RestrictedDataTypeAttribute,
+            SqlState::InvalidDescriptorIndex,
+            SqlState::InvalidUseOfDefaultParameter,
+            SqlState::UnableToConnect,
+            SqlState::ConnectionNameInUse,
+            SqlState::ConnectionNotOpen,
+            SqlState::CommunicationLinkFailure,
+            SqlState::DegreeOfDerivedTableDoesNotMatch,
+            SqlState::StringDataRightTruncation,
+            SqlState::IndicatorVariableRequired,
+            SqlState::NumericValueOutOfRange,
+            SqlState::InvalidDatetimeFormat,
+            SqlState::DatetimeFieldOverflow,
+            SqlState::IntervalFieldOverflow,
+            SqlState::InvalidCharacterValueForCast,
+            SqlState::InvalidCursorState,
+            SqlState::InvalidAuthorizationSpecification,
+            SqlState::InvalidCursorName,
+            SqlState::DuplicateCursorName,
+            SqlState::GeneralError,
+            SqlState::InvalidApplicationBufferType,
+            SqlState::InvalidSqlDataType,
+            SqlState::AssociatedStatementNotPrepared,
+            SqlState::OperationCanceled,
+            SqlState::InvalidUseOfNullPointer,
+            SqlState::FunctionSequenceError,
+            SqlState::AttributeCannotBeSetNow,
+            SqlState::InvalidTransactionOperationCode,
+            SqlState::CannotModifyImplementationRowDesc,
+            SqlState::InvalidUseOfAutoAllocatedDesc,
+            SqlState::NonCharacterDataSentInParts,
+            SqlState::AttemptToConcatenateNullValue,
+            SqlState::InternalDescriptorDoesNotMatch,
+            SqlState::InvalidAttributeValue,
+            SqlState::InvalidStringOrBufferLength,
+            SqlState::InvalidDescriptorFieldIdentifier,
+            SqlState::InvalidAttributeIdentifier,
+            SqlState::FunctionTypeOutOfRange,
+            SqlState::InvalidInformationType,
+            SqlState::ColumnTypeOutOfRange,
+            SqlState::InvalidPrecisionOrScaleValue,
+            SqlState::InvalidParameterType,
+            SqlState::FetchTypeOutOfRange,
+            SqlState::RowValueOutOfRange,
+            SqlState::InvalidCursorPosition,
+            SqlState::InvalidDriverCompletion,
+            SqlState::InvalidBookmarkValue,
+            SqlState::OptionalFeatureNotImplemented,
+            SqlState::TimeoutExpired,
+            SqlState::ConnectionTimeoutExpired,
+            SqlState::DriverDoesNotSupportFunction,
+            SqlState::DataSourceNameNotFound,
+            SqlState::DialogFailed,
+        ];
+        for state in all {
+            assert_eq!(
+                SqlState::from_code(state.as_str()),
+                Some(state),
+                "{} must round-trip",
+                state.as_str()
+            );
+        }
+    }
 
     #[test]
     fn state_is_padded_and_truncated() {

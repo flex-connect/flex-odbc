@@ -6,10 +6,11 @@
 //! existing paths.
 
 use crate::odbc::connect::{
-    ConnectPlan, alloc_connect, connect, connect_precheck, free_test_connection,
-    free_test_environment,
+    ConnectPlan, alloc_connect, connect, connect_precheck_error, finish_alloc_connect_error,
+    free_test_connection, free_test_environment,
 };
 use crate::odbc::diag::SqlState;
+use crate::odbc::error::OdbcError;
 use crate::odbc::handles::{self, Connection, DbcId, EnvId};
 use crate::odbc::*;
 
@@ -47,20 +48,19 @@ pub(in crate::odbc) fn plan_connect(
     input: &str,
     driver_completion: SQLUSMALLINT,
     window_handle: SQLHWND,
-) -> Result<ConnectPlan, SQLRETURN> {
-    if let Some(return_code) = connect_precheck(dbc) {
-        return Err(return_code);
+) -> Result<ConnectPlan, OdbcError> {
+    if let Some(error) = connect_precheck_error(dbc) {
+        return Err(error);
     }
 
     let prompting = driver_completion != SQL_DRIVER_NOPROMPT;
     let Ok(explicit) = ConnectionString::parse(input) else {
         if prompting {
-            dbc.diags().set(
+            return Err(OdbcError::new(
                 SqlState::UnableToConnect,
                 0,
                 "The connection string could not be parsed",
-            );
-            return Err(SQL_ERROR);
+            ));
         }
         return Ok(ConnectPlan::Raw);
     };
@@ -83,12 +83,11 @@ pub(in crate::odbc) fn plan_connect(
             Ok(entry) => entry,
             Err(error) => {
                 if prompting {
-                    dbc.diags().set(
+                    return Err(OdbcError::new(
                         SqlState::UnableToConnect,
                         0,
                         format!("Could not read the data source: {error}"),
-                    );
-                    return Err(SQL_ERROR);
+                    ));
                 }
                 None
             }
@@ -104,12 +103,11 @@ pub(in crate::odbc) fn plan_connect(
 
     let Some(engine) = load_setup_engine(identity).ok() else {
         return if driver_completion == SQL_DRIVER_PROMPT {
-            dbc.diags().set(
+            Err(OdbcError::new(
                 SqlState::DialogFailed,
                 0,
                 "Dialog failed: no setup schema is configured",
-            );
-            Err(SQL_ERROR)
+            ))
         } else {
             Ok(ConnectPlan::Raw)
         };
@@ -135,12 +133,11 @@ pub(in crate::odbc) fn plan_connect(
     let needs_prompt = match driver_completion {
         SQL_DRIVER_NOPROMPT => {
             if !completed.is_complete() {
-                dbc.diags().set(
+                return Err(OdbcError::new(
                     SqlState::UnableToConnect,
                     0,
                     missing_required_message(&completed.missing_required),
-                );
-                return Err(SQL_ERROR);
+                ));
             }
             false
         }
@@ -163,8 +160,7 @@ pub(in crate::odbc) fn plan_connect(
     )
     .map_err(|error| {
         let (state, message) = prompt_error(&error);
-        dbc.diags().set(state, 0, message);
-        SQL_ERROR
+        OdbcError::new(state, 0, message)
     })?;
 
     match outcome {
@@ -181,12 +177,11 @@ pub(in crate::odbc) fn plan_connect(
         }
         Outcome::Cancelled => Ok(ConnectPlan::Cancel),
         Outcome::Invalid { .. } | Outcome::InvalidDsn { .. } | Outcome::DsnNotFound { .. } => {
-            dbc.diags().set(
+            Err(OdbcError::new(
                 SqlState::UnableToConnect,
                 0,
                 "The connection values are invalid",
-            );
-            Err(SQL_ERROR)
+            ))
         }
         Outcome::Saved { .. } | Outcome::Removed { .. } => {
             unreachable!("connect prompt never persists")
@@ -200,7 +195,7 @@ pub(in crate::odbc) fn plan_connect(
     _input: &str,
     _driver_completion: SQLUSMALLINT,
     _window_handle: SQLHWND,
-) -> Result<ConnectPlan, SQLRETURN> {
+) -> Result<ConnectPlan, OdbcError> {
     Ok(ConnectPlan::Raw)
 }
 
@@ -348,7 +343,7 @@ impl ConnectionTester for HostConnectionTester {
         };
         if let Err(error) = env.establish_sidecar() {
             free_test_environment(env_id);
-            return test_failed(None, error);
+            return test_failed(None, error.to_string());
         }
 
         match allocate_test_connection(env_id, &env) {
@@ -436,8 +431,11 @@ fn allocate_test_connection(
     env: &handles::Environment,
 ) -> Result<DbcId, TestOutcome> {
     alloc_connect(env_id, env)
-        .map(|(dbc_id, _)| dbc_id)
-        .map_err(|_| test_outcome_from_diagnostics(env.diags()))
+        .map(|allocated| allocated.id)
+        .map_err(|error| {
+            let _ = finish_alloc_connect_error(env, error);
+            test_outcome_from_diagnostics(env.diags())
+        })
 }
 
 #[cfg(windows)]
@@ -459,7 +457,11 @@ fn connect_test_connection(dbc_id: DbcId, connection_string: &str) -> TestOutcom
         Ok(ConnectPlan::Cancel) => {
             return test_failed(None, "the connection test was canceled");
         }
-        Err(_) => return test_outcome_from_diagnostics(dbc.diags()),
+        Err(error) => {
+            dbc.diags()
+                .set(error.state, error.native, error.message.as_ref());
+            return test_outcome_from_diagnostics(dbc.diags());
+        }
     };
     let (return_code, _) = connect(&dbc, &forwarded, false);
     if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {

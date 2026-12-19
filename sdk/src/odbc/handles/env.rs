@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, request, response};
 
 use crate::config::DriverConfig;
-use crate::error::{ConfigError, IpcError, SidecarError};
+use crate::error::{
+    ConfigError, EstablishOutcome, IpcError, ReestablishError, SidecarError, TransportError,
+    classify,
+};
 use crate::launcher;
 use crate::odbc::auth::{AuthCapabilities, Seams};
 use crate::odbc::diag::{DiagSink, SqlState};
@@ -37,6 +40,16 @@ use super::lock;
 pub struct ConfigFailure {
     pub sql_state: &'static str,
     pub message: String,
+}
+
+/// The outcome of establishing an environment's sidecar session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EnvReady {
+    /// The sidecar session is installed and the environment is connected.
+    Connected,
+    /// The environment is host-only and carries the stored configuration
+    /// failure for the connect entrypoints.
+    HostOnly(ConfigFailure),
 }
 
 pub struct Environment {
@@ -151,13 +164,10 @@ impl Environment {
     /// and credential defects. A TLS handshake, trust, or hostname failure is an
     /// establish-time transport failure and stores `08001`. `alloc_env`
     /// rejections are errors with no handle.
-    pub(crate) fn establish_sidecar(&self) -> Result<(), String> {
+    pub(crate) fn establish_sidecar(&self) -> Result<EnvReady, EstablishFailure> {
         let loaded = match DriverConfig::load() {
             Ok(loaded) => loaded,
-            Err(error) => {
-                self.record_config_failure(&error);
-                return Ok(());
-            }
+            Err(error) => return Ok(self.host_only_config(&error)),
         };
         // The override map follows a loaded configuration. It is installed
         // before transport establishment so an establish failure (`08001`)
@@ -170,8 +180,7 @@ impl Environment {
             Err(error) => {
                 // Local material and credential defects are IM001, not an
                 // authentication failure.
-                self.record_config_failure(&error);
-                return Ok(());
+                return Ok(self.host_only_config(&error));
             }
         };
         // The idle stop must not end a child that this environment is still
@@ -179,26 +188,43 @@ impl Environment {
         let _establishing = plan.launch.as_ref().map(launcher::establishing);
         let sidecar = match connect_plan(&plan) {
             Ok(sidecar) => sidecar,
-            Err(SidecarError::Config(error)) => {
-                self.record_config_failure(&error);
-                return Ok(());
-            }
-            Err(SidecarError::Launch(message)) => {
-                // A launched process that never became ready fails the
-                // allocation: no environment handle exists to carry details.
-                return Err(message);
-            }
-            Err(error) => {
-                // A TLS handshake, trust, or hostname failure is an establish-time
-                // transport failure (ADR 0008 §5).
-                self.record_config_state(
-                    "08001",
-                    format!("Cannot connect to the sidecar: {error}"),
-                );
-                return Ok(());
-            }
+            Err(error) => match classify(error) {
+                EstablishOutcome::ConfigDefect(error) => {
+                    return Ok(self.host_only_config(&error));
+                }
+                EstablishOutcome::LaunchFailed(error) => {
+                    // A launched process that never became ready fails the
+                    // allocation: no environment handle exists to carry details.
+                    return Err(EstablishFailure::Launch(error));
+                }
+                EstablishOutcome::Transport(error) => {
+                    // A TLS handshake, trust, or hostname failure is an establish-time
+                    // transport failure (ADR 0008 §5).
+                    return Ok(self.host_only_state(
+                        "08001",
+                        format!("Cannot connect to the sidecar: {error}"),
+                    ));
+                }
+            },
         };
         self.finish_establish(sidecar, plan)
+    }
+
+    /// Store a configuration failure and return the host-only outcome.
+    fn host_only_config(&self, error: &ConfigError) -> EnvReady {
+        let failure = ConfigFailure {
+            sql_state: error.sql_state(),
+            message: error.to_string(),
+        };
+        *lock(&self.config_failure) = Some(failure.clone());
+        EnvReady::HostOnly(failure)
+    }
+
+    /// Store a state failure and return the host-only outcome.
+    fn host_only_state(&self, sql_state: &'static str, message: String) -> EnvReady {
+        let failure = ConfigFailure { sql_state, message };
+        *lock(&self.config_failure) = Some(failure.clone());
+        EnvReady::HostOnly(failure)
     }
 
     /// Run the `hello` and `alloc_env` handshake and install the session.
@@ -208,27 +234,37 @@ impl Environment {
     /// A server-reported per-request failure leaves a host-only environment with
     /// `HY000`: the channel was intact, but no session was installed. An
     /// `alloc_env` rejection is an allocation error with no handle.
-    fn finish_establish(&self, sidecar: Arc<Sidecar>, plan: GrpcClientPlan) -> Result<(), String> {
+    fn finish_establish(
+        &self,
+        sidecar: Arc<Sidecar>,
+        plan: GrpcClientPlan,
+    ) -> Result<EnvReady, EstablishFailure> {
         match sidecar::run_handshake(&sidecar, 0, sidecar::env_handshake_deadline()) {
             Ok(next_request_id) => {
                 self.install_sidecar(sidecar, plan, next_request_id);
-                Ok(())
+                Ok(EnvReady::Connected)
             }
-            Err(EstablishFailure::Transport(message) | EstablishFailure::Timeout(message)) => {
+            Err(EstablishFailure::Transport(error)) => {
                 sidecar.shutdown();
-                self.record_config_state("08001", message);
-                Ok(())
+                Ok(self.host_only_state("08001", error.to_string()))
+            }
+            Err(EstablishFailure::Timeout(message)) => {
+                sidecar.shutdown();
+                Ok(self.host_only_state("08001", message))
             }
             Err(EstablishFailure::Server(message)) => {
                 // The uninstalled transport is cleaned up; there is no environment
                 // session to keep alive.
                 sidecar.shutdown();
-                self.record_config_state("HY000", message);
-                Ok(())
+                Ok(self.host_only_state("HY000", message))
             }
             Err(EstablishFailure::Rejected(message)) => {
                 sidecar.shutdown();
-                Err(message)
+                Err(EstablishFailure::Rejected(message))
+            }
+            Err(EstablishFailure::Launch(error)) => {
+                sidecar.shutdown();
+                Err(EstablishFailure::Launch(error))
             }
         }
     }
@@ -362,21 +398,29 @@ impl Environment {
         let claim = ReopenClaim::claimed(&self.channel);
         let sidecar = match connect_plan(plan) {
             Ok(sidecar) => sidecar,
-            Err(SidecarError::Config(error)) => {
-                // A failed relaunch reports the decision-4 mapping: the spawn
-                // defect is stored so the connect entrypoint reports IM001
-                // from it, never the transport 08001.
-                self.record_config_failure(&error);
-                return Err(IpcError::Reestablish(format!(
-                    "could not relaunch the sidecar: {error}"
-                )));
-            }
-            Err(SidecarError::Launch(message)) => {
-                return Err(IpcError::Reestablish(message));
-            }
-            Err(error) => {
-                return Err(EstablishFailure::Transport(error.to_string()).into_ipc());
-            }
+            Err(error) => match classify(error) {
+                EstablishOutcome::ConfigDefect(error) => {
+                    // A failed relaunch reports the decision-4 mapping: the spawn
+                    // defect is stored so the connect entrypoint reports IM001
+                    // from it, never the transport 08001.
+                    self.record_config_failure(&error);
+                    return Err(IpcError::Reestablish(ReestablishError::new(format!(
+                        "could not relaunch the sidecar: {error}"
+                    ))));
+                }
+                EstablishOutcome::LaunchFailed(error) => {
+                    return Err(IpcError::Reestablish(ReestablishError::new(
+                        error.to_string(),
+                    )));
+                }
+                EstablishOutcome::Transport(error) => {
+                    let message = error.to_string();
+                    return Err(EstablishFailure::Transport(TransportError::with_source(
+                        message, error,
+                    ))
+                    .into_ipc());
+                }
+            },
         };
         let result = sidecar::run_handshake(&sidecar, start, deadline).and_then(|next| {
             let next = self.restore_connections(&sidecar, next, deadline)?;
@@ -432,14 +476,14 @@ impl Environment {
                     dbc.set_connection_id(WireConnId::from(operation.connection_id));
                 }
                 Ok(_) => {
-                    return Err(EstablishFailure::Transport(
-                        "the sidecar could not restore a connection on reopen".to_owned(),
-                    ));
+                    return Err(EstablishFailure::Transport(TransportError::new(
+                        "the sidecar could not restore a connection on reopen",
+                    )));
                 }
                 Err(error) => {
                     return Err(EstablishFailure::from_ipc(
                         "connection restore failed",
-                        &error,
+                        error,
                     ));
                 }
             }

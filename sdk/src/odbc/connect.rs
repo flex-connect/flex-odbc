@@ -8,10 +8,12 @@
 //! The C-ABI entrypoints in `odbc::ffi` are thin adapters: they validate
 //! handles and arguments, then call into this module (ADR 0003 §4).
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use flex_odbc_proto::{
-    AllocConnectRequest, AuthMaterial, ConnectRequest, OAuth2Provider, request, response,
+    AllocConnectRequest, AuthMaterial, ConnectRequest, OAuth2Provider, OperationResponse, request,
+    response,
 };
 
 use crate::connstr::ConnectionString;
@@ -19,12 +21,13 @@ use crate::error::IpcError;
 use crate::oauth::ConnectCancel;
 use crate::oauth::cache::CacheKey;
 use crate::odbc::auth;
-use crate::odbc::diag::SqlState;
+use crate::odbc::diag::{SqlState, unexpected_reply_message};
+use crate::odbc::error::{Fate, OdbcError, SqlOk, finish};
 use crate::odbc::handles::{self, Connection, DbcId, EnvId, WireConnId};
 use crate::odbc::*;
 use crate::sidecar::env_handshake_deadline;
 
-use super::response::{handle_operation, handle_request_failure, operation_succeeded};
+use super::response::{handle_operation, operation_succeeded, request_failure};
 
 pub(in crate::odbc) use super::setup_glue::plan_connect;
 #[cfg(windows)]
@@ -74,24 +77,36 @@ pub(in crate::odbc) fn connect(
 /// configuration failure, an already-open connection, and a missing
 /// environment.
 pub(super) fn connect_precheck(dbc: &Connection) -> Option<SQLRETURN> {
-    if report_config_failure(dbc) {
-        return Some(SQL_ERROR);
+    let error = connect_precheck_error(dbc)?;
+    dbc.diags()
+        .set(error.state, error.native, error.message.as_ref());
+    Some(SQL_ERROR)
+}
+
+/// [`connect_precheck`] as a typed error without posting diagnostics.
+pub(super) fn connect_precheck_error(dbc: &Connection) -> Option<OdbcError> {
+    if let Some(env) = handles::get_env(dbc.env())
+        && let Some(failure) = env.config_failure()
+    {
+        return Some(OdbcError::new(
+            SqlState::from_code(failure.sql_state).unwrap_or(SqlState::GeneralError),
+            0,
+            failure.message,
+        ));
     }
     if dbc.is_connected() {
-        dbc.diags().set(
+        return Some(OdbcError::new(
             SqlState::ConnectionNameInUse,
             0,
             "Connection name in use: the connection is already open",
-        );
-        return Some(SQL_ERROR);
+        ));
     }
     if handles::get_env(dbc.env()).is_none() {
-        dbc.diags().set(
+        return Some(OdbcError::new(
             SqlState::UnableToConnect,
             0,
             "The environment is not available",
-        );
-        return Some(SQL_ERROR);
+        ));
     }
     None
 }
@@ -140,18 +155,46 @@ impl Drop for DbcRollback {
     }
 }
 
+/// A newly allocated connection handle and its successful outcome.
+pub(crate) struct AllocatedConnection {
+    pub(crate) id: DbcId,
+    pub(crate) outcome: SqlOk,
+}
+
+/// A connection-allocation failure.
+pub(crate) enum AllocConnectError {
+    /// The parent handle was not available (`SQL_INVALID_HANDLE`).
+    InvalidHandle,
+    /// The sidecar rejected the allocation; map the reply at the FFI edge.
+    Reply(Box<OperationResponse>),
+    /// A host-side failure with a typed diagnostic.
+    Failed(OdbcError),
+}
+
+/// Post an allocation failure's diagnostic and return its ODBC code.
+pub(in crate::odbc) fn finish_alloc_connect_error(
+    env: &handles::Environment,
+    error: AllocConnectError,
+) -> SQLRETURN {
+    match error {
+        AllocConnectError::InvalidHandle => SQL_INVALID_HANDLE,
+        AllocConnectError::Reply(operation) => handle_operation(env.diags(), &operation),
+        AllocConnectError::Failed(error) => finish(env.diags(), env, Err(error)),
+    }
+}
+
 /// Allocate a connection under `env` exactly as `SQLAllocHandle(SQL_HANDLE_DBC)`
 /// does, including its diagnostics and return codes.
 ///
 /// A configuration-failed environment is host-only and allocates a DBC with a
 /// zero connection id; the connect path reports the stored failure. On success
-/// the returned code is the reply's ODBC return (`SQL_SUCCESS` or
-/// `SQL_SUCCESS_WITH_INFO`). On failure the parent diagnostic is already
-/// posted, and the error is the ODBC return code for the caller.
+/// the outcome is the reply's ODBC return (`SQL_SUCCESS` or
+/// `SQL_SUCCESS_WITH_INFO`). On failure the caller posts the diagnostic through
+/// [`finish_alloc_connect_error`].
 pub(crate) fn alloc_connect(
     env_id: EnvId,
     env: &handles::Environment,
-) -> Result<(DbcId, SQLRETURN), SQLRETURN> {
+) -> Result<AllocatedConnection, AllocConnectError> {
     alloc_connect_with_deadline(env_id, env, Some(env_handshake_deadline()))
 }
 
@@ -164,7 +207,7 @@ pub(crate) fn alloc_connect_with_deadline(
     env_id: EnvId,
     env: &handles::Environment,
     deadline: Option<Duration>,
-) -> Result<(DbcId, SQLRETURN), SQLRETURN> {
+) -> Result<AllocatedConnection, AllocConnectError> {
     env.diags().clear();
     if env.config_failure().is_some() {
         return match handles::alloc_dbc(env_id, WireConnId::new(0)) {
@@ -175,9 +218,12 @@ pub(crate) fn alloc_connect_with_deadline(
                     panic!("test panic after dbc allocation");
                 }
                 rollback.commit();
-                Ok((id, SQL_SUCCESS))
+                Ok(AllocatedConnection {
+                    id,
+                    outcome: SqlOk::Success,
+                })
             }
-            None => Err(SQL_INVALID_HANDLE),
+            None => Err(AllocConnectError::InvalidHandle),
         };
     }
     match env.request(
@@ -186,12 +232,11 @@ pub(crate) fn alloc_connect_with_deadline(
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             if operation.connection_id == 0 {
-                env.diags().set(
+                return Err(AllocConnectError::Failed(OdbcError::new(
                     SqlState::UnableToConnect,
                     0,
                     "The sidecar returned an invalid connection id (0)",
-                );
-                return Err(SQL_ERROR);
+                )));
             }
             match handles::alloc_dbc(env_id, WireConnId::from(operation.connection_id)) {
                 Some(id) => {
@@ -201,18 +246,25 @@ pub(crate) fn alloc_connect_with_deadline(
                         panic!("test panic after dbc allocation");
                     }
                     let return_code = handle_operation(env.diags(), &operation);
+                    let outcome = if return_code == SQL_SUCCESS_WITH_INFO {
+                        SqlOk::WithInfo(env.diags().records())
+                    } else {
+                        SqlOk::Success
+                    };
                     rollback.commit();
-                    Ok((id, return_code))
+                    Ok(AllocatedConnection { id, outcome })
                 }
-                None => Err(SQL_INVALID_HANDLE),
+                None => Err(AllocConnectError::InvalidHandle),
             }
         }
-        Ok(response::Body::Operation(operation)) => Err(handle_operation(env.diags(), &operation)),
-        Ok(_) => {
-            env.diags()
-                .unexpected_reply(SqlState::UnableToConnect, "alloc_connect");
-            Err(SQL_ERROR)
+        Ok(response::Body::Operation(operation)) => {
+            Err(AllocConnectError::Reply(Box::new(operation)))
         }
+        Ok(_) => Err(AllocConnectError::Failed(OdbcError::new(
+            SqlState::UnableToConnect,
+            0,
+            unexpected_reply_message("alloc_connect"),
+        ))),
         Err(error) => {
             let sql_state = if error.is_server_failure() {
                 SqlState::GeneralError
@@ -221,11 +273,19 @@ pub(crate) fn alloc_connect_with_deadline(
             } else {
                 SqlState::UnableToConnect
             };
-            env.diags().transport(sql_state, "", &error);
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            Err(SQL_ERROR)
+            let fate = if error.transport_applied_fate() {
+                Fate::None
+            } else {
+                Fate::ShutdownTransport
+            };
+            let message = format!("Sidecar communication failed: {error}");
+            Err(AllocConnectError::Failed(OdbcError {
+                state: sql_state,
+                native: 0,
+                message: Cow::Owned(message),
+                source: Some(Box::new(error)),
+                fate,
+            }))
         }
     }
 }
@@ -281,13 +341,15 @@ fn connect_forwarded_with_deadline(
             dbc.diags().set(failure.sql_state, 0, failure.message);
             return SQL_ERROR;
         }
-        return handle_request_failure(
+        return finish(
             dbc.diags(),
             &env,
-            &error,
-            SqlState::UnableToConnect,
-            SqlState::UnableToConnect,
-            "",
+            Err(request_failure(
+                error,
+                SqlState::UnableToConnect,
+                SqlState::UnableToConnect,
+                "",
+            )),
         );
     }
     let capabilities = env.auth_capabilities();
@@ -369,13 +431,15 @@ fn connect_forwarded_with_deadline(
                 } else {
                     SqlState::UnableToConnect
                 };
-                return handle_request_failure(
+                return finish(
                     dbc.diags(),
                     &env,
-                    &error,
-                    SqlState::TimeoutExpired,
-                    transport_state,
-                    " during auth_config",
+                    Err(request_failure(
+                        error,
+                        SqlState::TimeoutExpired,
+                        transport_state,
+                        " during auth_config",
+                    )),
                 );
             }
         }
@@ -443,7 +507,7 @@ fn connect_forwarded_with_deadline(
             let (material, key, context) =
                 match acquire_oauth2(dbc, parsed.as_ref(), &provider, allow_interactive, cancel) {
                     Ok(acquisition) => acquisition,
-                    Err(return_code) => return return_code,
+                    Err(error) => return finish(dbc.diags(), &env, Err(error)),
                 };
             cache_key = key;
             refresh_context = Some(context);
@@ -490,7 +554,13 @@ fn connect_forwarded_with_deadline(
             if let Some(context) = refresh_context {
                 dbc.remember_refresh_context(std::sync::Arc::new(context));
             }
-            handle_operation(dbc.diags(), &operation)
+            let return_code = handle_operation(dbc.diags(), &operation);
+            let outcome = if return_code == SQL_SUCCESS_WITH_INFO {
+                SqlOk::WithInfo(dbc.diags().records())
+            } else {
+                SqlOk::Success
+            };
+            finish(dbc.diags(), &env, Ok(outcome))
         }
         Ok(response::Body::Operation(operation)) => {
             // A token the sidecar rejected must not be served from the cache
@@ -513,13 +583,15 @@ fn connect_forwarded_with_deadline(
             } else {
                 SqlState::UnableToConnect
             };
-            handle_request_failure(
+            finish(
                 dbc.diags(),
                 &env,
-                &error,
-                SqlState::TimeoutExpired,
-                transport_state,
-                "",
+                Err(request_failure(
+                    error,
+                    SqlState::TimeoutExpired,
+                    transport_state,
+                    "",
+                )),
             )
         }
     }
@@ -531,26 +603,22 @@ fn connect_forwarded_with_deadline(
 /// application string supplies only the host-side OAuth2 keys (secret, tokens,
 /// proxy) and `UID`. The config parser needs a string even when the
 /// application supplied no parseable keys, so an absent one becomes the empty
-/// connection string. A failure posts its diagnostic on the connection and
-/// yields `SQL_ERROR`; a success yields the wire material, the token's cache
-/// partition, and the refresh context for the session.
+/// connection string. A failure yields a typed error for [`finish`]; a success
+/// yields the wire material, the token's cache partition, and the refresh
+/// context for the session.
 fn acquire_oauth2(
     dbc: &Connection,
     parsed: Option<&ConnectionString>,
     provider: &OAuth2Provider,
     allow_interactive: bool,
     cancel: &ConnectCancel,
-) -> Result<(AuthMaterial, Option<CacheKey>, auth::RefreshContext), SQLRETURN> {
+) -> Result<(AuthMaterial, Option<CacheKey>, auth::RefreshContext), OdbcError> {
     let explicit = parsed.cloned().unwrap_or_else(empty_connection_string);
     let seams = handles::get_env(dbc.env())
         .map(|env| env.seams().clone())
         .unwrap_or_default();
-    auth::oauth2_material(&explicit, provider, allow_interactive, Some(cancel), &seams).map_err(
-        |error| {
-            dbc.diags().set(error.sql_state, 0, error.message);
-            SQL_ERROR
-        },
-    )
+    auth::oauth2_material(&explicit, provider, allow_interactive, Some(cancel), &seams)
+        .map_err(OdbcError::from)
 }
 
 /// An empty connection string, used when the sidecar selects OAuth2 and the

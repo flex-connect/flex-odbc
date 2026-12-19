@@ -4,11 +4,13 @@
 //! re-export, so reply mapping has one home and the domain does not depend on
 //! the C-ABI modules.
 
+use std::borrow::Cow;
+
 use flex_odbc_proto::{AttributeResponse, Diagnostic, OperationResponse, OperationStatus};
 
 use crate::error::IpcError;
 use crate::odbc::diag::{DiagRecord, DiagSink, SqlState, StateCode};
-use crate::odbc::handles;
+use crate::odbc::error::{Fate, OdbcError};
 use crate::odbc::*;
 
 /// The reply's explicit status, or `UNSPECIFIED` when a protocol-v1 sidecar
@@ -27,7 +29,7 @@ pub(in crate::odbc) fn operation_succeeded(operation: &OperationResponse) -> boo
     }
 }
 
-/// Map a failed request onto `SQL_ERROR` and its diagnostic.
+/// Map a failed request onto a typed [`OdbcError`].
 ///
 /// A missed deadline is not a transport failure: it posts `timeout_state`
 /// (`HYT00` for a query or login deadline, `HYT01` for a connection deadline).
@@ -37,17 +39,15 @@ pub(in crate::odbc) fn operation_succeeded(operation: &OperationResponse) -> boo
 /// `transport_state` (`08S01` after establishment, `08001` while establishing)
 /// and shuts the sidecar down unless the transport already applied the error's
 /// fate.
-pub(in crate::odbc) fn handle_request_failure(
-    diags: &DiagSink,
-    env: &handles::Environment,
-    error: &IpcError,
+pub(in crate::odbc) fn request_failure(
+    error: IpcError,
     timeout_state: SqlState,
     transport_state: SqlState,
     context: &str,
-) -> SQLRETURN {
-    let state = if matches!(error, IpcError::Timeout { .. }) {
+) -> OdbcError {
+    let state = if matches!(&error, IpcError::Timeout { .. }) {
         timeout_state
-    } else if matches!(error, IpcError::Cancelled) {
+    } else if matches!(&error, IpcError::Cancelled) {
         SqlState::OperationCanceled
     } else if error.is_request_failure() {
         SqlState::GeneralError
@@ -57,11 +57,19 @@ pub(in crate::odbc) fn handle_request_failure(
     // The formatted message includes the peer's error text; the sink bounds it
     // before it reaches the diagnostic record so a hostile transport error
     // cannot grow it.
-    diags.transport(state, context, error);
-    if !error.transport_applied_fate() {
-        env.shutdown();
+    let message = format!("Sidecar communication failed{context}: {error}");
+    let fate = if error.transport_applied_fate() {
+        Fate::None
+    } else {
+        Fate::ShutdownTransport
+    };
+    OdbcError {
+        state,
+        native: 0,
+        message: Cow::Owned(message),
+        source: Some(Box::new(error)),
+        fate,
     }
-    SQL_ERROR
 }
 
 /// The common shape of an operation or attribute reply for [`map_reply`].

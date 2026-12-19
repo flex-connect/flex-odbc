@@ -9,6 +9,7 @@ use flex_odbc_proto::{AttributeResponse, request, response};
 
 use crate::odbc::attributes::{AttributeValue, value_width};
 use crate::odbc::diag::{DiagSink, SqlState};
+use crate::odbc::error::OdbcError;
 use crate::odbc::handles::{self, HandleObject};
 use crate::odbc::*;
 
@@ -72,6 +73,15 @@ pub(super) fn guard_with_handle(
     }
 }
 
+/// A handle-resolution failure carrying the ODBC return code.
+pub(super) struct ResolveFailure(pub(super) SQLRETURN);
+
+impl From<SQLRETURN> for ResolveFailure {
+    fn from(code: SQLRETURN) -> Self {
+        Self(code)
+    }
+}
+
 /// A resolved statement handle and its live connection.
 ///
 /// Resolving the handle, the statement, the connection, and the connected
@@ -116,14 +126,14 @@ impl DbcCtx {
     }
 }
 
-/// Collapse a `Result`-returning FFI body into the exported `SQLRETURN`.
-///
-/// `?` propagates an early `SQL_INVALID_HANDLE` (or another error code) as
-/// `Err`; a body that ran to completion returns `Ok(return_code)`.
-pub(super) fn finish(result: Result<SQLRETURN, SQLRETURN>) -> SQLRETURN {
-    match result {
-        Ok(return_code) | Err(return_code) => return_code,
+/// Post a connection-local error through [`finish`] when the environment is live.
+pub(super) fn finish_connection_error(dbc: &handles::Connection, error: OdbcError) -> SQLRETURN {
+    if let Some(env) = handles::get_env(dbc.env()) {
+        return finish(dbc.diags(), &env, Err(error));
     }
+    dbc.diags()
+        .set(error.state, error.native, error.message.as_ref());
+    SQL_ERROR
 }
 
 /// Resolve the environment that owns `dbc`, posting `08001` when it is gone.
@@ -258,22 +268,20 @@ pub(super) unsafe fn write_attribute_output(
 /// No registry or object lock is held across the round trip; the caller owns
 /// the diagnostics, environment, and connection handles.
 pub(super) fn request_attribute(
-    diags: &DiagSink,
     env: &handles::Environment,
     dbc: &handles::Connection,
     build: impl FnOnce(u64) -> request::Body,
     deadline: Option<Duration>,
-) -> Result<AttributeResponse, SQLRETURN> {
+) -> Result<AttributeResponse, crate::odbc::error::OdbcError> {
     match env.request_with_connection(dbc, build, deadline) {
         Ok(response::Body::Attribute(reply)) => Ok(reply),
-        Ok(_) => {
-            diags.unexpected_reply(SqlState::GeneralError, "an attribute request");
-            Err(SQL_ERROR)
-        }
-        Err(error) => Err(handle_request_failure(
-            diags,
-            env,
-            &error,
+        Ok(_) => Err(crate::odbc::error::OdbcError::new(
+            SqlState::GeneralError,
+            0,
+            crate::odbc::diag::unexpected_reply_message("an attribute request"),
+        )),
+        Err(error) => Err(request_failure(
+            error,
             SqlState::ConnectionTimeoutExpired,
             SqlState::CommunicationLinkFailure,
             "",
@@ -290,8 +298,9 @@ pub(super) fn set_attribute_error(
     SQL_ERROR
 }
 
+pub(super) use crate::odbc::error::finish;
 pub(super) use crate::odbc::response::{
-    handle_operation, handle_request_failure, map_reply, operation_status, operation_succeeded,
+    handle_operation, map_reply, operation_status, operation_succeeded, request_failure,
 };
 
 #[cfg(test)]

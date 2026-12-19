@@ -9,20 +9,19 @@
 //! `install_catalog_reply`/`handle_statement_operation` mapping every catalog
 //! call used before the fold.
 
-use std::sync::Arc;
-
 use flex_odbc_proto::{
     GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest, GetPrimaryKeysRequest,
     GetProcedureColumnsRequest, GetProceduresRequest, GetSpecialColumnsRequest,
     GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest, request, response,
 };
 
-use crate::odbc::diag::{DiagSink, SqlState};
+use crate::odbc::diag::{INVALID_LENGTH_MESSAGE, SqlState};
+use crate::odbc::error::OdbcError;
 use crate::odbc::handles::{self, WireStmtId};
-use crate::odbc::response::{handle_request_failure, operation_succeeded};
+use crate::odbc::response::{operation_succeeded, request_failure};
 use crate::odbc::*;
 
-use super::common::{StmtCtx, resolve_env};
+use super::common::{StmtCtx, finish, resolve_env};
 use super::statement::{handle_statement_operation, install_catalog_reply};
 use super::strings::{read_string, read_wide_string};
 
@@ -41,7 +40,7 @@ pub(super) trait CatalogCall {
     /// Each non-null filter pointer in `raw` must be readable for its length
     /// (ANSI bytes or wide units), or NUL-terminated when its length is
     /// `SQL_NTS`.
-    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN>;
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, OdbcError>;
 
     /// Build the wire request body for one catalog call.
     fn body(
@@ -55,7 +54,6 @@ pub(super) trait CatalogCall {
 
 /// The raw filter pointers and scalar options of one catalog entrypoint.
 pub(super) struct RawArgs {
-    stmt: Arc<handles::Statement>,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 6],
     wide: bool,
     identifier_type: SQLSMALLINT,
@@ -66,17 +64,12 @@ pub(super) struct RawArgs {
 }
 
 impl RawArgs {
-    pub(super) fn new(
-        stmt: Arc<handles::Statement>,
-        filters: &[(*const std::ffi::c_void, SQLSMALLINT)],
-        wide: bool,
-    ) -> Self {
+    pub(super) fn new(filters: &[(*const std::ffi::c_void, SQLSMALLINT)], wide: bool) -> Self {
         let mut args = [(std::ptr::null(), 0); 6];
         for (slot, &(pointer, length)) in args.iter_mut().zip(filters) {
             *slot = (pointer, length);
         }
         Self {
-            stmt,
             filters: args,
             wide,
             identifier_type: 0,
@@ -107,10 +100,6 @@ impl RawArgs {
 
     fn arg(&self, index: usize) -> (*const std::ffi::c_void, SQLSMALLINT) {
         self.filters[index]
-    }
-
-    fn diags(&self) -> &DiagSink {
-        self.stmt.diags()
     }
 }
 
@@ -206,15 +195,16 @@ unsafe fn read_wide_filter(
 unsafe fn read_optional<E: OdbcText>(
     raw: &RawArgs,
     index: usize,
-) -> Result<Option<String>, SQLRETURN> {
+) -> Result<Option<String>, OdbcError> {
     let (pointer, length) = raw.arg(index);
     // SAFETY: forwarded from the caller.
     match unsafe { E::read(pointer, length) } {
         Ok(value) => Ok(value),
-        Err(()) => {
-            raw.diags().invalid_length();
-            Err(SQL_ERROR)
-        }
+        Err(()) => Err(OdbcError::new(
+            SqlState::InvalidStringOrBufferLength,
+            0,
+            INVALID_LENGTH_MESSAGE,
+        )),
     }
 }
 
@@ -228,23 +218,23 @@ unsafe fn read_required<E: OdbcText>(
     raw: &RawArgs,
     index: usize,
     name: &str,
-) -> Result<String, SQLRETURN> {
+) -> Result<String, OdbcError> {
     let (pointer, length) = raw.arg(index);
     if pointer.is_null() {
-        raw.diags().set(
+        return Err(OdbcError::new(
             SqlState::InvalidUseOfNullPointer,
             0,
             format!("Invalid use of null pointer: {name} is required"),
-        );
-        return Err(SQL_ERROR);
+        ));
     }
     // SAFETY: forwarded from the caller.
     match unsafe { E::read(pointer, length) } {
         Ok(Some(value)) => Ok(value),
-        _ => {
-            raw.diags().invalid_length();
-            Err(SQL_ERROR)
-        }
+        _ => Err(OdbcError::new(
+            SqlState::InvalidStringOrBufferLength,
+            0,
+            INVALID_LENGTH_MESSAGE,
+        )),
     }
 }
 
@@ -254,7 +244,7 @@ unsafe fn read_required<E: OdbcText>(
 ///
 /// Forwarded from the FFI entrypoint: each non-null filter pointer must be
 /// readable for its length, or NUL-terminated when its length is `SQL_NTS`.
-pub(super) unsafe fn read_filters<C: CatalogCall>(raw: &RawArgs) -> Result<C::Filters, SQLRETURN> {
+pub(super) unsafe fn read_filters<C: CatalogCall>(raw: &RawArgs) -> Result<C::Filters, OdbcError> {
     if raw.wide {
         // SAFETY: forwarded from the caller.
         unsafe { C::read::<WideText>(raw) }
@@ -304,13 +294,15 @@ pub(super) fn run_catalog<C: CatalogCall>(cx: StmtCtx, filters: C::Filters) -> S
                 .unexpected_reply(SqlState::GeneralError, C::NAME);
             SQL_ERROR
         }
-        Err(error) => handle_request_failure(
+        Err(error) => finish(
             stmt.diags(),
             &env,
-            &error,
-            SqlState::ConnectionTimeoutExpired,
-            SqlState::CommunicationLinkFailure,
-            "",
+            Err(request_failure(
+                error,
+                SqlState::ConnectionTimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
         ),
     }
 }
@@ -322,7 +314,7 @@ impl CatalogCall for TablesCall {
     const NAME: &'static str = "get_tables";
     type Filters = handles::TableFilters;
 
-    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, OdbcError> {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::TableFilters {
@@ -361,7 +353,7 @@ impl CatalogCall for ColumnsCall {
     const NAME: &'static str = "get_columns";
     type Filters = handles::ColumnFilters;
 
-    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, OdbcError> {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::ColumnFilters {
@@ -400,7 +392,7 @@ impl CatalogCall for PrimaryKeysCall {
     const NAME: &'static str = "get_primary_keys";
     type Filters = handles::PrimaryKeyFilters;
 
-    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, OdbcError> {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::PrimaryKeyFilters {
@@ -437,7 +429,7 @@ impl CatalogCall for StatisticsCall {
     const NAME: &'static str = "get_statistics";
     type Filters = handles::StatisticsFilters;
 
-    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, OdbcError> {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::StatisticsFilters {
@@ -478,17 +470,16 @@ impl CatalogCall for SpecialColumnsCall {
     const NAME: &'static str = "get_special_columns";
     type Filters = handles::SpecialColumnFilters;
 
-    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, OdbcError> {
         // The reference makes IdentifierType one of two values; the Driver
         // Manager screens the rest with HY097, which a direct-FFI caller also
         // sees here.
         if !matches!(raw.identifier_type, SQL_BEST_ROWID | SQL_ROWVER) {
-            raw.diags().set(
+            return Err(OdbcError::new(
                 SqlState::ColumnTypeOutOfRange,
                 0,
                 "Column type out of range: IdentifierType must be SQL_BEST_ROWID or SQL_ROWVER",
-            );
-            return Err(SQL_ERROR);
+            ));
         }
         // SAFETY: forwarded from the caller.
         unsafe {
@@ -532,7 +523,7 @@ impl CatalogCall for ForeignKeysCall {
     const NAME: &'static str = "get_foreign_keys";
     type Filters = handles::ForeignKeyFilters;
 
-    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, OdbcError> {
         // SAFETY: forwarded from the caller.
         unsafe {
             let pk_catalog = read_optional::<E>(raw, 0)?;
@@ -544,12 +535,11 @@ impl CatalogCall for ForeignKeysCall {
             // The reference makes at least one table name required: two null
             // pointers are HY009, while a single null table selects a mode.
             if pk_table.is_none() && fk_table.is_none() {
-                raw.diags().set(
+                return Err(OdbcError::new(
                     SqlState::InvalidUseOfNullPointer,
                     0,
                     "Invalid use of null pointer: PKTableName and FKTableName cannot both be null",
-                );
-                return Err(SQL_ERROR);
+                ));
             }
             Ok(handles::ForeignKeyFilters {
                 pk_catalog,
@@ -591,7 +581,7 @@ impl CatalogCall for ProceduresCall {
     const NAME: &'static str = "get_procedures";
     type Filters = handles::ProceduresFilters;
 
-    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, OdbcError> {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::ProceduresFilters {
@@ -628,7 +618,7 @@ impl CatalogCall for TablePrivilegesCall {
     const NAME: &'static str = "get_table_privileges";
     type Filters = handles::TablePrivilegeFilters;
 
-    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, OdbcError> {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::TablePrivilegeFilters {
@@ -665,7 +655,7 @@ impl CatalogCall for ColumnPrivilegesCall {
     const NAME: &'static str = "get_column_privileges";
     type Filters = handles::ColumnPrivilegeFilters;
 
-    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, OdbcError> {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::ColumnPrivilegeFilters {
@@ -704,7 +694,7 @@ impl CatalogCall for ProcedureColumnsCall {
     const NAME: &'static str = "get_procedure_columns";
     type Filters = handles::ProcedureColumnFilters;
 
-    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, OdbcError> {
         // SAFETY: forwarded from the caller.
         unsafe {
             Ok(handles::ProcedureColumnFilters {

@@ -18,6 +18,7 @@ pub mod convert;
 pub mod descriptor;
 pub mod diag;
 pub mod enumerate;
+pub mod error;
 pub mod ffi;
 pub mod functions;
 pub mod handles;

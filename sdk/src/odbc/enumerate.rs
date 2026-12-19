@@ -126,10 +126,10 @@ fn establish(
         Err(SidecarError::Config(error)) => {
             return Err(failure(error.sql_state(), error.to_string()));
         }
-        Err(SidecarError::Launch(message)) => {
+        Err(SidecarError::Launch(error)) => {
             return Err(state_failure(
                 "08001",
-                format!("Cannot start the sidecar: {message}"),
+                format!("Cannot start the sidecar: {error}"),
             ));
         }
         Err(error) => {
@@ -152,13 +152,24 @@ fn establish(
             sidecar.shutdown();
             Err(probe_timeout(format!("the handshake timed out: {message}")))
         }
-        Err(EstablishFailure::Transport(message) | EstablishFailure::Rejected(message)) => {
+        Err(EstablishFailure::Transport(error)) => {
+            sidecar.shutdown();
+            Err(state_failure("08001", error.to_string()))
+        }
+        Err(EstablishFailure::Rejected(message)) => {
             sidecar.shutdown();
             Err(state_failure("08001", message))
         }
         Err(EstablishFailure::Server(message)) => {
             sidecar.shutdown();
             Err(state_failure("HY000", message))
+        }
+        Err(EstablishFailure::Launch(error)) => {
+            sidecar.shutdown();
+            Err(state_failure(
+                "08001",
+                format!("Cannot start the sidecar: {error}"),
+            ))
         }
     }
 }
@@ -185,8 +196,9 @@ fn run_probe(
         return probe_timeout("the probe timed out before alloc_connect");
     };
     let dbc_id = match connect::alloc_connect_with_deadline(env_id, env, Some(remaining)) {
-        Ok((dbc_id, _)) => dbc_id,
-        Err(_) => {
+        Ok(allocated) => allocated.id,
+        Err(error) => {
+            let _ = connect::finish_alloc_connect_error(env, error);
             let outcome = if budget.remaining().is_none() {
                 probe_timeout("the probe timed out during alloc_connect")
             } else {

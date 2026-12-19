@@ -35,7 +35,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroize;
 
-use crate::error::{ConfigError, IpcError, SidecarError, bound_diagnostic_message};
+use crate::error::{ConfigError, IpcError, ProtocolError, SidecarError, bound_diagnostic_message};
 use crate::ipc::{
     PROTOCOL_VERSION, SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport,
 };
@@ -167,7 +167,11 @@ impl GrpcTransport {
     pub(crate) fn connect_plaintext(endpoint: &str) -> Result<Self, IpcError> {
         let endpoint = apply_keepalive(
             Endpoint::from_shared(endpoint.to_owned())
-                .map_err(|error| IpcError::Protocol(format!("invalid gRPC endpoint: {error}")))?
+                .map_err(|error| {
+                    IpcError::Protocol(ProtocolError::new(format!(
+                        "invalid gRPC endpoint: {error}"
+                    )))
+                })?
                 .connect_timeout(CONNECT_TIMEOUT),
         );
         Self::start(&endpoint, None)
@@ -177,9 +181,9 @@ impl GrpcTransport {
         // Pin the module before the first runtime thread can outlive an
         // unloaded DLL.
         if let Err(error) = crate::platform::pin_module(crate::platform::PinSite::Transport) {
-            return Err(IpcError::Protocol(format!(
+            return Err(IpcError::Protocol(ProtocolError::new(format!(
                 "could not pin the host module: {error}"
-            )));
+            ))));
         }
         #[cfg(test)]
         RUNTIME_USES.fetch_add(1, Ordering::Relaxed);
@@ -230,9 +234,9 @@ fn tls_endpoint(plan: &GrpcClientPlan) -> Result<Endpoint, SidecarError> {
     let endpoint = apply_keepalive(
         Endpoint::from_shared(format!("https://{host}:{}", plan.port))
             .map_err(|error| {
-                SidecarError::Connect(IpcError::Protocol(format!(
+                SidecarError::Connect(IpcError::Protocol(ProtocolError::new(format!(
                     "invalid gRPC endpoint: {error}"
-                )))
+                ))))
             })?
             .connect_timeout(CONNECT_TIMEOUT),
     );
@@ -244,16 +248,16 @@ fn tls_endpoint(plan: &GrpcClientPlan) -> Result<Endpoint, SidecarError> {
         return endpoint
             .tls_config_with_verifier(ClientTlsConfig::new(), verifier)
             .map_err(|error| {
-                SidecarError::Connect(IpcError::Protocol(format!(
+                SidecarError::Connect(IpcError::Protocol(ProtocolError::new(format!(
                     "invalid gRPC TLS configuration: {error}"
-                )))
+                ))))
             });
     }
     let tls = tls_config(plan)?;
     endpoint.tls_config(tls).map_err(|error| {
-        SidecarError::Connect(IpcError::Protocol(format!(
+        SidecarError::Connect(IpcError::Protocol(ProtocolError::new(format!(
             "invalid gRPC TLS configuration: {error}"
-        )))
+        ))))
     })
 }
 
@@ -454,9 +458,9 @@ impl SessionSender for GrpcSender {
 
         let encoded_len = request.encoded_len();
         if encoded_len > MAX_MESSAGE_SIZE {
-            return Err(IpcError::Protocol(format!(
+            return Err(IpcError::Protocol(ProtocolError::new(format!(
                 "request of {encoded_len} bytes exceeds the {MAX_MESSAGE_SIZE}-byte gRPC message bound"
-            )));
+            ))));
         }
 
         // A new request starts a fresh abort epoch: repeated aborts without a
@@ -683,17 +687,17 @@ async fn run_call(
         Some(Ok(response)) => {
             let response = response.into_inner();
             if response.protocol_version != PROTOCOL_VERSION {
-                shared.record(Err(IpcError::Protocol(format!(
+                shared.record(Err(IpcError::Protocol(ProtocolError::new(format!(
                     "response for request {request_id} carried protocol version {}, expected {PROTOCOL_VERSION}",
                     response.protocol_version
-                ))));
+                )))));
             } else if response.request_id != request_id {
                 // The wire contract echoes the request id; a mismatched unary
                 // reply is malformed, not a per-request timeout (ADR 0007 §3).
-                shared.record(Err(IpcError::Protocol(format!(
+                shared.record(Err(IpcError::Protocol(ProtocolError::new(format!(
                     "sidecar echoed request id {} (expected {request_id})",
                     response.request_id
-                ))));
+                )))));
             } else {
                 shared.record(Ok(response));
             }
@@ -732,11 +736,11 @@ fn map_status(status: &Status, request_id: u64) -> IpcError {
         Code::Internal if status.message() == HANDLER_PANIC_MESSAGE => {
             server_failure(status, request_id)
         }
-        code => IpcError::Protocol(format!(
+        code => IpcError::Protocol(ProtocolError::new(format!(
             "gRPC {:?}: {}",
             code,
             bound_diagnostic_message(status.message())
-        )),
+        ))),
     }
 }
 
@@ -1865,16 +1869,25 @@ mod tests {
         // Any other `Internal` stays a fatal protocol error.
         match map_status(&Status::internal("some other message"), REQUEST_ID) {
             IpcError::Protocol(message) => {
-                assert!(message.contains("Internal"), "message: {message}");
-                assert!(message.contains("some other message"), "message: {message}");
+                assert!(message.message().contains("Internal"), "message: {message}");
+                assert!(
+                    message.message().contains("some other message"),
+                    "message: {message}"
+                );
             }
             other => panic!("expected a protocol error, got {other:?}"),
         }
 
         match map_status(&Status::invalid_argument("bad argument"), REQUEST_ID) {
             IpcError::Protocol(message) => {
-                assert!(message.contains("InvalidArgument"), "message: {message}");
-                assert!(message.contains("bad argument"), "message: {message}");
+                assert!(
+                    message.message().contains("InvalidArgument"),
+                    "message: {message}"
+                );
+                assert!(
+                    message.message().contains("bad argument"),
+                    "message: {message}"
+                );
             }
             other => panic!("expected a protocol error, got {other:?}"),
         }
