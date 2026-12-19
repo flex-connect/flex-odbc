@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-18-server-sdk-router-adr — Server SDK typed router and capability… — open
+- Function: cross-cutting
+- Needed: S5 is ADR-pending: ADR 0023 decides the typed Router, capability-split traits,…
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-server-sdk-router-adr`
+
 ### DEF-2026-12-18-sql-normalization-seam-adr — SQL normalization extension seam and si… — open
 - Function: cross-cutting
 - Needed: S2 is ADR-pending: ADR 0022 decides the seam, profiles, and opt-out.
