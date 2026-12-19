@@ -174,7 +174,7 @@ fn run_probe(
 ) -> EnumerateOutcome {
     let advertised = env
         .sidecar_handle()
-        .is_some_and(|sidecar| sidecar.supports_enumeration());
+        .is_some_and(|sidecar| sidecar.capabilities().supports_enumeration);
     if !advertised {
         connect::free_test_environment(env_id);
         return EnumerateOutcome::Unsupported;

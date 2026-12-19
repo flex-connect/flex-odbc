@@ -286,7 +286,9 @@ impl Backend for DmBackend {
         let Some(get_data) = self.symbol::<GetDataFn>(b"SQLGetData\0") else {
             return (flex_odbc_test_harness::SQL_ERROR, 0, Vec::new());
         };
-        let size = flex_odbc::odbc::convert::types::c_type_size(target_type)
+        let size = flex_odbc::odbc::convert::types::CType::try_from(target_type)
+            .ok()
+            .and_then(flex_odbc::odbc::convert::types::CType::size)
             .unwrap_or_else(|| usize::try_from(buffer_length).unwrap_or(0));
         let mut buffer = vec![0u8; size];
         let mut indicator: SQLLEN = 0;

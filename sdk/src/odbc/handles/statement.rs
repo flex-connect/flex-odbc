@@ -1026,7 +1026,7 @@ impl Statement {
     pub fn supports_set_pos(&self) -> bool {
         super::get_dbc(self.connection)
             .and_then(|dbc| super::get_env(dbc.env()))
-            .is_some_and(|env| env.supports_set_pos())
+            .is_some_and(|env| env.capabilities().supports_set_pos)
     }
 
     /// Return the statement to the state a cursor close leaves it in. A

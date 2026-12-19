@@ -37,7 +37,7 @@ pub mod parameter_baselines;
 pub mod query_baseline_replay;
 pub mod query_baselines;
 
-use flex_odbc::odbc::convert::types::{SQL_C_WCHAR, SQL_VARCHAR, c_type_size};
+use flex_odbc::odbc::convert::types::{CType, SQL_C_WCHAR, SQL_VARCHAR};
 pub use flex_odbc::odbc::ffi::*;
 pub use flex_odbc::odbc::*;
 use flex_odbc::platform::{decode_ansi, encode_ansi};
@@ -604,7 +604,12 @@ unsafe fn bind_parameter_retained(
         // get a representative buffer. The value is not read by these captures.
         let length = buffer_length
             .and_then(|length| usize::try_from(length).ok())
-            .unwrap_or_else(|| c_type_size(value_type).unwrap_or(256));
+            .unwrap_or_else(|| {
+                CType::try_from(value_type)
+                    .ok()
+                    .and_then(CType::size)
+                    .unwrap_or(256)
+            });
         vec![0u8; length]
     } else {
         Vec::new()
@@ -700,8 +705,10 @@ unsafe fn bind_parameter_value_retained(
 /// `BufferLength` bytes for character and deferred targets, plus headroom for a
 /// positive row-wise bind offset.
 fn bound_buffer(target_type: SQLSMALLINT, buffer_length: SQLLEN) -> Vec<u8> {
-    let size =
-        c_type_size(target_type).unwrap_or_else(|| usize::try_from(buffer_length).unwrap_or(0));
+    let size = CType::try_from(target_type)
+        .ok()
+        .and_then(CType::size)
+        .unwrap_or_else(|| usize::try_from(buffer_length).unwrap_or(0));
     // Leave room for a row-wise bind type as well as column-wise array
     // elements: the host writes one element per rowset row.
     vec![0u8; size.max(64) * BOUND_ARRAY_ROWS + BIND_OFFSET_HEADROOM]
@@ -733,8 +740,10 @@ unsafe fn bind_retained(
     }
 
     let mut data = bound_buffer(target_type, buffer_length);
-    let size =
-        c_type_size(target_type).unwrap_or_else(|| usize::try_from(buffer_length).unwrap_or(0));
+    let size = CType::try_from(target_type)
+        .ok()
+        .and_then(CType::size)
+        .unwrap_or_else(|| usize::try_from(buffer_length).unwrap_or(0));
     let mut indicator_value = indicator.then(|| {
         vec![0u8; std::mem::size_of::<SQLLEN>() * BOUND_ARRAY_ROWS + BIND_OFFSET_HEADROOM]
     });
@@ -6196,8 +6205,10 @@ fn target_buffer(target_type: SQLSMALLINT, buffer_length: SQLLEN) -> Vec<u8> {
     if matches!(target_type, -99 | -100) {
         return vec![0u8; 64];
     }
-    let size =
-        c_type_size(target_type).unwrap_or_else(|| usize::try_from(buffer_length).unwrap_or(0));
+    let size = CType::try_from(target_type)
+        .ok()
+        .and_then(CType::size)
+        .unwrap_or_else(|| usize::try_from(buffer_length).unwrap_or(0));
     vec![0u8; size.max(1)]
 }
 

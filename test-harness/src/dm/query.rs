@@ -11,8 +11,7 @@
 //! covers that.
 
 use flex_odbc::odbc::convert::types::{
-    SQL_C_BIT, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
-    c_type_size,
+    CType, SQL_C_BIT, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
 };
 use flex_odbc::odbc::{
     SQL_DESC_COUNT, SQL_DESC_DISPLAY_SIZE, SQL_DESC_NAME, SQL_ERROR, SQL_HANDLE_DBC,
@@ -1223,7 +1222,7 @@ fn wide_lengths(name: &str) -> (usize, usize) {
 
 /// A fixed binding's indicator is the C type's size.
 fn fixed_indicator_problem(target_type: SQLSMALLINT, indicator: SQLLEN) -> Option<String> {
-    let size = c_type_size(target_type)?;
+    let size = CType::try_from(target_type).ok().and_then(CType::size)?;
     (indicator != size as SQLLEN)
         .then(|| format!("expected an indicator of {size}, got {indicator}"))
 }

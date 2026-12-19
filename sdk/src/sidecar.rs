@@ -8,17 +8,17 @@
 //! The environment clones this handle so the registry lock is never held across
 //! a round trip (ADR 0002 decision 3).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 #[cfg(test)]
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{
-    AllocEnvRequest, CancelRequest, HelloRequest, OperationResponse, Request, request, response,
+    AllocEnvRequest, CancelRequest, HelloRequest, HelloResponse, OperationResponse, Request,
+    request, response,
 };
 use prost::Message as _;
 
@@ -62,43 +62,113 @@ impl AuthCapabilities {
     }
 }
 
+/// The ODBC functions a sidecar advertised as unimplemented, as a bitmap of
+/// `SQL_API_*` ids built through [`crate::odbc::functions::id`], plus the
+/// original names for diagnostics.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FunctionBitmap {
+    ids: BTreeSet<u16>,
+    names: Vec<String>,
+}
+
+impl FunctionBitmap {
+    /// Build the bitmap from the names a `HelloResponse` advertised.
+    pub fn from_names(names: &[String]) -> Self {
+        let mut bitmap = Self::default();
+        for name in names {
+            let symbol = if name.starts_with("SQL_API_") {
+                name.clone()
+            } else {
+                format!("SQL_API_{}", name.to_ascii_uppercase())
+            };
+            if let Some(id) = crate::odbc::functions::id(&symbol) {
+                bitmap.ids.insert(id);
+            }
+            bitmap.names.push(name.clone());
+        }
+        bitmap
+    }
+
+    /// Whether `function_id` is in the bitmap.
+    pub fn contains(&self, function_id: u16) -> bool {
+        self.ids.contains(&function_id)
+    }
+
+    /// The advertised names, in the order the sidecar sent them.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+}
+
+/// The capability bits a `HelloResponse` advertised, built once at handshake.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SidecarCapabilities {
+    pub supports_cancel: bool,
+    pub supports_auth_material: bool,
+    pub supports_auth_config: bool,
+    pub supports_integrated_auth: bool,
+    pub supports_certificate_auth: bool,
+    pub supports_auth_refresh: bool,
+    pub supports_static_cursor: bool,
+    pub supports_bookmarks: bool,
+    pub supports_output_parameters: bool,
+    pub supports_set_pos: bool,
+    pub supports_enumeration: bool,
+    pub supports_wide_decimal: bool,
+    pub unimplemented: FunctionBitmap,
+}
+
+impl SidecarCapabilities {
+    /// The structured-authentication bits.
+    pub fn auth(&self) -> AuthCapabilities {
+        AuthCapabilities {
+            supports_auth_material: self.supports_auth_material,
+            supports_auth_config: self.supports_auth_config,
+            supports_integrated_auth: self.supports_integrated_auth,
+            supports_certificate_auth: self.supports_certificate_auth,
+        }
+    }
+
+    /// Whether bookmarks are usable: they ride on the static snapshot, so both
+    /// capability bits are required (ADR 0010 decision 12).
+    pub fn bookmarks(&self) -> bool {
+        self.supports_static_cursor && self.supports_bookmarks
+    }
+
+    /// The ODBC functions the sidecar advertised as unimplemented.
+    pub fn unimplemented_names(&self) -> Vec<String> {
+        self.unimplemented.names().to_vec()
+    }
+}
+
+impl From<&HelloResponse> for SidecarCapabilities {
+    fn from(hello: &HelloResponse) -> Self {
+        Self {
+            supports_cancel: hello.supports_cancel,
+            supports_auth_material: hello.supports_auth_material,
+            supports_auth_config: hello.supports_auth_config,
+            supports_integrated_auth: hello.supports_integrated_auth,
+            supports_certificate_auth: hello.supports_certificate_auth,
+            supports_auth_refresh: hello.supports_auth_refresh,
+            supports_static_cursor: hello.supports_static_cursor,
+            supports_bookmarks: hello.supports_bookmarks,
+            supports_output_parameters: hello.supports_output_parameters,
+            supports_set_pos: hello.supports_set_pos,
+            supports_enumeration: hello.supports_enumeration,
+            supports_wide_decimal: hello.supports_wide_decimal,
+            unimplemented: FunctionBitmap::from_names(&hello.unimplemented_functions),
+        }
+    }
+}
+
 pub struct Sidecar {
     /// Pending waiters, round-trip slots, and in-flight record, shared with the
     /// reader and writer threads.
     session: Arc<Session>,
     /// The transport halves and their threads.
     transport: TransportRuntime,
-    /// Auth capability bits from the handshake (ADR 0009 decision 4).
-    supports_auth_material: AtomicBool,
-    supports_auth_config: AtomicBool,
-    /// Whether the sidecar can run the Windows integrated SSPI exchange
-    /// (ADR 0011 decision 4). Meaningful only with `supports_auth_material`.
-    supports_integrated_auth: AtomicBool,
-    /// Whether the sidecar can load a client certificate (ADR 0011 decision 4).
-    /// Meaningful only with `supports_auth_material`.
-    supports_certificate_auth: AtomicBool,
-    /// Whether the sidecar understands mid-session `refresh_auth` (ADR 0009
-    /// decision 6).
-    supports_auth_refresh: AtomicBool,
-    /// Whether the sidecar advertised a static-snapshot cursor (ADR 0010
-    /// decision 3).
-    supports_static_cursor: AtomicBool,
-    /// Whether the sidecar advertised bookmark fetches on its static snapshot
-    /// (ADR 0010 decision 12).
-    supports_bookmarks: AtomicBool,
-    /// Whether the sidecar returns output-parameter values on an execute reply
-    /// (ADR 0004).
-    supports_output_parameters: AtomicBool,
-    /// Whether the sidecar serves positioned update/delete/refresh on its
-    /// static snapshot (ADR 0010 decision 13).
-    supports_set_pos: AtomicBool,
-    /// Whether the sidecar can answer `EnumerateRequest` (ADR 0019).
-    supports_enumeration: AtomicBool,
-    /// Whether the sidecar reads and writes `DecimalValue.unscaled_be` (the
-    /// DECIMAL(38) capability).
-    supports_wide_decimal: AtomicBool,
-    /// ODBC functions the sidecar advertised as unimplemented (ADR 0015).
-    unimplemented_functions: Mutex<Vec<String>>,
+    /// Capability bits from the handshake (ADR 0009, 0010, 0011, 0015, 0019).
+    capabilities: Mutex<SidecarCapabilities>,
     /// Teardown notices deferred while another request held the round-trip
     /// slot. They are written when the slot is next free, in order.
     deferred: Mutex<VecDeque<Request>>,
@@ -155,18 +225,7 @@ impl Sidecar {
         Self {
             session,
             transport,
-            supports_auth_material: AtomicBool::new(false),
-            supports_auth_config: AtomicBool::new(false),
-            supports_integrated_auth: AtomicBool::new(false),
-            supports_certificate_auth: AtomicBool::new(false),
-            supports_auth_refresh: AtomicBool::new(false),
-            supports_static_cursor: AtomicBool::new(false),
-            supports_bookmarks: AtomicBool::new(false),
-            supports_output_parameters: AtomicBool::new(false),
-            supports_set_pos: AtomicBool::new(false),
-            supports_enumeration: AtomicBool::new(false),
-            supports_wide_decimal: AtomicBool::new(false),
-            unimplemented_functions: Mutex::new(Vec::new()),
+            capabilities: Mutex::new(SidecarCapabilities::default()),
             deferred: Mutex::new(VecDeque::new()),
             #[cfg(test)]
             refresh_clones: std::sync::atomic::AtomicUsize::new(0),
@@ -185,126 +244,20 @@ impl Sidecar {
         self.refresh_clones.load(Ordering::Relaxed)
     }
 
-    /// Record the capability the handshake reply advertised.
-    pub fn set_supports_cancel(&self, supported: bool) {
-        self.session.set_supports_cancel(supported);
+    /// Install the capabilities the handshake reply advertised.
+    pub fn install_capabilities(&self, capabilities: SidecarCapabilities) {
+        *lock(&self.capabilities) = capabilities.clone();
+        self.session.install_capabilities(capabilities);
     }
 
-    /// Record whether the handshake reply advertised a static cursor.
-    pub fn set_supports_static_cursor(&self, supported: bool) {
-        self.supports_static_cursor
-            .store(supported, std::sync::atomic::Ordering::Release);
-    }
-
-    /// Whether the handshake reply advertised a static cursor.
-    pub fn supports_static_cursor(&self) -> bool {
-        self.supports_static_cursor
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Record whether the handshake reply advertised bookmarks.
-    pub fn set_supports_bookmarks(&self, supported: bool) {
-        self.supports_bookmarks
-            .store(supported, std::sync::atomic::Ordering::Release);
-    }
-
-    /// Whether the handshake reply advertised bookmarks on a static cursor.
-    pub fn supports_bookmarks(&self) -> bool {
-        self.supports_bookmarks
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Record whether the handshake reply advertised output parameters.
-    pub fn set_supports_output_parameters(&self, supported: bool) {
-        self.supports_output_parameters
-            .store(supported, std::sync::atomic::Ordering::Release);
-    }
-
-    /// Whether the handshake reply advertised output parameters.
-    pub fn supports_output_parameters(&self) -> bool {
-        self.supports_output_parameters
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Record whether the handshake reply advertised positioned
-    /// update/delete/refresh.
-    pub fn set_supports_set_pos(&self, supported: bool) {
-        self.supports_set_pos
-            .store(supported, std::sync::atomic::Ordering::Release);
-    }
-
-    /// Whether the handshake reply advertised positioned update/delete/refresh.
-    pub fn supports_set_pos(&self) -> bool {
-        self.supports_set_pos
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Record whether the handshake reply advertised enumeration.
-    pub fn set_supports_enumeration(&self, supported: bool) {
-        self.supports_enumeration
-            .store(supported, std::sync::atomic::Ordering::Release);
-    }
-
-    /// Whether the handshake reply advertised enumeration.
-    pub fn supports_enumeration(&self) -> bool {
-        self.supports_enumeration
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Record whether the handshake reply advertised wide decimals.
-    pub fn set_supports_wide_decimal(&self, supported: bool) {
-        self.supports_wide_decimal
-            .store(supported, std::sync::atomic::Ordering::Release);
-    }
-
-    /// Whether the handshake reply advertised wide decimals.
-    pub fn supports_wide_decimal(&self) -> bool {
-        self.supports_wide_decimal
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Record the ODBC functions the handshake reply advertised as
-    /// unimplemented.
-    pub fn set_unimplemented_functions(&self, functions: Vec<String>) {
-        *lock(&self.unimplemented_functions) = functions;
-    }
-
-    /// The ODBC functions the handshake reply advertised as unimplemented.
-    pub fn unimplemented_functions(&self) -> Vec<String> {
-        lock(&self.unimplemented_functions).clone()
-    }
-
-    /// Record the auth capability bits the handshake reply advertised.
-    pub fn set_auth_capabilities(&self, capabilities: AuthCapabilities) {
-        self.supports_auth_material
-            .store(capabilities.supports_auth_material, Ordering::Release);
-        self.supports_auth_config
-            .store(capabilities.supports_auth_config, Ordering::Release);
-        self.supports_integrated_auth
-            .store(capabilities.supports_integrated_auth, Ordering::Release);
-        self.supports_certificate_auth
-            .store(capabilities.supports_certificate_auth, Ordering::Release);
-    }
-
-    /// Record whether the handshake reply advertised mid-session refresh.
-    pub fn set_supports_auth_refresh(&self, supported: bool) {
-        self.supports_auth_refresh
-            .store(supported, Ordering::Release);
-    }
-
-    /// Whether the handshake reply advertised mid-session refresh.
-    pub fn supports_auth_refresh(&self) -> bool {
-        self.supports_auth_refresh.load(Ordering::Acquire)
+    /// The capabilities the handshake reply advertised.
+    pub fn capabilities(&self) -> SidecarCapabilities {
+        lock(&self.capabilities).clone()
     }
 
     /// The auth capability bits the handshake reply advertised.
     pub fn auth_capabilities(&self) -> AuthCapabilities {
-        AuthCapabilities {
-            supports_auth_material: self.supports_auth_material.load(Ordering::Acquire),
-            supports_auth_config: self.supports_auth_config.load(Ordering::Acquire),
-            supports_integrated_auth: self.supports_integrated_auth.load(Ordering::Acquire),
-            supports_certificate_auth: self.supports_certificate_auth.load(Ordering::Acquire),
-        }
+        self.capabilities().auth()
     }
 
     /// Send one versioned request and decode the enveloped response.
@@ -710,7 +663,7 @@ impl Sidecar {
         let (result, cloned) = crate::odbc::auth::RetryPolicy::run(
             connection_id,
             refresh,
-            self.supports_auth_refresh(),
+            self.capabilities().supports_auth_refresh,
             body,
             send,
             || self.shutdown(),
@@ -821,21 +774,7 @@ pub(crate) fn run_handshake(
     );
     match hello {
         Ok(response::Body::Hello(hello)) if hello.version == PROTOCOL_VERSION => {
-            sidecar.set_supports_cancel(hello.supports_cancel);
-            sidecar.set_supports_static_cursor(hello.supports_static_cursor);
-            sidecar.set_supports_bookmarks(hello.supports_bookmarks);
-            sidecar.set_supports_auth_refresh(hello.supports_auth_refresh);
-            sidecar.set_supports_output_parameters(hello.supports_output_parameters);
-            sidecar.set_supports_set_pos(hello.supports_set_pos);
-            sidecar.set_supports_enumeration(hello.supports_enumeration);
-            sidecar.set_supports_wide_decimal(hello.supports_wide_decimal);
-            sidecar.set_unimplemented_functions(hello.unimplemented_functions.clone());
-            sidecar.set_auth_capabilities(AuthCapabilities {
-                supports_auth_material: hello.supports_auth_material,
-                supports_auth_config: hello.supports_auth_config,
-                supports_integrated_auth: hello.supports_integrated_auth,
-                supports_certificate_auth: hello.supports_certificate_auth,
-            });
+            sidecar.install_capabilities(SidecarCapabilities::from(&hello));
         }
         Ok(response::Body::Hello(hello)) => {
             return Err(EstablishFailure::Transport(format!(
@@ -1190,22 +1129,17 @@ mod tests {
         let sidecar = Sidecar {
             session: Arc::new(Session::new()),
             transport: TransportRuntime::from_parts(Box::new(RecordingAbort(aborts)), writer),
-            supports_auth_material: std::sync::atomic::AtomicBool::new(false),
-            supports_auth_config: std::sync::atomic::AtomicBool::new(false),
-            supports_integrated_auth: std::sync::atomic::AtomicBool::new(false),
-            supports_certificate_auth: std::sync::atomic::AtomicBool::new(false),
-            supports_auth_refresh: std::sync::atomic::AtomicBool::new(false),
-            supports_static_cursor: std::sync::atomic::AtomicBool::new(false),
-            supports_bookmarks: std::sync::atomic::AtomicBool::new(false),
-            supports_output_parameters: std::sync::atomic::AtomicBool::new(false),
-            supports_set_pos: std::sync::atomic::AtomicBool::new(false),
-            supports_enumeration: std::sync::atomic::AtomicBool::new(false),
-            supports_wide_decimal: std::sync::atomic::AtomicBool::new(false),
-            unimplemented_functions: Mutex::new(Vec::new()),
+            capabilities: Mutex::new(SidecarCapabilities::default()),
             deferred: Mutex::new(VecDeque::new()),
             refresh_clones: std::sync::atomic::AtomicUsize::new(0),
         };
         (sidecar, requests)
+    }
+
+    fn install_capabilities(sidecar: &Sidecar, update: impl FnOnce(&mut SidecarCapabilities)) {
+        let mut capabilities = sidecar.capabilities();
+        update(&mut capabilities);
+        sidecar.install_capabilities(capabilities);
     }
 
     fn ok_operation(request_id: u64) -> Response {
@@ -1262,7 +1196,7 @@ mod tests {
             "the host advertises enumeration on every hello"
         );
         assert!(
-            !sidecar.supports_enumeration(),
+            !sidecar.capabilities().supports_enumeration,
             "a sidecar that omits the bit is recorded as unsupported"
         );
     }
@@ -1273,7 +1207,7 @@ mod tests {
 
         assert!(host_advertised);
         assert!(
-            sidecar.supports_enumeration(),
+            sidecar.capabilities().supports_enumeration,
             "the sidecar-advertised bit is recorded"
         );
     }
@@ -1336,7 +1270,7 @@ mod tests {
     fn a_cancel_ack_deadline_aborts_through_the_seam() {
         let aborts = Arc::new(AtomicUsize::new(0));
         let (sidecar, _requests) = test_sidecar(Arc::clone(&aborts));
-        sidecar.set_supports_cancel(true);
+        install_capabilities(&sidecar, |caps| caps.supports_cancel = true);
         sidecar.session.publish_in_flight(InFlight {
             request_id: 1,
             connection_id: Some(7),
@@ -1364,7 +1298,7 @@ mod tests {
     fn a_statement_cancel_sends_the_in_flight_request_id() {
         let aborts = Arc::new(AtomicUsize::new(0));
         let (sidecar, requests) = test_sidecar(Arc::clone(&aborts));
-        sidecar.set_supports_cancel(true);
+        install_capabilities(&sidecar, |caps| caps.supports_cancel = true);
         sidecar.session.publish_in_flight(InFlight {
             request_id: 41,
             connection_id: Some(7),
@@ -1406,7 +1340,7 @@ mod tests {
     fn a_concurrent_statement_cancel_is_advisory_and_writes_no_frame() {
         let aborts = Arc::new(AtomicUsize::new(0));
         let (sidecar, requests) = test_sidecar(Arc::clone(&aborts));
-        sidecar.set_supports_cancel(true);
+        install_capabilities(&sidecar, |caps| caps.supports_cancel = true);
         sidecar.session.publish_in_flight(InFlight {
             request_id: 41,
             connection_id: Some(7),
@@ -1538,7 +1472,7 @@ mod tests {
     ) -> response::Body {
         let aborts = Arc::new(AtomicUsize::new(0));
         let (sidecar, requests) = test_sidecar(Arc::clone(&aborts));
-        sidecar.set_supports_auth_refresh(supports);
+        install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = supports);
         let next = AtomicU64::new(1);
         let state = sql_state.to_owned();
         let (result, requests) = std::thread::scope(|scope| {
@@ -1573,7 +1507,7 @@ mod tests {
 
         // A 28000 on an OAuth2 operation with the capability refreshes.
         let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
-        sidecar.set_supports_auth_refresh(true);
+        install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = true);
         let next = AtomicU64::new(1);
         let saw_refresh = std::thread::scope(|scope| {
             let session = Arc::clone(&sidecar.session);
@@ -1622,7 +1556,7 @@ mod tests {
         let _guard = scripted(TokenMode::Success);
         let context = refresh_context("frame", "frame-access", Some("frame-refresh"));
         let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
-        sidecar.set_supports_auth_refresh(true);
+        install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = true);
         let next = AtomicU64::new(1);
         std::thread::scope(|scope| {
             let session = Arc::clone(&sidecar.session);
@@ -1667,7 +1601,7 @@ mod tests {
         let _guard = scripted(TokenMode::Success);
         let context = refresh_context("single-deadline", "sd-access", Some("sd-refresh"));
         let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
-        sidecar.set_supports_auth_refresh(true);
+        install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = true);
         let next = AtomicU64::new(1);
         let (result, elapsed) = std::thread::scope(|scope| {
             let session = Arc::clone(&sidecar.session);
@@ -1797,7 +1731,7 @@ mod tests {
         let _guard = scripted(TokenMode::Success);
         let context = refresh_context("twice", "twice-access", Some("twice-refresh"));
         let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
-        sidecar.set_supports_auth_refresh(true);
+        install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = true);
         let next = AtomicU64::new(1);
         let (body, frames) = std::thread::scope(|scope| {
             let session = Arc::clone(&sidecar.session);
@@ -1856,7 +1790,7 @@ mod tests {
         let _guard = scripted(TokenMode::Success);
         let context = refresh_context("malformed", "malformed-access", Some("malformed-refresh"));
         let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
-        sidecar.set_supports_auth_refresh(true);
+        install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = true);
         let next = AtomicU64::new(1);
         let body = std::thread::scope(|scope| {
             let session = Arc::clone(&sidecar.session);
@@ -1889,7 +1823,7 @@ mod tests {
                 Some("reject-refresh"),
             );
             let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
-            sidecar.set_supports_auth_refresh(true);
+            install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = true);
             let next = AtomicU64::new(1);
             let state = sql_state.to_owned();
             let body = std::thread::scope(|scope| {
@@ -1919,7 +1853,7 @@ mod tests {
         let _guard = scripted(TokenMode::Success);
         let context = refresh_context("transport", "transport-access", Some("transport-refresh"));
         let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
-        sidecar.set_supports_auth_refresh(true);
+        install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = true);
         let next = AtomicU64::new(1);
         let body = std::thread::scope(|scope| {
             let session = Arc::clone(&sidecar.session);
@@ -1951,7 +1885,7 @@ mod tests {
         let _guard = scripted(TokenMode::Success);
         let context = refresh_context("cancel", "cancel-access", Some("cancel-refresh"));
         let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
-        sidecar.set_supports_auth_refresh(true);
+        install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = true);
         let next = AtomicU64::new(1);
         let (body, frames) = std::thread::scope(|scope| {
             let session = Arc::clone(&sidecar.session);
@@ -2007,7 +1941,7 @@ mod tests {
         ));
         signal.set(Arc::clone(&context)).expect("context set once");
         let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
-        sidecar.set_supports_auth_refresh(true);
+        install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = true);
         let next = AtomicU64::new(1);
         let body = std::thread::scope(|scope| {
             let session = Arc::clone(&sidecar.session);
@@ -2043,7 +1977,7 @@ mod tests {
             Some("retry-cancel-refresh"),
         ));
         let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
-        sidecar.set_supports_auth_refresh(true);
+        install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = true);
         let next = AtomicU64::new(1);
         let body = std::thread::scope(|scope| {
             let session = Arc::clone(&sidecar.session);
@@ -2103,7 +2037,7 @@ mod tests {
     fn describe_param_28000_does_not_trigger_a_refresh() {
         let context = refresh_context("describe", "describe-access", Some("describe-refresh"));
         let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
-        sidecar.set_supports_auth_refresh(true);
+        install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = true);
         let next = AtomicU64::new(1);
         let body = request::Body::DescribeParam(flex_odbc_proto::DescribeParamRequest {
             connection_id: 7,
@@ -2148,7 +2082,7 @@ mod tests {
     #[test]
     fn a_data_request_without_a_refresh_context_clones_no_body() {
         let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
-        sidecar.set_supports_auth_refresh(true);
+        install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = true);
         let next = AtomicU64::new(1);
         let result = std::thread::scope(|scope| {
             let session = Arc::clone(&sidecar.session);
@@ -2177,7 +2111,7 @@ mod tests {
         let _guard = scripted(TokenMode::Success);
         let context = refresh_context("clone-once", "clone-access", Some("clone-refresh"));
         let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
-        sidecar.set_supports_auth_refresh(true);
+        install_capabilities(&sidecar, |caps| caps.supports_auth_refresh = true);
         let next = AtomicU64::new(1);
         let saw_refresh = std::thread::scope(|scope| {
             let session = Arc::clone(&sidecar.session);
@@ -2391,7 +2325,9 @@ mod grpc_tests {
         let (started, started_rx) = mpsc::channel();
         let server = TestServer::start(CancelNeverAcked { started });
         let sidecar = Sidecar::connect_grpc_plaintext(server.endpoint()).expect("connect");
-        sidecar.set_supports_cancel(true);
+        let mut capabilities = sidecar.capabilities();
+        capabilities.supports_cancel = true;
+        sidecar.install_capabilities(capabilities);
 
         let data_error = std::thread::scope(|scope| {
             let handle = scope

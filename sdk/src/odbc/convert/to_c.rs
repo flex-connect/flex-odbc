@@ -34,22 +34,9 @@ use super::numeric;
 use super::temporal;
 use super::text::{self, CharacterSource};
 use super::types::{
-    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT,
-    SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID, SQL_C_INTERVAL_DAY, SQL_C_INTERVAL_DAY_TO_HOUR,
-    SQL_C_INTERVAL_DAY_TO_MINUTE, SQL_C_INTERVAL_DAY_TO_SECOND, SQL_C_INTERVAL_HOUR,
-    SQL_C_INTERVAL_HOUR_TO_MINUTE, SQL_C_INTERVAL_HOUR_TO_SECOND, SQL_C_INTERVAL_MINUTE,
-    SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_MONTH, SQL_C_INTERVAL_SECOND,
-    SQL_C_INTERVAL_YEAR, SQL_C_INTERVAL_YEAR_TO_MONTH, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG,
-    SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP,
-    SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_GUID, SQL_INTEGER,
-    SQL_INTERVAL_DAY, SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_DAY_TO_MINUTE,
-    SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR, SQL_INTERVAL_HOUR_TO_MINUTE,
-    SQL_INTERVAL_HOUR_TO_SECOND, SQL_INTERVAL_MINUTE, SQL_INTERVAL_MINUTE_TO_SECOND,
-    SQL_INTERVAL_MONTH, SQL_INTERVAL_SECOND, SQL_INTERVAL_YEAR, SQL_INTERVAL_YEAR_TO_MONTH,
-    SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME,
-    SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY,
-    SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, c_type_size, is_character_c_type,
-    is_known_c_type, normalize_output_c_type,
+    CType, SQL_BIGINT, SQL_C_CHAR, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP,
+    SQL_C_WCHAR, SQL_DOUBLE, SQL_FLOAT, SQL_GUID, SQL_INTEGER, SQL_REAL, SQL_SMALLINT, SQL_TINYINT,
+    SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, SqlType,
 };
 use super::value::SqlValue;
 
@@ -95,81 +82,43 @@ pub fn convert(
     target_type: i16,
     buffer_length: isize,
 ) -> Result<Conversion, ConvertError> {
-    if !is_known_c_type(target_type) {
-        return Err(ConvertError::invalid_target(target_type));
-    }
-    let target = if target_type == SQL_C_DEFAULT {
-        default_c_type(column.type_code).ok_or_else(|| {
-            ConvertError::unsupported(format!(
-                "Optional feature not implemented: SQL type {} has no default C type",
-                column.type_code
-            ))
-        })?
+    let requested =
+        CType::try_from(target_type).map_err(|_| ConvertError::invalid_target(target_type))?;
+    let target = if requested == CType::Default {
+        let sql_type = i16::try_from(column.type_code)
+            .ok()
+            .and_then(|code| SqlType::try_from(code).ok())
+            .ok_or_else(|| {
+                ConvertError::unsupported(format!(
+                    "Optional feature not implemented: SQL type {} has no default C type",
+                    column.type_code
+                ))
+            })?;
+        sql_type.default_c_type()
     } else {
-        normalize_output_c_type(target_type)
+        requested.normalized()
     };
 
-    if is_character_c_type(target) {
-        return convert_character(value, column, target, buffer_length);
+    if target.is_character() {
+        return convert_character(value, column, target as i16, buffer_length);
     }
 
     match target {
-        SQL_C_BINARY => convert_binary(value, column, buffer_length),
-        SQL_C_NUMERIC => numeric::to_numeric_struct(value),
-        SQL_C_GUID => convert_guid(value, column),
-        _ if interval::interval_type(target).is_some() => match value {
+        CType::Binary => convert_binary(value, column, buffer_length),
+        CType::Numeric => numeric::to_numeric_struct(value),
+        CType::Guid => convert_guid(value, column),
+        _ if interval::interval_type(target as i16).is_some() => match value {
             SqlValue::Integer(_) | SqlValue::Decimal { .. }
-                if interval::is_single_field_target(target) =>
+                if interval::is_single_field_target(target as i16) =>
             {
                 Err(ConvertError::unsupported(
                     "Optional feature not implemented: exact numeric to a single-field interval C type is not supported",
                 ))
             }
-            _ => convert_interval(value, target),
+            _ => convert_interval(value, target as i16),
         },
-        _ => {
-            // Every remaining known target is fixed-size; `c_type_size` is the
-            // guard that this assumption still holds as targets are added.
-            debug_assert!(c_type_size(target).is_some());
-            convert_fixed(value, target)
-        }
+        _ => convert_fixed(value, target as i16),
     }
-}
-
-/// The appendix's default C type for a concise SQL type, or `None` when the
-/// type has no default.
-fn default_c_type(type_code: i32) -> Option<i16> {
-    let type_code = i16::try_from(type_code).ok()?;
-    Some(match type_code {
-        SQL_CHAR | SQL_VARCHAR | SQL_LONGVARCHAR | SQL_NUMERIC | SQL_DECIMAL => SQL_C_CHAR,
-        SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR => SQL_C_WCHAR,
-        SQL_INTEGER => SQL_C_SLONG,
-        SQL_SMALLINT => SQL_C_SSHORT,
-        SQL_TINYINT => SQL_C_STINYINT,
-        SQL_BIGINT => SQL_C_SBIGINT,
-        SQL_REAL => SQL_C_FLOAT,
-        SQL_FLOAT | SQL_DOUBLE => SQL_C_DOUBLE,
-        SQL_BIT => SQL_C_BIT,
-        SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY => SQL_C_BINARY,
-        SQL_TYPE_DATE | SQL_DATE => SQL_C_TYPE_DATE,
-        SQL_TYPE_TIME | SQL_TIME => SQL_C_TYPE_TIME,
-        SQL_TYPE_TIMESTAMP | SQL_TIMESTAMP => SQL_C_TYPE_TIMESTAMP,
-        SQL_GUID => SQL_C_GUID,
-        SQL_INTERVAL_YEAR => SQL_C_INTERVAL_YEAR,
-        SQL_INTERVAL_MONTH => SQL_C_INTERVAL_MONTH,
-        SQL_INTERVAL_DAY => SQL_C_INTERVAL_DAY,
-        SQL_INTERVAL_HOUR => SQL_C_INTERVAL_HOUR,
-        SQL_INTERVAL_MINUTE => SQL_C_INTERVAL_MINUTE,
-        SQL_INTERVAL_SECOND => SQL_C_INTERVAL_SECOND,
-        SQL_INTERVAL_YEAR_TO_MONTH => SQL_C_INTERVAL_YEAR_TO_MONTH,
-        SQL_INTERVAL_DAY_TO_HOUR => SQL_C_INTERVAL_DAY_TO_HOUR,
-        SQL_INTERVAL_DAY_TO_MINUTE => SQL_C_INTERVAL_DAY_TO_MINUTE,
-        SQL_INTERVAL_DAY_TO_SECOND => SQL_C_INTERVAL_DAY_TO_SECOND,
-        SQL_INTERVAL_HOUR_TO_MINUTE => SQL_C_INTERVAL_HOUR_TO_MINUTE,
-        SQL_INTERVAL_HOUR_TO_SECOND => SQL_C_INTERVAL_HOUR_TO_SECOND,
-        SQL_INTERVAL_MINUTE_TO_SECOND => SQL_C_INTERVAL_MINUTE_TO_SECOND,
-        _ => return None,
-    })
 }
 
 /// `SQL_C_BINARY`: the driver's canonical little-endian image of the source.
@@ -510,13 +459,14 @@ mod tests {
     use super::*;
     use crate::odbc::convert::SqlValue;
     use crate::odbc::convert::types::{
-        SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DATE, SQL_C_DEFAULT, SQL_C_DOUBLE,
-        SQL_C_FLOAT, SQL_C_GUID, SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_YEAR, SQL_C_LONG,
-        SQL_C_NUMERIC, SQL_C_SHORT, SQL_C_SLONG, SQL_C_STINYINT, SQL_C_TIME, SQL_C_TIMESTAMP,
-        SQL_C_TINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
-        SQL_DOUBLE, SQL_INTEGER, SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_MINUTE_TO_SECOND,
-        SQL_INTERVAL_YEAR, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARCHAR,
-        c_type_size, is_known_c_type,
+        SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DATE, SQL_C_DEFAULT,
+        SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID, SQL_C_INTERVAL_DAY_TO_HOUR,
+        SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_MONTH, SQL_C_INTERVAL_YEAR, SQL_C_LONG,
+        SQL_C_NUMERIC, SQL_C_SHORT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TIME,
+        SQL_C_TIMESTAMP, SQL_C_TINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP,
+        SQL_C_WCHAR, SQL_DECIMAL, SQL_DOUBLE, SQL_INTEGER, SQL_INTERVAL_DAY_TO_HOUR,
+        SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_YEAR, SQL_TYPE_DATE, SQL_TYPE_TIME,
+        SQL_TYPE_TIMESTAMP, SQL_VARCHAR,
     };
 
     fn column(type_code: i16, decimal_digits: i32) -> Column {
@@ -1674,14 +1624,18 @@ mod tests {
             let conversion = convert(&value, &column(sql_type, 0), target, 0).unwrap();
             assert_eq!(conversion.warning, None);
             assert_eq!(fixed(&conversion).len(), size, "target {target}");
-            assert_eq!(c_type_size(target), Some(size), "target {target}");
+            assert_eq!(
+                CType::try_from(target).unwrap().size(),
+                Some(size),
+                "target {target}"
+            );
         }
     }
 
     #[test]
     fn twodigit_identifiers_stay_known_and_outside_id_is_hy003() {
         for c_type in [SQL_C_DATE, SQL_C_TIME, SQL_C_TIMESTAMP] {
-            assert!(is_known_c_type(c_type), "C type {c_type}");
+            assert!(CType::try_from(c_type).is_ok(), "C type {c_type}");
         }
         assert_eq!(
             convert(&SqlValue::Integer(1), &column(SQL_INTEGER, 0), 94, 64)
@@ -1703,7 +1657,10 @@ mod tests {
             let typed = convert(&SqlValue::Integer(1), &col, three, 64).unwrap();
             assert_eq!(aliased, typed, "C type {two}");
             assert_eq!(aliased.warning, None);
-            assert_eq!(fixed(&aliased).len(), c_type_size(three).unwrap());
+            assert_eq!(
+                fixed(&aliased).len(),
+                CType::try_from(three).unwrap().size().unwrap()
+            );
         }
     }
 }
