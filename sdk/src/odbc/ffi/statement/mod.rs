@@ -1472,6 +1472,50 @@ mod tests {
         );
         assert_eq!(first_sql_state(stmt_id), "HY010");
 
+        // A first call that fails orientation validation still marks its
+        // family: SQLExtendedFetch with a non-NEXT orientation on a
+        // forward-only cursor is HY106, and SQLFetch is then HY010.
+        statement.close_cursor();
+        assert_eq!(
+            install_result(&statement, result(), page(), 0, CursorType::ForwardOnly),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                SQLExtendedFetch(
+                    handles::to_handle(stmt_id.get()),
+                    SQL_FETCH_PRIOR as SQLUSMALLINT,
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_ERROR
+        );
+        assert_eq!(first_sql_state(stmt_id), "HY106");
+        // SAFETY: the statement token is live and connected.
+        assert_eq!(
+            unsafe { SQLFetch(handles::to_handle(stmt_id.get())) },
+            SQL_ERROR
+        );
+        assert_eq!(first_sql_state(stmt_id), "HY010");
+
+        // The reverse: SQLFetchScroll with an invalid orientation is HY106,
+        // and SQLExtendedFetch is then HY010.
+        statement.close_cursor();
+        assert_eq!(
+            install_result(&statement, result(), page(), 0, CursorType::ForwardOnly),
+            SQL_SUCCESS
+        );
+        // SAFETY: the statement token is live and connected.
+        assert_eq!(
+            unsafe { SQLFetchScroll(handles::to_handle(stmt_id.get()), SQL_FETCH_PRIOR, 0,) },
+            SQL_ERROR
+        );
+        assert_eq!(first_sql_state(stmt_id), "HY106");
+        assert_eq!(extended_fetch(), SQL_ERROR);
+        assert_eq!(first_sql_state(stmt_id), "HY010");
+
         free_connected_statement(env, dbc, stmt_id);
     }
 
