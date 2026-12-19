@@ -29,6 +29,7 @@ use crate::odbc::handles::Channel;
 use crate::platform;
 use crate::secret::Secret;
 use crate::sidecar::Sidecar;
+use crate::sync::{CondvarExt, MutexExt};
 use crate::transport::{GrpcClientPlan, LaunchPin, LaunchPlan};
 
 /// The process-wide launcher key: the driver key only. Each host process has
@@ -278,9 +279,7 @@ impl Entry {
     }
 
     fn lock(&self) -> MutexGuard<'_, EntryState> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state.lock_recover()
     }
 
     /// The readiness deadline this entry's spawned children use.
@@ -289,9 +288,7 @@ impl Entry {
     }
 
     fn wait<'a>(&self, state: MutexGuard<'a, EntryState>) -> MutexGuard<'a, EntryState> {
-        self.changed
-            .wait(state)
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.changed.wait_recover(state)
     }
 
     fn wait_timeout<'a>(
@@ -299,10 +296,7 @@ impl Entry {
         state: MutexGuard<'a, EntryState>,
         timeout: Duration,
     ) -> MutexGuard<'a, EntryState> {
-        self.changed
-            .wait_timeout(state, timeout)
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .0
+        self.changed.wait_timeout_recover(state, timeout).0
     }
 
     fn start_idle_thread(self: &Arc<Self>) {
@@ -311,7 +305,9 @@ impl Entry {
         }
         // The idle thread is process-lifetime, so the module must stay mapped.
         if let Err(error) = crate::platform::pin_module(crate::platform::PinSite::Launcher) {
-            eprintln!("flex-odbc: could not pin the host module: {error}");
+            crate::trace::warn(format_args!(
+                "flex-odbc: could not pin the host module: {error}"
+            ));
             return;
         }
         let weak = Arc::downgrade(self);
@@ -321,7 +317,9 @@ impl Entry {
         {
             Ok(handle) => *lock(&self.idle_thread) = Some(handle),
             Err(error) => {
-                eprintln!("flex-odbc: could not start the launch idle timer: {error}");
+                crate::trace::warn(format_args!(
+                    "flex-odbc: could not start the launch idle timer: {error}"
+                ));
             }
         }
     }
@@ -370,9 +368,7 @@ fn registry() -> &'static Mutex<HashMap<LaunchKey, Arc<Entry>>> {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex.lock_recover()
 }
 
 fn lookup(key: &LaunchKey) -> Option<Arc<Entry>> {
@@ -689,10 +685,10 @@ fn spawn(spec: &LaunchSpec, port: u16) -> Result<(Child, Arc<LaunchMaterial>), S
     let framed = material.frame();
     let (mut child, mut stdin) =
         platform::spawn_child(&spec.executable, Some(&args)).map_err(|error| {
-            eprintln!(
+            crate::trace::warn(format_args!(
                 "flex-odbc: could not start the launched sidecar {}: {error}",
                 spec.executable.display()
-            );
+            ));
             SidecarError::Config(ConfigError::InvalidLaunchPath {
                 value: spec.executable.display().to_string(),
                 reason: "the sidecar process could not be started",
@@ -709,7 +705,9 @@ fn spawn(spec: &LaunchSpec, port: u16) -> Result<(Child, Arc<LaunchMaterial>), S
     material.discard_key();
 
     if let Err(error) = platform::keep_child_on_host_exit(&child) {
-        eprintln!("flex-odbc: could not keep the launched sidecar in the host job: {error}");
+        crate::trace::warn(format_args!(
+            "flex-odbc: could not keep the launched sidecar in the host job: {error}"
+        ));
     }
     Ok((child, Arc::new(material)))
 }

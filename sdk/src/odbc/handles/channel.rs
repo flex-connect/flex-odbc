@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use crate::error::IpcError;
 use crate::launcher::{self, LaunchKey};
 use crate::sidecar::Sidecar;
+use crate::sync::CondvarExt;
 use crate::transport::GrpcClientPlan;
 
 use super::lock;
@@ -204,10 +205,7 @@ impl Channel {
                 // A process idle stop reserved this idle channel; wait for it
                 // to take the channel (IdleClosed, then reopen) or release it
                 // (another channel was busy).
-                data = self
-                    .changed
-                    .wait(data)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                data = self.changed.wait_recover(data);
                 continue;
             }
             if let ChannelState::Open(sidecar) = &data.state {
@@ -217,10 +215,7 @@ impl Channel {
             }
             if matches!(&data.state, ChannelState::IdleClosed) {
                 if data.reopening {
-                    data = self
-                        .changed
-                        .wait(data)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    data = self.changed.wait_recover(data);
                     continue;
                 }
                 let Some(plan) = data.plan.clone() else {
@@ -283,16 +278,10 @@ impl Channel {
         deadline: Option<Instant>,
     ) -> Result<MutexGuard<'a, ChannelData>, IpcError> {
         let Some(deadline) = deadline else {
-            return Ok(self
-                .changed
-                .wait(data)
-                .unwrap_or_else(|poisoned| poisoned.into_inner()));
+            return Ok(self.changed.wait_recover(data));
         };
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let (data, timeout) = self
-            .changed
-            .wait_timeout(data, remaining)
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (data, timeout) = self.changed.wait_timeout_recover(data, remaining);
         if timeout.timed_out() {
             return Err(IpcError::Timeout {
                 deadline_ms: u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
@@ -510,7 +499,9 @@ impl Channel {
             .spawn(move || idle_loop(&weak))
         {
             Ok(spawned) => *handle = Some(spawned),
-            Err(error) => eprintln!("flex-odbc: could not start the idle timer: {error}"),
+            Err(error) => crate::trace::warn(format_args!(
+                "flex-odbc: could not start the idle timer: {error}"
+            )),
         }
     }
 }
@@ -551,21 +542,13 @@ fn idle_loop(channel: &Weak<Channel>) {
         );
         let Some(deadline) = deadline else {
             // Wait for a request, a disconnect, a reopen, or stop.
-            data = channel
-                .changed
-                .wait(data)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            data = channel.changed.wait_recover(data);
             continue;
         };
         let now = Instant::now();
         if now < deadline {
             let wait = deadline - now;
-            drop(
-                channel
-                    .changed
-                    .wait_timeout(data, wait)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
-            );
+            drop(channel.changed.wait_timeout_recover(data, wait));
             continue;
         }
         // Eligible and elapsed: take the channel under the same lock that

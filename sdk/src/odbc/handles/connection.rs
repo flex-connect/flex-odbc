@@ -11,6 +11,7 @@ use crate::oauth::cache::{CacheKey, TokenCache};
 use crate::odbc::auth::RefreshContext;
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::{SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT};
+use crate::sync::MutexExt;
 
 use super::ids::{EnvId, WireConnId};
 
@@ -195,28 +196,18 @@ impl Connection {
 
     /// Remember the cache partition of the token acquired for this connect.
     pub(crate) fn remember_oauth2_cache_key(&self, key: CacheKey) {
-        *self
-            .oauth2_cache_key
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(key);
+        *self.oauth2_cache_key.lock_recover() = Some(key);
     }
 
     /// Forget any remembered cache partition (a pre-acquired token has none).
     pub(crate) fn clear_oauth2_cache_key(&self) {
-        *self
-            .oauth2_cache_key
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *self.oauth2_cache_key.lock_recover() = None;
     }
 
     /// Evict this connection's cached OAuth2 token after the data source
     /// rejected it, so the next connect acquires a fresh one.
     pub(crate) fn evict_oauth2_token(&self) {
-        let key = self
-            .oauth2_cache_key
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let key = self.oauth2_cache_key.lock_recover().take();
         if let Some(key) = key {
             TokenCache::global().evict(&key);
         }
@@ -224,27 +215,18 @@ impl Connection {
 
     /// Remember the OAuth2 refresh state a successful connect established.
     pub(crate) fn remember_refresh_context(&self, context: Arc<RefreshContext>) {
-        *self
-            .refresh
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(context);
+        *self.refresh.lock_recover() = Some(context);
     }
 
     /// Forget the OAuth2 refresh state (a disconnect or a new connect start).
     pub(crate) fn clear_refresh_context(&self) {
-        *self
-            .refresh
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *self.refresh.lock_recover() = None;
     }
 
     /// The OAuth2 refresh state for this connection, if it connected with
     /// OAuth2 and has not disconnected.
     pub(crate) fn refresh_context(&self) -> Option<Arc<RefreshContext>> {
-        self.refresh
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.refresh.lock_recover().clone()
     }
 
     /// `SQLEndTran` for a connection scope.
@@ -274,10 +256,7 @@ impl Connection {
     /// The cached `(SQL_DBMS_NAME, SQL_DBMS_VER)` pair, if both have been
     /// recorded on this connection.
     pub fn cached_dbms(&self) -> Option<(String, String)> {
-        let cache = self
-            .dbms_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cache = self.dbms_cache.lock_recover();
         match (&cache.name, &cache.version) {
             (Some(name), Some(version)) => Some((name.clone(), version.clone())),
             _ => None,
@@ -286,54 +265,34 @@ impl Connection {
 
     /// Record a successful `SQL_DBMS_NAME`/`SQL_DBMS_VER` reply.
     pub fn cache_dbms(&self, name: &str, ver: &str) {
-        let mut cache = self
-            .dbms_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut cache = self.dbms_cache.lock_recover();
         cache.name = Some(name.to_owned());
         cache.version = Some(ver.to_owned());
     }
 
     /// The cached `SQL_DBMS_NAME`, if a successful reply has recorded it.
     pub(crate) fn cached_dbms_name(&self) -> Option<String> {
-        self.dbms_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .name
-            .clone()
+        self.dbms_cache.lock_recover().name.clone()
     }
 
     /// The cached `SQL_DBMS_VER`, if a successful reply has recorded it.
     pub(crate) fn cached_dbms_version(&self) -> Option<String> {
-        self.dbms_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .version
-            .clone()
+        self.dbms_cache.lock_recover().version.clone()
     }
 
     /// Record a successful `SQL_DBMS_NAME` reply.
     pub(crate) fn cache_dbms_name(&self, name: &str) {
-        self.dbms_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .name = Some(name.to_owned());
+        self.dbms_cache.lock_recover().name = Some(name.to_owned());
     }
 
     /// Record a successful `SQL_DBMS_VER` reply.
     pub(crate) fn cache_dbms_version(&self, version: &str) {
-        self.dbms_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .version = Some(version.to_owned());
+        self.dbms_cache.lock_recover().version = Some(version.to_owned());
     }
 
     /// Drop the cached DBMS name/version (disconnect and teardown).
     pub fn clear_dbms_cache(&self) {
-        *self
-            .dbms_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = DbmsCache::default();
+        *self.dbms_cache.lock_recover() = DbmsCache::default();
     }
 }
 

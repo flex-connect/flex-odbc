@@ -40,6 +40,7 @@ use flex_odbc_proto::{Diagnostic, Response, request, response};
 use crate::error::IpcError;
 use crate::ipc::PROTOCOL_VERSION;
 use crate::sidecar::SidecarCapabilities;
+use crate::sync::{CondvarExt, MutexExt};
 
 type Waiter = Sender<Result<Response, IpcError>>;
 
@@ -316,10 +317,7 @@ impl Slot {
             if self.claim(&mut state, ticket) {
                 return SlotGuard { slot: self };
             }
-            state = self
-                .available
-                .wait(state)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = self.available.wait_recover(state);
         }
     }
 
@@ -343,10 +341,7 @@ impl Slot {
             if remaining.is_zero() {
                 return Err(self.abandon(&mut state, ticket, budget));
             }
-            let (next, timed_out) = self
-                .available
-                .wait_timeout(state, remaining)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (next, timed_out) = self.available.wait_timeout_recover(state, remaining);
             state = next;
             if timed_out.timed_out() {
                 if self.claim(&mut state, ticket) {
@@ -846,9 +841,7 @@ pub(crate) fn malformed_cancel() -> CancelOutcome {
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex.lock_recover()
 }
 
 #[cfg(test)]

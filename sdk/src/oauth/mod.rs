@@ -72,9 +72,7 @@ impl ConnectCancel {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ConnectState> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state.lock_recover()
     }
 
     /// Enter the connect window. Returns `false` when a connect is already in
@@ -137,10 +135,7 @@ impl ConnectCancel {
         if state.cancelled {
             return true;
         }
-        let (state, _) = self
-            .wake
-            .wait_timeout(state, duration)
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (state, _) = self.wake.wait_timeout_recover(state, duration);
         state.cancelled
     }
 }
@@ -162,3 +157,4 @@ pub(crate) trait InteractiveConsent {
 }
 
 use crate::odbc::auth::AuthError;
+use crate::sync::{CondvarExt, MutexExt};

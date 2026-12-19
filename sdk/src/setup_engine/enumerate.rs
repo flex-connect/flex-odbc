@@ -81,6 +81,7 @@ mod tests {
     use crate::ipc::grpc::test_support::{TestServer, WAIT};
     use crate::ipc::trust_roots::TrustRootsGuard;
     use crate::odbc::enumerate::{enumerate, enumerate_resolved};
+    use crate::sync::MutexExt;
     use crate::test_certs::TlsIdentity;
 
     /// What the scripted sidecar answers to `enumerate`.
@@ -135,7 +136,7 @@ mod tests {
             let request = request.into_inner();
             let request_id = request.request_id;
             let (body, hang) = {
-                let mut state = self.state.lock().expect("state");
+                let mut state = self.state.lock_recover();
                 match request.body {
                     Some(request::Body::Hello(hello)) => {
                         state.frames.push("hello");
@@ -289,7 +290,7 @@ mod tests {
         }
 
         fn frames(&self) -> Vec<&'static str> {
-            self.state.lock().expect("state").frames.clone()
+            self.state.lock_recover().frames.clone()
         }
 
         fn count(&self, frame: &str) -> usize {
@@ -300,15 +301,15 @@ mod tests {
         }
 
         fn hello_enumeration(&self) -> Vec<bool> {
-            self.state.lock().expect("state").hello_enumeration.clone()
+            self.state.lock_recover().hello_enumeration.clone()
         }
 
         fn enumerations(&self) -> Vec<(u64, i32, u32)> {
-            self.state.lock().expect("state").enumerations.clone()
+            self.state.lock_recover().enumerations.clone()
         }
 
         fn connection_strings(&self) -> Vec<String> {
-            self.state.lock().expect("state").connection_strings.clone()
+            self.state.lock_recover().connection_strings.clone()
         }
     }
 

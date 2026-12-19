@@ -586,6 +586,7 @@ pub(crate) mod device_prompt {
     use windows_sys::core::BOOL;
 
     use crate::error::PlatformError;
+    use crate::sync::MutexExt;
 
     /// One prompt thread and the handle `dismiss` uses to end it.
     struct Prompt {
@@ -624,10 +625,7 @@ pub(crate) mod device_prompt {
             body: impl FnOnce(std::sync::mpsc::Receiver<()>) + Send + 'static,
         ) -> Self {
             let presenter = Self::default();
-            *presenter
-                .body
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(body));
+            *presenter.body.lock_recover() = Some(Box::new(body));
             presenter
         }
 
@@ -640,21 +638,13 @@ pub(crate) mod device_prompt {
         pub(crate) fn present(&self, text: &str, caption: &str) -> Result<(), PlatformError> {
             crate::platform::pin_module(crate::platform::PinSite::Presenter)?;
             #[cfg(test)]
-            if let Some(body) = self
-                .body
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take()
-            {
+            if let Some(body) = self.body.lock_recover().take() {
                 let (release, released) = std::sync::mpsc::channel();
                 let handle = thread::Builder::new()
                     .name("flex-odbc-device-code".to_owned())
                     .spawn(move || body(released))
                     .map_err(|error| PlatformError::DevicePrompt(error.to_string()))?;
-                *self
-                    .thread
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Prompt {
+                *self.thread.lock_recover() = Some(Prompt {
                     thread_id: None,
                     release: Some(release),
                     handle,
@@ -681,10 +671,7 @@ pub(crate) mod device_prompt {
                     );
                 })
                 .map_err(|error| PlatformError::DevicePrompt(error.to_string()))?;
-            *self
-                .thread
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Prompt {
+            *self.thread.lock_recover() = Some(Prompt {
                 thread_id: Some(thread_id),
                 release: None,
                 handle,
@@ -703,11 +690,7 @@ pub(crate) mod device_prompt {
             if let Some(probe) = self.dismiss_probe.as_ref() {
                 probe.store(true, Ordering::SeqCst);
             }
-            let taken = self
-                .thread
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
+            let taken = self.thread.lock_recover().take();
             let Some(prompt) = taken else {
                 return;
             };

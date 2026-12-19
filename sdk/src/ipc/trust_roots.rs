@@ -16,6 +16,8 @@ use std::sync::{Mutex, MutexGuard};
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 
+use crate::sync::MutexExt;
+
 /// Upper bound on an injected bundle. The seam is a test aid, not a path for
 /// large input; a value above this (including a wildly wrong C length) is
 /// rejected before it is read.
@@ -55,9 +57,7 @@ static ROOTS: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 fn roots() -> MutexGuard<'static, Option<Vec<u8>>> {
     // A test that panics while holding the lock must not poison the seam for
     // the rest of the serialized tier.
-    ROOTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    ROOTS.lock_recover()
 }
 
 /// Install a PEM root bundle as the process-wide trust source.
@@ -151,9 +151,7 @@ mod tests {
     static SERIAL: Mutex<()> = Mutex::new(());
 
     fn serial() -> MutexGuard<'static, ()> {
-        SERIAL
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        SERIAL.lock_recover()
     }
 
     fn certificate_pem() -> Vec<u8> {

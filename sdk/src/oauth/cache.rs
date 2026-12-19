@@ -25,6 +25,7 @@ use crate::oauth::protected_store::{self, ProtectedTokenStore};
 use crate::oauth::token::AccessToken;
 use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
+use crate::sync::MutexExt;
 
 /// The 60-second reuse margin.
 const REUSE_MARGIN_SECONDS: u64 = 60;
@@ -231,9 +232,7 @@ impl TokenCache {
         }
 
         let flight = self.flight(key);
-        let _guard = flight
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = flight.lock_recover();
         if let Some(entry) = self.reusable(key, now) {
             return Ok(entry);
         }
@@ -303,9 +302,7 @@ impl TokenCache {
         F: FnOnce(&str) -> Result<AccessToken, AuthError>,
     {
         let flight = self.flight(key);
-        let _guard = flight
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = flight.lock_recover();
 
         if let Some(entry) = self.reusable(key, now)
             && entry.access_token.expose() != rejected
@@ -352,10 +349,7 @@ impl TokenCache {
     /// Clear the in-memory tier (a conformance-test seam).
     #[cfg(any(test, feature = "test-seams"))]
     pub(crate) fn clear(&self) {
-        self.entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
+        self.entries.lock_recover().clear();
     }
 
     /// Load a persisted entry on an in-memory miss and enter it into the
@@ -387,10 +381,7 @@ impl TokenCache {
     }
 
     fn reusable(&self, key: &CacheKey, now: u64) -> Option<CacheEntry> {
-        let entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entries = self.entries.lock_recover();
         let entry = entries.get(key)?;
         if entry.expires_at == 0 {
             return None;
@@ -403,11 +394,7 @@ impl TokenCache {
     }
 
     fn peek(&self, key: &CacheKey) -> Option<CacheEntry> {
-        self.entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(key)
-            .cloned()
+        self.entries.lock_recover().get(key).cloned()
     }
 
     /// Insert or replace an entry, then keep the map at the persistent store's
@@ -415,10 +402,7 @@ impl TokenCache {
     /// inserted. An unknown or expired expiry is therefore evicted first, and a
     /// removed entry drops normally so its secrets zeroize.
     pub(crate) fn insert(&self, key: CacheKey, entry: CacheEntry) {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut entries = self.entries.lock_recover();
         entries.insert(key, entry);
         if entries.len() > protected_store::MAX_ENTRIES {
             let victim = entries
@@ -433,20 +417,14 @@ impl TokenCache {
     }
 
     pub(crate) fn evict(&self, key: &CacheKey) {
-        self.entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(key);
+        self.entries.lock_recover().remove(key);
     }
 
     /// The flight for `key`, after dropping every idle flight. A flight is idle
     /// when only the map holds it, so a holder or waiter is never pruned and
     /// the map is bounded by the number of concurrent flights.
     fn flight(&self, key: &CacheKey) -> Arc<Mutex<()>> {
-        let mut flights = self
-            .flights
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut flights = self.flights.lock_recover();
         flights.retain(|_, flight| Arc::strong_count(flight) > 1);
         flights
             .entry(*key)
@@ -1674,7 +1652,7 @@ mod tests {
             cache.insert(key, CacheEntry::test(1_000_000, None));
         }
         assert_eq!(
-            cache.entries.lock().unwrap().len(),
+            cache.entries.lock_recover().len(),
             protected_store::MAX_ENTRIES
         );
     }
@@ -1718,7 +1696,7 @@ mod tests {
             "the expired entry is evicted first"
         );
         assert_eq!(
-            cache.entries.lock().unwrap().len(),
+            cache.entries.lock_recover().len(),
             protected_store::MAX_ENTRIES
         );
     }
@@ -1739,7 +1717,7 @@ mod tests {
             drop(flight);
         }
         assert!(
-            cache.flights.lock().unwrap().len() <= protected_store::MAX_ENTRIES,
+            cache.flights.lock_recover().len() <= protected_store::MAX_ENTRIES,
             "idle flights are pruned to the cap"
         );
     }
@@ -1769,7 +1747,7 @@ mod tests {
             drop(flight);
         }
         assert!(
-            cache.flights.lock().unwrap().len() <= protected_store::MAX_ENTRIES,
+            cache.flights.lock_recover().len() <= protected_store::MAX_ENTRIES,
             "idle flights are pruned to the cap"
         );
         assert!(

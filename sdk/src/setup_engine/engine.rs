@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "test-seams"))]
 use std::sync::Mutex;
 
+#[cfg(any(test, feature = "test-seams"))]
+use crate::sync::MutexExt;
+
 use thiserror::Error;
 
 use crate::config;
@@ -218,18 +221,13 @@ static SCRIPTED_DIALOG: Mutex<Option<ScriptedDialog>> = Mutex::new(None);
 /// Install the scripted dialog for the next connect prompt.
 #[cfg(any(test, feature = "test-seams"))]
 pub fn install_scripted_dialog(dialog: ScriptedDialog) {
-    *SCRIPTED_DIALOG
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(dialog);
+    *SCRIPTED_DIALOG.lock_recover() = Some(dialog);
 }
 
 /// Remove and return the installed scripted dialog, if any.
 #[cfg(any(test, feature = "test-seams"))]
 pub fn take_scripted_dialog() -> Option<ScriptedDialog> {
-    SCRIPTED_DIALOG
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
+    SCRIPTED_DIALOG.lock_recover().take()
 }
 
 /// The host-owned operation a confirmation guards.

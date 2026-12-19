@@ -11,6 +11,7 @@ use crate::odbc::{
     SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
     SQL_INVALID_HANDLE, SQL_SUCCESS, SQLHANDLE, SQLRETURN,
 };
+use crate::sync::RwLockExt;
 
 use super::connection::Connection;
 use super::env::Environment;
@@ -70,15 +71,13 @@ static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(1);
 fn registry_read() -> RwLockReadGuard<'static, Registry> {
     REGISTRY
         .get_or_init(|| RwLock::new(Registry::default()))
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .read_recover()
 }
 
 fn registry_write() -> RwLockWriteGuard<'static, Registry> {
     REGISTRY
         .get_or_init(|| RwLock::new(Registry::default()))
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .write_recover()
 }
 
 fn register_with(build: impl FnOnce(usize) -> HandleObject) -> usize {

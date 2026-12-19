@@ -276,7 +276,9 @@ impl SetupProvider {
 
         // Best-effort: the host may already be in a job that refuses nesting.
         if let Err(error) = platform::keep_child_on_host_exit(&child) {
-            eprintln!("flex-odbc: could not bind the setup provider to the host job: {error}");
+            crate::trace::warn(format_args!(
+                "flex-odbc: could not bind the setup provider to the host job: {error}"
+            ));
         }
         // A per-invocation job supervises this call's provider tree, so a helper
         // that inherited stdout dies with the provider instead of keeping the
@@ -287,12 +289,16 @@ impl SetupProvider {
             Ok(job) => match job.assign(&child) {
                 Ok(()) => Some(job),
                 Err(error) => {
-                    eprintln!("flex-odbc: could not assign the setup provider to its job: {error}");
+                    crate::trace::warn(format_args!(
+                        "flex-odbc: could not assign the setup provider to its job: {error}"
+                    ));
                     None
                 }
             },
             Err(error) => {
-                eprintln!("flex-odbc: could not create the setup provider job: {error}");
+                crate::trace::warn(format_args!(
+                    "flex-odbc: could not create the setup provider job: {error}"
+                ));
                 None
             }
         };

@@ -2890,6 +2890,7 @@ mod win32 {
         };
         use super::*;
         use crate::setup_engine::engine::Mode;
+        use crate::sync::MutexExt;
 
         thread_local! {
             static RECORDED_DESTROY_USER_DATA: Cell<isize> = const { Cell::new(0) };
@@ -3294,13 +3295,13 @@ mod win32 {
                 unsafe {
                     SendMessageW(hwnd, WM_SIZE, 0, 0);
                 }
-                shown_clone.lock().unwrap().push(text.to_owned());
+                shown_clone.lock_recover().push(text.to_owned());
             });
             // SAFETY: hwnd is live and the hook returns without blocking.
             unsafe {
                 submit(hwnd, &state);
             }
-            let messages = shown.lock().unwrap().clone();
+            let messages = shown.lock_recover().clone();
             assert_eq!(messages.len(), 1);
             assert!(
                 messages[0].contains("Server is required"),

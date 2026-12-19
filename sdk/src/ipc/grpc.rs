@@ -39,6 +39,7 @@ use crate::error::{ConfigError, IpcError, ProtocolError, SidecarError, bound_dia
 use crate::ipc::{
     PROTOCOL_VERSION, SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport,
 };
+use crate::sync::MutexExt;
 use crate::transport::{GrpcClientPlan, LaunchPin};
 
 /// The maximum encoded message size accepted in either direction: 64 MiB.
@@ -766,9 +767,7 @@ fn is_fatal(error: &IpcError) -> bool {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex.lock_recover()
 }
 
 /// An in-process loopback tonic server shared by the transport, sidecar, and
@@ -1431,7 +1430,7 @@ mod tests {
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or_default()
                 .to_owned();
-            self.seen.lock().expect("auth log").push(value);
+            self.seen.lock_recover().push(value);
 
             let request = request.into_inner();
             match request.body {
@@ -1523,7 +1522,7 @@ mod tests {
             assert_eq!(outcome, CancelOutcome::Accepted);
 
             let deadline = Instant::now() + WAIT;
-            while seen.lock().expect("auth log").len() < 3 && Instant::now() < deadline {
+            while seen.lock_recover().len() < 3 && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
             session.shutdown();
@@ -1534,7 +1533,7 @@ mod tests {
             "the shutdown ends the blocked data request"
         );
 
-        let seen = seen.lock().expect("auth log").clone();
+        let seen = seen.lock_recover().clone();
         assert_eq!(seen.len(), 3, "hello, data, and cancel calls");
         for value in seen {
             assert_eq!(value, "Bearer test-token");

@@ -13,7 +13,7 @@ use crate::odbc::error::OdbcError;
 use crate::odbc::handles::{self, HandleObject};
 use crate::odbc::*;
 
-use super::strings::{write_output_string, write_wide_output_string_bytes};
+use super::catalog::OdbcText;
 
 /// Panic firewall for the FFI boundary.
 pub(super) fn guard(body: impl FnOnce() -> SQLRETURN) -> SQLRETURN {
@@ -167,14 +167,13 @@ pub(super) fn resolve_env(
 /// `value_pointer` must be null or writable for the width the attribute's
 /// documented type selects (`BufferLength` bytes for a character attribute),
 /// and `string_length_pointer` must be null or writable.
-pub(super) unsafe fn write_attribute_output(
+pub(super) unsafe fn write_attribute_output<E: OdbcText>(
     diags: &DiagSink,
     attribute: SQLINTEGER,
     value: AttributeValue,
     value_pointer: SQLPOINTER,
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
-    wide: bool,
 ) -> SQLRETURN {
     match value {
         AttributeValue::Integer(value) => {
@@ -205,47 +204,21 @@ pub(super) unsafe fn write_attribute_output(
             SQL_SUCCESS
         }
         AttributeValue::Text(text) => {
-            if wide {
-                // A UTF-16LE buffer holds whole units, so the reference
-                // requires an even byte length. Validate it before the
-                // null-output check, as the ANSI branch does.
-                if buffer_length < 0 || buffer_length % 2 != 0 {
-                    diags.invalid_length();
-                    return SQL_ERROR;
-                }
-                // Clamp to an even `SQLSMALLINT`, leaving a whole unit for the
-                // NUL terminator.
-                let buffer_length =
-                    buffer_length.min(SQLSMALLINT::MAX as SQLINTEGER - 1) as SQLSMALLINT;
-                let mut length: SQLSMALLINT = 0;
-                // SAFETY: forwarded from the caller.
-                let return_code = unsafe {
-                    write_wide_output_string_bytes(
-                        value_pointer.cast(),
-                        buffer_length,
-                        &text,
-                        &mut length,
-                    )
-                };
-                if !string_length_pointer.is_null() {
-                    // SAFETY: checked non-null above.
-                    unsafe { *string_length_pointer = SQLINTEGER::from(length) };
-                }
-                if return_code == SQL_SUCCESS_WITH_INFO {
-                    diags.truncated();
-                }
-                return return_code;
-            }
-            if buffer_length < 0 {
+            let mut length: SQLSMALLINT = 0;
+            // SAFETY: the caller guarantees `value_pointer` is writable for
+            // `buffer_length` bytes (or null) and `length` is writable.
+            let return_code = unsafe {
+                E::write(
+                    value_pointer.cast::<E::Unit>(),
+                    buffer_length,
+                    &text,
+                    &mut length,
+                )
+            };
+            if return_code == SQL_ERROR {
                 diags.invalid_length();
                 return SQL_ERROR;
             }
-            let buffer_length = buffer_length.min(SQLSMALLINT::MAX as SQLINTEGER) as SQLSMALLINT;
-            let mut length: SQLSMALLINT = 0;
-            // SAFETY: forwarded from the caller.
-            let return_code = unsafe {
-                write_output_string(value_pointer.cast(), buffer_length, &text, &mut length)
-            };
             if !string_length_pointer.is_null() {
                 // SAFETY: checked non-null above.
                 unsafe { *string_length_pointer = SQLINTEGER::from(length) };

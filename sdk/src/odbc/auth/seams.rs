@@ -17,6 +17,7 @@ use crate::oauth::discovery::ScriptedDiscoveryClock;
 #[cfg(any(test, feature = "test-seams"))]
 use crate::oauth::http::ScriptedTransport;
 use crate::oauth::http::{HttpPolicy, HttpTransport};
+use crate::sync::MutexExt;
 
 /// A deterministic Unix-seconds clock for the token cache (test seam).
 ///
@@ -35,26 +36,17 @@ impl ScriptedTokenClock {
 
     /// Set the current Unix seconds.
     pub fn set(&self, now: u64) {
-        *self
-            .now
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = now;
+        *self.now.lock_recover() = now;
     }
 
     /// Advance the current Unix seconds.
     pub fn advance(&self, seconds: u64) {
-        let mut now = self
-            .now
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut now = self.now.lock_recover();
         *now = now.saturating_add(seconds);
     }
 
     pub fn now(&self) -> u64 {
-        *self
-            .now
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.now.lock_recover()
     }
 }
 
@@ -67,19 +59,14 @@ static SCRIPTED_TOKEN_CLOCK: Mutex<Option<Arc<ScriptedTokenClock>>> = Mutex::new
 #[cfg(any(test, feature = "test-seams"))]
 pub fn install_scripted_token_clock(now: u64) -> Arc<ScriptedTokenClock> {
     let clock = Arc::new(ScriptedTokenClock::new(now));
-    *SCRIPTED_TOKEN_CLOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&clock));
+    *SCRIPTED_TOKEN_CLOCK.lock_recover() = Some(Arc::clone(&clock));
     clock
 }
 
 /// Remove and return the installed scripted token clock, if any.
 #[cfg(any(test, feature = "test-seams"))]
 pub fn take_scripted_token_clock() -> Option<Arc<ScriptedTokenClock>> {
-    SCRIPTED_TOKEN_CLOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
+    SCRIPTED_TOKEN_CLOCK.lock_recover().take()
 }
 
 /// Test seam: clear the process-global in-memory token cache tier so the next
@@ -92,10 +79,7 @@ pub fn clear_token_cache() {
 /// The installed scripted token clock, captured into an environment's seams.
 #[cfg(any(test, feature = "test-seams"))]
 pub(crate) fn installed_token_clock() -> Option<Arc<ScriptedTokenClock>> {
-    SCRIPTED_TOKEN_CLOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+    SCRIPTED_TOKEN_CLOCK.lock_recover().clone()
 }
 
 /// The per-environment seam set: the installed OAuth2 seam accessors captured

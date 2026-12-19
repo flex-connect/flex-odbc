@@ -467,9 +467,9 @@ impl Sidecar {
             };
             let request_id = notice.request_id;
             if let Err(error) = self.transport.write(notice, None) {
-                eprintln!(
+                crate::trace::warn(format_args!(
                     "flex-odbc: the deferred teardown notice for request {request_id} failed: {error}"
-                );
+                ));
                 return;
             }
         }

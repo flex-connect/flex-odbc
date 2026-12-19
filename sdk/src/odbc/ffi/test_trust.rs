@@ -26,7 +26,9 @@ pub unsafe extern "system" fn FlexOdbcTestSetTrustRoots(roots: *const u8, length
         match unsafe { trust_roots::set_from_raw(roots, length) } {
             Ok(()) => 0,
             Err(error) => {
-                eprintln!("flex-odbc: test trust roots rejected: {error}");
+                crate::trace::warn(format_args!(
+                    "flex-odbc: test trust roots rejected: {error}"
+                ));
                 1
             }
         }
