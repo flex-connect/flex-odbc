@@ -18,6 +18,7 @@ $ErrorActionPreference = 'Stop'
 
 $script:ScriptParamCache = @{}
 $script:Findings = New-Object System.Collections.Generic.List[object]
+$script:Warnings = New-Object System.Collections.Generic.List[string]
 
 $PendingOperatorChanges = @(
     @{ File = '.claude/agents/task-coder.md'; Token = '-Checkpoint'; Draft = 'docs/agent-changes/queue-checkpoint-command.md' },
@@ -322,6 +323,30 @@ function Invoke-Scan {
             }
         }
     }
+    # Size budget: CLAUDE.md must stay within 12 KB; rule files within 15 KB.
+    # While the rule split is pending (odbc-behavior.md still exists), an
+    # oversized rule file warns instead of failing.
+    $claudePath = Join-Path $Root 'CLAUDE.md'
+    if (Test-Path -LiteralPath $claudePath -PathType Leaf) {
+        $claudeBytes = (Get-Item -LiteralPath $claudePath).Length
+        if ($claudeBytes -gt 12288) {
+            Add-Finding -File 'CLAUDE.md' -Line 1 -Message ("{0} bytes exceeds the 12 KB budget (12288 bytes)" -f $claudeBytes) -Token ''
+        }
+    }
+    $rulesDir = Join-Path $Root '.claude/rules'
+    if (Test-Path -LiteralPath $rulesDir -PathType Container) {
+        $splitPending = Test-Path -LiteralPath (Join-Path $rulesDir 'odbc-behavior.md') -PathType Leaf
+        foreach ($item in Get-ChildItem -LiteralPath $rulesDir -File -Filter '*.md') {
+            $ruleBytes = (Get-Item -LiteralPath $item.FullName).Length
+            if ($ruleBytes -le 15360) { continue }
+            $relative = '.claude/rules/' + $item.Name
+            if ($splitPending) {
+                $script:Warnings.Add(("{0}:1: warning: {1} bytes exceeds the 15 KB rule-file budget (15360 bytes); the rule split is pending" -f $relative, $ruleBytes))
+            } else {
+                Add-Finding -File $relative -Line 1 -Message ("{0} bytes exceeds the 15 KB rule-file budget (15360 bytes)" -f $ruleBytes) -Token ''
+            }
+        }
+    }
     return $scanFiles.Count
 }
 
@@ -349,6 +374,16 @@ function Invoke-SelfTest {
         param([string]$Dir)
         $output = & $pwshPath -NoProfile -NonInteractive -File $PSCommandPath -RepoRoot $Dir 2>&1 | Out-String
         return [pscustomobject]@{ Code = $LASTEXITCODE; Output = $output }
+    }
+
+    function Write-ExactFile {
+        param([string]$Dir, [string]$Relative, [int]$Bytes)
+        $full = Join-Path $Dir $Relative
+        $parent = Split-Path -Parent $full
+        if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+        $content = ''
+        if ($Bytes -gt 0) { $content = ('a' * $Bytes) }
+        [System.IO.File]::WriteAllText($full, $content, [System.Text.UTF8Encoding]::new($false))
     }
 
     function Assert-Case {
@@ -557,6 +592,46 @@ The `unit_tests` job runs.
         }
         $result = Invoke-Check $dir
         Assert-Case 'flag-in-later-span' ($result.Code -eq 0) $result.Output
+
+        # size budget: CLAUDE.md at exactly 12,288 bytes passes
+        $dir = New-CaseRepo @{}
+        Write-ExactFile $dir 'CLAUDE.md' 12288
+        $result = Invoke-Check $dir
+        Assert-Case 'claude-12288' ($result.Code -eq 0) $result.Output
+
+        # size budget: CLAUDE.md at 12,289 bytes fails
+        $dir = New-CaseRepo @{}
+        Write-ExactFile $dir 'CLAUDE.md' 12289
+        $result = Invoke-Check $dir
+        Assert-Case 'claude-12289' ($result.Code -eq 1 -and $result.Output -match 'CLAUDE\.md:1: 12289 bytes exceeds the 12 KB budget \(12288 bytes\)') $result.Output
+
+        # size budget: rule file at exactly 15,360 bytes passes with no warning
+        $dir = New-CaseRepo @{}
+        Write-ExactFile $dir '.claude/rules/odbc-behavior.md' 100
+        Write-ExactFile $dir '.claude/rules/big.md' 15360
+        $result = Invoke-Check $dir
+        Assert-Case 'rule-15360' ($result.Code -eq 0 -and $result.Output -notmatch 'warning:') $result.Output
+
+        # size budget: rule file at 15,361 bytes warns while the split is pending
+        $dir = New-CaseRepo @{}
+        Write-ExactFile $dir '.claude/rules/odbc-behavior.md' 100
+        Write-ExactFile $dir '.claude/rules/big.md' 15361
+        $result = Invoke-Check $dir
+        Assert-Case 'rule-15361-pending' ($result.Code -eq 0 -and $result.Output -match '\.claude/rules/big\.md:1: warning: 15361 bytes exceeds the 15 KB rule-file budget \(15360 bytes\); the rule split is pending') $result.Output
+
+        # size budget: rule file at 15,361 bytes fails once the split is applied
+        $dir = New-CaseRepo @{}
+        Write-ExactFile $dir '.claude/rules/big.md' 15361
+        $result = Invoke-Check $dir
+        Assert-Case 'rule-15361-split' ($result.Code -eq 1 -and $result.Output -match '\.claude/rules/big\.md:1: 15361 bytes exceeds the 15 KB rule-file budget \(15360 bytes\)' -and $result.Output -notmatch 'warning:') $result.Output
+
+        # size budget: a warning and a normal finding both print, warning first
+        $dir = New-CaseRepo @{}
+        Write-ExactFile $dir 'CLAUDE.md' 12289
+        Write-ExactFile $dir '.claude/rules/odbc-behavior.md' 100
+        Write-ExactFile $dir '.claude/rules/big.md' 15361
+        $result = Invoke-Check $dir
+        Assert-Case 'warning-plus-finding' ($result.Code -eq 1 -and $result.Output -match 'warning: 15361 bytes exceeds the 15 KB rule-file budget' -and $result.Output -match 'CLAUDE\.md:1: 12289 bytes exceeds the 12 KB budget' -and $result.Output.IndexOf('warning:') -lt $result.Output.IndexOf('CLAUDE.md:1:')) $result.Output
     } finally {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -575,6 +650,10 @@ if ($SelfTest) {
 
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $fileCount = Invoke-Scan -Root $RepoRoot
+$warnings = @($script:Warnings | Sort-Object -Unique)
+foreach ($warning in $warnings) {
+    Write-Output $warning
+}
 $unique = @($script:Findings | Sort-Object File, Line, Message -Unique)
 if ($unique.Count -gt 0) {
     foreach ($finding in $unique) {
@@ -582,5 +661,9 @@ if ($unique.Count -gt 0) {
     }
     exit 1
 }
-Write-Host ("agent docs check passed ({0} files)" -f $fileCount) -ForegroundColor Green
+if ($warnings.Count -gt 0) {
+    Write-Host ("agent docs check passed ({0} files, {1} warnings)" -f $fileCount, $warnings.Count) -ForegroundColor Green
+} else {
+    Write-Host ("agent docs check passed ({0} files)" -f $fileCount) -ForegroundColor Green
+}
 exit 0

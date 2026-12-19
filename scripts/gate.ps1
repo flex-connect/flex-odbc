@@ -59,6 +59,7 @@ function Test-DocsOnly {
         if ($normalized -like 'docs/*') { continue }
         # Tooling and configuration are code even when they hold markdown.
         if ($normalized -like '.claude/*' -or
+            $normalized -eq 'CLAUDE.md' -or
             $normalized -like 'config/*' -or
             $normalized -like 'scripts/*' -or
             $normalized -like '.github/*') {
@@ -137,6 +138,41 @@ try {
         }
     } finally {
         Write-StageTiming 'agent-docs' $agentDocsTimer
+    }
+
+    # The docs export surface, secret scan, and Rust line budget run for
+    # docs-only changes too, because the docs and scripts are the change.
+    $docsExportTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        Write-Host "Checking docs export surface..." -ForegroundColor Cyan
+        & (Join-Path $PSScriptRoot 'check-docs-export-surface.ps1')
+        if ($LASTEXITCODE -ne 0) {
+            throw "docs export surface check failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Write-StageTiming 'docs-export-surface' $docsExportTimer
+    }
+
+    $secretsTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        Write-Host "Scanning for secrets..." -ForegroundColor Cyan
+        & (Join-Path $PSScriptRoot 'check-secrets.ps1')
+        if ($LASTEXITCODE -ne 0) {
+            throw "secret scan failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Write-StageTiming 'secrets' $secretsTimer
+    }
+
+    $rsLineBudgetTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        Write-Host "Checking Rust line budget..." -ForegroundColor Cyan
+        & (Join-Path $PSScriptRoot 'check-rs-line-budget.ps1') -BaselineRef $mergeBase
+        if ($LASTEXITCODE -ne 0) {
+            throw "Rust line budget check failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Write-StageTiming 'rs-line-budget' $rsLineBudgetTimer
     }
 
     if (Test-DocsOnly -Paths $changed) {

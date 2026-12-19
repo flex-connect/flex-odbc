@@ -120,6 +120,55 @@ deviations); the row does not claim those as verified.
 | `SQLSetStmtAttrW` | Behaviorally identical to `SQLSetStmtAttr`: every accepted statement attribute is integer or pointer, so `StringLength` is ignored and the same host-owned gates (`24000`/`HY011`), forwarded sidecar policy (`01S02`/`HY024`/`HYC00`/`HY092`), and reply mapping apply. Reference-derived; no capture exists | ABI `wide_attributes_through_the_dll` |
 | `SQLGetStmtAttrW` | Behaviorally identical to `SQLGetStmtAttr`: integer output at the ANSI width, `BufferLength`/`StringLengthPtr` unused, `SQL_ATTR_ROW_NUMBER` live with the positioned-row `SQL_SUCCESS` and `SQL_ERROR`/`24000` states, and the same host-owned and forwarded `HY092`/`HYC00` map. Reference-derived; no capture exists | ABI `wide_attributes_through_the_dll` |
 
+## C type coverage
+
+One row per `(function, C type group)`; the per-family cells and their
+SQLSTATEs stay in `docs/conversion-matrix.md`.
+
+| Function | C type | Status | Test of record / evidence |
+|---|---|---|---|
+| `SQLGetData` | `SQL_C_DEFAULT` | supported | `default_target_resolves_interval_sql_types`, `get_data_default_targets` |
+| `SQLGetData` | `CHAR / WCHAR` | supported | `character_source_converts_to_character_and_parses_typed_targets`, `get_data_char_to_numeric` |
+| `SQLGetData` | `integer` | supported | `integers_convert_to_every_integer_width`, `get_data_integer_targets` |
+| `SQLGetData` | `FLOAT / DOUBLE` | supported | `doubles_truncate_toward_zero_with_fractional_warning`, `get_data_double_targets` |
+| `SQLGetData` | `BIT` | supported | `bit_character_needs_two_units`, `get_data_bit_targets` |
+| `SQLGetData` | `BINARY` | supported | `binary_column_renders_hex_to_character`, `binary_from_binary_and_guid_are_unchanged` |
+| `SQLGetData` | `DATE` | supported | `date_source_converts_to_date_timestamp_and_character`, `get_data_date_targets` |
+| `SQLGetData` | `TIME` | supported | `time_source_converts_to_time_and_character`, `get_data_time_targets` |
+| `SQLGetData` | `TIMESTAMP` | supported | `timestamp_character_uses_the_column_scale`, `get_data_timestamp_targets` |
+| `SQLGetData` | `NUMERIC` | supported | `decimal_to_numeric_struct_matches_the_capture`, `get_data_numeric_target` |
+| `SQLGetData` | `GUID` | supported | `guid_column_converts_to_guid_and_binary`, `get_data_null_new_targets` |
+| `SQLGetData` | `interval 1-field` | supported | `interval_targets_parse_character_literals`, `every_capture_struct_matches` |
+| `SQLGetData` | `interval multi` | supported | `interval_targets_parse_character_literals`, `every_capture_struct_matches` |
+| `SQLBindCol` | `SQL_C_DEFAULT` | supported | `default_target_resolves_interval_sql_types`, `get_data_default_targets` |
+| `SQLBindCol` | `CHAR / WCHAR` | supported | `character_source_converts_to_character_and_parses_typed_targets`, `get_data_char_to_numeric` |
+| `SQLBindCol` | `integer` | supported | `integers_convert_to_every_integer_width`, `get_data_integer_targets` |
+| `SQLBindCol` | `FLOAT / DOUBLE` | supported | `doubles_truncate_toward_zero_with_fractional_warning`, `get_data_double_targets` |
+| `SQLBindCol` | `BIT` | supported | `bit_character_needs_two_units`, `get_data_bit_targets` |
+| `SQLBindCol` | `BINARY` | supported | `binary_column_renders_hex_to_character`, `binary_from_binary_and_guid_are_unchanged` |
+| `SQLBindCol` | `DATE` | supported | `date_source_converts_to_date_timestamp_and_character`, `get_data_date_targets` |
+| `SQLBindCol` | `TIME` | supported | `time_source_converts_to_time_and_character`, `get_data_time_targets` |
+| `SQLBindCol` | `TIMESTAMP` | supported | `timestamp_character_uses_the_column_scale`, `get_data_timestamp_targets` |
+| `SQLBindCol` | `NUMERIC` | supported | `decimal_to_numeric_struct_matches_the_capture`, `get_data_numeric_target` |
+| `SQLBindCol` | `GUID` | supported | `guid_column_converts_to_guid_and_binary`, `get_data_null_new_targets` |
+| `SQLBindCol` | `interval 1-field` | supported | `interval_targets_parse_character_literals`, `every_capture_struct_matches` |
+| `SQLBindCol` | `interval multi` | supported | `interval_targets_parse_character_literals`, `every_capture_struct_matches` |
+| `SQLBindParameter` | `SQL_C_DEFAULT` | unsupported | `HYC00` (all SQL targets; `conversion_states_follow_the_reference_tables`) |
+| `SQLBindParameter` | `character` | supported | `character_decimal_text_states_follow_the_character_table`, `bind_parameter_execute_character_integer` |
+| `SQLBindParameter` | `exact numeric` | supported | `integer_bindings_are_range_checked`, `bind_parameter_execute_integer` |
+| `SQLBindParameter` | `approximate numeric` | supported | `approximate_values_convert_to_decimal_targets`, `bind_parameter_execute_double` |
+| `SQLBindParameter` | `bit` | supported | `conversion_states_follow_the_reference_tables`, `bit_to_interval_is_undefined` |
+| `SQLBindParameter` | `binary` | supported | `binary_values_convert_to_binary_character_and_fixed_targets`, `binary_length_states_follow_the_binary_table` |
+| `SQLBindParameter` | `date` | supported | `temporal_structures_convert_across_the_temporal_and_character_targets`, `bind_parameter_execute_date` |
+| `SQLBindParameter` | `time` | supported | `temporal_structures_convert_across_the_temporal_and_character_targets`, `bind_parameter_execute_time` |
+| `SQLBindParameter` | `timestamp` | supported | `temporal_structures_convert_across_the_temporal_and_character_targets`, `bind_parameter_execute_timestamp` |
+| `SQLBindParameter` | `SQL_C_NUMERIC` | supported | `numeric_struct_decodes_the_little_endian_magnitude`, `numeric_struct_uses_the_apd_scale` |
+| `SQLBindParameter` | `SQL_C_GUID` | supported | `guid_struct_reorders_to_canonical`, `guid_character_target_36_succeeds` |
+| `SQLBindParameter` | `interval C YM single (101-102)` | supported | `interval_single_field_to_exact_numeric`, `interval_same_class_target_succeeds` |
+| `SQLBindParameter` | `interval C YM multi (107)` | supported | `interval_multi_field_to_exact_numeric_is_07006`, `interval_field_truncation_is_22015` |
+| `SQLBindParameter` | `interval C DT single (103-106)` | supported | `interval_single_field_to_exact_numeric`, `interval_single_field_fraction_to_integer_succeeds` |
+| `SQLBindParameter` | `interval C DT multi (108-113)` | supported | `interval_multi_field_to_exact_numeric_is_07006`, `interval_leading_precision_overflow_is_22015` |
+
 ## Cross-language server matrix
 
 The rows above cover the host exports. The server side is exercised in three
