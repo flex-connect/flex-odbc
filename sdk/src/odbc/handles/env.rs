@@ -23,7 +23,7 @@ use crate::odbc::{
 use crate::session::{CallDeadline, bounded_instant};
 use crate::sidecar::{
     self, CancelOutcome, CancelTarget, EstablishFailure, NotifyOutcome, Sidecar,
-    SidecarCapabilities,
+    SidecarCapabilities, TeardownFailureReporter,
 };
 use crate::transport::GrpcClientPlan;
 
@@ -50,6 +50,24 @@ pub enum EnvReady {
     /// The environment is host-only and carries the stored configuration
     /// failure for the connect entrypoints.
     HostOnly(ConfigFailure),
+}
+
+/// Record a failed teardown notice on the environment's diagnostic sink.
+fn record_teardown_diagnostic(diags: &DiagSink, frame: &str, error: &IpcError) {
+    diags.set(
+        SqlState::CommunicationLinkFailure,
+        0,
+        format!("The {frame} teardown notice failed: {error}"),
+    );
+}
+
+/// Record a failed teardown notice on the environment's diagnostic sink and
+/// stderr.
+fn record_teardown_error(diags: &DiagSink, frame: &str, error: &IpcError) {
+    record_teardown_diagnostic(diags, frame, error);
+    crate::trace::warn(format_args!(
+        "flex-odbc: the {frame} teardown notice failed: {error}"
+    ));
 }
 
 pub struct Environment {
@@ -561,14 +579,7 @@ impl Environment {
     /// reports `08S01` and the detail goes to stderr.
     pub fn record_teardown_failure(&self, frame: &str, outcome: &NotifyOutcome) {
         if let NotifyOutcome::Failed(error) = outcome {
-            self.diags.set(
-                SqlState::CommunicationLinkFailure,
-                0,
-                format!("The {frame} teardown notice failed: {error}"),
-            );
-            crate::trace::warn(format_args!(
-                "flex-odbc: the {frame} teardown notice failed: {error}"
-            ));
+            record_teardown_error(&self.diags, frame, error);
         }
     }
 
@@ -584,9 +595,11 @@ impl Environment {
     /// [`NotifyOutcome::Failed`]`(`[`IpcError::Closed`]`)`, because a transport
     /// failure or shutdown may have left a server-side object behind. A live
     /// channel whose write or reply fails reports [`NotifyOutcome::Failed`]
-    /// too.
+    /// too. A notice deferred while the slot is busy carries `frame` and a
+    /// reporter that records a failed deferred write on this environment.
     pub fn notify(
         &self,
+        frame: &'static str,
         dbc: &Connection,
         build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
@@ -600,7 +613,13 @@ impl Environment {
         let active = self.channel.finish_acquired(sidecar);
         let body = build(dbc.connection_id().get());
         let request_id = self.next_request_id();
-        active.sidecar.notify(request_id, body, Some(deadline.at))
+        let diags = self.diags.clone();
+        let report: TeardownFailureReporter = Box::new(move |frame: &str, error: &IpcError| {
+            record_teardown_diagnostic(&diags, frame, error);
+        });
+        active
+            .sidecar
+            .notify(request_id, body, Some(deadline.at), frame, report)
     }
 
     /// Send one data request, refreshing and retrying once on a `28000` when
@@ -860,6 +879,7 @@ mod tests {
         let env = Environment::new();
         let dbc = Connection::new(crate::odbc::handles::EnvId::from(1), WireConnId::new(0));
         let outcome = env.notify(
+            "free_connect",
             &dbc,
             |_| unreachable!("a channel-less environment invokes no body"),
             Some(Duration::from_secs(1)),
@@ -885,6 +905,7 @@ mod tests {
         );
         let dbc = Connection::new(crate::odbc::handles::EnvId::from(1), WireConnId::new(0));
         let outcome = env.notify(
+            "free_connect",
             &dbc,
             |_| unreachable!("a dead channel invokes no body"),
             Some(Duration::from_secs(1)),
