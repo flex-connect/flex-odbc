@@ -93,6 +93,24 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// `SQLGetDescField` for a pointer field, returning the raw pointer value.
+fn desc_pointer(desc: SQLHDESC, rec: SQLSMALLINT, field: SQLSMALLINT) -> (SQLRETURN, SQLPOINTER) {
+    let mut value: SQLPOINTER = std::ptr::null_mut();
+    // SAFETY: the descriptor handle is live and the output buffer is valid for
+    // a pointer.
+    let return_code = unsafe {
+        SQLGetDescField(
+            desc,
+            rec,
+            field,
+            (&mut value as *mut SQLPOINTER).cast(),
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    (return_code, value)
+}
+
 #[test]
 fn statement_bind_col() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
@@ -378,8 +396,9 @@ fn statement_bind_col() {
     assert_eq!((id_value, id_indicator), (1, 4));
     assert_eq!((name_indicator, &name[..6]), (5, &b"Alice\0"[..]));
 
-    // Release the second column so later one-column results do not fail the
-    // fetch on a binding past their column count.
+    // Release the second column with a full unbind (null target and null
+    // indicator) so later one-column results do not fail the fetch on a
+    // binding past their column count.
     assert_eq!(
         bind(
             stmt,
@@ -387,7 +406,7 @@ fn statement_bind_col() {
             SQL_C_CHAR,
             std::ptr::null_mut(),
             name.len() as SQLLEN,
-            &mut name_indicator,
+            std::ptr::null_mut(),
         ),
         SQL_SUCCESS
     );
@@ -468,7 +487,8 @@ fn statement_bind_col() {
     assert_eq!(fetch(stmt), SQL_SUCCESS);
     assert_eq!(indicator, 5);
 
-    // A null target unbinds, and unbinding an unbound column also succeeds.
+    // A null target with a null indicator unbinds, and unbinding an unbound
+    // column also succeeds.
     assert_eq!(
         bind(
             stmt,
@@ -476,7 +496,7 @@ fn statement_bind_col() {
             SQL_C_CHAR,
             std::ptr::null_mut(),
             data.len() as SQLLEN,
-            &mut indicator,
+            std::ptr::null_mut(),
         ),
         SQL_SUCCESS
     );
@@ -487,7 +507,7 @@ fn statement_bind_col() {
             SQL_C_CHAR,
             std::ptr::null_mut(),
             data.len() as SQLLEN,
-            &mut indicator,
+            std::ptr::null_mut(),
         ),
         SQL_SUCCESS
     );
@@ -1187,8 +1207,31 @@ fn bind_col_rejects_a_column_number_above_the_host_cap() {
         );
     }
 
-    // A null-target unbind is not a real bind: it is unaffected by the cap at
-    // any column number and changes no record.
+    // An indicator-only bind (null target, non-null indicator) grows the record
+    // and is subject to the cap just like a real bind.
+    for column in [(SQLSMALLINT::MAX as SQLUSMALLINT) + 1, SQLUSMALLINT::MAX] {
+        assert_eq!(
+            bind(
+                stmt,
+                column,
+                SQL_C_CHAR,
+                std::ptr::null_mut(),
+                data.len() as SQLLEN,
+                &mut indicator,
+            ),
+            SQL_ERROR,
+            "indicator-only column {column}"
+        );
+        expect_sqlstate(
+            SQL_HANDLE_STMT,
+            stmt,
+            "07009",
+            "indicator-only column number above the host cap",
+        );
+    }
+
+    // A full unbind (null target and null indicator) is not a real bind: it is
+    // unaffected by the cap at any column number and changes no record.
     assert_eq!(
         bind(
             stmt,
@@ -1196,10 +1239,10 @@ fn bind_col_rejects_a_column_number_above_the_host_cap() {
             SQL_C_CHAR,
             std::ptr::null_mut(),
             data.len() as SQLLEN,
-            &mut indicator,
+            std::ptr::null_mut(),
         ),
         SQL_SUCCESS,
-        "a null-target unbind above the host cap still succeeds"
+        "a full unbind above the host cap still succeeds"
     );
 
     // Neither rejected bind grows the ARD or changes SQL_DESC_COUNT, and no
@@ -1216,6 +1259,505 @@ fn bind_col_rejects_a_column_number_above_the_host_cap() {
     assert_eq!(fetch(stmt), SQL_SUCCESS);
     assert_eq!(indicator, 5);
     assert_eq!(&data[..6], b"Alice\0");
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// An indicator-only binding (null `TargetValuePtr`, non-null
+/// `StrLen_or_IndPtr`) writes the converted length or `SQL_NULL_DATA` to the
+/// indicator and no data buffer.
+#[test]
+fn bind_col_indicator_only_fetch_writes_indicator_without_data() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS);
+
+    let mut data = [0xAAu8; 64];
+    let mut indicator: SQLLEN = 77;
+
+    // Character target: the indicator receives the converted length and the
+    // previously bound data buffer is not written.
+    reexecute(stmt, NAME_QUERY);
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!((indicator, &data[..6]), (5, &b"Alice\0"[..]));
+
+    reexecute(stmt, NAME_QUERY);
+    data = [0xAAu8; 64];
+    indicator = 77;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 5);
+    assert_eq!(
+        data, [0xAAu8; 64],
+        "indicator-only leaves the old data buffer untouched"
+    );
+
+    // Fixed target: the indicator is the C type's size (4 for SQL_C_SLONG).
+    reexecute(stmt, CUSTOMER_QUERY);
+    data = [0xAAu8; 64];
+    indicator = 77;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            data.as_mut_ptr().cast(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!((indicator, &data[..4]), (4, 1_i32.to_le_bytes().as_slice()));
+
+    reexecute(stmt, CUSTOMER_QUERY);
+    data = [0xAAu8; 64];
+    indicator = 77;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            std::ptr::null_mut(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 4);
+    assert_eq!(
+        data, [0xAAu8; 64],
+        "indicator-only leaves the old data buffer untouched"
+    );
+
+    // SQL_C_WCHAR indicator-only reports UTF-16 bytes (10 for "Alice").
+    reexecute(stmt, NAME_QUERY);
+    indicator = 77;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_WCHAR,
+            std::ptr::null_mut(),
+            64,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 10);
+
+    // NULL data sets SQL_NULL_DATA.
+    reexecute(stmt, NULL_QUERY);
+    indicator = 77;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            std::ptr::null_mut(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, SQL_NULL_DATA);
+
+    // A too-small BufferLength still reports the full converted length and
+    // returns SQL_SUCCESS: no data buffer is written, so nothing is truncated
+    // and 01004 does not apply.
+    reexecute(stmt, NAME_QUERY);
+    indicator = 77;
+    assert_eq!(
+        bind(stmt, 1, SQL_C_CHAR, std::ptr::null_mut(), 3, &mut indicator,),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 5);
+
+    // Conversion still runs for an indicator-only binding: an invalid numeric
+    // conversion fails the fetch.
+    reexecute(stmt, BAD_NUM_TEXT_QUERY);
+    indicator = 77;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            std::ptr::null_mut(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "22018",
+        "indicator-only invalid numeric",
+    );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// Descriptor reads after an indicator-only bind and after a full unbind, and
+/// `SQL_DESC_COUNT` growth and reset including indicator-only columns.
+#[test]
+fn bind_col_indicator_only_descriptor_and_unbind() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS);
+    let (return_code, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "read the implicit ARD");
+
+    let descriptor_count = |desc: SQLHDESC| {
+        let (return_code, value) = get_desc_field_numeric(desc, 0, SQL_DESC_COUNT as SQLSMALLINT);
+        assert_eq!(return_code, SQL_SUCCESS, "read SQL_DESC_COUNT");
+        value
+    };
+
+    reexecute(stmt, TWO_COLUMN_QUERY);
+    let mut second_data = [0xAAu8; 64];
+    let mut second_indicator: SQLLEN = 77;
+    assert_eq!(
+        bind(
+            stmt,
+            2,
+            SQL_C_CHAR,
+            second_data.as_mut_ptr().cast(),
+            second_data.len() as SQLLEN,
+            &mut second_indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_count(ard), 2);
+
+    // An indicator-only bind below the count does not grow SQL_DESC_COUNT.
+    let mut first_indicator: SQLLEN = 77;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            64,
+            &mut first_indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_count(ard), 2);
+
+    // Descriptor reads after an indicator-only bind: DATA_PTR null,
+    // INDICATOR_PTR and OCTET_LENGTH_PTR set to the indicator address, type
+    // and octet length stored, count unchanged.
+    assert_eq!(
+        get_desc_field_pointer(ard, 1, SQL_DESC_DATA_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false)
+    );
+    let indicator_address: SQLPOINTER = (&mut first_indicator as *mut SQLLEN).cast();
+    assert_eq!(
+        desc_pointer(ard, 1, SQL_DESC_INDICATOR_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, indicator_address)
+    );
+    assert_eq!(
+        desc_pointer(ard, 1, SQL_DESC_OCTET_LENGTH_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, indicator_address)
+    );
+    assert_eq!(
+        get_desc_field_numeric(ard, 1, SQL_DESC_CONCISE_TYPE as SQLSMALLINT),
+        (SQL_SUCCESS, SQLLEN::from(SQL_C_CHAR))
+    );
+    assert_eq!(
+        get_desc_field_numeric(ard, 1, SQL_DESC_OCTET_LENGTH as SQLSMALLINT),
+        (SQL_SUCCESS, 64)
+    );
+
+    // The fetch writes the indicator-only column's indicator and the real
+    // column's buffer.
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(first_indicator, 1, "customer_id as SQL_C_CHAR");
+    assert_eq!((second_indicator, &second_data[..6]), (5, &b"Alice\0"[..]));
+
+    // A full unbind (null target and null indicator) of the highest bound
+    // column drops SQL_DESC_COUNT to the highest remaining bound column, which
+    // is the indicator-only column 1.
+    assert_eq!(
+        bind(
+            stmt,
+            2,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            64,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_count(ard), 1);
+    assert_eq!(
+        get_desc_field_pointer(ard, 2, SQL_DESC_DATA_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false)
+    );
+    assert_eq!(
+        get_desc_field_pointer(ard, 2, SQL_DESC_INDICATOR_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false)
+    );
+    assert_eq!(
+        get_desc_field_pointer(ard, 2, SQL_DESC_OCTET_LENGTH_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false)
+    );
+
+    // An indicator-only bind at a column above the count grows SQL_DESC_COUNT
+    // to that column.
+    let mut third_indicator: SQLLEN = 77;
+    assert_eq!(
+        bind(
+            stmt,
+            2,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            64,
+            &mut third_indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_count(ard), 2);
+
+    // Full unbind of column 2 drops the count to the highest remaining bound
+    // column (indicator-only column 1).
+    assert_eq!(
+        bind(
+            stmt,
+            2,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            64,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_count(ard), 1);
+
+    // Full unbind of column 1 drops the count to 0 and clears its pointers.
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            64,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_count(ard), 0);
+    assert_eq!(
+        get_desc_field_pointer(ard, 1, SQL_DESC_DATA_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false)
+    );
+    assert_eq!(
+        get_desc_field_pointer(ard, 1, SQL_DESC_INDICATOR_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false)
+    );
+    assert_eq!(
+        get_desc_field_pointer(ard, 1, SQL_DESC_OCTET_LENGTH_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false)
+    );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// Indicator-only bind validation, the full unbind, and `SQL_UNBIND` clearing
+/// an indicator-only binding.
+#[test]
+fn bind_col_indicator_only_validation_and_unbind() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS);
+    let (return_code, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS, "read the implicit ARD");
+
+    let mut indicator: SQLLEN = 77;
+
+    reexecute(stmt, NAME_QUERY);
+
+    // An indicator-only bind validates the column number, C type, and buffer
+    // length like a real bind.
+    assert_eq!(
+        bind(
+            stmt,
+            2,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            64,
+            &mut indicator,
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "07009",
+        "indicator-only out of range",
+    );
+
+    assert_eq!(
+        bind(stmt, 1, 9999, std::ptr::null_mut(), 64, &mut indicator,),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY003",
+        "indicator-only unknown C target",
+    );
+
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            -1,
+            &mut indicator,
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY090",
+        "indicator-only negative buffer",
+    );
+
+    // A valid indicator-only bind writes the indicator on fetch.
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            64,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 5);
+
+    // A full unbind (null target and null indicator) clears the binding; the
+    // next fetch writes nothing.
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            64,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS
+    );
+    indicator = 77;
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 77, "a full unbind clears the indicator binding");
+
+    // Unbinding an already-unbound column with both pointers null succeeds.
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            64,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS
+    );
+
+    // SQLFreeStmt(SQL_UNBIND) clears an indicator-only binding too.
+    reexecute(stmt, NAME_QUERY);
+    indicator = 77;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            64,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 5);
+    assert_eq!(free_stmt(stmt, SQL_UNBIND), SQL_SUCCESS);
+    indicator = 77;
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(
+        indicator, 77,
+        "SQL_UNBIND clears the indicator-only binding"
+    );
+    assert_eq!(
+        get_desc_field_numeric(ard, 0, SQL_DESC_COUNT as SQLSMALLINT),
+        (SQL_SUCCESS, 0)
+    );
+    assert_eq!(
+        get_desc_field_pointer(ard, 1, SQL_DESC_DATA_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false)
+    );
+    assert_eq!(
+        get_desc_field_pointer(ard, 1, SQL_DESC_INDICATOR_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false)
+    );
+    assert_eq!(
+        get_desc_field_pointer(ard, 1, SQL_DESC_OCTET_LENGTH_PTR as SQLSMALLINT),
+        (SQL_SUCCESS, false)
+    );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
