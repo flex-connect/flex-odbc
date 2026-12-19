@@ -31,6 +31,7 @@ Record new items in this file using the format in `docs/deferred.md`.
 ### DEF-2026-12-18-gitattributes-normalize — Full-repo .gitattributes normalization — open
 - Function: tooling
 - Needed: an operator applies full-repo line-ending normalization and the 18 `.claude/` r…
+- Draft: `docs/agent-changes/gitattributes-agent-dir-normalize.md`
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-gitattributes-normalize`
 
 ### DEF-2026-12-17-sqlgettypeinfo-is-host-only-a-backend-s — `SQLGetTypeInfo` is host-only; a backen… — open

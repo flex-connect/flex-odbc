@@ -1,2 +1,37 @@
-# PowerShell scripts are checked out with LF line endings.
+# Default: normalize every text file to LF in the index and working tree.
+* text=auto eol=lf
+
+# Explicit LF rules for the repository's text file types.
 *.ps1 text eol=lf
+*.rs text eol=lf
+*.md text eol=lf
+*.java text eol=lf
+*.cs text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.proto text eol=lf
+*.py text eol=lf
+*.txt text eol=lf
+*.csv text eol=lf
+
+# Binary files stay untouched. fuzz/corpus/config/* is text and is not listed.
+fuzz/corpus/protobuf/* binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.bmp binary
+*.webp binary
+*.dll binary
+*.exe binary
+*.pdb binary
+*.zip binary
+*.gz binary
+*.7z binary
+*.pdf binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.bin binary

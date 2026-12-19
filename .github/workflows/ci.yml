@@ -200,7 +200,10 @@ jobs:
     needs: changes
     if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
-    timeout-minutes: 20
+    # The Build job builds three profiles (debug, release, test-dll) and is the
+    # only job that saves the shared Cargo cache, so a cache-key change adds a
+    # full cache save on top of the build.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
