@@ -269,6 +269,10 @@ Out of scope:
 
 - `test-harness/tests/stmt_state_conformance.rs`: one test per divergence
   (fourteen tests), using the mock sidecar and the existing harness helpers.
+  Scenario 1 also associates an explicit descriptor as the statement's ARD and
+  pins the explicit-descriptor need-data gate on the descriptor handle;
+  scenario 6 also pins the `SQL_DIAG_ROW_COUNT` reset after a descriptor call
+  on an implicit descriptor.
 - `test-harness/tests/ipc_deadline.rs`: revise
   `connection_timeout_catalog_reports_hyt01_on_the_statement` to
   `query_timeout_catalog_reports_hyt00_on_the_statement`, expecting `HYT00`
@@ -312,12 +316,12 @@ contract.
 
 | Scenario | Divergence | Expected outcome |
 | --- | --- | --- |
-| `need_data_gates_every_statement_entrypoint` | 1 | Every listed entrypoint returns `SQL_ERROR`/`HY010` in need-data; no request is sent; the sequence still completes |
+| `need_data_gates_every_statement_entrypoint` | 1 | Every listed entrypoint returns `SQL_ERROR`/`HY010` in need-data; an explicit descriptor associated as the ARD gates `SQLGetDescField` with `HY010` on the descriptor handle; no request is sent; the sequence still completes |
 | `free_stmt_drop_and_disconnect_are_gated_in_need_data` | 2 | `SQLFreeStmt(SQL_DROP)` and `SQLDisconnect` return `SQL_ERROR`/`HY010`; the handle/connection stays valid; no `free_stmt`/`disconnect` request |
 | `param_data_twice_in_a_row_is_hy010` | 3 | A second `SQLParamData` in S9 returns `SQL_ERROR`/`HY010`; the sequence still completes |
 | `cancel_in_need_data_after_exec_direct_restores_allocated` | 4 | `SQLCancel` after `SQLExecDirect` need-data restores S1; `SQLExecute`/`SQLNumParams`/`SQLNumResultCols` are `HY010`; cancel after `SQLExecute` need-data restores S2/S3 |
 | `more_results_no_data_leaves_allocated_or_prepared` | 5 | After `SQL_NO_DATA`, `SQLRowCount`/`SQLNumResultCols`/`SQLFetch` are `HY010`; a repeated `SQLMoreResults` stays `SQL_NO_DATA`; a prepared batch is re-executable |
-| `diag_row_count_is_a_statement_header_field` | 6 | `SQL_DIAG_ROW_COUNT` returns the `SQLRowCount` value in S4/S5, ignores `RecNumber`/`BufferLength`, is `SQL_ERROR` on non-statement handles and in S1/S2/S3/S8-S10, and resets to 0 after a nondiagnostic call |
+| `diag_row_count_is_a_statement_header_field` | 6 | `SQL_DIAG_ROW_COUNT` returns the `SQLRowCount` value in S4/S5, ignores `RecNumber`/`BufferLength`, is `SQL_ERROR` on non-statement handles and in S1/S2/S3/S8-S10, and resets to 0 after a nondiagnostic call, including a descriptor call on an implicit descriptor |
 | `fatal_release_failure_keeps_the_buffered_cursor` | 7 | After a fatal `free_cursor` failure, `SQLFetch` still returns the buffered row and a retry `SQLCloseCursor` is `08S01`, not `24000` |
 | `failed_fetch_does_not_poison_the_fetch_family` | 8 | After a failed `SQLFetch`, `SQLExtendedFetch` is not `HY010`; after a failed `SQLExtendedFetch`, `SQLFetch` is not `HY010` |
 | `param_data_validation_does_not_mutate_need_data` | 9 | A rejected `SQLParamData` (conversion error `22018`) leaves the need-data state intact; a repeated call is still `22018`, not `HY010` |

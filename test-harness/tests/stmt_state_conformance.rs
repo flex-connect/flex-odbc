@@ -398,6 +398,15 @@ fn need_data_gates_every_statement_entrypoint() {
     assert_eq!(ipd_return, SQL_SUCCESS, "IPD handle");
     let (desc_return, explicit_desc) = alloc_handle(SQL_HANDLE_DESC, dbc);
     assert_eq!(desc_return, SQL_SUCCESS, "explicit descriptor");
+    // Associate the explicit descriptor as the statement's ARD so the
+    // need-data gate reaches its explicit-descriptor branch; SQLCopyDesc from
+    // the implicit ARD would otherwise return on the implicit source gate.
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC, Some(explicit_desc)),
+        SQL_SUCCESS,
+        "associate the explicit descriptor as the ARD: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
 
     let mut indicator: SQLLEN = SQL_DATA_AT_EXEC;
     enter_need_data(stmt, &mut indicator);
@@ -510,6 +519,20 @@ fn need_data_gates_every_statement_entrypoint() {
         set_desc_rec(ard, 1, SQL_INTEGER, 0, 4, 0, 0, None, None, None),
     );
     expect_gate(stmt, "SQLCopyDesc", copy_desc(ard, explicit_desc));
+
+    // The explicit descriptor is associated with the need-data statement, so
+    // its own gate posts HY010 on the descriptor handle.
+    let explicit_gate = get_desc_field_numeric(explicit_desc, 1, SQL_DESC_TYPE as SQLSMALLINT).0;
+    assert_eq!(
+        explicit_gate, SQL_ERROR,
+        "SQLGetDescField on the associated explicit descriptor must fail in need-data"
+    );
+    expect_sqlstate(
+        SQL_HANDLE_DESC,
+        explicit_desc,
+        "HY010",
+        "SQLGetDescField on the associated explicit descriptor",
+    );
 
     // The implicit descriptors are all live; the APD/IPD/IRD are not used by
     // the calls above but are pinned as valid handles.
@@ -1096,6 +1119,10 @@ fn diag_row_count_is_a_statement_header_field() {
     let dbc = alloc_connect(env);
     connect(dbc);
     let stmt = statement(dbc);
+    // Capture the implicit ARD handle before the row-count checks: SQLGetStmtAttr
+    // is itself a nondiagnostic call that resets SQL_DIAG_ROW_COUNT.
+    let (ard_return, ard) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(ard_return, SQL_SUCCESS, "ARD handle");
 
     // S1 (Allocated): Appendix B says SQL_DIAG_ROW_COUNT is an error.
     assert_eq!(
@@ -1192,6 +1219,35 @@ fn diag_row_count_is_a_statement_header_field() {
         row_count(stmt),
         (SQL_SUCCESS, 2),
         "SQLRowCount keeps the value until the statement is reset"
+    );
+
+    // A descriptor call on an implicit descriptor is a nondiagnostic call on
+    // the statement, so it resets SQL_DIAG_ROW_COUNT too.
+    assert_eq!(
+        exec_query(stmt, UPDATE_TWO),
+        SQL_SUCCESS,
+        "re-execute update: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        diag_row_count(SQL_HANDLE_STMT, stmt, 0, 0),
+        (SQL_SUCCESS, 2),
+        "SQL_DIAG_ROW_COUNT is non-zero before the descriptor call"
+    );
+    assert_eq!(
+        get_desc_field_numeric(ard, 0, SQL_DESC_COUNT as SQLSMALLINT),
+        (SQL_SUCCESS, 0),
+        "SQLGetDescField on the implicit ARD"
+    );
+    assert_eq!(
+        diag_row_count(SQL_HANDLE_STMT, stmt, 0, 0),
+        (SQL_SUCCESS, 0),
+        "SQL_DIAG_ROW_COUNT resets after a descriptor call on an implicit descriptor"
+    );
+    assert_eq!(
+        row_count(stmt),
+        (SQL_SUCCESS, 2),
+        "SQLRowCount keeps the value after a descriptor call"
     );
 
     // Non-statement handles are SQL_ERROR for any RecNumber.
