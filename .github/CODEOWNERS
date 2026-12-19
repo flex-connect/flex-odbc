@@ -1,0 +1,11 @@
+# Code owners for the protected surfaces (G7-23).
+# The operator enables "Require review from Code Owners" on main.
+.github/CODEOWNERS @xsgao-github
+.claude/ @xsgao-github
+CLAUDE.md @xsgao-github
+.github/workflows/ @xsgao-github
+scripts/queue-*.ps1 @xsgao-github
+proto/ @xsgao-github
+sdk/src/odbc/ffi/ @xsgao-github
+deny.toml @xsgao-github
+Cargo.toml @xsgao-github
