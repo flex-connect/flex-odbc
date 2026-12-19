@@ -41,6 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
+      scripts: ${{ steps.classify.outputs.scripts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -87,6 +88,87 @@ jobs:
 
           # Future per-area outputs (sdk/harness/samples) extend this same loop.
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
+          scripts=false
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            # The weekly sweep has no diff base; run the script self-tests too.
+            scripts=true
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            if git diff --name-only -z --no-renames "$PR_BASE" "$HEAD_SHA" > "$RUNNER_TEMP/scripts-paths"; then
+              while IFS= read -r -d '' path; do
+                case "$path" in
+                  scripts/*) scripts=true; break ;;
+                esac
+              done < "$RUNNER_TEMP/scripts-paths"
+            fi
+          else
+            if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ]; then
+              # A push to a new branch reports an all-zero `before`; fail safe.
+              scripts=true
+            elif git diff --name-only -z --no-renames "$PUSH_BEFORE" "$HEAD_SHA" > "$RUNNER_TEMP/scripts-paths"; then
+              while IFS= read -r -d '' path; do
+                case "$path" in
+                  scripts/*) scripts=true; break ;;
+                esac
+              done < "$RUNNER_TEMP/scripts-paths"
+            fi
+          fi
+          echo "scripts=$scripts" >> "$GITHUB_OUTPUT"
+
+  scripts_selftest:
+    name: Script self-tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.scripts == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber
+          }
+      - name: Run script self-tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tokens = $null; $errors = $null
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PWD 'scripts\queue-runner.ps1'), [ref]$tokens, [ref]$errors)
+          $switches = @($ast.ParamBlock.Parameters |
+            Where-Object { $_.Name.VariablePath.UserPath -match '^SelfTest' } |
+            ForEach-Object { '-' + $_.Name.VariablePath.UserPath })
+          foreach ($required in @('-SelfTestCheckWait', '-SelfTestRebalance',
+              '-SelfTestLaneWorktree', '-SelfTestRepair', '-SelfTestTooling',
+              '-SelfTestTriage', '-SelfTestGracefulStop', '-SelfTestProcessReap',
+              '-SelfTestFixtureFreeze')) {
+            if ($switches -notcontains $required) { throw "missing $required" }
+          }
+          foreach ($switch in $switches) {
+            $params = @{ $switch.TrimStart('-') = $true }
+            & .\scripts\queue-runner.ps1 @params
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($command in @(
+              @('.\scripts\test.ps1', 'SelfTestJobTimeout'),
+              @('.\scripts\queue-proposer.ps1', 'SelfTest'),
+              @('.\scripts\queue-control.ps1', 'SelfTest'),
+              @('.\scripts\check-fixture-freeze.ps1', 'SelfTest'),
+              @('.\scripts\pr-state.ps1', 'SelfTest'))) {
+            $params = @{ $command[1] = $true }
+            & $command[0] @params
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          $findings = @(Invoke-ScriptAnalyzer -Path scripts -Recurse `
+            -Severity Error,Warning -Settings scripts/PSScriptAnalyzerSettings.psd1)
+          if ($findings.Count -gt 0) {
+            $findings | Format-Table -AutoSize | Out-String | Write-Host
+            exit 1
+          }
 
   dependency_scan:
     name: Dependency scan

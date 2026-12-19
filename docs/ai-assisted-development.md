@@ -232,11 +232,11 @@ the function PR.
 | `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`task-triage`/`task-pr-watcher`, and (for an ADR task) `adr-griller` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**`; direct repair outside `scripts/`, `docs/`, and configuration (`sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`) |
 | `task-triage` | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `scripts/` outside the task's declared `touches`, and driver, mock, or sample code (mechanical/tooling diagnosis only) |
 | `task-coder` (delivery repair) | Replay commits; at most one fix commit on top | Cherry-pick, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
-| `task-pr-watcher` | Nothing (read-only) | `gh pr view`/`checks`/`diff` | No | No | Any write, push, PR, or merge |
+| `task-pr-watcher` | Nothing (read-only) | `scripts/pr-state.ps1` (read-only) or no shell; `gh pr view`/`checks`/`diff` only if the operator keeps the shell | No | No | Any write, push, PR, or merge |
 | `adr-griller` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write, commit, push, PR, or merge |
 | `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
 | `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
-| `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write |
+| `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks; writes denied by the `block-reviewer-writes.mjs` hook | No | No | Any write |
 | `queue-proposer` | One proposal file under `.local/queue/proposals/` | Roadmap/spec reads | No | No live queue writes | Implementation, applying its own proposal |
 
 The queue is mutated only through `scripts/queue-control.ps1` or the runner's
@@ -507,6 +507,13 @@ The repository is public and the workflow has to be safe by construction.
   replay-plus-fix is not trusted on the child's word: the runner validates the
   commit, tree, paths, ancestry, and worktree, then runs the path-scoped gate on
   the exact tip before delivery. A green gate must be reproducible by the runner.
+- **The fixture and the reviewed tree are frozen.** `scripts/check-fixture-freeze.ps1`
+  fails closed when a frozen path changes after the recorded fixture commit
+  without a `Fixture-Revision:` trailer, and the CI rule requires a scenario
+  change or a `# query:` line for a changed `test-data/expected/*.json`. The
+  runner records the fixture commit and the reviewer-start tip and status, and
+  blocks delivery with `fixture-freeze-blocked` or `reviewer-tree-violation`
+  when either changes.
 - **Sensitive paths are operator-only.** The harness denies `.claude/**` writes
   in a non-interactive lane, and `Edit(**)` does not override it. Queue intake
   and the runner's pre-claim guard reject a task whose touches overlap
@@ -660,7 +667,13 @@ Run these before merging a workflow change; all must exit 0.
 .\scripts\queue-runner.ps1 -SelfTestRebalance
 .\scripts\queue-runner.ps1 -SelfTestLaneWorktree
 .\scripts\queue-runner.ps1 -SelfTestGracefulStop
+.\scripts\queue-runner.ps1 -SelfTestProcessReap
+.\scripts\queue-runner.ps1 -SelfTestFixtureFreeze
 .\scripts\queue-control.ps1 -SelfTest
+.\scripts\queue-proposer.ps1 -SelfTest
+.\scripts\check-fixture-freeze.ps1 -SelfTest
+.\scripts\pr-state.ps1 -SelfTest
+.\scripts\test.ps1 -SelfTestJobTimeout
 .\scripts\check-adr-grill.ps1 -SelfTest
 .\scripts\check-secrets.ps1 -SelfTest
 .\scripts\check-rs-line-budget.ps1 -SelfTest
@@ -688,6 +701,10 @@ Run these before merging a workflow change; all must exit 0.
 | Memory audit (ownership, release paths, bounds, high-water) | `scripts/audit.ps1 -Kind memory`, `.claude/skills/memory-audit`, `memory-cartographer`, `memory-evaluator` | `check-audit-deliverable.ps1 -Prefix M -SelfTest`, `audit.ps1 -Kind memory -WhatIf` | `docs/memory/agreed-findings.md`, `docs/agent-changes/memory-audit-tool.md`, `docs/memory/memory-map.md` (ignored snapshot) |
 | ADR grill (draft, three lenses, one counter-round, notes) | `.claude/skills/adr-grill/SKILL.md`, `.claude/agents/adr-griller.md`, `.claude/rules/adr-process.md`, `scripts/check-adr-grill.ps1` | `check-adr-grill.ps1 -SelfTest` | `docs/adr/0015-0017-grill-notes.md`, this guide section 5.2 |
 | Repo hygiene checks (secrets, export surface, Rust line budget, agent docs, code owners) | `scripts/check-secrets.ps1`, `scripts/check-docs-export-surface.ps1`, `scripts/check-rs-line-budget.ps1`, `scripts/check-agent-docs.ps1`, `.github/CODEOWNERS` | `.\scripts\check-secrets.ps1 -SelfTest`, `.\scripts\check-docs-export-surface.ps1 -SelfTest`, `.\scripts\check-rs-line-budget.ps1 -SelfTest`, `.\scripts\check-agent-docs.ps1 -SelfTest` | `docs/conformance-matrix.md`, this guide section 8 |
+| Fixture freeze | `scripts/check-fixture-freeze.ps1` | `check-fixture-freeze.ps1 -SelfTest` | `docs/queue-lanes.md` fixture freeze section |
+| Reviewer tree check | `Test-ReviewerTreeUnchanged`, `Test-FixtureFreezeForTask` | `-SelfTestFixtureFreeze` | `docs/queue-lanes.md` fixture freeze section |
+| PR state | `scripts/pr-state.ps1` | `pr-state.ps1 -SelfTest` | `docs/queue-lanes.md` PR state helper |
+| Script self-tests and analyzer | `.github/workflows/ci.yml` `scripts_selftest`, `scripts/PSScriptAnalyzerSettings.psd1` | `scripts_selftest` job, `queue-proposer.ps1 -SelfTest`, `test.ps1 -SelfTestJobTimeout` | `docs/queue-lanes.md` script self-tests |
 
 ### 10.4 Change checklist
 
@@ -703,6 +720,8 @@ Run these before merging a workflow change; all must exit 0.
 - [ ] A new ADR carries a `Grill:` line; a required grill has its notes and
       passes `check-adr-grill.ps1`.
 - [ ] A new check has a `-SelfTest` and is wired into `docs_checks` and `gate.ps1`.
+- [ ] A new script has a `-SelfTest` and is covered by `scripts_selftest`;
+      PSScriptAnalyzer is clean.
 - [ ] Run every self-test in 10.2 and `gate.ps1 -Base origin/main`.
 - [ ] Open a PR; do not push to `main`.
 - [ ] After merging, restart the lane shells so they load the new script.
