@@ -3,6 +3,31 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-19-sqlsetpos-position-moves-the-rowset — `SQLSetPos(SQL_POSITION)` moves the rowset start — open
+- Function: SQLSetPos
+- Needed: decide whether to keep the task-goal behavior (documented deviation) or keep `RowsetPosition` as the rowset start and track the cursor row separately; update the spec/test if changed.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sqlsetpos-position-moves-the-rowset`
+
+### DEF-2026-12-19-failed-fetch-clears-the-fetch-family — A failed fetch clears the fetch family — open
+- Function: SQLFetch / SQLExtendedFetch
+- Needed: decide whether to keep the task-goal behavior (documented deviation) or set the fetch mode on the first call regardless of success; update the spec/test if changed.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-failed-fetch-clears-the-fetch-family`
+
+### DEF-2026-12-19-sqlsetconnectattr-need-data-gate — `SQLSetConnectAttr` lacks the need-data gate — open
+- Function: SQLSetConnectAttr
+- Needed: add the gate (the `has_pending_need_data` helper already exists for `SQLDisconnect`) and a conformance test in a follow-up.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sqlsetconnectattr-need-data-gate`
+
+### DEF-2026-12-19-sql-describe-param-timeout-sqlstate — `SQLDescribeParam` timeout SQLSTATE `HYT00` vs the reference's `HYT01` — open
+- Function: SQLDescribeParam
+- Needed: decide whether to keep `HYT00` (documented deviation) or switch to `HYT01`; update the spec/test if changed.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sql-describe-param-timeout-sqlstate`
+
+### DEF-2026-12-19-wire-protocol-rule-catalog-timeout — `.claude/rules/wire-protocol.md` still says `SQL_ATTR_CONNECTION_TIMEOUT` for catalog calls — open
+- Function: docs
+- Needed: an operator edit to `.claude/rules/wire-protocol.md`; the lane cannot write `.claude/`.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-wire-protocol-rule-catalog-timeout`
+
 ### DEF-2026-12-18-sidecar-client-seam-adr — Sidecar client seam and explicit handle parents (S6) — open
 - Function: cross-cutting
 - Needed: S6 is ADR-pending: ADR 0024 decides the `SidecarClient`/`SidecarConnector` seam, explicit parent handles, the registry narrowing, and the migration path; implementation follows the ADR.

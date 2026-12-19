@@ -211,15 +211,12 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
     env.record_teardown_failure("free_stmt", &outcome);
 }
 
-/// Whether a failed `free_cursor` keeps the buffered result set for a retry.
-///
-/// The page is retained only when the transport already applied the error's
-/// fate (`Timeout`, `Aborted`, `Server`, `Reestablish`). Every other failure is
-/// fatal and drops the page, so a page of up to 64 MiB is not held until the
-/// statement is freed, disconnected, or re-executed. `is_server_failure` is the
-/// wrong predicate: it is also true for the retryable variants.
-fn retains_result_after_release_failure(error: &crate::error::IpcError) -> bool {
-    error.transport_applied_fate()
+/// Clear the statement's diagnostic records and reset the
+/// `SQL_DIAG_ROW_COUNT` header field. Every nondiagnostic statement call runs
+/// this after the handle/connection gates.
+pub(super) fn clear_statement_diags(stmt: &handles::Statement) {
+    stmt.diags().clear();
+    stmt.reset_diag_row_count();
 }
 
 /// The `SQL_NEED_DATA` gate for an entrypoint that cannot run while a
@@ -282,12 +279,8 @@ fn release_cursor(
             SQL_ERROR
         }
         Err(error) => {
-            // A fatal failure shuts the sidecar down, so the buffered page can
-            // never be released; drop it instead of holding up to 64 MiB until
-            // the statement is freed, disconnected, or re-executed.
-            if !retains_result_after_release_failure(&error) {
-                let _ = stmt.take_cursor();
-            }
+            // A failed release keeps the buffered cursor so a retry can still
+            // release it and read the buffered rows.
             finish(
                 stmt.diags(),
                 env,
@@ -467,7 +460,6 @@ mod tests {
     };
     use super::fetch::set_pos;
     use super::*;
-    use crate::error::{ProtocolError, ReestablishError};
     use crate::odbc::attributes;
     use crate::odbc::convert::types::{
         SQL_C_DATE, SQL_C_LONG, SQL_C_SHORT, SQL_C_SLONG, SQL_C_TIME, SQL_C_TIMESTAMP,
@@ -1391,38 +1383,6 @@ mod tests {
         );
 
         free_connected_statement(env, dbc, stmt);
-    }
-
-    #[test]
-    fn a_release_failure_keeps_the_page_only_when_the_transport_applied_fate() {
-        use crate::error::IpcError;
-
-        for error in [
-            IpcError::Timeout { deadline_ms: 1 },
-            IpcError::Aborted,
-            IpcError::Server {
-                request_id: 1,
-                code: "HY000".to_owned(),
-                message: String::new(),
-            },
-            IpcError::Reestablish(ReestablishError::new("retry")),
-        ] {
-            assert!(
-                retains_result_after_release_failure(&error),
-                "{error} is retryable, so the page is kept for a retry"
-            );
-        }
-
-        for error in [
-            IpcError::Closed,
-            IpcError::Protocol(ProtocolError::new("bad reply")),
-            IpcError::Unauthenticated,
-        ] {
-            assert!(
-                !retains_result_after_release_failure(&error),
-                "{error} is fatal, so the page is dropped"
-            );
-        }
     }
 
     /// A rejected static page must not leave its columns in the IRD: the

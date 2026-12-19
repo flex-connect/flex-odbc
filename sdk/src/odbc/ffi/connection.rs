@@ -739,6 +739,15 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                 return SQL_ERROR;
             }
 
+            if has_pending_need_data(&dbc) {
+                dbc.diags().set(
+                    SqlState::FunctionSequenceError,
+                    0,
+                    "Function sequence error: a statement is in SQL_NEED_DATA",
+                );
+                return SQL_ERROR;
+            }
+
             let Some(env) = handles::get_env(dbc.env()) else {
                 dbc.diags().set(
                     SqlState::UnableToConnect,
@@ -884,6 +893,15 @@ fn has_pending_result_set(dbc: &Connection) -> bool {
     let statements: Vec<usize> = handles::lock(dbc.statements()).iter().copied().collect();
     statements.into_iter().any(|id| {
         handles::get_stmt(handles::StmtId::from(id)).is_some_and(|stmt| stmt.has_open_cursor())
+    })
+}
+
+/// Whether any live statement on the connection is in `SQL_NEED_DATA`.
+fn has_pending_need_data(dbc: &Connection) -> bool {
+    let statements: Vec<usize> = handles::lock(dbc.statements()).iter().copied().collect();
+    statements.into_iter().any(|id| {
+        handles::get_stmt(handles::StmtId::from(id))
+            .is_some_and(|stmt| stmt.has_data_at_execution())
     })
 }
 

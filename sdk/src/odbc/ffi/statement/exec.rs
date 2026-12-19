@@ -302,7 +302,7 @@ pub unsafe extern "system" fn SQLExecDirect(
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
@@ -358,7 +358,7 @@ pub unsafe extern "system" fn SQLExecDirectW(
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
@@ -499,7 +499,7 @@ pub unsafe extern "system" fn SQLPrepare(
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
@@ -563,7 +563,7 @@ pub unsafe extern "system" fn SQLPrepareW(
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
@@ -657,7 +657,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
@@ -945,7 +945,7 @@ pub unsafe extern "system" fn SQLParamData(
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
 
         // A null output pointer is an invalid argument while a value token
         // must be reported; outside the session the sequence error wins.
@@ -956,6 +956,53 @@ pub unsafe extern "system" fn SQLParamData(
                 "Invalid use of null pointer: ValuePtrPtr is null",
             );
             return SQL_ERROR;
+        }
+
+        // A second `SQLParamData` without an intervening `SQLPutData` is a
+        // function sequence error. The final parameter is validated before the
+        // session is taken out so a rejected call leaves the need-data state
+        // intact.
+        let flags = stmt.with_data_at_execution(|dae| {
+            (
+                dae.is_reported(),
+                dae.is_supplied(),
+                dae.is_last_parameter(),
+            )
+        });
+        if let Some((reported, supplied, is_last)) = flags {
+            if reported && !supplied {
+                stmt.diags().set(
+                    SqlState::FunctionSequenceError,
+                    0,
+                    "Function sequence error: SQLParamData was called twice in a row",
+                );
+                return SQL_ERROR;
+            }
+            if reported && supplied && is_last {
+                let validation = stmt.with_data_at_execution(|dae| {
+                    let assembled = dae.pending_assembled_values();
+                    let env = handles::get_env(dbc.env());
+                    let wide_decimal = env
+                        .as_ref()
+                        .is_some_and(|env| env.capabilities().supports_wide_decimal);
+                    let reserve = data_at_execution_reserve(&dbc, &stmt, stmt_id, &dae.target);
+                    // SAFETY: the state machine validated each chunk and the
+                    // binding contract keeps the application buffers valid
+                    // until execution completes.
+                    unsafe {
+                        parameter::parameter_values_with_data_at_execution(
+                            &dae.bindings,
+                            Some(&assembled),
+                            wide_decimal,
+                            reserve,
+                        )
+                    }
+                });
+                if let Some(Err(error)) = validation {
+                    stmt.diags().set(error.sql_state, 0, error.message);
+                    return SQL_ERROR;
+                }
+            }
         }
 
         let outcome = stmt.advance_data_at_execution();
@@ -994,34 +1041,7 @@ fn finish_data_at_execution(
     let wide_decimal = env
         .as_ref()
         .is_some_and(|env| env.capabilities().supports_wide_decimal);
-    let static_cursor = env
-        .as_ref()
-        .is_some_and(|env| static_cursor_requested(env, stmt));
-    let reserve = match &state.target {
-        handles::DataAtExecutionTarget::Direct(query) => {
-            parameter_reserve(request::Body::ExecDirect(ExecDirectRequest {
-                connection_id: dbc.connection_id().get(),
-                statement_id: WireStmtId::from(statement_id).get(),
-                max_rows: stmt.page_rows(),
-                max_bytes: HOST_PAGE_BYTES,
-                query: query.clone(),
-                parameters: Vec::new(),
-                static_cursor,
-                row_limit: stmt.attributes().max_rows() as u64,
-            }))
-        }
-        handles::DataAtExecutionTarget::Prepared => {
-            parameter_reserve(request::Body::Execute(ExecuteRequest {
-                connection_id: dbc.connection_id().get(),
-                statement_id: WireStmtId::from(statement_id).get(),
-                max_rows: stmt.page_rows(),
-                max_bytes: HOST_PAGE_BYTES,
-                parameters: Vec::new(),
-                static_cursor,
-                row_limit: stmt.attributes().max_rows() as u64,
-            }))
-        }
-    };
+    let reserve = data_at_execution_reserve(dbc, stmt, statement_id, &state.target);
     // SAFETY: the state machine validated each chunk and the binding contract
     // keeps the remaining application buffers valid until execution completes.
     let values = match unsafe {
@@ -1057,6 +1077,45 @@ fn finish_data_at_execution(
             values.parameters,
             values.warning,
         ),
+    }
+}
+
+/// The encoded length of the execute request a data-at-execution session will
+/// send, used as the parameter budget's fixed skeleton.
+fn data_at_execution_reserve(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+    target: &handles::DataAtExecutionTarget,
+) -> usize {
+    let env = handles::get_env(dbc.env());
+    let static_cursor = env
+        .as_ref()
+        .is_some_and(|env| static_cursor_requested(env, stmt));
+    match target {
+        handles::DataAtExecutionTarget::Direct(query) => {
+            parameter_reserve(request::Body::ExecDirect(ExecDirectRequest {
+                connection_id: dbc.connection_id().get(),
+                statement_id: WireStmtId::from(statement_id).get(),
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
+                query: query.clone(),
+                parameters: Vec::new(),
+                static_cursor,
+                row_limit: stmt.attributes().max_rows() as u64,
+            }))
+        }
+        handles::DataAtExecutionTarget::Prepared => {
+            parameter_reserve(request::Body::Execute(ExecuteRequest {
+                connection_id: dbc.connection_id().get(),
+                statement_id: WireStmtId::from(statement_id).get(),
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
+                parameters: Vec::new(),
+                static_cursor,
+                row_limit: stmt.attributes().max_rows() as u64,
+            }))
+        }
     }
 }
 
@@ -1257,7 +1316,7 @@ pub unsafe extern "system" fn SQLPutData(
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
 
         let outcome = stmt.with_data_at_execution(|state| {
             if !state.is_reported() {
@@ -1389,10 +1448,10 @@ fn more_results(
         Ok(response::Body::Operation(operation))
             if operation_status(&operation) == OperationStatus::NoData =>
         {
-            // The batch is exhausted. The statement stays in the executed
-            // state; a repeated call asks again and stays SQL_NO_DATA.
-            let _ = stmt.take_cursor();
-            stmt.ird().clear_records();
+            // The batch is exhausted. Closing the cursor returns a prepared
+            // statement to S2 and a directly executed one to S1; a repeated
+            // call stays SQL_NO_DATA.
+            stmt.close_cursor();
             finish(stmt.diags(), &env, Ok(SqlOk::NoData))
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
@@ -1421,7 +1480,10 @@ pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLR
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
         more_results(&dbc, &stmt, stmt_id)
     })
 }
@@ -1472,7 +1534,7 @@ pub unsafe extern "system" fn SQLBindParameter(
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
@@ -1819,7 +1881,10 @@ pub unsafe extern "system" fn SQLNumParams(
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if !stmt.is_prepared() {
             stmt.diags().set(
@@ -1866,7 +1931,10 @@ pub unsafe extern "system" fn SQLDescribeParam(
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if !stmt.can_describe() {
             stmt.diags().set(
@@ -1904,7 +1972,7 @@ pub unsafe extern "system" fn SQLDescribeParam(
                     parameter_number: u32::from(parameter_number),
                 })
             },
-            dbc.attributes().connection_timeout(),
+            stmt.attributes().query_timeout(),
         ) {
             Ok(response::Body::DescribeParam(reply)) if reply.success => match reply.parameter {
                 Some(parameter) => match parameter_metadata(parameter) {
@@ -1956,7 +2024,7 @@ pub unsafe extern "system" fn SQLDescribeParam(
                     &env,
                     Err(request_failure(
                         error,
-                        SqlState::ConnectionTimeoutExpired,
+                        SqlState::TimeoutExpired,
                         SqlState::CommunicationLinkFailure,
                         "",
                     )),
@@ -2018,7 +2086,10 @@ pub unsafe extern "system" fn SQLBindCol(
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         // The reference ignores TargetType and BufferLength when the target
         // pointer is null: the call unbinds the column. Column 0 releases the

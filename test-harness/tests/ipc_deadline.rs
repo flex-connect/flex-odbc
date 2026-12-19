@@ -189,10 +189,10 @@ fn login_timeout_expiry_reports_hyt00_on_the_connection() {
     config.clear_mode();
 }
 
-/// A catalog call expires under `SQL_ATTR_CONNECTION_TIMEOUT` with `HYT01` on
-/// the statement. A query timeout does not become its source.
+/// A catalog call expires under `SQL_ATTR_QUERY_TIMEOUT` with `HYT00` on the
+/// statement. A connection timeout does not become its source.
 #[test]
-fn connection_timeout_catalog_reports_hyt01_on_the_statement() {
+fn query_timeout_catalog_reports_hyt00_on_the_statement() {
     let config = SidecarConfig::new(mock());
     config.set_mode("hang-get-tables");
 
@@ -209,12 +209,12 @@ fn connection_timeout_catalog_reports_hyt01_on_the_statement() {
     );
 
     assert_eq!(
-        set_connect_attribute(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 1),
+        set_connect_attribute(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 30),
         SQL_SUCCESS
     );
     let stmt = allocate_stmt(dbc);
     assert_eq!(
-        set_stmt_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 30),
+        set_stmt_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 1),
         SQL_SUCCESS
     );
 
@@ -229,14 +229,66 @@ fn connection_timeout_catalog_reports_hyt01_on_the_statement() {
     assert_eq!(return_code, SQL_ERROR, "a hung SQLTables must time out");
     assert!(
         started.elapsed() < Duration::from_secs(10),
-        "the connection deadline took {:?}",
+        "the query deadline took {:?}",
+        started.elapsed()
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYT00", "SQLTables query deadline");
+
+    config.clear_mode();
+}
+
+/// `SQLDescribeParam` expires under `SQL_ATTR_QUERY_TIMEOUT` with `HYT00` on
+/// the statement. A connection timeout does not become its source.
+#[test]
+fn query_timeout_describe_param_reports_hyt00_on_the_statement() {
+    let config = SidecarConfig::new(mock());
+    config.set_mode("hang-describe-param");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(
+        connected,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    assert_eq!(
+        set_connect_attribute(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 30),
+        SQL_SUCCESS
+    );
+    let stmt = allocate_stmt(dbc);
+    let mut query = b"select cast(null as int) as nullable_value where 1 = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        set_stmt_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 1),
+        SQL_SUCCESS
+    );
+
+    let started = Instant::now();
+    let (return_code, _, _, _, _) = describe_param(stmt, 1);
+    assert_eq!(
+        return_code, SQL_ERROR,
+        "a hung SQLDescribeParam must time out"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the query deadline took {:?}",
         started.elapsed()
     );
     expect_sqlstate(
         SQL_HANDLE_STMT,
         stmt,
-        "HYT01",
-        "SQLTables connection deadline",
+        "HYT00",
+        "SQLDescribeParam query deadline",
     );
 
     config.clear_mode();

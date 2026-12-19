@@ -27,7 +27,10 @@ pub unsafe extern "system" fn SQLSetCursorName(
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if cursor_name.is_null() {
             stmt.diags().set(
@@ -78,7 +81,10 @@ pub unsafe extern "system" fn SQLSetCursorNameW(
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if cursor_name.is_null() {
             stmt.diags().set(
@@ -219,7 +225,10 @@ pub unsafe extern "system" fn SQLGetCursorName(
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if buffer_length < 0 {
             stmt.diags().invalid_length();
@@ -274,7 +283,10 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         if buffer_length < 0 {
             stmt.diags().invalid_length();
@@ -316,7 +328,7 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
@@ -353,7 +365,10 @@ pub unsafe extern "system" fn SQLFreeStmt(
         let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         match option {
             SQL_CLOSE => {
@@ -563,7 +578,7 @@ unsafe fn set_stmt_attr(
     let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    stmt.diags().clear();
+    clear_statement_diags(&stmt);
     if let Some(return_code) = need_data_gate(&stmt) {
         return return_code;
     }
@@ -780,7 +795,10 @@ unsafe fn get_stmt_attr(
     let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    stmt.diags().clear();
+    clear_statement_diags(&stmt);
+    if let Some(return_code) = need_data_gate(&stmt) {
+        return return_code;
+    }
 
     let value = if attribute == SQL_ATTR_ROW_BIND_TYPE {
         // The statement getter writes SQLUINTEGER (4 bytes), so a stored value
@@ -799,9 +817,17 @@ unsafe fn get_stmt_attr(
         // written at SQLULEN width.
         AttributeValue::Integer(handle as isize)
     } else if attribute == SQL_ATTR_ROW_NUMBER {
-        match stmt.row_number() {
-            Some(row) => AttributeValue::Integer(row as isize),
-            None => {
+        match stmt.row_number_state() {
+            handles::RowNumberState::Positioned(row) => AttributeValue::Integer(row as isize),
+            handles::RowNumberState::Invalid => {
+                stmt.diags().set(
+                    SqlState::InvalidCursorPosition,
+                    0,
+                    "Invalid cursor position: the row was deleted or could not be fetched",
+                );
+                return SQL_ERROR;
+            }
+            handles::RowNumberState::NotPositioned => {
                 stmt.diags().set(
                     SqlState::InvalidCursorState,
                     0,

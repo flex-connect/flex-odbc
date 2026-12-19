@@ -143,6 +143,7 @@ pub unsafe extern "system" fn SQLCancelHandle(
             if matches!(outcome, CancelOutcome::NoOperation) {
                 stmt.clear_data_at_execution();
             }
+            stmt.reset_diag_row_count();
             finish(outcome, stmt.diags())
         }
         // The reference reports `HY092` for a valid handle whose type
