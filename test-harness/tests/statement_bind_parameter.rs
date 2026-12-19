@@ -2,6 +2,7 @@
 // allowances do not cover helper functions outside `#[test]`, and the DLL
 // calls are raw C ABI.
 #![allow(clippy::undocumented_unsafe_blocks)]
+#![allow(clippy::too_many_lines)]
 
 //! SDK conformance: host-local `SQLBindParameter`, `SQLNumParams`, and
 //! `SQLDescribeParam`.

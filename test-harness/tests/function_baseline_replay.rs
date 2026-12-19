@@ -6,6 +6,8 @@
 //! known calls) is unit-tested in
 //! `test-harness/src/function_baseline_replay.rs`.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::{
     LibraryDriver, SidecarConfig, function_baseline_replay, function_baselines,
 };

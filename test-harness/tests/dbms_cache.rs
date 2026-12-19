@@ -5,6 +5,8 @@
 //! clears the cache; a reconnect fetches again. The value, width, and
 //! truncation behavior are unchanged.
 
+#![allow(clippy::too_many_lines)]
+
 use std::path::Path;
 
 use flex_odbc_test_harness::*;

@@ -5,6 +5,8 @@
 //! The registry lock count and the reused scratch buffers are host-internal and
 //! are proven by `sdk/` unit tests. This tier drives the mock end to end.
 
+#![allow(clippy::too_many_lines)]
+
 use std::path::Path;
 
 use flex_odbc_test_harness::*;

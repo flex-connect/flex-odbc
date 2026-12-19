@@ -17,6 +17,9 @@
 // wrappers document the handle contract once at the type level, and adding a
 // SAFETY comment to each of the ~350 call sites is deferred.
 #![allow(clippy::undocumented_unsafe_blocks)]
+// The replay and conformance drivers are long match-heavy dispatchers; the
+// host library's ratchet does not apply to the harness.
+#![allow(clippy::too_many_lines)]
 
 use std::any::Any;
 use std::collections::HashMap;

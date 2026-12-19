@@ -23,6 +23,8 @@
 //!   `TokenMode` (`DevicePendingThenSuccess`, `DeviceSlowDownThenSuccess`,
 //!   `ExpiredToken`, `AccessDenied`, `DeviceMalformedError`).
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;

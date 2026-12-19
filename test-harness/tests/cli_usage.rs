@@ -1,5 +1,7 @@
 //! CLI usage validation.
 
+#![allow(clippy::too_many_lines)]
+
 use std::process::Command;
 
 #[test]

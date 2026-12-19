@@ -11,7 +11,9 @@ use crate::odbc::SQLSMALLINT;
 use crate::odbc::convert::TargetData;
 use crate::odbc::convert::text::ansi_part_boundary;
 use crate::odbc::convert::types::CType;
-use crate::odbc::convert::{SQL_STATE_FRACTIONAL_TRUNCATION, SqlValue, convert, value_from_cell};
+use crate::odbc::convert::{
+    Conversion, SQL_STATE_FRACTIONAL_TRUNCATION, SqlValue, convert, value_from_cell,
+};
 use crate::odbc::descriptor::ColumnBinding;
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::*;
@@ -147,6 +149,7 @@ pub enum OrientationOutcome {
 ///
 /// `previous_rowset_size` is the rowset size used by the previous fetch, `R`
 /// is the size requested now, and `last_result_row` is the snapshot's last row.
+#[allow(clippy::too_many_lines)]
 pub fn resolve_orientation(
     orientation: FetchOrientation,
     position: RowsetPosition,
@@ -372,6 +375,25 @@ pub enum CursorStep {
     NoData,
 }
 
+/// One step of a rowset fetch: the next row to write, a page request, or the
+/// end of the result set.
+#[derive(Debug, PartialEq)]
+pub enum RowsetStep {
+    /// The cursor positioned `row` at 1-based row `number`; the FFI writes it
+    /// into the bound buffers at 0-based rowset element `index`.
+    Row {
+        row: Row,
+        number: usize,
+        index: usize,
+    },
+    /// The buffered page is consumed and the rowset still needs rows; the FFI
+    /// requests the page starting at `start_row` (0 for a forward-only next
+    /// page).
+    NeedPage { start_row: u64 },
+    /// No more rows are available for this rowset.
+    Done,
+}
+
 impl Cursor {
     pub fn new(page: Page) -> Self {
         Self {
@@ -594,6 +616,110 @@ impl Cursor {
         }
         self.advance()
     }
+
+    /// The static snapshot's total row count, clamped to the row limit; 0 when
+    /// unknown (forward-only).
+    pub fn last_result_row(&self) -> usize {
+        self.last_result_row
+    }
+
+    /// Whether a 1-based absolute row lies within the static snapshot's clamped
+    /// row count.
+    pub fn contains_row(&self, absolute: usize) -> bool {
+        absolute >= 1 && absolute <= self.last_result_row
+    }
+
+    /// Whether a 1-based bookmark names a row in the static snapshot.
+    pub fn contains_bookmark(&self, bookmark: u64) -> bool {
+        bookmark != 0 && bookmark <= self.last_result_row as u64
+    }
+
+    /// Produce the next row of a rowset fetch.
+    ///
+    /// A forward-only cursor advances within the buffered page and reports
+    /// [`RowsetStep::NeedPage`] when the page is consumed and the sidecar
+    /// reported more rows. A static cursor addresses the absolute row
+    /// `start + filled`, clamped to the snapshot's last row, and reports
+    /// [`RowsetStep::Done`] when that row is past the snapshot or not in the
+    /// buffered page.
+    pub fn next_rowset(
+        &mut self,
+        cursor_type: CursorType,
+        start: usize,
+        filled: usize,
+    ) -> RowsetStep {
+        match cursor_type {
+            CursorType::ForwardOnly => match self.advance() {
+                CursorStep::Row => {
+                    let number = self.row_number();
+                    match self.current.take() {
+                        Some(row) => RowsetStep::Row {
+                            row,
+                            number,
+                            index: filled,
+                        },
+                        None => RowsetStep::Done,
+                    }
+                }
+                CursorStep::More => RowsetStep::NeedPage { start_row: 0 },
+                CursorStep::NoData => RowsetStep::Done,
+            },
+            CursorType::Static => {
+                let absolute = start.saturating_add(filled);
+                if !self.contains_row(absolute) {
+                    return RowsetStep::Done;
+                }
+                match self.take_positioned_row(absolute) {
+                    Some(row) => RowsetStep::Row {
+                        row,
+                        number: absolute,
+                        index: filled,
+                    },
+                    None => RowsetStep::Done,
+                }
+            }
+        }
+    }
+
+    /// Whether the rowset still needs rows from another page after `filled`
+    /// rows were written, and the absolute row the next page starts at (0 for
+    /// a forward-only next page).
+    pub fn needs_page(
+        &self,
+        cursor_type: CursorType,
+        start: usize,
+        filled: usize,
+        rowset_size: usize,
+    ) -> Option<u64> {
+        if filled >= rowset_size {
+            return None;
+        }
+        match cursor_type {
+            CursorType::Static => {
+                let next = start.saturating_add(filled);
+                self.contains_row(next).then_some(next as u64)
+            }
+            CursorType::ForwardOnly => (self.page.has_more && !self.exhausted).then_some(0),
+        }
+    }
+
+    /// Install a page returned by the sidecar for the current cursor.
+    ///
+    /// A static cursor validates the page against the snapshot rules and trims
+    /// it to the `SQL_ATTR_MAX_ROWS`-clamped row count; a forward-only cursor
+    /// clamps the page to the remaining row limit. Returns whether the page has
+    /// a row.
+    pub fn absorb(
+        &mut self,
+        page: Page,
+        cursor_type: CursorType,
+        requested_start: usize,
+    ) -> Result<bool, PageError> {
+        match cursor_type {
+            CursorType::Static => self.load_page_at(page, requested_start),
+            CursorType::ForwardOnly => Ok(self.load_page(page)),
+        }
+    }
 }
 
 /// The snapshot row count a page reports, clamped to the row limit.
@@ -785,50 +911,16 @@ impl ResultSet {
                 )
             };
         }
-        if column > self.result.columns.len() {
-            diags.set(
-                SqlState::InvalidDescriptorIndex,
-                0,
-                "Invalid descriptor index",
-            );
-            return SQL_ERROR;
-        }
-
-        if CType::try_from(target_type).is_err() {
-            diags.set(
-                SqlState::InvalidApplicationBufferType,
-                0,
-                format!("Invalid application buffer type: C type {target_type}"),
-            );
-            return SQL_ERROR;
-        }
-        if buffer_length < 0 {
-            diags.invalid_length();
-            return SQL_ERROR;
-        }
-
-        let fixed_size = CType::try_from(target_type).ok().and_then(CType::size);
-        if fixed_size.is_some() {
-            // A fixed target writes the C type's size regardless of BufferLength,
-            // so a NULL pointer is never safe.
-            if target_value.is_null() {
-                diags.set(
-                    SqlState::InvalidUseOfNullPointer,
-                    0,
-                    "Invalid use of null pointer",
-                );
-                return SQL_ERROR;
-            }
-        } else if target_value.is_null() {
-            // A character target cannot be null at any BufferLength: zero is a
-            // legal length only for a real buffer.
-            diags.set(
-                SqlState::InvalidUseOfNullPointer,
-                0,
-                "Invalid use of null pointer",
-            );
-            return SQL_ERROR;
-        }
+        let column = match self.validate_get_data_target(
+            diags,
+            column,
+            target_type,
+            target_value,
+            buffer_length,
+        ) {
+            Ok(column) => column,
+            Err(return_code) => return return_code,
+        };
 
         // The column bounds check above guarantees this metadata entry exists.
         let column_metadata: &Column = &self.result.columns[column - 1];
@@ -841,24 +933,9 @@ impl ResultSet {
             return SQL_ERROR;
         };
 
-        // Decide the continuation fast path before decoding the cell. A
-        // continuation is the same column and target type, not yet consumed,
-        // with a cached whole-value encoding. A character source's encoding is
-        // independent of `BufferLength`, so a changed length still slices it; a
-        // length-sensitive whole-part category only continues at the same
-        // length and otherwise re-runs its validation through the full path.
-        // Reading the state here is side-effect free.
-        let read_state = self.cursor.read_state.as_ref();
-        let same_column = read_state.is_some_and(|state| state.column == column - 1);
-        let consumed = same_column && read_state.is_some_and(|state| state.consumed);
-        let fresh =
-            !same_column || !read_state.is_some_and(|state| state.target_type == target_type);
-        let continuation = !fresh
-            && !consumed
-            && read_state.is_some_and(|state| {
-                state.encoded.is_some()
-                    && (state.length_independent || state.validated_buffer_length == buffer_length)
-            });
+        // Decide the continuation fast path before decoding the cell.
+        let (fresh, consumed, continuation) =
+            self.get_data_continuation(column, target_type, buffer_length);
         if continuation {
             // SAFETY: forwarded from the caller; the same character-target
             // buffer contract as the full path.
@@ -926,6 +1003,105 @@ impl ResultSet {
             self.cursor.read_state = Some(ReadState::new(column - 1, target_type));
         }
 
+        // SAFETY: forwarded from the caller; the target buffer contract is the
+        // same as the full path.
+        unsafe {
+            self.write_get_data_conversion(
+                diags,
+                target_value,
+                buffer_length,
+                length_or_indicator,
+                fresh,
+                conversion,
+            )
+        }
+    }
+
+    /// Validate the column, C target, buffer length, and target pointer of one
+    /// `SQLGetData` read.
+    fn validate_get_data_target(
+        &self,
+        diags: &DiagSink,
+        column: usize,
+        target_type: SQLSMALLINT,
+        target_value: SQLPOINTER,
+        buffer_length: SQLLEN,
+    ) -> Result<usize, SQLRETURN> {
+        if column > self.result.columns.len() {
+            diags.set(
+                SqlState::InvalidDescriptorIndex,
+                0,
+                "Invalid descriptor index",
+            );
+            return Err(SQL_ERROR);
+        }
+        if CType::try_from(target_type).is_err() {
+            diags.set(
+                SqlState::InvalidApplicationBufferType,
+                0,
+                format!("Invalid application buffer type: C type {target_type}"),
+            );
+            return Err(SQL_ERROR);
+        }
+        if buffer_length < 0 {
+            diags.invalid_length();
+            return Err(SQL_ERROR);
+        }
+        if target_value.is_null() {
+            diags.set(
+                SqlState::InvalidUseOfNullPointer,
+                0,
+                "Invalid use of null pointer",
+            );
+            return Err(SQL_ERROR);
+        }
+        Ok(column)
+    }
+
+    /// Classify a `SQLGetData` read as fresh, consumed, or a continuation.
+    ///
+    /// A continuation is the same column and target type, not yet consumed,
+    /// with a cached whole-value encoding. A character source's encoding is
+    /// independent of `BufferLength`, so a changed length still slices it; a
+    /// length-sensitive whole-part category only continues at the same length
+    /// and otherwise re-runs its validation through the full path. Reading the
+    /// state here is side-effect free.
+    fn get_data_continuation(
+        &self,
+        column: usize,
+        target_type: SQLSMALLINT,
+        buffer_length: SQLLEN,
+    ) -> (bool, bool, bool) {
+        let read_state = self.cursor.read_state.as_ref();
+        let same_column = read_state.is_some_and(|state| state.column == column - 1);
+        let consumed = same_column && read_state.is_some_and(|state| state.consumed);
+        let fresh =
+            !same_column || !read_state.is_some_and(|state| state.target_type == target_type);
+        let continuation = !fresh
+            && !consumed
+            && read_state.is_some_and(|state| {
+                state.encoded.is_some()
+                    && (state.length_independent || state.validated_buffer_length == buffer_length)
+            });
+        (fresh, consumed, continuation)
+    }
+
+    /// Write a converted `SQLGetData` value into the application's target.
+    ///
+    /// # Safety
+    ///
+    /// `target_value` must be writable for the bytes the chosen C target writes
+    /// (the C type's size for fixed targets, `buffer_length` for character
+    /// targets), and `length_or_indicator` must be null or writable.
+    unsafe fn write_get_data_conversion(
+        &mut self,
+        diags: &DiagSink,
+        target_value: SQLPOINTER,
+        buffer_length: SQLLEN,
+        length_or_indicator: *mut SQLLEN,
+        fresh: bool,
+        conversion: Conversion,
+    ) -> SQLRETURN {
         match conversion.data {
             TargetData::Fixed(bytes) => {
                 // SAFETY: the caller guarantees the fixed target is writable for
@@ -1186,224 +1362,143 @@ impl ResultSet {
     /// Each binding's target buffer must be writable for the C type's size
     /// (fixed targets) or `BufferLength` bytes (character targets), and a
     /// non-zero indicator address must be writable for an `SQLLEN`.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn write_bound_row(
         &self,
         diags: &DiagSink,
         row: &Row,
         bindings: &[(usize, ColumnBinding)],
         bookmark: Option<ColumnBinding>,
-        bind_type: SQLLEN,
-        offset: isize,
-        row_index: usize,
+        layout: BoundRowLayout,
     ) -> BoundRow {
         let mut outcome = RowOutcome::Success;
         // Column 0 is written first when it is bound. A forward-only row has no
         // bookmark, so its bound cell is `SQL_NULL_DATA` (ADR 0010 decision 12).
         if let Some(binding) = bookmark {
-            let bookmark_value = if self.cursor_type == CursorType::Static {
-                row.bookmark
-            } else {
-                0
-            };
-            let data_element =
-                binding_element_size(bind_type, binding.target_type, binding.buffer_length, false);
-            let indicator_element =
-                binding_element_size(bind_type, binding.target_type, binding.buffer_length, true);
-            let target_value = bound_address(binding.target_value, offset, data_element, row_index);
-            let indicator = bound_address(binding.indicator, offset, indicator_element, row_index);
-            let octet_length =
-                bound_address(binding.octet_length, offset, indicator_element, row_index);
-            match self.bookmark_mode {
-                BookmarkMode::Off => {
-                    // The bind is rejected when bookmarks are off, so a stored
-                    // column-0 binding cannot reach a fetch.
-                    diags.set(
-                        SqlState::InvalidDescriptorIndex,
-                        0,
-                        "Invalid descriptor index",
-                    );
-                    return BoundRow::FunctionError;
-                }
-                BookmarkMode::Variable | BookmarkMode::Fixed => {
-                    if bookmark_value == 0 {
-                        if indicator == 0 {
-                            diags.push(
-                                SqlState::IndicatorVariableRequired,
-                                0,
-                                "Indicator variable required but not supplied",
-                            );
-                            return BoundRow::Row(RowOutcome::Error);
-                        }
-                        // SAFETY: the application supplied a writable SQLLEN
-                        // indicator for the bound column.
-                        unsafe { write_bound_lengths(indicator, octet_length, 0, true) };
-                    } else {
-                        let bytes = match self.bookmark_mode {
-                            BookmarkMode::Variable => bookmark_value.to_le_bytes().to_vec(),
-                            BookmarkMode::Fixed => (bookmark_value as u32).to_le_bytes().to_vec(),
-                            BookmarkMode::Off => unreachable!(),
-                        };
-                        // A fixed bookmark is a 4-byte SQL_C_BOOKMARK cell and,
-                        // like any fixed C target, ignores BufferLength; a
-                        // variable bookmark uses BufferLength as its capacity.
-                        let capacity = match self.bookmark_mode {
-                            BookmarkMode::Variable => {
-                                usize::try_from(binding.buffer_length.max(0)).unwrap_or(0)
-                            }
-                            BookmarkMode::Fixed => 4,
-                            BookmarkMode::Off => unreachable!(),
-                        };
-                        let copied = capacity.min(bytes.len());
-                        if copied > 0 {
-                            // SAFETY: the application guarantees `BufferLength`
-                            // writable bytes for the bound bookmark buffer.
-                            unsafe {
-                                std::ptr::copy_nonoverlapping(
-                                    bytes.as_ptr(),
-                                    target_value as *mut u8,
-                                    copied,
-                                );
-                            }
-                        }
-                        if indicator != 0 || octet_length != 0 {
-                            // SAFETY: as above, for the writable length cells.
-                            unsafe {
-                                write_bound_lengths(
-                                    indicator,
-                                    octet_length,
-                                    bytes.len() as SQLLEN,
-                                    false,
-                                )
-                            };
-                        }
-                        if copied < bytes.len() {
-                            // A bookmark truncated by a fetch is the reference's
-                            // 22001, not a success-with-info warning.
-                            diags.push(
-                                SqlState::StringDataRightTruncation,
-                                0,
-                                "String data, right truncated: the bookmark buffer is too small",
-                            );
-                            return BoundRow::Row(RowOutcome::Error);
-                        }
-                    }
-                }
+            // SAFETY: forwarded from the caller; the bookmark binding's target
+            // buffer and indicator are the application's SQLBindCol contract.
+            if let Err(bound) = unsafe { self.write_bound_bookmark(diags, row, binding, layout) } {
+                return bound;
             }
         }
         for (column_number, binding) in bindings {
-            let column_number = *column_number;
-            if column_number == 0 || column_number > self.result.columns.len() {
+            // SAFETY: forwarded from the caller; each binding's target buffer
+            // and indicator are the application's SQLBindCol contract.
+            match unsafe { self.write_bound_column(diags, row, *column_number, binding, layout) } {
+                Ok(column_outcome) => {
+                    if column_outcome == RowOutcome::SuccessWithInfo {
+                        outcome = RowOutcome::SuccessWithInfo;
+                    }
+                }
+                Err(bound) => return bound,
+            }
+        }
+        BoundRow::Row(outcome)
+    }
+
+    /// Write the bound bookmark column (column 0) of one row.
+    ///
+    /// # Safety
+    ///
+    /// The bookmark binding's target buffer and indicator must be writable for
+    /// the C type's size or `BufferLength` bytes, as the application's
+    /// `SQLBindCol` contract guarantees.
+    unsafe fn write_bound_bookmark(
+        &self,
+        diags: &DiagSink,
+        row: &Row,
+        binding: ColumnBinding,
+        layout: BoundRowLayout,
+    ) -> Result<(), BoundRow> {
+        let bookmark_value = if self.cursor_type == CursorType::Static {
+            row.bookmark
+        } else {
+            0
+        };
+        let data_element = binding_element_size(
+            layout.bind_type,
+            binding.target_type,
+            binding.buffer_length,
+            false,
+        );
+        let indicator_element = binding_element_size(
+            layout.bind_type,
+            binding.target_type,
+            binding.buffer_length,
+            true,
+        );
+        let target_value = bound_address(
+            binding.target_value,
+            layout.offset,
+            data_element,
+            layout.row_index,
+        );
+        let indicator = bound_address(
+            binding.indicator,
+            layout.offset,
+            indicator_element,
+            layout.row_index,
+        );
+        let octet_length = bound_address(
+            binding.octet_length,
+            layout.offset,
+            indicator_element,
+            layout.row_index,
+        );
+        match self.bookmark_mode {
+            BookmarkMode::Off => {
+                // The bind is rejected when bookmarks are off, so a stored
+                // column-0 binding cannot reach a fetch.
                 diags.set(
                     SqlState::InvalidDescriptorIndex,
                     0,
                     "Invalid descriptor index",
                 );
-                return BoundRow::FunctionError;
+                Err(BoundRow::FunctionError)
             }
-
-            let column = &self.result.columns[column_number - 1];
-            let Some(cell) = row.cells.get(column_number - 1) else {
-                diags.set(
-                    SqlState::GeneralError,
-                    0,
-                    "The sidecar returned a row with too few cells",
-                );
-                return BoundRow::FunctionError;
-            };
-            let value = match value_from_cell(column, cell) {
-                Ok(value) => value,
-                Err(error) => {
-                    diags.set(error.sql_state, 0, error.message);
-                    return BoundRow::FunctionError;
-                }
-            };
-
-            // The reference's buffer address adds the binding offset and the
-            // 0-based row index times the element size. Row-wise binding uses
-            // the bind type for both buffers; column-wise binding uses the
-            // target's stride and the native indicator size. A missing
-            // indicator stays 0 so the 22002 rule below still fires.
-            let data_element =
-                binding_element_size(bind_type, binding.target_type, binding.buffer_length, false);
-            let indicator_element =
-                binding_element_size(bind_type, binding.target_type, binding.buffer_length, true);
-            let target_value = bound_address(binding.target_value, offset, data_element, row_index);
-            let indicator = bound_address(binding.indicator, offset, indicator_element, row_index);
-            let octet_length =
-                bound_address(binding.octet_length, offset, indicator_element, row_index);
-
-            if value == SqlValue::Null {
-                if indicator == 0 {
-                    diags.push(
-                        SqlState::IndicatorVariableRequired,
-                        0,
-                        "Indicator variable required but not supplied",
-                    );
-                    return BoundRow::Row(RowOutcome::Error);
-                }
-                // SAFETY: the binding stores a non-zero indicator address the
-                // application supplied for a writable SQLLEN. The address may
-                // be unaligned when a bind offset shifts it.
-                unsafe { write_bound_lengths(indicator, octet_length, 0, true) };
-                continue;
-            }
-
-            let conversion =
-                match convert(&value, column, binding.target_type, binding.buffer_length) {
-                    Ok(conversion) => conversion,
-                    Err(error) => {
-                        diags.push(error.sql_state, 0, error.message);
-                        return BoundRow::Row(RowOutcome::Error);
+            BookmarkMode::Variable | BookmarkMode::Fixed => {
+                if bookmark_value == 0 {
+                    if indicator == 0 {
+                        diags.push(
+                            SqlState::IndicatorVariableRequired,
+                            0,
+                            "Indicator variable required but not supplied",
+                        );
+                        return Err(BoundRow::Row(RowOutcome::Error));
                     }
-                };
-
-            // SAFETY: a null TargetValuePtr unbinds instead of storing a
-            // binding, so every bound target address is non-null and writable
-            // for the conversion the driver selected.
-            let target_value = target_value as *mut u8;
-            match conversion.data {
-                TargetData::Fixed(bytes) => {
-                    // SAFETY: a fixed target ignores BufferLength and the
-                    // application guarantees room for the C type's size.
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, bytes.len());
-                    }
-                    if indicator != 0 || octet_length != 0 {
-                        // SAFETY: as above, for the writable length cells. A
-                        // bind offset may leave them unaligned.
-                        unsafe {
-                            write_bound_lengths(
-                                indicator,
-                                octet_length,
-                                bytes.len() as SQLLEN,
-                                false,
-                            )
-                        };
-                    }
-                    if let Some(warning) = conversion.warning {
-                        let message = if warning == SQL_STATE_FRACTIONAL_TRUNCATION {
-                            "Fractional truncation"
-                        } else {
-                            "Conversion warning"
-                        };
-                        diags.push(warning, 0, message);
-                        outcome = RowOutcome::SuccessWithInfo;
-                    }
-                }
-                TargetData::Binary(bytes) => {
-                    let capacity = usize::try_from(binding.buffer_length.max(0)).unwrap_or(0);
+                    // SAFETY: the application supplied a writable SQLLEN
+                    // indicator for the bound column.
+                    unsafe { write_bound_lengths(indicator, octet_length, 0, true) };
+                    Ok(())
+                } else {
+                    let bytes = match self.bookmark_mode {
+                        BookmarkMode::Variable => bookmark_value.to_le_bytes().to_vec(),
+                        BookmarkMode::Fixed => (bookmark_value as u32).to_le_bytes().to_vec(),
+                        BookmarkMode::Off => unreachable!(),
+                    };
+                    // A fixed bookmark is a 4-byte SQL_C_BOOKMARK cell and,
+                    // like any fixed C target, ignores BufferLength; a
+                    // variable bookmark uses BufferLength as its capacity.
+                    let capacity = match self.bookmark_mode {
+                        BookmarkMode::Variable => {
+                            usize::try_from(binding.buffer_length.max(0)).unwrap_or(0)
+                        }
+                        BookmarkMode::Fixed => 4,
+                        BookmarkMode::Off => unreachable!(),
+                    };
                     let copied = capacity.min(bytes.len());
                     if copied > 0 {
-                        // SAFETY: the caller guarantees `BufferLength` writable
-                        // bytes for a binary target, and `copied <= capacity`.
+                        // SAFETY: the application guarantees `BufferLength`
+                        // writable bytes for the bound bookmark buffer.
                         unsafe {
-                            std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, copied);
+                            std::ptr::copy_nonoverlapping(
+                                bytes.as_ptr(),
+                                target_value as *mut u8,
+                                copied,
+                            );
                         }
                     }
                     if indicator != 0 || octet_length != 0 {
-                        // SAFETY: as above, for the writable length cells. A
-                        // bind offset may leave them unaligned.
+                        // SAFETY: as above, for the writable length cells.
                         unsafe {
                             write_bound_lengths(
                                 indicator,
@@ -1413,63 +1508,261 @@ impl ResultSet {
                             )
                         };
                     }
-                    if let Some(warning) = conversion.warning {
-                        let message = if warning == SQL_STATE_FRACTIONAL_TRUNCATION {
-                            "Fractional truncation"
-                        } else {
-                            "Conversion warning"
-                        };
-                        diags.push(warning, 0, message);
-                        outcome = RowOutcome::SuccessWithInfo;
-                    }
                     if copied < bytes.len() {
-                        diags.truncated();
-                        outcome = RowOutcome::SuccessWithInfo;
+                        // A bookmark truncated by a fetch is the reference's
+                        // 22001, not a success-with-info warning.
+                        diags.push(
+                            SqlState::StringDataRightTruncation,
+                            0,
+                            "String data, right truncated: the bookmark buffer is too small",
+                        );
+                        return Err(BoundRow::Row(RowOutcome::Error));
                     }
-                }
-                TargetData::Char(text) => {
-                    // SAFETY: the caller guarantees `buffer_length` writable
-                    // bytes for a character target.
-                    let truncated = unsafe {
-                        write_bound_character(
-                            target_value,
-                            binding.buffer_length,
-                            indicator,
-                            octet_length,
-                            &encode_ansi(&text),
-                            1,
-                        )
-                    };
-                    if truncated {
-                        diags.truncated();
-                        outcome = RowOutcome::SuccessWithInfo;
-                    }
-                }
-                TargetData::Wchar(text) => {
-                    let mut bytes = Vec::with_capacity(text.len() * 2);
-                    for unit in text.encode_utf16() {
-                        bytes.extend_from_slice(&unit.to_le_bytes());
-                    }
-                    // SAFETY: as above, with UTF-16LE units.
-                    let truncated = unsafe {
-                        write_bound_character(
-                            target_value,
-                            binding.buffer_length,
-                            indicator,
-                            octet_length,
-                            &bytes,
-                            2,
-                        )
-                    };
-                    if truncated {
-                        diags.truncated();
-                        outcome = RowOutcome::SuccessWithInfo;
-                    }
+                    Ok(())
                 }
             }
         }
-        BoundRow::Row(outcome)
     }
+
+    /// Write one bound column of one row.
+    ///
+    /// # Safety
+    ///
+    /// The binding's target buffer and indicator must be writable for the C
+    /// type's size or `BufferLength` bytes, as the application's `SQLBindCol`
+    /// contract guarantees.
+    unsafe fn write_bound_column(
+        &self,
+        diags: &DiagSink,
+        row: &Row,
+        column_number: usize,
+        binding: &ColumnBinding,
+        layout: BoundRowLayout,
+    ) -> Result<RowOutcome, BoundRow> {
+        if column_number == 0 || column_number > self.result.columns.len() {
+            diags.set(
+                SqlState::InvalidDescriptorIndex,
+                0,
+                "Invalid descriptor index",
+            );
+            return Err(BoundRow::FunctionError);
+        }
+        let column = &self.result.columns[column_number - 1];
+        let Some(cell) = row.cells.get(column_number - 1) else {
+            diags.set(
+                SqlState::GeneralError,
+                0,
+                "The sidecar returned a row with too few cells",
+            );
+            return Err(BoundRow::FunctionError);
+        };
+        let value = match value_from_cell(column, cell) {
+            Ok(value) => value,
+            Err(error) => {
+                diags.set(error.sql_state, 0, error.message);
+                return Err(BoundRow::FunctionError);
+            }
+        };
+
+        // The reference's buffer address adds the binding offset and the
+        // 0-based row index times the element size. Row-wise binding uses the
+        // bind type for both buffers; column-wise binding uses the target's
+        // stride and the native indicator size. A missing indicator stays 0 so
+        // the 22002 rule below still fires.
+        let data_element = binding_element_size(
+            layout.bind_type,
+            binding.target_type,
+            binding.buffer_length,
+            false,
+        );
+        let indicator_element = binding_element_size(
+            layout.bind_type,
+            binding.target_type,
+            binding.buffer_length,
+            true,
+        );
+        let target_value = bound_address(
+            binding.target_value,
+            layout.offset,
+            data_element,
+            layout.row_index,
+        );
+        let indicator = bound_address(
+            binding.indicator,
+            layout.offset,
+            indicator_element,
+            layout.row_index,
+        );
+        let octet_length = bound_address(
+            binding.octet_length,
+            layout.offset,
+            indicator_element,
+            layout.row_index,
+        );
+
+        if value == SqlValue::Null {
+            if indicator == 0 {
+                diags.push(
+                    SqlState::IndicatorVariableRequired,
+                    0,
+                    "Indicator variable required but not supplied",
+                );
+                return Err(BoundRow::Row(RowOutcome::Error));
+            }
+            // SAFETY: the binding stores a non-zero indicator address the
+            // application supplied for a writable SQLLEN. The address may be
+            // unaligned when a bind offset shifts it.
+            unsafe { write_bound_lengths(indicator, octet_length, 0, true) };
+            return Ok(RowOutcome::Success);
+        }
+
+        let conversion = match convert(&value, column, binding.target_type, binding.buffer_length) {
+            Ok(conversion) => conversion,
+            Err(error) => {
+                diags.push(error.sql_state, 0, error.message);
+                return Err(BoundRow::Row(RowOutcome::Error));
+            }
+        };
+
+        // SAFETY: a null TargetValuePtr unbinds instead of storing a binding,
+        // so every bound target address is non-null and writable for the
+        // conversion the driver selected.
+        let target_value = target_value as *mut u8;
+        // SAFETY: forwarded from the caller; the target buffer and indicator
+        // are the application's SQLBindCol contract.
+        Ok(unsafe {
+            write_bound_conversion(
+                diags,
+                binding,
+                target_value,
+                indicator,
+                octet_length,
+                conversion,
+            )
+        })
+    }
+}
+
+/// The bound-buffer placement for one row write.
+#[derive(Clone, Copy)]
+pub(crate) struct BoundRowLayout {
+    pub(crate) bind_type: SQLLEN,
+    pub(crate) offset: isize,
+    pub(crate) row_index: usize,
+}
+
+/// Write one converted bound column into the application's target buffers.
+///
+/// # Safety
+///
+/// `target_value` must be writable for the C type's size or `BufferLength`
+/// bytes, and a non-zero `indicator`/`octet_length` address must be writable
+/// for an `SQLLEN`.
+unsafe fn write_bound_conversion(
+    diags: &DiagSink,
+    binding: &ColumnBinding,
+    target_value: *mut u8,
+    indicator: usize,
+    octet_length: usize,
+    conversion: Conversion,
+) -> RowOutcome {
+    let mut outcome = RowOutcome::Success;
+    match conversion.data {
+        TargetData::Fixed(bytes) => {
+            // SAFETY: a fixed target ignores BufferLength and the application
+            // guarantees room for the C type's size.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, bytes.len());
+            }
+            if indicator != 0 || octet_length != 0 {
+                // SAFETY: as above, for the writable length cells. A bind
+                // offset may leave them unaligned.
+                unsafe {
+                    write_bound_lengths(indicator, octet_length, bytes.len() as SQLLEN, false)
+                };
+            }
+            if let Some(warning) = conversion.warning {
+                push_conversion_warning(diags, warning);
+                outcome = RowOutcome::SuccessWithInfo;
+            }
+        }
+        TargetData::Binary(bytes) => {
+            let capacity = usize::try_from(binding.buffer_length.max(0)).unwrap_or(0);
+            let copied = capacity.min(bytes.len());
+            if copied > 0 {
+                // SAFETY: the caller guarantees `BufferLength` writable bytes
+                // for a binary target, and `copied <= capacity`.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, copied);
+                }
+            }
+            if indicator != 0 || octet_length != 0 {
+                // SAFETY: as above, for the writable length cells. A bind
+                // offset may leave them unaligned.
+                unsafe {
+                    write_bound_lengths(indicator, octet_length, bytes.len() as SQLLEN, false)
+                };
+            }
+            if let Some(warning) = conversion.warning {
+                push_conversion_warning(diags, warning);
+                outcome = RowOutcome::SuccessWithInfo;
+            }
+            if copied < bytes.len() {
+                diags.truncated();
+                outcome = RowOutcome::SuccessWithInfo;
+            }
+        }
+        TargetData::Char(text) => {
+            // SAFETY: the caller guarantees `buffer_length` writable bytes for
+            // a character target.
+            let truncated = unsafe {
+                write_bound_character(
+                    target_value,
+                    binding.buffer_length,
+                    indicator,
+                    octet_length,
+                    &encode_ansi(&text),
+                    1,
+                )
+            };
+            if truncated {
+                diags.truncated();
+                outcome = RowOutcome::SuccessWithInfo;
+            }
+        }
+        TargetData::Wchar(text) => {
+            let mut bytes = Vec::with_capacity(text.len() * 2);
+            for unit in text.encode_utf16() {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+            // SAFETY: as above, with UTF-16LE units.
+            let truncated = unsafe {
+                write_bound_character(
+                    target_value,
+                    binding.buffer_length,
+                    indicator,
+                    octet_length,
+                    &bytes,
+                    2,
+                )
+            };
+            if truncated {
+                diags.truncated();
+                outcome = RowOutcome::SuccessWithInfo;
+            }
+        }
+    }
+    outcome
+}
+
+/// Post a conversion warning with its reference message.
+fn push_conversion_warning(diags: &DiagSink, warning: &'static str) {
+    let message = if warning == SQL_STATE_FRACTIONAL_TRUNCATION {
+        "Fractional truncation"
+    } else {
+        "Conversion warning"
+    };
+    diags.push(warning, 0, message);
 }
 
 /// The per-row result of writing one row's bound columns.
@@ -1933,9 +2226,9 @@ mod tests {
     };
 
     use super::{
-        BoundRow, CursorStep, CursorType, FetchOrientation, OrientationOutcome, ReadState,
-        ResultSet, RowOutcome, RowsetPosition, bind_offset, binding_element_size, bound_address,
-        resolve_orientation, rowset_return_code, rowset_statuses,
+        BoundRow, BoundRowLayout, CursorStep, CursorType, FetchOrientation, OrientationOutcome,
+        ReadState, ResultSet, RowOutcome, RowsetPosition, bind_offset, binding_element_size,
+        bound_address, resolve_orientation, rowset_return_code, rowset_statuses,
     };
     use crate::odbc::convert::types::{
         SQL_BIT, SQL_C_BINARY, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP,
@@ -2202,7 +2495,17 @@ mod tests {
             .clone();
         // SAFETY: each test sizes its buffers for its bindings.
         match unsafe {
-            result_set.write_bound_row(diags, &row, bindings, None, bind_type, offset, 0)
+            result_set.write_bound_row(
+                diags,
+                &row,
+                bindings,
+                None,
+                BoundRowLayout {
+                    bind_type,
+                    offset,
+                    row_index: 0,
+                },
+            )
         } {
             BoundRow::Row(RowOutcome::Success) => SQL_SUCCESS,
             BoundRow::Row(RowOutcome::SuccessWithInfo) => SQL_SUCCESS_WITH_INFO,

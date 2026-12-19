@@ -9,6 +9,8 @@
 //! of `SQL_ATTR_CONNECTION_TIMEOUT` (including 0). `SQLDisconnect` is a user
 //! operation: it keeps the DBC attribute, and 0 still means no deadline. Its
 //! expiry posts the reference's `HYT01` and leaves the connection active.
+
+#![allow(clippy::too_many_lines)]
 //!
 //! A SQL Server capture cannot express a hung sidecar, so the cases live here
 //! with the mock's `hang-<operation>` fault modes. The mock's bounded hold is

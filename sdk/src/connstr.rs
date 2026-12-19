@@ -617,6 +617,7 @@ impl Property {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn validate_property(
     raw: RawProperty,
     group: &str,

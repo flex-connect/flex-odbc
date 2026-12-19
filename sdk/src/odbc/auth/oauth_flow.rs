@@ -14,7 +14,7 @@ use crate::oauth::browser::BrowserLauncher;
 use crate::oauth::cache::{CacheKey, TokenCache};
 use crate::oauth::config::{ExpiryMode, Flow, OAuth2Config};
 use crate::oauth::device::{DeviceCodeClock, DeviceCodePresenter};
-use crate::oauth::http::{ExchangeCancel, HttpTransport};
+use crate::oauth::http::{ExchangeCancel, FormRequest, HttpTransport};
 use crate::oauth::pkce::{self, CodeVerifier};
 use crate::oauth::{ConnectCancel, InteractiveConsent, device, discovery, token};
 use crate::secret::Secret;
@@ -182,19 +182,7 @@ pub(crate) fn acquire_oauth2(
 ) -> Result<TokenAcquisition, AuthError> {
     // A pre-acquired access token skips discovery and acquisition entirely.
     if let Some(access_token) = &config.access_token {
-        return Ok(TokenAcquisition {
-            auth: ResolvedAuth::OAuth2 {
-                access_token: access_token.clone(),
-                token_type: "Bearer".to_owned(),
-                expires_at_unix_seconds: 0,
-                scope: config.scope.clone().unwrap_or_default(),
-                issuer: config.issuer.clone().unwrap_or_default(),
-            },
-            cache_key: None,
-            config: config.clone(),
-            token_endpoint: config.token_endpoint.clone(),
-            refresh_token: config.refresh_token.clone(),
-        });
+        return Ok(preacquired_acquisition(config, access_token));
     }
 
     let endpoints = resolve_endpoints(config, transport, seams.discovery_clock)?;
@@ -227,141 +215,24 @@ pub(crate) fn acquire_oauth2(
     // A connect cancel aborts an in-flight token POST through the same
     // whole-exchange seam the mid-session refresh uses (ADR 0009 decision 11).
     let cancel = seams.cancel.map(|window| window as &dyn ExchangeCancel);
+    let exchange = TokenExchange {
+        config,
+        transport,
+        token_endpoint: &token_endpoint,
+        token_discovered,
+        refetch: &refetch,
+        cancel,
+        seams,
+        allow_interactive,
+        endpoints: &endpoints,
+    };
 
     let entry = cache.acquire(
         &key,
         now,
         allow_interactive,
-        || {
-            if let Some(refresh_token) = &config.refresh_token {
-                let mut request =
-                    token::refresh_request(config, &token_endpoint, refresh_token.expose())?;
-                return refetch.guard(
-                    token_discovered,
-                    cancelled_acquisition(
-                        cancel,
-                        token::exchange(
-                            transport,
-                            &mut request,
-                            config.http_timeout,
-                            &config.token_response_fields,
-                            cancel,
-                        ),
-                    ),
-                );
-            }
-            match config.flow {
-                Flow::ClientCredentials => {
-                    let mut request = token::client_credentials_request(config, &token_endpoint)?;
-                    refetch.guard(
-                        token_discovered,
-                        cancelled_acquisition(
-                            cancel,
-                            token::exchange(
-                                transport,
-                                &mut request,
-                                config.http_timeout,
-                                &config.token_response_fields,
-                                cancel,
-                            ),
-                        ),
-                    )
-                }
-                Flow::AuthorizationCode => {
-                    let Some(interactive) = seams.interactive else {
-                        return Err(AuthError::authorization(
-                            "interactive consent is required for the OAuth2 authorization-code flow",
-                        ));
-                    };
-                    if !allow_interactive {
-                        return Err(AuthError::authorization(
-                            "interactive consent is required for the OAuth2 authorization-code flow",
-                        ));
-                    }
-                    let verifier = CodeVerifier::generate()?;
-                    let state = pkce::generate_state()?;
-                    let mut endpoint_config = config.clone();
-                    endpoint_config.authorization_endpoint = endpoints.authorization.clone();
-                    let url = pkce::authorization_url(&endpoint_config, &verifier, &state)?;
-                    let grant = interactive.authorize(&url, &state, &verifier)?;
-                    let mut exchange_config = config.clone();
-                    exchange_config.redirect_uri = grant.redirect_uri;
-                    let mut request = token::authorization_code_request(
-                        &exchange_config,
-                        &token_endpoint,
-                        &grant.code,
-                        verifier.expose(),
-                    )?;
-                    refetch.guard(
-                        token_discovered,
-                        cancelled_acquisition(
-                            cancel,
-                            token::exchange(
-                                transport,
-                                &mut request,
-                                config.http_timeout,
-                                &config.token_response_fields,
-                                cancel,
-                            ),
-                        ),
-                    )
-                }
-                Flow::DeviceCode => {
-                    // The consent check runs before the device authorization
-                    // request, so a NOPROMPT connect issues no code.
-                    if !allow_interactive {
-                        return Err(AuthError::authorization(
-                            "interactive consent is required for the OAuth2 device authorization grant",
-                        ));
-                    }
-                    let Some(device_seams) = seams.device.as_ref() else {
-                        return Err(AuthError::protocol(
-                            "the OAuth2 device-flow seams are unavailable",
-                        ));
-                    };
-                    let device_endpoint = discovery::device_authorization_endpoint(
-                        endpoints.device_authorization.as_deref(),
-                    )?;
-                    // Only the token poll triggers the re-fetch; a failed
-                    // device-authorization request is not a token request.
-                    let authorization =
-                        device::request_authorization(config, transport, device_endpoint)?;
-                    let token = cancelled_acquisition(
-                        cancel,
-                        device::poll(
-                            config,
-                            transport,
-                            &token_endpoint,
-                            &authorization,
-                            &device::DeviceRunner {
-                                presenter: device_seams.presenter,
-                                clock: device_seams.clock,
-                                browser: device_seams.browser,
-                                cancel: seams.cancel,
-                            },
-                        ),
-                    );
-                    refetch.guard(token_discovered, token)
-                }
-            }
-        },
-        |refresh_token| {
-            let token = token::refresh_request(config, &token_endpoint, refresh_token).and_then(
-                |mut request| {
-                    cancelled_acquisition(
-                        cancel,
-                        token::exchange(
-                            transport,
-                            &mut request,
-                            config.http_timeout,
-                            &config.token_response_fields,
-                            cancel,
-                        ),
-                    )
-                },
-            );
-            refetch.guard(token_discovered, token)
-        },
+        || exchange.exchange(),
+        |refresh_token| exchange.refresh(refresh_token),
     );
     // A cancel that wins anywhere in the acquisition is the connect's `HY008`,
     // whatever the inner call reported; the exchange itself already avoids the
@@ -396,6 +267,158 @@ pub(crate) fn acquire_oauth2(
             .clone()
             .or_else(|| config.refresh_token.clone()),
     })
+}
+
+/// Build the acquisition for a pre-acquired access token, which skips
+/// discovery and acquisition entirely.
+fn preacquired_acquisition(
+    config: &OAuth2Config,
+    access_token: &Secret<String>,
+) -> TokenAcquisition {
+    TokenAcquisition {
+        auth: ResolvedAuth::OAuth2 {
+            access_token: access_token.clone(),
+            token_type: "Bearer".to_owned(),
+            expires_at_unix_seconds: 0,
+            scope: config.scope.clone().unwrap_or_default(),
+            issuer: config.issuer.clone().unwrap_or_default(),
+        },
+        cache_key: None,
+        config: config.clone(),
+        token_endpoint: config.token_endpoint.clone(),
+        refresh_token: config.refresh_token.clone(),
+    }
+}
+
+/// The token-exchange context shared by the cache-miss and refresh closures.
+struct TokenExchange<'a> {
+    config: &'a OAuth2Config,
+    transport: &'a dyn HttpTransport,
+    token_endpoint: &'a str,
+    token_discovered: bool,
+    refetch: &'a discovery::TokenFailureRefetch<'a>,
+    cancel: Option<&'a dyn ExchangeCancel>,
+    seams: &'a AcquisitionSeams<'a>,
+    allow_interactive: bool,
+    endpoints: &'a Endpoints,
+}
+
+impl TokenExchange<'_> {
+    /// Exchange the configured grant for a token, guarding a transport failure
+    /// with the discovery re-fetch.
+    fn exchange(&self) -> Result<token::AccessToken, AuthError> {
+        if let Some(refresh_token) = &self.config.refresh_token {
+            let mut request =
+                token::refresh_request(self.config, self.token_endpoint, refresh_token.expose())?;
+            return self.guarded(self.exchange_request(&mut request));
+        }
+        match self.config.flow {
+            Flow::ClientCredentials => {
+                let mut request =
+                    token::client_credentials_request(self.config, self.token_endpoint)?;
+                self.guarded(self.exchange_request(&mut request))
+            }
+            Flow::AuthorizationCode => self.exchange_authorization_code(),
+            Flow::DeviceCode => self.exchange_device_code(),
+        }
+    }
+
+    /// Run one token POST under the connect cancel window.
+    fn exchange_request(&self, request: &mut FormRequest) -> Result<token::AccessToken, AuthError> {
+        cancelled_acquisition(
+            self.cancel,
+            token::exchange(
+                self.transport,
+                request,
+                self.config.http_timeout,
+                &self.config.token_response_fields,
+                self.cancel,
+            ),
+        )
+    }
+
+    /// Guard a token result with the discovery re-fetch.
+    fn guarded(
+        &self,
+        token: Result<token::AccessToken, AuthError>,
+    ) -> Result<token::AccessToken, AuthError> {
+        self.refetch.guard(self.token_discovered, token)
+    }
+
+    /// Exchange an authorization-code grant after interactive consent.
+    fn exchange_authorization_code(&self) -> Result<token::AccessToken, AuthError> {
+        let Some(interactive) = self.seams.interactive else {
+            return Err(AuthError::authorization(
+                "interactive consent is required for the OAuth2 authorization-code flow",
+            ));
+        };
+        if !self.allow_interactive {
+            return Err(AuthError::authorization(
+                "interactive consent is required for the OAuth2 authorization-code flow",
+            ));
+        }
+        let verifier = CodeVerifier::generate()?;
+        let state = pkce::generate_state()?;
+        let mut endpoint_config = self.config.clone();
+        endpoint_config.authorization_endpoint = self.endpoints.authorization.clone();
+        let url = pkce::authorization_url(&endpoint_config, &verifier, &state)?;
+        let grant = interactive.authorize(&url, &state, &verifier)?;
+        let mut exchange_config = self.config.clone();
+        exchange_config.redirect_uri = grant.redirect_uri;
+        let mut request = token::authorization_code_request(
+            &exchange_config,
+            self.token_endpoint,
+            &grant.code,
+            verifier.expose(),
+        )?;
+        self.guarded(self.exchange_request(&mut request))
+    }
+
+    /// Run the device-authorization grant.
+    fn exchange_device_code(&self) -> Result<token::AccessToken, AuthError> {
+        // The consent check runs before the device authorization
+        // request, so a NOPROMPT connect issues no code.
+        if !self.allow_interactive {
+            return Err(AuthError::authorization(
+                "interactive consent is required for the OAuth2 device authorization grant",
+            ));
+        }
+        let Some(device_seams) = self.seams.device.as_ref() else {
+            return Err(AuthError::protocol(
+                "the OAuth2 device-flow seams are unavailable",
+            ));
+        };
+        let device_endpoint = discovery::device_authorization_endpoint(
+            self.endpoints.device_authorization.as_deref(),
+        )?;
+        // Only the token poll triggers the re-fetch; a failed
+        // device-authorization request is not a token request.
+        let authorization =
+            device::request_authorization(self.config, self.transport, device_endpoint)?;
+        let token = cancelled_acquisition(
+            self.cancel,
+            device::poll(
+                self.config,
+                self.transport,
+                self.token_endpoint,
+                &authorization,
+                &device::DeviceRunner {
+                    presenter: device_seams.presenter,
+                    clock: device_seams.clock,
+                    browser: device_seams.browser,
+                    cancel: self.seams.cancel,
+                },
+            ),
+        );
+        self.guarded(token)
+    }
+
+    /// Exchange a refresh token for a new access token.
+    fn refresh(&self, refresh_token: &str) -> Result<token::AccessToken, AuthError> {
+        let token = token::refresh_request(self.config, self.token_endpoint, refresh_token)
+            .and_then(|mut request| self.exchange_request(&mut request));
+        self.guarded(token)
+    }
 }
 
 /// The per-connection state a mid-session access-token refresh needs
@@ -642,6 +665,7 @@ impl RetryPolicy {
     /// retry is possible (`context.is_some() && supports_refresh`); every other
     /// request moves its body. The returned flag reports whether that clone
     /// happened.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn run<Send, Shutdown>(
         connection_id: u64,
         context: Option<&RefreshContext>,

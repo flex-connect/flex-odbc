@@ -7,6 +7,8 @@
 //! `SQLGetData` through a prepared execute, replacement by `SQLExecDirect`,
 //! invalid handles, and sidecar/transport failure mapping.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 use flex_odbc_test_support::EnvGuard;
 

@@ -5,6 +5,8 @@
 //! There is no SQL Server capture; the frozen contract in
 //! `docs/test-specs/phase-8/integrated-auth.md` is the oracle.
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::BTreeMap;
 use std::path::Path;
 

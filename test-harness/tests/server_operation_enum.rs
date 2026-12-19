@@ -6,6 +6,8 @@
 //! changes `RequestContext.operation` to that enum, makes the C# and Java
 //! dispatchers exhaustive, and amends ADR 0007 §4a.
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

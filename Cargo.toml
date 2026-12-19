@@ -44,6 +44,7 @@ needless_pass_by_value = "warn"
 large_futures = "warn"
 let_underscore_must_use = "warn"
 let_underscore_future = "warn"
+too_many_lines = "warn"
 
 [workspace.dependencies]
 prost = "0.14"

@@ -255,6 +255,7 @@ impl SetupProvider {
     }
 
     /// Spawn one provider process and exchange the request and response.
+    #[allow(clippy::too_many_lines)]
     pub fn invoke(&self, request: &SetupRequest) -> Result<SetupResponse, ProviderError> {
         if request.contract != SETUP_CONTRACT {
             return Err(ProviderError::RequestContract {

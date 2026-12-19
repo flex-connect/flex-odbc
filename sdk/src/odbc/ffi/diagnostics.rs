@@ -141,6 +141,7 @@ pub unsafe extern "system" fn SQLGetDiagRecW(
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+#[allow(clippy::too_many_lines)]
 pub unsafe extern "system" fn SQLGetDiagField(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,

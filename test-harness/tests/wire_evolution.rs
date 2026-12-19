@@ -7,6 +7,8 @@
 //! multi-record diagnostics to a warning or error reply
 //! (`MOCK_SIDECAR_DIAGNOSTIC_MULTI`, `MOCK_SIDECAR_DIAGNOSTIC_ERROR_WITH_WARNING`).
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 use flex_odbc_test_support::EnvGuard;
 

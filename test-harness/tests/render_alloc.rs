@@ -5,6 +5,8 @@
 //! must still produce: binary -> `SQL_C_CHAR` hex (0x00 and 0xFF), a
 //! fixed-scale decimal, and the maximum-width decimal.
 
+#![allow(clippy::too_many_lines)]
+
 use std::path::Path;
 
 use flex_odbc_test_harness::*;

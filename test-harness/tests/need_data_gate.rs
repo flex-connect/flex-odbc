@@ -5,6 +5,8 @@
 //! `SQLParamData`/`SQLPutData` remain the only calls allowed. The reference
 //! digest is in `docs/test-specs/phase-10/call-lifetime.md`.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;

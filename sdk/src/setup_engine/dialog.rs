@@ -1401,6 +1401,7 @@ mod win32 {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn run(
         owner: isize,
         plan: &DialogPlan,

@@ -1,6 +1,7 @@
 // Integration-test helpers run only under `cargo test`; clippy's test
 // allowances do not cover helper functions outside `#[test]`.
 #![allow(clippy::expect_used)]
+#![allow(clippy::too_many_lines)]
 
 //! SDK conformance: `SQLBindParameter` input conversions. The first group
 //! covers character C data (`SQL_C_CHAR`, `SQL_C_WCHAR`) to exact numeric

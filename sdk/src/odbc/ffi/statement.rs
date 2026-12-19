@@ -30,8 +30,8 @@ use crate::odbc::error::{OdbcError, SqlOk};
 use crate::odbc::handles::{self, DescriptorParent, WireStmtId};
 use crate::odbc::parameters;
 use crate::odbc::result_set::{
-    self, BookmarkMode, BoundRow, CursorStep, CursorType, FetchMode, FetchOrientation, ResultSet,
-    RowOutcome, RowsetPosition, rowset_return_code,
+    self, BookmarkMode, BoundRow, BoundRowLayout, CursorType, FetchMode, FetchOrientation,
+    ResultSet, RowOutcome, RowsetPosition, RowsetStep, rowset_return_code,
 };
 use crate::odbc::sql_normalize::mappings;
 use crate::odbc::*;
@@ -1912,187 +1912,270 @@ pub unsafe extern "system" fn SQLBindParameter(
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
-
-        // Parameter numbers are 1-based; less than 1 is an invalid descriptor
-        // index. The APD and IPD `SQL_DESC_COUNT` headers are a `SQLSMALLINT`,
-        // so a number above `SQLSMALLINT::MAX` is an invalid descriptor index
-        // too. The gate runs before the kind and type checks and before either
-        // record list grows.
-        if parameter_number < 1 || parameter_number > SQLSMALLINT::MAX as SQLUSMALLINT {
-            stmt.diags().set(
-                SqlState::InvalidDescriptorIndex,
-                0,
-                "Invalid descriptor index",
-            );
-            return SQL_ERROR;
-        }
-
-        // Validate the kind first. Input, input/output, and output parameters
-        // bind host-locally; the streamed kinds remain unimplemented, and any
-        // other value is invalid. A null value buffer is then a NULL or
-        // data-at-execution parameter, not an unbind.
-        match input_output_type {
-            SQL_PARAM_INPUT | SQL_PARAM_INPUT_OUTPUT | SQL_PARAM_OUTPUT => {}
-            // The reference defines the streamed kinds; this driver does not
-            // implement streaming, so they are unsupported rather than invalid.
-            SQL_PARAM_INPUT_OUTPUT_STREAM | SQL_PARAM_OUTPUT_STREAM => {
-                stmt.diags().set(
-                    SqlState::OptionalFeatureNotImplemented,
-                    0,
-                    "Optional feature not implemented: streamed parameters",
-                );
-                return SQL_ERROR;
-            }
-            _ => {
-                stmt.diags()
-                    .set(SqlState::InvalidParameterType, 0, "Invalid parameter type");
-                return SQL_ERROR;
-            }
-        }
-
-        // `SQL_APD_TYPE` selects the C type recorded on the APD record rather
-        // than the call's argument. An unset or zero concise type is HY003.
-        let value_type = if value_type == SQL_APD_TYPE {
-            let apd = stmt.effective_apd();
-            let resolved = if usize::from(parameter_number) > apd.record_count() {
-                None
-            } else {
-                apd.record(parameter_number).and_then(|record| {
-                    record.descriptor_numeric(Some(DescriptorKind::Apd), SQL_DESC_CONCISE_TYPE)
-                })
-            };
-            match resolved.and_then(|value| SQLSMALLINT::try_from(value).ok()) {
-                Some(0) | None => {
-                    stmt.diags().set(
-                        SqlState::InvalidApplicationBufferType,
-                        0,
-                        "Invalid application buffer type: the APD record has no concise type",
-                    );
-                    return SQL_ERROR;
-                }
-                Some(resolved) => resolved,
-            }
-        } else {
-            value_type
+        let target = BindTarget {
+            parameter_number,
+            input_output_type,
+            value_type,
+            parameter_type,
+            column_size,
+            decimal_digits,
+            parameter_value_ptr,
+            buffer_length,
+            str_len_or_ind_ptr,
         };
+        bind_parameter(&stmt, &target)
+    })
+}
 
-        if CType::try_from(value_type).is_err() {
+/// The `SQLBindParameter` arguments for one parameter binding.
+struct BindTarget {
+    parameter_number: SQLUSMALLINT,
+    input_output_type: SQLSMALLINT,
+    value_type: SQLSMALLINT,
+    parameter_type: SQLSMALLINT,
+    column_size: SQLULEN,
+    decimal_digits: SQLSMALLINT,
+    parameter_value_ptr: SQLPOINTER,
+    buffer_length: SQLLEN,
+    str_len_or_ind_ptr: *mut SQLLEN,
+}
+
+/// Validate and store one `SQLBindParameter` binding on the APD and IPD.
+fn bind_parameter(stmt: &handles::Statement, target: &BindTarget) -> SQLRETURN {
+    // Parameter numbers are 1-based; less than 1 is an invalid descriptor
+    // index. The APD and IPD `SQL_DESC_COUNT` headers are a `SQLSMALLINT`,
+    // so a number above `SQLSMALLINT::MAX` is an invalid descriptor index
+    // too. The gate runs before the kind and type checks and before either
+    // record list grows.
+    if target.parameter_number < 1 || target.parameter_number > SQLSMALLINT::MAX as SQLUSMALLINT {
+        stmt.diags().set(
+            SqlState::InvalidDescriptorIndex,
+            0,
+            "Invalid descriptor index",
+        );
+        return SQL_ERROR;
+    }
+
+    // Validate the kind first. Input, input/output, and output parameters
+    // bind host-locally; the streamed kinds remain unimplemented, and any
+    // other value is invalid. A null value buffer is then a NULL or
+    // data-at-execution parameter, not an unbind.
+    if let Err(return_code) = bind_parameter_kind(stmt, target.input_output_type) {
+        return return_code;
+    }
+
+    // `SQL_APD_TYPE` selects the C type recorded on the APD record rather
+    // than the call's argument. An unset or zero concise type is HY003.
+    let value_type = match bind_parameter_value_type(stmt, target) {
+        Ok(value_type) => value_type,
+        Err(return_code) => return return_code,
+    };
+
+    if CType::try_from(value_type).is_err() {
+        stmt.diags().set(
+            SqlState::InvalidApplicationBufferType,
+            0,
+            format!("Invalid application buffer type: C type {value_type}"),
+        );
+        return SQL_ERROR;
+    }
+    if !is_known_sql_type(target.parameter_type) {
+        stmt.diags().set(
+            SqlState::InvalidSqlDataType,
+            0,
+            format!("Invalid SQL data type: SQL type {}", target.parameter_type),
+        );
+        return SQL_ERROR;
+    }
+    if let Err(return_code) = bind_parameter_pointers(stmt, target) {
+        return return_code;
+    }
+    if target.buffer_length < 0 {
+        stmt.diags().invalid_length();
+        return SQL_ERROR;
+    }
+    let column_size = match bind_parameter_column_size(stmt, target) {
+        Ok(column_size) => column_size,
+        Err(return_code) => return return_code,
+    };
+    if let Err(return_code) = bind_parameter_null_value(stmt, target) {
+        return return_code;
+    }
+
+    let binding = ParameterBinding {
+        value_type,
+        parameter_type: target.parameter_type,
+        parameter_kind: target.input_output_type,
+        value: target.parameter_value_ptr as usize,
+        buffer_length: target.buffer_length,
+        indicator: target.str_len_or_ind_ptr as usize,
+        column_size,
+        decimal_digits: SQLLEN::from(target.decimal_digits),
+        source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+        source_scale: 0,
+    };
+    let apd = stmt.effective_apd();
+    if let Err(error) = apd.bind_parameter(target.parameter_number, binding) {
+        set_descriptor_set_error(stmt.diags(), error);
+        return SQL_ERROR;
+    }
+    // The IPD mirrors the parameter's SQL description. Its record carries
+    // the parameter type and kind; the count follows the same number.
+    if let Err(error) = stmt.ipd().bind_parameter(target.parameter_number, binding) {
+        set_descriptor_set_error(stmt.diags(), error);
+        return SQL_ERROR;
+    }
+    SQL_SUCCESS
+}
+
+/// Validate the `SQLBindParameter` input/output kind.
+fn bind_parameter_kind(
+    stmt: &handles::Statement,
+    input_output_type: SQLSMALLINT,
+) -> Result<(), SQLRETURN> {
+    match input_output_type {
+        SQL_PARAM_INPUT | SQL_PARAM_INPUT_OUTPUT | SQL_PARAM_OUTPUT => Ok(()),
+        // The reference defines the streamed kinds; this driver does not
+        // implement streaming, so they are unsupported rather than invalid.
+        SQL_PARAM_INPUT_OUTPUT_STREAM | SQL_PARAM_OUTPUT_STREAM => {
+            stmt.diags().set(
+                SqlState::OptionalFeatureNotImplemented,
+                0,
+                "Optional feature not implemented: streamed parameters",
+            );
+            Err(SQL_ERROR)
+        }
+        _ => {
+            stmt.diags()
+                .set(SqlState::InvalidParameterType, 0, "Invalid parameter type");
+            Err(SQL_ERROR)
+        }
+    }
+}
+
+/// Resolve the C type recorded for the binding, honoring `SQL_APD_TYPE`.
+fn bind_parameter_value_type(
+    stmt: &handles::Statement,
+    target: &BindTarget,
+) -> Result<SQLSMALLINT, SQLRETURN> {
+    if target.value_type != SQL_APD_TYPE {
+        return Ok(target.value_type);
+    }
+    let apd = stmt.effective_apd();
+    let resolved = if usize::from(target.parameter_number) > apd.record_count() {
+        None
+    } else {
+        apd.record(target.parameter_number).and_then(|record| {
+            record.descriptor_numeric(Some(DescriptorKind::Apd), SQL_DESC_CONCISE_TYPE)
+        })
+    };
+    match resolved.and_then(|value| SQLSMALLINT::try_from(value).ok()) {
+        Some(0) | None => {
             stmt.diags().set(
                 SqlState::InvalidApplicationBufferType,
                 0,
-                format!("Invalid application buffer type: C type {value_type}"),
+                "Invalid application buffer type: the APD record has no concise type",
             );
-            return SQL_ERROR;
+            Err(SQL_ERROR)
         }
-        if !is_known_sql_type(parameter_type) {
-            stmt.diags().set(
-                SqlState::InvalidSqlDataType,
-                0,
-                format!("Invalid SQL data type: SQL type {parameter_type}"),
-            );
-            return SQL_ERROR;
-        }
-        // A null StrLen_or_IndPtr with a non-null value is accepted for every
-        // kind: the reference assumes the input value is non-NULL and that
-        // character and binary data is NUL-terminated, and an output parameter
-        // ignores the indicator at input. With a null value it is accepted only
-        // for SQL_PARAM_OUTPUT, which discards the output value; the
-        // reference's HY009 covers the both-null input and input/output forms.
-        let discards_output = input_output_type == SQL_PARAM_OUTPUT
-            && parameter_value_ptr.is_null()
-            && str_len_or_ind_ptr.is_null();
-        if str_len_or_ind_ptr.is_null() && parameter_value_ptr.is_null() && !discards_output {
-            stmt.diags().set(
-                SqlState::InvalidUseOfNullPointer,
-                0,
-                "Invalid argument value: ParameterValuePtr and StrLen_or_IndPtr are null",
-            );
-            return SQL_ERROR;
-        }
-        if buffer_length < 0 {
-            stmt.diags().invalid_length();
-            return SQL_ERROR;
-        }
+        Some(resolved) => Ok(resolved),
+    }
+}
 
-        // ColumnSize maps to SQL_DESC_LENGTH for the character, binary, and
-        // concise datetime/interval types and to SQL_DESC_PRECISION for the
-        // exact and approximate numeric types. Only a mapped type validates
-        // it: this driver's descriptor stores it as `SQLLEN`, so a value that
-        // does not fit is `HY104`. For every other type the argument is
-        // ignored, so an unrepresentable value records a placeholder (0, which
-        // the unused field never reads).
-        let column_size = match SQLLEN::try_from(column_size) {
-            Ok(value) => value,
-            Err(_) if column_size_is_mapped(parameter_type) => {
-                stmt.diags().set(
-                    SqlState::InvalidPrecisionOrScaleValue,
-                    0,
-                    "Invalid precision or scale value: ColumnSize is out of range",
-                );
-                return SQL_ERROR;
-            }
-            Err(_) => 0,
-        };
-        // DecimalDigits maps to the time/interval seconds precision or the
-        // SQL_NUMERIC/SQL_DECIMAL scale; a negative value is `HY104` only for
-        // those types and is ignored for every other type.
-        if decimal_digits < 0 && decimal_digits_is_mapped(parameter_type) {
+/// Validate the value and indicator pointers for the binding kind.
+fn bind_parameter_pointers(
+    stmt: &handles::Statement,
+    target: &BindTarget,
+) -> Result<(), SQLRETURN> {
+    // A null StrLen_or_IndPtr with a non-null value is accepted for every
+    // kind: the reference assumes the input value is non-NULL and that
+    // character and binary data is NUL-terminated, and an output parameter
+    // ignores the indicator at input. With a null value it is accepted only
+    // for SQL_PARAM_OUTPUT, which discards the output value; the
+    // reference's HY009 covers the both-null input and input/output forms.
+    let discards_output = target.input_output_type == SQL_PARAM_OUTPUT
+        && target.parameter_value_ptr.is_null()
+        && target.str_len_or_ind_ptr.is_null();
+    if target.str_len_or_ind_ptr.is_null()
+        && target.parameter_value_ptr.is_null()
+        && !discards_output
+    {
+        stmt.diags().set(
+            SqlState::InvalidUseOfNullPointer,
+            0,
+            "Invalid argument value: ParameterValuePtr and StrLen_or_IndPtr are null",
+        );
+        return Err(SQL_ERROR);
+    }
+    Ok(())
+}
+
+/// Validate `ColumnSize` and `DecimalDigits` for the binding's SQL type.
+fn bind_parameter_column_size(
+    stmt: &handles::Statement,
+    target: &BindTarget,
+) -> Result<SQLLEN, SQLRETURN> {
+    // ColumnSize maps to SQL_DESC_LENGTH for the character, binary, and
+    // concise datetime/interval types and to SQL_DESC_PRECISION for the
+    // exact and approximate numeric types. Only a mapped type validates
+    // it: this driver's descriptor stores it as `SQLLEN`, so a value that
+    // does not fit is `HY104`. For every other type the argument is
+    // ignored, so an unrepresentable value records a placeholder (0, which
+    // the unused field never reads).
+    let column_size = match SQLLEN::try_from(target.column_size) {
+        Ok(value) => value,
+        Err(_) if column_size_is_mapped(target.parameter_type) => {
             stmt.diags().set(
                 SqlState::InvalidPrecisionOrScaleValue,
                 0,
-                "Invalid precision or scale value: DecimalDigits is negative",
+                "Invalid precision or scale value: ColumnSize is out of range",
             );
-            return SQL_ERROR;
+            return Err(SQL_ERROR);
         }
+        Err(_) => 0,
+    };
+    // DecimalDigits maps to the time/interval seconds precision or the
+    // SQL_NUMERIC/SQL_DECIMAL scale; a negative value is `HY104` only for
+    // those types and is ignored for every other type.
+    if target.decimal_digits < 0 && decimal_digits_is_mapped(target.parameter_type) {
+        stmt.diags().set(
+            SqlState::InvalidPrecisionOrScaleValue,
+            0,
+            "Invalid precision or scale value: DecimalDigits is negative",
+        );
+        return Err(SQL_ERROR);
+    }
+    Ok(column_size)
+}
 
-        // The reference permits a null value pointer only when the indicator is
-        // SQL_NULL_DATA (a NULL parameter) or a data-at-execution marker; the
-        // value is not an unbind. Clearing every parameter is SQL_RESET_PARAMS.
-        // An SQL_PARAM_OUTPUT binding whose indicator is also null discards its
-        // value, so there is no indicator to read.
-        if parameter_value_ptr.is_null() && !str_len_or_ind_ptr.is_null() {
-            // SAFETY: the caller supplies a readable SQLLEN indicator; the
-            // pointer was checked non-null above.
-            let indicator = unsafe { *str_len_or_ind_ptr };
-            if indicator != SQL_NULL_DATA
-                && indicator != SQL_DATA_AT_EXEC
-                && indicator != SQL_DEFAULT_PARAM
-                && indicator > SQL_LEN_DATA_AT_EXEC_OFFSET
-            {
-                stmt.diags().set(
-                    SqlState::InvalidUseOfNullPointer,
-                    0,
-                    "Invalid argument value: ParameterValuePtr is null but the indicator is not SQL_NULL_DATA, SQL_DEFAULT_PARAM, or a data-at-execution marker",
-                );
-                return SQL_ERROR;
-            }
+/// Validate a null value pointer's indicator.
+fn bind_parameter_null_value(
+    stmt: &handles::Statement,
+    target: &BindTarget,
+) -> Result<(), SQLRETURN> {
+    // The reference permits a null value pointer only when the indicator is
+    // SQL_NULL_DATA (a NULL parameter) or a data-at-execution marker; the
+    // value is not an unbind. Clearing every parameter is SQL_RESET_PARAMS.
+    // An SQL_PARAM_OUTPUT binding whose indicator is also null discards its
+    // value, so there is no indicator to read.
+    if target.parameter_value_ptr.is_null() && !target.str_len_or_ind_ptr.is_null() {
+        // SAFETY: the caller supplies a readable SQLLEN indicator; the
+        // pointer was checked non-null above.
+        let indicator = unsafe { *target.str_len_or_ind_ptr };
+        if indicator != SQL_NULL_DATA
+            && indicator != SQL_DATA_AT_EXEC
+            && indicator != SQL_DEFAULT_PARAM
+            && indicator > SQL_LEN_DATA_AT_EXEC_OFFSET
+        {
+            stmt.diags().set(
+                SqlState::InvalidUseOfNullPointer,
+                0,
+                "Invalid argument value: ParameterValuePtr is null but the indicator is not SQL_NULL_DATA, SQL_DEFAULT_PARAM, or a data-at-execution marker",
+            );
+            return Err(SQL_ERROR);
         }
-
-        let binding = ParameterBinding {
-            value_type,
-            parameter_type,
-            parameter_kind: input_output_type,
-            value: parameter_value_ptr as usize,
-            buffer_length,
-            indicator: str_len_or_ind_ptr as usize,
-            column_size,
-            decimal_digits: SQLLEN::from(decimal_digits),
-            source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
-            source_scale: 0,
-        };
-        let apd = stmt.effective_apd();
-        if let Err(error) = apd.bind_parameter(parameter_number, binding) {
-            set_descriptor_set_error(stmt.diags(), error);
-            return SQL_ERROR;
-        }
-        // The IPD mirrors the parameter's SQL description. Its record carries
-        // the parameter type and kind; the count follows the same number.
-        if let Err(error) = stmt.ipd().bind_parameter(parameter_number, binding) {
-            set_descriptor_set_error(stmt.diags(), error);
-            return SQL_ERROR;
-        }
-        SQL_SUCCESS
-    })
+    }
+    Ok(())
 }
 
 /// Whether `SQLBindParameter`'s `ColumnSize` maps to an IPD field for this SQL
@@ -2546,6 +2629,70 @@ struct BindLayout {
     bookmark: Option<ColumnBinding>,
 }
 
+/// The rowset attributes and bound-buffer layout read once for one fetch call.
+struct FetchPlan {
+    rowset_size: usize,
+    status_pointer: usize,
+    rows_fetched_pointer: usize,
+    bindings: Vec<(usize, ColumnBinding)>,
+    bookmark_binding: Option<ColumnBinding>,
+    bind_type: SQLLEN,
+    retrieve_data: bool,
+    bind_offset: isize,
+    extended: bool,
+}
+
+impl FetchPlan {
+    /// Snapshot the rowset attributes and bound-buffer layout for one fetch.
+    fn new(stmt: &handles::Statement, contract: FetchContract) -> Self {
+        let ard = stmt.effective_ard();
+        let header = ard.header_snapshot();
+        let rowset_size = usize::try_from(header.array_size).unwrap_or(1).max(1);
+        let status_pointer = contract.row_status_pointer(stmt);
+        let rows_fetched_pointer = contract.row_count_pointer(stmt);
+        let bindings = ard.bound_columns();
+        // A record-0 pointer stored while bookmarks were off is not an active
+        // fetch binding (ADR 0010 decision 14).
+        let bookmark_binding = ard.bookmark_binding(stmt.attributes().bookmark_mode());
+        let bind_type = header.bind_type;
+        // `SQL_RD_OFF` positions without retrieving data, so no bound buffer
+        // (and not even the bind-offset cell) is read or written.
+        let retrieve_data = stmt.attributes().retrieve_data();
+        // `SQLExtendedFetch` ignores the row-wise bind offset (ADR 0010
+        // decision 7). Otherwise the offset is read once per fetch and never
+        // held under a lock. A column-wise binding (0) or no binding at all
+        // contributes no offset and does not dereference the pointer.
+        let bind_offset = if !retrieve_data || contract.is_extended() || bindings.is_empty() {
+            0
+        } else {
+            // SAFETY: in row-wise mode the application owns the offset cell and
+            // the reference makes the resulting buffer addresses its
+            // responsibility.
+            unsafe { result_set::bind_offset(bind_type, header.bind_offset_ptr) }
+        };
+        Self {
+            rowset_size,
+            status_pointer,
+            rows_fetched_pointer,
+            bindings,
+            bookmark_binding,
+            bind_type,
+            retrieve_data,
+            bind_offset,
+            extended: contract.is_extended(),
+        }
+    }
+
+    /// The bound-buffer placement for each row of this fetch.
+    fn layout(&self) -> BindLayout {
+        BindLayout {
+            bind_type: self.bind_type,
+            bind_offset: self.bind_offset,
+            bookmark: self.bookmark_binding,
+        }
+    }
+}
+
 /// Write one row's bound columns and collect its diagnostics.
 ///
 /// `SQLExtendedFetch` groups each row's warning or error records under a
@@ -2566,32 +2713,21 @@ unsafe fn write_row(
     row_index: usize,
     extended: bool,
 ) -> BoundRow {
+    let bound_layout = BoundRowLayout {
+        bind_type: layout.bind_type,
+        offset: layout.bind_offset,
+        row_index,
+    };
     if !extended {
         // SAFETY: forwarded from the caller.
         return unsafe {
-            result_set.write_bound_row(
-                stmt.diags(),
-                row,
-                bindings,
-                layout.bookmark,
-                layout.bind_type,
-                layout.bind_offset,
-                row_index,
-            )
+            result_set.write_bound_row(stmt.diags(), row, bindings, layout.bookmark, bound_layout)
         };
     }
     let row_diags = crate::odbc::diag::DiagSink::new();
     // SAFETY: forwarded from the caller.
     let outcome = unsafe {
-        result_set.write_bound_row(
-            &row_diags,
-            row,
-            bindings,
-            layout.bookmark,
-            layout.bind_type,
-            layout.bind_offset,
-            row_index,
-        )
+        result_set.write_bound_row(&row_diags, row, bindings, layout.bookmark, bound_layout)
     };
     let records = row_diags.records();
     // A whole-function error is not a row group; only a row whose conversion
@@ -2758,212 +2894,54 @@ unsafe fn set_pos(
     stmt.diags().clear();
 
     // 1. An open cursor at a positioned rowset.
-    let cursor_shape = {
-        let result = stmt.lock_result();
-        result.as_ref().map(|result_set| {
-            (
-                result_set.cursor_type,
-                result_set.cursor.position(),
-                result_set.cursor.last_result_row,
-            )
-        })
-    };
-    let Some((cursor_type, position, last_result_row)) = cursor_shape else {
-        if stmt.is_executed() {
-            stmt.diags().set(
-                SqlState::InvalidCursorState,
-                0,
-                "Invalid cursor state: the statement has no open cursor",
-            );
-        } else {
-            stmt.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error: the statement has no open cursor",
-            );
-        }
-        return SQL_ERROR;
+    let Some((cursor_type, position)) = set_pos_cursor_shape(&stmt) else {
+        return set_pos_no_cursor(&stmt);
     };
 
     // 2. Operation and lock.
-    let wire_operation = match operation {
-        SQL_POSITION => None,
-        SQL_REFRESH => Some(SetPosOperation::Refresh),
-        SQL_UPDATE => Some(SetPosOperation::Update),
-        SQL_DELETE => Some(SetPosOperation::Delete),
-        SQL_ADD => {
-            stmt.diags().set(
-                SqlState::OptionalFeatureNotImplemented,
-                0,
-                "Optional feature not implemented: SQL_ADD is not supported",
-            );
-            return SQL_ERROR;
-        }
-        _ => {
-            stmt.diags().set(
-                SqlState::InvalidAttributeIdentifier,
-                0,
-                "Invalid attribute or option identifier",
-            );
-            return SQL_ERROR;
-        }
+    let wire_operation = match set_pos_operation(&stmt, operation) {
+        Ok(operation) => operation,
+        Err(return_code) => return return_code,
     };
-    match lock_type {
-        SQL_LOCK_NO_CHANGE => {}
-        SQL_LOCK_EXCLUSIVE | SQL_LOCK_UNLOCK => {
-            stmt.diags().set(
-                SqlState::OptionalFeatureNotImplemented,
-                0,
-                "Optional feature not implemented: row locks are not supported",
-            );
-            return SQL_ERROR;
-        }
-        _ => {
-            stmt.diags().set(
-                SqlState::InvalidAttributeIdentifier,
-                0,
-                "Invalid attribute or option identifier",
-            );
-            return SQL_ERROR;
-        }
+    if let Err(return_code) = set_pos_lock(&stmt, lock_type) {
+        return return_code;
     }
 
     // 3./4. A forward-only cursor cannot be positioned; a static cursor that
     // has not positioned a rowset (or has run past its end) is 24000.
-    match cursor_type {
-        CursorType::ForwardOnly => {
-            stmt.diags().set(
-                SqlState::InvalidCursorPosition,
-                0,
-                "Invalid cursor position: the cursor is not scrollable",
-            );
-            return SQL_ERROR;
-        }
-        CursorType::Static => {
-            if matches!(
-                position,
-                RowsetPosition::BeforeStart | RowsetPosition::AfterEnd
-            ) {
-                stmt.diags().set(
-                    SqlState::InvalidCursorState,
-                    0,
-                    "Invalid cursor state: no rowset is positioned",
-                );
-                return SQL_ERROR;
-            }
-        }
+    if let Err(return_code) = set_pos_check_cursor(&stmt, cursor_type, position) {
+        return return_code;
     }
 
     // 5. RowNumber 0 is the bulk form, which this slice defers.
-    if row_number == 0 {
-        if wire_operation.is_none() {
-            stmt.diags().set(
-                SqlState::InvalidCursorPosition,
-                0,
-                "Invalid cursor position: SQL_POSITION requires RowNumber 1",
-            );
-        } else {
-            stmt.diags().set(
-                SqlState::OptionalFeatureNotImplemented,
-                0,
-                "Optional feature not implemented: multirow SQLSetPos is not supported",
-            );
-        }
-        return SQL_ERROR;
+    if let Err(return_code) = set_pos_check_row_number(&stmt, row_number, wire_operation) {
+        return return_code;
     }
 
     // 6. RowNumber must name an element of the current rowset.
-    let rowset_size = usize::try_from(stmt.effective_ard().array_size())
-        .unwrap_or(1)
-        .max(1);
-    let index = row_number - 1;
-    if index >= rowset_size {
-        stmt.diags().set(
-            SqlState::RowValueOutOfRange,
-            0,
-            "Row value out of range: RowNumber is beyond the rowset",
-        );
-        return SQL_ERROR;
-    }
-
-    let start = match position {
-        RowsetPosition::At(start) => start,
-        // Both other positions were rejected above.
-        RowsetPosition::BeforeStart | RowsetPosition::AfterEnd => 0,
+    let (index, absolute) = match set_pos_row_bounds(&stmt, row_number, position) {
+        Ok(bounds) => bounds,
+        Err(return_code) => return return_code,
     };
-    let absolute = start.saturating_add(index);
 
     // 7. A target row that was not fetched, was deleted, or lies past the
     // snapshot cannot be positioned for a row operation.
-    if wire_operation.is_some() {
-        // SAFETY: the status array is the application's rowset contract.
-        let status = unsafe { read_row_status(&stmt, row_number) };
-        if status == Some(SQL_ROW_NOROW) || status == Some(SQL_ROW_DELETED) {
-            // SAFETY: write the failing element within the same array.
-            unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
-            stmt.diags().set(
-                SqlState::InvalidCursorPosition,
-                0,
-                "Invalid cursor position: the target row is not positioned",
-            );
-            return SQL_ERROR;
-        }
-        if absolute > last_result_row {
-            // SAFETY: write the failing element within the application's array.
-            unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
-            stmt.diags().set(
-                SqlState::InvalidCursorPosition,
-                0,
-                "Invalid cursor position: the target row is not positioned",
-            );
-            return SQL_ERROR;
-        }
+    if let Err(return_code) = set_pos_check_target(&stmt, row_number, wire_operation, absolute) {
+        return return_code;
     }
 
     // 8. Update and delete require an updatable concurrency.
-    if matches!(
-        wire_operation,
-        Some(SetPosOperation::Update | SetPosOperation::Delete)
-    ) && stmt.attributes().concurrency() == SQL_CONCUR_READ_ONLY
-    {
-        stmt.diags().set(
-            SqlState::InvalidAttributeIdentifier,
-            0,
-            "Invalid attribute or option identifier: the cursor is read-only",
-        );
-        return SQL_ERROR;
+    if let Err(return_code) = set_pos_check_concurrency(&stmt, wire_operation) {
+        return return_code;
     }
 
     // 9. Refresh, update, and delete need the sidecar capability.
-    if wire_operation.is_some() && !stmt.supports_set_pos() {
-        stmt.diags().set(
-            SqlState::OptionalFeatureNotImplemented,
-            0,
-            "Optional feature not implemented: the sidecar does not support SQLSetPos",
-        );
-        return SQL_ERROR;
+    if let Err(return_code) = set_pos_check_capability(&stmt, wire_operation) {
+        return return_code;
     }
 
     if wire_operation.is_none() {
-        // `SQL_POSITION` is host-local: make the row the cursor's current row.
-        let mut result = stmt.lock_result();
-        let Some(result_set) = result.as_mut() else {
-            stmt.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error: the statement has no open cursor",
-            );
-            return SQL_ERROR;
-        };
-        if result_set.cursor.take_positioned_row(absolute).is_none() {
-            stmt.diags().set(
-                SqlState::InvalidCursorPosition,
-                0,
-                "Invalid cursor position: the target row is not buffered",
-            );
-            return SQL_ERROR;
-        }
-        return SQL_SUCCESS;
+        return set_pos_position(&stmt, absolute);
     }
 
     // 10. `SQL_UPDATE` sends the bound row values.
@@ -3001,6 +2979,279 @@ unsafe fn set_pos(
         query_deadline,
     );
 
+    set_pos_reply(
+        &stmt,
+        &env,
+        reply,
+        operation_code,
+        row_number,
+        index,
+        absolute,
+    )
+}
+
+/// Snapshot the cursor type and positioned rowset for `SQLSetPos`.
+fn set_pos_cursor_shape(stmt: &handles::Statement) -> Option<(CursorType, RowsetPosition)> {
+    let result = stmt.lock_result();
+    result
+        .as_ref()
+        .map(|result_set| (result_set.cursor_type, result_set.cursor.position()))
+}
+
+/// Report the no-open-cursor error for `SQLSetPos`.
+fn set_pos_no_cursor(stmt: &handles::Statement) -> SQLRETURN {
+    if stmt.is_executed() {
+        stmt.diags().set(
+            SqlState::InvalidCursorState,
+            0,
+            "Invalid cursor state: the statement has no open cursor",
+        );
+    } else {
+        stmt.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: the statement has no open cursor",
+        );
+    }
+    SQL_ERROR
+}
+
+/// Map the `SQLSetPos` operation to its wire operation, rejecting unsupported
+/// operations.
+fn set_pos_operation(
+    stmt: &handles::Statement,
+    operation: SQLUSMALLINT,
+) -> Result<Option<SetPosOperation>, SQLRETURN> {
+    match operation {
+        SQL_POSITION => Ok(None),
+        SQL_REFRESH => Ok(Some(SetPosOperation::Refresh)),
+        SQL_UPDATE => Ok(Some(SetPosOperation::Update)),
+        SQL_DELETE => Ok(Some(SetPosOperation::Delete)),
+        SQL_ADD => {
+            stmt.diags().set(
+                SqlState::OptionalFeatureNotImplemented,
+                0,
+                "Optional feature not implemented: SQL_ADD is not supported",
+            );
+            Err(SQL_ERROR)
+        }
+        _ => {
+            stmt.diags().set(
+                SqlState::InvalidAttributeIdentifier,
+                0,
+                "Invalid attribute or option identifier",
+            );
+            Err(SQL_ERROR)
+        }
+    }
+}
+
+/// Validate the `SQLSetPos` lock type.
+fn set_pos_lock(stmt: &handles::Statement, lock_type: SQLUSMALLINT) -> Result<(), SQLRETURN> {
+    match lock_type {
+        SQL_LOCK_NO_CHANGE => Ok(()),
+        SQL_LOCK_EXCLUSIVE | SQL_LOCK_UNLOCK => {
+            stmt.diags().set(
+                SqlState::OptionalFeatureNotImplemented,
+                0,
+                "Optional feature not implemented: row locks are not supported",
+            );
+            Err(SQL_ERROR)
+        }
+        _ => {
+            stmt.diags().set(
+                SqlState::InvalidAttributeIdentifier,
+                0,
+                "Invalid attribute or option identifier",
+            );
+            Err(SQL_ERROR)
+        }
+    }
+}
+
+/// Reject a forward-only cursor and a static cursor with no positioned rowset.
+fn set_pos_check_cursor(
+    stmt: &handles::Statement,
+    cursor_type: CursorType,
+    position: RowsetPosition,
+) -> Result<(), SQLRETURN> {
+    match cursor_type {
+        CursorType::ForwardOnly => {
+            stmt.diags().set(
+                SqlState::InvalidCursorPosition,
+                0,
+                "Invalid cursor position: the cursor is not scrollable",
+            );
+            Err(SQL_ERROR)
+        }
+        CursorType::Static => {
+            if matches!(
+                position,
+                RowsetPosition::BeforeStart | RowsetPosition::AfterEnd
+            ) {
+                stmt.diags().set(
+                    SqlState::InvalidCursorState,
+                    0,
+                    "Invalid cursor state: no rowset is positioned",
+                );
+                return Err(SQL_ERROR);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Reject the deferred bulk form (`RowNumber` 0).
+fn set_pos_check_row_number(
+    stmt: &handles::Statement,
+    row_number: SQLSETPOSIROW,
+    wire_operation: Option<SetPosOperation>,
+) -> Result<(), SQLRETURN> {
+    if row_number != 0 {
+        return Ok(());
+    }
+    if wire_operation.is_none() {
+        stmt.diags().set(
+            SqlState::InvalidCursorPosition,
+            0,
+            "Invalid cursor position: SQL_POSITION requires RowNumber 1",
+        );
+    } else {
+        stmt.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: multirow SQLSetPos is not supported",
+        );
+    }
+    Err(SQL_ERROR)
+}
+
+/// Resolve the rowset index and absolute row for `RowNumber`.
+fn set_pos_row_bounds(
+    stmt: &handles::Statement,
+    row_number: SQLSETPOSIROW,
+    position: RowsetPosition,
+) -> Result<(usize, usize), SQLRETURN> {
+    let rowset_size = usize::try_from(stmt.effective_ard().array_size())
+        .unwrap_or(1)
+        .max(1);
+    let index = row_number - 1;
+    if index >= rowset_size {
+        stmt.diags().set(
+            SqlState::RowValueOutOfRange,
+            0,
+            "Row value out of range: RowNumber is beyond the rowset",
+        );
+        return Err(SQL_ERROR);
+    }
+    let start = match position {
+        RowsetPosition::At(start) => start,
+        // Both other positions were rejected above.
+        RowsetPosition::BeforeStart | RowsetPosition::AfterEnd => 0,
+    };
+    Ok((index, start.saturating_add(index)))
+}
+
+/// Reject a target row that was not fetched, was deleted, or lies past the
+/// snapshot.
+fn set_pos_check_target(
+    stmt: &handles::Statement,
+    row_number: SQLSETPOSIROW,
+    wire_operation: Option<SetPosOperation>,
+    absolute: usize,
+) -> Result<(), SQLRETURN> {
+    if wire_operation.is_none() {
+        return Ok(());
+    }
+    // SAFETY: the status array is the application's rowset contract.
+    let status = unsafe { read_row_status(stmt, row_number) };
+    let positioned = {
+        let result = stmt.lock_result();
+        result
+            .as_ref()
+            .is_some_and(|result_set| result_set.cursor.contains_row(absolute))
+    };
+    if status == Some(SQL_ROW_NOROW) || status == Some(SQL_ROW_DELETED) || !positioned {
+        // SAFETY: write the failing element within the same array.
+        unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
+        stmt.diags().set(
+            SqlState::InvalidCursorPosition,
+            0,
+            "Invalid cursor position: the target row is not positioned",
+        );
+        return Err(SQL_ERROR);
+    }
+    Ok(())
+}
+
+/// Reject update and delete on a read-only cursor.
+fn set_pos_check_concurrency(
+    stmt: &handles::Statement,
+    wire_operation: Option<SetPosOperation>,
+) -> Result<(), SQLRETURN> {
+    if matches!(
+        wire_operation,
+        Some(SetPosOperation::Update | SetPosOperation::Delete)
+    ) && stmt.attributes().concurrency() == SQL_CONCUR_READ_ONLY
+    {
+        stmt.diags().set(
+            SqlState::InvalidAttributeIdentifier,
+            0,
+            "Invalid attribute or option identifier: the cursor is read-only",
+        );
+        return Err(SQL_ERROR);
+    }
+    Ok(())
+}
+
+/// Reject a row operation the sidecar does not support.
+fn set_pos_check_capability(
+    stmt: &handles::Statement,
+    wire_operation: Option<SetPosOperation>,
+) -> Result<(), SQLRETURN> {
+    if wire_operation.is_some() && !stmt.supports_set_pos() {
+        stmt.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: the sidecar does not support SQLSetPos",
+        );
+        return Err(SQL_ERROR);
+    }
+    Ok(())
+}
+
+/// `SQL_POSITION` is host-local: make the row the cursor's current row.
+fn set_pos_position(stmt: &handles::Statement, absolute: usize) -> SQLRETURN {
+    let mut result = stmt.lock_result();
+    let Some(result_set) = result.as_mut() else {
+        stmt.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: the statement has no open cursor",
+        );
+        return SQL_ERROR;
+    };
+    if result_set.cursor.take_positioned_row(absolute).is_none() {
+        stmt.diags().set(
+            SqlState::InvalidCursorPosition,
+            0,
+            "Invalid cursor position: the target row is not buffered",
+        );
+        return SQL_ERROR;
+    }
+    SQL_SUCCESS
+}
+
+/// Map the `SQLSetPos` reply and write the target row's status.
+fn set_pos_reply(
+    stmt: &handles::Statement,
+    env: &handles::Environment,
+    reply: Result<response::Body, crate::error::IpcError>,
+    operation_code: SetPosOperation,
+    row_number: SQLSETPOSIROW,
+    index: usize,
+    absolute: usize,
+) -> SQLRETURN {
     match reply {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             let return_code = handle_operation(stmt.diags(), &operation);
@@ -3009,7 +3260,7 @@ unsafe fn set_pos(
                 let page = operation.page.unwrap_or_default();
                 let Some(row) = page.rows.first().cloned() else {
                     // SAFETY: the status array is the application's contract.
-                    unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
+                    unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
                     stmt.diags().set(
                         SqlState::GeneralError,
                         0,
@@ -3017,69 +3268,15 @@ unsafe fn set_pos(
                     );
                     return SQL_ERROR;
                 };
-                let ard = stmt.effective_ard();
-                let bindings = ard.bound_columns();
-                // A record-0 pointer stored while bookmarks were off is not an
-                // active fetch binding (ADR 0010 decision 14).
-                let bookmark_binding = ard.bookmark_binding(stmt.attributes().bookmark_mode());
-                let bind_type = ard.bind_type();
-                let retrieve_data = stmt.attributes().retrieve_data();
-                let bind_offset = if !retrieve_data || bindings.is_empty() {
-                    0
-                } else {
-                    // SAFETY: in row-wise mode the application owns the offset
-                    // cell and the reference makes the resulting addresses its
-                    // responsibility.
-                    unsafe { result_set::bind_offset(bind_type, ard.bind_offset_ptr()) }
-                };
-                if retrieve_data {
-                    let result = stmt.lock_result();
-                    let Some(result_set) = result.as_ref() else {
-                        stmt.diags().set(
-                            SqlState::FunctionSequenceError,
-                            0,
-                            "Function sequence error: the statement has no open cursor",
-                        );
-                        return SQL_ERROR;
-                    };
-                    // SAFETY: the bound ARD buffers are the application's
-                    // SQLBindCol contract.
-                    let outcome = unsafe {
-                        write_row(
-                            &stmt,
-                            result_set,
-                            &row,
-                            &bindings,
-                            BindLayout {
-                                bind_type,
-                                bind_offset,
-                                bookmark: bookmark_binding,
-                            },
-                            index,
-                            false,
-                        )
-                    };
-                    match outcome {
-                        BoundRow::FunctionError => {
-                            // SAFETY: the status array is the application's.
-                            unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
-                            return SQL_ERROR;
-                        }
-                        BoundRow::Row(RowOutcome::Error) => {
-                            // SAFETY: the status array is the application's.
-                            unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
-                            return SQL_ERROR;
-                        }
-                        BoundRow::Row(RowOutcome::SuccessWithInfo) => {
-                            result_code = SQL_SUCCESS_WITH_INFO;
-                        }
-                        BoundRow::Row(RowOutcome::Success) => {}
-                    }
+                // SAFETY: the bound ARD buffers are the application's
+                // SQLBindCol contract.
+                let refresh_code =
+                    unsafe { set_pos_refresh_row(stmt, row_number, index, absolute, row) };
+                if refresh_code == SQL_ERROR {
+                    return SQL_ERROR;
                 }
-                // The refreshed row becomes the cursor's current row.
-                let mut result = stmt.lock_result();
-                if let Some(result_set) = result.as_mut() {
-                    result_set.cursor.install_rowset_current(row, absolute);
+                if refresh_code == SQL_SUCCESS_WITH_INFO {
+                    result_code = SQL_SUCCESS_WITH_INFO;
                 }
             }
             let status = match operation_code {
@@ -3088,27 +3285,27 @@ unsafe fn set_pos(
                 _ => SQL_ROW_SUCCESS,
             };
             // SAFETY: the status array is the application's contract.
-            unsafe { write_row_status(&stmt, row_number, status) };
+            unsafe { write_row_status(stmt, row_number, status) };
             result_code
         }
         Ok(response::Body::Operation(operation)) => {
             // SAFETY: the status array is the application's contract.
-            unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
-            handle_statement_operation(&stmt, &operation)
+            unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
+            handle_statement_operation(stmt, &operation)
         }
         Ok(_) => {
             // SAFETY: the status array is the application's contract.
-            unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
+            unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
             stmt.diags()
                 .unexpected_reply(SqlState::GeneralError, "SQLSetPos");
             SQL_ERROR
         }
         Err(error) => {
             // SAFETY: the status array is the application's contract.
-            unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
+            unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
             finish(
                 stmt.diags(),
-                &env,
+                env,
                 Err(request_failure(
                     error,
                     SqlState::TimeoutExpired,
@@ -3118,6 +3315,85 @@ unsafe fn set_pos(
             )
         }
     }
+}
+
+/// Write a refreshed row into the bound buffers and make it the cursor's
+/// current row.
+///
+/// # Safety
+///
+/// The bound ARD buffers are the application's SQLBindCol contract.
+unsafe fn set_pos_refresh_row(
+    stmt: &handles::Statement,
+    row_number: SQLSETPOSIROW,
+    index: usize,
+    absolute: usize,
+    row: Row,
+) -> SQLRETURN {
+    let ard = stmt.effective_ard();
+    let bindings = ard.bound_columns();
+    // A record-0 pointer stored while bookmarks were off is not an active
+    // fetch binding (ADR 0010 decision 14).
+    let bookmark_binding = ard.bookmark_binding(stmt.attributes().bookmark_mode());
+    let bind_type = ard.bind_type();
+    let retrieve_data = stmt.attributes().retrieve_data();
+    let bind_offset = if !retrieve_data || bindings.is_empty() {
+        0
+    } else {
+        // SAFETY: in row-wise mode the application owns the offset cell and
+        // the reference makes the resulting addresses its responsibility.
+        unsafe { result_set::bind_offset(bind_type, ard.bind_offset_ptr()) }
+    };
+    let mut result_code = SQL_SUCCESS;
+    if retrieve_data {
+        let result = stmt.lock_result();
+        let Some(result_set) = result.as_ref() else {
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+            return SQL_ERROR;
+        };
+        // SAFETY: forwarded from the caller.
+        let outcome = unsafe {
+            write_row(
+                stmt,
+                result_set,
+                &row,
+                &bindings,
+                BindLayout {
+                    bind_type,
+                    bind_offset,
+                    bookmark: bookmark_binding,
+                },
+                index,
+                false,
+            )
+        };
+        match outcome {
+            BoundRow::FunctionError => {
+                // SAFETY: the status array is the application's.
+                unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
+                return SQL_ERROR;
+            }
+            BoundRow::Row(RowOutcome::Error) => {
+                // SAFETY: the status array is the application's.
+                unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
+                return SQL_ERROR;
+            }
+            BoundRow::Row(RowOutcome::SuccessWithInfo) => {
+                result_code = SQL_SUCCESS_WITH_INFO;
+            }
+            BoundRow::Row(RowOutcome::Success) => {}
+        }
+    }
+    // The refreshed row becomes the cursor's current row.
+    let mut result = stmt.lock_result();
+    if let Some(result_set) = result.as_mut() {
+        result_set.cursor.install_rowset_current(row, absolute);
+    }
+    result_code
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -3180,7 +3456,7 @@ unsafe fn fetch_forward_only(
     stmt: &handles::Statement,
     dbc: &handles::Connection,
     stmt_id: usize,
-    contract: FetchContract,
+    plan: &FetchPlan,
 ) -> SQLRETURN {
     // A disconnected connection has no live statement handles; the same
     // condition SQLDisconnect leaves behind after invalidating them.
@@ -3188,36 +3464,6 @@ unsafe fn fetch_forward_only(
         return SQL_INVALID_HANDLE;
     }
     stmt.diags().clear();
-
-    // The rowset attributes are read once and used for the whole call,
-    // including rows that arrive from a later page. The ARD stores the
-    // bindings and the header fields; the output pointers come from the IRD
-    // for the 3.x entrypoints and from the call for `SQLExtendedFetch`.
-    let ard = stmt.effective_ard();
-    let header = ard.header_snapshot();
-    let rowset_size = usize::try_from(header.array_size).unwrap_or(1).max(1);
-    let status_pointer = contract.row_status_pointer(stmt);
-    let rows_fetched_pointer = contract.row_count_pointer(stmt);
-    let bindings = ard.bound_columns();
-    // A record-0 pointer stored while bookmarks were off is not an active
-    // fetch binding (ADR 0010 decision 14).
-    let bookmark_binding = ard.bookmark_binding(stmt.attributes().bookmark_mode());
-    let bind_type = header.bind_type;
-    // `SQL_RD_OFF` positions without retrieving data, so no bound buffer
-    // (and not even the bind-offset cell) is read or written.
-    let retrieve_data = stmt.attributes().retrieve_data();
-    // `SQLExtendedFetch` ignores the row-wise bind offset (ADR 0010
-    // decision 7). Otherwise the offset is read once per fetch and never
-    // held under a lock. A column-wise binding (0) or no binding at all
-    // contributes no offset and does not dereference the pointer.
-    let bind_offset = if !retrieve_data || contract.is_extended() || bindings.is_empty() {
-        0
-    } else {
-        // SAFETY: in row-wise mode the application owns the offset cell and
-        // the reference makes the resulting buffer addresses its
-        // responsibility.
-        unsafe { result_set::bind_offset(bind_type, header.bind_offset_ptr) }
-    };
 
     // Consume up to `rowset_size` rows, writing each row into the
     // application's bound buffers as it is consumed. Only the rowset's
@@ -3228,16 +3474,11 @@ unsafe fn fetch_forward_only(
     let mut scratch = FetchScratchGuard::new(stmt);
     let mut first_row: Option<Row> = None;
     let mut first_number = 0usize;
-    // A static cursor requests the page that starts at its next absolute
-    // row; a forward-only cursor keeps the next-page request (`start_row`
-    // 0). The value is read under the result lock and carried out of it.
-    let mut next_start_row = 0u64;
     // A warning carried by a successful page reply is posted by
     // `handle_operation`; it survives the row writes below and only
     // upgrades an otherwise successful rowset outcome.
     let mut fetch_return = SQL_SUCCESS;
     loop {
-        let mut need_page = false;
         {
             let mut result_set = stmt.lock_result();
             let Some(result_set) = result_set.as_mut() else {
@@ -3248,69 +3489,43 @@ unsafe fn fetch_forward_only(
                 );
                 return SQL_ERROR;
             };
-            while scratch.outcomes.len() < rowset_size {
-                match result_set.cursor.advance() {
-                    CursorStep::Row => {
-                        let row_index = scratch.outcomes.len();
-                        if row_index == 0 {
-                            first_number = result_set.cursor.row_number();
-                        }
-                        let Some(row) = result_set.cursor.current_row() else {
-                            break;
-                        };
-                        // `SQL_RD_OFF` consumes the row without touching
-                        // the bound buffers (or the bind-offset cell).
-                        let outcome = if retrieve_data {
-                            // SAFETY: the application guarantees every
-                            // bound target is writable for the size its C
-                            // type selects; SQLBindCol validated the binding.
-                            unsafe {
-                                write_row(
-                                    stmt,
-                                    result_set,
-                                    row,
-                                    &bindings,
-                                    BindLayout {
-                                        bind_type,
-                                        bind_offset,
-                                        bookmark: bookmark_binding,
-                                    },
-                                    row_index,
-                                    contract.is_extended(),
-                                )
-                            }
-                        } else {
-                            BoundRow::Row(RowOutcome::Success)
-                        };
-                        match outcome {
-                            BoundRow::Row(outcome) => {
-                                if first_row.is_none() {
-                                    first_row = Some(row.clone());
-                                }
-                                scratch.outcomes.push(outcome);
-                            }
-                            BoundRow::FunctionError => return SQL_ERROR,
-                        }
-                    }
-                    // The buffered page is consumed; the rowset still needs
-                    // rows, so ask the sidecar for the next page.
-                    CursorStep::More => {
-                        need_page = true;
-                        next_start_row = if result_set.cursor_type == CursorType::Static {
-                            result_set.cursor.next_start_row() as u64
-                        } else {
-                            0
-                        };
-                        break;
-                    }
-                    CursorStep::NoData => break,
-                }
+            // SAFETY: the application guarantees every bound target is
+            // writable for the size its C type selects; SQLBindCol validated
+            // the binding.
+            if let Err(return_code) = unsafe {
+                write_forward_rows(
+                    stmt,
+                    result_set,
+                    plan,
+                    &mut scratch,
+                    &mut first_row,
+                    &mut first_number,
+                )
+            } {
+                return return_code;
             }
         }
 
-        if !need_page || scratch.outcomes.len() >= rowset_size {
+        let next_start_row = {
+            let result_set = stmt.lock_result();
+            let Some(result_set) = result_set.as_ref() else {
+                stmt.diags().set(
+                    SqlState::FunctionSequenceError,
+                    0,
+                    "Function sequence error: the statement has no open cursor",
+                );
+                return SQL_ERROR;
+            };
+            result_set.cursor.needs_page(
+                CursorType::ForwardOnly,
+                0,
+                scratch.outcomes.len(),
+                plan.rowset_size,
+            )
+        };
+        let Some(next_start_row) = next_start_row else {
             break;
-        }
+        };
 
         let Some(env) = handles::get_env(dbc.env()) else {
             stmt.diags().set(
@@ -3320,60 +3535,12 @@ unsafe fn fetch_forward_only(
             );
             return SQL_ERROR;
         };
-
-        let query_deadline = stmt.attributes().query_timeout();
-        let (mut page, page_return) = match env.request_with_refresh(
-            dbc,
-            |connection_id| {
-                request::Body::Fetch(FetchRequest {
-                    connection_id,
-                    statement_id: WireStmtId::from(stmt_id).get(),
-                    // The host drives bulk reads with a bounded page size.
-                    max_rows: stmt.page_rows(),
-                    max_bytes: HOST_PAGE_BYTES,
-                    start_row: next_start_row,
-                    bookmark: 0,
-                    bookmark_offset: 0,
-                })
-            },
-            query_deadline,
-        ) {
-            Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-                let page_return = handle_operation(stmt.diags(), &operation);
-                match operation.page {
-                    Some(page) => (page, page_return),
-                    None => {
-                        stmt.diags().set(
-                            SqlState::GeneralError,
-                            0,
-                            "The sidecar returned no page for fetch",
-                        );
-                        return SQL_ERROR;
-                    }
-                }
-            }
-            Ok(response::Body::Operation(operation)) => {
-                return handle_statement_operation(stmt, &operation);
-            }
-            Ok(_) => {
-                stmt.diags()
-                    .unexpected_reply(SqlState::GeneralError, "fetch");
-                return SQL_ERROR;
-            }
-            Err(error) => {
-                return finish(
-                    stmt.diags(),
-                    &env,
-                    Err(request_failure(
-                        error,
-                        SqlState::TimeoutExpired,
-                        SqlState::CommunicationLinkFailure,
-                        "",
-                    )),
-                );
-            }
+        let forward_page = match request_forward_page(stmt, &env, dbc, stmt_id, next_start_row) {
+            Ok(result) => result,
+            Err(return_code) => return return_code,
         };
-        if page_return == SQL_SUCCESS_WITH_INFO {
+        let page = forward_page.page;
+        if forward_page.return_code == SQL_SUCCESS_WITH_INFO {
             fetch_return = SQL_SUCCESS_WITH_INFO;
         }
 
@@ -3386,81 +3553,29 @@ unsafe fn fetch_forward_only(
             );
             return SQL_ERROR;
         };
-        // An empty page ends the rowset even if the sidecar claimed more:
-        // otherwise the next advance would report `More` again and the
-        // page loop would never terminate. The rows collected so far (or
-        // none) are handled below.
-        if result_set.catalog {
-            map_catalog_page(&env, &result_set.result.columns, &mut page);
-        }
-        if result_set.cursor_type == CursorType::Static {
-            match result_set
-                .cursor
-                .load_page_at(page, next_start_row as usize)
-            {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(error) => {
-                    stmt.diags().set(
-                        SqlState::GeneralError,
-                        0,
-                        format!("Malformed static cursor page: {}", error.message),
-                    );
-                    return SQL_ERROR;
-                }
-            }
-        } else if !result_set.cursor.load_page(page) {
-            break;
+        match absorb_forward_page(stmt, result_set, &env, page, next_start_row) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(return_code) => return return_code,
         }
     }
 
     // A fetch whose first row is past the end is SQL_NO_DATA; the status
     // array is left untouched and the rows-fetched buffer is set to 0.
     if scratch.outcomes.is_empty() {
-        if rows_fetched_pointer != 0 {
-            // SAFETY: the application supplied a writable SQLULEN.
-            unsafe { *(rows_fetched_pointer as *mut SQLULEN) = 0 };
-        }
-        stmt.diags().record_return(SQL_NO_DATA);
-        return SQL_NO_DATA;
+        return fetch_no_data(stmt, plan);
     }
 
     // The current row becomes the first row of the new rowset, not the last
     // one written.
-    if let Some(first) = first_row {
-        let mut result_set = stmt.lock_result();
-        let Some(result_set) = result_set.as_mut() else {
-            stmt.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error: the statement has no open cursor",
-            );
-            return SQL_ERROR;
-        };
-        result_set
-            .cursor
-            .install_rowset_current(first, first_number);
+    if let Err(return_code) = install_forward_current(stmt, first_row, first_number) {
+        return return_code;
     }
 
-    if status_pointer != 0 {
-        let result_set::FetchScratch { outcomes, statuses } = &mut *scratch;
-        result_set::fill_rowset_statuses(outcomes, rowset_size, contract.is_extended(), statuses);
-        // SAFETY: the application supplied a SQLUSMALLINT array with at
-        // least `rowset_size` elements.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                scratch.statuses.as_ptr(),
-                status_pointer as *mut SQLUSMALLINT,
-                scratch.statuses.len(),
-            );
-        }
-    }
-    if rows_fetched_pointer != 0 {
-        // SAFETY: the application supplied a writable SQLULEN.
-        unsafe { *(rows_fetched_pointer as *mut SQLULEN) = scratch.outcomes.len() as SQLULEN };
-    }
+    // SAFETY: the application supplied the rowset output buffers.
+    unsafe { write_fetch_outputs(plan, &mut scratch) };
 
-    let mut return_code = rowset_return_code(&scratch.outcomes, contract.is_extended());
+    let mut return_code = rowset_return_code(&scratch.outcomes, plan.extended);
     // A sidecar warning on the page reply is not lost when every bound row
     // converted cleanly; an error or richer warning still wins.
     if return_code == SQL_SUCCESS {
@@ -3468,6 +3583,288 @@ unsafe fn fetch_forward_only(
     }
     stmt.diags().record_return(return_code);
     return_code
+}
+
+/// Consume forward-only rows into the bound buffers until the rowset is full
+/// or the buffered page is exhausted.
+///
+/// # Safety
+///
+/// The application guarantees every bound target is writable for the size its
+/// C type selects; SQLBindCol validated the binding.
+unsafe fn write_forward_rows(
+    stmt: &handles::Statement,
+    result_set: &mut ResultSet,
+    plan: &FetchPlan,
+    scratch: &mut FetchScratchGuard<'_>,
+    first_row: &mut Option<Row>,
+    first_number: &mut usize,
+) -> Result<(), SQLRETURN> {
+    while scratch.outcomes.len() < plan.rowset_size {
+        match result_set
+            .cursor
+            .next_rowset(CursorType::ForwardOnly, 0, scratch.outcomes.len())
+        {
+            RowsetStep::Row { row, number, index } => {
+                if index == 0 {
+                    *first_number = number;
+                }
+                // `SQL_RD_OFF` consumes the row without touching the bound
+                // buffers (or the bind-offset cell).
+                let outcome = if plan.retrieve_data {
+                    // SAFETY: forwarded from the caller.
+                    unsafe {
+                        write_row(
+                            stmt,
+                            result_set,
+                            &row,
+                            &plan.bindings,
+                            plan.layout(),
+                            index,
+                            plan.extended,
+                        )
+                    }
+                } else {
+                    BoundRow::Row(RowOutcome::Success)
+                };
+                match outcome {
+                    BoundRow::Row(outcome) => {
+                        if first_row.is_none() {
+                            *first_row = Some(row);
+                        }
+                        scratch.outcomes.push(outcome);
+                    }
+                    BoundRow::FunctionError => {
+                        result_set.cursor.install_rowset_current(row, number);
+                        return Err(SQL_ERROR);
+                    }
+                }
+            }
+            RowsetStep::NeedPage { .. } | RowsetStep::Done => break,
+        }
+    }
+    Ok(())
+}
+
+/// Absorb one forward-only page into the cursor.
+fn absorb_forward_page(
+    stmt: &handles::Statement,
+    result_set: &mut ResultSet,
+    env: &handles::Environment,
+    mut page: Page,
+    next_start_row: u64,
+) -> Result<bool, SQLRETURN> {
+    // An empty page ends the rowset even if the sidecar claimed more:
+    // otherwise the next advance would report `More` again and the
+    // page loop would never terminate. The rows collected so far (or
+    // none) are handled below.
+    if result_set.catalog {
+        map_catalog_page(env, &result_set.result.columns, &mut page);
+    }
+    match result_set
+        .cursor
+        .absorb(page, result_set.cursor_type, next_start_row as usize)
+    {
+        Ok(absorbed) => Ok(absorbed),
+        Err(error) => {
+            stmt.diags().set(
+                SqlState::GeneralError,
+                0,
+                format!("Malformed static cursor page: {}", error.message),
+            );
+            Err(SQL_ERROR)
+        }
+    }
+}
+
+/// Make the rowset's first row the cursor's current row.
+fn install_forward_current(
+    stmt: &handles::Statement,
+    first_row: Option<Row>,
+    first_number: usize,
+) -> Result<(), SQLRETURN> {
+    let Some(first) = first_row else {
+        return Ok(());
+    };
+    let mut result_set = stmt.lock_result();
+    let Some(result_set) = result_set.as_mut() else {
+        stmt.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: the statement has no open cursor",
+        );
+        return Err(SQL_ERROR);
+    };
+    result_set
+        .cursor
+        .install_rowset_current(first, first_number);
+    Ok(())
+}
+
+/// A forward-only page and the return code its operation reply produced.
+struct ForwardPage {
+    page: Page,
+    return_code: SQLRETURN,
+}
+
+/// Request the next forward-only page from the sidecar.
+fn request_forward_page(
+    stmt: &handles::Statement,
+    env: &handles::Environment,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    start_row: u64,
+) -> Result<ForwardPage, SQLRETURN> {
+    let query_deadline = stmt.attributes().query_timeout();
+    match env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::Fetch(FetchRequest {
+                connection_id,
+                statement_id: WireStmtId::from(stmt_id).get(),
+                // The host drives bulk reads with a bounded page size.
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
+                start_row,
+                bookmark: 0,
+                bookmark_offset: 0,
+            })
+        },
+        query_deadline,
+    ) {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            let page_return = handle_operation(stmt.diags(), &operation);
+            match operation.page {
+                Some(page) => Ok(ForwardPage {
+                    page,
+                    return_code: page_return,
+                }),
+                None => {
+                    stmt.diags().set(
+                        SqlState::GeneralError,
+                        0,
+                        "The sidecar returned no page for fetch",
+                    );
+                    Err(SQL_ERROR)
+                }
+            }
+        }
+        Ok(response::Body::Operation(operation)) => {
+            Err(handle_statement_operation(stmt, &operation))
+        }
+        Ok(_) => {
+            stmt.diags()
+                .unexpected_reply(SqlState::GeneralError, "fetch");
+            Err(SQL_ERROR)
+        }
+        Err(error) => Err(finish(
+            stmt.diags(),
+            env,
+            Err(request_failure(
+                error,
+                SqlState::TimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
+        )),
+    }
+}
+
+/// Request one static-snapshot page from the sidecar.
+fn request_static_page(
+    stmt: &handles::Statement,
+    env: &handles::Environment,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    start_row: u64,
+    bookmark: u64,
+    bookmark_offset: i64,
+) -> Result<Page, SQLRETURN> {
+    let query_deadline = stmt.attributes().query_timeout();
+    match env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::Fetch(FetchRequest {
+                connection_id,
+                statement_id: WireStmtId::from(stmt_id).get(),
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
+                start_row,
+                bookmark,
+                bookmark_offset,
+            })
+        },
+        query_deadline,
+    ) {
+        Ok(response::Body::Operation(operation)) if operation.success => match operation.page {
+            Some(page) => Ok(page),
+            None => {
+                stmt.diags().set(
+                    SqlState::GeneralError,
+                    0,
+                    "The sidecar returned no page for fetch",
+                );
+                Err(SQL_ERROR)
+            }
+        },
+        Ok(response::Body::Operation(operation)) => {
+            Err(handle_statement_operation(stmt, &operation))
+        }
+        Ok(_) => {
+            stmt.diags()
+                .unexpected_reply(SqlState::GeneralError, "fetch");
+            Err(SQL_ERROR)
+        }
+        Err(error) => Err(finish(
+            stmt.diags(),
+            env,
+            Err(request_failure(
+                error,
+                SqlState::TimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
+        )),
+    }
+}
+
+/// Write the rowset's status array and rows-fetched count into the
+/// application's buffers.
+///
+/// # Safety
+///
+/// A non-zero status pointer must address a `SQLUSMALLINT` array with at least
+/// `rowset_size` elements, and a non-zero rows-fetched pointer must be writable
+/// for a `SQLULEN`.
+unsafe fn write_fetch_outputs(plan: &FetchPlan, scratch: &mut FetchScratchGuard<'_>) {
+    if plan.status_pointer != 0 {
+        let result_set::FetchScratch { outcomes, statuses } = &mut **scratch;
+        result_set::fill_rowset_statuses(outcomes, plan.rowset_size, plan.extended, statuses);
+        // SAFETY: the application supplied a SQLUSMALLINT array with at least
+        // `rowset_size` elements.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                scratch.statuses.as_ptr(),
+                plan.status_pointer as *mut SQLUSMALLINT,
+                scratch.statuses.len(),
+            );
+        }
+    }
+    if plan.rows_fetched_pointer != 0 {
+        // SAFETY: the application supplied a writable SQLULEN.
+        unsafe { *(plan.rows_fetched_pointer as *mut SQLULEN) = scratch.outcomes.len() as SQLULEN };
+    }
+}
+
+/// Record `SQL_NO_DATA` for a fetch that produced no rows, writing 0 to the
+/// rows-fetched buffer.
+fn fetch_no_data(stmt: &handles::Statement, plan: &FetchPlan) -> SQLRETURN {
+    if plan.rows_fetched_pointer != 0 {
+        // SAFETY: the application supplied a writable SQLULEN.
+        unsafe { *(plan.rows_fetched_pointer as *mut SQLULEN) = 0 };
+    }
+    stmt.diags().record_return(SQL_NO_DATA);
+    SQL_NO_DATA
 }
 
 /// `SQLFetch`: `SQLFetchScroll(SQL_FETCH_NEXT)` for an open cursor.
@@ -3537,6 +3934,7 @@ pub unsafe extern "system" fn SQLExtendedFetch(
 
 /// Shared validation and dispatch for `SQLFetch`, `SQLFetchScroll`, and
 /// `SQLExtendedFetch`.
+#[allow(clippy::too_many_lines)]
 unsafe fn fetch_rowset(
     statement_handle: SQLHSTMT,
     orientation_code: SQLSMALLINT,
@@ -3663,11 +4061,11 @@ unsafe fn fetch_rowset(
                     result_set::BookmarkMode::Off => unreachable!(),
                 }
             };
-            let last_result_row = stmt
+            let valid = stmt
                 .lock_result()
                 .as_ref()
-                .map_or(0, |result_set| result_set.cursor.last_result_row);
-            if bookmark == 0 || bookmark > last_result_row as u64 {
+                .is_some_and(|result_set| result_set.cursor.contains_bookmark(bookmark));
+            if !valid {
                 stmt.diags()
                     .set(SqlState::InvalidBookmarkValue, 0, "Invalid bookmark value");
                 return SQL_ERROR;
@@ -3710,12 +4108,13 @@ unsafe fn fetch_rowset(
         };
     }
 
+    let plan = FetchPlan::new(&stmt, contract);
     if cursor_type == CursorType::Static {
         // SAFETY: the statement, connection, and environment are live.
-        unsafe { fetch_static(&stmt, &dbc, stmt_id, orientation, contract) }
+        unsafe { fetch_static(&stmt, &dbc, stmt_id, orientation, &plan) }
     } else {
         // SAFETY: the statement, connection, and environment are live.
-        unsafe { fetch_forward_only(&stmt, &dbc, stmt_id, contract) }
+        unsafe { fetch_forward_only(&stmt, &dbc, stmt_id, &plan) }
     }
 }
 
@@ -3725,34 +4124,14 @@ unsafe fn fetch_static(
     dbc: &handles::Connection,
     stmt_id: usize,
     orientation: FetchOrientation,
-    contract: FetchContract,
+    plan: &FetchPlan,
 ) -> SQLRETURN {
-    let ard = stmt.effective_ard();
-    let header = ard.header_snapshot();
-    let rowset_size = usize::try_from(header.array_size).unwrap_or(1).max(1);
-    let status_pointer = contract.row_status_pointer(stmt);
-    let rows_fetched_pointer = contract.row_count_pointer(stmt);
-    let bindings = ard.bound_columns();
-    // A record-0 pointer stored while bookmarks were off is not an active
-    // fetch binding (ADR 0010 decision 14).
-    let bookmark_binding = ard.bookmark_binding(stmt.attributes().bookmark_mode());
-    let bind_type = header.bind_type;
-    // `SQL_RD_OFF` positions without retrieving data, so no bound buffer (and
-    // not even the bind-offset cell) is read or written.
-    let retrieve_data = stmt.attributes().retrieve_data();
-    let bind_offset = if !retrieve_data || contract.is_extended() || bindings.is_empty() {
-        0
-    } else {
-        // SAFETY: in row-wise mode the application owns the offset cell.
-        unsafe { result_set::bind_offset(bind_type, header.bind_offset_ptr) }
-    };
-
     // Resolve the new rowset start from the positioned state.
     let bookmark_request = match orientation {
         FetchOrientation::Bookmark { bookmark, offset } => Some((bookmark, offset)),
         _ => None,
     };
-    let (outcome, last_result_row) = {
+    let outcome = {
         let result_set = stmt.lock_result();
         let Some(result_set) = result_set.as_ref() else {
             stmt.diags().set(
@@ -3762,15 +4141,12 @@ unsafe fn fetch_static(
             );
             return SQL_ERROR;
         };
-        (
-            result_set::resolve_orientation(
-                orientation,
-                result_set.cursor.position(),
-                result_set.cursor.previous_rowset_size(),
-                rowset_size,
-                result_set.cursor.last_result_row,
-            ),
-            result_set.cursor.last_result_row,
+        result_set::resolve_orientation(
+            orientation,
+            result_set.cursor.position(),
+            result_set.cursor.previous_rowset_size(),
+            plan.rowset_size,
+            result_set.cursor.last_result_row(),
         )
     };
 
@@ -3780,30 +4156,10 @@ unsafe fn fetch_static(
             overlap_start,
         } => (start, overlap_start),
         result_set::OrientationOutcome::BeforeStart => {
-            let mut result_set = stmt.lock_result();
-            if let Some(result_set) = result_set.as_mut() {
-                result_set.cursor.set_position(RowsetPosition::BeforeStart);
-                result_set.cursor.clear_current();
-            }
-            if rows_fetched_pointer != 0 {
-                // SAFETY: the application supplied a writable SQLULEN.
-                unsafe { *(rows_fetched_pointer as *mut SQLULEN) = 0 };
-            }
-            stmt.diags().record_return(SQL_NO_DATA);
-            return SQL_NO_DATA;
+            return fetch_static_no_data(stmt, plan, RowsetPosition::BeforeStart);
         }
         result_set::OrientationOutcome::AfterEnd => {
-            let mut result_set = stmt.lock_result();
-            if let Some(result_set) = result_set.as_mut() {
-                result_set.cursor.set_position(RowsetPosition::AfterEnd);
-                result_set.cursor.clear_current();
-            }
-            if rows_fetched_pointer != 0 {
-                // SAFETY: the application supplied a writable SQLULEN.
-                unsafe { *(rows_fetched_pointer as *mut SQLULEN) = 0 };
-            }
-            stmt.diags().record_return(SQL_NO_DATA);
-            return SQL_NO_DATA;
+            return fetch_static_no_data(stmt, plan, RowsetPosition::AfterEnd);
         }
     };
 
@@ -3819,213 +4175,38 @@ unsafe fn fetch_static(
         .lock_result()
         .as_ref()
         .is_some_and(|result_set| result_set.host_local);
-    let mut scratch = FetchScratchGuard::new(stmt);
-    let mut first_row: Option<Row> = None;
-    let mut next = start;
-    // A bookmark fetch names its bookmark on the first page request; later
-    // pages of the rowset use the absolute start row.
-    let mut first_request = true;
+    let mut state = StaticFetch {
+        plan,
+        start,
+        bookmark_request,
+        scratch: FetchScratchGuard::new(stmt),
+        first_row: None,
+    };
     if host_local {
-        let mut result_set = stmt.lock_result();
-        let Some(result_set) = result_set.as_mut() else {
-            stmt.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error: the statement has no open cursor",
-            );
-            return SQL_ERROR;
-        };
-        while scratch.outcomes.len() < rowset_size && next <= last_result_row {
-            let Some(row) = result_set.cursor.take_positioned_row(next) else {
-                break;
-            };
-            // `SQL_RD_OFF` consumes the row without touching the bound
-            // buffers (or the bind-offset cell).
-            let outcome = if retrieve_data {
-                // SAFETY: the application guarantees every bound target is
-                // writable for the size its C type selects.
-                unsafe {
-                    write_row(
-                        stmt,
-                        result_set,
-                        &row,
-                        &bindings,
-                        BindLayout {
-                            bind_type,
-                            bind_offset,
-                            bookmark: bookmark_binding,
-                        },
-                        scratch.outcomes.len(),
-                        contract.is_extended(),
-                    )
-                }
-            } else {
-                BoundRow::Row(RowOutcome::Success)
-            };
-            match outcome {
-                BoundRow::Row(outcome) => {
-                    if first_row.is_none() {
-                        first_row = Some(row);
-                    }
-                    scratch.outcomes.push(outcome);
-                    next += 1;
-                }
-                BoundRow::FunctionError => return SQL_ERROR,
-            }
+        // SAFETY: the application guarantees every bound target is writable
+        // for the size its C type selects.
+        if let Err(return_code) = unsafe { fetch_static_host_local(stmt, &mut state) } {
+            return return_code;
         }
     } else {
-        let Some(env) = handles::get_env(dbc.env()) else {
-            stmt.diags().set(
-                SqlState::UnableToConnect,
-                0,
-                "The environment is not available",
-            );
-            return SQL_ERROR;
-        };
-        while scratch.outcomes.len() < rowset_size && next <= last_result_row {
-            let query_deadline = stmt.attributes().query_timeout();
-            let (bookmark, bookmark_offset) = match bookmark_request {
-                Some((bookmark, offset)) if first_request => (bookmark, offset),
-                _ => (0, 0),
-            };
-            let start_row = if bookmark != 0 { 0 } else { next as u64 };
-            let mut page = match env.request_with_refresh(
-                dbc,
-                |connection_id| {
-                    request::Body::Fetch(FetchRequest {
-                        connection_id,
-                        statement_id: WireStmtId::from(stmt_id).get(),
-                        max_rows: stmt.page_rows(),
-                        max_bytes: HOST_PAGE_BYTES,
-                        start_row,
-                        bookmark,
-                        bookmark_offset,
-                    })
-                },
-                query_deadline,
-            ) {
-                Ok(response::Body::Operation(operation)) if operation.success => {
-                    match operation.page {
-                        Some(page) => page,
-                        None => {
-                            stmt.diags().set(
-                                SqlState::GeneralError,
-                                0,
-                                "The sidecar returned no page for fetch",
-                            );
-                            return SQL_ERROR;
-                        }
-                    }
-                }
-                Ok(response::Body::Operation(operation)) => {
-                    return handle_statement_operation(stmt, &operation);
-                }
-                Ok(_) => {
-                    stmt.diags()
-                        .unexpected_reply(SqlState::GeneralError, "fetch");
-                    return SQL_ERROR;
-                }
-                Err(error) => {
-                    return finish(
-                        stmt.diags(),
-                        &env,
-                        Err(request_failure(
-                            error,
-                            SqlState::TimeoutExpired,
-                            SqlState::CommunicationLinkFailure,
-                            "",
-                        )),
-                    );
-                }
-            };
-            first_request = false;
-
-            let mut result_set = stmt.lock_result();
-            let Some(result_set) = result_set.as_mut() else {
-                stmt.diags().set(
-                    SqlState::FunctionSequenceError,
-                    0,
-                    "Function sequence error: the statement has no open cursor",
-                );
-                return SQL_ERROR;
-            };
-            if result_set.catalog {
-                map_catalog_page(&env, &result_set.result.columns, &mut page);
-            }
-            match result_set.cursor.load_page_at(page, next) {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(error) => {
-                    stmt.diags().set(
-                        SqlState::GeneralError,
-                        0,
-                        format!("Malformed static cursor page: {}", error.message),
-                    );
-                    return SQL_ERROR;
-                }
-            }
-            let mut consumed = 0usize;
-            while scratch.outcomes.len() < rowset_size && next <= last_result_row {
-                let Some(row) = result_set.cursor.take_positioned_row(next) else {
-                    break;
-                };
-                // `SQL_RD_OFF` consumes the row without touching the bound
-                // buffers (or the bind-offset cell).
-                let outcome = if retrieve_data {
-                    // SAFETY: the application guarantees every bound target is
-                    // writable for the size its C type selects.
-                    unsafe {
-                        write_row(
-                            stmt,
-                            result_set,
-                            &row,
-                            &bindings,
-                            BindLayout {
-                                bind_type,
-                                bind_offset,
-                                bookmark: bookmark_binding,
-                            },
-                            scratch.outcomes.len(),
-                            contract.is_extended(),
-                        )
-                    }
-                } else {
-                    BoundRow::Row(RowOutcome::Success)
-                };
-                match outcome {
-                    BoundRow::Row(outcome) => {
-                        if first_row.is_none() {
-                            first_row = Some(row);
-                        }
-                        scratch.outcomes.push(outcome);
-                        consumed += 1;
-                        next += 1;
-                    }
-                    BoundRow::FunctionError => return SQL_ERROR,
-                }
-            }
-            if consumed == 0 {
-                break;
-            }
+        // SAFETY: the application guarantees every bound target is writable
+        // for the size its C type selects.
+        if let Err(return_code) = unsafe { fetch_static_remote(stmt, dbc, stmt_id, &mut state) } {
+            return return_code;
         }
     }
 
-    if scratch.outcomes.is_empty() {
+    if state.scratch.outcomes.is_empty() {
         let mut result_set = stmt.lock_result();
         if let Some(result_set) = result_set.as_mut() {
             result_set.cursor.set_position(RowsetPosition::AfterEnd);
             result_set.cursor.clear_current();
         }
-        if rows_fetched_pointer != 0 {
-            // SAFETY: the application supplied a writable SQLULEN.
-            unsafe { *(rows_fetched_pointer as *mut SQLULEN) = 0 };
-        }
-        stmt.diags().record_return(SQL_NO_DATA);
-        return SQL_NO_DATA;
+        return fetch_no_data(stmt, plan);
     }
 
     // The current row becomes the first row of the new rowset.
-    if let Some(first) = first_row {
+    if let Some(first) = state.first_row {
         let mut result_set = stmt.lock_result();
         let Some(result_set) = result_set.as_mut() else {
             stmt.diags().set(
@@ -4036,29 +4217,14 @@ unsafe fn fetch_static(
             return SQL_ERROR;
         };
         result_set.cursor.set_position(RowsetPosition::At(start));
-        result_set.cursor.set_previous_rowset_size(rowset_size);
+        result_set.cursor.set_previous_rowset_size(plan.rowset_size);
         result_set.cursor.install_rowset_current(first, start);
     }
 
-    if status_pointer != 0 {
-        let result_set::FetchScratch { outcomes, statuses } = &mut *scratch;
-        result_set::fill_rowset_statuses(outcomes, rowset_size, contract.is_extended(), statuses);
-        // SAFETY: the application supplied a SQLUSMALLINT array with at least
-        // `rowset_size` elements.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                scratch.statuses.as_ptr(),
-                status_pointer as *mut SQLUSMALLINT,
-                scratch.statuses.len(),
-            );
-        }
-    }
-    if rows_fetched_pointer != 0 {
-        // SAFETY: the application supplied a writable SQLULEN.
-        unsafe { *(rows_fetched_pointer as *mut SQLULEN) = scratch.outcomes.len() as SQLULEN };
-    }
+    // SAFETY: the application supplied the rowset output buffers.
+    unsafe { write_fetch_outputs(plan, &mut state.scratch) };
 
-    let mut return_code = rowset_return_code(&scratch.outcomes, contract.is_extended());
+    let mut return_code = rowset_return_code(&state.scratch.outcomes, plan.extended);
     if overlap_start {
         stmt.diags().push(
             SqlState::AttemptToFetchBeforeFirst,
@@ -4071,6 +4237,226 @@ unsafe fn fetch_static(
     }
     stmt.diags().record_return(return_code);
     return_code
+}
+
+/// The per-call state of a static fetch: the rowset plan, the resolved start
+/// row, and the rows written so far.
+struct StaticFetch<'a> {
+    plan: &'a FetchPlan,
+    start: usize,
+    bookmark_request: Option<(u64, i64)>,
+    scratch: FetchScratchGuard<'a>,
+    first_row: Option<Row>,
+}
+
+/// Record `SQL_NO_DATA` for a static fetch that resolved before the first row
+/// or past the last, positioning the cursor accordingly.
+fn fetch_static_no_data(
+    stmt: &handles::Statement,
+    plan: &FetchPlan,
+    position: RowsetPosition,
+) -> SQLRETURN {
+    let mut result_set = stmt.lock_result();
+    if let Some(result_set) = result_set.as_mut() {
+        result_set.cursor.set_position(position);
+        result_set.cursor.clear_current();
+    }
+    fetch_no_data(stmt, plan)
+}
+
+/// Serve a host-local static rowset from the buffered page.
+///
+/// # Safety
+///
+/// The application guarantees every bound target is writable for the size its
+/// C type selects.
+unsafe fn fetch_static_host_local(
+    stmt: &handles::Statement,
+    state: &mut StaticFetch<'_>,
+) -> Result<(), SQLRETURN> {
+    let mut result_set = stmt.lock_result();
+    let Some(result_set) = result_set.as_mut() else {
+        stmt.diags().set(
+            SqlState::FunctionSequenceError,
+            0,
+            "Function sequence error: the statement has no open cursor",
+        );
+        return Err(SQL_ERROR);
+    };
+    while state.scratch.outcomes.len() < state.plan.rowset_size {
+        match result_set.cursor.next_rowset(
+            CursorType::Static,
+            state.start,
+            state.scratch.outcomes.len(),
+        ) {
+            RowsetStep::Row { row, index, .. } => {
+                // `SQL_RD_OFF` consumes the row without touching the bound
+                // buffers (or the bind-offset cell).
+                let outcome = if state.plan.retrieve_data {
+                    // SAFETY: forwarded from the caller.
+                    unsafe {
+                        write_row(
+                            stmt,
+                            result_set,
+                            &row,
+                            &state.plan.bindings,
+                            state.plan.layout(),
+                            index,
+                            state.plan.extended,
+                        )
+                    }
+                } else {
+                    BoundRow::Row(RowOutcome::Success)
+                };
+                match outcome {
+                    BoundRow::Row(outcome) => {
+                        if state.first_row.is_none() {
+                            state.first_row = Some(row);
+                        }
+                        state.scratch.outcomes.push(outcome);
+                    }
+                    BoundRow::FunctionError => return Err(SQL_ERROR),
+                }
+            }
+            RowsetStep::NeedPage { .. } | RowsetStep::Done => break,
+        }
+    }
+    Ok(())
+}
+
+/// Serve a static rowset from the sidecar snapshot, requesting one page at a
+/// time.
+///
+/// # Safety
+///
+/// The application guarantees every bound target is writable for the size its
+/// C type selects.
+unsafe fn fetch_static_remote(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    state: &mut StaticFetch<'_>,
+) -> Result<(), SQLRETURN> {
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags().set(
+            SqlState::UnableToConnect,
+            0,
+            "The environment is not available",
+        );
+        return Err(SQL_ERROR);
+    };
+    // A bookmark fetch names its bookmark on the first page request; later
+    // pages of the rowset use the absolute start row.
+    let mut first_request = true;
+    loop {
+        let next = {
+            let result_set = stmt.lock_result();
+            let Some(result_set) = result_set.as_ref() else {
+                stmt.diags().set(
+                    SqlState::FunctionSequenceError,
+                    0,
+                    "Function sequence error: the statement has no open cursor",
+                );
+                return Err(SQL_ERROR);
+            };
+            result_set.cursor.needs_page(
+                CursorType::Static,
+                state.start,
+                state.scratch.outcomes.len(),
+                state.plan.rowset_size,
+            )
+        };
+        let Some(next) = next else {
+            break;
+        };
+        let (bookmark, bookmark_offset) = match state.bookmark_request {
+            Some((bookmark, offset)) if first_request => (bookmark, offset),
+            _ => (0, 0),
+        };
+        let start_row = if bookmark != 0 { 0 } else { next };
+        let mut page = request_static_page(
+            stmt,
+            &env,
+            dbc,
+            stmt_id,
+            start_row,
+            bookmark,
+            bookmark_offset,
+        )?;
+        first_request = false;
+
+        let mut result_set = stmt.lock_result();
+        let Some(result_set) = result_set.as_mut() else {
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+            return Err(SQL_ERROR);
+        };
+        if result_set.catalog {
+            map_catalog_page(&env, &result_set.result.columns, &mut page);
+        }
+        match result_set
+            .cursor
+            .absorb(page, CursorType::Static, next as usize)
+        {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(error) => {
+                stmt.diags().set(
+                    SqlState::GeneralError,
+                    0,
+                    format!("Malformed static cursor page: {}", error.message),
+                );
+                return Err(SQL_ERROR);
+            }
+        }
+        let mut consumed = 0usize;
+        while state.scratch.outcomes.len() < state.plan.rowset_size {
+            match result_set.cursor.next_rowset(
+                CursorType::Static,
+                state.start,
+                state.scratch.outcomes.len(),
+            ) {
+                RowsetStep::Row { row, index, .. } => {
+                    // `SQL_RD_OFF` consumes the row without touching the bound
+                    // buffers (or the bind-offset cell).
+                    let outcome = if state.plan.retrieve_data {
+                        // SAFETY: forwarded from the caller.
+                        unsafe {
+                            write_row(
+                                stmt,
+                                result_set,
+                                &row,
+                                &state.plan.bindings,
+                                state.plan.layout(),
+                                index,
+                                state.plan.extended,
+                            )
+                        }
+                    } else {
+                        BoundRow::Row(RowOutcome::Success)
+                    };
+                    match outcome {
+                        BoundRow::Row(outcome) => {
+                            if state.first_row.is_none() {
+                                state.first_row = Some(row);
+                            }
+                            state.scratch.outcomes.push(outcome);
+                            consumed += 1;
+                        }
+                        BoundRow::FunctionError => return Err(SQL_ERROR),
+                    }
+                }
+                RowsetStep::NeedPage { .. } | RowsetStep::Done => break,
+            }
+        }
+        if consumed == 0 {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// Read one unbound column of the current row into the C target the
@@ -6975,15 +7361,15 @@ pub unsafe extern "system" fn SQLGetDescField(
     guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
         // SAFETY: the caller guarantees the output buffers.
         unsafe {
-            get_desc_field(
+            get_desc_field(DescFieldRequest {
                 descriptor_handle,
                 rec_number,
                 field_identifier,
                 value_pointer,
                 buffer_length,
                 string_length_pointer,
-                DescriptorTextWidth::Ansi,
-            )
+                text_width: DescriptorTextWidth::Ansi,
+            })
         }
     })
 }
@@ -7010,15 +7396,15 @@ pub unsafe extern "system" fn SQLGetDescFieldW(
     guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
         // SAFETY: the caller guarantees the output buffers.
         unsafe {
-            get_desc_field(
+            get_desc_field(DescFieldRequest {
                 descriptor_handle,
                 rec_number,
                 field_identifier,
                 value_pointer,
                 buffer_length,
                 string_length_pointer,
-                DescriptorTextWidth::Wide,
-            )
+                text_width: DescriptorTextWidth::Wide,
+            })
         }
     })
 }
@@ -7032,15 +7418,9 @@ enum DescriptorTextWidth {
     Wide,
 }
 
-/// Shared body of `SQLGetDescField` and `SQLGetDescFieldW`.
-///
-/// # Safety
-///
-/// `value_pointer` must be null or writable for the field's documented width
-/// (or `buffer_length` bytes for a character field), and
-/// `string_length_pointer` must be null or writable.
-#[allow(clippy::too_many_arguments)]
-unsafe fn get_desc_field(
+/// The `SQLGetDescField` arguments for one descriptor field read.
+#[derive(Clone, Copy)]
+struct DescFieldRequest {
     descriptor_handle: SQLHDESC,
     rec_number: SQLSMALLINT,
     field_identifier: SQLSMALLINT,
@@ -7048,8 +7428,17 @@ unsafe fn get_desc_field(
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
     text_width: DescriptorTextWidth,
-) -> SQLRETURN {
-    let Some(desc_id) = handles::from_handle(descriptor_handle) else {
+}
+
+/// Shared body of `SQLGetDescField` and `SQLGetDescFieldW`.
+///
+/// # Safety
+///
+/// `request.value_pointer` must be null or writable for the field's documented
+/// width (or `request.buffer_length` bytes for a character field), and
+/// `request.string_length_pointer` must be null or writable.
+unsafe fn get_desc_field(request: DescFieldRequest) -> SQLRETURN {
+    let Some(desc_id) = handles::from_handle(request.descriptor_handle) else {
         return SQL_INVALID_HANDLE;
     };
     let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
@@ -7068,35 +7457,12 @@ unsafe fn get_desc_field(
     };
     diags.clear();
 
-    let field = field_identifier as SQLUSMALLINT;
-    let record_number = i32::from(rec_number);
+    let field = request.field_identifier as SQLUSMALLINT;
+    let record_number = i32::from(request.rec_number);
 
     if is_header_field(field) {
-        if record_number < 0 {
-            diags.set(
-                SqlState::InvalidDescriptorIndex,
-                0,
-                "Invalid descriptor index",
-            );
-            return SQL_ERROR;
-        }
-        // The reference says a header field ignores RecNumber, so a header
-        // value reads back whatever the record number (the out-of-range
-        // SQL_NO_DATA rule applies to record fields only).
-        if let Some(value) = desc.header_numeric(field) {
-            // SAFETY: forwarded from the caller.
-            return unsafe { write_descriptor_integer(field, value, value_pointer) };
-        }
-        if let Some(pointer) = desc.header_pointer(field) {
-            // SAFETY: forwarded from the caller.
-            return unsafe { write_descriptor_pointer(value_pointer, pointer) };
-        }
-        diags.set(
-            SqlState::InvalidDescriptorFieldIdentifier,
-            0,
-            "Invalid descriptor field identifier",
-        );
-        return SQL_ERROR;
+        // SAFETY: forwarded from the caller.
+        return unsafe { get_desc_header_field(&desc, diags, field, record_number, &request) };
     }
 
     if record_number < 0 {
@@ -7114,48 +7480,9 @@ unsafe fn get_desc_field(
     let bookmark = record_number == 0;
     let mut bookmark_mode = BookmarkMode::Off;
     if bookmark {
-        match desc.kind() {
-            Some(DescriptorKind::Ird) => {
-                let Some(stmt) = desc.parent().statement().and_then(handles::get_stmt) else {
-                    diags.set(
-                        SqlState::AssociatedStatementNotPrepared,
-                        0,
-                        "Associated statement is not prepared",
-                    );
-                    return SQL_NO_DATA;
-                };
-                bookmark_mode = stmt.attributes().bookmark_mode();
-                if bookmark_mode == BookmarkMode::Off {
-                    diags.set(
-                        SqlState::InvalidDescriptorIndex,
-                        0,
-                        "Invalid descriptor index",
-                    );
-                    return SQL_ERROR;
-                }
-                if !(stmt.is_prepared() || stmt.row_count().is_some()) {
-                    diags.set(
-                        SqlState::AssociatedStatementNotPrepared,
-                        0,
-                        "Associated statement is not prepared",
-                    );
-                    return SQL_NO_DATA;
-                }
-                // The metadata is known after prepare/execute, but the record
-                // itself exists only while the cursor is open.
-                if stmt.lock_result().is_none() {
-                    return SQL_NO_DATA;
-                }
-            }
-            Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => {
-                diags.set(
-                    SqlState::InvalidDescriptorIndex,
-                    0,
-                    "Invalid descriptor index",
-                );
-                return SQL_ERROR;
-            }
-            Some(DescriptorKind::Ard) | None => {}
+        match get_desc_bookmark_mode(&desc, diags) {
+            Ok(mode) => bookmark_mode = mode,
+            Err(return_code) => return return_code,
         }
     }
     // An IRD read needs a prepared or executed statement. A directly executed
@@ -7189,40 +7516,162 @@ unsafe fn get_desc_field(
         };
         record
     };
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        write_desc_record_field(
+            &desc,
+            diags,
+            &record,
+            bookmark,
+            bookmark_mode,
+            field,
+            &request,
+        )
+    }
+}
+
+/// Read a descriptor header field.
+///
+/// # Safety
+///
+/// `request.value_pointer` must be null or writable for the field's documented
+/// width.
+unsafe fn get_desc_header_field(
+    desc: &crate::odbc::descriptor::Descriptor,
+    diags: &crate::odbc::diag::DiagSink,
+    field: SQLUSMALLINT,
+    record_number: i32,
+    request: &DescFieldRequest,
+) -> SQLRETURN {
+    if record_number < 0 {
+        diags.set(
+            SqlState::InvalidDescriptorIndex,
+            0,
+            "Invalid descriptor index",
+        );
+        return SQL_ERROR;
+    }
+    // The reference says a header field ignores RecNumber, so a header
+    // value reads back whatever the record number (the out-of-range
+    // SQL_NO_DATA rule applies to record fields only).
+    if let Some(value) = desc.header_numeric(field) {
+        // SAFETY: forwarded from the caller.
+        return unsafe { write_descriptor_integer(field, value, request.value_pointer) };
+    }
+    if let Some(pointer) = desc.header_pointer(field) {
+        // SAFETY: forwarded from the caller.
+        return unsafe { write_descriptor_pointer(request.value_pointer, pointer) };
+    }
+    diags.set(
+        SqlState::InvalidDescriptorFieldIdentifier,
+        0,
+        "Invalid descriptor field identifier",
+    );
+    SQL_ERROR
+}
+
+/// Validate record 0 (the bookmark record) and return the effective bookmark
+/// mode.
+fn get_desc_bookmark_mode(
+    desc: &crate::odbc::descriptor::Descriptor,
+    diags: &crate::odbc::diag::DiagSink,
+) -> Result<BookmarkMode, SQLRETURN> {
+    match desc.kind() {
+        Some(DescriptorKind::Ird) => {
+            let Some(stmt) = desc.parent().statement().and_then(handles::get_stmt) else {
+                diags.set(
+                    SqlState::AssociatedStatementNotPrepared,
+                    0,
+                    "Associated statement is not prepared",
+                );
+                return Err(SQL_NO_DATA);
+            };
+            let bookmark_mode = stmt.attributes().bookmark_mode();
+            if bookmark_mode == BookmarkMode::Off {
+                diags.set(
+                    SqlState::InvalidDescriptorIndex,
+                    0,
+                    "Invalid descriptor index",
+                );
+                return Err(SQL_ERROR);
+            }
+            if !(stmt.is_prepared() || stmt.row_count().is_some()) {
+                diags.set(
+                    SqlState::AssociatedStatementNotPrepared,
+                    0,
+                    "Associated statement is not prepared",
+                );
+                return Err(SQL_NO_DATA);
+            }
+            // The metadata is known after prepare/execute, but the record
+            // itself exists only while the cursor is open.
+            if stmt.lock_result().is_none() {
+                return Err(SQL_NO_DATA);
+            }
+            Ok(bookmark_mode)
+        }
+        Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => {
+            diags.set(
+                SqlState::InvalidDescriptorIndex,
+                0,
+                "Invalid descriptor index",
+            );
+            Err(SQL_ERROR)
+        }
+        Some(DescriptorKind::Ard) | None => Ok(BookmarkMode::Off),
+    }
+}
+
+/// Write one record field of a descriptor.
+///
+/// # Safety
+///
+/// `request.value_pointer` must be null or writable for the field's documented
+/// width (or `request.buffer_length` bytes for a character field), and
+/// `request.string_length_pointer` must be null or writable.
+unsafe fn write_desc_record_field(
+    desc: &crate::odbc::descriptor::Descriptor,
+    diags: &crate::odbc::diag::DiagSink,
+    record: &crate::odbc::descriptor::DescriptorRecord,
+    bookmark: bool,
+    bookmark_mode: BookmarkMode,
+    field: SQLUSMALLINT,
+    request: &DescFieldRequest,
+) -> SQLRETURN {
     let kind = desc.kind();
     if bookmark {
         if let Some(value) = desc.bookmark_numeric(bookmark_mode, field) {
             // SAFETY: forwarded from the caller.
-            return unsafe { write_descriptor_integer(field, value, value_pointer) };
+            return unsafe { write_descriptor_integer(field, value, request.value_pointer) };
         }
         if let Some(pointer) = desc.bookmark_pointer(field) {
             // SAFETY: forwarded from the caller.
-            return unsafe { write_descriptor_pointer(value_pointer, pointer) };
+            return unsafe { write_descriptor_pointer(request.value_pointer, pointer) };
         }
     } else {
         if let Some(value) = record.descriptor_numeric(kind, field) {
             // SAFETY: forwarded from the caller.
-            return unsafe { write_descriptor_integer(field, value, value_pointer) };
+            return unsafe { write_descriptor_integer(field, value, request.value_pointer) };
         }
         if let Some(pointer) = record.pointer_attribute(kind, field) {
             // SAFETY: forwarded from the caller.
-            return unsafe { write_descriptor_pointer(value_pointer, pointer) };
+            return unsafe { write_descriptor_pointer(request.value_pointer, pointer) };
         }
     }
     if let Some(text) = record.character_attribute(field) {
-        if buffer_length < 0 {
+        if request.buffer_length < 0 {
             diags.invalid_length();
             return SQL_ERROR;
         }
-        let return_code = match text_width {
+        let return_code = match request.text_width {
             DescriptorTextWidth::Ansi => {
                 // SAFETY: forwarded from the caller.
                 unsafe {
                     write_output_string_whole_chars(
-                        value_pointer.cast::<SQLCHAR>(),
-                        buffer_length,
+                        request.value_pointer.cast::<SQLCHAR>(),
+                        request.buffer_length,
                         &text,
-                        string_length_pointer,
+                        request.string_length_pointer,
                     )
                 }
             }
@@ -7230,10 +7679,10 @@ unsafe fn get_desc_field(
                 // SAFETY: forwarded from the caller.
                 unsafe {
                     write_wide_output_string_bytes_whole_units(
-                        value_pointer.cast::<SQLWCHAR>(),
-                        buffer_length,
+                        request.value_pointer.cast::<SQLWCHAR>(),
+                        request.buffer_length,
                         &text,
-                        string_length_pointer,
+                        request.string_length_pointer,
                     )
                 }
             }
@@ -7365,6 +7814,7 @@ pub unsafe extern "system" fn SQLGetDescRecW(
 ///
 /// Every output pointer must be null or writable for its documented width.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 unsafe fn get_desc_rec(
     descriptor_handle: SQLHDESC,
     rec_number: SQLSMALLINT,

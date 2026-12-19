@@ -6,6 +6,8 @@
 //! unusable afterwards — is replayed nowhere, so it is asserted here through
 //! the mock sidecar's report file, the same mechanism as `statement_free`.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 
 #[test]

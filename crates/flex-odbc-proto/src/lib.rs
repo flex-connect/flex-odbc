@@ -215,6 +215,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn operation_maps_every_request_body_variant() {
         let cases: [(Operation, request::Body, &str, bool); 34] = [
             (

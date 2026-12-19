@@ -5,6 +5,8 @@
 //! pointer rules the SQL Server capture cannot portably assert, plus the
 //! direct-FFI error paths the Driver Manager screens.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 
 /// The ODBC 3.5 InfoType ids the SDK does not export yet (Windows SDK

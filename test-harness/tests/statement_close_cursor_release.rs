@@ -6,6 +6,8 @@
 //! mock sidecar's report file. The no-cursor paths stay host-local and send
 //! nothing.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 
 const SELECT: &[u8] = b"select customer_id from customers order by customer_id\0";

@@ -7,6 +7,8 @@
 //! object, the `RecordBinding`/`DescriptorRole` descriptor types, and the
 //! named-field `BASIC` table in `type_info.rs`.
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

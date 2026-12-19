@@ -1,5 +1,7 @@
 //! SDK conformance tests for handshake and mid-session transport failures.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;

@@ -1138,6 +1138,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn set_env_attr_output_nts_accepts_true_rejects_false_and_other() {
         let env = handles::alloc_env();
         let handle = handles::to_handle(env.get());

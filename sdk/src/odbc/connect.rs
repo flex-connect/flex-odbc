@@ -330,27 +330,8 @@ fn connect_forwarded_with_deadline(
     // An idle-closed channel is reopened before its capability bits are read
     // and before the connect frames are sent. A failed reopen is the
     // establish-time classification on this entrypoint.
-    if let Err(error) = env.ensure_sidecar(login_deadline) {
-        // A relaunch that failed because its launch configuration is unusable
-        // (the executable vanished or is no longer startable) is the stored
-        // decision-4 `IM001`, never the transport `08001`. A genuine transport
-        // re-establish failure has no stored config failure and keeps `08001`.
-        if matches!(error, IpcError::Reestablish(_))
-            && let Some(failure) = env.config_failure()
-        {
-            dbc.diags().set(failure.sql_state, 0, failure.message);
-            return SQL_ERROR;
-        }
-        return finish(
-            dbc.diags(),
-            &env,
-            Err(request_failure(
-                error,
-                SqlState::UnableToConnect,
-                SqlState::UnableToConnect,
-                "",
-            )),
-        );
+    if let Err(return_code) = ensure_connect_sidecar(dbc, &env, login_deadline) {
+        return return_code;
     }
     let capabilities = env.auth_capabilities();
     dbc.clear_oauth2_cache_key();
@@ -375,76 +356,184 @@ fn connect_forwarded_with_deadline(
         None => auth::Family::Anonymous,
     };
 
-    let mut selection = auth::Selection::Family(inferred);
-    if capabilities.sends_auth_config() {
-        if cancel.is_cancelled() {
-            dbc.diags()
-                .set(SqlState::OperationCanceled, 0, "Operation canceled");
-            return SQL_ERROR;
-        }
-        let auth_is_structured = capabilities.sends_connect_auth() && parsed.is_some();
-        let wire_string = auth::wire_connection_string(&wire_connection, auth_is_structured);
-        match env.request_with_connection(
-            dbc,
-            |connection_id| {
-                request::Body::AuthConfig(auth::auth_config_request(connection_id, &wire_string))
-            },
-            login_deadline,
-        ) {
-            Ok(response::Body::AuthConfig(reply)) => {
-                if !reply.success {
-                    let (state, message) = auth::auth_config_failure(&reply);
-                    dbc.diags().set_reply(
-                        &reply.diagnostics,
-                        crate::odbc::diag::DiagRecord::new(state, 0, message),
-                        SQL_ERROR,
-                    );
-                    return SQL_ERROR;
-                }
-                match auth::merge_selection(inferred, &reply) {
-                    Ok(merged) => selection = merged,
-                    Err(error) => {
-                        dbc.diags().set(error.sql_state, 0, error.message);
-                        return SQL_ERROR;
-                    }
-                }
-            }
-            Ok(response::Body::Operation(operation)) if operation.sql_state == "HY008" => {
-                // A sidecar cancel can answer an in-flight auth_config with the
-                // generic operation shape; the connect's own HY008 stands.
-                let message = if operation.error_message.is_empty() {
-                    "Operation canceled"
-                } else {
-                    operation.error_message.as_str()
-                };
-                dbc.diags().set(SqlState::OperationCanceled, 0, message);
-                return SQL_ERROR;
-            }
-            Ok(_) => {
-                dbc.diags()
-                    .unexpected_reply(SqlState::GeneralError, "auth_config");
-                return SQL_ERROR;
-            }
-            Err(error) => {
-                let transport_state = if error.is_auth_failure() {
-                    SqlState::CommunicationLinkFailure
-                } else {
-                    SqlState::UnableToConnect
-                };
-                return finish(
-                    dbc.diags(),
-                    &env,
-                    Err(request_failure(
-                        error,
-                        SqlState::TimeoutExpired,
-                        transport_state,
-                        " during auth_config",
-                    )),
-                );
-            }
-        }
+    let input = ConnectAuthInput {
+        parsed: parsed.as_ref(),
+        wire_connection: &wire_connection,
+        inferred,
+    };
+    let selection =
+        match resolve_auth_selection(dbc, &env, capabilities, &input, login_deadline, cancel) {
+            Ok(selection) => selection,
+            Err(return_code) => return return_code,
+        };
+    let (auth, cache_key, refresh_context) = match build_connect_auth(
+        dbc,
+        &env,
+        capabilities,
+        selection,
+        parsed.as_ref(),
+        allow_interactive,
+    ) {
+        Ok(auth) => auth,
+        Err(return_code) => return return_code,
+    };
+
+    // A cancel during the host-side consent or token wait abandons the connect
+    // here: no `connect` request is sent (ADR 0009 decision 11).
+    if cancel.is_cancelled() {
+        dbc.diags()
+            .set(SqlState::OperationCanceled, 0, "Operation canceled");
+        return SQL_ERROR;
     }
 
+    send_connect(
+        dbc,
+        &env,
+        &wire_connection,
+        auth,
+        cache_key,
+        refresh_context,
+        login_deadline,
+    )
+}
+
+/// Reopen an idle-closed sidecar channel before the connect frames.
+fn ensure_connect_sidecar(
+    dbc: &Connection,
+    env: &handles::Environment,
+    login_deadline: Option<Duration>,
+) -> Result<(), SQLRETURN> {
+    if let Err(error) = env.ensure_sidecar(login_deadline) {
+        // A relaunch that failed because its launch configuration is unusable
+        // (the executable vanished or is no longer startable) is the stored
+        // decision-4 `IM001`, never the transport `08001`. A genuine transport
+        // re-establish failure has no stored config failure and keeps `08001`.
+        if matches!(error, IpcError::Reestablish(_))
+            && let Some(failure) = env.config_failure()
+        {
+            dbc.diags().set(failure.sql_state, 0, failure.message);
+            return Err(SQL_ERROR);
+        }
+        return Err(finish(
+            dbc.diags(),
+            env,
+            Err(request_failure(
+                error,
+                SqlState::UnableToConnect,
+                SqlState::UnableToConnect,
+                "",
+            )),
+        ));
+    }
+    Ok(())
+}
+
+/// The parsed connection-string views used to resolve the connect auth family.
+struct ConnectAuthInput<'a> {
+    parsed: Option<&'a ConnectionString>,
+    wire_connection: &'a ConnectionString,
+    inferred: auth::Family,
+}
+
+/// Resolve the connect auth selection, running the `auth_config` exchange when
+/// the sidecar advertises it.
+fn resolve_auth_selection(
+    dbc: &Connection,
+    env: &handles::Environment,
+    capabilities: auth::AuthCapabilities,
+    input: &ConnectAuthInput<'_>,
+    login_deadline: Option<Duration>,
+    cancel: &ConnectCancel,
+) -> Result<auth::Selection, SQLRETURN> {
+    let mut selection = auth::Selection::Family(input.inferred);
+    if !capabilities.sends_auth_config() {
+        return Ok(selection);
+    }
+    if cancel.is_cancelled() {
+        dbc.diags()
+            .set(SqlState::OperationCanceled, 0, "Operation canceled");
+        return Err(SQL_ERROR);
+    }
+    let auth_is_structured = capabilities.sends_connect_auth() && input.parsed.is_some();
+    let wire_string = auth::wire_connection_string(input.wire_connection, auth_is_structured);
+    match env.request_with_connection(
+        dbc,
+        |connection_id| {
+            request::Body::AuthConfig(auth::auth_config_request(connection_id, &wire_string))
+        },
+        login_deadline,
+    ) {
+        Ok(response::Body::AuthConfig(reply)) => {
+            if !reply.success {
+                let (state, message) = auth::auth_config_failure(&reply);
+                dbc.diags().set_reply(
+                    &reply.diagnostics,
+                    crate::odbc::diag::DiagRecord::new(state, 0, message),
+                    SQL_ERROR,
+                );
+                return Err(SQL_ERROR);
+            }
+            match auth::merge_selection(input.inferred, &reply) {
+                Ok(merged) => selection = merged,
+                Err(error) => {
+                    dbc.diags().set(error.sql_state, 0, error.message);
+                    return Err(SQL_ERROR);
+                }
+            }
+        }
+        Ok(response::Body::Operation(operation)) if operation.sql_state == "HY008" => {
+            // A sidecar cancel can answer an in-flight auth_config with the
+            // generic operation shape; the connect's own HY008 stands.
+            let message = if operation.error_message.is_empty() {
+                "Operation canceled"
+            } else {
+                operation.error_message.as_str()
+            };
+            dbc.diags().set(SqlState::OperationCanceled, 0, message);
+            return Err(SQL_ERROR);
+        }
+        Ok(_) => {
+            dbc.diags()
+                .unexpected_reply(SqlState::GeneralError, "auth_config");
+            return Err(SQL_ERROR);
+        }
+        Err(error) => {
+            let transport_state = if error.is_auth_failure() {
+                SqlState::CommunicationLinkFailure
+            } else {
+                SqlState::UnableToConnect
+            };
+            return Err(finish(
+                dbc.diags(),
+                env,
+                Err(request_failure(
+                    error,
+                    SqlState::TimeoutExpired,
+                    transport_state,
+                    " during auth_config",
+                )),
+            ));
+        }
+    }
+    Ok(selection)
+}
+
+/// The connect auth material and its cache/refresh state.
+type ConnectAuth = (
+    Option<AuthMaterial>,
+    Option<CacheKey>,
+    Option<auth::RefreshContext>,
+);
+
+/// Build the connect auth material and its cache/refresh state.
+fn build_connect_auth(
+    dbc: &Connection,
+    env: &handles::Environment,
+    capabilities: auth::AuthCapabilities,
+    selection: auth::Selection,
+    parsed: Option<&ConnectionString>,
+    allow_interactive: bool,
+) -> Result<ConnectAuth, SQLRETURN> {
     let mut cache_key = None;
     let mut refresh_context = None;
     let auth = match selection {
@@ -473,7 +562,7 @@ fn connect_forwarded_with_deadline(
                             family.name()
                         ),
                     );
-                    return SQL_ERROR;
+                    return Err(SQL_ERROR);
                 }
                 None
             } else if family == auth::Family::Integrated {
@@ -481,13 +570,13 @@ fn connect_forwarded_with_deadline(
                 // SSPI exchange and the identity (ADR 0011 decisions 2 and 5).
                 Some(auth::integrated_material(allow_interactive))
             } else {
-                match parsed.as_ref() {
+                match parsed {
                     Some(connection_string) => {
                         match auth::build_validated_material(family, connection_string) {
                             Ok(material) => Some(material),
                             Err(error) => {
                                 dbc.diags().set(error.sql_state, 0, error.message);
-                                return SQL_ERROR;
+                                return Err(SQL_ERROR);
                             }
                         }
                     }
@@ -502,28 +591,33 @@ fn connect_forwarded_with_deadline(
                     0,
                     "The sidecar does not support OAuth2 authentication",
                 );
-                return SQL_ERROR;
+                return Err(SQL_ERROR);
             }
+            let cancel = dbc.connect_cancel();
             let (material, key, context) =
-                match acquire_oauth2(dbc, parsed.as_ref(), &provider, allow_interactive, cancel) {
+                match acquire_oauth2(dbc, parsed, &provider, allow_interactive, cancel) {
                     Ok(acquisition) => acquisition,
-                    Err(error) => return finish(dbc.diags(), &env, Err(error)),
+                    Err(error) => return Err(finish(dbc.diags(), env, Err(error))),
                 };
             cache_key = key;
             refresh_context = Some(context);
             Some(material)
         }
     };
+    Ok((auth, cache_key, refresh_context))
+}
 
-    // A cancel during the host-side consent or token wait abandons the connect
-    // here: no `connect` request is sent (ADR 0009 decision 11).
-    if cancel.is_cancelled() {
-        dbc.diags()
-            .set(SqlState::OperationCanceled, 0, "Operation canceled");
-        return SQL_ERROR;
-    }
-
-    let wire_string = auth::wire_connection_string(&wire_connection, auth.is_some());
+/// Send the `connect` request and record the connected and auth state.
+fn send_connect(
+    dbc: &Connection,
+    env: &handles::Environment,
+    wire_connection: &ConnectionString,
+    auth: Option<AuthMaterial>,
+    cache_key: Option<CacheKey>,
+    refresh_context: Option<auth::RefreshContext>,
+    login_deadline: Option<Duration>,
+) -> SQLRETURN {
+    let wire_string = auth::wire_connection_string(wire_connection, auth.is_some());
     match env.request_with_connection_then(
         dbc,
         |connection_id| {
@@ -560,7 +654,7 @@ fn connect_forwarded_with_deadline(
             } else {
                 SqlOk::Success
             };
-            finish(dbc.diags(), &env, Ok(outcome))
+            finish(dbc.diags(), env, Ok(outcome))
         }
         Ok(response::Body::Operation(operation)) => {
             // A token the sidecar rejected must not be served from the cache
@@ -585,7 +679,7 @@ fn connect_forwarded_with_deadline(
             };
             finish(
                 dbc.diags(),
-                &env,
+                env,
                 Err(request_failure(
                     error,
                     SqlState::TimeoutExpired,

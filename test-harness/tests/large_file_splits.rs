@@ -5,6 +5,8 @@
 //! pass once the coder splits the ABI tests, the mock sidecar,
 //! `convert/parameter`, and `descriptor` into the required layout.
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

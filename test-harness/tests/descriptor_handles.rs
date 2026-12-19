@@ -4,6 +4,8 @@
 //! gate, `HY010` parent rule, and disconnect invalidation are asserted here and
 //! the mock's report file proves no sidecar frame is sent.
 
+#![allow(clippy::too_many_lines)]
+
 use flex_odbc_test_harness::*;
 
 #[test]
