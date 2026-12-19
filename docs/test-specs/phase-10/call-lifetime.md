@@ -7,7 +7,7 @@ adds no baseline scenario and changes no `test-data/expected/*`,
 tool is not run.
 
 Methods are named after the ODBC entrypoint without the `SQL` prefix:
-`set_stmt_attr`, `cancel_handle`, `num_result_cols`, `execute`, `free_handle`,
+`set_stmt_attr`, `set_connect_attr`, `cancel_handle`, `num_result_cols`, `execute`, `free_handle`,
 `disconnect`, `exec_direct`, `prepare`, `fetch`, `get_data`, `bind_parameter`,
 `close_cursor`; host infrastructure adds `acquire_until`, `try_acquire`,
 `wait_until`, `request_with_refresh_until`, `notify` (with
@@ -18,6 +18,7 @@ Methods are named after the ODBC entrypoint without the `SQL` prefix:
 ## Reference
 
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetconnectattr-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancelhandle-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumresultcols-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecute-function?view=sql-server-ver17
@@ -337,6 +338,18 @@ Verbatim from the pages below. Do not paraphrase.
 | --- | --- | --- |
 | HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle associated with the *StatementHandle* and was still executing when this function was called. (DM) An asynchronously executing function was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL\_NEED\_DATA. This function was called before data was sent for all data-at-execution parameters or columns. |
 
+`set_connect_attr` — SQLSetConnectAttr, Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, SQL\_INVALID\_HANDLE, or SQL\_STILL\_EXECUTING.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for a *StatementHandle* associated with the *ConnectionHandle* and was still executing when **SQLSetConnectAttr** was called. (DM) An asynchronously executing function (not this one) was called for the *ConnectionHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for one of the statement handles associated with the *ConnectionHandle* and returned SQL\_PARAM\_DATA\_AVAILABLE. This function was called before data was retrieved for all streamed parameters. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for a *StatementHandle* associated with the *ConnectionHandle* and returned SQL\_NEED\_DATA. This function was called before data was sent for all data-at-execution parameters or columns. (DM) **SQLBrowseConnect** was called for the *ConnectionHandle* and returned SQL\_NEED\_DATA. This function was called before **SQLBrowseConnect** returned SQL\_SUCCESS\_WITH\_INFO or SQL\_SUCCESS. |
+
+`SQLSetConnectAttrW` shares the same path and gate. The gate is connection-level:
+any live statement on the connection in `SQL_NEED_DATA` makes both forms return
+`SQL_ERROR`/`HY010` on the DBC handle before any request or state change.
+
 `SQLFreeHandle(STMT)` is the one entrypoint whose gate also has a
 handle-lifetime consequence: the reference's Returns rule says "If
 **SQLFreeHandle** returns SQL\_ERROR, the handle is still valid." A gated free
@@ -506,7 +519,10 @@ SQL\_SUCCESS\_WITH\_INFO.)". Therefore:
     `SQLSetStmtAttr`, and `SQLCloseCursor` return `SQL_ERROR`/`HY010` after the
     handle and connection gates and before any request or state change.
     `SQLFreeHandle(SQL_HANDLE_STMT)` returns `SQL_ERROR`/`HY010` and leaves the
-    handle valid.
+    handle valid. While a statement on the connection is in `SQL_NEED_DATA`,
+    `SQLSetConnectAttr` and `SQLSetConnectAttrW` return `SQL_ERROR`/`HY010` on
+    the DBC handle after the handle and connection gates and before any request
+    or state change.
 
 ## Scenarios
 
@@ -566,7 +582,7 @@ SDK conformance — `test-harness/tests/transport_failures.rs` (mock `die-after-
 
 SDK conformance — `test-harness/tests/need_data_gate.rs` (mock `ok`):
 
-- `need_data`: `need_data_blocks_the_statement_entrypoints_through_the_dll` — `SQLPrepare` + a `SQL_DATA_AT_EXEC` binding, `SQLExecute` returns `SQL_NEED_DATA`, each gated entrypoint returns `SQL_ERROR`/`HY010`, `SQLFreeHandle(STMT)` is `SQL_ERROR`/`HY010`, then `SQLParamData`/`SQLPutData` finish the sequence and the handles free; no wait.
+- `need_data`: `need_data_blocks_the_statement_entrypoints_through_the_dll` — `SQLPrepare` + a `SQL_DATA_AT_EXEC` binding, `SQLExecute` returns `SQL_NEED_DATA`, each gated statement entrypoint returns `SQL_ERROR`/`HY010`, `SQLSetConnectAttr` and `SQLSetConnectAttrW` return `SQL_ERROR`/`HY010` on the DBC handle with no new `request set_attribute` report line, `SQLFreeHandle(STMT)` is `SQL_ERROR`/`HY010`, then `SQLParamData`/`SQLPutData` finish the sequence and the handles free; no wait.
 
 ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
 
@@ -601,6 +617,8 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
 | deferred `free_stmt` notice, failed flush | `NotifyOutcome::Deferred`; env `08S01` naming `free_stmt` and the error | `08S01` on ENV | ENV | n/a |
 | deferred `free_stmt` notice, successful flush | `NotifyOutcome::Deferred`; env diagnostics empty | none | ENV | n/a |
 | each gated entrypoint in need-data | `SQL_ERROR` | `HY010` | STMT | n/a |
+| `SQLSetConnectAttr` in need-data | `SQL_ERROR`, no request | `HY010` | DBC | n/a |
+| `SQLSetConnectAttrW` in need-data | `SQL_ERROR`, no request | `HY010` | DBC | n/a |
 | `SQLFreeHandle(STMT)` in need-data | `SQL_ERROR`, handle valid | `HY010` | STMT | n/a |
 | `SQLFreeHandle(STMT)` with `free-stmt-fail` | `SQL_SUCCESS`; token invalid; env `08S01`; report has `free_stmt` | `08S01` on ENV | STMT | n/a |
 | second connection after the failed statement release | `SQL_SUCCESS` | none | STMT | n/a |
@@ -650,7 +668,9 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
     test (the free succeeds), the four SDK
     conformance tests (unbounded slot wait, blocking free, no `HY010`,
     uncancellable queued request), the need-data gate conformance test (the
-    gates return `SQL_SUCCESS`), the ABI free test, the two revised server
+    statement gates return `SQL_SUCCESS` and the DBC-level
+    `SQLSetConnectAttr`/`SQLSetConnectAttrW` calls return `SQL_SUCCESS` and
+    forward the attribute), the ABI free test, the two revised server
     tests, the completed-cancel server test, the Part 4 SDK conformance test,
     the failed-statement/connection-release conformance tests (the send failure
     is not observable and the second connection is not asserted), the
@@ -733,6 +753,9 @@ final shape; if a name changes, the test changes with it. Every seam is an
   `set_stmt_attr`, and the `SQL_HANDLE_STMT` arm of `SQLFreeHandle`) checks
   `stmt.has_data_at_execution()` and posts `HY010` before any request or state
   change. `SQLFreeHandle` returns `SQL_ERROR` without freeing the handle.
+  `set_connect_attr` (shared by `SQLSetConnectAttr` and `SQLSetConnectAttrW`)
+  checks `has_pending_need_data(&dbc)` and posts `HY010` on the DBC handle
+  before any request or state change.
 - `SQLDisconnect`'s transport, unexpected-response, and sidecar-error arms tear
   down locally and return `SQL_SUCCESS_WITH_INFO`/`01002`; the timeout arm is
   unchanged.
