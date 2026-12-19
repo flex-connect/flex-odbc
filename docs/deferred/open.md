@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-18-sidecar-client-seam-adr — Sidecar client seam and explicit handle parents (S6) — open
+- Function: cross-cutting
+- Needed: S6 is ADR-pending: ADR 0024 decides the `SidecarClient`/`SidecarConnector` seam, explicit parent handles, the registry narrowing, and the migration path; implementation follows the ADR.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-sidecar-client-seam-adr`
+
 ### DEF-2026-12-18-server-sdk-router-adr — Server SDK typed router and capability… — open
 - Function: cross-cutting
 - Needed: S5 is ADR-pending: ADR 0023 decides the typed Router, capability-split traits,…
