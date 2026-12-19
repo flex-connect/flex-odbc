@@ -36,10 +36,15 @@ use crate::odbc::*;
 use crate::platform::encode_ansi;
 use prost::Message as _;
 
+use super::catalog::{
+    ColumnPrivilegesCall, ColumnsCall, ForeignKeysCall, PrimaryKeysCall, ProcedureColumnsCall,
+    ProceduresCall, RawArgs, SpecialColumnsCall, StatisticsCall, TablePrivilegesCall, TablesCall,
+    read_filters, run_catalog,
+};
 use super::common::{
-    guard_with_handle, handle_attribute_reply, handle_operation, handle_operation_ref,
-    handle_request_failure, operation_status, operation_succeeded, request_attribute,
-    set_attribute_error, write_attribute_output,
+    StmtCtx, finish, guard_with_handle, handle_attribute_reply, handle_operation,
+    handle_operation_ref, handle_request_failure, operation_status, operation_succeeded,
+    request_attribute, resolve_env, set_attribute_error, write_attribute_output,
 };
 use super::strings::{
     read_bytes, read_string, read_wide_string, read_wide_units, write_desc_rec_name,
@@ -54,7 +59,7 @@ use crate::odbc::handles::TEARDOWN_TIMEOUT;
 /// A `28000` reply means the data source rejected the connection's credential
 /// after connect; evict the cached OAuth2 token so a new connect refreshes
 /// (ADR 0009 decision 6).
-fn handle_statement_operation(
+pub(super) fn handle_statement_operation(
     stmt: &handles::Statement,
     operation: &flex_odbc_proto::OperationResponse,
 ) -> SQLRETURN {
@@ -65,6 +70,17 @@ fn handle_statement_operation(
         connection.evict_oauth2_token();
     }
     handle_operation(stmt.diags(), operation)
+}
+
+/// Resolve a statement handle and run `body` with the resolved context.
+///
+/// The `?` propagates `SQL_INVALID_HANDLE` from [`StmtCtx::resolve`] and
+/// [`finish`] collapses the result into the exported `SQLRETURN`.
+fn with_stmt(handle: SQLHSTMT, body: impl FnOnce(StmtCtx) -> SQLRETURN) -> SQLRETURN {
+    finish((|| -> Result<SQLRETURN, SQLRETURN> {
+        let cx = StmtCtx::resolve(handle)?;
+        Ok(body(cx))
+    })())
 }
 
 /// Map a sidecar catalog page to the application's ODBC version.
@@ -134,7 +150,7 @@ fn set_catalog_cell_integer(cell: &mut Cell, integer: i64) {
 /// A successful reply without `Result` column metadata is malformed: it must
 /// not open a zero-column cursor, so it posts `HY000` and returns `SQL_ERROR`.
 /// A missing `Page` with a present `Result` is a valid empty first page.
-fn install_catalog_reply(
+pub(super) fn install_catalog_reply(
     stmt: &handles::Statement,
     env: &handles::Environment,
     operation: flex_odbc_proto::OperationResponse,
@@ -687,20 +703,9 @@ pub unsafe extern "system" fn SQLExecDirect(
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
@@ -755,20 +760,9 @@ pub unsafe extern "system" fn SQLExecDirectW(
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
@@ -907,20 +901,9 @@ pub unsafe extern "system" fn SQLPrepare(
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
@@ -983,20 +966,9 @@ pub unsafe extern "system" fn SQLPrepareW(
     text_length: SQLINTEGER,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
@@ -1089,20 +1061,9 @@ fn parameter_metadata(parameter: flex_odbc_proto::ParameterMetadata) -> Option<P
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
@@ -1388,18 +1349,9 @@ pub unsafe extern "system" fn SQLParamData(
     value_ptr_ptr: *mut SQLPOINTER,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
 
         // A null output pointer is an invalid argument while a value token
@@ -1712,18 +1664,9 @@ pub unsafe extern "system" fn SQLPutData(
     str_len_or_ind: SQLLEN,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
 
         let outcome = stmt.with_data_at_execution(|slot| {
@@ -1877,20 +1820,9 @@ fn more_results(
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
         more_results(&dbc, &stmt, stmt_id)
     })
@@ -1939,20 +1871,9 @@ pub unsafe extern "system" fn SQLBindParameter(
     str_len_or_ind_ptr: *mut SQLLEN,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
@@ -2210,18 +2131,9 @@ pub unsafe extern "system" fn SQLNumParams(
     parameter_count_ptr: *mut SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
 
         if !stmt.is_prepared() {
@@ -2266,18 +2178,9 @@ pub unsafe extern "system" fn SQLDescribeParam(
     nullable_ptr: *mut SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
 
         if !stmt.can_describe() {
@@ -2418,20 +2321,9 @@ pub unsafe extern "system" fn SQLBindCol(
     length_or_indicator: *mut SQLLEN,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
 
         // The reference ignores TargetType and BufferLength when the target
@@ -2799,18 +2691,9 @@ unsafe fn set_pos(
     operation: SQLUSMALLINT,
     lock_type: SQLUSMALLINT,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
     stmt.diags().clear();
 
     // 1. An open cursor at a positioned rowset.
@@ -3583,15 +3466,9 @@ unsafe fn fetch_rowset(
     offset: SQLLEN,
     contract: FetchContract,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some((stmt, dbc)) = handles::get_stmt_and_dbc(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
     stmt.diags().clear();
     if let Some(return_code) = need_data_gate(&stmt) {
         return return_code;
@@ -4123,17 +4000,9 @@ pub unsafe extern "system" fn SQLGetData(
     length_or_indicator: *mut SQLLEN,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some((stmt, dbc)) = handles::get_stmt_and_dbc(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
@@ -4255,20 +4124,9 @@ pub unsafe extern "system" fn SQLNumResultCols(
     column_count_ptr: *mut SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
 
         let Some(count) = stmt.num_result_cols() else {
@@ -4396,20 +4254,9 @@ unsafe fn describe_col(
     nullable_ptr: *mut SQLSMALLINT,
     write_name: impl FnOnce(&Column) -> SQLRETURN,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+    let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    // A disconnected connection has no live statement handles; the same
-    // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
     stmt.diags().clear();
 
     let Some(count) = stmt.num_result_cols() else {
@@ -4614,20 +4461,9 @@ unsafe fn col_attribute(
     numeric_attribute_ptr: *mut SQLLEN,
     wide: bool,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+    let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    // A disconnected connection has no live statement handles; the same
-    // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
     stmt.diags().clear();
 
     let Some(count) = stmt.num_result_cols() else {
@@ -4769,20 +4605,9 @@ pub unsafe extern "system" fn SQLRowCount(
     row_count_ptr: *mut SQLLEN,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
 
         let Some(row_count) = stmt.row_count() else {
@@ -4830,96 +4655,81 @@ pub unsafe extern "system" fn SQLRowCount(
 /// `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/`SQLDescribeCol`/`SQLColAttribute`
 /// like any other result set.
 fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    // A disconnected connection has no live statement handles; the same
-    // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
-    stmt.diags().clear();
+    finish((|| -> Result<SQLRETURN, SQLRETURN> {
+        let StmtCtx { stmt, dbc, .. } = StmtCtx::resolve(statement_handle)?;
+        stmt.diags().clear();
 
-    // The reference does not permit opening a catalog cursor over an open
-    // one; the check comes before any state change.
-    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-        return SQL_ERROR;
-    }
-
-    // An invalid DataType leaves the statement unchanged; a valid one
-    // replaces the query state below.
-    let catalog = match type_info::get_type_info(data_type) {
-        Ok(catalog) => catalog,
-        Err(type_info::TypeInfoError::InvalidType(_)) => {
-            stmt.diags()
-                .set("HY004", 0, format!("Invalid SQL data type: {data_type}"));
-            return SQL_ERROR;
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return Ok(SQL_ERROR);
         }
-    };
 
-    // A catalog call replaces the prepared query and execution state. The
-    // IRD is materialized from the catalog columns so the metadata
-    // functions read them like any other result.
-    stmt.reset_execution();
-    stmt.clear_prepared();
-    // The row count is fixed when the result is installed: an empty initial
-    // page is a zero-row result set, and a non-empty one reports "not
-    // available".
-    let row_count = if catalog.page.rows.is_empty() && !catalog.page.has_more {
-        0
-    } else {
-        handles::UNKNOWN_ROW_COUNT
-    };
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags()
-            .set("08001", 0, "The environment is not available");
-        return SQL_ERROR;
-    };
-    let cursor_type = if env.capabilities().supports_static_cursor
-        && stmt.attributes().cursor_type() == CursorType::Static
-    {
-        CursorType::Static
-    } else {
-        CursorType::ForwardOnly
-    };
-    let columns = catalog.result.columns.clone();
-    match ResultSet::with_cursor(
-        catalog.result,
-        catalog.page,
-        stmt.attributes().max_rows(),
-        cursor_type,
-    ) {
-        Ok(mut result_set) => {
-            // The catalog was built in the host; a static cursor serves it from
-            // the buffered page and never requests a sidecar snapshot.
-            result_set.host_local = true;
-            result_set.bookmark_mode = stmt.attributes().bookmark_mode();
-            // The catalog is built host-side with known nullability.
-            let installed = stmt.ird().materialize(&columns);
-            debug_assert!(installed);
-            stmt.attributes()
-                .substitute_for_open_cursor_with_capability(
-                    cursor_type == CursorType::Static && stmt.supports_set_pos(),
+        // An invalid DataType leaves the statement unchanged; a valid one
+        // replaces the query state below.
+        let catalog = match type_info::get_type_info(data_type) {
+            Ok(catalog) => catalog,
+            Err(type_info::TypeInfoError::InvalidType(_)) => {
+                stmt.diags()
+                    .set("HY004", 0, format!("Invalid SQL data type: {data_type}"));
+                return Ok(SQL_ERROR);
+            }
+        };
+
+        // A catalog call replaces the prepared query and execution state. The
+        // IRD is materialized from the catalog columns so the metadata
+        // functions read them like any other result.
+        stmt.reset_execution();
+        stmt.clear_prepared();
+        // The row count is fixed when the result is installed: an empty initial
+        // page is a zero-row result set, and a non-empty one reports "not
+        // available".
+        let row_count = if catalog.page.rows.is_empty() && !catalog.page.has_more {
+            0
+        } else {
+            handles::UNKNOWN_ROW_COUNT
+        };
+        let env = resolve_env(&stmt, &dbc)?;
+        let cursor_type = if env.capabilities().supports_static_cursor
+            && stmt.attributes().cursor_type() == CursorType::Static
+        {
+            CursorType::Static
+        } else {
+            CursorType::ForwardOnly
+        };
+        let columns = catalog.result.columns.clone();
+        match ResultSet::with_cursor(
+            catalog.result,
+            catalog.page,
+            stmt.attributes().max_rows(),
+            cursor_type,
+        ) {
+            Ok(mut result_set) => {
+                // The catalog was built in the host; a static cursor serves it
+                // from the buffered page and never requests a sidecar snapshot.
+                result_set.host_local = true;
+                result_set.bookmark_mode = stmt.attributes().bookmark_mode();
+                // The catalog is built host-side with known nullability.
+                let installed = stmt.ird().materialize(&columns);
+                debug_assert!(installed);
+                stmt.attributes()
+                    .substitute_for_open_cursor_with_capability(
+                        cursor_type == CursorType::Static && stmt.supports_set_pos(),
+                    );
+                *stmt.lock_result() = Some(result_set);
+                stmt.mark_executed(row_count);
+                Ok(SQL_SUCCESS)
+            }
+            Err(error) => {
+                stmt.diags().set(
+                    "HY000",
+                    0,
+                    format!("Malformed static cursor page: {}", error.message),
                 );
-            *stmt.lock_result() = Some(result_set);
-            stmt.mark_executed(row_count);
-            SQL_SUCCESS
+                Ok(SQL_ERROR)
+            }
         }
-        Err(error) => {
-            stmt.diags().set(
-                "HY000",
-                0,
-                format!("Malformed static cursor page: {}", error.message),
-            );
-            SQL_ERROR
-        }
-    }
+    })())
 }
 
 /// Return information about the SQL data types the driver supports.
@@ -4951,50 +4761,6 @@ pub unsafe extern "system" fn SQLGetTypeInfoW(
     })
 }
 
-/// Read one catalog filter argument.
-///
-/// A null pointer is the unconstrained (null) filter, distinct from a valid
-/// zero-length filter. `SQL_NTS` and non-negative lengths are read in the
-/// active code page; any other negative length is an invalid buffer length.
-///
-/// # Safety
-///
-/// The caller guarantees a non-null `pointer` is readable for `length` bytes,
-/// or NUL-terminated when `length` is `SQL_NTS`.
-unsafe fn read_filter(pointer: *const SQLCHAR, length: SQLSMALLINT) -> Result<Option<String>, ()> {
-    if pointer.is_null() {
-        return Ok(None);
-    }
-    // SAFETY: forwarded from the caller.
-    unsafe { read_string(pointer, SQLINTEGER::from(length)) }
-        .map(Some)
-        .map_err(|_| ())
-}
-
-/// Read one wide catalog filter argument.
-///
-/// A null pointer is the unconstrained (null) filter and its length is
-/// ignored, distinct from a valid zero-length filter. `SQL_NTS` and
-/// non-negative lengths read that many `SQLWCHAR` units; any other negative
-/// length is an invalid buffer length.
-///
-/// # Safety
-///
-/// The caller guarantees a non-null `pointer` is readable for `length` units,
-/// or NUL-terminated when `length` is `SQL_NTS`.
-unsafe fn read_wide_filter(
-    pointer: *const SQLWCHAR,
-    length: SQLSMALLINT,
-) -> Result<Option<String>, ()> {
-    if pointer.is_null() {
-        return Ok(None);
-    }
-    // SAFETY: forwarded from the caller.
-    unsafe { read_wide_string(pointer, SQLINTEGER::from(length)) }
-        .map(Some)
-        .map_err(|_| ())
-}
-
 /// Return the tables in the data source that match the four catalog filters.
 ///
 /// Shared by `SQLTables` (ANSI) and `SQLTablesW`: `wide` selects the
@@ -5021,118 +4787,24 @@ unsafe fn tables(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
     wide: bool,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    // A disconnected connection has no live statement handles; the same
-    // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
-    stmt.diags().clear();
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
 
-    // The reference does not permit opening a catalog cursor over an open
-    // one; the check comes before any state change.
-    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-        return SQL_ERROR;
-    }
-
-    let [
-        (catalog_name, name_length1),
-        (schema_name, name_length2),
-        (table_name, name_length3),
-        (table_type, name_length4),
-    ] = filters;
-
-    // SAFETY: the caller guarantees each non-null buffer is readable for
-    // its length, or NUL-terminated for SQL_NTS.
-    let read = if wide {
-        // SAFETY: each non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe {
-            (
-                read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
-                read_wide_filter(schema_name.cast::<SQLWCHAR>(), name_length2),
-                read_wide_filter(table_name.cast::<SQLWCHAR>(), name_length3),
-                read_wide_filter(table_type.cast::<SQLWCHAR>(), name_length4),
-            )
-        }
-    } else {
-        // SAFETY: each non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe {
-            (
-                read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
-                read_filter(schema_name.cast::<SQLCHAR>(), name_length2),
-                read_filter(table_name.cast::<SQLCHAR>(), name_length3),
-                read_filter(table_type.cast::<SQLCHAR>(), name_length4),
-            )
-        }
-    };
-    let filters = match read {
-        (Ok(catalog), Ok(schema), Ok(table), Ok(table_type)) => handles::TableFilters {
-            catalog,
-            schema,
-            table,
-            table_type,
-        },
-        _ => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
             return SQL_ERROR;
         }
-    };
 
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags()
-            .set("08001", 0, "The environment is not available");
-        return SQL_ERROR;
-    };
-
-    // A catalog call replaces the statement's query and result state. A
-    // request failure leaves the statement idle; a validation failure
-    // leaves the previous state unchanged.
-    stmt.begin_catalog_call();
-
-    match env.request_with_refresh(
-        &dbc,
-        |connection_id| {
-            request::Body::GetTables(filters.request(
-                connection_id,
-                WireStmtId::from(stmt_id).get(),
-                stmt.page_rows(),
-                HOST_PAGE_BYTES,
-            ))
-        },
-        dbc.attributes().connection_timeout(),
-    ) {
-        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            install_catalog_reply(&stmt, &env, operation, "get_tables")
-        }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
-        Ok(_) => {
-            stmt.diags().set(
-                "HY000",
-                0,
-                "The sidecar returned an unexpected response to get_tables",
-            );
-            SQL_ERROR
-        }
-        Err(error) => handle_request_failure(
-            stmt.diags(),
-            &env,
-            &error,
-            "HYT01",
-            "08S01",
-            "Sidecar communication failed",
-        ),
-    }
+        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<TablesCall>(&raw) } {
+            Ok(filters) => filters,
+            Err(return_code) => return return_code,
+        };
+        run_catalog::<TablesCall>(cx, filters)
+    })
 }
 
 /// Return the tables in the data source that match the four ANSI filters.
@@ -5227,118 +4899,24 @@ unsafe fn columns(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
     wide: bool,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    // A disconnected connection has no live statement handles; the same
-    // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
-    stmt.diags().clear();
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
 
-    // The reference does not permit opening a catalog cursor over an open
-    // one; the check comes before any state change.
-    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-        return SQL_ERROR;
-    }
-
-    let [
-        (catalog_name, name_length1),
-        (schema_name, name_length2),
-        (table_name, name_length3),
-        (column_name, name_length4),
-    ] = filters;
-
-    // SAFETY: the caller guarantees each non-null buffer is readable for
-    // its length, or NUL-terminated for SQL_NTS.
-    let read = if wide {
-        // SAFETY: each non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe {
-            (
-                read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
-                read_wide_filter(schema_name.cast::<SQLWCHAR>(), name_length2),
-                read_wide_filter(table_name.cast::<SQLWCHAR>(), name_length3),
-                read_wide_filter(column_name.cast::<SQLWCHAR>(), name_length4),
-            )
-        }
-    } else {
-        // SAFETY: each non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe {
-            (
-                read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
-                read_filter(schema_name.cast::<SQLCHAR>(), name_length2),
-                read_filter(table_name.cast::<SQLCHAR>(), name_length3),
-                read_filter(column_name.cast::<SQLCHAR>(), name_length4),
-            )
-        }
-    };
-    let filters = match read {
-        (Ok(catalog), Ok(schema), Ok(table), Ok(column)) => handles::ColumnFilters {
-            catalog,
-            schema,
-            table,
-            column,
-        },
-        _ => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
             return SQL_ERROR;
         }
-    };
 
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags()
-            .set("08001", 0, "The environment is not available");
-        return SQL_ERROR;
-    };
-
-    // A catalog call replaces the statement's query and result state. A
-    // request failure leaves the statement idle; a validation failure
-    // leaves the previous state unchanged.
-    stmt.begin_catalog_call();
-
-    match env.request_with_refresh(
-        &dbc,
-        |connection_id| {
-            request::Body::GetColumns(filters.request(
-                connection_id,
-                WireStmtId::from(stmt_id).get(),
-                stmt.page_rows(),
-                HOST_PAGE_BYTES,
-            ))
-        },
-        dbc.attributes().connection_timeout(),
-    ) {
-        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            install_catalog_reply(&stmt, &env, operation, "get_columns")
-        }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
-        Ok(_) => {
-            stmt.diags().set(
-                "HY000",
-                0,
-                "The sidecar returned an unexpected response to get_columns",
-            );
-            SQL_ERROR
-        }
-        Err(error) => handle_request_failure(
-            stmt.diags(),
-            &env,
-            &error,
-            "HYT01",
-            "08S01",
-            "Sidecar communication failed",
-        ),
-    }
+        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<ColumnsCall>(&raw) } {
+            Ok(filters) => filters,
+            Err(return_code) => return return_code,
+        };
+        run_catalog::<ColumnsCall>(cx, filters)
+    })
 }
 
 /// Return the columns in the data source that match the four ANSI filters.
@@ -5438,151 +5016,24 @@ unsafe fn primary_keys(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
     wide: bool,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    // A disconnected connection has no live statement handles; the same
-    // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
-    stmt.diags().clear();
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
 
-    // The reference does not permit opening a catalog cursor over an open
-    // one; the check comes before any state change.
-    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-        return SQL_ERROR;
-    }
-
-    let [
-        (catalog_name, name_length1),
-        (schema_name, name_length2),
-        (table_name, name_length3),
-    ] = filters;
-
-    // Read the filters left to right. The catalog and schema null pointers
-    // are unconstrained; a negative length other than SQL_NTS is invalid.
-    // SAFETY: the caller guarantees each non-null buffer is readable for
-    // its length, or NUL-terminated for SQL_NTS.
-    let catalog = if wide {
-        // SAFETY: a non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe { read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1) }
-    } else {
-        // SAFETY: a non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe { read_filter(catalog_name.cast::<SQLCHAR>(), name_length1) }
-    };
-    let catalog = match catalog {
-        Ok(catalog) => catalog,
-        Err(()) => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
             return SQL_ERROR;
         }
-    };
-    let schema = if wide {
-        // SAFETY: a non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe { read_wide_filter(schema_name.cast::<SQLWCHAR>(), name_length2) }
-    } else {
-        // SAFETY: a non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe { read_filter(schema_name.cast::<SQLCHAR>(), name_length2) }
-    };
-    let schema = match schema {
-        Ok(schema) => schema,
-        Err(()) => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
-            return SQL_ERROR;
-        }
-    };
-    // The reference makes TableName a required argument: a null pointer is
-    // HY009, distinct from a valid zero-length name. The check precedes
-    // reading its length.
-    if table_name.is_null() {
-        stmt.diags().set(
-            "HY009",
-            0,
-            "Invalid use of null pointer: TableName is required",
-        );
-        return SQL_ERROR;
-    }
-    let table = if wide {
-        // SAFETY: the non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe { read_wide_filter(table_name.cast::<SQLWCHAR>(), name_length3) }
-    } else {
-        // SAFETY: the non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe { read_filter(table_name.cast::<SQLCHAR>(), name_length3) }
-    };
-    let table = match table {
-        Ok(Some(table)) => table,
-        // A non-null pointer only fails here on an invalid length.
-        _ => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
-            return SQL_ERROR;
-        }
-    };
-    let filters = handles::PrimaryKeyFilters {
-        catalog,
-        schema,
-        table,
-    };
 
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags()
-            .set("08001", 0, "The environment is not available");
-        return SQL_ERROR;
-    };
-
-    // A catalog call replaces the statement's query and result state. A
-    // request failure leaves the statement idle; a validation failure
-    // leaves the previous state unchanged.
-    stmt.begin_catalog_call();
-
-    match env.request_with_refresh(
-        &dbc,
-        |connection_id| {
-            request::Body::GetPrimaryKeys(filters.request(
-                connection_id,
-                WireStmtId::from(stmt_id).get(),
-                stmt.page_rows(),
-                HOST_PAGE_BYTES,
-            ))
-        },
-        dbc.attributes().connection_timeout(),
-    ) {
-        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            install_catalog_reply(&stmt, &env, operation, "get_primary_keys")
-        }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
-        Ok(_) => {
-            stmt.diags().set(
-                "HY000",
-                0,
-                "The sidecar returned an unexpected response to get_primary_keys",
-            );
-            SQL_ERROR
-        }
-        Err(error) => handle_request_failure(
-            stmt.diags(),
-            &env,
-            &error,
-            "HYT01",
-            "08S01",
-            "Sidecar communication failed",
-        ),
-    }
+        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<PrimaryKeysCall>(&raw) } {
+            Ok(filters) => filters,
+            Err(return_code) => return return_code,
+        };
+        run_catalog::<PrimaryKeysCall>(cx, filters)
+    })
 }
 
 /// Return the primary-key columns of one ANSI table.
@@ -5679,133 +5130,24 @@ unsafe fn statistics(
     reserved: SQLUSMALLINT,
     wide: bool,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    // A disconnected connection has no live statement handles; the same
-    // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
-    stmt.diags().clear();
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
 
-    // The reference does not permit opening a catalog cursor over an open
-    // one; the check comes before any state change.
-    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-        return SQL_ERROR;
-    }
-
-    let [
-        (catalog_name, name_length1),
-        (schema_name, name_length2),
-        (table_name, name_length3),
-    ] = filters;
-
-    // Read the filters left to right. The catalog and schema null pointers
-    // are unconstrained; a negative length other than SQL_NTS is invalid.
-    // SAFETY: the caller guarantees each non-null buffer is readable for
-    // its length, or NUL-terminated for SQL_NTS.
-    let read = |pointer: *const std::ffi::c_void, length: SQLSMALLINT| unsafe {
-        if wide {
-            read_wide_filter(pointer.cast::<SQLWCHAR>(), length)
-        } else {
-            read_filter(pointer.cast::<SQLCHAR>(), length)
-        }
-    };
-    let catalog = match read(catalog_name, name_length1) {
-        Ok(catalog) => catalog,
-        Err(()) => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
             return SQL_ERROR;
         }
-    };
-    let schema = match read(schema_name, name_length2) {
-        Ok(schema) => schema,
-        Err(()) => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
-            return SQL_ERROR;
-        }
-    };
-    // The reference makes TableName a required argument: a null pointer is
-    // HY009, distinct from a valid zero-length name. The check precedes
-    // reading its length.
-    if table_name.is_null() {
-        stmt.diags().set(
-            "HY009",
-            0,
-            "Invalid use of null pointer: TableName is required",
-        );
-        return SQL_ERROR;
-    }
-    let table = match read(table_name, name_length3) {
-        Ok(Some(table)) => table,
-        // A non-null pointer only fails here on an invalid length.
-        _ => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
-            return SQL_ERROR;
-        }
-    };
-    let filters = handles::StatisticsFilters {
-        catalog,
-        schema,
-        table,
-        unique,
-        reserved,
-    };
 
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags()
-            .set("08001", 0, "The environment is not available");
-        return SQL_ERROR;
-    };
-
-    // A catalog call replaces the statement's query and result state. A
-    // request failure leaves the statement idle; a validation failure
-    // leaves the previous state unchanged.
-    stmt.begin_catalog_call();
-
-    match env.request_with_refresh(
-        &dbc,
-        |connection_id| {
-            request::Body::GetStatistics(filters.request(
-                connection_id,
-                WireStmtId::from(stmt_id).get(),
-                stmt.page_rows(),
-                HOST_PAGE_BYTES,
-            ))
-        },
-        dbc.attributes().connection_timeout(),
-    ) {
-        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            install_catalog_reply(&stmt, &env, operation, "get_statistics")
-        }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
-        Ok(_) => {
-            stmt.diags().set(
-                "HY000",
-                0,
-                "The sidecar returned an unexpected response to get_statistics",
-            );
-            SQL_ERROR
-        }
-        Err(error) => handle_request_failure(
-            stmt.diags(),
-            &env,
-            &error,
-            "HYT01",
-            "08S01",
-            "Sidecar communication failed",
-        ),
-    }
+        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide).with_statistics(unique, reserved);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<StatisticsCall>(&raw) } {
+            Ok(filters) => filters,
+            Err(return_code) => return return_code,
+        };
+        run_catalog::<StatisticsCall>(cx, filters)
+    })
 }
 
 /// Return the statistics and indexes of one ANSI table.
@@ -5917,145 +5259,28 @@ unsafe fn special_columns(
     nullable: SQLSMALLINT,
     wide: bool,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    // A disconnected connection has no live statement handles; the same
-    // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
-    stmt.diags().clear();
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
 
-    // The reference does not permit opening a catalog cursor over an open
-    // one; the check comes before any state change.
-    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-        return SQL_ERROR;
-    }
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
 
-    // The reference makes IdentifierType one of two values; the Driver Manager
-    // screens the rest with HY097, which a direct-FFI caller also sees here.
-    if !matches!(identifier_type, SQL_BEST_ROWID | SQL_ROWVER) {
-        stmt.diags().set(
-            "HY097",
-            0,
-            "Column type out of range: IdentifierType must be SQL_BEST_ROWID or SQL_ROWVER",
+        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide).with_special_columns(
+            identifier_type,
+            scope,
+            nullable,
         );
-        return SQL_ERROR;
-    }
-
-    let [
-        (catalog_name, name_length1),
-        (schema_name, name_length2),
-        (table_name, name_length3),
-    ] = filters;
-
-    // Read the filters left to right. The catalog and schema null pointers
-    // are unconstrained; a negative length other than SQL_NTS is invalid.
-    // SAFETY: the caller guarantees each non-null buffer is readable for
-    // its length, or NUL-terminated for SQL_NTS.
-    let read = |pointer: *const std::ffi::c_void, length: SQLSMALLINT| unsafe {
-        if wide {
-            read_wide_filter(pointer.cast::<SQLWCHAR>(), length)
-        } else {
-            read_filter(pointer.cast::<SQLCHAR>(), length)
-        }
-    };
-    let catalog = match read(catalog_name, name_length1) {
-        Ok(catalog) => catalog,
-        Err(()) => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
-            return SQL_ERROR;
-        }
-    };
-    let schema = match read(schema_name, name_length2) {
-        Ok(schema) => schema,
-        Err(()) => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
-            return SQL_ERROR;
-        }
-    };
-    // The reference makes TableName a required argument: a null pointer is
-    // HY009, distinct from a valid zero-length name. The check precedes
-    // reading its length.
-    if table_name.is_null() {
-        stmt.diags().set(
-            "HY009",
-            0,
-            "Invalid use of null pointer: TableName is required",
-        );
-        return SQL_ERROR;
-    }
-    let table = match read(table_name, name_length3) {
-        Ok(Some(table)) => table,
-        // A non-null pointer only fails here on an invalid length.
-        _ => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
-            return SQL_ERROR;
-        }
-    };
-    let filters = handles::SpecialColumnFilters {
-        catalog,
-        schema,
-        table,
-        identifier_type: identifier_type as u16,
-        scope: scope as u16,
-        nullable: nullable as u16,
-    };
-
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags()
-            .set("08001", 0, "The environment is not available");
-        return SQL_ERROR;
-    };
-
-    // A catalog call replaces the statement's query and result state. A
-    // request failure leaves the statement idle; a validation failure
-    // leaves the previous state unchanged.
-    stmt.begin_catalog_call();
-
-    match env.request_with_refresh(
-        &dbc,
-        |connection_id| {
-            request::Body::GetSpecialColumns(filters.request(
-                connection_id,
-                WireStmtId::from(stmt_id).get(),
-                stmt.page_rows(),
-                HOST_PAGE_BYTES,
-            ))
-        },
-        dbc.attributes().connection_timeout(),
-    ) {
-        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            install_catalog_reply(&stmt, &env, operation, "get_special_columns")
-        }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
-        Ok(_) => {
-            stmt.diags().set(
-                "HY000",
-                0,
-                "The sidecar returned an unexpected response to get_special_columns",
-            );
-            SQL_ERROR
-        }
-        Err(error) => handle_request_failure(
-            stmt.diags(),
-            &env,
-            &error,
-            "HYT01",
-            "08S01",
-            "Sidecar communication failed",
-        ),
-    }
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<SpecialColumnsCall>(&raw) } {
+            Ok(filters) => filters,
+            Err(return_code) => return return_code,
+        };
+        run_catalog::<SpecialColumnsCall>(cx, filters)
+    })
 }
 
 /// Return the special columns of one ANSI table.
@@ -6164,131 +5389,24 @@ unsafe fn foreign_keys(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 6],
     wide: bool,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    // A disconnected connection has no live statement handles; the same
-    // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
-    stmt.diags().clear();
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
 
-    // The reference does not permit opening a catalog cursor over an open
-    // one; the check comes before any state change.
-    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-        return SQL_ERROR;
-    }
-
-    let [
-        (pk_catalog, name_length1),
-        (pk_schema, name_length2),
-        (pk_table, name_length3),
-        (fk_catalog, name_length4),
-        (fk_schema, name_length5),
-        (fk_table, name_length6),
-    ] = filters;
-
-    // SAFETY: the caller guarantees each non-null buffer is readable for its
-    // length, or NUL-terminated for SQL_NTS.
-    let read = |pointer: *const std::ffi::c_void, length: SQLSMALLINT| unsafe {
-        if wide {
-            read_wide_filter(pointer.cast::<SQLWCHAR>(), length)
-        } else {
-            read_filter(pointer.cast::<SQLCHAR>(), length)
-        }
-    };
-    let filters = match (
-        read(pk_catalog, name_length1),
-        read(pk_schema, name_length2),
-        read(pk_table, name_length3),
-        read(fk_catalog, name_length4),
-        read(fk_schema, name_length5),
-        read(fk_table, name_length6),
-    ) {
-        (
-            Ok(pk_catalog),
-            Ok(pk_schema),
-            Ok(pk_table),
-            Ok(fk_catalog),
-            Ok(fk_schema),
-            Ok(fk_table),
-        ) => handles::ForeignKeyFilters {
-            pk_catalog,
-            pk_schema,
-            pk_table,
-            fk_catalog,
-            fk_schema,
-            fk_table,
-        },
-        _ => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
             return SQL_ERROR;
         }
-    };
 
-    // The reference makes at least one table name required: two null pointers
-    // are HY009, while a single null table selects a mode.
-    if filters.pk_table.is_none() && filters.fk_table.is_none() {
-        stmt.diags().set(
-            "HY009",
-            0,
-            "Invalid use of null pointer: PKTableName and FKTableName cannot both be null",
-        );
-        return SQL_ERROR;
-    }
-
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags()
-            .set("08001", 0, "The environment is not available");
-        return SQL_ERROR;
-    };
-
-    // A catalog call replaces the statement's query and result state. A
-    // request failure leaves the statement idle; a validation failure
-    // leaves the previous state unchanged.
-    stmt.begin_catalog_call();
-
-    match env.request_with_refresh(
-        &dbc,
-        |connection_id| {
-            request::Body::GetForeignKeys(filters.request(
-                connection_id,
-                WireStmtId::from(stmt_id).get(),
-                stmt.page_rows(),
-                HOST_PAGE_BYTES,
-            ))
-        },
-        dbc.attributes().connection_timeout(),
-    ) {
-        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            install_catalog_reply(&stmt, &env, operation, "get_foreign_keys")
-        }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
-        Ok(_) => {
-            stmt.diags().set(
-                "HY000",
-                0,
-                "The sidecar returned an unexpected response to get_foreign_keys",
-            );
-            SQL_ERROR
-        }
-        Err(error) => handle_request_failure(
-            stmt.diags(),
-            &env,
-            &error,
-            "HYT01",
-            "08S01",
-            "Sidecar communication failed",
-        ),
-    }
+        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<ForeignKeysCall>(&raw) } {
+            Ok(filters) => filters,
+            Err(return_code) => return return_code,
+        };
+        run_catalog::<ForeignKeysCall>(cx, filters)
+    })
 }
 
 /// Return the foreign keys that relate the two ANSI tables.
@@ -6401,117 +5519,24 @@ unsafe fn procedures(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
     wide: bool,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    // A disconnected connection has no live statement handles; the same
-    // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
-    stmt.diags().clear();
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
 
-    // The reference does not permit opening a catalog cursor over an open
-    // one; the check comes before any state change.
-    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-        return SQL_ERROR;
-    }
-
-    let [
-        (catalog_name, name_length1),
-        (schema_name, name_length2),
-        (proc_name, name_length3),
-    ] = filters;
-
-    // Read the filters left to right. Each null pointer is unconstrained; a
-    // non-null pointer carries its text, and a negative length other than
-    // SQL_NTS is invalid.
-    // SAFETY: the caller guarantees each non-null buffer is readable for its
-    // length, or NUL-terminated for SQL_NTS.
-    let read = if wide {
-        // SAFETY: each non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe {
-            (
-                read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
-                read_wide_filter(schema_name.cast::<SQLWCHAR>(), name_length2),
-                read_wide_filter(proc_name.cast::<SQLWCHAR>(), name_length3),
-            )
-        }
-    } else {
-        // SAFETY: each non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe {
-            (
-                read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
-                read_filter(schema_name.cast::<SQLCHAR>(), name_length2),
-                read_filter(proc_name.cast::<SQLCHAR>(), name_length3),
-            )
-        }
-    };
-    let filters = match read {
-        (Ok(catalog), Ok(schema), Ok(proc)) => handles::ProceduresFilters {
-            catalog,
-            schema,
-            proc,
-        },
-        _ => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
             return SQL_ERROR;
         }
-    };
 
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags()
-            .set("08001", 0, "The environment is not available");
-        return SQL_ERROR;
-    };
-
-    // A catalog call replaces the statement's query and result state. A
-    // request failure leaves the statement idle; a validation failure
-    // leaves the previous state unchanged.
-    stmt.begin_catalog_call();
-
-    match env.request_with_refresh(
-        &dbc,
-        |connection_id| {
-            request::Body::GetProcedures(filters.request(
-                connection_id,
-                WireStmtId::from(stmt_id).get(),
-                stmt.page_rows(),
-                HOST_PAGE_BYTES,
-            ))
-        },
-        dbc.attributes().connection_timeout(),
-    ) {
-        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            install_catalog_reply(&stmt, &env, operation, "get_procedures")
-        }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
-        Ok(_) => {
-            stmt.diags().set(
-                "HY000",
-                0,
-                "The sidecar returned an unexpected response to get_procedures",
-            );
-            SQL_ERROR
-        }
-        Err(error) => handle_request_failure(
-            stmt.diags(),
-            &env,
-            &error,
-            "HYT01",
-            "08S01",
-            "Sidecar communication failed",
-        ),
-    }
+        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<ProceduresCall>(&raw) } {
+            Ok(filters) => filters,
+            Err(return_code) => return return_code,
+        };
+        run_catalog::<ProceduresCall>(cx, filters)
+    })
 }
 
 /// Return the procedures that match the three ANSI catalog filters.
@@ -6610,117 +5635,24 @@ unsafe fn table_privileges(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
     wide: bool,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    // A disconnected connection has no live statement handles; the same
-    // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
-    stmt.diags().clear();
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
 
-    // The reference does not permit opening a catalog cursor over an open
-    // one; the check comes before any state change.
-    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-        return SQL_ERROR;
-    }
-
-    let [
-        (catalog_name, name_length1),
-        (schema_name, name_length2),
-        (table_name, name_length3),
-    ] = filters;
-
-    // Read the filters left to right. Each null pointer is unconstrained; a
-    // non-null pointer carries its text, and a negative length other than
-    // SQL_NTS is invalid.
-    // SAFETY: the caller guarantees each non-null buffer is readable for its
-    // length, or NUL-terminated for SQL_NTS.
-    let read = if wide {
-        // SAFETY: each non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe {
-            (
-                read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
-                read_wide_filter(schema_name.cast::<SQLWCHAR>(), name_length2),
-                read_wide_filter(table_name.cast::<SQLWCHAR>(), name_length3),
-            )
-        }
-    } else {
-        // SAFETY: each non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe {
-            (
-                read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
-                read_filter(schema_name.cast::<SQLCHAR>(), name_length2),
-                read_filter(table_name.cast::<SQLCHAR>(), name_length3),
-            )
-        }
-    };
-    let filters = match read {
-        (Ok(catalog), Ok(schema), Ok(table)) => handles::TablePrivilegeFilters {
-            catalog,
-            schema,
-            table,
-        },
-        _ => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
             return SQL_ERROR;
         }
-    };
 
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags()
-            .set("08001", 0, "The environment is not available");
-        return SQL_ERROR;
-    };
-
-    // A catalog call replaces the statement's query and result state. A
-    // request failure leaves the statement idle; a validation failure
-    // leaves the previous state unchanged.
-    stmt.begin_catalog_call();
-
-    match env.request_with_refresh(
-        &dbc,
-        |connection_id| {
-            request::Body::GetTablePrivileges(filters.request(
-                connection_id,
-                WireStmtId::from(stmt_id).get(),
-                stmt.page_rows(),
-                HOST_PAGE_BYTES,
-            ))
-        },
-        dbc.attributes().connection_timeout(),
-    ) {
-        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            install_catalog_reply(&stmt, &env, operation, "get_table_privileges")
-        }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
-        Ok(_) => {
-            stmt.diags().set(
-                "HY000",
-                0,
-                "The sidecar returned an unexpected response to get_table_privileges",
-            );
-            SQL_ERROR
-        }
-        Err(error) => handle_request_failure(
-            stmt.diags(),
-            &env,
-            &error,
-            "HYT01",
-            "08S01",
-            "Sidecar communication failed",
-        ),
-    }
+        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<TablePrivilegesCall>(&raw) } {
+            Ok(filters) => filters,
+            Err(return_code) => return return_code,
+        };
+        run_catalog::<TablePrivilegesCall>(cx, filters)
+    })
 }
 
 /// Return the table privileges that match the three ANSI catalog filters.
@@ -6821,143 +5753,24 @@ unsafe fn column_privileges(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
     wide: bool,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    // A disconnected connection has no live statement handles; the same
-    // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
-    stmt.diags().clear();
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
 
-    // The reference does not permit opening a catalog cursor over an open
-    // one; the check comes before any state change.
-    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-        return SQL_ERROR;
-    }
-
-    let [
-        (catalog_name, name_length1),
-        (schema_name, name_length2),
-        (table_name, name_length3),
-        (column_name, name_length4),
-    ] = filters;
-
-    // Read the filters left to right. The catalog and schema null pointers are
-    // unconstrained; a negative length other than SQL_NTS is invalid.
-    // SAFETY: the caller guarantees each non-null buffer is readable for its
-    // length, or NUL-terminated for SQL_NTS.
-    let read: fn(*const std::ffi::c_void, SQLSMALLINT) -> Result<Option<String>, ()> = if wide {
-        // SAFETY: a non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        |pointer, length| unsafe { read_wide_filter(pointer.cast::<SQLWCHAR>(), length) }
-    } else {
-        // SAFETY: a non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        |pointer, length| unsafe { read_filter(pointer.cast::<SQLCHAR>(), length) }
-    };
-    let catalog = match read(catalog_name, name_length1) {
-        Ok(catalog) => catalog,
-        Err(()) => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
             return SQL_ERROR;
         }
-    };
-    let schema = match read(schema_name, name_length2) {
-        Ok(schema) => schema,
-        Err(()) => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
-            return SQL_ERROR;
-        }
-    };
-    // The reference makes TableName a required argument: a null pointer is
-    // HY009, distinct from a valid zero-length name. The check precedes
-    // reading its length.
-    if table_name.is_null() {
-        stmt.diags().set(
-            "HY009",
-            0,
-            "Invalid use of null pointer: TableName is required",
-        );
-        return SQL_ERROR;
-    }
-    let table = match read(table_name, name_length3) {
-        Ok(Some(table)) => table,
-        // A non-null pointer only fails here on an invalid length.
-        _ => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
-            return SQL_ERROR;
-        }
-    };
-    let column = match read(column_name, name_length4) {
-        Ok(column) => column,
-        Err(()) => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
-            return SQL_ERROR;
-        }
-    };
-    let filters = handles::ColumnPrivilegeFilters {
-        catalog,
-        schema,
-        table,
-        column,
-    };
 
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags()
-            .set("08001", 0, "The environment is not available");
-        return SQL_ERROR;
-    };
-
-    // A catalog call replaces the statement's query and result state. A
-    // request failure leaves the statement idle; a validation failure
-    // leaves the previous state unchanged.
-    stmt.begin_catalog_call();
-
-    match env.request_with_refresh(
-        &dbc,
-        |connection_id| {
-            request::Body::GetColumnPrivileges(filters.request(
-                connection_id,
-                WireStmtId::from(stmt_id).get(),
-                stmt.page_rows(),
-                HOST_PAGE_BYTES,
-            ))
-        },
-        dbc.attributes().connection_timeout(),
-    ) {
-        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            install_catalog_reply(&stmt, &env, operation, "get_column_privileges")
-        }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
-        Ok(_) => {
-            stmt.diags().set(
-                "HY000",
-                0,
-                "The sidecar returned an unexpected response to get_column_privileges",
-            );
-            SQL_ERROR
-        }
-        Err(error) => handle_request_failure(
-            stmt.diags(),
-            &env,
-            &error,
-            "HYT01",
-            "08S01",
-            "Sidecar communication failed",
-        ),
-    }
+        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<ColumnPrivilegesCall>(&raw) } {
+            Ok(filters) => filters,
+            Err(return_code) => return return_code,
+        };
+        run_catalog::<ColumnPrivilegesCall>(cx, filters)
+    })
 }
 
 /// Return the column privileges that match the four ANSI catalog filters.
@@ -7064,121 +5877,24 @@ unsafe fn procedure_columns(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
     wide: bool,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    // A disconnected connection has no live statement handles; the same
-    // condition SQLDisconnect leaves behind after invalidating them.
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
-    stmt.diags().clear();
+    with_stmt(statement_handle, |cx| {
+        cx.stmt.diags().clear();
 
-    // The reference does not permit opening a catalog cursor over an open
-    // one; the check comes before any state change.
-    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-        return SQL_ERROR;
-    }
-
-    let [
-        (catalog_name, name_length1),
-        (schema_name, name_length2),
-        (proc_name, name_length3),
-        (column_name, name_length4),
-    ] = filters;
-
-    // Read the filters left to right. Each null pointer is unconstrained; a
-    // non-null pointer carries its text, and a negative length other than
-    // SQL_NTS is invalid.
-    // SAFETY: the caller guarantees each non-null buffer is readable for its
-    // length, or NUL-terminated for SQL_NTS.
-    let read = if wide {
-        // SAFETY: each non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe {
-            (
-                read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
-                read_wide_filter(schema_name.cast::<SQLWCHAR>(), name_length2),
-                read_wide_filter(proc_name.cast::<SQLWCHAR>(), name_length3),
-                read_wide_filter(column_name.cast::<SQLWCHAR>(), name_length4),
-            )
-        }
-    } else {
-        // SAFETY: each non-null buffer is readable for its length, or
-        // NUL-terminated for SQL_NTS.
-        unsafe {
-            (
-                read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
-                read_filter(schema_name.cast::<SQLCHAR>(), name_length2),
-                read_filter(proc_name.cast::<SQLCHAR>(), name_length3),
-                read_filter(column_name.cast::<SQLCHAR>(), name_length4),
-            )
-        }
-    };
-    let filters = match read {
-        (Ok(catalog), Ok(schema), Ok(proc), Ok(column)) => handles::ProcedureColumnFilters {
-            catalog,
-            schema,
-            proc,
-            column,
-        },
-        _ => {
-            stmt.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if cx.stmt.ensure_no_open_cursor() != SQL_SUCCESS {
             return SQL_ERROR;
         }
-    };
 
-    let Some(env) = handles::get_env(dbc.env()) else {
-        stmt.diags()
-            .set("08001", 0, "The environment is not available");
-        return SQL_ERROR;
-    };
-
-    // A catalog call replaces the statement's query and result state. A
-    // request failure leaves the statement idle; a validation failure
-    // leaves the previous state unchanged.
-    stmt.begin_catalog_call();
-
-    match env.request_with_refresh(
-        &dbc,
-        |connection_id| {
-            request::Body::GetProcedureColumns(filters.request(
-                connection_id,
-                WireStmtId::from(stmt_id).get(),
-                stmt.page_rows(),
-                HOST_PAGE_BYTES,
-            ))
-        },
-        dbc.attributes().connection_timeout(),
-    ) {
-        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            install_catalog_reply(&stmt, &env, operation, "get_procedure_columns")
-        }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
-        Ok(_) => {
-            stmt.diags().set(
-                "HY000",
-                0,
-                "The sidecar returned an unexpected response to get_procedure_columns",
-            );
-            SQL_ERROR
-        }
-        Err(error) => handle_request_failure(
-            stmt.diags(),
-            &env,
-            &error,
-            "HYT01",
-            "08S01",
-            "Sidecar communication failed",
-        ),
-    }
+        let raw = RawArgs::new(cx.stmt.clone(), &filters, wide);
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe { read_filters::<ProcedureColumnsCall>(&raw) } {
+            Ok(filters) => filters,
+            Err(return_code) => return return_code,
+        };
+        run_catalog::<ProcedureColumnsCall>(cx, filters)
+    })
 }
 
 /// Return the procedure columns that match the four ANSI catalog filters.
@@ -7276,20 +5992,9 @@ pub unsafe extern "system" fn SQLSetCursorName(
     name_length: SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
 
         if cursor_name.is_null() {
@@ -7339,20 +6044,9 @@ pub unsafe extern "system" fn SQLSetCursorNameW(
     name_length: SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
 
         if cursor_name.is_null() {
@@ -7492,20 +6186,9 @@ pub unsafe extern "system" fn SQLGetCursorName(
     name_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
 
         if buffer_length < 0 {
@@ -7560,20 +6243,9 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
     name_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
 
         if buffer_length < 0 {
@@ -7615,20 +6287,9 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
@@ -7663,20 +6324,9 @@ pub unsafe extern "system" fn SQLFreeStmt(
     option: SQLUSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.is_connected() {
-            return SQL_INVALID_HANDLE;
-        }
         stmt.diags().clear();
 
         match option {
@@ -7901,18 +6551,9 @@ unsafe fn set_stmt_attr(
     attribute: SQLINTEGER,
     value_pointer: SQLPOINTER,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
     stmt.diags().clear();
     if let Some(return_code) = need_data_gate(&stmt) {
         return return_code;
@@ -8124,18 +6765,9 @@ unsafe fn get_stmt_attr(
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
-    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+    let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    let Some(stmt) = handles::get_stmt(handles::StmtId::from(stmt_id)) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(stmt.connection()) else {
-        return SQL_INVALID_HANDLE;
-    };
-    if !dbc.is_connected() {
-        return SQL_INVALID_HANDLE;
-    }
     stmt.diags().clear();
 
     let value = if attribute == SQL_ATTR_ROW_BIND_TYPE {

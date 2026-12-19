@@ -16,6 +16,7 @@
 
 mod allocation;
 mod cancel;
+mod catalog;
 mod common;
 mod connection;
 mod diagnostics;
