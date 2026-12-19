@@ -415,7 +415,9 @@ fn bind_col_through_the_dll() {
             *b"HY003"
         );
 
-        // A null target unbinds; the next fetch succeeds without writing.
+        // A null target with a non-null indicator is an indicator-only
+        // binding: the next fetch writes the converted length (3 for "Bob")
+        // and leaves the data buffer untouched.
         assert_eq!(
             bind_col(
                 stmt,
@@ -428,6 +430,24 @@ fn bind_col_through_the_dll() {
             SQL_SUCCESS
         );
         data = [0xAAu8; 64];
+        indicator = 77;
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(indicator, 3);
+        assert_eq!(data, [0xAAu8; 64]);
+
+        // A null target with a null indicator is a full unbind: the next fetch
+        // writes nothing.
+        assert_eq!(
+            bind_col(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                std::ptr::null_mut(),
+                data.len() as isize,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
         indicator = 77;
         assert_eq!(fetch(stmt), SQL_SUCCESS);
         assert_eq!(indicator, 77);

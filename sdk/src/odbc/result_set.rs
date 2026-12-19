@@ -1384,7 +1384,9 @@ impl ResultSet {
     /// `22002` error. Fixed targets write the C type's size regardless of
     /// `BufferLength`; character targets write at most `BufferLength - 1`
     /// bytes/units plus the terminator and report the full converted length in
-    /// the indicator.
+    /// the indicator. An indicator-only binding writes only the length/indicator
+    /// cells (the converted length or `SQL_NULL_DATA`) and no data buffer, so a
+    /// too-small `BufferLength` does not truncate and does not warn `01004`.
     ///
     /// A conversion warning (`01004` or `01S07`) makes the row
     /// [`RowOutcome::SuccessWithInfo`]; a row-level conversion error (including
@@ -1395,8 +1397,9 @@ impl ResultSet {
     /// # Safety
     ///
     /// Each binding's target buffer must be writable for the C type's size
-    /// (fixed targets) or `BufferLength` bytes (character targets), and a
-    /// non-zero indicator address must be writable for an `SQLLEN`.
+    /// (fixed targets) or `BufferLength` bytes (character targets) when the
+    /// binding has a data buffer, and a non-zero indicator address must be
+    /// writable for an `SQLLEN`.
     pub(crate) unsafe fn write_bound_row(
         &self,
         diags: &DiagSink,
@@ -1563,9 +1566,10 @@ impl ResultSet {
     ///
     /// # Safety
     ///
-    /// The binding's target buffer and indicator must be writable for the C
-    /// type's size or `BufferLength` bytes, as the application's `SQLBindCol`
-    /// contract guarantees.
+    /// The binding's target buffer (when it has one) and indicator must be
+    /// writable for the C type's size or `BufferLength` bytes, as the
+    /// application's `SQLBindCol` contract guarantees. An indicator-only
+    /// binding has no target buffer.
     unsafe fn write_bound_column(
         &self,
         diags: &DiagSink,
@@ -1659,12 +1663,12 @@ impl ResultSet {
             }
         };
 
-        // SAFETY: a null TargetValuePtr unbinds instead of storing a binding,
-        // so every bound target address is non-null and writable for the
-        // conversion the driver selected.
+        // An indicator-only binding has a null target address; the write path
+        // skips the data buffer. Otherwise the target address is non-null and
+        // writable for the conversion the driver selected.
         let target_value = target_value as *mut u8;
-        // SAFETY: forwarded from the caller; the target buffer and indicator
-        // are the application's SQLBindCol contract.
+        // SAFETY: forwarded from the caller; the target buffer (when present)
+        // and indicator are the application's SQLBindCol contract.
         Ok(unsafe {
             write_bound_conversion(
                 diags,
@@ -1688,11 +1692,16 @@ pub(crate) struct BoundRowLayout {
 
 /// Write one converted bound column into the application's target buffers.
 ///
+/// An indicator-only binding (`target_value` null) writes only the
+/// length/indicator cells: the converted length or `SQL_NULL_DATA`, with no
+/// data-buffer write and no truncation warning. Conversion still ran, so its
+/// warnings and errors apply.
+///
 /// # Safety
 ///
 /// `target_value` must be writable for the C type's size or `BufferLength`
-/// bytes, and a non-zero `indicator`/`octet_length` address must be writable
-/// for an `SQLLEN`.
+/// bytes, or null for an indicator-only binding, and a non-zero
+/// `indicator`/`octet_length` address must be writable for an `SQLLEN`.
 unsafe fn write_bound_conversion(
     diags: &DiagSink,
     binding: &ColumnBinding,
@@ -1702,12 +1711,15 @@ unsafe fn write_bound_conversion(
     conversion: Conversion,
 ) -> RowOutcome {
     let mut outcome = RowOutcome::Success;
+    let indicator_only = binding.is_indicator_only();
     match conversion.data {
         TargetData::Fixed(bytes) => {
-            // SAFETY: a fixed target ignores BufferLength and the application
-            // guarantees room for the C type's size.
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, bytes.len());
+            if !indicator_only {
+                // SAFETY: a fixed target ignores BufferLength and the
+                // application guarantees room for the C type's size.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, bytes.len());
+                }
             }
             if indicator != 0 || octet_length != 0 {
                 // SAFETY: as above, for the writable length cells. A bind
@@ -1722,47 +1734,72 @@ unsafe fn write_bound_conversion(
             }
         }
         TargetData::Binary(bytes) => {
-            let capacity = usize::try_from(binding.buffer_length.max(0)).unwrap_or(0);
-            let copied = capacity.min(bytes.len());
-            if copied > 0 {
-                // SAFETY: the caller guarantees `BufferLength` writable bytes
-                // for a binary target, and `copied <= capacity`.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, copied);
+            if indicator_only {
+                if indicator != 0 || octet_length != 0 {
+                    // SAFETY: as above, for the writable length cells. A bind
+                    // offset may leave them unaligned.
+                    unsafe {
+                        write_bound_lengths(indicator, octet_length, bytes.len() as SQLLEN, false)
+                    };
                 }
-            }
-            if indicator != 0 || octet_length != 0 {
-                // SAFETY: as above, for the writable length cells. A bind
-                // offset may leave them unaligned.
-                unsafe {
-                    write_bound_lengths(indicator, octet_length, bytes.len() as SQLLEN, false)
-                };
-            }
-            if let Some(warning) = conversion.warning {
-                push_conversion_warning(diags, warning);
-                outcome = RowOutcome::SuccessWithInfo;
-            }
-            if copied < bytes.len() {
-                diags.truncated();
-                outcome = RowOutcome::SuccessWithInfo;
+                if let Some(warning) = conversion.warning {
+                    push_conversion_warning(diags, warning);
+                    outcome = RowOutcome::SuccessWithInfo;
+                }
+            } else {
+                let capacity = usize::try_from(binding.buffer_length.max(0)).unwrap_or(0);
+                let copied = capacity.min(bytes.len());
+                if copied > 0 {
+                    // SAFETY: the caller guarantees `BufferLength` writable
+                    // bytes for a binary target, and `copied <= capacity`.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, copied);
+                    }
+                }
+                if indicator != 0 || octet_length != 0 {
+                    // SAFETY: as above, for the writable length cells. A bind
+                    // offset may leave them unaligned.
+                    unsafe {
+                        write_bound_lengths(indicator, octet_length, bytes.len() as SQLLEN, false)
+                    };
+                }
+                if let Some(warning) = conversion.warning {
+                    push_conversion_warning(diags, warning);
+                    outcome = RowOutcome::SuccessWithInfo;
+                }
+                if copied < bytes.len() {
+                    diags.truncated();
+                    outcome = RowOutcome::SuccessWithInfo;
+                }
             }
         }
         TargetData::Char(text) => {
-            // SAFETY: the caller guarantees `buffer_length` writable bytes for
-            // a character target.
-            let truncated = unsafe {
-                write_bound_character(
-                    target_value,
-                    binding.buffer_length,
-                    indicator,
-                    octet_length,
-                    &encode_ansi(&text),
-                    1,
-                )
-            };
-            if truncated {
-                diags.truncated();
-                outcome = RowOutcome::SuccessWithInfo;
+            let encoded = encode_ansi(&text);
+            if indicator_only {
+                if indicator != 0 || octet_length != 0 {
+                    // SAFETY: as above, for the writable length cells. A bind
+                    // offset may leave them unaligned.
+                    unsafe {
+                        write_bound_lengths(indicator, octet_length, encoded.len() as SQLLEN, false)
+                    };
+                }
+            } else {
+                // SAFETY: the caller guarantees `buffer_length` writable bytes
+                // for a character target.
+                let truncated = unsafe {
+                    write_bound_character(
+                        target_value,
+                        binding.buffer_length,
+                        indicator,
+                        octet_length,
+                        &encoded,
+                        1,
+                    )
+                };
+                if truncated {
+                    diags.truncated();
+                    outcome = RowOutcome::SuccessWithInfo;
+                }
             }
         }
         TargetData::Wchar(text) => {
@@ -1770,20 +1807,30 @@ unsafe fn write_bound_conversion(
             for unit in text.encode_utf16() {
                 bytes.extend_from_slice(&unit.to_le_bytes());
             }
-            // SAFETY: as above, with UTF-16LE units.
-            let truncated = unsafe {
-                write_bound_character(
-                    target_value,
-                    binding.buffer_length,
-                    indicator,
-                    octet_length,
-                    &bytes,
-                    2,
-                )
-            };
-            if truncated {
-                diags.truncated();
-                outcome = RowOutcome::SuccessWithInfo;
+            if indicator_only {
+                if indicator != 0 || octet_length != 0 {
+                    // SAFETY: as above, for the writable length cells. A bind
+                    // offset may leave them unaligned.
+                    unsafe {
+                        write_bound_lengths(indicator, octet_length, bytes.len() as SQLLEN, false)
+                    };
+                }
+            } else {
+                // SAFETY: as above, with UTF-16LE units.
+                let truncated = unsafe {
+                    write_bound_character(
+                        target_value,
+                        binding.buffer_length,
+                        indicator,
+                        octet_length,
+                        &bytes,
+                        2,
+                    )
+                };
+                if truncated {
+                    diags.truncated();
+                    outcome = RowOutcome::SuccessWithInfo;
+                }
             }
         }
     }
@@ -2691,6 +2738,263 @@ mod tests {
         assert_eq!(indicator, 5);
         assert_eq!(&data, b"Al\0");
         assert_eq!(diags.records()[0].state_str(), "01004");
+    }
+
+    #[test]
+    fn indicator_only_binding_writes_the_indicator_and_no_data() {
+        // Character target: the converted length, no data buffer.
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut indicator: SQLLEN = 77;
+        let bindings = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_CHAR,
+                target_value: 0,
+                buffer_length: 64,
+                indicator: &mut indicator as *mut SQLLEN as usize,
+                octet_length: &mut indicator as *mut SQLLEN as usize,
+            },
+        )];
+        // SAFETY: the indicator cell is live; an indicator-only binding has no
+        // data buffer.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, 5);
+        assert!(diags.records().is_empty());
+
+        // Fixed target: the C type's size.
+        let diags = DiagSink::new();
+        let result_set = positioned(text_result(4), one_cell(value::Kind::Integer(1)));
+        let mut indicator: SQLLEN = 77;
+        let bindings = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: 0,
+                buffer_length: 0,
+                indicator: &mut indicator as *mut SQLLEN as usize,
+                octet_length: &mut indicator as *mut SQLLEN as usize,
+            },
+        )];
+        // SAFETY: the indicator cell is live; an indicator-only binding has no
+        // data buffer.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, 4);
+
+        // Wide target: UTF-16 bytes.
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut indicator: SQLLEN = 77;
+        let bindings = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_WCHAR,
+                target_value: 0,
+                buffer_length: 64,
+                indicator: &mut indicator as *mut SQLLEN as usize,
+                octet_length: &mut indicator as *mut SQLLEN as usize,
+            },
+        )];
+        // SAFETY: the indicator cell is live; an indicator-only binding has no
+        // data buffer.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, 10);
+
+        // Binary target: the full converted length.
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-2),
+            one_cell(value::Kind::Binary(vec![0, 1, 0xff])),
+        );
+        let mut indicator: SQLLEN = 77;
+        let bindings = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_BINARY,
+                target_value: 0,
+                buffer_length: 16,
+                indicator: &mut indicator as *mut SQLLEN as usize,
+                octet_length: &mut indicator as *mut SQLLEN as usize,
+            },
+        )];
+        // SAFETY: the indicator cell is live; an indicator-only binding has no
+        // data buffer.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, 3);
+
+        // NULL cell: SQL_NULL_DATA.
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(4),
+            Page {
+                rows: vec![Row {
+                    bookmark: 0,
+                    cells: vec![Cell {
+                        null: true,
+                        ..Default::default()
+                    }],
+                }],
+                has_more: false,
+                ..Default::default()
+            },
+        );
+        let mut indicator: SQLLEN = 77;
+        let bindings = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: 0,
+                buffer_length: 0,
+                indicator: &mut indicator as *mut SQLLEN as usize,
+                octet_length: &mut indicator as *mut SQLLEN as usize,
+            },
+        )];
+        // SAFETY: the indicator cell is live; an indicator-only binding has no
+        // data buffer.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, SQL_NULL_DATA);
+    }
+
+    #[test]
+    fn indicator_only_binding_does_not_truncate_a_small_buffer() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut indicator: SQLLEN = 77;
+        let bindings = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_CHAR,
+                target_value: 0,
+                buffer_length: 3,
+                indicator: &mut indicator as *mut SQLLEN as usize,
+                octet_length: &mut indicator as *mut SQLLEN as usize,
+            },
+        )];
+        // SAFETY: the indicator cell is live; an indicator-only binding has no
+        // data buffer.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, 5);
+        assert!(
+            diags.records().is_empty(),
+            "no 01004 for an indicator-only binding"
+        );
+
+        // The same rule holds for a binary target.
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-2),
+            one_cell(value::Kind::Binary(vec![0, 1, 0xff])),
+        );
+        let mut indicator: SQLLEN = 77;
+        let bindings = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_BINARY,
+                target_value: 0,
+                buffer_length: 2,
+                indicator: &mut indicator as *mut SQLLEN as usize,
+                octet_length: &mut indicator as *mut SQLLEN as usize,
+            },
+        )];
+        // SAFETY: the indicator cell is live; an indicator-only binding has no
+        // data buffer.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, 3);
+        assert!(diags.records().is_empty());
+    }
+
+    #[test]
+    fn indicator_only_binding_still_runs_conversion() {
+        // Fractional truncation still warns 01S07 and reports the converted
+        // size.
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(12),
+            one_cell(value::Kind::Text("1234.56".to_owned())),
+        );
+        let mut indicator: SQLLEN = 77;
+        let bindings = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: 0,
+                buffer_length: 0,
+                indicator: &mut indicator as *mut SQLLEN as usize,
+                octet_length: &mut indicator as *mut SQLLEN as usize,
+            },
+        )];
+        // SAFETY: the indicator cell is live; an indicator-only binding has no
+        // data buffer.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(indicator, 4);
+        assert_eq!(diags.records()[0].state_str(), "01S07");
+
+        // An invalid numeric conversion still fails the fetch.
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(12),
+            one_cell(value::Kind::Text("12x".to_owned())),
+        );
+        let mut indicator: SQLLEN = 77;
+        let bindings = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: 0,
+                buffer_length: 0,
+                indicator: &mut indicator as *mut SQLLEN as usize,
+                octet_length: &mut indicator as *mut SQLLEN as usize,
+            },
+        )];
+        // SAFETY: the indicator cell is live; an indicator-only binding has no
+        // data buffer.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(diags.records()[0].state_str(), "22018");
+    }
+
+    #[test]
+    fn indicator_only_binding_keeps_the_separate_length_rule() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut indicator: SQLLEN = -7;
+        let mut length: SQLLEN = -7;
+        let bindings = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_CHAR,
+                target_value: 0,
+                buffer_length: 64,
+                indicator: &mut indicator as *mut SQLLEN as usize,
+                octet_length: &mut length as *mut SQLLEN as usize,
+            },
+        )];
+        // SAFETY: the indicator and length cells are live; an indicator-only
+        // binding has no data buffer.
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, 0);
+        assert_eq!(length, 5);
     }
 
     #[test]

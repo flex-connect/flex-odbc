@@ -64,11 +64,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: an ADR and wire support for a value list per parameter number (`SQL_ATTR_PARAMS…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-parameter-arrays-are-single-row-an-apd-a`
 
-### DEF-2026-12-17-sqlbindcol-cannot-keep-an-indicator-only — `SQLBindCol` cannot keep an indicator-o… — open
-- Function: cross-cutting
-- Needed: an indicator-only binding path (retain the length/indicator pointer, write the …
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-17-sqlbindcol-cannot-keep-an-indicator-only`
-
 ### DEF-2026-12-17-sql-txn-capable-stays-at-the-reference-d — `SQL_TXN_CAPABLE` stays at the referenc… — open
 - Function: cross-cutting
 - Needed: a forwarding decision — a `get_info` extension or a capability bit in `HelloRes…
