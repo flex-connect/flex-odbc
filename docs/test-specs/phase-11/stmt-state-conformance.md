@@ -166,6 +166,22 @@ Quotes are verbatim.
 - Returns: `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO`, `SQL_NO_DATA`, `SQL_ERROR`,
   `SQL_INVALID_HANDLE`.
 
+### SQLExtendedFetch
+
+- `HY010`: "(DM) SQLExtendedFetch was called for the StatementHandle after
+  SQLFetch or SQLFetchScroll was called and before SQLFreeStmt was called with
+  the SQL_CLOSE option. (DM) SQLBulkOperations was called for a statement
+  before SQLFetch, SQLFetchScroll, or SQLExtendedFetch was called, and then
+  SQLExtendedFetch was called before SQLFreeStmt was called with the SQL_CLOSE
+  option."
+- "Calls to SQLExtendedFetch cannot be mixed with calls to SQLFetch or
+  SQLFetchScroll, and if SQLBulkOperations is called before any fetch function
+  is called, SQLExtendedFetch cannot be called until the cursor is closed and
+  reopened. That is, SQLExtendedFetch can be called only in statement state
+  S7."
+- Returns: `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO`, `SQL_NO_DATA`,
+  `SQL_STILL_EXECUTING`, `SQL_ERROR`, `SQL_INVALID_HANDLE`.
+
 ### SQLGetTypeInfo
 
 - `HY010`: "(DM) SQLExecute, SQLExecDirect, SQLBulkOperations, or SQLSetPos was
@@ -238,8 +254,11 @@ In scope (fourteen host conformance fixes):
 7. **`release_cursor` on a fatal transport failure** does not drop the
    buffered result without `close_cursor` (keeps the cursor so a retry can
    release it).
-8. **`SQLFetch` sets `fetch_mode` only after the fetch succeeds** (a failed
-   fetch must not poison the cursor for the other fetch family).
+8. **A failed fetch still sets the fetch family.** Once `SQLFetch`/
+   `SQLFetchScroll` or `SQLExtendedFetch` has been called on a cursor, the
+   other family is `SQL_ERROR`/`HY010` until `SQLFreeStmt(SQL_CLOSE)`, even
+   when the first call failed; `SQLFreeStmt(SQL_CLOSE)` clears the family so
+   the other family can proceed.
 9. **`SQLParamData` validates before taking the state out** (a rejected call
    must not mutate the need-data state).
 10. **`SQLGetStmtAttr(ROW_NUMBER)` in S7 with an invalid row** (deleted or
@@ -323,7 +342,7 @@ contract.
 | `more_results_no_data_leaves_allocated_or_prepared` | 5 | After `SQL_NO_DATA`, `SQLRowCount`/`SQLNumResultCols`/`SQLFetch` are `HY010`; a repeated `SQLMoreResults` stays `SQL_NO_DATA`; a prepared batch is re-executable |
 | `diag_row_count_is_a_statement_header_field` | 6 | `SQL_DIAG_ROW_COUNT` returns the `SQLRowCount` value in S4/S5, ignores `RecNumber`/`BufferLength`, is `SQL_ERROR` on non-statement handles and in S1/S2/S3/S8-S10, and resets to 0 after a nondiagnostic call, including a descriptor call on an implicit descriptor |
 | `fatal_release_failure_keeps_the_buffered_cursor` | 7 | After a fatal `free_cursor` failure, `SQLFetch` still returns the buffered row and a retry `SQLCloseCursor` is `08S01`, not `24000` |
-| `failed_fetch_does_not_poison_the_fetch_family` | 8 | After a failed `SQLFetch`, `SQLExtendedFetch` is not `HY010`; after a failed `SQLExtendedFetch`, `SQLFetch` is not `HY010` |
+| `failed_fetch_still_sets_the_fetch_family` | 8 | After a failed `SQLFetch`, `SQLExtendedFetch` is `SQL_ERROR`/`HY010`; after a failed `SQLExtendedFetch`, `SQLFetch` is `SQL_ERROR`/`HY010`; `SQLFreeStmt(SQL_CLOSE)` clears the family so a re-executed cursor can use the other family |
 | `param_data_validation_does_not_mutate_need_data` | 9 | A rejected `SQLParamData` (conversion error `22018`) leaves the need-data state intact; a repeated call is still `22018`, not `HY010` |
 | `row_number_in_s7_invalid_row_is_hy109` | 10 | A deleted or unfetchable row in S7 returns `HY109`; no cursor / before start / after end stays `24000` |
 | `catalog_and_describe_param_use_query_timeout` | 11 | `SQLTables` and `SQLDescribeParam` time out with `HYT00` under `SQL_ATTR_QUERY_TIMEOUT`; `SQLGetInfo` stays `HYT01` under `SQL_ATTR_CONNECTION_TIMEOUT` |
@@ -358,7 +377,7 @@ Per-scenario outcome:
 | `more_results_no_data_leaves_allocated_or_prepared` | host-only tooling | red: state stays Executed with the previous row count | **green** |
 | `diag_row_count_is_a_statement_header_field` | host-only tooling | red: `SQL_DIAG_ROW_COUNT` is unimplemented | **green** |
 | `fatal_release_failure_keeps_the_buffered_cursor` | host-only tooling | red: the fatal failure drops the cursor | **green** |
-| `failed_fetch_does_not_poison_the_fetch_family` | host-only tooling | red: the failed fetch sets `fetch_mode` first | **green** |
+| `failed_fetch_still_sets_the_fetch_family` | host-only tooling | red: a failed fetch clears `fetch_mode` to `None` | **green** |
 | `param_data_validation_does_not_mutate_need_data` | host-only tooling | red: the rejected call takes the state out | **green** |
 | `row_number_in_s7_invalid_row_is_hy109` | host-only tooling | red: returns `SQL_SUCCESS`/1 instead of `HY109` | **green** |
 | `catalog_and_describe_param_use_query_timeout` | host-only tooling | red: catalog/describe-param use connection timeout (`HYT01`) | **green** |
@@ -411,12 +430,6 @@ Per-scenario outcome:
   later `SQL_REFRESH` with `RowNumber` 1 targets the positioned row. Recorded
   as a documented deviation in `docs/deferred/open.md`
   (`DEF-2026-12-19-sqlsetpos-position-moves-the-rowset`).
-- **Failed fetch and the fetch family (divergence 8).** The reference's `HY010`
-  mixing rule applies once either family was called, before
-  `SQLFreeStmt(SQL_CLOSE)`; the task goal and scenario 8 pin a failed fetch
-  clearing the fetch mode so the other family can proceed. Recorded as a
-  documented deviation in `docs/deferred/open.md`
-  (`DEF-2026-12-19-failed-fetch-clears-the-fetch-family`).
 - **`SQLSetConnectAttr` need-data gate.** The reference's `SQLSetConnectAttr`
   `HY010` covers a statement on the connection in `SQL_NEED_DATA`; the task's
   14 divergences did not list this entrypoint. Recorded as a follow-up in

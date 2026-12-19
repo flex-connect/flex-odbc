@@ -1349,18 +1349,19 @@ fn fatal_release_failure_keeps_the_buffered_cursor() {
 }
 
 // -------------------------------------------------------------------------
-// 8. SQLFetch sets fetch_mode only after success
+// 8. A failed fetch still sets the fetch family
 // -------------------------------------------------------------------------
 
 #[test]
-fn failed_fetch_does_not_poison_the_fetch_family() {
+fn failed_fetch_still_sets_the_fetch_family() {
     let config = SidecarConfig::new(mock());
     config.set_mode("fetch-wrong-body");
     let env = alloc_env();
     let dbc = alloc_connect(env);
     connect(dbc);
 
-    // A failed SQLFetch must not make SQLExtendedFetch HY010.
+    // A failed SQLFetch still marks the cursor as the standard family, so
+    // SQLExtendedFetch is HY010 until SQLFreeStmt(SQL_CLOSE).
     let stmt = statement(dbc);
     assert_eq!(
         exec_query(stmt, SELECT),
@@ -1380,23 +1381,40 @@ fn failed_fetch_does_not_poison_the_fetch_family() {
         "the second fetch asks for a page and fails"
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "failed SQLFetch");
-    let extended = extended_fetch(stmt, SQL_FETCH_NEXT as SQLUSMALLINT, 0);
     assert_eq!(
-        extended, SQL_ERROR,
-        "SQLExtendedFetch after a failed SQLFetch must attempt the fetch"
+        extended_fetch(stmt, SQL_FETCH_NEXT as SQLUSMALLINT, 0),
+        SQL_ERROR,
+        "SQLExtendedFetch after a failed SQLFetch must be HY010"
     );
     expect_sqlstate(
         SQL_HANDLE_STMT,
         stmt,
-        "HY000",
+        "HY010",
         "SQLExtendedFetch after failed SQLFetch",
+    );
+
+    // SQLFreeStmt(SQL_CLOSE) clears the family; a re-executed cursor can use
+    // the other family.
+    expect_success(free_stmt(stmt, SQL_CLOSE), "SQLFreeStmt(SQL_CLOSE)");
+    assert_eq!(
+        exec_query(stmt, SELECT),
+        SQL_SUCCESS,
+        "re-execute after SQL_CLOSE: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        extended_fetch(stmt, SQL_FETCH_NEXT as SQLUSMALLINT, 0),
+        SQL_SUCCESS,
+        "SQLExtendedFetch after SQL_CLOSE: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
     );
     expect_success(
         free_handle(SQL_HANDLE_STMT, stmt),
         "free STMT after SQLFetch",
     );
 
-    // A failed SQLExtendedFetch must not make SQLFetch HY010.
+    // A failed SQLExtendedFetch still marks the cursor as the extended family,
+    // so SQLFetch is HY010 until SQLFreeStmt(SQL_CLOSE).
     let stmt = statement(dbc);
     assert_eq!(
         exec_query(stmt, SELECT),
@@ -1416,16 +1434,32 @@ fn failed_fetch_does_not_poison_the_fetch_family() {
         "the second SQLExtendedFetch asks for a page and fails"
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "failed SQLExtendedFetch");
-    let standard = fetch(stmt);
     assert_eq!(
-        standard, SQL_ERROR,
-        "SQLFetch after a failed SQLExtendedFetch must attempt the fetch"
+        fetch(stmt),
+        SQL_ERROR,
+        "SQLFetch after a failed SQLExtendedFetch must be HY010"
     );
     expect_sqlstate(
         SQL_HANDLE_STMT,
         stmt,
-        "HY000",
+        "HY010",
         "SQLFetch after failed SQLExtendedFetch",
+    );
+
+    // SQLFreeStmt(SQL_CLOSE) clears the family; a re-executed cursor can use
+    // SQLFetch.
+    expect_success(free_stmt(stmt, SQL_CLOSE), "SQLFreeStmt(SQL_CLOSE)");
+    assert_eq!(
+        exec_query(stmt, SELECT),
+        SQL_SUCCESS,
+        "re-execute after SQL_CLOSE: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch(stmt),
+        SQL_SUCCESS,
+        "SQLFetch after SQL_CLOSE: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
     );
 
     config.clear_mode();
