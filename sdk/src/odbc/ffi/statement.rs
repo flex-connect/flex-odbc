@@ -269,7 +269,7 @@ fn release_cursor(
             // A SUCCESS_WITH_INFO reply released the cursor and then reports
             // its warning, exactly like the execute paths.
             let return_code = handle_operation(stmt.diags(), &operation);
-            if stmt.lock_result().take().is_some() {
+            if stmt.take_cursor().is_some() {
                 stmt.close_cursor();
             }
             return_code
@@ -285,7 +285,7 @@ fn release_cursor(
             // never be released; drop it instead of holding up to 64 MiB until
             // the statement is freed, disconnected, or re-executed.
             if !retains_result_after_release_failure(&error) {
-                let _ = stmt.lock_result().take();
+                let _ = stmt.take_cursor();
             }
             finish(
                 stmt.diags(),
@@ -340,7 +340,7 @@ fn install_result(
     // Build the result set first: a malformed static page must install neither
     // a cursor nor IRD records, leaving the statement's prepare-time IRD in
     // place.
-    let result_set = match ResultSet::with_cursor(result, page, row_limit, cursor_type) {
+    let result_set = match ResultSet::from_page(result, page, row_limit, cursor_type) {
         Ok(result_set) => result_set,
         Err(error) => {
             stmt.diags().set(
@@ -365,7 +365,7 @@ fn install_result(
         );
     let mut result_set = result_set;
     result_set.bookmark_mode = stmt.attributes().bookmark_mode();
-    *stmt.lock_result() = Some(result_set);
+    stmt.install_cursor(result_set);
     SQL_SUCCESS
 }
 
@@ -599,22 +599,19 @@ fn run_exec_direct(
                 return SQL_ERROR;
             };
             let result = operation.result.unwrap_or_default();
-            match operation.page {
-                Some(page) => {
-                    // The IRD is the host's column-metadata source and is
-                    // materialized from the result the sidecar returned.
-                    let cursor_type = if static_cursor {
-                        CursorType::Static
-                    } else {
-                        CursorType::ForwardOnly
-                    };
-                    let installed = install_result(stmt, result, page, row_limit, cursor_type);
-                    if installed != SQL_SUCCESS {
-                        return installed;
-                    }
+            // A successful statement without a page has no result set.
+            if let Some(page) = operation.page {
+                // The IRD is the host's column-metadata source and is
+                // materialized from the result the sidecar returned.
+                let cursor_type = if static_cursor {
+                    CursorType::Static
+                } else {
+                    CursorType::ForwardOnly
+                };
+                let installed = install_result(stmt, result, page, row_limit, cursor_type);
+                if installed != SQL_SUCCESS {
+                    return installed;
                 }
-                // A successful statement without a page has no result set.
-                None => *stmt.lock_result() = None,
             }
             // The statement is now in the executed state even when it
             // produced no result set.
@@ -849,7 +846,6 @@ fn prepare(
     // failure leaves the previous state unchanged.
     stmt.reset_execution();
     stmt.clear_prepared();
-    *stmt.lock_result() = None;
     stmt.ird().clear_records();
 
     let query_deadline = stmt.attributes().query_timeout();
@@ -1240,7 +1236,6 @@ fn run_execute(
     // A new execution clears the previous execution state but keeps the
     // prepared query and its IRD, so the statement stays re-executable.
     stmt.reset_execution();
-    *stmt.lock_result() = None;
 
     let static_cursor = static_cursor_requested(&env, stmt);
     let row_limit = stmt.attributes().max_rows();
@@ -1280,20 +1275,17 @@ fn run_execute(
                 return SQL_ERROR;
             };
             let result = operation.result.unwrap_or_default();
-            match operation.page {
-                Some(page) => {
-                    let cursor_type = if static_cursor {
-                        CursorType::Static
-                    } else {
-                        CursorType::ForwardOnly
-                    };
-                    let installed = install_result(stmt, result, page, row_limit, cursor_type);
-                    if installed != SQL_SUCCESS {
-                        return installed;
-                    }
+            // A successful statement without a page has no result set.
+            if let Some(page) = operation.page {
+                let cursor_type = if static_cursor {
+                    CursorType::Static
+                } else {
+                    CursorType::ForwardOnly
+                };
+                let installed = install_result(stmt, result, page, row_limit, cursor_type);
+                if installed != SQL_SUCCESS {
+                    return installed;
                 }
-                // A successful statement without a page has no result set.
-                None => *stmt.lock_result() = None,
             }
             // The prepared state is retained so the statement can be
             // executed again after its cursor is closed.
@@ -1389,15 +1381,7 @@ pub unsafe extern "system" fn SQLParamData(
             return SQL_ERROR;
         }
 
-        let outcome = stmt.with_data_at_execution(|slot| {
-            let state = slot.as_mut()?;
-            match state.advance() {
-                handles::ParamDataStep::NeedData(token) => Some(Ok(token)),
-                // The final call owns the state: take it so the lock is
-                // released before the execution path does any I/O.
-                handles::ParamDataStep::Execute => slot.take().map(Err),
-            }
-        });
+        let outcome = stmt.advance_data_at_execution();
 
         match outcome {
             None => {
@@ -1408,12 +1392,14 @@ pub unsafe extern "system" fn SQLParamData(
                 );
                 SQL_ERROR
             }
-            Some(Ok(token)) => {
+            Some(handles::ParamDataOutcome::NeedData(token)) => {
                 // SAFETY: the output pointer was checked non-null above.
                 unsafe { *value_ptr_ptr = token as SQLPOINTER };
                 SQL_NEED_DATA
             }
-            Some(Err(state)) => finish_data_at_execution(&dbc, &stmt, stmt_id, &state),
+            Some(handles::ParamDataOutcome::Execute(state)) => {
+                finish_data_at_execution(&dbc, &stmt, stmt_id, &state)
+            }
         }
     })
 }
@@ -1696,12 +1682,7 @@ pub unsafe extern "system" fn SQLPutData(
         };
         stmt.diags().clear();
 
-        let outcome = stmt.with_data_at_execution(|slot| {
-            let Some(state) = slot.as_mut() else {
-                return Err(crate::odbc::convert::ConvertError::function_sequence(
-                    "Function sequence error: no SQL_NEED_DATA",
-                ));
-            };
+        let outcome = stmt.with_data_at_execution(|state| {
             if !state.is_reported() {
                 return Err(crate::odbc::convert::ConvertError::function_sequence(
                     "Function sequence error: SQLParamData has not reported a parameter",
@@ -1710,8 +1691,15 @@ pub unsafe extern "system" fn SQLPutData(
             put_data_chunk(state, data_ptr, str_len_or_ind)
         });
         match outcome {
-            Ok(()) => SQL_SUCCESS,
-            Err(error) => {
+            None => {
+                let error = crate::odbc::convert::ConvertError::function_sequence(
+                    "Function sequence error: no SQL_NEED_DATA",
+                );
+                stmt.diags().set(error.sql_state, 0, error.message);
+                SQL_ERROR
+            }
+            Some(Ok(())) => SQL_SUCCESS,
+            Some(Err(error)) => {
                 stmt.diags().set(error.sql_state, 0, error.message);
                 SQL_ERROR
             }
@@ -1777,7 +1765,7 @@ fn more_results(
             let return_code = handle_operation(stmt.diags(), &operation);
             // Advancing to another result discards the current one and its
             // fetch/get-data read state before the next one is installed.
-            *stmt.lock_result() = None;
+            let _ = stmt.take_cursor();
             if let Some(page) = operation.page.take() {
                 // A result-set reply follows the execute row-count rule: an
                 // empty initial page is a zero-row result set and a non-empty
@@ -1826,7 +1814,7 @@ fn more_results(
         {
             // The batch is exhausted. The statement stays in the executed
             // state; a repeated call asks again and stays SQL_NO_DATA.
-            *stmt.lock_result() = None;
+            let _ = stmt.take_cursor();
             stmt.ird().clear_records();
             finish(stmt.diags(), &env, Ok(SqlOk::NoData))
         }
@@ -2786,10 +2774,7 @@ unsafe fn write_row_status(stmt: &handles::Statement, row_number: usize, status:
 fn collect_update_values(stmt: &handles::Statement) -> Result<Vec<SetPosValue>, SQLRETURN> {
     let ard = stmt.effective_ard();
     let bindings = ard.bound_columns();
-    let columns = match stmt.lock_result().as_ref() {
-        Some(result_set) => result_set.result.columns.clone(),
-        None => Vec::new(),
-    };
+    let columns = stmt.result_columns();
     let mut values = Vec::new();
     for (number, binding) in bindings {
         if number == 0 || number > columns.len() {
@@ -2991,10 +2976,7 @@ unsafe fn set_pos(
 
 /// Snapshot the cursor type and positioned rowset for `SQLSetPos`.
 fn set_pos_cursor_shape(stmt: &handles::Statement) -> Option<(CursorType, RowsetPosition)> {
-    let result = stmt.lock_result();
-    result
-        .as_ref()
-        .map(|result_set| (result_set.cursor_type, result_set.cursor.position()))
+    stmt.cursor_shape()
 }
 
 /// Report the no-open-cursor error for `SQLSetPos`.
@@ -3164,12 +3146,7 @@ fn set_pos_check_target(
     }
     // SAFETY: the status array is the application's rowset contract.
     let status = unsafe { read_row_status(stmt, row_number) };
-    let positioned = {
-        let result = stmt.lock_result();
-        result
-            .as_ref()
-            .is_some_and(|result_set| result_set.cursor.contains_row(absolute))
-    };
+    let positioned = stmt.cursor_contains_row(absolute);
     if status == Some(SQL_ROW_NOROW) || status == Some(SQL_ROW_DELETED) || !positioned {
         // SAFETY: write the failing element within the same array.
         unsafe { write_row_status(stmt, row_number, SQL_ROW_ERROR) };
@@ -3221,24 +3198,25 @@ fn set_pos_check_capability(
 
 /// `SQL_POSITION` is host-local: make the row the cursor's current row.
 fn set_pos_position(stmt: &handles::Statement, absolute: usize) -> SQLRETURN {
-    let mut result = stmt.lock_result();
-    let Some(result_set) = result.as_mut() else {
-        stmt.diags().set(
-            SqlState::FunctionSequenceError,
-            0,
-            "Function sequence error: the statement has no open cursor",
-        );
-        return SQL_ERROR;
-    };
-    if result_set.cursor.take_positioned_row(absolute).is_none() {
-        stmt.diags().set(
-            SqlState::InvalidCursorPosition,
-            0,
-            "Invalid cursor position: the target row is not buffered",
-        );
-        return SQL_ERROR;
+    match stmt.position_cursor_row(absolute) {
+        None => {
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+            SQL_ERROR
+        }
+        Some(true) => SQL_SUCCESS,
+        Some(false) => {
+            stmt.diags().set(
+                SqlState::InvalidCursorPosition,
+                0,
+                "Invalid cursor position: the target row is not buffered",
+            );
+            SQL_ERROR
+        }
     }
-    SQL_SUCCESS
 }
 
 /// Map the `SQLSetPos` reply and write the target row's status.
@@ -3345,8 +3323,8 @@ unsafe fn set_pos_refresh_row(
     };
     let mut result_code = SQL_SUCCESS;
     if retrieve_data {
-        let result = stmt.lock_result();
-        let Some(result_set) = result.as_ref() else {
+        let cursor = CursorGuard::take(stmt);
+        let Some(result_set) = cursor.as_ref() else {
             stmt.diags().set(
                 SqlState::FunctionSequenceError,
                 0,
@@ -3388,10 +3366,7 @@ unsafe fn set_pos_refresh_row(
         }
     }
     // The refreshed row becomes the cursor's current row.
-    let mut result = stmt.lock_result();
-    if let Some(result_set) = result.as_mut() {
-        result_set.cursor.install_rowset_current(row, absolute);
-    }
+    stmt.install_cursor_rowset_current(row, absolute);
     result_code
 }
 
@@ -3448,6 +3423,43 @@ impl Drop for FetchScratchGuard<'_> {
     }
 }
 
+/// Holds the statement's open cursor out of the statement state for the
+/// duration of an operation, returning it on drop so no state lock is held
+/// across I/O.
+struct CursorGuard<'a> {
+    statement: &'a handles::Statement,
+    cursor: Option<ResultSet>,
+}
+
+impl<'a> CursorGuard<'a> {
+    fn take(statement: &'a handles::Statement) -> Self {
+        Self {
+            statement,
+            cursor: statement.take_cursor(),
+        }
+    }
+}
+
+impl std::ops::Deref for CursorGuard<'_> {
+    type Target = Option<ResultSet>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.cursor
+    }
+}
+
+impl std::ops::DerefMut for CursorGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.cursor
+    }
+}
+
+impl Drop for CursorGuard<'_> {
+    fn drop(&mut self) {
+        self.statement.restore_cursor(self.cursor.take());
+    }
+}
+
 /// The forward-only positioning path: consume the next rowset from the
 /// sequential page model. `SQLFetch` and `SQLFetchScroll(SQL_FETCH_NEXT)` share
 /// this through [`fetch_rowset`].
@@ -3471,6 +3483,7 @@ unsafe fn fetch_forward_only(
     // only while the rowset still needs rows and the buffered page reports
     // more; the result lock is released before each sidecar round trip.
     let mut scratch = FetchScratchGuard::new(stmt);
+    let mut cursor = CursorGuard::take(stmt);
     let mut first_row: Option<Row> = None;
     let mut first_number = 0usize;
     // A warning carried by a successful page reply is posted by
@@ -3479,8 +3492,7 @@ unsafe fn fetch_forward_only(
     let mut fetch_return = SQL_SUCCESS;
     loop {
         {
-            let mut result_set = stmt.lock_result();
-            let Some(result_set) = result_set.as_mut() else {
+            let Some(result_set) = cursor.as_mut() else {
                 stmt.diags().set(
                     SqlState::FunctionSequenceError,
                     0,
@@ -3506,8 +3518,7 @@ unsafe fn fetch_forward_only(
         }
 
         let next_start_row = {
-            let result_set = stmt.lock_result();
-            let Some(result_set) = result_set.as_ref() else {
+            let Some(result_set) = cursor.as_ref() else {
                 stmt.diags().set(
                     SqlState::FunctionSequenceError,
                     0,
@@ -3543,8 +3554,7 @@ unsafe fn fetch_forward_only(
             fetch_return = SQL_SUCCESS_WITH_INFO;
         }
 
-        let mut result_set = stmt.lock_result();
-        let Some(result_set) = result_set.as_mut() else {
+        let Some(result_set) = cursor.as_mut() else {
             stmt.diags().set(
                 SqlState::FunctionSequenceError,
                 0,
@@ -3567,8 +3577,18 @@ unsafe fn fetch_forward_only(
 
     // The current row becomes the first row of the new rowset, not the last
     // one written.
-    if let Err(return_code) = install_forward_current(stmt, first_row, first_number) {
-        return return_code;
+    if let Some(first) = first_row {
+        let Some(result_set) = cursor.as_mut() else {
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+            return SQL_ERROR;
+        };
+        result_set
+            .cursor
+            .install_rowset_current(first, first_number);
     }
 
     // SAFETY: the application supplied the rowset output buffers.
@@ -3674,30 +3694,6 @@ fn absorb_forward_page(
             Err(SQL_ERROR)
         }
     }
-}
-
-/// Make the rowset's first row the cursor's current row.
-fn install_forward_current(
-    stmt: &handles::Statement,
-    first_row: Option<Row>,
-    first_number: usize,
-) -> Result<(), SQLRETURN> {
-    let Some(first) = first_row else {
-        return Ok(());
-    };
-    let mut result_set = stmt.lock_result();
-    let Some(result_set) = result_set.as_mut() else {
-        stmt.diags().set(
-            SqlState::FunctionSequenceError,
-            0,
-            "Function sequence error: the statement has no open cursor",
-        );
-        return Err(SQL_ERROR);
-    };
-    result_set
-        .cursor
-        .install_rowset_current(first, first_number);
-    Ok(())
 }
 
 /// A forward-only page and the return code its operation reply produced.
@@ -3951,22 +3947,16 @@ unsafe fn fetch_rowset(
     // A statement that has not executed is HY010. An executed statement
     // without a result set (a successful non-query) is 24000, per the
     // reference's invalid-cursor-state row.
-    let (cursor_open, cursor_type, fetch_mode, bookmark_mode) = {
-        let result_set = stmt.lock_result();
-        match result_set.as_ref() {
-            Some(result_set) => (
-                true,
-                result_set.cursor_type,
-                result_set.fetch_mode,
-                result_set.bookmark_mode,
-            ),
-            None => (
-                false,
-                CursorType::ForwardOnly,
-                FetchMode::None,
-                result_set::BookmarkMode::Off,
-            ),
+    let (cursor_open, cursor_type, fetch_mode, bookmark_mode) = match stmt.cursor_summary() {
+        Some((cursor_type, fetch_mode, bookmark_mode)) => {
+            (true, cursor_type, fetch_mode, bookmark_mode)
         }
+        None => (
+            false,
+            CursorType::ForwardOnly,
+            FetchMode::None,
+            result_set::BookmarkMode::Off,
+        ),
     };
     if !cursor_open {
         if stmt.row_count().is_some() {
@@ -4060,10 +4050,7 @@ unsafe fn fetch_rowset(
                     result_set::BookmarkMode::Off => unreachable!(),
                 }
             };
-            let valid = stmt
-                .lock_result()
-                .as_ref()
-                .is_some_and(|result_set| result_set.cursor.contains_bookmark(bookmark));
+            let valid = stmt.cursor_contains_bookmark(bookmark);
             if !valid {
                 stmt.diags()
                     .set(SqlState::InvalidBookmarkValue, 0, "Invalid bookmark value");
@@ -4099,13 +4086,11 @@ unsafe fn fetch_rowset(
 
     // From here on the cursor is positioned by this entrypoint; a later fetch
     // through the other family is HY010 until the cursor closes.
-    if let Some(result_set) = stmt.lock_result().as_mut() {
-        result_set.fetch_mode = if contract.is_extended() {
-            FetchMode::Extended
-        } else {
-            FetchMode::Standard
-        };
-    }
+    stmt.set_fetch_mode(if contract.is_extended() {
+        FetchMode::Extended
+    } else {
+        FetchMode::Standard
+    });
 
     let plan = FetchPlan::new(&stmt, contract);
     if cursor_type == CursorType::Static {
@@ -4130,9 +4115,9 @@ unsafe fn fetch_static(
         FetchOrientation::Bookmark { bookmark, offset } => Some((bookmark, offset)),
         _ => None,
     };
+    let mut cursor = CursorGuard::take(stmt);
     let outcome = {
-        let result_set = stmt.lock_result();
-        let Some(result_set) = result_set.as_ref() else {
+        let Some(result_set) = cursor.as_ref() else {
             stmt.diags().set(
                 SqlState::FunctionSequenceError,
                 0,
@@ -4155,10 +4140,18 @@ unsafe fn fetch_static(
             overlap_start,
         } => (start, overlap_start),
         result_set::OrientationOutcome::BeforeStart => {
-            return fetch_static_no_data(stmt, plan, RowsetPosition::BeforeStart);
+            if let Some(result_set) = cursor.as_mut() {
+                result_set.cursor.set_position(RowsetPosition::BeforeStart);
+                result_set.cursor.clear_current();
+            }
+            return fetch_no_data(stmt, plan);
         }
         result_set::OrientationOutcome::AfterEnd => {
-            return fetch_static_no_data(stmt, plan, RowsetPosition::AfterEnd);
+            if let Some(result_set) = cursor.as_mut() {
+                result_set.cursor.set_position(RowsetPosition::AfterEnd);
+                result_set.cursor.clear_current();
+            }
+            return fetch_no_data(stmt, plan);
         }
     };
 
@@ -4170,8 +4163,7 @@ unsafe fn fetch_static(
     //
     // A host-local result set never sent its rows to the sidecar, so it never
     // receives a `FetchRequest`; every orientation is served from the page.
-    let host_local = stmt
-        .lock_result()
+    let host_local = cursor
         .as_ref()
         .is_some_and(|result_set| result_set.host_local);
     let mut state = StaticFetch {
@@ -4182,22 +4174,38 @@ unsafe fn fetch_static(
         first_row: None,
     };
     if host_local {
+        let Some(result_set) = cursor.as_mut() else {
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+            return SQL_ERROR;
+        };
         // SAFETY: the application guarantees every bound target is writable
         // for the size its C type selects.
-        if let Err(return_code) = unsafe { fetch_static_host_local(stmt, &mut state) } {
+        if let Err(return_code) = unsafe { fetch_static_host_local(stmt, result_set, &mut state) } {
             return return_code;
         }
     } else {
+        let Some(result_set) = cursor.as_mut() else {
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+            return SQL_ERROR;
+        };
         // SAFETY: the application guarantees every bound target is writable
         // for the size its C type selects.
-        if let Err(return_code) = unsafe { fetch_static_remote(stmt, dbc, stmt_id, &mut state) } {
+        let fetched = unsafe { fetch_static_remote(stmt, result_set, dbc, stmt_id, &mut state) };
+        if let Err(return_code) = fetched {
             return return_code;
         }
     }
 
     if state.scratch.outcomes.is_empty() {
-        let mut result_set = stmt.lock_result();
-        if let Some(result_set) = result_set.as_mut() {
+        if let Some(result_set) = cursor.as_mut() {
             result_set.cursor.set_position(RowsetPosition::AfterEnd);
             result_set.cursor.clear_current();
         }
@@ -4206,8 +4214,7 @@ unsafe fn fetch_static(
 
     // The current row becomes the first row of the new rowset.
     if let Some(first) = state.first_row {
-        let mut result_set = stmt.lock_result();
-        let Some(result_set) = result_set.as_mut() else {
+        let Some(result_set) = cursor.as_mut() else {
             stmt.diags().set(
                 SqlState::FunctionSequenceError,
                 0,
@@ -4248,21 +4255,6 @@ struct StaticFetch<'a> {
     first_row: Option<Row>,
 }
 
-/// Record `SQL_NO_DATA` for a static fetch that resolved before the first row
-/// or past the last, positioning the cursor accordingly.
-fn fetch_static_no_data(
-    stmt: &handles::Statement,
-    plan: &FetchPlan,
-    position: RowsetPosition,
-) -> SQLRETURN {
-    let mut result_set = stmt.lock_result();
-    if let Some(result_set) = result_set.as_mut() {
-        result_set.cursor.set_position(position);
-        result_set.cursor.clear_current();
-    }
-    fetch_no_data(stmt, plan)
-}
-
 /// Serve a host-local static rowset from the buffered page.
 ///
 /// # Safety
@@ -4271,17 +4263,9 @@ fn fetch_static_no_data(
 /// C type selects.
 unsafe fn fetch_static_host_local(
     stmt: &handles::Statement,
+    result_set: &mut ResultSet,
     state: &mut StaticFetch<'_>,
 ) -> Result<(), SQLRETURN> {
-    let mut result_set = stmt.lock_result();
-    let Some(result_set) = result_set.as_mut() else {
-        stmt.diags().set(
-            SqlState::FunctionSequenceError,
-            0,
-            "Function sequence error: the statement has no open cursor",
-        );
-        return Err(SQL_ERROR);
-    };
     while state.scratch.outcomes.len() < state.plan.rowset_size {
         match result_set.cursor.next_rowset(
             CursorType::Static,
@@ -4332,6 +4316,7 @@ unsafe fn fetch_static_host_local(
 /// C type selects.
 unsafe fn fetch_static_remote(
     stmt: &handles::Statement,
+    result_set: &mut ResultSet,
     dbc: &handles::Connection,
     stmt_id: usize,
     state: &mut StaticFetch<'_>,
@@ -4348,23 +4333,12 @@ unsafe fn fetch_static_remote(
     // pages of the rowset use the absolute start row.
     let mut first_request = true;
     loop {
-        let next = {
-            let result_set = stmt.lock_result();
-            let Some(result_set) = result_set.as_ref() else {
-                stmt.diags().set(
-                    SqlState::FunctionSequenceError,
-                    0,
-                    "Function sequence error: the statement has no open cursor",
-                );
-                return Err(SQL_ERROR);
-            };
-            result_set.cursor.needs_page(
-                CursorType::Static,
-                state.start,
-                state.scratch.outcomes.len(),
-                state.plan.rowset_size,
-            )
-        };
+        let next = result_set.cursor.needs_page(
+            CursorType::Static,
+            state.start,
+            state.scratch.outcomes.len(),
+            state.plan.rowset_size,
+        );
         let Some(next) = next else {
             break;
         };
@@ -4384,15 +4358,6 @@ unsafe fn fetch_static_remote(
         )?;
         first_request = false;
 
-        let mut result_set = stmt.lock_result();
-        let Some(result_set) = result_set.as_mut() else {
-            stmt.diags().set(
-                SqlState::FunctionSequenceError,
-                0,
-                "Function sequence error: the statement has no open cursor",
-            );
-            return Err(SQL_ERROR);
-        };
         if result_set.catalog {
             map_catalog_page(&env, &result_set.result.columns, &mut page);
         }
@@ -4480,8 +4445,8 @@ pub unsafe extern "system" fn SQLGetData(
             return return_code;
         }
 
-        let mut result_set = stmt.lock_result();
-        let Some(result_set) = result_set.as_mut() else {
+        let mut cursor = CursorGuard::take(&stmt);
+        let Some(result_set) = cursor.as_mut() else {
             // A successful non-query execute leaves the statement in the
             // executed state without a result set: 24000. A never-executed or
             // prepared-not-executed statement is HY010.
@@ -5188,7 +5153,7 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
         CursorType::ForwardOnly
     };
     let columns = catalog.result.columns.clone();
-    match ResultSet::with_cursor(
+    match ResultSet::from_page(
         catalog.result,
         catalog.page,
         stmt.attributes().max_rows(),
@@ -5206,7 +5171,7 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
                 .substitute_for_open_cursor_with_capability(
                     cursor_type == CursorType::Static && stmt.supports_set_pos(),
                 );
-            *stmt.lock_result() = Some(result_set);
+            stmt.install_cursor(result_set);
             stmt.mark_executed(row_count);
             SQL_SUCCESS
         }
@@ -6745,7 +6710,7 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
             return return_code;
         }
 
-        if stmt.lock_result().is_none() {
+        if !stmt.has_open_cursor() {
             stmt.diags().set(
                 SqlState::InvalidCursorState,
                 0,
@@ -6786,7 +6751,7 @@ pub unsafe extern "system" fn SQLFreeStmt(
                 // cursor (`HY010`). A prepared statement keeps its query and
                 // returns to the prepared IRD. With no cursor open the option
                 // has no effect and sends nothing.
-                if stmt.lock_result().is_none() {
+                if !stmt.has_open_cursor() {
                     return SQL_SUCCESS;
                 }
                 let Some(env) = handles::get_env(dbc.env()) else {
@@ -7024,7 +6989,7 @@ unsafe fn set_stmt_attr(
             | SQL_ATTR_SIMULATE_CURSOR
             | SQL_ATTR_USE_BOOKMARKS
     ) {
-        if stmt.lock_result().is_some() {
+        if stmt.has_open_cursor() {
             stmt.diags().set(
                 SqlState::InvalidCursorState,
                 0,
@@ -7110,8 +7075,8 @@ unsafe fn set_stmt_attr(
     // `SQL_ATTR_MAX_ROWS` and `SQL_ATTR_KEYSET_SIZE` record the request but
     // keep the effective value the open cursor was installed with (ADR 0012
     // decision 2).
-    let cursor_open = matches!(attribute, SQL_ATTR_MAX_ROWS | SQL_ATTR_KEYSET_SIZE)
-        && stmt.lock_result().is_some();
+    let cursor_open =
+        matches!(attribute, SQL_ATTR_MAX_ROWS | SQL_ATTR_KEYSET_SIZE) && stmt.has_open_cursor();
     let static_supported =
         handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().supports_static_cursor);
     let bookmarks_supported =
@@ -7556,7 +7521,7 @@ fn get_desc_bookmark_mode(
             }
             // The metadata is known after prepare/execute, but the record
             // itself exists only while the cursor is open.
-            if stmt.lock_result().is_none() {
+            if !stmt.has_open_cursor() {
                 return Err(SQL_NO_DATA);
             }
             Ok(bookmark_mode)
@@ -7828,7 +7793,7 @@ unsafe fn get_desc_rec<E: OdbcText>(
                     );
                     return SQL_NO_DATA;
                 }
-                if stmt.lock_result().is_none() {
+                if !stmt.has_open_cursor() {
                     return SQL_NO_DATA;
                 }
             }
@@ -8588,7 +8553,7 @@ mod tests {
         assert_eq!(return_code, SQL_ERROR);
         assert_eq!(statement.diags().records()[0].state_str(), "HYC00");
         // The gate precedes execution state, so no result was installed.
-        assert!(statement.lock_result().is_none());
+        assert!(!statement.has_open_cursor());
 
         // A size of 0 or 1 keeps the single-row path.
         statement.effective_apd().set_array_size(0);
@@ -8676,9 +8641,10 @@ mod tests {
             SQL_SUCCESS
         );
         {
-            let mut result = stmt.lock_result();
+            let mut result = stmt.take_cursor();
             let result_set = result.as_mut().expect("result set");
             result_set.cursor.set_position(RowsetPosition::At(1));
+            stmt.restore_cursor(result);
         }
         let mut status = [SQL_ROW_SUCCESS; 1];
         attributes::set_row_status_ptr(stmt.ird(), status.as_mut_ptr() as usize);
@@ -9059,7 +9025,7 @@ mod tests {
 
         assert_eq!(return_code, SQL_ERROR);
         assert_eq!(first_sql_state(stmt), "HY000");
-        assert!(statement.lock_result().is_none(), "no result set");
+        assert!(!statement.has_open_cursor(), "no result set");
         assert_eq!(statement.ird().record_count(), 0, "no IRD record");
 
         free_connected_statement(env, dbc, stmt);
@@ -9331,7 +9297,7 @@ mod tests {
             "the rejected result must not reach the IRD"
         );
         assert!(
-            stmt.lock_result().is_none(),
+            !stmt.has_open_cursor(),
             "a rejected page installs no cursor"
         );
         assert_eq!(
@@ -9448,9 +9414,10 @@ mod tests {
             SQL_SUCCESS
         );
         {
-            let mut guard = statement.lock_result();
+            let mut guard = statement.take_cursor();
             let result_set = guard.as_mut().expect("result set");
             let _ = result_set.cursor.advance();
+            statement.restore_cursor(guard);
         }
 
         // SAFETY: the statement token is live; the output buffers are valid.

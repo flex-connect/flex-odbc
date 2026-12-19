@@ -1,17 +1,19 @@
 //! Statement handle.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use flex_odbc_proto::{Column, Page, Result as ResultMeta};
+use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
 
 use super::connection::Connection;
 use super::ids::{DbcId, DescId, StmtId};
 use super::lock;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind, ParameterBinding};
 use crate::odbc::diag::{DiagSink, SqlState};
-use crate::odbc::result_set::{CursorType, FetchScratch, ResultSet};
+use crate::odbc::result_set::{
+    BookmarkMode, CursorType, FetchMode, FetchScratch, ResultSet, RowsetPosition,
+};
 use crate::odbc::{
     SQL_ATTR_APP_PARAM_DESC, SQL_ATTR_APP_ROW_DESC, SQL_ATTR_IMP_PARAM_DESC, SQL_ATTR_IMP_ROW_DESC,
     SQL_ERROR, SQL_SUCCESS, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT,
@@ -363,36 +365,121 @@ impl DataAtExecutionState {
     }
 }
 
-pub struct Statement {
-    connection: DbcId,
-    /// The most recent result set. `None` means nothing has been executed or
-    /// the statement has no result set.
-    result: Mutex<Option<ResultSet>>,
-    /// The most recent execute completed successfully. A successful non-query
-    /// execute sets this even though it installs no result set, which
-    /// distinguishes it from a never-executed or closed statement.
-    executed: AtomicBool,
-    /// The row count cached by that execute. It is fixed when the result is
-    /// installed, so later fetches do not change it.
-    row_count: AtomicIsize,
-    /// `SQLMoreResults` positioned on a row-count-only searched DML that
-    /// affected no rows. `SQLRowCount` then returns `SQL_NO_DATA`, as the
-    /// reference requires for that state.
-    zero_row_searched_dml: AtomicBool,
+/// Where an executed statement's result came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ExecutedOrigin {
+    /// A direct `SQLExecDirect`; the original text is retained while the
+    /// cursor is live so `SQLDescribeParam` can parse its markers.
+    Direct { query: String },
+    /// A prepared `SQLExecute`; the prepared query and columns are retained
+    /// so closing the cursor restores the prepared state.
+    Prepared { query: String, columns: Vec<Column> },
+    /// A catalog call (`SQLTables`, `SQLGetTypeInfo`, ...).
+    Catalog,
+}
+
+/// The row count cached by an execute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowCount {
+    /// A known count, including the driver-defined unknown value.
+    Known(SQLLEN),
+    /// `SQLMoreResults` positioned on a zero-row searched DML; `SQLRowCount`
+    /// reports `SQL_NO_DATA`.
+    ZeroRowSearchedDml,
+}
+
+impl RowCount {
+    fn value(self) -> SQLLEN {
+        match self {
+            RowCount::Known(count) => count,
+            RowCount::ZeroRowSearchedDml => 0,
+        }
+    }
+}
+
+/// The statement lifecycle state (ODBC Appendix B S1-S10).
+enum StmtState {
+    /// Allocated, not prepared or executed.
+    Allocated,
     /// A successful prepare installed the query and its IRD; no cursor or row
     /// count exists until an execute runs it.
-    prepared: AtomicBool,
-    /// The SQL text installed by the last successful prepare. The sidecar
-    /// stores the query that `SQLExecute` re-runs; the host keeps the text as
-    /// part of the statement's prepared state.
-    prepared_query: Mutex<Option<String>>,
-    /// The original text of the last successful direct execute, retained while
-    /// its cursor is live so `SQLDescribeParam` can parse its markers. A
-    /// directly executed statement stays unprepared for `SQLExecute`.
-    direct_executed_query: Mutex<Option<String>>,
-    /// The column metadata the prepare reply installed. Closing an executed
-    /// prepared statement's cursor restores the IRD from these columns.
-    prepared_columns: Mutex<Vec<Column>>,
+    Prepared { query: String, columns: Vec<Column> },
+    /// A successful execute installed the row count and, for a result set,
+    /// the cursor.
+    Executed {
+        origin: ExecutedOrigin,
+        row_count: RowCount,
+        cursor: Option<ResultSet>,
+    },
+    /// A data-at-execution session is active; `prior` is the state to restore
+    /// when the session ends without executing.
+    NeedData {
+        prior: Box<StmtState>,
+        dae: DataAtExecutionState,
+    },
+}
+
+impl StmtState {
+    /// The state beneath any active data-at-execution session.
+    fn effective(&self) -> &StmtState {
+        match self {
+            StmtState::NeedData { prior, .. } => prior.effective(),
+            other => other,
+        }
+    }
+
+    /// The mutable state beneath any active data-at-execution session.
+    fn effective_mut(&mut self) -> &mut StmtState {
+        match self {
+            StmtState::NeedData { prior, .. } => prior.effective_mut(),
+            other => other,
+        }
+    }
+}
+
+/// Apply `f` to the state beneath any active data-at-execution session,
+/// preserving the session wrapper.
+fn update_effective(state: &mut StmtState, f: impl FnOnce(StmtState) -> StmtState) {
+    let current = std::mem::replace(state, StmtState::Allocated);
+    *state = match current {
+        StmtState::NeedData { prior, dae } => {
+            let mut inner = *prior;
+            update_effective(&mut inner, f);
+            StmtState::NeedData {
+                prior: Box::new(inner),
+                dae,
+            }
+        }
+        other => f(other),
+    };
+}
+
+/// Reset the execution fields of `state`, keeping any prepared query.
+fn reset_state(state: StmtState) -> StmtState {
+    match state {
+        StmtState::NeedData { prior, .. } => reset_state(*prior),
+        StmtState::Executed {
+            origin: ExecutedOrigin::Prepared { query, columns },
+            ..
+        } => StmtState::Prepared { query, columns },
+        StmtState::Executed { .. } => StmtState::Allocated,
+        other @ StmtState::Prepared { .. } => other,
+        StmtState::Allocated => StmtState::Allocated,
+    }
+}
+
+/// What one `SQLParamData` call must do after advancing the session.
+pub enum ParamDataOutcome {
+    /// Return this parameter's token and wait for its `SQLPutData` chunks.
+    NeedData(usize),
+    /// Every value is supplied; the caller runs the execution with this state.
+    Execute(DataAtExecutionState),
+}
+
+pub struct Statement {
+    connection: DbcId,
+    /// The statement lifecycle state (ODBC Appendix B S1-S10).
+    state: Mutex<StmtState>,
     /// Application row descriptor.
     ard: Arc<Descriptor>,
     /// Application parameter descriptor.
@@ -422,9 +509,6 @@ pub struct Statement {
     /// lifetime, so a later call returns the same name, and freeing the
     /// statement drops it.
     generated_cursor_name: String,
-    /// The data-at-execution session between a `SQL_NEED_DATA` execute and the
-    /// final `SQLParamData`. No request is sent while it exists.
-    data_at_execution: Mutex<Option<DataAtExecutionState>>,
     /// The per-fetch outcome and row-status buffers, reused across calls. A
     /// fetch takes them out for its duration and returns them, so the lock is
     /// never held across I/O.
@@ -436,14 +520,7 @@ impl Statement {
     pub(super) fn new(handle: StmtId, connection: DbcId) -> Self {
         Self {
             connection,
-            result: Mutex::new(None),
-            executed: AtomicBool::new(false),
-            row_count: AtomicIsize::new(UNKNOWN_ROW_COUNT),
-            zero_row_searched_dml: AtomicBool::new(false),
-            prepared: AtomicBool::new(false),
-            prepared_query: Mutex::new(None),
-            direct_executed_query: Mutex::new(None),
-            prepared_columns: Mutex::new(Vec::new()),
+            state: Mutex::new(StmtState::Allocated),
             ard: Arc::new(Descriptor::implicit(DescriptorKind::Ard, handle)),
             apd: Arc::new(Descriptor::implicit(DescriptorKind::Apd, handle)),
             ird: Arc::new(Descriptor::implicit(DescriptorKind::Ird, handle)),
@@ -454,7 +531,6 @@ impl Statement {
             attributes: crate::odbc::attributes::StatementAttributes::new(),
             cursor_name: Mutex::new(None),
             generated_cursor_name: generated_cursor_name(handle.get()),
-            data_at_execution: Mutex::new(None),
             fetch_scratch: Mutex::new(FetchScratch::default()),
             diags: DiagSink::new(),
         }
@@ -495,14 +571,15 @@ impl Statement {
         &self.diags
     }
 
-    /// Lock the statement's result slot.
-    pub fn lock_result(&self) -> MutexGuard<'_, Option<ResultSet>> {
-        lock(&self.result)
-    }
-
     /// Whether a cursor is open on the statement.
     pub fn has_open_cursor(&self) -> bool {
-        lock(&self.result).is_some()
+        matches!(
+            lock(&self.state).effective(),
+            StmtState::Executed {
+                cursor: Some(_),
+                ..
+            }
+        )
     }
 
     /// Return `SQL_ERROR`/`24000` when a cursor is open, otherwise
@@ -516,9 +593,71 @@ impl Statement {
         }
     }
 
-    /// Run `body` against the statement's result slot while holding its lock.
-    pub fn with_cursor<T>(&self, body: impl FnOnce(&mut Option<ResultSet>) -> T) -> T {
-        body(&mut lock(&self.result))
+    /// Take the open cursor out of the statement so the caller can do I/O
+    /// without holding the state lock. The caller returns it with
+    /// [`Self::restore_cursor`].
+    pub fn take_cursor(&self) -> Option<ResultSet> {
+        let mut state = lock(&self.state);
+        match state.effective_mut() {
+            StmtState::Executed { cursor, .. } => cursor.take(),
+            _ => None,
+        }
+    }
+
+    /// Return a cursor taken by [`Self::take_cursor`].
+    pub fn restore_cursor(&self, cursor: Option<ResultSet>) {
+        let mut state = lock(&self.state);
+        update_effective(&mut state, |current| match current {
+            StmtState::Executed {
+                origin, row_count, ..
+            } => StmtState::Executed {
+                origin,
+                row_count,
+                cursor,
+            },
+            StmtState::Prepared { query, columns } => match cursor {
+                Some(cursor) => StmtState::Executed {
+                    origin: ExecutedOrigin::Prepared { query, columns },
+                    row_count: RowCount::Known(UNKNOWN_ROW_COUNT),
+                    cursor: Some(cursor),
+                },
+                None => StmtState::Prepared { query, columns },
+            },
+            StmtState::Allocated => match cursor {
+                Some(cursor) => StmtState::Executed {
+                    origin: ExecutedOrigin::Catalog,
+                    row_count: RowCount::Known(UNKNOWN_ROW_COUNT),
+                    cursor: Some(cursor),
+                },
+                None => StmtState::Allocated,
+            },
+            StmtState::NeedData { .. } => unreachable!("effective state is never NeedData"),
+        });
+    }
+
+    /// Install a cursor on the statement, replacing any current cursor.
+    pub fn install_cursor(&self, cursor: ResultSet) {
+        let mut state = lock(&self.state);
+        update_effective(&mut state, |current| match current {
+            StmtState::Executed {
+                origin, row_count, ..
+            } => StmtState::Executed {
+                origin,
+                row_count,
+                cursor: Some(cursor),
+            },
+            StmtState::Prepared { query, columns } => StmtState::Executed {
+                origin: ExecutedOrigin::Prepared { query, columns },
+                row_count: RowCount::Known(UNKNOWN_ROW_COUNT),
+                cursor: Some(cursor),
+            },
+            StmtState::Allocated => StmtState::Executed {
+                origin: ExecutedOrigin::Catalog,
+                row_count: RowCount::Known(UNKNOWN_ROW_COUNT),
+                cursor: Some(cursor),
+            },
+            StmtState::NeedData { .. } => unreachable!("effective state is never NeedData"),
+        });
     }
 
     /// Record the registry tokens for the four implicit descriptors. The
@@ -667,95 +806,200 @@ impl Statement {
     /// Mark the statement unexecuted before a new execution starts or when the
     /// cursor is closed, discarding the cached row count.
     pub fn reset_execution(&self) {
-        self.row_count.store(UNKNOWN_ROW_COUNT, Ordering::Release);
-        self.zero_row_searched_dml.store(false, Ordering::Release);
-        self.executed.store(false, Ordering::Release);
-        *lock(&self.direct_executed_query) = None;
-        self.clear_data_at_execution();
+        let mut state = lock(&self.state);
+        *state = reset_state(std::mem::replace(&mut *state, StmtState::Allocated));
     }
 
     /// Enter the data-at-execution state returned by `SQL_NEED_DATA`.
     pub fn begin_data_at_execution(&self, state: DataAtExecutionState) {
-        *lock(&self.data_at_execution) = Some(state);
+        let mut current = lock(&self.state);
+        let prior = match std::mem::replace(&mut *current, StmtState::Allocated) {
+            StmtState::NeedData { prior, .. } => prior,
+            other => Box::new(other),
+        };
+        *current = StmtState::NeedData { prior, dae: state };
     }
 
-    /// Run `body` against the data-at-execution slot, holding its lock only for
-    /// the in-memory update. The caller must not do I/O inside `body`.
+    /// Run `body` against the active data-at-execution session, holding the
+    /// state lock only for the in-memory update. The caller must not do I/O
+    /// inside `body`.
     pub fn with_data_at_execution<T>(
         &self,
-        body: impl FnOnce(&mut Option<DataAtExecutionState>) -> T,
-    ) -> T {
-        body(&mut lock(&self.data_at_execution))
+        body: impl FnOnce(&mut DataAtExecutionState) -> T,
+    ) -> Option<T> {
+        let mut state = lock(&self.state);
+        match &mut *state {
+            StmtState::NeedData { dae, .. } => Some(body(dae)),
+            _ => None,
+        }
+    }
+
+    /// Advance the active data-at-execution session. On the final step the
+    /// session is removed and the prior state restored, returning the state to
+    /// run.
+    pub fn advance_data_at_execution(&self) -> Option<ParamDataOutcome> {
+        let mut state = lock(&self.state);
+        let current = std::mem::replace(&mut *state, StmtState::Allocated);
+        match current {
+            StmtState::NeedData { prior, mut dae } => match dae.advance() {
+                ParamDataStep::NeedData(token) => {
+                    *state = StmtState::NeedData { prior, dae };
+                    Some(ParamDataOutcome::NeedData(token))
+                }
+                ParamDataStep::Execute => {
+                    *state = *prior;
+                    Some(ParamDataOutcome::Execute(dae))
+                }
+            },
+            other => {
+                *state = other;
+                None
+            }
+        }
     }
 
     /// Whether a data-at-execution session is active.
     pub fn has_data_at_execution(&self) -> bool {
-        lock(&self.data_at_execution).is_some()
+        matches!(*lock(&self.state), StmtState::NeedData { .. })
     }
 
-    /// End the data-at-execution state.
+    /// End the data-at-execution state, restoring the state it wrapped.
     pub fn clear_data_at_execution(&self) {
-        *lock(&self.data_at_execution) = None;
+        let mut state = lock(&self.state);
+        let current = std::mem::replace(&mut *state, StmtState::Allocated);
+        *state = match current {
+            StmtState::NeedData { prior, .. } => *prior,
+            other => other,
+        };
     }
 
     /// Record a successful execute and the row count it cached, with or
     /// without a result set.
     pub fn mark_executed(&self, row_count: SQLLEN) {
-        self.row_count.store(row_count, Ordering::Release);
-        self.zero_row_searched_dml.store(false, Ordering::Release);
-        self.executed.store(true, Ordering::Release);
+        let mut state = lock(&self.state);
+        update_effective(&mut state, |current| match current {
+            StmtState::Executed { origin, cursor, .. } => StmtState::Executed {
+                origin,
+                row_count: RowCount::Known(row_count),
+                cursor,
+            },
+            StmtState::Prepared { query, columns } => StmtState::Executed {
+                origin: ExecutedOrigin::Prepared { query, columns },
+                row_count: RowCount::Known(row_count),
+                cursor: None,
+            },
+            StmtState::Allocated => StmtState::Executed {
+                origin: ExecutedOrigin::Catalog,
+                row_count: RowCount::Known(row_count),
+                cursor: None,
+            },
+            StmtState::NeedData { .. } => unreachable!("effective state is never NeedData"),
+        });
     }
 
     /// Record the row count a successful `SQLMoreResults` positioned on for a
     /// row-count-only result. A zero-row searched DML sets the state
     /// `SQLRowCount` reports as `SQL_NO_DATA`.
     pub fn mark_more_results_count(&self, row_count: SQLLEN) {
-        self.mark_executed(row_count);
-        self.zero_row_searched_dml
-            .store(row_count == 0, Ordering::Release);
+        let count = if row_count == 0 {
+            RowCount::ZeroRowSearchedDml
+        } else {
+            RowCount::Known(row_count)
+        };
+        let mut state = lock(&self.state);
+        update_effective(&mut state, |current| match current {
+            StmtState::Executed { origin, cursor, .. } => StmtState::Executed {
+                origin,
+                row_count: count,
+                cursor,
+            },
+            StmtState::Prepared { query, columns } => StmtState::Executed {
+                origin: ExecutedOrigin::Prepared { query, columns },
+                row_count: count,
+                cursor: None,
+            },
+            StmtState::Allocated => StmtState::Executed {
+                origin: ExecutedOrigin::Catalog,
+                row_count: count,
+                cursor: None,
+            },
+            StmtState::NeedData { .. } => unreachable!("effective state is never NeedData"),
+        });
     }
 
     /// Whether `SQLMoreResults` positioned on a zero-row searched DML, so
     /// `SQLRowCount` answers `SQL_NO_DATA`.
     pub fn row_count_no_data(&self) -> bool {
-        self.zero_row_searched_dml.load(Ordering::Acquire)
+        matches!(
+            lock(&self.state).effective(),
+            StmtState::Executed {
+                row_count: RowCount::ZeroRowSearchedDml,
+                ..
+            }
+        )
     }
 
     /// Whether a successful execute has run since the last reset, with or
     /// without a result set.
     pub fn is_executed(&self) -> bool {
-        self.executed.load(Ordering::Acquire)
+        matches!(lock(&self.state).effective(), StmtState::Executed { .. })
     }
 
     /// Retain the original text of a successful direct execute so its
     /// parameter markers stay describable while the cursor is live.
     pub fn mark_direct_executed(&self, query: String) {
-        *lock(&self.direct_executed_query) = Some(query);
+        let mut state = lock(&self.state);
+        update_effective(&mut state, |current| match current {
+            StmtState::Executed {
+                row_count, cursor, ..
+            } => StmtState::Executed {
+                origin: ExecutedOrigin::Direct { query },
+                row_count,
+                cursor,
+            },
+            other => other,
+        });
     }
 
     /// Whether `SQLDescribeParam` may run: a successful prepare installed a
     /// query, or a successful direct execute retained its text while the
     /// cursor is live.
     pub fn can_describe(&self) -> bool {
-        self.is_prepared() || lock(&self.direct_executed_query).is_some()
+        matches!(
+            lock(&self.state).effective(),
+            StmtState::Prepared { .. }
+                | StmtState::Executed {
+                    origin: ExecutedOrigin::Direct { .. } | ExecutedOrigin::Prepared { .. },
+                    ..
+                }
+        )
     }
 
     /// The 1-based number of the row the cursor is positioned on, or `None`
     /// when no cursor is open or the cursor is before the first row or past the
     /// end of the result set.
     pub fn row_number(&self) -> Option<usize> {
-        let result = lock(&self.result);
-        let cursor = &result.as_ref()?.cursor;
-        cursor.current_row().map(|_| cursor.row_number())
+        let state = lock(&self.state);
+        let StmtState::Executed {
+            cursor: Some(result_set),
+            ..
+        } = state.effective()
+        else {
+            return None;
+        };
+        result_set
+            .cursor
+            .current_row()
+            .map(|_| result_set.cursor.row_number())
     }
 
     /// The row count cached by the last successful execute, or `None` when the
     /// statement has not completed one. A prepare installs no count.
     pub fn row_count(&self) -> Option<SQLLEN> {
-        if !self.executed.load(Ordering::Acquire) {
-            return None;
+        match lock(&self.state).effective() {
+            StmtState::Executed { row_count, .. } => Some(row_count.value()),
+            _ => None,
         }
-        Some(self.row_count.load(Ordering::Acquire))
     }
 
     /// The `SQL_DIAG_CURSOR_ROW_COUNT` header field: an open static cursor's
@@ -763,9 +1007,12 @@ impl Statement {
     /// `SQL_ATTR_MAX_ROWS`), or the driver-defined unknown value for a
     /// forward-only cursor, a statement before execute, and a closed cursor.
     pub fn cursor_row_count(&self) -> SQLLEN {
-        let result = lock(&self.result);
-        match result.as_ref() {
-            Some(result_set) if result_set.cursor_type == CursorType::Static => {
+        let state = lock(&self.state);
+        match state.effective() {
+            StmtState::Executed {
+                cursor: Some(result_set),
+                ..
+            } if result_set.cursor_type == CursorType::Static => {
                 SQLLEN::try_from(result_set.cursor.last_result_row()).unwrap_or(SQLLEN::MAX)
             }
             _ => UNKNOWN_ROW_COUNT,
@@ -776,17 +1023,25 @@ impl Statement {
     /// reply installed. Preparing replaces the statement, so any prior
     /// execution state is cleared.
     pub fn mark_prepared(&self, query: String, columns: Vec<Column>) {
-        *lock(&self.prepared_query) = Some(query);
-        *lock(&self.prepared_columns) = columns;
-        self.prepared.store(true, Ordering::Release);
-        self.reset_execution();
+        *lock(&self.state) = StmtState::Prepared { query, columns };
     }
 
     /// Discard the prepared query, returning the statement to the idle state.
     pub fn clear_prepared(&self) {
-        *lock(&self.prepared_query) = None;
-        *lock(&self.prepared_columns) = Vec::new();
-        self.prepared.store(false, Ordering::Release);
+        let mut state = lock(&self.state);
+        update_effective(&mut state, |current| match current {
+            StmtState::Prepared { .. } => StmtState::Allocated,
+            StmtState::Executed {
+                origin: ExecutedOrigin::Prepared { .. },
+                row_count,
+                cursor,
+            } => StmtState::Executed {
+                origin: ExecutedOrigin::Catalog,
+                row_count,
+                cursor,
+            },
+            other => other,
+        });
     }
 
     /// Whether the connected sidecar advertised positioned update/delete/
@@ -807,8 +1062,11 @@ impl Statement {
         // A `01S02` cursor substitute is valid only until the cursor closes;
         // restore the application's requested value (ADR 0010 decision 2).
         self.attributes.restore_requested();
-        if self.is_prepared() {
-            let columns = lock(&self.prepared_columns);
+        let columns = match &*lock(&self.state) {
+            StmtState::Prepared { columns, .. } => Some(columns.clone()),
+            _ => None,
+        };
+        if let Some(columns) = columns {
             // The prepare reply's columns were validated when they were
             // installed, so they restore unchanged.
             let installed = self.ird.materialize(&columns);
@@ -829,7 +1087,6 @@ impl Statement {
     pub fn begin_exec_direct(&self, static_supported: bool) {
         self.reset_execution();
         self.clear_prepared();
-        *lock(&self.result) = None;
         self.ird.clear_records();
         self.attributes.restore_requested();
         self.attributes
@@ -843,7 +1100,6 @@ impl Statement {
     pub fn begin_catalog_call(&self) {
         self.reset_execution();
         self.clear_prepared();
-        *lock(&self.result) = None;
         self.ird.clear_records();
     }
 
@@ -876,7 +1132,7 @@ impl Statement {
             CursorType::ForwardOnly
         };
         let columns = result.columns.clone();
-        match ResultSet::with_cursor(result, page, self.attributes.max_rows(), cursor_type) {
+        match ResultSet::from_page(result, page, self.attributes.max_rows(), cursor_type) {
             Ok(result_set) => {
                 if !self.ird.materialize(&columns) {
                     self.diags.set(
@@ -892,8 +1148,12 @@ impl Statement {
                 let mut result_set = result_set;
                 result_set.bookmark_mode = self.attributes.bookmark_mode();
                 result_set.catalog = true;
-                *lock(&self.result) = Some(result_set);
-                self.mark_executed(row_count);
+                let mut state = lock(&self.state);
+                update_effective(&mut state, |_| StmtState::Executed {
+                    origin: ExecutedOrigin::Catalog,
+                    row_count: RowCount::Known(row_count),
+                    cursor: Some(result_set),
+                });
                 SQL_SUCCESS
             }
             Err(error) => {
@@ -911,12 +1171,26 @@ impl Statement {
     /// replaced. Executing a prepared statement keeps this true so it can be
     /// re-executed after its cursor is closed.
     pub fn is_prepared(&self) -> bool {
-        self.prepared.load(Ordering::Acquire)
+        matches!(
+            lock(&self.state).effective(),
+            StmtState::Prepared { .. }
+                | StmtState::Executed {
+                    origin: ExecutedOrigin::Prepared { .. },
+                    ..
+                }
+        )
     }
 
     /// The SQL text installed by the last successful prepare.
     pub fn prepared_query(&self) -> Option<String> {
-        lock(&self.prepared_query).clone()
+        match lock(&self.state).effective() {
+            StmtState::Prepared { query, .. } => Some(query.clone()),
+            StmtState::Executed {
+                origin: ExecutedOrigin::Prepared { query, .. },
+                ..
+            } => Some(query.clone()),
+            _ => None,
+        }
     }
 
     /// The cursor name set by `SQLSetCursorName`, or `None` when the statement
@@ -1039,12 +1313,114 @@ impl Statement {
     /// The number of columns in the implementation row descriptor, or `None`
     /// when the statement is neither prepared nor executed.
     pub fn num_result_cols(&self) -> Option<SQLSMALLINT> {
-        if !self.executed.load(Ordering::Acquire) && !self.prepared.load(Ordering::Acquire) {
+        if !self.is_executed() && !self.is_prepared() {
             return None;
         }
         // A descriptor cannot realistically exceed SQLSMALLINT, but the count
         // is not bounded by the wire, so clamp rather than wrap.
         Some(SQLSMALLINT::try_from(self.ird().records().len()).unwrap_or(SQLSMALLINT::MAX))
+    }
+
+    /// The columns of the open cursor's result set, or an empty vector when no
+    /// cursor is open.
+    pub fn result_columns(&self) -> Vec<Column> {
+        let state = lock(&self.state);
+        match state.effective() {
+            StmtState::Executed {
+                cursor: Some(result_set),
+                ..
+            } => result_set.result.columns.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The open cursor's type and positioned rowset.
+    pub fn cursor_shape(&self) -> Option<(CursorType, RowsetPosition)> {
+        let state = lock(&self.state);
+        match state.effective() {
+            StmtState::Executed {
+                cursor: Some(result_set),
+                ..
+            } => Some((result_set.cursor_type, result_set.cursor.position())),
+            _ => None,
+        }
+    }
+
+    /// Whether the open cursor contains the absolute row.
+    pub fn cursor_contains_row(&self, absolute: usize) -> bool {
+        let state = lock(&self.state);
+        match state.effective() {
+            StmtState::Executed {
+                cursor: Some(result_set),
+                ..
+            } => result_set.cursor.contains_row(absolute),
+            _ => false,
+        }
+    }
+
+    /// Make the absolute row the cursor's current row. `None` means no cursor
+    /// is open; `Some(false)` means the row is not buffered.
+    pub fn position_cursor_row(&self, absolute: usize) -> Option<bool> {
+        let mut state = lock(&self.state);
+        match state.effective_mut() {
+            StmtState::Executed {
+                cursor: Some(result_set),
+                ..
+            } => Some(result_set.cursor.take_positioned_row(absolute).is_some()),
+            _ => None,
+        }
+    }
+
+    /// Make `row` the open cursor's current row at `absolute`.
+    pub fn install_cursor_rowset_current(&self, row: Row, absolute: usize) {
+        let mut state = lock(&self.state);
+        if let StmtState::Executed {
+            cursor: Some(result_set),
+            ..
+        } = state.effective_mut()
+        {
+            result_set.cursor.install_rowset_current(row, absolute);
+        }
+    }
+
+    /// The open cursor's type, fetch mode, and bookmark mode.
+    pub fn cursor_summary(&self) -> Option<(CursorType, FetchMode, BookmarkMode)> {
+        let state = lock(&self.state);
+        match state.effective() {
+            StmtState::Executed {
+                cursor: Some(result_set),
+                ..
+            } => Some((
+                result_set.cursor_type,
+                result_set.fetch_mode,
+                result_set.bookmark_mode,
+            )),
+            _ => None,
+        }
+    }
+
+    /// Whether the open cursor contains the bookmark.
+    pub fn cursor_contains_bookmark(&self, bookmark: u64) -> bool {
+        let state = lock(&self.state);
+        match state.effective() {
+            StmtState::Executed {
+                cursor: Some(result_set),
+                ..
+            } => result_set.cursor.contains_bookmark(bookmark),
+            _ => false,
+        }
+    }
+
+    /// Record which fetch entrypoint family positioned the open cursor.
+    pub fn set_fetch_mode(&self, mode: FetchMode) {
+        let mut state = lock(&self.state);
+        if let StmtState::Executed {
+            cursor: Some(result_set),
+            ..
+        } = state.effective_mut()
+        {
+            result_set.fetch_mode = mode;
+        }
     }
 }
 
@@ -1157,19 +1533,19 @@ mod tests {
             first_row: 0,
             has_more: false,
         };
-        *statement.lock_result() = Some(
-            ResultSet::with_cursor(Default::default(), static_page(), 0, CursorType::Static)
+        statement.install_cursor(
+            ResultSet::from_page(Default::default(), static_page(), 0, CursorType::Static)
                 .expect("a static page"),
         );
         assert_eq!(statement.cursor_row_count(), 6);
 
-        *statement.lock_result() = Some(
-            ResultSet::with_cursor(Default::default(), static_page(), 3, CursorType::Static)
+        statement.install_cursor(
+            ResultSet::from_page(Default::default(), static_page(), 3, CursorType::Static)
                 .expect("a static page"),
         );
         assert_eq!(statement.cursor_row_count(), 3);
 
-        *statement.lock_result() = Some(ResultSet::new(Default::default(), static_page()));
+        statement.install_cursor(ResultSet::new(Default::default(), static_page()));
         assert_eq!(statement.cursor_row_count(), UNKNOWN_ROW_COUNT);
     }
 

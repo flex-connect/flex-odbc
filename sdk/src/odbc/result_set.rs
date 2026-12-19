@@ -836,7 +836,7 @@ impl ResultSet {
     /// Open a result set with the cursor type snapshotted from the statement's
     /// effective `SQL_ATTR_CURSOR_TYPE`. A static result set validates the
     /// execute reply's snapshot fields and records its row count.
-    pub fn with_cursor(
+    pub fn from_page(
         result: ResultMeta,
         page: Page,
         limit: usize,
@@ -3356,7 +3356,7 @@ mod tests {
     #[test]
     fn a_static_cursor_records_the_snapshot_and_pages_by_absolute_row() {
         let mut result_set =
-            ResultSet::with_cursor(result(), static_page(2, 1, 4, true), 0, CursorType::Static)
+            ResultSet::from_page(result(), static_page(2, 1, 4, true), 0, CursorType::Static)
                 .expect("a valid initial page");
         assert_eq!(result_set.cursor_type, CursorType::Static);
         assert_eq!(result_set.cursor.first_row, 1);
@@ -3384,7 +3384,7 @@ mod tests {
     #[test]
     fn a_static_cursor_clamps_its_row_count_to_the_limit() {
         let result_set =
-            ResultSet::with_cursor(result(), static_page(2, 1, 10, true), 4, CursorType::Static)
+            ResultSet::from_page(result(), static_page(2, 1, 10, true), 4, CursorType::Static)
                 .expect("a valid initial page");
         assert_eq!(result_set.cursor.last_result_row, 4);
     }
@@ -3393,7 +3393,7 @@ mod tests {
     fn a_sidecar_that_ignores_row_limit_is_trimmed_not_rejected() {
         // Ten rows with a reported row count of ten under a limit of four is
         // consistent; the host trims delivery and records the clamped count.
-        let mut result_set = ResultSet::with_cursor(
+        let mut result_set = ResultSet::from_page(
             result(),
             static_page(10, 1, 10, false),
             4,
@@ -3412,7 +3412,7 @@ mod tests {
     #[test]
     fn an_empty_static_fetch_page_echoes_the_requested_start() {
         let mut result_set =
-            ResultSet::with_cursor(result(), static_page(2, 1, 2, false), 0, CursorType::Static)
+            ResultSet::from_page(result(), static_page(2, 1, 2, false), 0, CursorType::Static)
                 .expect("a valid initial page");
         assert_eq!(result_set.cursor.advance(), CursorStep::Row);
         assert_eq!(result_set.cursor.advance(), CursorStep::Row);
@@ -3433,28 +3433,28 @@ mod tests {
     fn malformed_static_pages_are_rejected() {
         // A non-empty execute page must start at row 1.
         assert!(
-            ResultSet::with_cursor(result(), static_page(2, 0, 2, false), 0, CursorType::Static)
+            ResultSet::from_page(result(), static_page(2, 0, 2, false), 0, CursorType::Static)
                 .is_err()
         );
         // has_more cannot claim rows the snapshot does not have.
         assert!(
-            ResultSet::with_cursor(result(), static_page(2, 1, 2, true), 0, CursorType::Static)
+            ResultSet::from_page(result(), static_page(2, 1, 2, true), 0, CursorType::Static)
                 .is_err()
         );
         // A non-empty page cannot extend past the reported row count.
         assert!(
-            ResultSet::with_cursor(result(), static_page(3, 1, 2, false), 0, CursorType::Static)
+            ResultSet::from_page(result(), static_page(3, 1, 2, false), 0, CursorType::Static)
                 .is_err()
         );
         // An empty page must report has_more = false.
         assert!(
-            ResultSet::with_cursor(result(), static_page(0, 0, 0, true), 0, CursorType::Static)
+            ResultSet::from_page(result(), static_page(0, 0, 0, true), 0, CursorType::Static)
                 .is_err()
         );
 
         // An addressed page must echo the requested start.
         let mut result_set =
-            ResultSet::with_cursor(result(), static_page(1, 1, 3, true), 0, CursorType::Static)
+            ResultSet::from_page(result(), static_page(1, 1, 3, true), 0, CursorType::Static)
                 .expect("a valid initial page");
         assert!(
             result_set
@@ -3602,7 +3602,7 @@ mod tests {
         // A limit of 2 is honored by the snapshot row count, so scrolling back
         // to row 1 after delivering past it still returns rows.
         let mut result_set =
-            ResultSet::with_cursor(result(), static_page(2, 1, 3, true), 2, CursorType::Static)
+            ResultSet::from_page(result(), static_page(2, 1, 3, true), 2, CursorType::Static)
                 .expect("a valid initial page");
         assert_eq!(result_set.cursor.last_result_row, 2);
         result_set
@@ -3686,7 +3686,7 @@ mod tests {
             has_more: false,
         };
         let mut result_set =
-            ResultSet::with_cursor(result(), page, 0, CursorType::Static).expect("valid page");
+            ResultSet::from_page(result(), page, 0, CursorType::Static).expect("valid page");
         assert_eq!(result_set.cursor.advance(), CursorStep::Row);
         assert_eq!(
             result_set.cursor.current_row().map(|row| row.bookmark),
