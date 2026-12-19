@@ -109,11 +109,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: tester fixture revision; the coder does not edit the baseline.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-no-200-kb-longvarchar-query-case-for-the`
 
-### DEF-2026-12-16-openrouter-model-presets-for-the-review — OpenRouter model presets for the review… — open
-- Function: tooling
-- Needed: rerun one source review under the new presets and score accepted versus refuted…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-openrouter-model-presets-for-the-review`
-
 ### DEF-2026-12-16-the-nightly-ratio-gate-is-blind-to-a-mac — The nightly ratio gate is blind to a ma… — open
 - Function: ci
 - Needed: add a host-side calibration phase to the mock and sidecar workloads and…

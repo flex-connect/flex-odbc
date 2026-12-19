@@ -61,7 +61,7 @@ exists to make the model's work checkable.
 
 ## 3. Who does what
 
-The project defines twenty agents in `.claude/agents/`. Each has a narrow tool
+The project defines twenty-one agents in `.claude/agents/`. Each has a narrow tool
 surface and a written boundary. `task-architect` drives the whole task: it
 spawns the tester, coder, and reviewer, and is started again by the runner to
 recover a blocked task (where it may spawn `task-triage` or `task-coder`) or
@@ -83,6 +83,7 @@ not touching CODEOWNERS paths).
 | `task-tester` | Fetches the reference, writes the verbatim digest and spec, adds SQL Server baseline scenarios, captures, and writes the replay spec. | No |
 | `task-coder` | Implements the function and its tests against the frozen spec and baselines. | Yes |
 | `task-reviewer` | Reviews the diff for correctness, wire neutrality, test-first compliance, and reference conformance. Read-only, and fetches the reference independently. | No |
+| `second-family-reviewer` (architect-dispatched) | Cold-reads a risky diff from a different model family before reading the spec, the guide, or `task-reviewer`'s findings; reports adversarial findings with `file:line` and a one-line fix. Read-only; spawned only when the diff touches the risky-path list. | No |
 | `task-triage` (architect-dispatched) | Diagnoses a blocked task with the runner's task record, timeline, git state, and failed-CI excerpt. For a delivery-stage block it may fix a mechanical/tooling failure itself and commit it (the runner validates the commit, tree, paths, and runs the gate), or return `repair` with a diagnosis for the architect. It is a leaf: never for driver, mock, or sample code. | Yes, delivery-stage mechanical/tooling fixes only |
 | `task-coder` (delivery repair) | Replays the reviewed commits onto `origin/main` while preserving every reviewed subject. When the task also has a known deterministic failure and a bounded CI excerpt, it adds one fix commit on top of the replay; the runner validates and gates it, then force-pushes. | Yes, replay plus one known-failure fix |
 | `task-pr-watcher` (architect-dispatched) | Polls a submitted PR read-only — check states, mergeability, conflicts — and reports a strict JSON state to the architect. It never edits, pushes, or merges. | No |
@@ -100,8 +101,9 @@ Two conventions make the cast work:
   repository, not a long conversation. This is deliberate: a new context cannot
   be anchored on a previous task's assumption.
 - **No grand-subagents.** The task architect spawns only the tester, coder,
-  reviewer, triage, PR watcher, and (for an ADR task) the ADR grillers. Depth
-  stops there: `task-triage`, `task-pr-watcher`, and `adr-griller` are leaves.
+  reviewer, second-family reviewer (risky diffs only), triage, PR watcher, and
+  (for an ADR task) the ADR grillers. Depth stops there: `task-triage`,
+  `task-pr-watcher`, `adr-griller`, and `second-family-reviewer` are leaves.
   Fan-out beyond that is reserved for read-only review or genuinely
   independent functions on separate worktrees.
 
@@ -112,15 +114,16 @@ on the brief and the coverage than on sampling settings; the split below
 therefore changes reasoning effort and, where available, model family per role
 — not temperature or top-p.
 
-The operator creates three OpenRouter presets — `deepseek-quick`,
-`deepseek-standard`, and `deepseek-max` — and maps them to the harness model
-aliases in the user-scope `settings.json`:
+The operator creates four OpenRouter presets — `deepseek-quick`,
+`deepseek-standard`, `deepseek-max`, and `minimax-m4-review` — and maps them to
+the harness model aliases in the user-scope `settings.json`:
 
 | Alias | User setting | Preset | Roles |
 |---|---|---|---|
 | `haiku` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-quick` | the six `*-cartographer` agents, `task-pr-watcher`, `queue-planner` |
 | `sonnet` | `ANTHROPIC_DEFAULT_SONNET_MODEL` | `deepseek-standard` | `task-tester`, `task-coder`, `task-triage` |
 | `opus` | `ANTHROPIC_DEFAULT_OPUS_MODEL` | `deepseek-max` | `task-architect`, `task-reviewer`, `adr-griller`, the six `*-evaluator` agents, reconciliation |
+| `fable` | `ANTHROPIC_DEFAULT_FABLE_MODEL` | `minimax-m4-review` | `second-family-reviewer` (risky diffs only) |
 
 Each agent's `model:` frontmatter names the alias, not the preset id, so the
 mapping stays in the operator's user settings and the repository carries no
@@ -144,9 +147,88 @@ Rules:
   rerun one source review under the new preset and score accepted versus
   refuted findings against the adjudicated ledger.
 
-Status: the operator created the three presets and mapped the aliases; the
-agents are wired to them. The six-ledger benchmark is still pending
-(`docs/deferred/open.md`).
+Status: the operator created the three `deepseek-*` presets and the
+`minimax-m4-review` preset (model `minimax/minimax-m4`, reasoning medium),
+mapped them to the `haiku`, `sonnet`, `opus`, and `fable` aliases, and wired
+the agents to them. The six-ledger benchmark passed on 2026-12-19 under the
+`fable` alias (`11-second-family-reviewer`); the result is recorded in
+`docs/deferred/archive/2026-12.md` under
+`DEF-2026-12-16-openrouter-model-presets-for-the-review`, and the deferred
+entry is resolved. The `second-family-reviewer` is wired through the
+operator-applied draft `docs/agent-changes/second-family-reviewer.md` and is
+spawned only on risky diffs.
+
+### Risky-diff trigger
+
+The trigger is mechanical: the architect checks the diff's touched paths
+against the list; it is not the reviewer's judgment. A diff that touches none
+of the listed prefixes is non-risky and must not spawn
+`second-family-reviewer`.
+
+| Path prefix | Why |
+|---|---|
+| `sdk/src/odbc/ffi/` | FFI boundary and C ABI |
+| `sdk/src/odbc/handles/` | handle lifetime |
+| `sdk/src/odbc/auth.rs`, `sdk/src/odbc/connect.rs` | authentication and connection |
+| `sdk/src/odbc/diag.rs` | diagnostics |
+| `sdk/src/odbc/convert/`, `sdk/src/odbc/result_set.rs` | untrusted lengths and encodings |
+| `sdk/src/ipc/`, `sdk/src/sidecar.rs`, `sdk/src/transport.rs` | transport, TLS, tokens |
+| `sdk/src/config.rs`, `sdk/src/launcher.rs`, `sdk/src/setup_engine/` | configuration and registry parsing |
+| `sdk/src/platform.rs`, `sdk/src/platform/` | OS-specific host code |
+| `proto/`, `crates/` | wire protocol and server |
+| scripts/queue-, `scripts/gate.ps1`, scripts/test | queue, gate, and test tooling |
+| `.claude/`, `CLAUDE.md`, `docs/agent-changes/`, `docs/security-review.md` | agent rulebook and security policy |
+| `.github/workflows/`, `.github/CODEOWNERS` | CI and merge policy |
+| `test-data/expected/`, `tools/sqlserver-baseline/` | baselines and fixture |
+| `deny.toml`, `Cargo.toml`, `Cargo.lock`, `sdk/Cargo.toml`, `setup/Cargo.toml`, `test-harness/Cargo.toml` | supply chain |
+
+The two bare prefixes are written without backticks because
+`scripts/check-agent-docs.ps1` flags backticked paths that do not exist; the
+check list uses the same exact prefixes.
+
+The check (the architect runs it on the commit range; the sample matrix is in
+`docs/agent-changes/second-family-reviewer.md`):
+
+```powershell
+$riskyPrefixes = @(
+  'sdk/src/odbc/ffi/', 'sdk/src/odbc/handles/', 'sdk/src/odbc/auth.rs',
+  'sdk/src/odbc/connect.rs', 'sdk/src/odbc/diag.rs', 'sdk/src/odbc/convert/',
+  'sdk/src/odbc/result_set.rs', 'sdk/src/ipc/', 'sdk/src/sidecar.rs',
+  'sdk/src/transport.rs', 'sdk/src/config.rs', 'sdk/src/launcher.rs',
+  'sdk/src/setup_engine/', 'sdk/src/platform.rs', 'sdk/src/platform/',
+  'proto/', 'crates/', 'scripts/queue-', 'scripts/gate.ps1', 'scripts/test',
+  '.claude/', 'CLAUDE.md', 'docs/agent-changes/', 'docs/security-review.md',
+  '.github/workflows/', '.github/CODEOWNERS', 'test-data/expected/',
+  'tools/sqlserver-baseline/', 'deny.toml', 'Cargo.toml', 'Cargo.lock',
+  'sdk/Cargo.toml', 'setup/Cargo.toml', 'test-harness/Cargo.toml'
+)
+$changed = @(git diff --name-only <base>..<head>)
+$risky = @($changed | Where-Object {
+  $p = $_
+  $riskyPrefixes | Where-Object { $p.StartsWith($_, [System.StringComparison]::OrdinalIgnoreCase) }
+})
+if ($risky.Count -gt 0) { 'spawn second-family-reviewer' } else { 'do not spawn second-family-reviewer' }
+```
+
+### Six-ledger benchmark
+
+- Candidate: the `fable` alias (`@preset/minimax-m4-review[1m]`, model
+  `minimax/minimax-m4`, reasoning medium).
+- Benchmark tree: `307f4781` (the 2026-12-18 G7/G8 adjudication tree).
+- Source review: the `workflow-evaluator` stage-2 cold-read pass.
+- Candidate findings: 13 new findings W11-W23 (3 high, 3 medium, 7 low), all
+  accepted-new, plus 2 prior findings re-verified as still present (W3, W5),
+  both accepted ledger matches; 0 refuted, 0 withdrawn, 0 rejected, 0
+  already-known.
+- Counts: T=15, A=15, R=0, K=0, N=13; precision A/(A+R) = 1.00.
+- Matched ledger findings: W3 (partially fixed) and W5 (still open), both
+  medium; W1, W2, W4, W6, W7, W8, and W10 fixed; W9 not re-verified.
+- Pass rule: T >= 5; precision >= 0.50; at least 2 accepted findings match
+  accepted ledger findings with at least one medium or higher; every accepted
+  finding's cited `file:line` exists at `307f4781` and the architect confirms
+  the defect.
+- Result: PASS (2026-12-19); recorded in `docs/deferred/archive/2026-12.md`
+  under `DEF-2026-12-16-openrouter-model-presets-for-the-review`.
 
 ## 4. The pipeline
 
@@ -166,6 +248,7 @@ roadmap / deferred log
         |        -> fixture commit  (frozen)
         |-- task-coder: implementation + tests
         |-- task-reviewer: independent review + gate
+        |-- second-family-reviewer: risky diffs only (cold read)
         |
         v
   stage: reviewed
@@ -229,7 +312,7 @@ the function PR.
 |---|---|---|---|---|---|
 | Human operator | Anything, including `.claude/**`, settings, and policy | Anything | Yes | All `queue-control` commands | Nothing except changing a documented invariant without an ADR |
 | Runner | No code edits | `git`, `gh`, the gate, the test tiers | **Yes — the only actor under the task queue** | **Yes — the only actor** | Editing task code or bypassing the gate |
-| `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`task-triage`/`task-pr-watcher`, and (for an ADR task) `adr-griller` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**`; direct repair outside `scripts/`, `docs/`, and configuration (`sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`) |
+| `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`second-family-reviewer`/`task-triage`/`task-pr-watcher`, and (for an ADR task) `adr-griller` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**`; direct repair outside `scripts/`, `docs/`, and configuration (`sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`) |
 | `task-triage` | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `scripts/` outside the task's declared `touches`, and driver, mock, or sample code (mechanical/tooling diagnosis only) |
 | `task-coder` (delivery repair) | Replay commits; at most one fix commit on top | Cherry-pick, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
 | `task-pr-watcher` | Nothing (read-only) | `scripts/pr-state.ps1` (read-only) or no shell; `gh pr view`/`checks`/`diff` only if the operator keeps the shell | No | No | Any write, push, PR, or merge |
@@ -237,6 +320,7 @@ the function PR.
 | `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
 | `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
 | `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks; writes denied by the `block-reviewer-writes.mjs` hook | No | No | Any write |
+| `second-family-reviewer` | Nothing (read-only) | Read-only checks; writes denied by the `block-reviewer-writes.mjs` hook | No | No | Any write |
 | `queue-proposer` | One proposal file under `.local/queue/proposals/` | Roadmap/spec reads | No | No live queue writes | Implementation, applying its own proposal |
 
 The queue is mutated only through `scripts/queue-control.ps1` or the runner's
