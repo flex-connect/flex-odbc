@@ -230,7 +230,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "handle token is non-zero")]
     fn from_zero_token_panics() {
-        let _ = StmtId::from(0);
+        let _id = StmtId::from(0);
     }
 
     #[test]
