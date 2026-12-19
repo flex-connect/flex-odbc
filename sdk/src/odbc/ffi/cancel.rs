@@ -7,7 +7,7 @@
 //! thin adapter; the in-flight record and frame exchange are in
 //! `crate::sidecar`.
 
-use crate::odbc::diag::DiagSink;
+use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::handles;
 use crate::odbc::*;
 use crate::sidecar::{CancelOutcome, CancelTarget};
@@ -74,8 +74,11 @@ pub unsafe extern "system" fn SQLCancelHandle(
             let Some(env) = handles::get_env(dbc.env()) else {
                 if !in_connect {
                     dbc.diags().clear();
-                    dbc.diags()
-                        .set("08001", 0, "The environment is not available");
+                    dbc.diags().set(
+                        SqlState::UnableToConnect,
+                        0,
+                        "The environment is not available",
+                    );
                 }
                 return SQL_ERROR;
             };
@@ -121,8 +124,11 @@ pub unsafe extern "system" fn SQLCancelHandle(
                 return SQL_INVALID_HANDLE;
             };
             let Some(env) = handles::get_env(dbc.env()) else {
-                stmt.diags()
-                    .set("08001", 0, "The environment is not available");
+                stmt.diags().set(
+                    SqlState::UnableToConnect,
+                    0,
+                    "The environment is not available",
+                );
                 return SQL_ERROR;
             };
             let outcome = env.cancel(|| CancelTarget::Statement {
@@ -147,8 +153,11 @@ pub unsafe extern "system" fn SQLCancelHandle(
                 return SQL_INVALID_HANDLE;
             };
             env.diags().clear();
-            env.diags()
-                .set("HY092", 0, "Invalid handle type for cancellation");
+            env.diags().set(
+                SqlState::InvalidAttributeIdentifier,
+                0,
+                "Invalid handle type for cancellation",
+            );
             SQL_ERROR
         }
         SQL_HANDLE_DESC => {
@@ -159,8 +168,11 @@ pub unsafe extern "system" fn SQLCancelHandle(
                 return SQL_INVALID_HANDLE;
             };
             desc.diags.clear();
-            desc.diags
-                .set("HY092", 0, "Invalid handle type for cancellation");
+            desc.diags.set(
+                SqlState::InvalidAttributeIdentifier,
+                0,
+                "Invalid handle type for cancellation",
+            );
             SQL_ERROR
         }
         _ => SQL_INVALID_HANDLE,

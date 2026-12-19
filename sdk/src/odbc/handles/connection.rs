@@ -9,7 +9,7 @@ use flex_odbc_proto::{DisconnectRequest, FreeConnectRequest, request};
 use crate::oauth::ConnectCancel;
 use crate::oauth::cache::{CacheKey, TokenCache};
 use crate::odbc::auth::RefreshContext;
-use crate::odbc::diag::DiagSink;
+use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::{SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT};
 
 use super::ids::{EnvId, WireConnId};
@@ -256,14 +256,15 @@ impl Connection {
     pub fn end_tran(&self, completion_type: SQLSMALLINT) -> SQLRETURN {
         if completion_type != SQL_COMMIT && completion_type != SQL_ROLLBACK {
             self.diags.set(
-                "HY012",
+                SqlState::InvalidTransactionOperationCode,
                 0,
                 format!("Invalid transaction operation code {completion_type}"),
             );
             return SQL_ERROR;
         }
         if !self.is_connected() {
-            self.diags.set("08003", 0, "Connection not open");
+            self.diags
+                .set(SqlState::ConnectionNotOpen, 0, "Connection not open");
             return SQL_ERROR;
         }
         self.diags.clear();

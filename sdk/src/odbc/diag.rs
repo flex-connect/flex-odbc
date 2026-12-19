@@ -19,6 +19,181 @@ pub const MAX_RECORDS: usize = 16;
 /// Length of an ODBC SQLSTATE in bytes (`"HY000"`).
 pub const SQL_STATE_LEN: usize = 5;
 
+/// The standard message for a right-truncated character value.
+pub const STRING_TRUNCATED_MESSAGE: &str = "String data, right truncated";
+
+/// Every SQLSTATE code the host posts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SqlState {
+    GeneralWarning,
+    DisconnectError,
+    StringDataRightTruncated,
+    ErrorInRow,
+    OptionValueChanged,
+    AttemptToFetchBeforeFirst,
+    FractionalTruncation,
+    PreparedStatementNotCursorSpec,
+    RestrictedDataTypeAttribute,
+    InvalidDescriptorIndex,
+    InvalidUseOfDefaultParameter,
+    UnableToConnect,
+    ConnectionNameInUse,
+    ConnectionNotOpen,
+    CommunicationLinkFailure,
+    DegreeOfDerivedTableDoesNotMatch,
+    StringDataRightTruncation,
+    IndicatorVariableRequired,
+    NumericValueOutOfRange,
+    InvalidDatetimeFormat,
+    DatetimeFieldOverflow,
+    IntervalFieldOverflow,
+    InvalidCharacterValueForCast,
+    InvalidCursorState,
+    InvalidAuthorizationSpecification,
+    InvalidCursorName,
+    DuplicateCursorName,
+    GeneralError,
+    InvalidApplicationBufferType,
+    InvalidSqlDataType,
+    AssociatedStatementNotPrepared,
+    OperationCanceled,
+    InvalidUseOfNullPointer,
+    FunctionSequenceError,
+    AttributeCannotBeSetNow,
+    InvalidTransactionOperationCode,
+    CannotModifyImplementationRowDesc,
+    InvalidUseOfAutoAllocatedDesc,
+    NonCharacterDataSentInParts,
+    AttemptToConcatenateNullValue,
+    InternalDescriptorDoesNotMatch,
+    InvalidAttributeValue,
+    InvalidStringOrBufferLength,
+    InvalidDescriptorFieldIdentifier,
+    InvalidAttributeIdentifier,
+    FunctionTypeOutOfRange,
+    InvalidInformationType,
+    ColumnTypeOutOfRange,
+    InvalidPrecisionOrScaleValue,
+    InvalidParameterType,
+    FetchTypeOutOfRange,
+    RowValueOutOfRange,
+    InvalidCursorPosition,
+    InvalidDriverCompletion,
+    InvalidBookmarkValue,
+    OptionalFeatureNotImplemented,
+    TimeoutExpired,
+    ConnectionTimeoutExpired,
+    DriverDoesNotSupportFunction,
+    DataSourceNameNotFound,
+    DialogFailed,
+}
+
+impl SqlState {
+    /// The five-character SQLSTATE code.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GeneralWarning => "01000",
+            Self::DisconnectError => "01002",
+            Self::StringDataRightTruncated => "01004",
+            Self::ErrorInRow => "01S01",
+            Self::OptionValueChanged => "01S02",
+            Self::AttemptToFetchBeforeFirst => "01S06",
+            Self::FractionalTruncation => "01S07",
+            Self::PreparedStatementNotCursorSpec => "07005",
+            Self::RestrictedDataTypeAttribute => "07006",
+            Self::InvalidDescriptorIndex => "07009",
+            Self::InvalidUseOfDefaultParameter => "07S01",
+            Self::UnableToConnect => "08001",
+            Self::ConnectionNameInUse => "08002",
+            Self::ConnectionNotOpen => "08003",
+            Self::CommunicationLinkFailure => "08S01",
+            Self::DegreeOfDerivedTableDoesNotMatch => "21S02",
+            Self::StringDataRightTruncation => "22001",
+            Self::IndicatorVariableRequired => "22002",
+            Self::NumericValueOutOfRange => "22003",
+            Self::InvalidDatetimeFormat => "22007",
+            Self::DatetimeFieldOverflow => "22008",
+            Self::IntervalFieldOverflow => "22015",
+            Self::InvalidCharacterValueForCast => "22018",
+            Self::InvalidCursorState => "24000",
+            Self::InvalidAuthorizationSpecification => "28000",
+            Self::InvalidCursorName => "34000",
+            Self::DuplicateCursorName => "3C000",
+            Self::GeneralError => "HY000",
+            Self::InvalidApplicationBufferType => "HY003",
+            Self::InvalidSqlDataType => "HY004",
+            Self::AssociatedStatementNotPrepared => "HY007",
+            Self::OperationCanceled => "HY008",
+            Self::InvalidUseOfNullPointer => "HY009",
+            Self::FunctionSequenceError => "HY010",
+            Self::AttributeCannotBeSetNow => "HY011",
+            Self::InvalidTransactionOperationCode => "HY012",
+            Self::CannotModifyImplementationRowDesc => "HY016",
+            Self::InvalidUseOfAutoAllocatedDesc => "HY017",
+            Self::NonCharacterDataSentInParts => "HY019",
+            Self::AttemptToConcatenateNullValue => "HY020",
+            Self::InternalDescriptorDoesNotMatch => "HY021",
+            Self::InvalidAttributeValue => "HY024",
+            Self::InvalidStringOrBufferLength => "HY090",
+            Self::InvalidDescriptorFieldIdentifier => "HY091",
+            Self::InvalidAttributeIdentifier => "HY092",
+            Self::FunctionTypeOutOfRange => "HY095",
+            Self::InvalidInformationType => "HY096",
+            Self::ColumnTypeOutOfRange => "HY097",
+            Self::InvalidPrecisionOrScaleValue => "HY104",
+            Self::InvalidParameterType => "HY105",
+            Self::FetchTypeOutOfRange => "HY106",
+            Self::RowValueOutOfRange => "HY107",
+            Self::InvalidCursorPosition => "HY109",
+            Self::InvalidDriverCompletion => "HY110",
+            Self::InvalidBookmarkValue => "HY111",
+            Self::OptionalFeatureNotImplemented => "HYC00",
+            Self::TimeoutExpired => "HYT00",
+            Self::ConnectionTimeoutExpired => "HYT01",
+            Self::DriverDoesNotSupportFunction => "IM001",
+            Self::DataSourceNameNotFound => "IM002",
+            Self::DialogFailed => "IM008",
+        }
+    }
+}
+
+/// A five-byte SQLSTATE value accepted by the diagnostic sink.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateCode([u8; SQL_STATE_LEN]);
+
+impl StateCode {
+    /// The stored SQLSTATE as a string, without trailing NUL padding.
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0)
+            .unwrap_or("HY000")
+            .trim_end_matches('\0')
+    }
+}
+
+impl From<SqlState> for StateCode {
+    fn from(state: SqlState) -> Self {
+        Self(state_bytes(state.as_str()))
+    }
+}
+
+impl From<&str> for StateCode {
+    fn from(state: &str) -> Self {
+        Self(state_bytes(state))
+    }
+}
+
+impl From<String> for StateCode {
+    fn from(state: String) -> Self {
+        Self(state_bytes(&state))
+    }
+}
+
+impl From<&String> for StateCode {
+    fn from(state: &String) -> Self {
+        Self(state_bytes(state))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiagRecord {
     /// Five bytes, not NUL-terminated in storage; use [`Self::state_str`].
@@ -35,9 +210,13 @@ pub struct DiagRecord {
 
 impl DiagRecord {
     /// A record with no row, column, or class-origin association.
-    pub fn new(sql_state: &str, native_error: i32, message: impl Into<String>) -> Self {
+    pub fn new(
+        sql_state: impl Into<StateCode>,
+        native_error: i32,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
-            sql_state: state_bytes(sql_state),
+            sql_state: sql_state.into().0,
             native_error,
             message: message.into(),
             row_number: 0,
@@ -103,7 +282,12 @@ impl DiagSink {
     }
 
     /// Replace all records with a single one.
-    pub fn set(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
+    pub fn set(
+        &self,
+        sql_state: impl Into<StateCode>,
+        native_error: i32,
+        message: impl Into<String>,
+    ) {
         let mut state = self.lock();
         state.records.clear();
         push_bounded(
@@ -115,7 +299,12 @@ impl DiagSink {
 
     /// Replace all records with a single warning one, recording
     /// `SQL_SUCCESS_WITH_INFO` as the operation's return code.
-    pub fn set_warning(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
+    pub fn set_warning(
+        &self,
+        sql_state: impl Into<StateCode>,
+        native_error: i32,
+        message: impl Into<String>,
+    ) {
         let mut state = self.lock();
         state.records.clear();
         push_bounded(
@@ -123,6 +312,74 @@ impl DiagSink {
             DiagRecord::new(sql_state, native_error, message),
         );
         state.last_return_code = SQL_SUCCESS_WITH_INFO;
+    }
+
+    /// Post `HY090` with the standard invalid-length message.
+    pub fn invalid_length(&self) {
+        self.set(
+            SqlState::InvalidStringOrBufferLength,
+            0,
+            "Invalid string or buffer length",
+        );
+    }
+
+    /// Post `HY090` with the standard invalid-length message and a detail.
+    pub fn invalid_length_detail(&self, detail: impl std::fmt::Display) {
+        self.set(
+            SqlState::InvalidStringOrBufferLength,
+            0,
+            format!("Invalid string or buffer length: {detail}"),
+        );
+    }
+
+    /// Post `24000` for a statement with an open cursor.
+    pub fn open_cursor(&self) {
+        self.set(
+            SqlState::InvalidCursorState,
+            0,
+            "Invalid cursor state: the statement has an open cursor",
+        );
+    }
+
+    /// Post an unexpected-response diagnostic for `operation`.
+    pub fn unexpected_reply(&self, state: impl Into<StateCode>, operation: &str) {
+        self.set(
+            state,
+            0,
+            format!("The sidecar returned an unexpected response to {operation}"),
+        );
+    }
+
+    /// Post a transport-failure diagnostic with an optional context suffix.
+    pub fn transport(
+        &self,
+        state: impl Into<StateCode>,
+        context: &str,
+        error: impl std::fmt::Display,
+    ) {
+        self.set(
+            state,
+            0,
+            format!("Sidecar communication failed{context}: {error}"),
+        );
+    }
+
+    /// Append the standard right-truncation warning (`01004`).
+    pub fn truncated(&self) {
+        self.push(
+            SqlState::StringDataRightTruncated,
+            0,
+            STRING_TRUNCATED_MESSAGE,
+        );
+    }
+
+    /// Replace the records with the standard right-truncation warning (`01004`).
+    pub fn truncated_warning(&self) {
+        self.set_warning(
+            SqlState::StringDataRightTruncated,
+            0,
+            STRING_TRUNCATED_MESSAGE,
+        );
     }
 
     /// Append a reply's `diagnostics` list in order when it is non-empty,
@@ -168,7 +425,12 @@ impl DiagSink {
     ///
     /// A record appended after an operation failed does not downgrade the
     /// operation's `SQL_ERROR` to `SQL_SUCCESS_WITH_INFO`.
-    pub fn push(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
+    pub fn push(
+        &self,
+        sql_state: impl Into<StateCode>,
+        native_error: i32,
+        message: impl Into<String>,
+    ) {
         let mut state = self.lock();
         push_bounded(
             &mut state.records,

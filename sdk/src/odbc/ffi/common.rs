@@ -5,10 +5,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
 
-use flex_odbc_proto::{AttributeResponse, OperationStatus, request, response};
+use flex_odbc_proto::{AttributeResponse, request, response};
 
 use crate::odbc::attributes::{AttributeValue, value_width};
-use crate::odbc::diag::{DiagRecord, DiagSink};
+use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::handles::{self, HandleObject};
 use crate::odbc::*;
 
@@ -61,7 +61,7 @@ pub(super) fn guard_with_handle(
                 };
                 if let Some(diags) = diags {
                     diags.set(
-                        "HY000",
+                        SqlState::GeneralError,
                         0,
                         "Internal error: a panic was caught at the ODBC boundary",
                     );
@@ -134,8 +134,11 @@ pub(super) fn resolve_env(
     match handles::get_env(dbc.env()) {
         Some(env) => Ok(env),
         None => {
-            stmt.diags()
-                .set("08001", 0, "The environment is not available");
+            stmt.diags().set(
+                SqlState::UnableToConnect,
+                0,
+                "The environment is not available",
+            );
             Err(SQL_ERROR)
         }
     }
@@ -197,7 +200,7 @@ pub(super) unsafe fn write_attribute_output(
                 // requires an even byte length. Validate it before the
                 // null-output check, as the ANSI branch does.
                 if buffer_length < 0 || buffer_length % 2 != 0 {
-                    diags.set("HY090", 0, "Invalid string or buffer length");
+                    diags.invalid_length();
                     return SQL_ERROR;
                 }
                 // Clamp to an even `SQLSMALLINT`, leaving a whole unit for the
@@ -219,12 +222,12 @@ pub(super) unsafe fn write_attribute_output(
                     unsafe { *string_length_pointer = SQLINTEGER::from(length) };
                 }
                 if return_code == SQL_SUCCESS_WITH_INFO {
-                    diags.push("01004", 0, "String data, right truncated");
+                    diags.truncated();
                 }
                 return return_code;
             }
             if buffer_length < 0 {
-                diags.set("HY090", 0, "Invalid string or buffer length");
+                diags.invalid_length();
                 return SQL_ERROR;
             }
             let buffer_length = buffer_length.min(SQLSMALLINT::MAX as SQLINTEGER) as SQLSMALLINT;
@@ -238,7 +241,7 @@ pub(super) unsafe fn write_attribute_output(
                 unsafe { *string_length_pointer = SQLINTEGER::from(length) };
             }
             if return_code == SQL_SUCCESS_WITH_INFO {
-                diags.push("01004", 0, "String data, right truncated");
+                diags.truncated();
             }
             return_code
         }
@@ -264,20 +267,16 @@ pub(super) fn request_attribute(
     match env.request_with_connection(dbc, build, deadline) {
         Ok(response::Body::Attribute(reply)) => Ok(reply),
         Ok(_) => {
-            diags.set(
-                "HY000",
-                0,
-                "The sidecar returned an unexpected response to an attribute request",
-            );
+            diags.unexpected_reply(SqlState::GeneralError, "an attribute request");
             Err(SQL_ERROR)
         }
         Err(error) => Err(handle_request_failure(
             diags,
             env,
             &error,
-            "HYT01",
-            "08S01",
-            "Sidecar communication failed",
+            SqlState::ConnectionTimeoutExpired,
+            SqlState::CommunicationLinkFailure,
+            "",
         )),
     }
 }
@@ -292,70 +291,8 @@ pub(super) fn set_attribute_error(
 }
 
 pub(super) use crate::odbc::response::{
-    handle_operation, handle_operation_ref, handle_request_failure, operation_status,
-    operation_succeeded,
+    handle_operation, handle_request_failure, map_reply, operation_status, operation_succeeded,
 };
-
-/// The reply's explicit attribute status, or `UNSPECIFIED` when the sidecar
-/// omitted it (or sent a value this host does not know).
-pub(super) fn attribute_status(reply: &AttributeResponse) -> OperationStatus {
-    OperationStatus::try_from(reply.status).unwrap_or(OperationStatus::Unspecified)
-}
-
-/// Map an `AttributeResponse` onto a return code and diagnostics (ADR 0012
-/// decision 5).
-///
-/// `SUCCESS`/`UNSPECIFIED` with `success` is `SQL_SUCCESS`; a
-/// `SUCCESS_WITH_INFO` status posts its SQLSTATE (default `01000`) and message;
-/// `NO_DATA` is `SQL_NO_DATA`; an error posts its SQLSTATE (default `HY000`)
-/// and message. The caller treats a success reply whose value is missing as
-/// malformed.
-pub(super) fn handle_attribute_reply(diags: &DiagSink, reply: &AttributeResponse) -> SQLRETURN {
-    match attribute_status(reply) {
-        OperationStatus::Success => SQL_SUCCESS,
-        OperationStatus::SuccessWithInfo => {
-            let state = if reply.sql_state.is_empty() {
-                "01000"
-            } else {
-                reply.sql_state.as_str()
-            };
-            diags.push_reply(
-                &reply.diagnostics,
-                DiagRecord::new(state, 0, reply.error_message.clone()),
-            );
-            SQL_SUCCESS_WITH_INFO
-        }
-        OperationStatus::NoData => SQL_NO_DATA,
-        OperationStatus::Error => attribute_error(diags, reply),
-        OperationStatus::Unspecified => {
-            if reply.success {
-                SQL_SUCCESS
-            } else {
-                attribute_error(diags, reply)
-            }
-        }
-    }
-}
-
-/// Post an attribute error reply's diagnostic and return `SQL_ERROR`.
-fn attribute_error(diags: &DiagSink, reply: &AttributeResponse) -> SQLRETURN {
-    let state = if reply.sql_state.is_empty() {
-        "HY000"
-    } else {
-        reply.sql_state.as_str()
-    };
-    let message = if reply.error_message.is_empty() {
-        "The sidecar rejected the attribute"
-    } else {
-        reply.error_message.as_str()
-    };
-    diags.set_reply(
-        &reply.diagnostics,
-        DiagRecord::new(state, 0, message),
-        SQL_ERROR,
-    );
-    SQL_ERROR
-}
 
 #[cfg(test)]
 mod tests {

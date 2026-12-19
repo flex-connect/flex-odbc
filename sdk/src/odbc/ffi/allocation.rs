@@ -1,6 +1,7 @@
 //! Handle allocation and teardown entrypoints.
 
 use crate::odbc::connect::alloc_connect;
+use crate::odbc::diag::SqlState;
 use crate::odbc::handles;
 use crate::odbc::*;
 use crate::sidecar::env_handshake_deadline;
@@ -122,7 +123,8 @@ pub unsafe extern "system" fn SQLAllocHandle(
                 // Diagnostics belong on the parent handle this call operates on.
                 dbc.diags().clear();
                 if !dbc.is_connected() {
-                    dbc.diags().set("08003", 0, "Connection not open");
+                    dbc.diags()
+                        .set(SqlState::ConnectionNotOpen, 0, "Connection not open");
                     return SQL_ERROR;
                 }
                 // Statements and descriptors share the connection's
@@ -161,7 +163,7 @@ pub unsafe extern "system" fn SQLFreeHandle(
                 if let Some(dbc) = handles::get_dbc(handles::DbcId::from(id)) {
                     if !handles::lock(dbc.statements()).is_empty() {
                         dbc.diags().set(
-                            "HY010",
+                            SqlState::FunctionSequenceError,
                             0,
                             "Function sequence error: the connection still has allocated statements",
                         );
@@ -169,7 +171,7 @@ pub unsafe extern "system" fn SQLFreeHandle(
                     }
                     if !handles::lock(dbc.descriptors()).is_empty() {
                         dbc.diags().set(
-                            "HY010",
+                            SqlState::FunctionSequenceError,
                             0,
                             "Function sequence error: the connection still has allocated descriptors",
                         );
@@ -182,7 +184,7 @@ pub unsafe extern "system" fn SQLFreeHandle(
                 if let Some(env) = handles::get_env(handles::EnvId::from(id)) {
                     if !handles::lock(env.connections()).is_empty() {
                         env.diags().set(
-                            "HY010",
+                            SqlState::FunctionSequenceError,
                             0,
                             "Function sequence error: the environment still has allocated connections",
                         );
@@ -201,7 +203,7 @@ pub unsafe extern "system" fn SQLFreeHandle(
                     && stmt.has_data_at_execution()
                 {
                     stmt.diags().set(
-                        "HY010",
+                        SqlState::FunctionSequenceError,
                         0,
                         "Function sequence error: the statement is in SQL_NEED_DATA",
                     );

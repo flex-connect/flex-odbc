@@ -4,10 +4,10 @@
 //! re-export, so reply mapping has one home and the domain does not depend on
 //! the C-ABI modules.
 
-use flex_odbc_proto::{OperationResponse, OperationStatus};
+use flex_odbc_proto::{AttributeResponse, Diagnostic, OperationResponse, OperationStatus};
 
-use crate::error::{IpcError, bound_diagnostic_message};
-use crate::odbc::diag::{DiagRecord, DiagSink};
+use crate::error::IpcError;
+use crate::odbc::diag::{DiagRecord, DiagSink, SqlState, StateCode};
 use crate::odbc::handles;
 use crate::odbc::*;
 
@@ -41,30 +41,87 @@ pub(in crate::odbc) fn handle_request_failure(
     diags: &DiagSink,
     env: &handles::Environment,
     error: &IpcError,
-    timeout_state: &'static str,
-    transport_state: &'static str,
+    timeout_state: SqlState,
+    transport_state: SqlState,
     context: &str,
 ) -> SQLRETURN {
     let state = if matches!(error, IpcError::Timeout { .. }) {
         timeout_state
     } else if matches!(error, IpcError::Cancelled) {
-        "HY008"
+        SqlState::OperationCanceled
     } else if error.is_request_failure() {
-        "HY000"
+        SqlState::GeneralError
     } else {
         transport_state
     };
-    // The formatted message includes the peer's error text; bound it before it
-    // reaches the diagnostic sink so a hostile transport error cannot grow it.
-    diags.set(
-        state,
-        0,
-        bound_diagnostic_message(&format!("{context}: {error}")),
-    );
+    // The formatted message includes the peer's error text; the sink bounds it
+    // before it reaches the diagnostic record so a hostile transport error
+    // cannot grow it.
+    diags.transport(state, context, error);
     if !error.transport_applied_fate() {
         env.shutdown();
     }
     SQL_ERROR
+}
+
+/// The common shape of an operation or attribute reply for [`map_reply`].
+pub(in crate::odbc) trait StatusReply {
+    /// The default error message when the reply carries none.
+    const REJECTED: &'static str;
+
+    fn status(&self) -> OperationStatus;
+    fn success(&self) -> bool;
+    fn sql_state(&self) -> &str;
+    fn message(&self) -> &str;
+    fn diagnostics(&self) -> &[Diagnostic];
+}
+
+impl StatusReply for OperationResponse {
+    const REJECTED: &'static str = "The sidecar rejected the operation";
+
+    fn status(&self) -> OperationStatus {
+        OperationStatus::try_from(self.status).unwrap_or(OperationStatus::Unspecified)
+    }
+
+    fn success(&self) -> bool {
+        self.success
+    }
+
+    fn sql_state(&self) -> &str {
+        self.sql_state.as_str()
+    }
+
+    fn message(&self) -> &str {
+        self.error_message.as_str()
+    }
+
+    fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+}
+
+impl StatusReply for AttributeResponse {
+    const REJECTED: &'static str = "The sidecar rejected the attribute";
+
+    fn status(&self) -> OperationStatus {
+        OperationStatus::try_from(self.status).unwrap_or(OperationStatus::Unspecified)
+    }
+
+    fn success(&self) -> bool {
+        self.success
+    }
+
+    fn sql_state(&self) -> &str {
+        self.sql_state.as_str()
+    }
+
+    fn message(&self) -> &str {
+        self.error_message.as_str()
+    }
+
+    fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
 }
 
 /// Map a sidecar operation result onto an ODBC return code and diagnostics.
@@ -77,55 +134,52 @@ pub(in crate::odbc) fn handle_operation(
     diags: &DiagSink,
     operation: &OperationResponse,
 ) -> SQLRETURN {
-    handle_operation_ref(diags, operation)
+    map_reply(diags, operation)
 }
 
-/// [`handle_operation`] for a caller that still holds the reply to install its
-/// `Result`/`Page` from.
-pub(in crate::odbc) fn handle_operation_ref(
-    diags: &DiagSink,
-    operation: &OperationResponse,
-) -> SQLRETURN {
-    match operation_status(operation) {
+/// Map any reply implementing [`StatusReply`] onto an ODBC return code and
+/// diagnostics.
+pub(in crate::odbc) fn map_reply<R: StatusReply>(diags: &DiagSink, reply: &R) -> SQLRETURN {
+    match reply.status() {
         OperationStatus::Success => SQL_SUCCESS,
         OperationStatus::SuccessWithInfo => {
-            let state = if operation.sql_state.is_empty() {
-                "01000"
+            let state: StateCode = if reply.sql_state().is_empty() {
+                SqlState::GeneralWarning.into()
             } else {
-                operation.sql_state.as_str()
+                reply.sql_state().into()
             };
             diags.push_reply(
-                &operation.diagnostics,
-                DiagRecord::new(state, 0, operation.error_message.clone()),
+                reply.diagnostics(),
+                DiagRecord::new(state, 0, reply.message()),
             );
             SQL_SUCCESS_WITH_INFO
         }
         OperationStatus::NoData => SQL_NO_DATA,
-        OperationStatus::Error => operation_error(diags, operation),
+        OperationStatus::Error => reply_error(diags, reply),
         OperationStatus::Unspecified => {
-            if operation.success {
+            if reply.success() {
                 SQL_SUCCESS
             } else {
-                operation_error(diags, operation)
+                reply_error(diags, reply)
             }
         }
     }
 }
 
 /// Post an error reply's diagnostic and return `SQL_ERROR`.
-fn operation_error(diags: &DiagSink, operation: &OperationResponse) -> SQLRETURN {
-    let state = if operation.sql_state.is_empty() {
-        "HY000"
+fn reply_error<R: StatusReply>(diags: &DiagSink, reply: &R) -> SQLRETURN {
+    let state: StateCode = if reply.sql_state().is_empty() {
+        SqlState::GeneralError.into()
     } else {
-        operation.sql_state.as_str()
+        reply.sql_state().into()
     };
-    let message = if operation.error_message.is_empty() {
-        "The sidecar rejected the operation"
+    let message = if reply.message().is_empty() {
+        R::REJECTED
     } else {
-        operation.error_message.as_str()
+        reply.message()
     };
     diags.set_reply(
-        &operation.diagnostics,
+        reply.diagnostics(),
         DiagRecord::new(state, 0, message),
         SQL_ERROR,
     );

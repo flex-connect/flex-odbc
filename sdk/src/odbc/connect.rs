@@ -19,13 +19,12 @@ use crate::error::IpcError;
 use crate::oauth::ConnectCancel;
 use crate::oauth::cache::CacheKey;
 use crate::odbc::auth;
+use crate::odbc::diag::SqlState;
 use crate::odbc::handles::{self, Connection, DbcId, EnvId, WireConnId};
 use crate::odbc::*;
 use crate::sidecar::env_handshake_deadline;
 
-use super::response::{
-    handle_operation, handle_operation_ref, handle_request_failure, operation_succeeded,
-};
+use super::response::{handle_operation, handle_request_failure, operation_succeeded};
 
 pub(in crate::odbc) use super::setup_glue::plan_connect;
 #[cfg(windows)]
@@ -57,8 +56,11 @@ pub(in crate::odbc) fn connect(
     }
 
     if connection_string.trim().is_empty() {
-        dbc.diags()
-            .set("08001", 0, "The connection string is empty");
+        dbc.diags().set(
+            SqlState::UnableToConnect,
+            0,
+            "The connection string is empty",
+        );
         return (SQL_ERROR, None);
     }
 
@@ -77,15 +79,18 @@ pub(super) fn connect_precheck(dbc: &Connection) -> Option<SQLRETURN> {
     }
     if dbc.is_connected() {
         dbc.diags().set(
-            "08002",
+            SqlState::ConnectionNameInUse,
             0,
             "Connection name in use: the connection is already open",
         );
         return Some(SQL_ERROR);
     }
     if handles::get_env(dbc.env()).is_none() {
-        dbc.diags()
-            .set("08001", 0, "The environment is not available");
+        dbc.diags().set(
+            SqlState::UnableToConnect,
+            0,
+            "The environment is not available",
+        );
         return Some(SQL_ERROR);
     }
     None
@@ -182,7 +187,7 @@ pub(crate) fn alloc_connect_with_deadline(
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             if operation.connection_id == 0 {
                 env.diags().set(
-                    "08001",
+                    SqlState::UnableToConnect,
                     0,
                     "The sidecar returned an invalid connection id (0)",
                 );
@@ -195,7 +200,7 @@ pub(crate) fn alloc_connect_with_deadline(
                     if panic_after_alloc_dbc() {
                         panic!("test panic after dbc allocation");
                     }
-                    let return_code = handle_operation_ref(env.diags(), &operation);
+                    let return_code = handle_operation(env.diags(), &operation);
                     rollback.commit();
                     Ok((id, return_code))
                 }
@@ -204,26 +209,19 @@ pub(crate) fn alloc_connect_with_deadline(
         }
         Ok(response::Body::Operation(operation)) => Err(handle_operation(env.diags(), &operation)),
         Ok(_) => {
-            env.diags().set(
-                "08001",
-                0,
-                "The sidecar returned an unexpected response to alloc_connect",
-            );
+            env.diags()
+                .unexpected_reply(SqlState::UnableToConnect, "alloc_connect");
             Err(SQL_ERROR)
         }
         Err(error) => {
             let sql_state = if error.is_server_failure() {
-                "HY000"
+                SqlState::GeneralError
             } else if error.is_auth_failure() {
-                "08S01"
+                SqlState::CommunicationLinkFailure
             } else {
-                "08001"
+                SqlState::UnableToConnect
             };
-            env.diags().set(
-                sql_state,
-                0,
-                format!("Sidecar communication failed: {error}"),
-            );
+            env.diags().transport(sql_state, "", &error);
             if !error.transport_applied_fate() {
                 env.shutdown();
             }
@@ -262,8 +260,11 @@ fn connect_forwarded_with_deadline(
     login_deadline: Option<Duration>,
 ) -> SQLRETURN {
     let Some(env) = handles::get_env(dbc.env()) else {
-        dbc.diags()
-            .set("08001", 0, "The environment is not available");
+        dbc.diags().set(
+            SqlState::UnableToConnect,
+            0,
+            "The environment is not available",
+        );
         return SQL_ERROR;
     };
     // An idle-closed channel is reopened before its capability bits are read
@@ -284,9 +285,9 @@ fn connect_forwarded_with_deadline(
             dbc.diags(),
             &env,
             &error,
-            "08001",
-            "08001",
-            "Sidecar communication failed",
+            SqlState::UnableToConnect,
+            SqlState::UnableToConnect,
+            "",
         );
     }
     let capabilities = env.auth_capabilities();
@@ -315,7 +316,8 @@ fn connect_forwarded_with_deadline(
     let mut selection = auth::Selection::Family(inferred);
     if capabilities.sends_auth_config() {
         if cancel.is_cancelled() {
-            dbc.diags().set("HY008", 0, "Operation canceled");
+            dbc.diags()
+                .set(SqlState::OperationCanceled, 0, "Operation canceled");
             return SQL_ERROR;
         }
         let auth_is_structured = capabilities.sends_connect_auth() && parsed.is_some();
@@ -353,30 +355,27 @@ fn connect_forwarded_with_deadline(
                 } else {
                     operation.error_message.as_str()
                 };
-                dbc.diags().set("HY008", 0, message);
+                dbc.diags().set(SqlState::OperationCanceled, 0, message);
                 return SQL_ERROR;
             }
             Ok(_) => {
-                dbc.diags().set(
-                    "HY000",
-                    0,
-                    "The sidecar returned an unexpected response to auth_config",
-                );
+                dbc.diags()
+                    .unexpected_reply(SqlState::GeneralError, "auth_config");
                 return SQL_ERROR;
             }
             Err(error) => {
                 let transport_state = if error.is_auth_failure() {
-                    "08S01"
+                    SqlState::CommunicationLinkFailure
                 } else {
-                    "08001"
+                    SqlState::UnableToConnect
                 };
                 return handle_request_failure(
                     dbc.diags(),
                     &env,
                     &error,
-                    "HYT00",
+                    SqlState::TimeoutExpired,
                     transport_state,
-                    "Sidecar communication failed during auth_config",
+                    " during auth_config",
                 );
             }
         }
@@ -403,7 +402,7 @@ fn connect_forwarded_with_deadline(
             {
                 if family.requires_auth_material() {
                     dbc.diags().set(
-                        "IM001",
+                        SqlState::DriverDoesNotSupportFunction,
                         0,
                         format!(
                             "The sidecar does not support {} authentication",
@@ -435,7 +434,7 @@ fn connect_forwarded_with_deadline(
         auth::Selection::OAuth2Acquire(provider) => {
             if !capabilities.sends_connect_auth() || !capabilities.sends_auth_config() {
                 dbc.diags().set(
-                    "IM001",
+                    SqlState::DriverDoesNotSupportFunction,
                     0,
                     "The sidecar does not support OAuth2 authentication",
                 );
@@ -455,7 +454,8 @@ fn connect_forwarded_with_deadline(
     // A cancel during the host-side consent or token wait abandons the connect
     // here: no `connect` request is sent (ADR 0009 decision 11).
     if cancel.is_cancelled() {
-        dbc.diags().set("HY008", 0, "Operation canceled");
+        dbc.diags()
+            .set(SqlState::OperationCanceled, 0, "Operation canceled");
         return SQL_ERROR;
     }
 
@@ -490,7 +490,7 @@ fn connect_forwarded_with_deadline(
             if let Some(context) = refresh_context {
                 dbc.remember_refresh_context(std::sync::Arc::new(context));
             }
-            handle_operation_ref(dbc.diags(), &operation)
+            handle_operation(dbc.diags(), &operation)
         }
         Ok(response::Body::Operation(operation)) => {
             // A token the sidecar rejected must not be served from the cache
@@ -503,26 +503,23 @@ fn connect_forwarded_with_deadline(
             handle_operation(dbc.diags(), &operation)
         }
         Ok(_) => {
-            dbc.diags().set(
-                "08001",
-                0,
-                "The sidecar returned an unexpected response to connect",
-            );
+            dbc.diags()
+                .unexpected_reply(SqlState::UnableToConnect, "connect");
             SQL_ERROR
         }
         Err(error) => {
             let transport_state = if error.is_auth_failure() {
-                "08S01"
+                SqlState::CommunicationLinkFailure
             } else {
-                "08001"
+                SqlState::UnableToConnect
             };
             handle_request_failure(
                 dbc.diags(),
                 &env,
                 &error,
-                "HYT00",
+                SqlState::TimeoutExpired,
                 transport_state,
-                "Sidecar communication failed",
+                "",
             )
         }
     }
