@@ -400,3 +400,20 @@ Per-scenario outcome:
   `SQLGetDiagField` "always returns an error in this state when DiagIdentifier
   is SQL_DIAG_ROW_COUNT"; the test pins `SQL_ERROR` there and `SQL_SUCCESS` in
   S4/S5.
+- **`SQLSetPos(SQL_POSITION)` and `RowsetPosition` (divergence 14).** The
+  reference defines `RowNumber` as the row in the current rowset and
+  `SQL_POSITION` positions the cursor within the rowset without moving it; the
+  task goal and scenario 14 pin `SQL_POSITION` updating `RowsetPosition` so a
+  later `SQL_REFRESH` with `RowNumber` 1 targets the positioned row. Recorded
+  as a documented deviation in `docs/deferred/open.md`
+  (`DEF-2026-12-19-sqlsetpos-position-moves-the-rowset`).
+- **Failed fetch and the fetch family (divergence 8).** The reference's `HY010`
+  mixing rule applies once either family was called, before
+  `SQLFreeStmt(SQL_CLOSE)`; the task goal and scenario 8 pin a failed fetch
+  clearing the fetch mode so the other family can proceed. Recorded as a
+  documented deviation in `docs/deferred/open.md`
+  (`DEF-2026-12-19-failed-fetch-clears-the-fetch-family`).
+- **`SQLSetConnectAttr` need-data gate.** The reference's `SQLSetConnectAttr`
+  `HY010` covers a statement on the connection in `SQL_NEED_DATA`; the task's
+  14 divergences did not list this entrypoint. Recorded as a follow-up in
+  `docs/deferred/open.md` (`DEF-2026-12-19-sqlsetconnectattr-need-data-gate`).
