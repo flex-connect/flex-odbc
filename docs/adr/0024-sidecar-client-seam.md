@@ -103,13 +103,13 @@ tree.
   (`:634`); ids in `handles/ids.rs` (`StmtId` `:12`, `DbcId` `:39`, `EnvId`
   `:66`, `DescId` `:93`, `WireConnId` `:120`, `WireStmtId` `:148`,
   `DescriptorParent` `:189`); `handles/mod.rs` exports (`:17-32`),
-  `TEARDOWN_TIMEOUT` (`:43`). `Descriptor` (`descriptor/mod.rs:157`) holds
+  `TEARDOWN_TIMEOUT` (`:43`). `Descriptor` (`descriptor/mod.rs:158`) holds
   `parent: DescriptorParent` (`:160`), `Descriptor::implicit` (`:183`),
   `Descriptor::explicit` (`:196`), `parent()` (`:213`).
 - Test seams: `#[cfg(test)]` in-process `TestServer` (`ipc/grpc.rs:770`),
   `Sidecar::connect_grpc_plaintext` (`sidecar.rs:148`), `RecordingAbort`
   (`sidecar.rs:1178`), `test_sidecar` (`:1188`), `connect.rs` `Recording`
-  `SidecarService` fixture (`:665`) and `Fixture::new` (`:737`),
+  `SidecarService` fixture (`:659`) and `Fixture::new` (`:737`),
   `test-trust-roots` feature (`sdk/Cargo.toml:23`,
   `sdk/src/odbc/ffi/test_trust.rs`), `test-harness` mock sidecar
   (`test-harness/src/bin/mock_sidecar/mod.rs`, `MOCK_SIDECAR_*`), and
@@ -242,10 +242,15 @@ pub(crate) trait SidecarClient: Send + Sync + 'static {
   (`sidecar.rs:797`), `install_sidecar` (`env.rs:226`), `sidecar_handle`
   (`env.rs:246`), `Connection::env` (`connection.rs:81`), `Statement::connection`
   (`statement.rs:691`), `Descriptor::parent` (`descriptor/mod.rs:213`), and
-  `DescriptorParent` (`ids.rs:189`) are narrowed to `pub(crate)` (no external
-  consumer; `test-harness` uses only `odbc` types/constants), and
+  `DescriptorParent` (`ids.rs:189`) are narrowed to `pub(crate)`, and
   `get_stmt_and_dbc` is removed from the public re-export. `Sidecar`'s public
-  methods stay. `publish = false` is M3/`11-visibility-facade`, not this ADR.
+  methods stay. `test-harness` is an external consumer of the rlib's public
+  Rust API: `test-harness/tests/handle_encapsulation.rs` asserts the current
+  `Connection.env: EnvId` (`:1626`), `Statement.connection: DbcId` (`:1613`),
+  `DescriptorParent::Connection(DbcId)` (`:1474`), `get_stmt_and_dbc`
+  (`:1842`), and the public re-export of `DescriptorParent` (`:29`, `:1514`);
+  stage 2 updates that test to the explicit parent references and the narrowed
+  visibility. `publish = false` is M3/`11-visibility-facade`, not this ADR.
 
 ### 2. `SidecarConnector`: the establishment seam and injection
 
@@ -304,7 +309,7 @@ pub(crate) trait SidecarConnector: Send + Sync + 'static {
   (`:444`) change from `Arc<Sidecar>`/`&Sidecar` to
   `Arc<dyn SidecarClient>`/`&dyn SidecarClient`. `Environment::sidecar_handle`
   returns `Option<Arc<dyn SidecarClient>>`; its two callers
-  (`enumerate.rs:176` `supports_enumeration`, and the `ffi/env.rs:971` test
+  (`enumerate.rs:177` `supports_enumeration`, and the `ffi/env.rs:974` test
   `session_is_dead`) use trait methods.
 - **No behavior change.** The connector returns the same `Sidecar` the current
   `connect_plan` returns; the handshake, capability bits, channel lifecycle,
@@ -451,7 +456,7 @@ and narrow the global registry to the handle table.
   `Seams`, with a combined constructor.
 - **Existing seams stay.** `TestServer` (`ipc/grpc.rs:770`),
   `connect_grpc_plaintext` (`sidecar.rs:148`), `RecordingAbort` (`:1178`),
-  `test_sidecar` (`:1188`), the `Recording` fixture (`connect.rs:665`),
+  `test_sidecar` (`:1188`), the `Recording` fixture (`connect.rs:659`),
   `test-trust-roots` (`sdk/Cargo.toml:23`), and the mock sidecar
   (`test-harness/src/bin/mock_sidecar/mod.rs`) stay. The mock sidecar and the
   conformance tiers stay green; no wire change.
@@ -492,7 +497,10 @@ and narrow the global registry to the handle table.
   `Arc<Environment>`; `Statement` holds `Arc<Connection>`; explicit
   `Descriptor` holds `Arc<Connection>`; parent child sets hold `Weak`
   children; domain look-ups are replaced by parent traversal; the FFI extractor
-  is the only registry look-up site; `get_stmt_and_dbc` is removed. Follows
+  is the only registry look-up site; `get_stmt_and_dbc` is removed;
+  `test-harness/tests/handle_encapsulation.rs` is updated for the explicit
+  parent references and the narrowed visibility (it currently asserts the token
+  fields, `get_stmt_and_dbc`, and the `DescriptorParent` re-export). Follows
   P1/P2.
 - **Stage 3 — removal.** Remove the domain `get_*` imports and any remaining
   `connect_plan` references. **Removal criterion:** zero production
