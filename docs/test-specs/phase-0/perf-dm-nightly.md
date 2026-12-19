@@ -649,9 +649,9 @@ exit 4, the baseline `tolerance_percent` default 50.0) is unchanged.
 ## `scripts/perf.ps1`
 
 PowerShell 7, strict mode. The parameter block gains the Driver Manager
-parameters and the mock scan bound; the `-Target` `ValidateSet` is replaced by
-an explicit value check so an invalid target is a usage error (exit 2) rather
-than a parameter-binding error:
+parameters, the mock scan bound, and the environment count; the `-Target`
+`ValidateSet` is replaced by an explicit value check so an invalid target is a
+usage error (exit 2) rather than a parameter-binding error:
 
 ```powershell
 param(
@@ -662,6 +662,7 @@ param(
     [int]$Iterations = 30,
     [int]$Warmup = 5,
     [int]$ScanRows,
+    [int]$Environments,
     [string]$Target = "local",
     [string]$Sidecar = "java -jar samples/java-sample/target/java-sidecar.jar",
     [string]$SampleData,
@@ -688,35 +689,56 @@ param(
   misuse is a usage error naming `-ScanRows`. When bound it is passed through
   as `--scan-rows`, bounding the mock scan instead of the tool's 1000000-row
   default.
-- `-Dll` defaults to `target\test-dll\debug\flex_odbc.dll` resolved against
-  `$RepoRoot` when `-Dm`. It is resolved to an absolute path, assigned to
-  `$env:FLEX_ODBC_DLL`, and written as the registered `Driver` value. `-Dll`,
-  `-Dsn`, `-DriverName`, `-Provision`, and `-VerifyCleanup` are valid only
-  with `-Dm`; each without `-Dm` is a usage error naming the parameter.
+- `-Environments` is valid only with `-Target mock` or `-Target java/h2` (not
+  `local`) and must be at least 1; either misuse is a usage error naming
+  `-Environments`. When bound it is passed through as `--environments <N>`;
+  otherwise the tool default (4) applies.
+- `-Dll` with `-Dm` defaults to `target\test-dll\debug\flex_odbc.dll` resolved
+  against `$RepoRoot`. It is resolved to an absolute path, assigned to
+  `$env:FLEX_ODBC_DLL`, and written as the registered `Driver` value.
+- `-Dll` with `-Target mock` without `-Dm` selects the direct-DLL transport:
+  the path is resolved against `$RepoRoot` when not rooted and normalized with
+  `GetFullPath`, must name an existing file (a missing file is a runtime
+  failure, exit 1, naming the resolved path, with no report), is assigned to
+  `$env:FLEX_ODBC_DLL`, and is passed as `--dll <path>` instead of `--library`.
+- `-Dll` without `-Dm` and without `-Target mock` (i.e. `-Target local` or
+  `-Target java/h2`) is a usage error naming `-Dll`. `-Dsn`, `-DriverName`,
+  `-Provision`, and `-VerifyCleanup` remain valid only with `-Dm`; each without
+  `-Dm` is a usage error naming the parameter.
 - Invocations from `$RepoRoot`:
   - `-Target local`: `--local --iterations <N> --warmup <N> --out <Out>`.
-  - `-Target mock` without `-Dm`: `--target mock --library ...`, plus
-    `--scan-rows <N>` when `-ScanRows` is bound.
+  - `-Target mock` without `-Dm`: `--target mock --library ...` when `-Dll` is
+    not bound, or `--target mock --dll <Dll> ...` when `-Dll` is bound (with
+    `FLEX_ODBC_DLL` exported); plus `--scan-rows <N>` when `-ScanRows` is bound
+    and `--environments <N>` when `-Environments` is bound.
   - `-Target mock -Dm`: set `FLEX_ODBC_DLL`; `--target mock --dm --dsn <Dsn>
-    ...`.
+    ...`; plus `--scan-rows <N>` when `-ScanRows` is bound and
+    `--environments <N>` when `-Environments` is bound.
   - `-Target java/h2` without `-Dm`: export sample data;
-    `--target sidecar --sidecar "<Sidecar>" --library ...`.
+    `--target sidecar --sidecar "<Sidecar>" --library ...`; plus
+    `--environments <N>` when `-Environments` is bound.
   - `-Target java/h2 -Dm`: export sample data; set `FLEX_ODBC_DLL`;
-    `--target sidecar --sidecar "<Sidecar>" --dm --dsn <Dsn> ...`.
+    `--target sidecar --sidecar "<Sidecar>" --dm --dsn <Dsn> ...`; plus
+    `--environments <N>` when `-Environments` is bound.
   - `--compare <Compare>` and `--enforce` are appended when supplied;
-    `--require-match` is appended with `-RequireMatch`;
-    `--environments` stays the tool default (4).
+    `--require-match` is appended with `-RequireMatch`.
+  - The cargo fallback is `cargo run --locked -q -p flex-odbc-perf --
+    <toolArguments>`; the prebuilt `CARGO_BIN_EXE_flex-odbc-perf` path is
+    unchanged.
 - Usage errors (exit 2, stdout empty, stderr names the parameter):
   `-Enforce` without `-Compare`; `-RequireMatch` without `-Compare`;
   `-Iterations < 1`; `-Warmup < 0`;
   `-ScanRows < 1` or `-ScanRows` without `-Target mock`;
+  `-Environments < 1` or `-Environments` with `-Target local`;
   `-Target java/h2` with an empty/whitespace-only `-Sidecar`; `-Dm` with
-  `-Target local`; explicitly supplied `-Dll`, `-Dsn`, `-DriverName`,
-  `-Provision`, or `-VerifyCleanup` without `-Dm`; `-Dm` with an empty `-Dsn`
-  or `-DriverName`; and an invalid `-Target`.
-- Runtime failures (exit 1, stdout empty): a missing `-Dll` file; `-Provision`
-  without elevation; `-Provision` refusing a pre-existing registration;
-  `-VerifyCleanup` finding a survivor; any tool failure.
+  `-Target local`; explicitly supplied `-Dll` without `-Dm` and without
+  `-Target mock`; explicitly supplied `-Dsn`, `-DriverName`, `-Provision`, or
+  `-VerifyCleanup` without `-Dm`; `-Dm` with an empty `-Dsn` or `-DriverName`;
+  and an invalid `-Target`.
+- Runtime failures (exit 1, stdout empty): a missing `-Dll` file (naming the
+  resolved path, with no report); `-Provision` without elevation; `-Provision`
+  refusing a pre-existing registration; `-VerifyCleanup` finding a survivor;
+  any tool failure.
 - Report-only by default; `-Enforce` and `-RequireMatch` stay opt-in. Propagate
   the tool's exit code unchanged (0/3/4/1); a cleanup failure is exit 1.
 
@@ -813,8 +835,11 @@ driver registration or DSN.
 | `dm_report_round_trip` | unit | a mock DM report (`mode "mock"`, `target "mock"`, `transport "dm"`, machine tag `target`/`transport "dm"`/`dm_version`/`driver_registered`) serializes and deserializes; the JSON has exactly the required top-level keys plus optional `comparison`; a sidecar DM report adds `sidecar` and its tag member; a library/dll report has neither `dm_version` nor `driver_registered`; a local report has no `transport` |
 | `comparison_dm_fence` | unit | a DM mock current tag matches only an equal DM mock baseline; it mismatches a mock/`library` baseline, a local baseline, a sidecar DM baseline, a DM baseline with a different `dm_version`, and a DM baseline with `driver_registered` false; every mismatch has empty `phases` and `enforced_exit(..., true) == 0` |
 | `dm_missing_dll_env_is_an_error` | integration | spawning `--target mock --dm --dsn "flex-odbc-perf Test" --iterations 1 --warmup 0 --out <temp>` with `FLEX_ODBC_DLL` removed (and again empty) exits 1, the `--out` file does not exist, and stderr contains `FLEX_ODBC_DLL`; no sidecar child is started |
-| `perf_script_validation` | script | each misuse exits 2, writes nothing to stdout, and names the parameter on stderr: `-Provision` without `-Dm`; `-VerifyCleanup` without `-Dm`; `-Dm -Target local`; `-Dm` with an empty `-Dsn`; explicitly supplied `-Dsn x` without `-Dm`; `-Dll p` without `-Dm`; `-DriverName x` without `-Dm`; `-Enforce` without `-Compare`; `-RequireMatch` without `-Compare`; `-Iterations 0`; `-Warmup -1`; `-ScanRows 5` without `-Target mock`; `-Target mock -ScanRows 0`; `-Target bogus`; `-Target java/h2 -Sidecar ''`; a valid `-Target mock` (no `-Dm`) with `-Out <temp>` and `-ScanRows 200` exits 0, writes the report with `transport "library"`, and both scan page phases report two page samples (200 rows at a 100-row page) |
+| `perf_script_validation` | script | each misuse exits 2, writes nothing to stdout, and names the parameter on stderr: `-Provision` without `-Dm`; `-VerifyCleanup` without `-Dm`; `-Dm -Target local`; `-Dm` with an empty `-Dsn`; explicitly supplied `-Dsn x` without `-Dm`; `-Dll p` without `-Dm` and without `-Target mock`; `-DriverName x` without `-Dm`; `-Enforce` without `-Compare`; `-RequireMatch` without `-Compare`; `-Iterations 0`; `-Warmup -1`; `-ScanRows 5` without `-Target mock`; `-Target mock -ScanRows 0`; `-Target bogus`; `-Target java/h2 -Sidecar ''`; a valid `-Target mock` (no `-Dm`) with `-Out <temp>` and `-ScanRows 200` exits 0, writes the report with `transport "library"`, and both scan page phases report two page samples (200 rows at a 100-row page) |
 | `perf_script_require_match` | script | a mock run compared with `-RequireMatch` against the checked-in Java/H2 baseline (a different machine tag) exits 4, the report's `comparison.matched` is false with no compared phases, and stderr names the file with no matching entry; a mock run compared with `-RequireMatch` against a baseline recorded on this machine exits 0 with `matched` true |
+| `perf_script_dll_mode` | script | `-Target mock -Dll <missing>` (an absolute missing path under the temp directory) exits 1, stdout empty, stderr names the resolved path, and no report is written; `-Target mock -Dll <existing non-seam DLL>` (an absolute path such as `C:\Windows\System32\kernel32.dll`) exits 1, stdout empty, stderr contains `test trust seam absent`, and no report is written (proves `--dll` was passed instead of `--library`); `-Target java/h2 -Dll p` (without `-Dm`) exits 2, stdout empty, and stderr names `-Dll` |
+| `perf_script_environments` | script | `-Target mock -Environments 0`, `-Environments 0`, and `-Target local -Environments 2` each exit 2, stdout empty, and stderr names `-Environments`; `-Target mock -Iterations 2 -Warmup 0 -ScanRows 200 -Environments 2 -Out <temp>` exits 0 and the report's `mock.env.parallel` phase has `samples == 2` (the phase records one sample per iteration; a stub `cargo` on `PATH` with `CARGO_BIN_EXE_flex-odbc-perf` unset records `--environments 2` on the tool command line) |
+| `perf_script_cargo_locked` | script | the script's cargo fallback is `cargo run --locked -q -p flex-odbc-perf -- ...` (a static check of the script text, or a stub `cargo` on `PATH` with `CARGO_BIN_EXE_flex-odbc-perf` unset records the arguments); the prebuilt `CARGO_BIN_EXE_flex-odbc-perf` branch is unchanged |
 | `comparison_normalizes_by_the_calibrator` | unit | with a calibrator, a machine 1.6x slower with the same ratios reports every phase at a 0% delta and no regression; a phase 40% slower relative to the calibrator reports a 40% delta and exits 3 under `--enforce`; the calibrator is recorded as `calibrator` with `scale`, is not a compared phase, and a sub-floor phase stays ungated; a run or baseline missing the calibrator is a runtime error naming the side |
 | `dm_baselines_are_valid` | unit | both checked-in baselines parse; each carries tolerance 30.0, the captured phase count (16 mock — the checked-in baseline predates the two `mock.convert.*` phases — / 11 sidecar), the target's `env.parallel` calibrator phase, at least one phase at or above the gate floor, `target`/`transport "dm"`/`driver_registered true`/a non-empty `dm_version` |
 | `dm_mock_run_covers_phases` (operator/nightly only) | operator | `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup -Out target\perf\mock-dm.json` (elevated) exits 0; the file parses with `mode "mock"`, `target "mock"`, `transport "dm"`, the 18 phase names in order, `samples == iterations` for non-scan phases; the machine tag has a non-empty `dm_version` and `driver_registered == true`; `-VerifyCleanup` confirms the driver key, `ODBC Drivers` value, DSN key, and `ODBC Data Sources` value are gone; the stderr summary is captured |
@@ -872,6 +897,11 @@ Acceptance matrix:
 | `.\scripts\perf.ps1 -Target mock -Dm -Provision -VerifyCleanup` (elevated) | exit 0; `target/perf/mock-dm.json` with `transport "dm"`, `dm_version`, `driver_registered true`, 18 phases; registration removed |
 | `.\scripts\perf.ps1 -Target java/h2 -Dm -Provision -VerifyCleanup` (elevated, jar built) | exit 0; `target/perf/java-h2-dm.json` with `transport "dm"`, 11 phases; registration removed |
 | `.\scripts\perf.ps1 -Dm -Target local`, `-Provision` without `-Dm`, `-Dsn` without `-Dm` | exit 2; stderr names the parameter; stdout empty |
+| `.\scripts\perf.ps1 -Target mock -Dll <path>` (test-trust-roots DLL) | exit 0; report parses with `transport "dll"`, 18 phases; `FLEX_ODBC_DLL` exported; `--dll <path>` passed instead of `--library` |
+| `.\scripts\perf.ps1 -Target mock -Dll <missing>` | exit 1; stderr names the resolved path; no report |
+| `.\scripts\perf.ps1 -Target mock -Dll <non-seam DLL>` | exit 1; stderr contains `test trust seam absent`; no report |
+| `.\scripts\perf.ps1 -Target mock -Iterations 2 -Environments 2` | exit 0; report's `mock.env.parallel` has `samples == 2` |
+| `.\scripts\perf.ps1 -Environments 0`, `.\scripts\perf.ps1 -Target local -Environments 2`, `.\scripts\perf.ps1 -Target java/h2 -Dll p` | exit 2; stderr names the parameter; stdout empty |
 | `cargo run -q -p flex-odbc-perf -- --target mock --dm --dsn "<dsn>" --compare <mock-dm baseline>` with a mismatch | exit 0; `comparison.matched` false; no gate |
 | the same run with `--require-match` | exit 4; `comparison.matched` false; stderr names the baseline |
 | nightly CI job `Performance benchmark (nightly)` | starts on `47 3 * * *` and on `workflow_dispatch`; builds the test DLL, the crate, and the jar; runs both targets, enforcing the checked-in baselines on the schedule; uploads both JSON reports and logs; no required check name changes |
@@ -906,6 +936,9 @@ Per-scenario outcome:
 | `comparison_dm_fence` | host-only tooling | red: the fence ignores `dm_version`/`driver_registered` | **green** |
 | `dm_missing_dll_env_is_an_error` | host-only tooling | red: `--dm` is a usage error (exit 2) | **green** |
 | `perf_script_validation` | host-only tooling | red: `-Dm`, `-Dsn`, `-Dll`, `-Provision`, `-VerifyCleanup` are unknown parameters | **green** |
+| `perf_script_dll_mode` | host-only tooling | red: `-Dll` without `-Dm` is a usage error and the mock target always passes `--library` | **green** |
+| `perf_script_environments` | host-only tooling | red: `-Environments` is an unknown parameter | **green** |
+| `perf_script_cargo_locked` | host-only tooling | red: the cargo fallback has no `--locked` | **green** |
 | `.\scripts\perf.ps1 -Target mock` | host-only tooling | red: `-Target mock` is rejected | **green** (mock library, unchanged shape) |
 | `dm_mock_run_covers_phases` | host-only tooling, operator | red/not run: no transport, script, or job | **green** in the nightly CI (elevated) |
 | `dm_java_h2_run_covers_phases` | host-only tooling, operator | red/not run: no transport, script, or job | **green** in the nightly CI (elevated) |
@@ -920,11 +953,20 @@ Per-scenario outcome:
   spec replaces `ValidateSet` with an explicit check. This is a behavior change
   for an invalid `-Target` only; it is reported for the architect.
 - **Script refinements beyond the brief.** `-Dsn` empty/whitespace-only,
-  `-Dll`/`-Dsn`/`-DriverName` without `-Dm`, and `-VerifyCleanup` without
+  `-Dll` without `-Dm` and without `-Target mock`, `-Dsn`/`-DriverName`
+  without `-Dm`, and `-VerifyCleanup` without
   `-Dm` are usage errors; `-VerifyCleanup` without `-Provision` is a no-op;
   a missing `-Dll` file, missing elevation, a pre-existing registration, and a
   cleanup survivor are runtime failures (exit 1), not usage errors. These keep
   the exit-code rule mechanical and are reported for the architect.
+- **`mock.env.parallel` sample count and the `-Dll` path.** The report's
+  `samples` is the iteration count, not the environment count (`measure`
+  records one sample per iteration), so the `perf_script_environments` test
+  runs `-Iterations 2 -Environments 2` to assert `samples == 2` and uses a stub
+  `cargo` to assert `--environments 2` is passed through. The non-seam `-Dll`
+  test passes an absolute path (e.g. `C:\Windows\System32\kernel32.dll`); a
+  bare `kernel32.dll` would resolve against `$RepoRoot` and fail as a missing
+  file instead of reaching the trust-seam check.
 - **`FLEX_ODBC_DLL` is checked before the sidecar spawn.** The contract says
   "before any phase"; the spec hoists the unset/empty check ahead of
   `GrpcCommandServer` so the test starts no child and needs no certificate.

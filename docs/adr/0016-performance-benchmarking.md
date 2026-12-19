@@ -145,7 +145,7 @@ a reviewed pull request, and direct commits to `main` stay forbidden.
 The benchmark is not part of `scripts/gate.ps1`. It runs from
 `scripts/perf.ps1`, which is report-only by default: its `-Compare <baseline>`
 switch passes `--compare` to the tool, and `-Enforce` makes a regression exit
-non-zero. The gate uses `--dll --local`.
+non-zero. The gate runs `--local` and `--target mock --dll <path>` separately.
 
 The CI `perf` job starts non-required and is promoted to a required check only
 after 20 consecutive green enforced runs across at least two runner images.
