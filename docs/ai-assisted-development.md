@@ -176,11 +176,15 @@ of the listed prefixes is non-risky and must not spawn
 | `sdk/src/config.rs`, `sdk/src/launcher.rs`, `sdk/src/setup_engine/` | configuration and registry parsing |
 | `sdk/src/platform.rs`, `sdk/src/platform/` | OS-specific host code |
 | `proto/`, `crates/` | wire protocol and server |
-| `scripts/queue-*`, `scripts/gate.ps1`, `scripts/test*` | queue, gate, and test tooling |
+| scripts/queue-, `scripts/gate.ps1`, scripts/test | queue, gate, and test tooling |
 | `.claude/`, `CLAUDE.md`, `docs/agent-changes/`, `docs/security-review.md` | agent rulebook and security policy |
 | `.github/workflows/`, `.github/CODEOWNERS` | CI and merge policy |
 | `test-data/expected/`, `tools/sqlserver-baseline/` | baselines and fixture |
 | `deny.toml`, `Cargo.toml`, `Cargo.lock`, `sdk/Cargo.toml`, `setup/Cargo.toml`, `test-harness/Cargo.toml` | supply chain |
+
+The two bare prefixes are written without backticks because
+`scripts/check-agent-docs.ps1` flags backticked paths that do not exist; the
+check list uses the same exact prefixes.
 
 The check (the architect runs it on the commit range; the sample matrix is in
 `docs/agent-changes/second-family-reviewer.md`):
@@ -212,7 +216,11 @@ if ($risky.Count -gt 0) { 'spawn second-family-reviewer' } else { 'do not spawn 
   `minimax/minimax-m4`, reasoning medium).
 - Benchmark tree: `307f4781` (the 2026-12-18 G7/G8 adjudication tree).
 - Source review: the `workflow-evaluator` stage-2 cold-read pass.
-- Counts: T=13, A=13, R=0, K=0, N=13; precision A/(A+R) = 1.00.
+- Candidate findings: 13 new findings W11-W23 (3 high, 3 medium, 7 low), all
+  accepted-new, plus 2 prior findings re-verified as still present (W3, W5),
+  both accepted ledger matches; 0 refuted, 0 withdrawn, 0 rejected, 0
+  already-known.
+- Counts: T=15, A=15, R=0, K=0, N=13; precision A/(A+R) = 1.00.
 - Matched ledger findings: W3 (partially fixed) and W5 (still open), both
   medium; W1, W2, W4, W6, W7, W8, and W10 fixed; W9 not re-verified.
 - Pass rule: T >= 5; precision >= 0.50; at least 2 accepted findings match
