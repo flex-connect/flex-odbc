@@ -221,30 +221,24 @@ pub(crate) mod unprotect_probe {
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
 
+    use crate::sync::MutexExt;
+
     static PROBE: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
     /// Install a probe and return the handle the caller asserts.
     pub(crate) fn install() -> Arc<AtomicBool> {
         let probe = Arc::new(AtomicBool::new(false));
-        *PROBE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&probe));
+        *PROBE.lock_recover() = Some(Arc::clone(&probe));
         probe
     }
 
     /// Remove and return the installed probe, if any.
     pub(crate) fn take() -> Option<Arc<AtomicBool>> {
-        PROBE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
+        PROBE.lock_recover().take()
     }
 
     pub(super) fn active() -> Option<Arc<AtomicBool>> {
-        PROBE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        PROBE.lock_recover().clone()
     }
 }
 

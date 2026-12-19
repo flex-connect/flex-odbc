@@ -22,6 +22,8 @@ use zeroize::Zeroize;
 use crate::oauth::cache::{CacheEntry, CacheKey};
 use crate::oauth::config::Flow;
 use crate::secret::Secret;
+#[cfg(test)]
+use crate::sync::MutexExt;
 
 /// The payload version tag.
 pub(crate) const PAYLOAD_TAG: &[u8; 8] = b"FXOTOK01";
@@ -354,9 +356,7 @@ impl ScriptedStore {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<CacheKey, Plaintext>> {
-        self.files
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.files.lock_recover()
     }
 }
 

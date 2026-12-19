@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 
 use crate::oauth::http::{HttpTransport, reject_redirect};
 use crate::odbc::auth::AuthError;
+use crate::sync::{CondvarExt, MutexExt};
 
 /// The fixed metadata lifetime, measured from fetch completion (ADR 0009
 /// decision 6). It has no configuration key.
@@ -73,19 +74,11 @@ impl Drop for LeaderGuard<'_> {
     fn drop(&mut self) {
         if !self.published {
             let error = AuthError::protocol("the OIDC discovery fetch panicked");
-            let mut published = self
-                .flight
-                .result
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut published = self.flight.result.lock_recover();
             *published = Some(Err(error));
             self.flight.done.notify_all();
         }
-        self.cache
-            .flights
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.key);
+        self.cache.flights.lock_recover().remove(&self.key);
     }
 }
 
@@ -105,10 +98,7 @@ impl DiscoveryCache {
     /// A metadata clone when the entry is younger than [`DISCOVERY_TTL`]. A
     /// stale entry is never served.
     fn fresh(&self, key: &str, now: Duration) -> Option<DiscoveryMetadata> {
-        let entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entries = self.entries.lock_recover();
         entries.get(key).and_then(|entry| {
             (now.saturating_sub(entry.fetched_at) < DISCOVERY_TTL).then(|| entry.metadata.clone())
         })
@@ -134,10 +124,7 @@ impl DiscoveryCache {
         F: FnOnce() -> Result<DiscoveryMetadata, AuthError>,
     {
         let (flight, leader) = {
-            let mut flights = self
-                .flights
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut flights = self.flights.lock_recover();
             match flights.get(key) {
                 Some(flight) => (Arc::clone(flight), false),
                 None => {
@@ -168,10 +155,7 @@ impl DiscoveryCache {
                 self.store(key, fetched, clock())
             };
             {
-                let mut published = flight
-                    .result
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut published = flight.result.lock_recover();
                 *published = Some(result.clone());
                 flight.done.notify_all();
             }
@@ -182,18 +166,12 @@ impl DiscoveryCache {
             flight
                 .waiters
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let mut published = flight
-                .result
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut published = flight.result.lock_recover();
             loop {
                 if let Some(result) = published.as_ref() {
                     return result.clone();
                 }
-                published = flight
-                    .done
-                    .wait(published)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                published = flight.done.wait_recover(published);
             }
         }
     }
@@ -209,10 +187,7 @@ impl DiscoveryCache {
         fetched_at: Duration,
     ) -> Result<DiscoveryMetadata, AuthError> {
         if let Ok(metadata) = &result {
-            let mut entries = self
-                .entries
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut entries = self.entries.lock_recover();
             entries.insert(
                 key.to_owned(),
                 CacheEntry {
@@ -238,8 +213,7 @@ impl DiscoveryCache {
     #[cfg(test)]
     fn waiters(&self, key: &str) -> usize {
         self.flights
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .lock_recover()
             .get(key)
             .map(|flight| flight.waiters.load(std::sync::atomic::Ordering::SeqCst))
             .unwrap_or(0)
@@ -441,19 +415,13 @@ impl ScriptedDiscoveryClock {
 
     /// Advance the monotonic time.
     pub fn advance(&self, duration: Duration) {
-        let mut now = self
-            .now
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut now = self.now.lock_recover();
         *now = now.saturating_add(duration);
     }
 
     /// The current monotonic time.
     pub fn now(&self) -> Duration {
-        *self
-            .now
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.now.lock_recover()
     }
 }
 
@@ -468,29 +436,21 @@ pub fn install_scripted_discovery_clock(
     clock: ScriptedDiscoveryClock,
 ) -> Arc<ScriptedDiscoveryClock> {
     let clock = Arc::new(clock);
-    *SCRIPTED_DISCOVERY_CLOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&clock));
+    *SCRIPTED_DISCOVERY_CLOCK.lock_recover() = Some(Arc::clone(&clock));
     clock
 }
 
 /// Remove and return the installed scripted discovery clock, if any.
 #[cfg(any(test, feature = "test-seams"))]
 pub fn take_scripted_discovery_clock() -> Option<Arc<ScriptedDiscoveryClock>> {
-    SCRIPTED_DISCOVERY_CLOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
+    SCRIPTED_DISCOVERY_CLOCK.lock_recover().take()
 }
 
 /// The installed scripted discovery clock, captured into an environment's
 /// seams.
 #[cfg(any(test, feature = "test-seams"))]
 pub(crate) fn installed_clock() -> Option<Arc<ScriptedDiscoveryClock>> {
-    SCRIPTED_DISCOVERY_CLOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+    SCRIPTED_DISCOVERY_CLOCK.lock_recover().clone()
 }
 
 /// Remove exactly one trailing `/` (the spec's trailing-slash rule).
@@ -648,11 +608,11 @@ mod tests {
         }
 
         fn requests(&self) -> Vec<String> {
-            self.requests.lock().expect("requests").clone()
+            self.requests.lock_recover().clone()
         }
 
         fn gets(&self) -> usize {
-            self.requests.lock().expect("requests").len()
+            self.requests.lock_recover().len()
         }
 
         fn posts(&self) -> usize {
@@ -662,9 +622,9 @@ mod tests {
 
     impl HttpTransport for FakeTransport {
         fn get_json(&self, url: &str, _: Duration) -> Result<HttpResponse, HttpError> {
-            self.requests.lock().expect("requests").push(url.to_owned());
+            self.requests.lock_recover().push(url.to_owned());
             let index = self.reply_index.fetch_add(1, Ordering::SeqCst);
-            let replies = self.replies.lock().expect("replies");
+            let replies = self.replies.lock_recover();
             replies
                 .get(index)
                 .cloned()
@@ -673,7 +633,7 @@ mod tests {
 
         fn post_form(&self, _: &mut FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
             self.posts.fetch_add(1, Ordering::SeqCst);
-            self.post_reply.lock().expect("post reply").clone()
+            self.post_reply.lock_recover().clone()
         }
     }
 
@@ -1683,7 +1643,7 @@ mod tests {
                 .store(&issuer, Ok(metadata), Duration::from_secs(index as u64 + 1))
                 .expect("a successful store");
         }
-        assert_eq!(cache.entries.lock().unwrap().len(), 64);
+        assert_eq!(cache.entries.lock_recover().len(), 64);
     }
 
     #[test]
@@ -1733,9 +1693,9 @@ mod tests {
                 .expect("a successful store");
         }
         assert!(
-            !cache.entries.lock().unwrap().contains_key(oldest),
+            !cache.entries.lock_recover().contains_key(oldest),
             "the oldest entry is evicted first"
         );
-        assert_eq!(cache.entries.lock().unwrap().len(), 64);
+        assert_eq!(cache.entries.lock_recover().len(), 64);
     }
 }

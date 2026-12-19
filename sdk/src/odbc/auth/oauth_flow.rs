@@ -18,6 +18,7 @@ use crate::oauth::http::{ExchangeCancel, FormRequest, HttpTransport};
 use crate::oauth::pkce::{self, CodeVerifier};
 use crate::oauth::{ConnectCancel, InteractiveConsent, device, discovery, token};
 use crate::secret::Secret;
+use crate::sync::MutexExt;
 
 use super::material::{ResolvedAuth, validate_material};
 use super::seams::Seams;
@@ -499,32 +500,19 @@ impl RefreshContext {
     }
 
     fn rejected(&self) -> Secret<String> {
-        Secret::new(
-            self.current
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .expose()
-                .clone(),
-        )
+        Secret::new(self.current.lock_recover().expose().clone())
     }
 
     fn fallback_refresh(&self) -> Option<Secret<String>> {
         self.refresh_token
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .lock_recover()
             .as_ref()
             .map(|token| Secret::new(token.expose().clone()))
     }
 
     fn replace(&self, access_token: Secret<String>, refresh_token: Option<Secret<String>>) {
-        *self
-            .current
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = access_token;
-        *self
-            .refresh_token
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = refresh_token;
+        *self.current.lock_recover() = access_token;
+        *self.refresh_token.lock_recover() = refresh_token;
     }
 }
 
@@ -1240,8 +1228,7 @@ mod tests {
 
         fn sent(&self) -> FormRequest {
             self.request
-                .lock()
-                .expect("request")
+                .lock_recover()
                 .clone()
                 .expect("a token request was sent")
         }
@@ -1257,7 +1244,7 @@ mod tests {
             request: &mut FormRequest,
             _: Duration,
         ) -> Result<HttpResponse, HttpError> {
-            *self.request.lock().expect("request") = Some(FormRequest {
+            *self.request.lock_recover() = Some(FormRequest {
                 url: request.url.clone(),
                 fields: request.fields.clone(),
                 basic_authorization: request.basic_authorization.clone(),
@@ -1289,7 +1276,7 @@ mod tests {
             state: &str,
             verifier: &CodeVerifier,
         ) -> Result<ConsentGrant, AuthError> {
-            *self.observed.lock().expect("observed") = Some((
+            *self.observed.lock_recover() = Some((
                 authorization_url.to_owned(),
                 state.to_owned(),
                 verifier.expose().to_owned(),
@@ -1390,8 +1377,7 @@ mod tests {
 
         let (authorization_url, state, verifier) = consent
             .observed
-            .lock()
-            .expect("observed")
+            .lock_recover()
             .clone()
             .expect("consent observed");
         assert!(

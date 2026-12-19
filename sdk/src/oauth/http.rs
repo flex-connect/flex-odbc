@@ -16,6 +16,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
+use crate::sync::MutexExt;
 
 /// One HTTP response. `body` is the raw bytes; callers parse it. The OAuth2
 /// flows do not consume response headers, so the production transport leaves
@@ -486,10 +487,7 @@ impl ScriptedTransport {
 
     /// Every request this transport observed, in order.
     pub fn requests(&self) -> Vec<RecordedHttpRequest> {
-        self.requests
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.requests.lock_recover().clone()
     }
 
     /// The token requests only.
@@ -509,26 +507,17 @@ impl ScriptedTransport {
     }
 
     fn record(&self, request: RecordedHttpRequest) {
-        self.requests
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(request);
+        self.requests.lock_recover().push(request);
     }
 
     fn next_reply(&self) -> u64 {
-        let mut replies = self
-            .replies
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut replies = self.replies.lock_recover();
         *replies += 1;
         *replies
     }
 
     fn last_reply(&self) -> u64 {
-        *self
-            .replies
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.replies.lock_recover()
     }
 
     fn discovery_success_body(issuer: &str) -> Vec<u8> {
@@ -600,10 +589,7 @@ impl ScriptedTransport {
     }
 
     fn next_device_poll(&self) -> u64 {
-        let mut polls = self
-            .device_polls
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut polls = self.device_polls.lock_recover();
         *polls += 1;
         *polls
     }
@@ -878,11 +864,7 @@ impl ScriptedTransport {
             return self.stall(timeout, cancel);
         }
         let response = self.token_response(request)?;
-        let callback = self
-            .after_token_post
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let callback = self.after_token_post.lock_recover().take();
         if let Some(callback) = callback {
             callback();
         }
@@ -980,28 +962,20 @@ static SCRIPTED_TRANSPORT: Mutex<Option<Arc<ScriptedTransport>>> = Mutex::new(No
 #[cfg(any(test, feature = "test-seams"))]
 pub fn install_scripted_transport(transport: ScriptedTransport) -> Arc<ScriptedTransport> {
     let transport = Arc::new(transport);
-    *SCRIPTED_TRANSPORT
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&transport));
+    *SCRIPTED_TRANSPORT.lock_recover() = Some(Arc::clone(&transport));
     transport
 }
 
 /// Remove and return the installed scripted transport, if any.
 #[cfg(any(test, feature = "test-seams"))]
 pub fn take_scripted_transport() -> Option<Arc<ScriptedTransport>> {
-    SCRIPTED_TRANSPORT
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
+    SCRIPTED_TRANSPORT.lock_recover().take()
 }
 
 /// The installed scripted transport, captured into an environment's seams.
 #[cfg(any(test, feature = "test-seams"))]
 pub(crate) fn installed_transport() -> Option<Arc<ScriptedTransport>> {
-    SCRIPTED_TRANSPORT
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+    SCRIPTED_TRANSPORT.lock_recover().clone()
 }
 
 /// The transport the engine uses: the captured scripted transport, otherwise

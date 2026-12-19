@@ -15,6 +15,7 @@ use crate::oauth::interactive::{
     AuthorizationParameters, authorization_parameters, parse_redirect, redirect_socket,
 };
 use crate::odbc::auth::AuthError;
+use crate::sync::MutexExt;
 
 /// Open `url` in the system browser.
 pub(crate) trait BrowserLauncher: Send + Sync {
@@ -124,17 +125,11 @@ impl ScriptedBrowser {
 
     /// Every launch this launcher observed, in order.
     pub fn launched(&self) -> Vec<LaunchRecord> {
-        self.records
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.records.lock_recover().clone()
     }
 
     fn record(&self, record: LaunchRecord) {
-        self.records
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(record);
+        self.records.lock_recover().push(record);
     }
 }
 
@@ -282,28 +277,20 @@ static SCRIPTED_BROWSER: Mutex<Option<Arc<ScriptedBrowser>>> = Mutex::new(None);
 #[cfg(any(test, feature = "test-seams"))]
 pub fn install_scripted_browser(browser: ScriptedBrowser) -> Arc<ScriptedBrowser> {
     let browser = Arc::new(browser);
-    *SCRIPTED_BROWSER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&browser));
+    *SCRIPTED_BROWSER.lock_recover() = Some(Arc::clone(&browser));
     browser
 }
 
 /// Remove and return the installed scripted browser, if any.
 #[cfg(any(test, feature = "test-seams"))]
 pub fn take_scripted_browser() -> Option<Arc<ScriptedBrowser>> {
-    SCRIPTED_BROWSER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
+    SCRIPTED_BROWSER.lock_recover().take()
 }
 
 /// The installed scripted browser, captured into an environment's seams.
 #[cfg(any(test, feature = "test-seams"))]
 pub(crate) fn installed_browser() -> Option<Arc<ScriptedBrowser>> {
-    SCRIPTED_BROWSER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+    SCRIPTED_BROWSER.lock_recover().clone()
 }
 
 /// The launcher the consent path uses: the captured scripted browser,

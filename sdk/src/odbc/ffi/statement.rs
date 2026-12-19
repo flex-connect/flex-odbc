@@ -39,9 +39,9 @@ use crate::platform::encode_ansi;
 use prost::Message as _;
 
 use super::catalog::{
-    ColumnPrivilegesCall, ColumnsCall, ForeignKeysCall, PrimaryKeysCall, ProcedureColumnsCall,
-    ProceduresCall, RawArgs, SpecialColumnsCall, StatisticsCall, TablePrivilegesCall, TablesCall,
-    read_filters, run_catalog,
+    Ansi, ColumnPrivilegesCall, ColumnsCall, ForeignKeysCall, OdbcText, PrimaryKeysCall,
+    ProcedureColumnsCall, ProceduresCall, RawArgs, SpecialColumnsCall, StatisticsCall,
+    TablePrivilegesCall, TablesCall, Wide, read_filters, run_catalog,
 };
 use super::common::{
     ResolveFailure, StmtCtx, finish, guard_with_handle, handle_operation, map_reply,
@@ -49,9 +49,8 @@ use super::common::{
     set_attribute_error, write_attribute_output,
 };
 use super::strings::{
-    read_bytes, read_string, read_wide_string, read_wide_units, write_desc_rec_name,
-    write_desc_rec_name_wide, write_output_string, write_output_string_whole_chars,
-    write_wide_output_string, write_wide_output_string_bytes,
+    read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
+    write_output_string_whole_chars, write_wide_output_string,
     write_wide_output_string_bytes_whole_units,
 };
 use crate::odbc::handles::TEARDOWN_TIMEOUT;
@@ -4873,7 +4872,7 @@ pub unsafe extern "system" fn SQLColAttribute(
         // `buffer_length` bytes (or null) and each non-null output pointer is
         // writable.
         unsafe {
-            col_attribute(
+            col_attribute::<Ansi>(
                 statement_handle,
                 column_number,
                 field_identifier,
@@ -4881,7 +4880,6 @@ pub unsafe extern "system" fn SQLColAttribute(
                 buffer_length,
                 string_length_ptr,
                 numeric_attribute_ptr,
-                false,
             )
         }
     })
@@ -4911,7 +4909,7 @@ pub unsafe extern "system" fn SQLColAttributeW(
         // `buffer_length` bytes (or null) and each non-null output pointer is
         // writable.
         unsafe {
-            col_attribute(
+            col_attribute::<Wide>(
                 statement_handle,
                 column_number,
                 field_identifier,
@@ -4919,7 +4917,6 @@ pub unsafe extern "system" fn SQLColAttributeW(
                 buffer_length,
                 string_length_ptr,
                 numeric_attribute_ptr,
-                true,
             )
         }
     })
@@ -4938,7 +4935,7 @@ pub unsafe extern "system" fn SQLColAttributeW(
 /// `BufferLength` for a character field. A `SQL_SUCCESS_WITH_INFO` output posts
 /// `01004`.
 #[allow(clippy::too_many_arguments)]
-unsafe fn col_attribute(
+unsafe fn col_attribute<E: OdbcText>(
     statement_handle: SQLHSTMT,
     column_number: SQLUSMALLINT,
     field_identifier: SQLUSMALLINT,
@@ -4946,7 +4943,6 @@ unsafe fn col_attribute(
     buffer_length: SQLSMALLINT,
     string_length_ptr: *mut SQLSMALLINT,
     numeric_attribute_ptr: *mut SQLLEN,
-    wide: bool,
 ) -> SQLRETURN {
     let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
@@ -5043,14 +5039,6 @@ unsafe fn col_attribute(
         return SQL_ERROR;
     }
 
-    // A numeric field ignores the character arguments, including the
-    // BufferLength. A character field's byte length must be non-negative and,
-    // for the wide form, even.
-    if numeric.is_none() && (buffer_length < 0 || (wide && buffer_length % 2 != 0)) {
-        stmt.diags().invalid_length();
-        return SQL_ERROR;
-    }
-
     // Numeric fields use NumericAttributePtr and ignore the character
     // output; character fields use CharacterAttributePtr/BufferLength and
     // ignore the numeric output.
@@ -5067,22 +5055,17 @@ unsafe fn col_attribute(
     // writable. A null `CharacterAttributePtr` writes no text but still
     // receives the full length.
     let return_code = unsafe {
-        if wide {
-            write_wide_output_string_bytes(
-                character_attribute.cast::<SQLWCHAR>(),
-                buffer_length,
-                character.as_deref().unwrap_or_default(),
-                string_length_ptr,
-            )
-        } else {
-            write_output_string(
-                character_attribute.cast::<SQLCHAR>(),
-                buffer_length,
-                character.as_deref().unwrap_or_default(),
-                string_length_ptr,
-            )
-        }
+        E::write(
+            character_attribute.cast::<E::Unit>(),
+            SQLINTEGER::from(buffer_length),
+            character.as_deref().unwrap_or_default(),
+            string_length_ptr,
+        )
     };
+    if return_code == SQL_ERROR {
+        stmt.diags().invalid_length();
+        return SQL_ERROR;
+    }
     if return_code == SQL_SUCCESS_WITH_INFO {
         stmt.diags().truncated();
     }
@@ -5289,10 +5272,9 @@ pub unsafe extern "system" fn SQLGetTypeInfoW(
 ///
 /// Each non-null filter pointer must be readable for its length (ANSI bytes or
 /// wide units), or NUL-terminated when its length is `SQL_NTS`.
-unsafe fn tables(
+unsafe fn tables<E: OdbcText>(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
-    wide: bool,
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         cx.stmt.diags().clear();
@@ -5303,10 +5285,10 @@ unsafe fn tables(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(&filters, wide);
+        let raw = RawArgs::new(&filters);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
-        let filters = match unsafe { read_filters::<TablesCall>(&raw) } {
+        let filters = match unsafe { read_filters::<TablesCall, E>(&raw) } {
             Ok(filters) => filters,
             Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
@@ -5333,7 +5315,7 @@ pub unsafe extern "system" fn SQLTables(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            tables(
+            tables::<Ansi>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
@@ -5341,7 +5323,6 @@ pub unsafe extern "system" fn SQLTables(
                     (table_name.cast(), name_length3),
                     (table_type.cast(), name_length4),
                 ],
-                false,
             )
         }
     })
@@ -5366,7 +5347,7 @@ pub unsafe extern "system" fn SQLTablesW(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            tables(
+            tables::<Wide>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
@@ -5374,7 +5355,6 @@ pub unsafe extern "system" fn SQLTablesW(
                     (table_name.cast(), name_length3),
                     (table_type.cast(), name_length4),
                 ],
-                true,
             )
         }
     })
@@ -5401,10 +5381,9 @@ pub unsafe extern "system" fn SQLTablesW(
 ///
 /// Each non-null filter pointer must be readable for its length (ANSI bytes or
 /// wide units), or NUL-terminated when its length is `SQL_NTS`.
-unsafe fn columns(
+unsafe fn columns<E: OdbcText>(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
-    wide: bool,
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         cx.stmt.diags().clear();
@@ -5415,10 +5394,10 @@ unsafe fn columns(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(&filters, wide);
+        let raw = RawArgs::new(&filters);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
-        let filters = match unsafe { read_filters::<ColumnsCall>(&raw) } {
+        let filters = match unsafe { read_filters::<ColumnsCall, E>(&raw) } {
             Ok(filters) => filters,
             Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
@@ -5446,7 +5425,7 @@ pub unsafe extern "system" fn SQLColumns(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            columns(
+            columns::<Ansi>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
@@ -5454,7 +5433,6 @@ pub unsafe extern "system" fn SQLColumns(
                     (table_name.cast(), name_length3),
                     (column_name.cast(), name_length4),
                 ],
-                false,
             )
         }
     })
@@ -5481,7 +5459,7 @@ pub unsafe extern "system" fn SQLColumnsW(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            columns(
+            columns::<Wide>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
@@ -5489,7 +5467,6 @@ pub unsafe extern "system" fn SQLColumnsW(
                     (table_name.cast(), name_length3),
                     (column_name.cast(), name_length4),
                 ],
-                true,
             )
         }
     })
@@ -5518,10 +5495,9 @@ pub unsafe extern "system" fn SQLColumnsW(
 ///
 /// Each non-null filter pointer must be readable for its length (ANSI bytes or
 /// wide units), or NUL-terminated when its length is `SQL_NTS`.
-unsafe fn primary_keys(
+unsafe fn primary_keys<E: OdbcText>(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
-    wide: bool,
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         cx.stmt.diags().clear();
@@ -5532,10 +5508,10 @@ unsafe fn primary_keys(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(&filters, wide);
+        let raw = RawArgs::new(&filters);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
-        let filters = match unsafe { read_filters::<PrimaryKeysCall>(&raw) } {
+        let filters = match unsafe { read_filters::<PrimaryKeysCall, E>(&raw) } {
             Ok(filters) => filters,
             Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
@@ -5562,14 +5538,13 @@ pub unsafe extern "system" fn SQLPrimaryKeys(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            primary_keys(
+            primary_keys::<Ansi>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
                     (schema_name.cast(), name_length2),
                     (table_name.cast(), name_length3),
                 ],
-                false,
             )
         }
     })
@@ -5594,14 +5569,13 @@ pub unsafe extern "system" fn SQLPrimaryKeysW(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            primary_keys(
+            primary_keys::<Wide>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
                     (schema_name.cast(), name_length2),
                     (table_name.cast(), name_length3),
                 ],
-                true,
             )
         }
     })
@@ -5630,12 +5604,11 @@ pub unsafe extern "system" fn SQLPrimaryKeysW(
 ///
 /// Each non-null filter pointer must be readable for its length (ANSI bytes or
 /// wide units), or NUL-terminated when its length is `SQL_NTS`.
-unsafe fn statistics(
+unsafe fn statistics<E: OdbcText>(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
     unique: SQLUSMALLINT,
     reserved: SQLUSMALLINT,
-    wide: bool,
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         cx.stmt.diags().clear();
@@ -5646,10 +5619,10 @@ unsafe fn statistics(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(&filters, wide).with_statistics(unique, reserved);
+        let raw = RawArgs::new(&filters).with_statistics(unique, reserved);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
-        let filters = match unsafe { read_filters::<StatisticsCall>(&raw) } {
+        let filters = match unsafe { read_filters::<StatisticsCall, E>(&raw) } {
             Ok(filters) => filters,
             Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
@@ -5679,7 +5652,7 @@ pub unsafe extern "system" fn SQLStatistics(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            statistics(
+            statistics::<Ansi>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
@@ -5688,7 +5661,6 @@ pub unsafe extern "system" fn SQLStatistics(
                 ],
                 unique,
                 reserved,
-                false,
             )
         }
     })
@@ -5716,7 +5688,7 @@ pub unsafe extern "system" fn SQLStatisticsW(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            statistics(
+            statistics::<Wide>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
@@ -5725,7 +5697,6 @@ pub unsafe extern "system" fn SQLStatisticsW(
                 ],
                 unique,
                 reserved,
-                true,
             )
         }
     })
@@ -5758,13 +5729,12 @@ pub unsafe extern "system" fn SQLStatisticsW(
 ///
 /// Each non-null filter pointer must be readable for its length, or
 /// NUL-terminated when its length is `SQL_NTS`.
-unsafe fn special_columns(
+unsafe fn special_columns<E: OdbcText>(
     statement_handle: SQLHSTMT,
     identifier_type: SQLSMALLINT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
     scope: SQLSMALLINT,
     nullable: SQLSMALLINT,
-    wide: bool,
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         cx.stmt.diags().clear();
@@ -5775,11 +5745,10 @@ unsafe fn special_columns(
             return SQL_ERROR;
         }
 
-        let raw =
-            RawArgs::new(&filters, wide).with_special_columns(identifier_type, scope, nullable);
+        let raw = RawArgs::new(&filters).with_special_columns(identifier_type, scope, nullable);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
-        let filters = match unsafe { read_filters::<SpecialColumnsCall>(&raw) } {
+        let filters = match unsafe { read_filters::<SpecialColumnsCall, E>(&raw) } {
             Ok(filters) => filters,
             Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
@@ -5810,7 +5779,7 @@ pub unsafe extern "system" fn SQLSpecialColumns(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            special_columns(
+            special_columns::<Ansi>(
                 statement_handle,
                 identifier_type,
                 [
@@ -5820,7 +5789,6 @@ pub unsafe extern "system" fn SQLSpecialColumns(
                 ],
                 scope,
                 nullable,
-                false,
             )
         }
     })
@@ -5849,7 +5817,7 @@ pub unsafe extern "system" fn SQLSpecialColumnsW(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            special_columns(
+            special_columns::<Wide>(
                 statement_handle,
                 identifier_type,
                 [
@@ -5859,7 +5827,6 @@ pub unsafe extern "system" fn SQLSpecialColumnsW(
                 ],
                 scope,
                 nullable,
-                true,
             )
         }
     })
@@ -5888,10 +5855,9 @@ pub unsafe extern "system" fn SQLSpecialColumnsW(
 ///
 /// Each non-null filter pointer must be readable for its length (ANSI bytes or
 /// wide units), or NUL-terminated when its length is `SQL_NTS`.
-unsafe fn foreign_keys(
+unsafe fn foreign_keys<E: OdbcText>(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 6],
-    wide: bool,
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         cx.stmt.diags().clear();
@@ -5902,10 +5868,10 @@ unsafe fn foreign_keys(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(&filters, wide);
+        let raw = RawArgs::new(&filters);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
-        let filters = match unsafe { read_filters::<ForeignKeysCall>(&raw) } {
+        let filters = match unsafe { read_filters::<ForeignKeysCall, E>(&raw) } {
             Ok(filters) => filters,
             Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
@@ -5938,7 +5904,7 @@ pub unsafe extern "system" fn SQLForeignKeys(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            foreign_keys(
+            foreign_keys::<Ansi>(
                 statement_handle,
                 [
                     (pk_catalog_name.cast(), name_length1),
@@ -5948,7 +5914,6 @@ pub unsafe extern "system" fn SQLForeignKeys(
                     (fk_schema_name.cast(), name_length5),
                     (fk_table_name.cast(), name_length6),
                 ],
-                false,
             )
         }
     })
@@ -5979,7 +5944,7 @@ pub unsafe extern "system" fn SQLForeignKeysW(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            foreign_keys(
+            foreign_keys::<Wide>(
                 statement_handle,
                 [
                     (pk_catalog_name.cast(), name_length1),
@@ -5989,7 +5954,6 @@ pub unsafe extern "system" fn SQLForeignKeysW(
                     (fk_schema_name.cast(), name_length5),
                     (fk_table_name.cast(), name_length6),
                 ],
-                true,
             )
         }
     })
@@ -6018,10 +5982,9 @@ pub unsafe extern "system" fn SQLForeignKeysW(
 ///
 /// Each non-null filter pointer must be readable for its length (ANSI bytes or
 /// wide units), or NUL-terminated when its length is `SQL_NTS`.
-unsafe fn procedures(
+unsafe fn procedures<E: OdbcText>(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
-    wide: bool,
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         cx.stmt.diags().clear();
@@ -6032,10 +5995,10 @@ unsafe fn procedures(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(&filters, wide);
+        let raw = RawArgs::new(&filters);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
-        let filters = match unsafe { read_filters::<ProceduresCall>(&raw) } {
+        let filters = match unsafe { read_filters::<ProceduresCall, E>(&raw) } {
             Ok(filters) => filters,
             Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
@@ -6062,14 +6025,13 @@ pub unsafe extern "system" fn SQLProcedures(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            procedures(
+            procedures::<Ansi>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
                     (schema_name.cast(), name_length2),
                     (proc_name.cast(), name_length3),
                 ],
-                false,
             )
         }
     })
@@ -6095,14 +6057,13 @@ pub unsafe extern "system" fn SQLProceduresW(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            procedures(
+            procedures::<Wide>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
                     (schema_name.cast(), name_length2),
                     (proc_name.cast(), name_length3),
                 ],
-                true,
             )
         }
     })
@@ -6134,10 +6095,9 @@ pub unsafe extern "system" fn SQLProceduresW(
 ///
 /// Each non-null filter pointer must be readable for its length (ANSI bytes or
 /// wide units), or NUL-terminated when its length is `SQL_NTS`.
-unsafe fn table_privileges(
+unsafe fn table_privileges<E: OdbcText>(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
-    wide: bool,
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         cx.stmt.diags().clear();
@@ -6148,10 +6108,10 @@ unsafe fn table_privileges(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(&filters, wide);
+        let raw = RawArgs::new(&filters);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
-        let filters = match unsafe { read_filters::<TablePrivilegesCall>(&raw) } {
+        let filters = match unsafe { read_filters::<TablePrivilegesCall, E>(&raw) } {
             Ok(filters) => filters,
             Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
@@ -6179,14 +6139,13 @@ pub unsafe extern "system" fn SQLTablePrivileges(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            table_privileges(
+            table_privileges::<Ansi>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
                     (schema_name.cast(), name_length2),
                     (table_name.cast(), name_length3),
                 ],
-                false,
             )
         }
     })
@@ -6212,14 +6171,13 @@ pub unsafe extern "system" fn SQLTablePrivilegesW(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            table_privileges(
+            table_privileges::<Wide>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
                     (schema_name.cast(), name_length2),
                     (table_name.cast(), name_length3),
                 ],
-                true,
             )
         }
     })
@@ -6252,10 +6210,9 @@ pub unsafe extern "system" fn SQLTablePrivilegesW(
 ///
 /// Each non-null filter pointer must be readable for its length (ANSI bytes or
 /// wide units), or NUL-terminated when its length is `SQL_NTS`.
-unsafe fn column_privileges(
+unsafe fn column_privileges<E: OdbcText>(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
-    wide: bool,
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         cx.stmt.diags().clear();
@@ -6266,10 +6223,10 @@ unsafe fn column_privileges(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(&filters, wide);
+        let raw = RawArgs::new(&filters);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
-        let filters = match unsafe { read_filters::<ColumnPrivilegesCall>(&raw) } {
+        let filters = match unsafe { read_filters::<ColumnPrivilegesCall, E>(&raw) } {
             Ok(filters) => filters,
             Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
@@ -6299,7 +6256,7 @@ pub unsafe extern "system" fn SQLColumnPrivileges(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            column_privileges(
+            column_privileges::<Ansi>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
@@ -6307,7 +6264,6 @@ pub unsafe extern "system" fn SQLColumnPrivileges(
                     (table_name.cast(), name_length3),
                     (column_name.cast(), name_length4),
                 ],
-                false,
             )
         }
     })
@@ -6336,7 +6292,7 @@ pub unsafe extern "system" fn SQLColumnPrivilegesW(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            column_privileges(
+            column_privileges::<Wide>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
@@ -6344,7 +6300,6 @@ pub unsafe extern "system" fn SQLColumnPrivilegesW(
                     (table_name.cast(), name_length3),
                     (column_name.cast(), name_length4),
                 ],
-                true,
             )
         }
     })
@@ -6376,10 +6331,9 @@ pub unsafe extern "system" fn SQLColumnPrivilegesW(
 ///
 /// Each non-null filter pointer must be readable for its length (ANSI bytes or
 /// wide units), or NUL-terminated when its length is `SQL_NTS`.
-unsafe fn procedure_columns(
+unsafe fn procedure_columns<E: OdbcText>(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
-    wide: bool,
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
         cx.stmt.diags().clear();
@@ -6390,10 +6344,10 @@ unsafe fn procedure_columns(
             return SQL_ERROR;
         }
 
-        let raw = RawArgs::new(&filters, wide);
+        let raw = RawArgs::new(&filters);
         // SAFETY: the caller guarantees each non-null buffer is readable for
         // its length, or NUL-terminated for SQL_NTS.
-        let filters = match unsafe { read_filters::<ProcedureColumnsCall>(&raw) } {
+        let filters = match unsafe { read_filters::<ProcedureColumnsCall, E>(&raw) } {
             Ok(filters) => filters,
             Err(error) => return finish_statement_error(&cx.stmt, &cx.dbc, error),
         };
@@ -6423,7 +6377,7 @@ pub unsafe extern "system" fn SQLProcedureColumns(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            procedure_columns(
+            procedure_columns::<Ansi>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
@@ -6431,7 +6385,6 @@ pub unsafe extern "system" fn SQLProcedureColumns(
                     (proc_name.cast(), name_length3),
                     (column_name.cast(), name_length4),
                 ],
-                false,
             )
         }
     })
@@ -6459,7 +6412,7 @@ pub unsafe extern "system" fn SQLProcedureColumnsW(
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
         unsafe {
-            procedure_columns(
+            procedure_columns::<Wide>(
                 statement_handle,
                 [
                     (catalog_name.cast(), name_length1),
@@ -6467,7 +6420,6 @@ pub unsafe extern "system" fn SQLProcedureColumnsW(
                     (proc_name.cast(), name_length3),
                     (column_name.cast(), name_length4),
                 ],
-                true,
             )
         }
     })
@@ -7322,14 +7274,13 @@ unsafe fn get_stmt_attr(
     };
     // SAFETY: forwarded from the caller.
     unsafe {
-        write_attribute_output(
+        write_attribute_output::<Ansi>(
             stmt.diags(),
             attribute,
             value,
             value_pointer,
             buffer_length,
             string_length_pointer,
-            false,
         )
     }
 }
@@ -7741,7 +7692,7 @@ pub unsafe extern "system" fn SQLGetDescRec(
     guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
         // SAFETY: the caller guarantees the output buffers.
         unsafe {
-            get_desc_rec(
+            get_desc_rec::<Ansi>(
                 descriptor_handle,
                 rec_number,
                 name,
@@ -7753,7 +7704,6 @@ pub unsafe extern "system" fn SQLGetDescRec(
                 precision_pointer,
                 scale_pointer,
                 nullable_pointer,
-                false,
             )
         }
     })
@@ -7790,10 +7740,10 @@ pub unsafe extern "system" fn SQLGetDescRecW(
     guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
         // SAFETY: the caller guarantees the output buffers.
         unsafe {
-            get_desc_rec(
+            get_desc_rec::<Wide>(
                 descriptor_handle,
                 rec_number,
-                name.cast::<SQLCHAR>(),
+                name,
                 buffer_length,
                 string_length_pointer,
                 type_pointer,
@@ -7802,7 +7752,6 @@ pub unsafe extern "system" fn SQLGetDescRecW(
                 precision_pointer,
                 scale_pointer,
                 nullable_pointer,
-                true,
             )
         }
     })
@@ -7815,10 +7764,10 @@ pub unsafe extern "system" fn SQLGetDescRecW(
 /// Every output pointer must be null or writable for its documented width.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_lines)]
-unsafe fn get_desc_rec(
+unsafe fn get_desc_rec<E: OdbcText>(
     descriptor_handle: SQLHDESC,
     rec_number: SQLSMALLINT,
-    name: *mut SQLCHAR,
+    name: *mut E::Unit,
     buffer_length: SQLSMALLINT,
     string_length_pointer: *mut SQLSMALLINT,
     type_pointer: *mut SQLSMALLINT,
@@ -7827,7 +7776,6 @@ unsafe fn get_desc_rec(
     precision_pointer: *mut SQLSMALLINT,
     scale_pointer: *mut SQLSMALLINT,
     nullable_pointer: *mut SQLSMALLINT,
-    wide: bool,
 ) -> SQLRETURN {
     let Some(desc_id) = handles::from_handle(descriptor_handle) else {
         return SQL_INVALID_HANDLE;
@@ -7930,20 +7878,9 @@ unsafe fn get_desc_rec(
     let name_text = record
         .character_attribute(SQL_DESC_NAME)
         .unwrap_or_default();
-    let name_code = if wide {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            write_desc_rec_name_wide(
-                name.cast::<SQLWCHAR>(),
-                buffer_length,
-                &name_text,
-                string_length_pointer,
-            )
-        }
-    } else {
-        // SAFETY: forwarded from the caller.
-        unsafe { write_desc_rec_name(name, buffer_length, &name_text, string_length_pointer) }
-    };
+    // SAFETY: forwarded from the caller.
+    let name_code =
+        unsafe { E::write_desc_name(name, buffer_length, &name_text, string_length_pointer) };
     if name_code == SQL_ERROR {
         desc.diags.invalid_length();
         return SQL_ERROR;

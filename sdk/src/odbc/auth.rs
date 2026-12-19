@@ -181,6 +181,7 @@ mod test_support {
 
     use crate::connstr::ConnectionString;
     use crate::oauth::http::{FormRequest, HttpError, HttpResponse, HttpTransport};
+    use crate::sync::MutexExt;
 
     pub(super) fn cs(text: &str) -> ConnectionString {
         ConnectionString::parse(text).expect("connection string")
@@ -232,13 +233,13 @@ mod test_support {
         }
 
         pub(super) fn requests(&self) -> Vec<String> {
-            self.requests.lock().expect("requests").clone()
+            self.requests.lock_recover().clone()
         }
     }
 
     impl HttpTransport for DiscoveryTransport {
         fn get_json(&self, url: &str, _: Duration) -> Result<HttpResponse, HttpError> {
-            self.requests.lock().expect("requests").push(url.to_owned());
+            self.requests.lock_recover().push(url.to_owned());
             Ok(HttpResponse {
                 status: 200,
                 headers: Vec::new(),

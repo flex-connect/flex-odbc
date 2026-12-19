@@ -2,3 +2,6 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 too-many-lines-threshold = 120
+disallowed-methods = [
+    { path = "std::sync::Mutex::lock", reason = "use crate::sync::MutexExt::lock_recover to recover from poisoning" },
+]

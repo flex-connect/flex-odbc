@@ -22,6 +22,7 @@ use crate::oauth::http::{
 use crate::oauth::token::{self, AccessToken};
 use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
+use crate::sync::MutexExt;
 
 /// The default poll interval when the device authorization response omits
 /// `interval` (RFC 8628 §3.2).
@@ -502,10 +503,7 @@ impl ScriptedDeviceCodePresenter {
 
     /// Every prompt this presenter observed, in order.
     pub fn presented(&self) -> Vec<DeviceCodePrompt> {
-        self.prompts
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.prompts.lock_recover().clone()
     }
 }
 
@@ -516,10 +514,7 @@ impl DeviceCodePresenter for ScriptedDeviceCodePresenter {
                 "the scripted device-code presenter was configured to fail",
             ));
         }
-        self.prompts
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(prompt.clone());
+        self.prompts.lock_recover().push(prompt.clone());
         Ok(())
     }
 
@@ -559,18 +554,12 @@ impl ScriptedDeviceCodeClock {
 
     /// Every requested wait, in order.
     pub fn sleeps(&self) -> Vec<Duration> {
-        self.sleeps
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.sleeps.lock_recover().clone()
     }
 
     /// The advanced monotonic time.
     pub fn now(&self) -> Duration {
-        *self
-            .now
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.now.lock_recover()
     }
 }
 
@@ -580,14 +569,8 @@ impl DeviceCodeClock for ScriptedDeviceCodeClock {
     }
 
     fn sleep(&self, interval: Duration) {
-        self.sleeps
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(interval);
-        let mut now = self
-            .now
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.sleeps.lock_recover().push(interval);
+        let mut now = self.now.lock_recover();
         *now = now.saturating_add(interval);
     }
 }
@@ -616,19 +599,14 @@ pub fn install_scripted_device_code_presenter(
     presenter: ScriptedDeviceCodePresenter,
 ) -> Arc<ScriptedDeviceCodePresenter> {
     let presenter = Arc::new(presenter);
-    *SCRIPTED_PRESENTER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&presenter));
+    *SCRIPTED_PRESENTER.lock_recover() = Some(Arc::clone(&presenter));
     presenter
 }
 
 /// Remove and return the installed scripted device-code presenter, if any.
 #[cfg(any(test, feature = "test-seams"))]
 pub fn take_scripted_device_code_presenter() -> Option<Arc<ScriptedDeviceCodePresenter>> {
-    SCRIPTED_PRESENTER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
+    SCRIPTED_PRESENTER.lock_recover().take()
 }
 
 /// Install a scripted device-code clock and return a handle the caller keeps to
@@ -638,37 +616,26 @@ pub fn install_scripted_device_code_clock(
     clock: ScriptedDeviceCodeClock,
 ) -> Arc<ScriptedDeviceCodeClock> {
     let clock = Arc::new(clock);
-    *SCRIPTED_CLOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&clock));
+    *SCRIPTED_CLOCK.lock_recover() = Some(Arc::clone(&clock));
     clock
 }
 
 /// Remove and return the installed scripted device-code clock, if any.
 #[cfg(any(test, feature = "test-seams"))]
 pub fn take_scripted_device_code_clock() -> Option<Arc<ScriptedDeviceCodeClock>> {
-    SCRIPTED_CLOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
+    SCRIPTED_CLOCK.lock_recover().take()
 }
 
 /// The installed scripted presenter, captured into an environment's seams.
 #[cfg(any(test, feature = "test-seams"))]
 pub(crate) fn installed_presenter() -> Option<Arc<ScriptedDeviceCodePresenter>> {
-    SCRIPTED_PRESENTER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+    SCRIPTED_PRESENTER.lock_recover().clone()
 }
 
 /// The installed scripted clock, captured into an environment's seams.
 #[cfg(any(test, feature = "test-seams"))]
 pub(crate) fn installed_clock() -> Option<Arc<ScriptedDeviceCodeClock>> {
-    SCRIPTED_CLOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+    SCRIPTED_CLOCK.lock_recover().clone()
 }
 
 /// The presenter the flow uses: the captured scripted one, otherwise the Win32
@@ -901,10 +868,7 @@ mod tests {
                 request: &mut FormRequest,
                 _: Duration,
             ) -> Result<HttpResponse, HttpError> {
-                self.requests
-                    .lock()
-                    .expect("requests")
-                    .push(request.url.clone());
+                self.requests.lock_recover().push(request.url.clone());
                 Ok(HttpResponse {
                     status: 307,
                     headers: Vec::new(),
@@ -921,7 +885,7 @@ mod tests {
             .expect_err("a redirect to the device authorization POST is a protocol error");
         assert_eq!(error.sql_state, "HY000");
         assert_eq!(
-            transport.requests.lock().expect("requests").len(),
+            transport.requests.lock_recover().len(),
             1,
             "one device authorization request"
         );
@@ -952,7 +916,7 @@ mod tests {
         .expect_err("a redirect to the device token poll is a protocol error");
         assert_eq!(error.sql_state, "HY000");
         assert_eq!(
-            transport.requests.lock().expect("requests").len(),
+            transport.requests.lock_recover().len(),
             1,
             "one device token poll"
         );

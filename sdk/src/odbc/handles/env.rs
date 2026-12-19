@@ -566,7 +566,9 @@ impl Environment {
                 0,
                 format!("The {frame} teardown notice failed: {error}"),
             );
-            eprintln!("flex-odbc: the {frame} teardown notice failed: {error}");
+            crate::trace::warn(format_args!(
+                "flex-odbc: the {frame} teardown notice failed: {error}"
+            ));
         }
     }
 

@@ -282,6 +282,7 @@ mod tests {
     use super::*;
     use crate::oauth::http::{HttpError, HttpResponse};
     use crate::setup_engine::dsn::ConnectionString;
+    use crate::sync::MutexExt;
     use flex_odbc_proto::{OAuth2ClientAuth, OAuth2Flow, OAuth2Provider};
 
     fn config(provider: &OAuth2Provider, host: &str) -> OAuth2Config {
@@ -434,7 +435,7 @@ mod tests {
         )
         .expect("exchange");
         assert_eq!(token.access_token.expose(), "access");
-        let sent = (*transport.request.lock().expect("request")).clone();
+        let sent = (*transport.request.lock_recover()).clone();
         assert_eq!(sent.url, "https://issuer/token");
         assert_eq!(
             sent.fields
@@ -713,7 +714,7 @@ mod tests {
                 _: Duration,
             ) -> Result<HttpResponse, HttpError> {
                 let body = crate::oauth::http::encode_form(request);
-                self.bodies.lock().expect("bodies").push(body.to_string());
+                self.bodies.lock_recover().push(body.to_string());
                 Ok(HttpResponse {
                     status: 307,
                     headers: Vec::new(),
@@ -743,7 +744,7 @@ mod tests {
         )
         .expect_err("a redirect is a protocol error");
         assert_eq!(error.sql_state, "HY000");
-        let bodies = transport.bodies.lock().expect("bodies");
+        let bodies = transport.bodies.lock_recover();
         assert_eq!(bodies.len(), 1, "exactly one request is recorded");
         assert_eq!(bodies[0].matches("refresh-sentinel").count(), 1);
         assert_eq!(bodies[0].matches("client-secret-sentinel").count(), 1);
@@ -789,7 +790,7 @@ mod tests {
                 fields: request.fields.clone(),
                 basic_authorization: request.basic_authorization.clone(),
             };
-            *self.request.lock().expect("request") = copy;
+            *self.request.lock_recover() = copy;
             Ok(HttpResponse {
                 status: self.status,
                 headers: Vec::new(),

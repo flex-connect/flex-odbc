@@ -87,7 +87,9 @@ pub unsafe extern "system" fn SQLAllocHandle(
                 if let Err(error) = env.establish_sidecar() {
                     // Environment allocation has no handle to carry a
                     // diagnostic, so the details go to stderr.
-                    eprintln!("flex-odbc: SQLAllocHandle(ENV) failed: {error}");
+                    crate::trace::warn(format_args!(
+                        "flex-odbc: SQLAllocHandle(ENV) failed: {error}"
+                    ));
                     return SQL_ERROR;
                 }
                 rollback.commit();

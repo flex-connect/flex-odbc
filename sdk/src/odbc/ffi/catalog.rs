@@ -15,6 +15,7 @@ use flex_odbc_proto::{
     GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest, request, response,
 };
 
+use crate::error::DriverError;
 use crate::odbc::diag::{INVALID_LENGTH_MESSAGE, SqlState};
 use crate::odbc::error::OdbcError;
 use crate::odbc::handles::{self, WireStmtId};
@@ -23,7 +24,10 @@ use crate::odbc::*;
 
 use super::common::{StmtCtx, finish, resolve_env};
 use super::statement::{handle_statement_operation, install_catalog_reply};
-use super::strings::{read_string, read_wide_string};
+use super::strings::{
+    read_string, read_wide_string, write_desc_rec_name, write_desc_rec_name_wide,
+    write_output_string, write_wide_output_string_bytes,
+};
 
 /// One catalog call's filter reader and wire request builder.
 pub(super) trait CatalogCall {
@@ -55,7 +59,6 @@ pub(super) trait CatalogCall {
 /// The raw filter pointers and scalar options of one catalog entrypoint.
 pub(super) struct RawArgs {
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 6],
-    wide: bool,
     identifier_type: SQLSMALLINT,
     scope: SQLSMALLINT,
     nullable: SQLSMALLINT,
@@ -64,14 +67,13 @@ pub(super) struct RawArgs {
 }
 
 impl RawArgs {
-    pub(super) fn new(filters: &[(*const std::ffi::c_void, SQLSMALLINT)], wide: bool) -> Self {
+    pub(super) fn new(filters: &[(*const std::ffi::c_void, SQLSMALLINT)]) -> Self {
         let mut args = [(std::ptr::null(), 0); 6];
         for (slot, &(pointer, length)) in args.iter_mut().zip(filters) {
             *slot = (pointer, length);
         }
         Self {
             filters: args,
-            wide,
             identifier_type: 0,
             scope: 0,
             nullable: 0,
@@ -103,8 +105,14 @@ impl RawArgs {
     }
 }
 
-/// The text encoding of one catalog entrypoint's filter arguments.
+/// The text encoding of one ODBC entrypoint's character arguments.
 pub(super) trait OdbcText {
+    /// The C character unit: `SQLCHAR` for ANSI, `SQLWCHAR` for wide.
+    type Unit;
+
+    /// Whether this encoding is the wide (UTF-16LE) form.
+    const WIDE: bool;
+
     /// Read one filter argument in this encoding.
     ///
     /// # Safety
@@ -115,15 +123,53 @@ pub(super) trait OdbcText {
         pointer: *const std::ffi::c_void,
         length: SQLSMALLINT,
     ) -> Result<Option<String>, ()>;
+
+    /// Write a string into an ODBC output buffer with the byte-counted shape.
+    ///
+    /// # Safety
+    ///
+    /// `destination` must be null or writable for `buffer_length` bytes.
+    unsafe fn write(
+        destination: *mut Self::Unit,
+        buffer_length: SQLINTEGER,
+        source: &str,
+        length_pointer: *mut SQLSMALLINT,
+    ) -> SQLRETURN;
+
+    /// Write a `SQLGetDescRec` name into an ODBC output buffer.
+    ///
+    /// # Safety
+    ///
+    /// `destination` must be null or writable for `buffer_length` units.
+    unsafe fn write_desc_name(
+        destination: *mut Self::Unit,
+        buffer_length: SQLSMALLINT,
+        source: &str,
+        length_pointer: *mut SQLSMALLINT,
+    ) -> SQLRETURN;
+
+    /// Read a connection-attribute string value.
+    ///
+    /// # Safety
+    ///
+    /// A non-null `pointer` must be readable for `length` units, or
+    /// NUL-terminated when `length` is `SQL_NTS`.
+    unsafe fn read_value(
+        pointer: *const std::ffi::c_void,
+        length: SQLINTEGER,
+    ) -> Result<String, DriverError>;
 }
 
-/// ANSI (`SQLCHAR`) filter arguments in the active code page.
-pub(super) struct AnsiText;
+/// ANSI (`SQLCHAR`) arguments in the active code page.
+pub(super) struct Ansi;
 
-/// Wide (`SQLWCHAR`) filter arguments as UTF-16LE.
-pub(super) struct WideText;
+/// Wide (`SQLWCHAR`) arguments as UTF-16LE.
+pub(super) struct Wide;
 
-impl OdbcText for AnsiText {
+impl OdbcText for Ansi {
+    type Unit = SQLCHAR;
+    const WIDE: bool = false;
+
     unsafe fn read(
         pointer: *const std::ffi::c_void,
         length: SQLSMALLINT,
@@ -131,15 +177,89 @@ impl OdbcText for AnsiText {
         // SAFETY: forwarded from the caller.
         unsafe { read_filter(pointer.cast::<SQLCHAR>(), length) }
     }
+
+    unsafe fn write(
+        destination: *mut SQLCHAR,
+        buffer_length: SQLINTEGER,
+        source: &str,
+        length_pointer: *mut SQLSMALLINT,
+    ) -> SQLRETURN {
+        if buffer_length < 0 {
+            return SQL_ERROR;
+        }
+        let buffer_length = buffer_length.min(SQLSMALLINT::MAX as SQLINTEGER) as SQLSMALLINT;
+        // SAFETY: forwarded from the caller.
+        unsafe { write_output_string(destination, buffer_length, source, length_pointer) }
+    }
+
+    unsafe fn write_desc_name(
+        destination: *mut SQLCHAR,
+        buffer_length: SQLSMALLINT,
+        source: &str,
+        length_pointer: *mut SQLSMALLINT,
+    ) -> SQLRETURN {
+        // SAFETY: forwarded from the caller.
+        unsafe { write_desc_rec_name(destination, buffer_length, source, length_pointer) }
+    }
+
+    unsafe fn read_value(
+        pointer: *const std::ffi::c_void,
+        length: SQLINTEGER,
+    ) -> Result<String, DriverError> {
+        // SAFETY: forwarded from the caller.
+        unsafe { read_string(pointer.cast::<SQLCHAR>(), length) }
+    }
 }
 
-impl OdbcText for WideText {
+impl OdbcText for Wide {
+    type Unit = SQLWCHAR;
+    const WIDE: bool = true;
+
     unsafe fn read(
         pointer: *const std::ffi::c_void,
         length: SQLSMALLINT,
     ) -> Result<Option<String>, ()> {
         // SAFETY: forwarded from the caller.
         unsafe { read_wide_filter(pointer.cast::<SQLWCHAR>(), length) }
+    }
+
+    unsafe fn write(
+        destination: *mut SQLWCHAR,
+        buffer_length: SQLINTEGER,
+        source: &str,
+        length_pointer: *mut SQLSMALLINT,
+    ) -> SQLRETURN {
+        if buffer_length < 0 || buffer_length % 2 != 0 {
+            return SQL_ERROR;
+        }
+        let buffer_length = buffer_length.min(SQLSMALLINT::MAX as SQLINTEGER - 1) as SQLSMALLINT;
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            write_wide_output_string_bytes(destination, buffer_length, source, length_pointer)
+        }
+    }
+
+    unsafe fn write_desc_name(
+        destination: *mut SQLWCHAR,
+        buffer_length: SQLSMALLINT,
+        source: &str,
+        length_pointer: *mut SQLSMALLINT,
+    ) -> SQLRETURN {
+        // SAFETY: forwarded from the caller.
+        unsafe { write_desc_rec_name_wide(destination, buffer_length, source, length_pointer) }
+    }
+
+    unsafe fn read_value(
+        pointer: *const std::ffi::c_void,
+        length: SQLINTEGER,
+    ) -> Result<String, DriverError> {
+        let units = if length == SQL_NTS as SQLINTEGER {
+            length
+        } else {
+            length / 2
+        };
+        // SAFETY: forwarded from the caller.
+        unsafe { read_wide_string(pointer.cast::<SQLWCHAR>(), units) }
     }
 }
 
@@ -238,20 +358,17 @@ unsafe fn read_required<E: OdbcText>(
     }
 }
 
-/// Read a catalog call's filters in the encoding `raw` names.
+/// Read a catalog call's filters in the encoding `E`.
 ///
 /// # Safety
 ///
 /// Forwarded from the FFI entrypoint: each non-null filter pointer must be
 /// readable for its length, or NUL-terminated when its length is `SQL_NTS`.
-pub(super) unsafe fn read_filters<C: CatalogCall>(raw: &RawArgs) -> Result<C::Filters, OdbcError> {
-    if raw.wide {
-        // SAFETY: forwarded from the caller.
-        unsafe { C::read::<WideText>(raw) }
-    } else {
-        // SAFETY: forwarded from the caller.
-        unsafe { C::read::<AnsiText>(raw) }
-    }
+pub(super) unsafe fn read_filters<C: CatalogCall, E: OdbcText>(
+    raw: &RawArgs,
+) -> Result<C::Filters, OdbcError> {
+    // SAFETY: forwarded from the caller.
+    unsafe { C::read::<E>(raw) }
 }
 
 /// Run the shared catalog template for one resolved statement and its filters.

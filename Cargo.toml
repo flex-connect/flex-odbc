@@ -45,6 +45,9 @@ large_futures = "warn"
 let_underscore_must_use = "warn"
 let_underscore_future = "warn"
 too_many_lines = "warn"
+# The `clippy.toml` disallowed-methods entry enables this lint by default in
+# every crate; allow it workspace-wide and enable it only in the host crate.
+disallowed_methods = "allow"
 
 [workspace.dependencies]
 prost = "0.14"

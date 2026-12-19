@@ -788,6 +788,7 @@ mod tests {
     use crate::oauth::interactive::interactive_allowed;
     use crate::odbc::handles;
     use crate::sidecar::Sidecar;
+    use crate::sync::MutexExt;
     use crate::transport::GrpcClientPlan;
 
     #[derive(Clone, Copy)]
@@ -833,7 +834,7 @@ mod tests {
             let request = request.into_inner();
             let request_id = request.request_id;
             let body = {
-                let mut state = self.state.lock().expect("state");
+                let mut state = self.state.lock_recover();
                 let caps = state.caps.expect("caps installed");
                 match request.body {
                     Some(request::Body::Hello(hello)) => {
@@ -940,7 +941,7 @@ mod tests {
         }
 
         fn integrated_allow_ui(&self) -> Option<bool> {
-            let state = self.state.lock().expect("state");
+            let state = self.state.lock_recover();
             match state.auths.last()?.as_ref()?.kind.as_ref()? {
                 auth_material::Kind::Integrated(integrated) => Some(integrated.allow_ui),
                 _ => None,
@@ -948,11 +949,11 @@ mod tests {
         }
 
         fn connect_count(&self) -> usize {
-            self.state.lock().expect("state").connection_strings.len()
+            self.state.lock_recover().connection_strings.len()
         }
 
         fn auth_config_count(&self) -> usize {
-            self.state.lock().expect("state").auth_config_requests
+            self.state.lock_recover().auth_config_requests
         }
 
         fn diagnostic(&self) -> String {
@@ -1124,7 +1125,7 @@ mod tests {
         let text = "Trusted_Connection=yes;PWD=forward-sentinel;Server=db";
         let (return_code, _) = connect(&fixture.dbc, text, false);
         assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
-        let state = fixture.state.lock().expect("state");
+        let state = fixture.state.lock_recover();
         assert_eq!(
             state.connection_strings[0], "Trusted_Connection=yes;Server=db",
             "structured auth removes PWD from the wire"
@@ -1171,7 +1172,7 @@ mod tests {
         let text = "CertificateThumbprint=0123456789abcdef0123456789abcdef01234567";
         let (return_code, _) = connect(&fixture.dbc, text, false);
         assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
-        let state = fixture.state.lock().expect("state");
+        let state = fixture.state.lock_recover();
         assert_eq!(state.connection_strings[0], text);
         assert!(
             matches!(
@@ -1236,7 +1237,7 @@ mod tests {
         );
         let (return_code, _) = connect(&fixture.dbc, "UID=u;PWD=p", false);
         assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
-        let state = fixture.state.lock().expect("state");
+        let state = fixture.state.lock_recover();
         assert!(
             matches!(
                 state.auths[0].as_ref().and_then(|auth| auth.kind.as_ref()),

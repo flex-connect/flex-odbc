@@ -11,6 +11,8 @@ use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::handles;
 use crate::odbc::*;
 use crate::sidecar::{CancelOutcome, CancelTarget};
+#[cfg(test)]
+use crate::sync::MutexExt;
 
 use super::common::guard_with_handle;
 
@@ -402,21 +404,15 @@ mod tests {
 
         fn auth_config_started(&self) -> mpsc::Receiver<()> {
             let (sender, receiver) = mpsc::channel();
-            *self
-                .auth_config_started
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sender);
+            *self.auth_config_started.lock_recover() = Some(sender);
             receiver
         }
 
         fn record(&self, kind: &'static str, connection_id: Option<u64>) {
-            self.records
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(Record {
-                    kind,
-                    connection_id,
-                });
+            self.records.lock_recover().push(Record {
+                kind,
+                connection_id,
+            });
         }
 
         async fn wait_for_cancel(&self) {
@@ -476,12 +472,7 @@ mod tests {
                 }
                 Some(request::Body::AuthConfig(_)) => {
                     self.record("auth_config", None);
-                    if let Some(sender) = self
-                        .auth_config_started
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .take()
-                    {
+                    if let Some(sender) = self.auth_config_started.lock_recover().take() {
                         sender.send(()).unwrap_or(());
                     }
                     if self.hold_auth_config {
@@ -708,10 +699,7 @@ mod tests {
         assert_eq!(thread.join().expect("connect thread"), SQL_ERROR);
         assert_eq!(first_state(dbc).as_deref(), Some("HY008"));
 
-        let before_retry = records
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let before_retry = records.lock_recover().clone();
         assert!(
             !before_retry.iter().any(|record| record.kind == "connect"),
             "a cancelled connect sends no connect request: {before_retry:?}"
@@ -730,10 +718,7 @@ mod tests {
             SQL_SUCCESS
         );
         assert!(dbc_object(dbc).is_connected());
-        let after_retry = records
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let after_retry = records.lock_recover().clone();
         let connect = after_retry
             .iter()
             .find(|record| record.kind == "connect")
@@ -774,8 +759,7 @@ mod tests {
         assert!(dbc_object(dbc).diags().records().is_empty());
         assert!(
             !records
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .lock_recover()
                 .iter()
                 .any(|record| record.kind == "cancel"),
             "an idle cancel writes no frame"
@@ -821,10 +805,7 @@ mod tests {
             assert_eq!(unsafe { SQLCancelHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
             assert_eq!(thread.join().expect("connect thread"), SQL_ERROR);
             assert_eq!(first_state(dbc).as_deref(), Some("HY008"));
-            let records = records
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
+            let records = records.lock_recover().clone();
             assert!(records.iter().any(|record| record.kind == "cancel"));
             assert!(!records.iter().any(|record| record.kind == "connect"));
             free_pair(env, dbc);
@@ -867,8 +848,7 @@ mod tests {
             );
             assert!(
                 !records
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .lock_recover()
                     .iter()
                     .any(|record| record.kind == "cancel"),
                 "an unsupported cancel writes no frame"
@@ -971,8 +951,7 @@ mod tests {
         );
         assert!(
             !records
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .lock_recover()
                 .iter()
                 .any(|record| record.kind == "connect"),
             "no connect request is sent before interactive consent"

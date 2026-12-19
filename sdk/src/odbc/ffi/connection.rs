@@ -21,13 +21,14 @@ use crate::odbc::*;
 use crate::platform::encode_ansi;
 use crate::sidecar::NotifyOutcome;
 
+use super::catalog::{Ansi, OdbcText, Wide};
 use super::common::{
     DbcCtx, ResolveFailure, finish, finish_connection_error, guard, guard_with_handle, map_reply,
     request_attribute, request_failure, write_attribute_output,
 };
 use super::strings::{
     quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
-    write_wide_output_string, write_wide_output_string_bytes,
+    write_wide_output_string,
 };
 
 fn with_dbc(handle: SQLHDBC, body: impl FnOnce(DbcCtx) -> SQLRETURN) -> SQLRETURN {
@@ -423,13 +424,12 @@ pub unsafe extern "system" fn SQLGetInfo(
         // `buffer_length` bytes (or null) and `string_length` is a writable
         // SQLSMALLINT (or null).
         unsafe {
-            get_info(
+            get_info::<Ansi>(
                 connection_handle,
                 info_type,
                 info_value,
                 buffer_length,
                 string_length,
-                false,
             )
         }
     })
@@ -458,13 +458,12 @@ pub unsafe extern "system" fn SQLGetInfoW(
         // `buffer_length` bytes (or null) and `string_length` is a writable
         // SQLSMALLINT (or null).
         unsafe {
-            get_info(
+            get_info::<Wide>(
                 connection_handle,
                 info_type,
                 info_value,
                 buffer_length,
                 string_length,
-                true,
             )
         }
     })
@@ -486,13 +485,12 @@ pub unsafe extern "system" fn SQLGetInfoW(
 /// null `InfoValuePtr` passes an effective length of 0 to the writer so an
 /// ignored `BufferLength` is never rejected. Numeric output ignores
 /// `BufferLength`. A `SQL_SUCCESS_WITH_INFO` output posts `01004`.
-unsafe fn get_info(
+unsafe fn get_info<E: OdbcText>(
     connection_handle: SQLHDBC,
     info_type: SQLUSMALLINT,
     info_value: SQLPOINTER,
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
-    wide: bool,
 ) -> SQLRETURN {
     let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
         return SQL_INVALID_HANDLE;
@@ -520,10 +518,6 @@ unsafe fn get_info(
             // value pointer; the reference ignores it for numeric output and
             // for a null `InfoValuePtr`. The wide form additionally requires
             // an even byte length for its UTF-16LE buffer.
-            if !info_value.is_null() && (buffer_length < 0 || (wide && buffer_length % 2 != 0)) {
-                dbc.diags().invalid_length();
-                return SQL_ERROR;
-            }
             let effective_length = if info_value.is_null() {
                 0
             } else {
@@ -533,22 +527,17 @@ unsafe fn get_info(
             // `effective_length` bytes (or null) and `string_length` is a
             // writable SQLSMALLINT (or null).
             let return_code = unsafe {
-                if wide {
-                    write_wide_output_string_bytes(
-                        info_value.cast::<SQLWCHAR>(),
-                        effective_length,
-                        &text,
-                        string_length,
-                    )
-                } else {
-                    write_output_string(
-                        info_value.cast::<SQLCHAR>(),
-                        effective_length,
-                        &text,
-                        string_length,
-                    )
-                }
+                E::write(
+                    info_value.cast::<E::Unit>(),
+                    SQLINTEGER::from(effective_length),
+                    &text,
+                    string_length,
+                )
             };
+            if return_code == SQL_ERROR {
+                dbc.diags().invalid_length();
+                return SQL_ERROR;
+            }
             if return_code == SQL_SUCCESS_WITH_INFO {
                 dbc.diags().truncated();
             }
@@ -913,13 +902,7 @@ pub unsafe extern "system" fn SQLSetConnectAttr(
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         // SAFETY: the caller guarantees the pointer/length pair is valid.
         unsafe {
-            set_connect_attr(
-                connection_handle,
-                attribute,
-                value_pointer,
-                string_length,
-                false,
-            )
+            set_connect_attr::<Ansi>(connection_handle, attribute, value_pointer, string_length)
         }
     })
 }
@@ -944,13 +927,7 @@ pub unsafe extern "system" fn SQLSetConnectAttrW(
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         // SAFETY: the caller guarantees the wide pointer/length pair is valid.
         unsafe {
-            set_connect_attr(
-                connection_handle,
-                attribute,
-                value_pointer,
-                string_length,
-                true,
-            )
+            set_connect_attr::<Wide>(connection_handle, attribute, value_pointer, string_length)
         }
     })
 }
@@ -969,12 +946,11 @@ pub unsafe extern "system" fn SQLSetConnectAttrW(
 /// For `SQL_ATTR_CURRENT_CATALOG`, `value_pointer` must be null or point at
 /// `string_length` readable units (wide) or bytes (ANSI), or at a
 /// NUL-terminated string when the length is `SQL_NTS`.
-unsafe fn set_connect_attr(
+unsafe fn set_connect_attr<E: OdbcText>(
     connection_handle: SQLHDBC,
     attribute: SQLINTEGER,
     value_pointer: SQLPOINTER,
     string_length: SQLINTEGER,
-    wide: bool,
 ) -> SQLRETURN {
     let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
         return SQL_INVALID_HANDLE;
@@ -1015,7 +991,7 @@ unsafe fn set_connect_attr(
         if value_pointer.is_null() {
             set_attribute_request::Value::Null(true)
         } else {
-            let read = if wide {
+            if E::WIDE {
                 if string_length < 0 && string_length != SQL_NTS as SQLINTEGER {
                     dbc.diags().invalid_length();
                     return SQL_ERROR;
@@ -1026,17 +1002,9 @@ unsafe fn set_connect_attr(
                     dbc.diags().invalid_length();
                     return SQL_ERROR;
                 }
-                let units = if string_length == SQL_NTS as SQLINTEGER {
-                    string_length
-                } else {
-                    string_length / 2
-                };
-                // SAFETY: the caller guarantees the pointer/unit pair is valid.
-                unsafe { read_wide_string(value_pointer.cast(), units) }
-            } else {
-                // SAFETY: the caller guarantees the pointer/length pair is valid.
-                unsafe { read_string(value_pointer.cast(), string_length) }
-            };
+            }
+            // SAFETY: the caller guarantees the pointer/length pair is valid.
+            let read = unsafe { E::read_value(value_pointer, string_length) };
             match read {
                 Ok(text) => set_attribute_request::Value::Text(text),
                 Err(error) => {
@@ -1100,13 +1068,12 @@ pub unsafe extern "system" fn SQLGetConnectAttr(
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         // SAFETY: the caller guarantees the output buffers.
         unsafe {
-            get_connect_attr(
+            get_connect_attr::<Ansi>(
                 connection_handle,
                 attribute,
                 value_pointer,
                 buffer_length,
                 string_length_pointer,
-                false,
             )
         }
     })
@@ -1133,13 +1100,12 @@ pub unsafe extern "system" fn SQLGetConnectAttrW(
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         // SAFETY: the caller guarantees the output buffers.
         unsafe {
-            get_connect_attr(
+            get_connect_attr::<Wide>(
                 connection_handle,
                 attribute,
                 value_pointer,
                 buffer_length,
                 string_length_pointer,
-                true,
             )
         }
     })
@@ -1158,13 +1124,12 @@ pub unsafe extern "system" fn SQLGetConnectAttrW(
 /// `value_pointer` must be null or writable for the attribute's output width
 /// (`buffer_length` bytes for a character attribute), and
 /// `string_length_pointer` must be null or writable.
-unsafe fn get_connect_attr(
+unsafe fn get_connect_attr<E: OdbcText>(
     connection_handle: SQLHDBC,
     attribute: SQLINTEGER,
     value_pointer: SQLPOINTER,
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
-    wide: bool,
 ) -> SQLRETURN {
     let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
         return SQL_INVALID_HANDLE;
@@ -1223,14 +1188,13 @@ unsafe fn get_connect_attr(
     };
     // SAFETY: forwarded from the caller.
     unsafe {
-        write_attribute_output(
+        write_attribute_output::<E>(
             dbc.diags(),
             attribute,
             value,
             value_pointer,
             buffer_length,
             string_length_pointer,
-            wide,
         )
     }
 }

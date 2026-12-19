@@ -12,6 +12,7 @@ use flex_odbc_proto::Diagnostic;
 
 use crate::error::bound_diagnostic_message;
 use crate::odbc::{SQL_ERROR, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLRETURN};
+use crate::sync::MutexExt;
 
 /// Upper bound on retained records, matching the ODBC minimum guaranteed depth.
 pub const MAX_RECORDS: usize = 16;
@@ -342,9 +343,7 @@ impl DiagSink {
     }
 
     fn lock(&self) -> MutexGuard<'_, DiagState> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state.lock_recover()
     }
 
     /// Drop every record, as at the start of a new ODBC operation.
