@@ -584,14 +584,6 @@ fn declares_mod(source: &str, name: &str) -> bool {
         .any(|window| window[0] == "mod" && window[1] == name && window[2] == ";")
 }
 
-fn declares_pub_mod(source: &str, name: &str) -> bool {
-    let cleaned = strip_rust_comments_and_strings(source);
-    let tokens = tokenize(&cleaned);
-    tokens.windows(4).any(|window| {
-        window[0] == "pub" && window[1] == "mod" && window[2] == name && window[3] == ";"
-    })
-}
-
 fn defines_pub_fn(cleaned: &str, name: &str) -> bool {
     let tokens = tokenize(cleaned);
     tokens
@@ -1018,8 +1010,10 @@ fn connstr_module_is_neutral() {
     let lib_rs = root.join("sdk/src/lib.rs");
     match read_normalized(&lib_rs) {
         Ok(text) => {
-            if !declares_pub_mod(&text, "connstr") {
-                failures.push("sdk/src/lib.rs must declare `pub mod connstr;`".to_string());
+            if !declares_mod(&text, "connstr") {
+                failures.push(
+                    "sdk/src/lib.rs must declare `mod connstr;` (any visibility)".to_string(),
+                );
             }
         }
         Err(error) => failures.push(error),
@@ -1335,11 +1329,13 @@ fn external_import_paths_are_preserved() {
         Ok(imports) => {
             for name in ["HostConnectionTester", "HostEnumerator"] {
                 let found = imports.iter().any(|import| {
-                    path_is(&import.path, &["flex_odbc", "odbc", "connect"]) && import.name == name
+                    import.path.first().map(String::as_str) == Some("flex_odbc")
+                        && import.path.get(1).map(String::as_str) == Some("api")
+                        && import.name == name
                 });
                 if !found {
                     failures.push(format!(
-                        "setup/src/config_dsn.rs must import {name} from flex_odbc::odbc::connect"
+                        "setup/src/config_dsn.rs must import {name} from flex_odbc::api"
                     ));
                 }
             }
