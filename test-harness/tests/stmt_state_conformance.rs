@@ -6,6 +6,9 @@
 //! driver-defined. The reference digest is in
 //! `docs/test-specs/phase-11/stmt-state-conformance.md`.
 
+// Integration-test helpers run only under `cargo test`; clippy's test
+// allowances do not cover helper functions outside `#[test]`.
+#![allow(clippy::panic)]
 #![allow(clippy::too_many_lines)]
 #![allow(clippy::undocumented_unsafe_blocks)]
 
