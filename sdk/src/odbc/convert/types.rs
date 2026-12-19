@@ -89,7 +89,7 @@ pub const SQL_C_TINYINT: SQLSMALLINT = -6;
 pub const SQL_C_NUMERIC: SQLSMALLINT = 2;
 pub const SQL_C_DEFAULT: SQLSMALLINT = 99;
 /// Pseudo C target types that select the concise type recorded in the ARD or
-/// APD. They are not C data types, so they stay outside [`is_known_c_type`]
+/// APD. They are not C data types, so they stay outside [`CType`]
 /// and are resolved by `SQLGetData`/`SQLBindParameter` before the gate.
 pub const SQL_ARD_TYPE: SQLSMALLINT = -99;
 pub const SQL_APD_TYPE: SQLSMALLINT = -100;

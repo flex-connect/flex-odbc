@@ -1065,7 +1065,7 @@ impl Descriptor {
     ///
     /// The reference's valid-type rule admits ODBC C or SQL types; the verbose
     /// `SQL_DATETIME`/`SQL_INTERVAL` `SQL_DESC_TYPE` codes are accepted here
-    /// rather than widening `is_known_c_type`, whose outcome `SQLBindCol`'s
+    /// rather than widening `CType`, whose outcome `SQLBindCol`'s
     /// `HY003` depends on. A declared precision of 0 is the C API's unset
     /// default and makes no range comparison; an absent value skips its rule.
     fn check_data_ptr_values(
@@ -3884,7 +3884,7 @@ mod tests {
     fn set_desc_rec_accepts_verbose_datetime_and_interval_type_codes() {
         // `SQL_DESC_TYPE` may name a valid ODBC SQL type; the datetime and
         // interval verbose codes are not C targets, so the check accepts them
-        // without widening `is_known_c_type`.
+        // without widening `CType`.
         let descriptor = Descriptor::explicit(DbcId::from(3));
         assert_eq!(
             descriptor.set_desc_rec(1, SQL_DATETIME, 3, 16, 0, 0, Some(1), Some(2), Some(3)),
