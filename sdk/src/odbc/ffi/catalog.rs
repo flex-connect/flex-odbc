@@ -19,10 +19,10 @@ use flex_odbc_proto::{
 
 use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::handles::{self, WireStmtId};
-use crate::odbc::response::{handle_request_failure, operation_succeeded};
+use crate::odbc::response::{operation_succeeded, request_failure};
 use crate::odbc::*;
 
-use super::common::{StmtCtx, resolve_env};
+use super::common::{StmtCtx, finish, resolve_env};
 use super::statement::{handle_statement_operation, install_catalog_reply};
 use super::strings::{read_string, read_wide_string};
 
@@ -304,13 +304,15 @@ pub(super) fn run_catalog<C: CatalogCall>(cx: StmtCtx, filters: C::Filters) -> S
                 .unexpected_reply(SqlState::GeneralError, C::NAME);
             SQL_ERROR
         }
-        Err(error) => handle_request_failure(
+        Err(error) => finish(
             stmt.diags(),
             &env,
-            &error,
-            SqlState::ConnectionTimeoutExpired,
-            SqlState::CommunicationLinkFailure,
-            "",
+            Err(request_failure(
+                error,
+                SqlState::ConnectionTimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
         ),
     }
 }

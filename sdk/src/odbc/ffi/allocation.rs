@@ -104,10 +104,10 @@ pub unsafe extern "system" fn SQLAllocHandle(
                     return SQL_INVALID_HANDLE;
                 };
                 match alloc_connect(env_id, &env) {
-                    Ok((id, return_code)) => {
+                    Ok(allocated) => {
                         // SAFETY: checked non-null above.
-                        unsafe { *output_handle = handles::to_handle(id.get()) };
-                        return_code
+                        unsafe { *output_handle = handles::to_handle(allocated.id.get()) };
+                        allocated.return_code
                     }
                     Err(return_code) => return_code,
                 }

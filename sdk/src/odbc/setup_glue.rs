@@ -348,7 +348,7 @@ impl ConnectionTester for HostConnectionTester {
         };
         if let Err(error) = env.establish_sidecar() {
             free_test_environment(env_id);
-            return test_failed(None, error);
+            return test_failed(None, error.to_string());
         }
 
         match allocate_test_connection(env_id, &env) {
@@ -436,7 +436,7 @@ fn allocate_test_connection(
     env: &handles::Environment,
 ) -> Result<DbcId, TestOutcome> {
     alloc_connect(env_id, env)
-        .map(|(dbc_id, _)| dbc_id)
+        .map(|allocated| allocated.id)
         .map_err(|_| test_outcome_from_diagnostics(env.diags()))
 }
 

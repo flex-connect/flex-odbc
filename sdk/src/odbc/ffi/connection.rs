@@ -21,8 +21,8 @@ use crate::platform::encode_ansi;
 use crate::sidecar::NotifyOutcome;
 
 use super::common::{
-    DbcCtx, finish, guard, guard_with_handle, handle_request_failure, map_reply, request_attribute,
-    write_attribute_output,
+    DbcCtx, ResolveFailure, finish, guard, guard_with_handle, map_reply, request_attribute,
+    request_failure, write_attribute_output,
 };
 use super::strings::{
     quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
@@ -30,10 +30,14 @@ use super::strings::{
 };
 
 fn with_dbc(handle: SQLHDBC, body: impl FnOnce(DbcCtx) -> SQLRETURN) -> SQLRETURN {
-    finish((|| -> Result<SQLRETURN, SQLRETURN> {
+    let result = (|| -> Result<SQLRETURN, ResolveFailure> {
         let cx = DbcCtx::resolve(handle)?;
         Ok(body(cx))
-    })())
+    })();
+    match result {
+        Ok(code) => code,
+        Err(ResolveFailure(code)) => code,
+    }
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -778,13 +782,15 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                 NotifyOutcome::Failed(error @ IpcError::Timeout { .. }) => {
                     // The reference's HYT01 row: the connection is still active.
                     // Keep the DBC connected and its children for a retry.
-                    handle_request_failure(
+                    finish(
                         dbc.diags(),
                         &env,
-                        &error,
-                        SqlState::ConnectionTimeoutExpired,
-                        SqlState::CommunicationLinkFailure,
-                        " during disconnect",
+                        Err(request_failure(
+                            error,
+                            SqlState::ConnectionTimeoutExpired,
+                            SqlState::CommunicationLinkFailure,
+                            " during disconnect",
+                        )),
                     )
                 }
                 NotifyOutcome::Failed(error) => {
@@ -1055,7 +1061,6 @@ unsafe fn set_connect_attr(
         return SQL_ERROR;
     };
     match request_attribute(
-        dbc.diags(),
         &env,
         &dbc,
         |connection_id| {
@@ -1078,7 +1083,7 @@ unsafe fn set_connect_attr(
             }
             return_code
         }
-        Err(code) => code,
+        Err(error) => finish(dbc.diags(), &env, Err(error)),
     }
 }
 
@@ -1181,7 +1186,6 @@ unsafe fn get_connect_attr(
             return SQL_ERROR;
         };
         let reply = match request_attribute(
-            dbc.diags(),
             &env,
             &dbc,
             |connection_id| {
@@ -1195,7 +1199,7 @@ unsafe fn get_connect_attr(
             dbc.attributes().connection_timeout(),
         ) {
             Ok(reply) => reply,
-            Err(code) => return code,
+            Err(error) => return finish(dbc.diags(), &env, Err(error)),
         };
         match map_reply(dbc.diags(), &reply) {
             SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {

@@ -155,6 +155,76 @@ impl SqlState {
             Self::DialogFailed => "IM008",
         }
     }
+
+    /// The [`SqlState`] for a five-character SQLSTATE code, or `None` when the
+    /// code is not one the host names.
+    pub fn from_code(code: &str) -> Option<Self> {
+        let state = match code {
+            "01000" => Self::GeneralWarning,
+            "01002" => Self::DisconnectError,
+            "01004" => Self::StringDataRightTruncated,
+            "01S01" => Self::ErrorInRow,
+            "01S02" => Self::OptionValueChanged,
+            "01S06" => Self::AttemptToFetchBeforeFirst,
+            "01S07" => Self::FractionalTruncation,
+            "07005" => Self::PreparedStatementNotCursorSpec,
+            "07006" => Self::RestrictedDataTypeAttribute,
+            "07009" => Self::InvalidDescriptorIndex,
+            "07S01" => Self::InvalidUseOfDefaultParameter,
+            "08001" => Self::UnableToConnect,
+            "08002" => Self::ConnectionNameInUse,
+            "08003" => Self::ConnectionNotOpen,
+            "08S01" => Self::CommunicationLinkFailure,
+            "21S02" => Self::DegreeOfDerivedTableDoesNotMatch,
+            "22001" => Self::StringDataRightTruncation,
+            "22002" => Self::IndicatorVariableRequired,
+            "22003" => Self::NumericValueOutOfRange,
+            "22007" => Self::InvalidDatetimeFormat,
+            "22008" => Self::DatetimeFieldOverflow,
+            "22015" => Self::IntervalFieldOverflow,
+            "22018" => Self::InvalidCharacterValueForCast,
+            "24000" => Self::InvalidCursorState,
+            "28000" => Self::InvalidAuthorizationSpecification,
+            "34000" => Self::InvalidCursorName,
+            "3C000" => Self::DuplicateCursorName,
+            "HY000" => Self::GeneralError,
+            "HY003" => Self::InvalidApplicationBufferType,
+            "HY004" => Self::InvalidSqlDataType,
+            "HY007" => Self::AssociatedStatementNotPrepared,
+            "HY008" => Self::OperationCanceled,
+            "HY009" => Self::InvalidUseOfNullPointer,
+            "HY010" => Self::FunctionSequenceError,
+            "HY011" => Self::AttributeCannotBeSetNow,
+            "HY012" => Self::InvalidTransactionOperationCode,
+            "HY016" => Self::CannotModifyImplementationRowDesc,
+            "HY017" => Self::InvalidUseOfAutoAllocatedDesc,
+            "HY019" => Self::NonCharacterDataSentInParts,
+            "HY020" => Self::AttemptToConcatenateNullValue,
+            "HY021" => Self::InternalDescriptorDoesNotMatch,
+            "HY024" => Self::InvalidAttributeValue,
+            "HY090" => Self::InvalidStringOrBufferLength,
+            "HY091" => Self::InvalidDescriptorFieldIdentifier,
+            "HY092" => Self::InvalidAttributeIdentifier,
+            "HY095" => Self::FunctionTypeOutOfRange,
+            "HY096" => Self::InvalidInformationType,
+            "HY097" => Self::ColumnTypeOutOfRange,
+            "HY104" => Self::InvalidPrecisionOrScaleValue,
+            "HY105" => Self::InvalidParameterType,
+            "HY106" => Self::FetchTypeOutOfRange,
+            "HY107" => Self::RowValueOutOfRange,
+            "HY109" => Self::InvalidCursorPosition,
+            "HY110" => Self::InvalidDriverCompletion,
+            "HY111" => Self::InvalidBookmarkValue,
+            "HYC00" => Self::OptionalFeatureNotImplemented,
+            "HYT00" => Self::TimeoutExpired,
+            "HYT01" => Self::ConnectionTimeoutExpired,
+            "IM001" => Self::DriverDoesNotSupportFunction,
+            "IM002" => Self::DataSourceNameNotFound,
+            "IM008" => Self::DialogFailed,
+            _ => return None,
+        };
+        Some(state)
+    }
 }
 
 /// A five-byte SQLSTATE value accepted by the diagnostic sink.
@@ -297,6 +367,17 @@ impl DiagSink {
         state.last_return_code = SQL_ERROR;
     }
 
+    /// Replace all records with `records` in order and record `return_code` as
+    /// the operation's outcome.
+    pub fn set_records(&self, records: Vec<DiagRecord>, return_code: SQLRETURN) {
+        let mut state = self.lock();
+        state.records.clear();
+        for record in records {
+            push_bounded(&mut state.records, record);
+        }
+        state.last_return_code = return_code;
+    }
+
     /// Replace all records with a single warning one, recording
     /// `SQL_SUCCESS_WITH_INFO` as the operation's return code.
     pub fn set_warning(
@@ -343,11 +424,7 @@ impl DiagSink {
 
     /// Post an unexpected-response diagnostic for `operation`.
     pub fn unexpected_reply(&self, state: impl Into<StateCode>, operation: &str) {
-        self.set(
-            state,
-            0,
-            format!("The sidecar returned an unexpected response to {operation}"),
-        );
+        self.set(state, 0, unexpected_reply_message(operation));
     }
 
     /// Post a transport-failure diagnostic with an optional context suffix.
@@ -478,6 +555,11 @@ impl Default for DiagSink {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The standard unexpected-response message for `operation`.
+pub(crate) fn unexpected_reply_message(operation: &str) -> String {
+    format!("The sidecar returned an unexpected response to {operation}")
 }
 
 /// Append one record, evicting the oldest when the list is full.

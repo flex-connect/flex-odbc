@@ -20,11 +20,12 @@ use crate::oauth::ConnectCancel;
 use crate::oauth::cache::CacheKey;
 use crate::odbc::auth;
 use crate::odbc::diag::SqlState;
+use crate::odbc::error::{OdbcError, finish};
 use crate::odbc::handles::{self, Connection, DbcId, EnvId, WireConnId};
 use crate::odbc::*;
 use crate::sidecar::env_handshake_deadline;
 
-use super::response::{handle_operation, handle_request_failure, operation_succeeded};
+use super::response::{handle_operation, operation_succeeded, request_failure};
 
 pub(in crate::odbc) use super::setup_glue::plan_connect;
 #[cfg(windows)]
@@ -140,6 +141,12 @@ impl Drop for DbcRollback {
     }
 }
 
+/// A newly allocated connection handle and its ODBC return code.
+pub(crate) struct AllocatedConnection {
+    pub(crate) id: DbcId,
+    pub(crate) return_code: SQLRETURN,
+}
+
 /// Allocate a connection under `env` exactly as `SQLAllocHandle(SQL_HANDLE_DBC)`
 /// does, including its diagnostics and return codes.
 ///
@@ -151,7 +158,7 @@ impl Drop for DbcRollback {
 pub(crate) fn alloc_connect(
     env_id: EnvId,
     env: &handles::Environment,
-) -> Result<(DbcId, SQLRETURN), SQLRETURN> {
+) -> Result<AllocatedConnection, SQLRETURN> {
     alloc_connect_with_deadline(env_id, env, Some(env_handshake_deadline()))
 }
 
@@ -164,7 +171,7 @@ pub(crate) fn alloc_connect_with_deadline(
     env_id: EnvId,
     env: &handles::Environment,
     deadline: Option<Duration>,
-) -> Result<(DbcId, SQLRETURN), SQLRETURN> {
+) -> Result<AllocatedConnection, SQLRETURN> {
     env.diags().clear();
     if env.config_failure().is_some() {
         return match handles::alloc_dbc(env_id, WireConnId::new(0)) {
@@ -175,7 +182,10 @@ pub(crate) fn alloc_connect_with_deadline(
                     panic!("test panic after dbc allocation");
                 }
                 rollback.commit();
-                Ok((id, SQL_SUCCESS))
+                Ok(AllocatedConnection {
+                    id,
+                    return_code: SQL_SUCCESS,
+                })
             }
             None => Err(SQL_INVALID_HANDLE),
         };
@@ -202,7 +212,7 @@ pub(crate) fn alloc_connect_with_deadline(
                     }
                     let return_code = handle_operation(env.diags(), &operation);
                     rollback.commit();
-                    Ok((id, return_code))
+                    Ok(AllocatedConnection { id, return_code })
                 }
                 None => Err(SQL_INVALID_HANDLE),
             }
@@ -281,13 +291,15 @@ fn connect_forwarded_with_deadline(
             dbc.diags().set(failure.sql_state, 0, failure.message);
             return SQL_ERROR;
         }
-        return handle_request_failure(
+        return finish(
             dbc.diags(),
             &env,
-            &error,
-            SqlState::UnableToConnect,
-            SqlState::UnableToConnect,
-            "",
+            Err(request_failure(
+                error,
+                SqlState::UnableToConnect,
+                SqlState::UnableToConnect,
+                "",
+            )),
         );
     }
     let capabilities = env.auth_capabilities();
@@ -369,13 +381,15 @@ fn connect_forwarded_with_deadline(
                 } else {
                     SqlState::UnableToConnect
                 };
-                return handle_request_failure(
+                return finish(
                     dbc.diags(),
                     &env,
-                    &error,
-                    SqlState::TimeoutExpired,
-                    transport_state,
-                    " during auth_config",
+                    Err(request_failure(
+                        error,
+                        SqlState::TimeoutExpired,
+                        transport_state,
+                        " during auth_config",
+                    )),
                 );
             }
         }
@@ -443,7 +457,7 @@ fn connect_forwarded_with_deadline(
             let (material, key, context) =
                 match acquire_oauth2(dbc, parsed.as_ref(), &provider, allow_interactive, cancel) {
                     Ok(acquisition) => acquisition,
-                    Err(return_code) => return return_code,
+                    Err(error) => return finish(dbc.diags(), &env, Err(error)),
                 };
             cache_key = key;
             refresh_context = Some(context);
@@ -513,13 +527,15 @@ fn connect_forwarded_with_deadline(
             } else {
                 SqlState::UnableToConnect
             };
-            handle_request_failure(
+            finish(
                 dbc.diags(),
                 &env,
-                &error,
-                SqlState::TimeoutExpired,
-                transport_state,
-                "",
+                Err(request_failure(
+                    error,
+                    SqlState::TimeoutExpired,
+                    transport_state,
+                    "",
+                )),
             )
         }
     }
@@ -531,26 +547,22 @@ fn connect_forwarded_with_deadline(
 /// application string supplies only the host-side OAuth2 keys (secret, tokens,
 /// proxy) and `UID`. The config parser needs a string even when the
 /// application supplied no parseable keys, so an absent one becomes the empty
-/// connection string. A failure posts its diagnostic on the connection and
-/// yields `SQL_ERROR`; a success yields the wire material, the token's cache
-/// partition, and the refresh context for the session.
+/// connection string. A failure yields a typed error for [`finish`]; a success
+/// yields the wire material, the token's cache partition, and the refresh
+/// context for the session.
 fn acquire_oauth2(
     dbc: &Connection,
     parsed: Option<&ConnectionString>,
     provider: &OAuth2Provider,
     allow_interactive: bool,
     cancel: &ConnectCancel,
-) -> Result<(AuthMaterial, Option<CacheKey>, auth::RefreshContext), SQLRETURN> {
+) -> Result<(AuthMaterial, Option<CacheKey>, auth::RefreshContext), OdbcError> {
     let explicit = parsed.cloned().unwrap_or_else(empty_connection_string);
     let seams = handles::get_env(dbc.env())
         .map(|env| env.seams().clone())
         .unwrap_or_default();
-    auth::oauth2_material(&explicit, provider, allow_interactive, Some(cancel), &seams).map_err(
-        |error| {
-            dbc.diags().set(error.sql_state, 0, error.message);
-            SQL_ERROR
-        },
-    )
+    auth::oauth2_material(&explicit, provider, allow_interactive, Some(cancel), &seams)
+        .map_err(OdbcError::from)
 }
 
 /// An empty connection string, used when the sidecar selects OAuth2 and the

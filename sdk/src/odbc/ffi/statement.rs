@@ -26,6 +26,7 @@ use crate::odbc::descriptor::{
     is_header_field, set_field_value_kind,
 };
 use crate::odbc::diag::{STRING_TRUNCATED_MESSAGE, SqlState};
+use crate::odbc::error::OdbcError;
 use crate::odbc::handles::{self, DescriptorParent, WireStmtId};
 use crate::odbc::parameters;
 use crate::odbc::result_set::{
@@ -43,9 +44,9 @@ use super::catalog::{
     read_filters, run_catalog,
 };
 use super::common::{
-    StmtCtx, finish, guard_with_handle, handle_operation, handle_request_failure, map_reply,
-    operation_status, operation_succeeded, request_attribute, resolve_env, set_attribute_error,
-    write_attribute_output,
+    ResolveFailure, StmtCtx, finish, guard_with_handle, handle_operation, map_reply,
+    operation_status, operation_succeeded, request_attribute, request_failure, resolve_env,
+    set_attribute_error, write_attribute_output,
 };
 use super::strings::{
     read_bytes, read_string, read_wide_string, read_wide_units, write_desc_rec_name,
@@ -74,14 +75,15 @@ pub(super) fn handle_statement_operation(
 }
 
 /// Resolve a statement handle and run `body` with the resolved context.
-///
-/// The `?` propagates `SQL_INVALID_HANDLE` from [`StmtCtx::resolve`] and
-/// [`finish`] collapses the result into the exported `SQLRETURN`.
 fn with_stmt(handle: SQLHSTMT, body: impl FnOnce(StmtCtx) -> SQLRETURN) -> SQLRETURN {
-    finish((|| -> Result<SQLRETURN, SQLRETURN> {
+    let result = (|| -> Result<SQLRETURN, ResolveFailure> {
         let cx = StmtCtx::resolve(handle)?;
         Ok(body(cx))
-    })())
+    })();
+    match result {
+        Ok(code) => code,
+        Err(ResolveFailure(code)) => code,
+    }
 }
 
 /// Map a sidecar catalog page to the application's ODBC version.
@@ -286,13 +288,15 @@ fn release_cursor(
             if !retains_result_after_release_failure(&error) {
                 let _ = stmt.lock_result().take();
             }
-            handle_request_failure(
+            finish(
                 stmt.diags(),
                 env,
-                &error,
-                SqlState::TimeoutExpired,
-                SqlState::CommunicationLinkFailure,
-                "",
+                Err(request_failure(
+                    error,
+                    SqlState::TimeoutExpired,
+                    SqlState::CommunicationLinkFailure,
+                    "",
+                )),
             )
         }
     }
@@ -664,44 +668,56 @@ fn run_exec_direct(
                 .unexpected_reply(SqlState::GeneralError, "exec_direct");
             SQL_ERROR
         }
-        Err(error) => handle_request_failure(
+        Err(error) => finish(
             stmt.diags(),
             &env,
-            &error,
-            SqlState::TimeoutExpired,
-            SqlState::CommunicationLinkFailure,
-            "",
+            Err(request_failure(
+                error,
+                SqlState::TimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
         ),
     }
 }
 
-/// Post `SQL_ERROR`/`22018` for statement text that is not valid in the active
-/// code page or contains a lone surrogate.
-fn invalid_statement_encoding(diags: &crate::odbc::diag::DiagSink) -> SQLRETURN {
-    diags.set(
-        SqlState::InvalidCharacterValueForCast,
-        0,
-        "Invalid character value for cast specification",
-    );
+/// Post a statement-local error through [`finish`] when the environment is live.
+///
+/// A missing environment is not this error; the original diagnostic is still
+/// the one the application sees, matching the pre-refactor order.
+fn finish_statement_error(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    error: OdbcError,
+) -> SQLRETURN {
+    if let Some(env) = handles::get_env(dbc.env()) {
+        return finish(stmt.diags(), &env, Err(error));
+    }
+    stmt.diags()
+        .set(error.state, error.native, error.message.as_ref());
     SQL_ERROR
 }
 
-/// Normalize ANSI statement text, posting `22018` on invalid `CP_ACP` bytes.
-fn normalize_ansi_statement(
-    diags: &crate::odbc::diag::DiagSink,
-    bytes: &[u8],
-) -> Result<String, SQLRETURN> {
-    mappings::normalize_ansi(bytes).ok_or_else(|| invalid_statement_encoding(diags))
+/// The `22018` error for statement text that is not valid in the active code
+/// page or contains a lone surrogate.
+fn invalid_statement_encoding() -> OdbcError {
+    OdbcError::new(
+        SqlState::InvalidCharacterValueForCast,
+        0,
+        "Invalid character value for cast specification",
+    )
 }
 
-/// Normalize wide statement units and convert to a `String`, posting `22018`
+/// Normalize ANSI statement text, returning `22018` on invalid `CP_ACP` bytes.
+fn normalize_ansi_statement(bytes: &[u8]) -> Result<String, OdbcError> {
+    mappings::normalize_ansi(bytes).ok_or_else(invalid_statement_encoding)
+}
+
+/// Normalize wide statement units and convert to a `String`, returning `22018`
 /// on a lone surrogate.
-fn normalize_wide_statement(
-    diags: &crate::odbc::diag::DiagSink,
-    units: &[u16],
-) -> Result<String, SQLRETURN> {
+fn normalize_wide_statement(units: &[u16]) -> Result<String, OdbcError> {
     let normalized = mappings::normalize_units(units);
-    String::from_utf16(&normalized).map_err(|_| invalid_statement_encoding(diags))
+    String::from_utf16(&normalized).map_err(|_| invalid_statement_encoding())
 }
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
@@ -744,9 +760,9 @@ pub unsafe extern "system" fn SQLExecDirect(
         };
         // Decode the validated CP_ACP bytes strictly and normalize once before
         // the wire (ADR 0017 §2, §7). Invalid input is `22018` with no request.
-        let query = match normalize_ansi_statement(stmt.diags(), &bytes) {
+        let query = match normalize_ansi_statement(&bytes) {
             Ok(query) => query,
-            Err(return_code) => return return_code,
+            Err(error) => return finish_statement_error(&stmt, &dbc, error),
         };
 
         exec_direct(&dbc, &stmt, stmt_id, query)
@@ -800,9 +816,9 @@ pub unsafe extern "system" fn SQLExecDirectW(
         };
         // Normalize the validated code units and convert strictly to UTF-8
         // (ADR 0017 §2, §7). A lone surrogate is `22018` with no request.
-        let query = match normalize_wide_statement(stmt.diags(), &units) {
+        let query = match normalize_wide_statement(&units) {
             Ok(query) => query,
-            Err(return_code) => return return_code,
+            Err(error) => return finish_statement_error(&stmt, &dbc, error),
         };
 
         exec_direct(&dbc, &stmt, stmt_id, query)
@@ -877,13 +893,15 @@ fn prepare(
                 .unexpected_reply(SqlState::GeneralError, "prepare");
             SQL_ERROR
         }
-        Err(error) => handle_request_failure(
+        Err(error) => finish(
             stmt.diags(),
             &env,
-            &error,
-            SqlState::TimeoutExpired,
-            SqlState::CommunicationLinkFailure,
-            "",
+            Err(request_failure(
+                error,
+                SqlState::TimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
         ),
     }
 }
@@ -946,9 +964,9 @@ pub unsafe extern "system" fn SQLPrepare(
 
         // Decode the validated CP_ACP bytes strictly and normalize once before
         // the wire (ADR 0017 §2, §7). Invalid input is `22018` with no request.
-        let query = match normalize_ansi_statement(stmt.diags(), &bytes) {
+        let query = match normalize_ansi_statement(&bytes) {
             Ok(query) => query,
-            Err(return_code) => return return_code,
+            Err(error) => return finish_statement_error(&stmt, &dbc, error),
         };
 
         prepare(&dbc, &stmt, stmt_id, query)
@@ -1010,9 +1028,9 @@ pub unsafe extern "system" fn SQLPrepareW(
 
         // Normalize the validated code units and convert strictly to UTF-8
         // (ADR 0017 §2, §7). A lone surrogate is `22018` with no request.
-        let query = match normalize_wide_statement(stmt.diags(), &units) {
+        let query = match normalize_wide_statement(&units) {
             Ok(query) => query,
-            Err(return_code) => return return_code,
+            Err(error) => return finish_statement_error(&stmt, &dbc, error),
         };
 
         prepare(&dbc, &stmt, stmt_id, query)
@@ -1327,13 +1345,15 @@ fn run_execute(
                 .unexpected_reply(SqlState::GeneralError, "execute");
             SQL_ERROR
         }
-        Err(error) => handle_request_failure(
+        Err(error) => finish(
             stmt.diags(),
             &env,
-            &error,
-            SqlState::TimeoutExpired,
-            SqlState::CommunicationLinkFailure,
-            "",
+            Err(request_failure(
+                error,
+                SqlState::TimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
         ),
     }
 }
@@ -1815,13 +1835,15 @@ fn more_results(
                 .unexpected_reply(SqlState::GeneralError, "more_results");
             SQL_ERROR
         }
-        Err(error) => handle_request_failure(
+        Err(error) => finish(
             stmt.diags(),
             &env,
-            &error,
-            SqlState::TimeoutExpired,
-            SqlState::CommunicationLinkFailure,
-            "",
+            Err(request_failure(
+                error,
+                SqlState::TimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
         ),
     }
 }
@@ -2280,13 +2302,15 @@ pub unsafe extern "system" fn SQLDescribeParam(
                 return SQL_ERROR;
             }
             Err(error) => {
-                return handle_request_failure(
+                return finish(
                     stmt.diags(),
                     &env,
-                    &error,
-                    SqlState::ConnectionTimeoutExpired,
-                    SqlState::CommunicationLinkFailure,
-                    "",
+                    Err(request_failure(
+                        error,
+                        SqlState::ConnectionTimeoutExpired,
+                        SqlState::CommunicationLinkFailure,
+                        "",
+                    )),
                 );
             }
         };
@@ -3080,13 +3104,15 @@ unsafe fn set_pos(
         Err(error) => {
             // SAFETY: the status array is the application's contract.
             unsafe { write_row_status(&stmt, row_number, SQL_ROW_ERROR) };
-            handle_request_failure(
+            finish(
                 stmt.diags(),
                 &env,
-                &error,
-                SqlState::TimeoutExpired,
-                SqlState::CommunicationLinkFailure,
-                "",
+                Err(request_failure(
+                    error,
+                    SqlState::TimeoutExpired,
+                    SqlState::CommunicationLinkFailure,
+                    "",
+                )),
             )
         }
     }
@@ -3333,13 +3359,15 @@ unsafe fn fetch_forward_only(
                 return SQL_ERROR;
             }
             Err(error) => {
-                return handle_request_failure(
+                return finish(
                     stmt.diags(),
                     &env,
-                    &error,
-                    SqlState::TimeoutExpired,
-                    SqlState::CommunicationLinkFailure,
-                    "",
+                    Err(request_failure(
+                        error,
+                        SqlState::TimeoutExpired,
+                        SqlState::CommunicationLinkFailure,
+                        "",
+                    )),
                 );
             }
         };
@@ -3896,13 +3924,15 @@ unsafe fn fetch_static(
                     return SQL_ERROR;
                 }
                 Err(error) => {
-                    return handle_request_failure(
+                    return finish(
                         stmt.diags(),
                         &env,
-                        &error,
-                        SqlState::TimeoutExpired,
-                        SqlState::CommunicationLinkFailure,
-                        "",
+                        Err(request_failure(
+                            error,
+                            SqlState::TimeoutExpired,
+                            SqlState::CommunicationLinkFailure,
+                            "",
+                        )),
                     );
                 }
             };
@@ -4737,84 +4767,88 @@ pub unsafe extern "system" fn SQLRowCount(
 /// `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/`SQLDescribeCol`/`SQLColAttribute`
 /// like any other result set.
 fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETURN {
-    finish((|| -> Result<SQLRETURN, SQLRETURN> {
-        let StmtCtx { stmt, dbc, .. } = StmtCtx::resolve(statement_handle)?;
-        stmt.diags().clear();
+    let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    stmt.diags().clear();
 
-        // The reference does not permit opening a catalog cursor over an open
-        // one; the check comes before any state change.
-        if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
-            return Ok(SQL_ERROR);
+    // The reference does not permit opening a catalog cursor over an open
+    // one; the check comes before any state change.
+    if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+        return SQL_ERROR;
+    }
+
+    // An invalid DataType leaves the statement unchanged; a valid one
+    // replaces the query state below.
+    let catalog = match type_info::get_type_info(data_type) {
+        Ok(catalog) => catalog,
+        Err(type_info::TypeInfoError::InvalidType(_)) => {
+            stmt.diags().set(
+                SqlState::InvalidSqlDataType,
+                0,
+                format!("Invalid SQL data type: {data_type}"),
+            );
+            return SQL_ERROR;
         }
+    };
 
-        // An invalid DataType leaves the statement unchanged; a valid one
-        // replaces the query state below.
-        let catalog = match type_info::get_type_info(data_type) {
-            Ok(catalog) => catalog,
-            Err(type_info::TypeInfoError::InvalidType(_)) => {
-                stmt.diags().set(
-                    SqlState::InvalidSqlDataType,
-                    0,
-                    format!("Invalid SQL data type: {data_type}"),
+    // A catalog call replaces the prepared query and execution state. The
+    // IRD is materialized from the catalog columns so the metadata
+    // functions read them like any other result.
+    stmt.reset_execution();
+    stmt.clear_prepared();
+    // The row count is fixed when the result is installed: an empty initial
+    // page is a zero-row result set, and a non-empty one reports "not
+    // available".
+    let row_count = if catalog.page.rows.is_empty() && !catalog.page.has_more {
+        0
+    } else {
+        handles::UNKNOWN_ROW_COUNT
+    };
+    let env = match resolve_env(&stmt, &dbc) {
+        Ok(env) => env,
+        Err(return_code) => return return_code,
+    };
+    let cursor_type = if env.capabilities().supports_static_cursor
+        && stmt.attributes().cursor_type() == CursorType::Static
+    {
+        CursorType::Static
+    } else {
+        CursorType::ForwardOnly
+    };
+    let columns = catalog.result.columns.clone();
+    match ResultSet::with_cursor(
+        catalog.result,
+        catalog.page,
+        stmt.attributes().max_rows(),
+        cursor_type,
+    ) {
+        Ok(mut result_set) => {
+            // The catalog was built in the host; a static cursor serves it
+            // from the buffered page and never requests a sidecar snapshot.
+            result_set.host_local = true;
+            result_set.bookmark_mode = stmt.attributes().bookmark_mode();
+            // The catalog is built host-side with known nullability.
+            let installed = stmt.ird().materialize(&columns);
+            debug_assert!(installed);
+            stmt.attributes()
+                .substitute_for_open_cursor_with_capability(
+                    cursor_type == CursorType::Static && stmt.supports_set_pos(),
                 );
-                return Ok(SQL_ERROR);
-            }
-        };
-
-        // A catalog call replaces the prepared query and execution state. The
-        // IRD is materialized from the catalog columns so the metadata
-        // functions read them like any other result.
-        stmt.reset_execution();
-        stmt.clear_prepared();
-        // The row count is fixed when the result is installed: an empty initial
-        // page is a zero-row result set, and a non-empty one reports "not
-        // available".
-        let row_count = if catalog.page.rows.is_empty() && !catalog.page.has_more {
-            0
-        } else {
-            handles::UNKNOWN_ROW_COUNT
-        };
-        let env = resolve_env(&stmt, &dbc)?;
-        let cursor_type = if env.capabilities().supports_static_cursor
-            && stmt.attributes().cursor_type() == CursorType::Static
-        {
-            CursorType::Static
-        } else {
-            CursorType::ForwardOnly
-        };
-        let columns = catalog.result.columns.clone();
-        match ResultSet::with_cursor(
-            catalog.result,
-            catalog.page,
-            stmt.attributes().max_rows(),
-            cursor_type,
-        ) {
-            Ok(mut result_set) => {
-                // The catalog was built in the host; a static cursor serves it
-                // from the buffered page and never requests a sidecar snapshot.
-                result_set.host_local = true;
-                result_set.bookmark_mode = stmt.attributes().bookmark_mode();
-                // The catalog is built host-side with known nullability.
-                let installed = stmt.ird().materialize(&columns);
-                debug_assert!(installed);
-                stmt.attributes()
-                    .substitute_for_open_cursor_with_capability(
-                        cursor_type == CursorType::Static && stmt.supports_set_pos(),
-                    );
-                *stmt.lock_result() = Some(result_set);
-                stmt.mark_executed(row_count);
-                Ok(SQL_SUCCESS)
-            }
-            Err(error) => {
-                stmt.diags().set(
-                    SqlState::GeneralError,
-                    0,
-                    format!("Malformed static cursor page: {}", error.message),
-                );
-                Ok(SQL_ERROR)
-            }
+            *stmt.lock_result() = Some(result_set);
+            stmt.mark_executed(row_count);
+            SQL_SUCCESS
         }
-    })())
+        Err(error) => finish(
+            stmt.diags(),
+            &env,
+            Err(OdbcError::new(
+                SqlState::GeneralError,
+                0,
+                format!("Malformed static cursor page: {}", error.message),
+            )),
+        ),
+    }
 }
 
 /// Return information about the SQL data types the driver supports.
@@ -4886,7 +4920,7 @@ unsafe fn tables(
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<TablesCall>(&raw) } {
             Ok(filters) => filters,
-            Err(return_code) => return return_code,
+            Err(code) => return code,
         };
         run_catalog::<TablesCall>(cx, filters)
     })
@@ -4998,7 +5032,7 @@ unsafe fn columns(
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<ColumnsCall>(&raw) } {
             Ok(filters) => filters,
-            Err(return_code) => return return_code,
+            Err(code) => return code,
         };
         run_catalog::<ColumnsCall>(cx, filters)
     })
@@ -5115,7 +5149,7 @@ unsafe fn primary_keys(
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<PrimaryKeysCall>(&raw) } {
             Ok(filters) => filters,
-            Err(return_code) => return return_code,
+            Err(code) => return code,
         };
         run_catalog::<PrimaryKeysCall>(cx, filters)
     })
@@ -5229,7 +5263,7 @@ unsafe fn statistics(
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<StatisticsCall>(&raw) } {
             Ok(filters) => filters,
-            Err(return_code) => return return_code,
+            Err(code) => return code,
         };
         run_catalog::<StatisticsCall>(cx, filters)
     })
@@ -5362,7 +5396,7 @@ unsafe fn special_columns(
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<SpecialColumnsCall>(&raw) } {
             Ok(filters) => filters,
-            Err(return_code) => return return_code,
+            Err(code) => return code,
         };
         run_catalog::<SpecialColumnsCall>(cx, filters)
     })
@@ -5488,7 +5522,7 @@ unsafe fn foreign_keys(
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<ForeignKeysCall>(&raw) } {
             Ok(filters) => filters,
-            Err(return_code) => return return_code,
+            Err(code) => return code,
         };
         run_catalog::<ForeignKeysCall>(cx, filters)
     })
@@ -5618,7 +5652,7 @@ unsafe fn procedures(
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<ProceduresCall>(&raw) } {
             Ok(filters) => filters,
-            Err(return_code) => return return_code,
+            Err(code) => return code,
         };
         run_catalog::<ProceduresCall>(cx, filters)
     })
@@ -5734,7 +5768,7 @@ unsafe fn table_privileges(
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<TablePrivilegesCall>(&raw) } {
             Ok(filters) => filters,
-            Err(return_code) => return return_code,
+            Err(code) => return code,
         };
         run_catalog::<TablePrivilegesCall>(cx, filters)
     })
@@ -5852,7 +5886,7 @@ unsafe fn column_privileges(
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<ColumnPrivilegesCall>(&raw) } {
             Ok(filters) => filters,
-            Err(return_code) => return return_code,
+            Err(code) => return code,
         };
         run_catalog::<ColumnPrivilegesCall>(cx, filters)
     })
@@ -5976,7 +6010,7 @@ unsafe fn procedure_columns(
         // its length, or NUL-terminated for SQL_NTS.
         let filters = match unsafe { read_filters::<ProcedureColumnsCall>(&raw) } {
             Ok(filters) => filters,
-            Err(return_code) => return return_code,
+            Err(code) => return code,
         };
         run_catalog::<ProcedureColumnsCall>(cx, filters)
     })
@@ -6558,14 +6592,8 @@ fn attribute_reply(
     dbc: &handles::Connection,
     env: &handles::Environment,
     build: impl FnOnce(u64) -> request::Body,
-) -> Result<AttributeResponse, SQLRETURN> {
-    request_attribute(
-        stmt.diags(),
-        env,
-        dbc,
-        build,
-        stmt.attributes().query_timeout(),
-    )
+) -> Result<AttributeResponse, OdbcError> {
+    request_attribute(env, dbc, build, stmt.attributes().query_timeout())
 }
 
 /// Forward a statement attribute set to the sidecar by its raw identifier and
@@ -6591,7 +6619,7 @@ fn forward_set_attribute(
     });
     match reply {
         Ok(reply) => map_reply(stmt.diags(), &reply),
-        Err(code) => code,
+        Err(error) => finish(stmt.diags(), env, Err(error)),
     }
 }
 
@@ -6604,14 +6632,17 @@ fn forward_get_attribute(
     statement_id: WireStmtId,
     attribute: SQLINTEGER,
 ) -> Result<AttributeValue, SQLRETURN> {
-    let reply = attribute_reply(stmt, dbc, env, |connection_id| {
+    let reply = match attribute_reply(stmt, dbc, env, |connection_id| {
         request::Body::GetAttribute(GetAttributeRequest {
             scope: AttributeScope::Statement as i32,
             connection_id,
             statement_id: statement_id.get(),
             attribute,
         })
-    })?;
+    }) {
+        Ok(reply) => reply,
+        Err(error) => return Err(finish(stmt.diags(), env, Err(error))),
+    };
     match map_reply(stmt.diags(), &reply) {
         SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
             Some(attribute_response::Value::Integer(value)) => {
@@ -7914,6 +7945,7 @@ unsafe fn write_descriptor_pointer(value_pointer: SQLPOINTER, value: usize) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{ProtocolError, ReestablishError};
     use crate::odbc::convert::types::{
         SQL_C_DATE, SQL_C_LONG, SQL_C_SHORT, SQL_C_SLONG, SQL_C_TIME, SQL_C_TIMESTAMP,
         SQL_C_TINYINT, SQL_INTEGER, SQL_SMALLINT, SQL_TINYINT,
@@ -8849,7 +8881,7 @@ mod tests {
                 code: "HY000".to_owned(),
                 message: String::new(),
             },
-            IpcError::Reestablish("retry".to_owned()),
+            IpcError::Reestablish(ReestablishError::new("retry")),
         ] {
             assert!(
                 retains_result_after_release_failure(&error),
@@ -8859,7 +8891,7 @@ mod tests {
 
         for error in [
             IpcError::Closed,
-            IpcError::Protocol("bad reply".to_owned()),
+            IpcError::Protocol(ProtocolError::new("bad reply")),
             IpcError::Unauthenticated,
         ] {
             assert!(
@@ -9071,15 +9103,10 @@ mod tests {
 
     #[test]
     fn invalid_statement_encoding_posts_22018() {
-        let diags = crate::odbc::diag::DiagSink::new();
-        assert_eq!(invalid_statement_encoding(&diags), SQL_ERROR);
-        assert_eq!(diags.records()[0].state_str(), "22018");
+        let error = invalid_statement_encoding();
+        assert_eq!(error.state, SqlState::InvalidCharacterValueForCast);
 
-        let diags = crate::odbc::diag::DiagSink::new();
-        assert_eq!(
-            normalize_wide_statement(&diags, &[b'S' as u16, 0xD800]).unwrap_err(),
-            SQL_ERROR
-        );
-        assert_eq!(diags.records()[0].state_str(), "22018");
+        let error = normalize_wide_statement(&[b'S' as u16, 0xD800]).unwrap_err();
+        assert_eq!(error.state, SqlState::InvalidCharacterValueForCast);
     }
 }
