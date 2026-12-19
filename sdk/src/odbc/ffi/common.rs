@@ -2,6 +2,7 @@
 //! entrypoints.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::time::Duration;
 
 use flex_odbc_proto::{AttributeResponse, OperationStatus, request, response};
@@ -67,6 +68,75 @@ pub(super) fn guard_with_handle(
                 }
             }
             SQL_ERROR
+        }
+    }
+}
+
+/// A resolved statement handle and its live connection.
+///
+/// Resolving the handle, the statement, the connection, and the connected
+/// state in one place replaces the repeated FFI preamble ladder. A stale or
+/// bogus token, a missing connection, or a disconnected connection is
+/// `SQL_INVALID_HANDLE`.
+pub(super) struct StmtCtx {
+    pub(super) stmt_id: usize,
+    pub(super) stmt: Arc<handles::Statement>,
+    pub(super) dbc: Arc<handles::Connection>,
+}
+
+impl StmtCtx {
+    pub(super) fn resolve(statement_handle: SQLHSTMT) -> Result<Self, SQLRETURN> {
+        let stmt_id = handles::from_handle(statement_handle).ok_or(SQL_INVALID_HANDLE)?;
+        let (stmt, dbc) =
+            handles::get_stmt_and_dbc(handles::StmtId::from(stmt_id)).ok_or(SQL_INVALID_HANDLE)?;
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.is_connected() {
+            return Err(SQL_INVALID_HANDLE);
+        }
+        Ok(Self { stmt_id, stmt, dbc })
+    }
+}
+
+/// A resolved connection handle.
+///
+/// Connection entrypoints that work before connect (and after disconnect)
+/// resolve only the handle and the connection object; each entrypoint applies
+/// its own connected-state rule.
+pub(super) struct DbcCtx {
+    pub(super) dbc_id: usize,
+    pub(super) dbc: Arc<handles::Connection>,
+}
+
+impl DbcCtx {
+    pub(super) fn resolve(connection_handle: SQLHDBC) -> Result<Self, SQLRETURN> {
+        let dbc_id = handles::from_handle(connection_handle).ok_or(SQL_INVALID_HANDLE)?;
+        let dbc = handles::get_dbc(handles::DbcId::from(dbc_id)).ok_or(SQL_INVALID_HANDLE)?;
+        Ok(Self { dbc_id, dbc })
+    }
+}
+
+/// Collapse a `Result`-returning FFI body into the exported `SQLRETURN`.
+///
+/// `?` propagates an early `SQL_INVALID_HANDLE` (or another error code) as
+/// `Err`; a body that ran to completion returns `Ok(return_code)`.
+pub(super) fn finish(result: Result<SQLRETURN, SQLRETURN>) -> SQLRETURN {
+    match result {
+        Ok(return_code) | Err(return_code) => return_code,
+    }
+}
+
+/// Resolve the environment that owns `dbc`, posting `08001` when it is gone.
+pub(super) fn resolve_env(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+) -> Result<Arc<handles::Environment>, SQLRETURN> {
+    match handles::get_env(dbc.env()) {
+        Some(env) => Ok(env),
+        None => {
+            stmt.diags()
+                .set("08001", 0, "The environment is not available");
+            Err(SQL_ERROR)
         }
     }
 }

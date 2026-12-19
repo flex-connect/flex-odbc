@@ -20,13 +20,20 @@ use crate::platform::encode_ansi;
 use crate::sidecar::NotifyOutcome;
 
 use super::common::{
-    guard, guard_with_handle, handle_attribute_reply, handle_request_failure, request_attribute,
-    write_attribute_output,
+    DbcCtx, finish, guard, guard_with_handle, handle_attribute_reply, handle_request_failure,
+    request_attribute, write_attribute_output,
 };
 use super::strings::{
     quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
     write_wide_output_string, write_wide_output_string_bytes,
 };
+
+fn with_dbc(handle: SQLHDBC, body: impl FnOnce(DbcCtx) -> SQLRETURN) -> SQLRETURN {
+    finish((|| -> Result<SQLRETURN, SQLRETURN> {
+        let cx = DbcCtx::resolve(handle)?;
+        Ok(body(cx))
+    })())
+}
 
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLConnect(
@@ -39,10 +46,7 @@ pub unsafe extern "system" fn SQLConnect(
     name_length_3: SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Some(dbc_id) = handles::from_handle(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
+        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
         let Some(_window) = dbc.begin_connect() else {
@@ -119,10 +123,7 @@ pub unsafe extern "system" fn SQLConnectW(
     name_length_3: SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Some(dbc_id) = handles::from_handle(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
+        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
         let Some(_window) = dbc.begin_connect() else {
@@ -194,10 +195,7 @@ pub unsafe extern "system" fn SQLDriverConnect(
     driver_completion: SQLUSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Some(dbc_id) = handles::from_handle(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
+        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
         let Some(_window) = dbc.begin_connect() else {
@@ -296,10 +294,7 @@ pub unsafe extern "system" fn SQLDriverConnectW(
     driver_completion: SQLUSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Some(dbc_id) = handles::from_handle(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
+        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
         let Some(_window) = dbc.begin_connect() else {
@@ -463,10 +458,7 @@ unsafe fn get_info(
     string_length: *mut SQLSMALLINT,
     wide: bool,
 ) -> SQLRETURN {
-    let Some(dbc_id) = handles::from_handle(connection_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
+    let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
         return SQL_INVALID_HANDLE;
     };
     dbc.diags().clear();
@@ -641,10 +633,7 @@ pub unsafe extern "system" fn SQLGetFunctions(
     supported_ptr: *mut SQLUSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Some(dbc_id) = handles::from_handle(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
+        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
         dbc.diags().clear();
@@ -702,74 +691,71 @@ pub unsafe extern "system" fn SQLGetFunctions(
 #[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
 pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Some(dbc_id) = handles::from_handle(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
-            return SQL_INVALID_HANDLE;
-        };
-        dbc.diags().clear();
+        with_dbc(connection_handle, |cx| {
+            let DbcCtx { dbc_id, dbc } = cx;
+            dbc.diags().clear();
 
-        if !dbc.is_connected() {
-            dbc.diags().set("08003", 0, "Connection not open");
-            return SQL_ERROR;
-        }
-
-        let Some(env) = handles::get_env(dbc.env()) else {
-            dbc.diags()
-                .set("08001", 0, "The environment is not available");
-            return SQL_ERROR;
-        };
-
-        // Tear the connection down locally; the sidecar notice is
-        // notification-only and never decides the host state.
-        let teardown = || {
-            if dbc.take_connected() {
-                env.connection_disconnected();
+            if !dbc.is_connected() {
+                dbc.diags().set("08003", 0, "Connection not open");
+                return SQL_ERROR;
             }
-            dbc.clear_refresh_context();
-            dbc.clear_dbms_cache();
-            handles::free_statements(handles::DbcId::from(dbc_id));
-            handles::free_descriptors(handles::DbcId::from(dbc_id));
-        };
 
-        match env.notify(
-            &dbc,
-            |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
-            dbc.attributes().connection_timeout(),
-        ) {
-            NotifyOutcome::Sent | NotifyOutcome::Deferred => {
-                teardown();
-                SQL_SUCCESS
-            }
-            NotifyOutcome::Failed(error @ IpcError::Timeout { .. }) => {
-                // The reference's HYT01 row: the connection is still active.
-                // Keep the DBC connected and its children for a retry.
-                handle_request_failure(
-                    dbc.diags(),
-                    &env,
-                    &error,
-                    "HYT01",
-                    "08S01",
-                    "Sidecar communication failed during disconnect",
-                )
-            }
-            NotifyOutcome::Failed(error) => {
-                // The reference's `01002` row: an error occurred during the
-                // disconnect, but the disconnect succeeded locally. The
-                // sidecar's own SQLSTATE is superseded by the warning.
-                if !error.transport_applied_fate() {
-                    env.shutdown();
+            let Some(env) = handles::get_env(dbc.env()) else {
+                dbc.diags()
+                    .set("08001", 0, "The environment is not available");
+                return SQL_ERROR;
+            };
+
+            // Tear the connection down locally; the sidecar notice is
+            // notification-only and never decides the host state.
+            let teardown = || {
+                if dbc.take_connected() {
+                    env.connection_disconnected();
                 }
-                teardown();
-                dbc.diags().set(
-                    "01002",
-                    0,
-                    format!("An error occurred during the disconnect, but the disconnect succeeded: {error}"),
-                );
-                SQL_SUCCESS_WITH_INFO
+                dbc.clear_refresh_context();
+                dbc.clear_dbms_cache();
+                handles::free_statements(handles::DbcId::from(dbc_id));
+                handles::free_descriptors(handles::DbcId::from(dbc_id));
+            };
+
+            match env.notify(
+                &dbc,
+                |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
+                dbc.attributes().connection_timeout(),
+            ) {
+                NotifyOutcome::Sent | NotifyOutcome::Deferred => {
+                    teardown();
+                    SQL_SUCCESS
+                }
+                NotifyOutcome::Failed(error @ IpcError::Timeout { .. }) => {
+                    // The reference's HYT01 row: the connection is still active.
+                    // Keep the DBC connected and its children for a retry.
+                    handle_request_failure(
+                        dbc.diags(),
+                        &env,
+                        &error,
+                        "HYT01",
+                        "08S01",
+                        "Sidecar communication failed during disconnect",
+                    )
+                }
+                NotifyOutcome::Failed(error) => {
+                    // The reference's `01002` row: an error occurred during the
+                    // disconnect, but the disconnect succeeded locally. The
+                    // sidecar's own SQLSTATE is superseded by the warning.
+                    if !error.transport_applied_fate() {
+                        env.shutdown();
+                    }
+                    teardown();
+                    dbc.diags().set(
+                        "01002",
+                        0,
+                        format!("An error occurred during the disconnect, but the disconnect succeeded: {error}"),
+                    );
+                    SQL_SUCCESS_WITH_INFO
+                }
             }
-        }
+        })
     })
 }
 
@@ -933,10 +919,7 @@ unsafe fn set_connect_attr(
     string_length: SQLINTEGER,
     wide: bool,
 ) -> SQLRETURN {
-    let Some(dbc_id) = handles::from_handle(connection_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
+    let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
         return SQL_INVALID_HANDLE;
     };
     dbc.diags().clear();
@@ -1123,10 +1106,7 @@ unsafe fn get_connect_attr(
     string_length_pointer: *mut SQLINTEGER,
     wide: bool,
 ) -> SQLRETURN {
-    let Some(dbc_id) = handles::from_handle(connection_handle) else {
-        return SQL_INVALID_HANDLE;
-    };
-    let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
+    let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
         return SQL_INVALID_HANDLE;
     };
     dbc.diags().clear();
@@ -1219,10 +1199,7 @@ pub unsafe extern "system" fn SQLNativeSql(
     text_length_2: *mut SQLINTEGER,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Some(dbc_id) = handles::from_handle(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
+        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
         dbc.diags().clear();
@@ -1331,10 +1308,7 @@ pub unsafe extern "system" fn SQLNativeSqlW(
     text_length_2: *mut SQLINTEGER,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Some(dbc_id) = handles::from_handle(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(handles::DbcId::from(dbc_id)) else {
+        let Ok(DbcCtx { dbc, .. }) = DbcCtx::resolve(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
         dbc.diags().clear();

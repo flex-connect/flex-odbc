@@ -4,12 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use flex_odbc_proto::{
-    Column, GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest,
-    GetPrimaryKeysRequest, GetProcedureColumnsRequest, GetProceduresRequest,
-    GetSpecialColumnsRequest, GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest,
-    Page, Result as ResultMeta,
-};
+use flex_odbc_proto::{Column, Page, Result as ResultMeta};
 
 use super::connection::Connection;
 use super::ids::{DbcId, DescId, StmtId};
@@ -45,28 +40,6 @@ pub struct TableFilters {
     pub table_type: Option<String>,
 }
 
-impl TableFilters {
-    /// Build the wire request for one catalog call.
-    pub fn request(
-        &self,
-        connection_id: u64,
-        statement_id: u64,
-        max_rows: u32,
-        max_bytes: u32,
-    ) -> GetTablesRequest {
-        GetTablesRequest {
-            connection_id,
-            statement_id,
-            catalog: self.catalog.clone(),
-            schema: self.schema.clone(),
-            table: self.table.clone(),
-            table_type: self.table_type.clone(),
-            max_rows,
-            max_bytes,
-        }
-    }
-}
-
 /// The four `SQLColumns` filter arguments as forwarded to the sidecar.
 ///
 /// `None` is the application's null pointer (unconstrained); `Some` carries the
@@ -80,28 +53,6 @@ pub struct ColumnFilters {
     pub column: Option<String>,
 }
 
-impl ColumnFilters {
-    /// Build the wire request for one catalog call.
-    pub fn request(
-        &self,
-        connection_id: u64,
-        statement_id: u64,
-        max_rows: u32,
-        max_bytes: u32,
-    ) -> GetColumnsRequest {
-        GetColumnsRequest {
-            connection_id,
-            statement_id,
-            catalog: self.catalog.clone(),
-            schema: self.schema.clone(),
-            table: self.table.clone(),
-            column: self.column.clone(),
-            max_rows,
-            max_bytes,
-        }
-    }
-}
-
 /// The three `SQLPrimaryKeys` filter arguments as forwarded to the sidecar.
 ///
 /// `None` is the application's null pointer (unconstrained) for catalog and
@@ -113,27 +64,6 @@ pub struct PrimaryKeyFilters {
     pub catalog: Option<String>,
     pub schema: Option<String>,
     pub table: String,
-}
-
-impl PrimaryKeyFilters {
-    /// Build the wire request for one catalog call.
-    pub fn request(
-        &self,
-        connection_id: u64,
-        statement_id: u64,
-        max_rows: u32,
-        max_bytes: u32,
-    ) -> GetPrimaryKeysRequest {
-        GetPrimaryKeysRequest {
-            connection_id,
-            statement_id,
-            catalog: self.catalog.clone(),
-            schema: self.schema.clone(),
-            table: self.table.clone(),
-            max_rows,
-            max_bytes,
-        }
-    }
 }
 
 /// The three `SQLStatistics` filter arguments plus its `Unique`/`Reserved`
@@ -152,29 +82,6 @@ pub struct StatisticsFilters {
     pub table: String,
     pub unique: u16,
     pub reserved: u16,
-}
-
-impl StatisticsFilters {
-    /// Build the wire request for one catalog call.
-    pub fn request(
-        &self,
-        connection_id: u64,
-        statement_id: u64,
-        max_rows: u32,
-        max_bytes: u32,
-    ) -> GetStatisticsRequest {
-        GetStatisticsRequest {
-            connection_id,
-            statement_id,
-            catalog: self.catalog.clone(),
-            schema: self.schema.clone(),
-            table: self.table.clone(),
-            unique: u32::from(self.unique),
-            reserved_option: u32::from(self.reserved),
-            max_rows,
-            max_bytes,
-        }
-    }
 }
 
 /// The three `SQLSpecialColumns` name filters plus its `IdentifierType`,
@@ -196,30 +103,6 @@ pub struct SpecialColumnFilters {
     pub nullable: u16,
 }
 
-impl SpecialColumnFilters {
-    /// Build the wire request for one catalog call.
-    pub fn request(
-        &self,
-        connection_id: u64,
-        statement_id: u64,
-        max_rows: u32,
-        max_bytes: u32,
-    ) -> GetSpecialColumnsRequest {
-        GetSpecialColumnsRequest {
-            connection_id,
-            statement_id,
-            identifier_type: u32::from(self.identifier_type),
-            catalog: self.catalog.clone(),
-            schema: self.schema.clone(),
-            table: self.table.clone(),
-            scope: u32::from(self.scope),
-            nullable: u32::from(self.nullable),
-            max_rows,
-            max_bytes,
-        }
-    }
-}
-
 /// The three `SQLProcedures` filter arguments as forwarded to the sidecar.
 ///
 /// `None` is the application's null pointer (unconstrained); `Some` carries the
@@ -232,27 +115,6 @@ pub struct ProceduresFilters {
     pub catalog: Option<String>,
     pub schema: Option<String>,
     pub proc: Option<String>,
-}
-
-impl ProceduresFilters {
-    /// Build the wire request for one catalog call.
-    pub fn request(
-        &self,
-        connection_id: u64,
-        statement_id: u64,
-        max_rows: u32,
-        max_bytes: u32,
-    ) -> GetProceduresRequest {
-        GetProceduresRequest {
-            connection_id,
-            statement_id,
-            catalog: self.catalog.clone(),
-            schema: self.schema.clone(),
-            proc: self.proc.clone(),
-            max_rows,
-            max_bytes,
-        }
-    }
 }
 
 /// The four `SQLProcedureColumns` filter arguments as forwarded to the sidecar.
@@ -270,28 +132,6 @@ pub struct ProcedureColumnFilters {
     pub column: Option<String>,
 }
 
-impl ProcedureColumnFilters {
-    /// Build the wire request for one catalog call.
-    pub fn request(
-        &self,
-        connection_id: u64,
-        statement_id: u64,
-        max_rows: u32,
-        max_bytes: u32,
-    ) -> GetProcedureColumnsRequest {
-        GetProcedureColumnsRequest {
-            connection_id,
-            statement_id,
-            catalog: self.catalog.clone(),
-            schema: self.schema.clone(),
-            proc: self.proc.clone(),
-            column: self.column.clone(),
-            max_rows,
-            max_bytes,
-        }
-    }
-}
-
 /// The three `SQLTablePrivileges` filter arguments as forwarded to the sidecar.
 ///
 /// `None` is the application's null pointer (unconstrained); `Some` carries the
@@ -303,27 +143,6 @@ pub struct TablePrivilegeFilters {
     pub catalog: Option<String>,
     pub schema: Option<String>,
     pub table: Option<String>,
-}
-
-impl TablePrivilegeFilters {
-    /// Build the wire request for one catalog call.
-    pub fn request(
-        &self,
-        connection_id: u64,
-        statement_id: u64,
-        max_rows: u32,
-        max_bytes: u32,
-    ) -> GetTablePrivilegesRequest {
-        GetTablePrivilegesRequest {
-            connection_id,
-            statement_id,
-            catalog: self.catalog.clone(),
-            schema: self.schema.clone(),
-            table: self.table.clone(),
-            max_rows,
-            max_bytes,
-        }
-    }
 }
 
 /// The four `SQLColumnPrivileges` filter arguments as forwarded to the sidecar.
@@ -341,28 +160,6 @@ pub struct ColumnPrivilegeFilters {
     pub column: Option<String>,
 }
 
-impl ColumnPrivilegeFilters {
-    /// Build the wire request for one catalog call.
-    pub fn request(
-        &self,
-        connection_id: u64,
-        statement_id: u64,
-        max_rows: u32,
-        max_bytes: u32,
-    ) -> GetColumnPrivilegesRequest {
-        GetColumnPrivilegesRequest {
-            connection_id,
-            statement_id,
-            catalog: self.catalog.clone(),
-            schema: self.schema.clone(),
-            table: Some(self.table.clone()),
-            column: self.column.clone(),
-            max_rows,
-            max_bytes,
-        }
-    }
-}
-
 /// The six `SQLForeignKeys` filter arguments as forwarded to the sidecar.
 ///
 /// `None` is the application's null pointer (unconstrained); `Some` carries the
@@ -377,30 +174,6 @@ pub struct ForeignKeyFilters {
     pub fk_catalog: Option<String>,
     pub fk_schema: Option<String>,
     pub fk_table: Option<String>,
-}
-
-impl ForeignKeyFilters {
-    /// Build the wire request for one catalog call.
-    pub fn request(
-        &self,
-        connection_id: u64,
-        statement_id: u64,
-        max_rows: u32,
-        max_bytes: u32,
-    ) -> GetForeignKeysRequest {
-        GetForeignKeysRequest {
-            connection_id,
-            statement_id,
-            pk_catalog: self.pk_catalog.clone(),
-            pk_schema: self.pk_schema.clone(),
-            pk_table: self.pk_table.clone(),
-            fk_catalog: self.fk_catalog.clone(),
-            fk_schema: self.fk_schema.clone(),
-            fk_table: self.fk_table.clone(),
-            max_rows,
-            max_bytes,
-        }
-    }
 }
 
 /// An explicitly allocated descriptor associated with an application
@@ -1314,10 +1087,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        ColumnFilters, ColumnPrivilegeFilters, Connection, CursorType, DataAtExecutionState,
-        DataAtExecutionTarget, ForeignKeyFilters, MAX_CURSOR_NAME_LENGTH, ParamDataStep,
-        ParameterBinding, PrimaryKeyFilters, ProcedureColumnFilters, ProceduresFilters, ResultSet,
-        SpecialColumnFilters, Statement, StatisticsFilters, TableFilters, TablePrivilegeFilters,
+        Connection, CursorType, DataAtExecutionState, DataAtExecutionTarget,
+        MAX_CURSOR_NAME_LENGTH, ParamDataStep, ParameterBinding, ResultSet, Statement,
         UNKNOWN_ROW_COUNT,
     };
     use crate::odbc::handles::ids::{DbcId, EnvId, StmtId, WireConnId};
@@ -1814,69 +1585,5 @@ mod tests {
 
         statement.effective_ard().set_array_size(20_000);
         assert_eq!(statement.page_rows(), flex_odbc_proto::PROTOCOL_MAX_ROWS);
-    }
-
-    #[test]
-    fn every_catalog_request_carries_the_page_budget() {
-        let rows = 500;
-        let bytes = crate::odbc::HOST_PAGE_BYTES;
-        assert_eq!(
-            TableFilters::default().request(7, 8, rows, bytes).max_bytes,
-            bytes
-        );
-        assert_eq!(
-            ColumnFilters::default()
-                .request(7, 8, rows, bytes)
-                .max_bytes,
-            bytes
-        );
-        assert_eq!(
-            PrimaryKeyFilters::default()
-                .request(7, 8, rows, bytes)
-                .max_bytes,
-            bytes
-        );
-        assert_eq!(
-            StatisticsFilters::default()
-                .request(7, 8, rows, bytes)
-                .max_bytes,
-            bytes
-        );
-        assert_eq!(
-            SpecialColumnFilters::default()
-                .request(7, 8, rows, bytes)
-                .max_bytes,
-            bytes
-        );
-        assert_eq!(
-            ProceduresFilters::default()
-                .request(7, 8, rows, bytes)
-                .max_bytes,
-            bytes
-        );
-        assert_eq!(
-            ProcedureColumnFilters::default()
-                .request(7, 8, rows, bytes)
-                .max_bytes,
-            bytes
-        );
-        assert_eq!(
-            TablePrivilegeFilters::default()
-                .request(7, 8, rows, bytes)
-                .max_bytes,
-            bytes
-        );
-        assert_eq!(
-            ColumnPrivilegeFilters::default()
-                .request(7, 8, rows, bytes)
-                .max_bytes,
-            bytes
-        );
-        assert_eq!(
-            ForeignKeyFilters::default()
-                .request(7, 8, rows, bytes)
-                .max_bytes,
-            bytes
-        );
     }
 }

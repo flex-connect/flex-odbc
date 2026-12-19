@@ -1,0 +1,869 @@
+//! Shared catalog-call template.
+//!
+//! The ten sidecar-backed catalog entrypoints (`SQLTables` through
+//! `SQLProcedureColumns`) share one validation and request/response shape. Each
+//! entrypoint resolves the statement, clears diagnostics, applies the
+//! open-cursor gate, reads its filters through [`CatalogCall::read`], and hands
+//! the filters to [`run_catalog`]. The request body is built by
+//! [`CatalogCall::body`], and the reply is installed through the same
+//! `install_catalog_reply`/`handle_statement_operation` mapping every catalog
+//! call used before the fold.
+
+use std::sync::Arc;
+
+use flex_odbc_proto::{
+    GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest, GetPrimaryKeysRequest,
+    GetProcedureColumnsRequest, GetProceduresRequest, GetSpecialColumnsRequest,
+    GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest, request, response,
+};
+
+use crate::odbc::diag::DiagSink;
+use crate::odbc::handles::{self, WireStmtId};
+use crate::odbc::response::{handle_request_failure, operation_succeeded};
+use crate::odbc::*;
+
+use super::common::{StmtCtx, resolve_env};
+use super::statement::{handle_statement_operation, install_catalog_reply};
+use super::strings::{read_string, read_wide_string};
+
+/// One catalog call's filter reader and wire request builder.
+pub(super) trait CatalogCall {
+    /// The request name used in diagnostics (for example `"get_tables"`).
+    const NAME: &'static str;
+
+    /// The filter struct forwarded to the sidecar.
+    type Filters;
+
+    /// Read the call's filters from the raw FFI arguments.
+    ///
+    /// # Safety
+    ///
+    /// Each non-null filter pointer in `raw` must be readable for its length
+    /// (ANSI bytes or wide units), or NUL-terminated when its length is
+    /// `SQL_NTS`.
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN>;
+
+    /// Build the wire request body for one catalog call.
+    fn body(
+        filters: Self::Filters,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+        max_bytes: u32,
+    ) -> request::Body;
+}
+
+/// The raw filter pointers and scalar options of one catalog entrypoint.
+pub(super) struct RawArgs {
+    stmt: Arc<handles::Statement>,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 6],
+    wide: bool,
+    identifier_type: SQLSMALLINT,
+    scope: SQLSMALLINT,
+    nullable: SQLSMALLINT,
+    unique: SQLUSMALLINT,
+    reserved: SQLUSMALLINT,
+}
+
+impl RawArgs {
+    pub(super) fn new(
+        stmt: Arc<handles::Statement>,
+        filters: &[(*const std::ffi::c_void, SQLSMALLINT)],
+        wide: bool,
+    ) -> Self {
+        let mut args = [(std::ptr::null(), 0); 6];
+        for (slot, &(pointer, length)) in args.iter_mut().zip(filters) {
+            *slot = (pointer, length);
+        }
+        Self {
+            stmt,
+            filters: args,
+            wide,
+            identifier_type: 0,
+            scope: 0,
+            nullable: 0,
+            unique: 0,
+            reserved: 0,
+        }
+    }
+
+    pub(super) fn with_special_columns(
+        mut self,
+        identifier_type: SQLSMALLINT,
+        scope: SQLSMALLINT,
+        nullable: SQLSMALLINT,
+    ) -> Self {
+        self.identifier_type = identifier_type;
+        self.scope = scope;
+        self.nullable = nullable;
+        self
+    }
+
+    pub(super) fn with_statistics(mut self, unique: SQLUSMALLINT, reserved: SQLUSMALLINT) -> Self {
+        self.unique = unique;
+        self.reserved = reserved;
+        self
+    }
+
+    fn arg(&self, index: usize) -> (*const std::ffi::c_void, SQLSMALLINT) {
+        self.filters[index]
+    }
+
+    fn diags(&self) -> &DiagSink {
+        self.stmt.diags()
+    }
+}
+
+/// The text encoding of one catalog entrypoint's filter arguments.
+pub(super) trait OdbcText {
+    /// Read one filter argument in this encoding.
+    ///
+    /// # Safety
+    ///
+    /// A non-null `pointer` must be readable for `length` units, or
+    /// NUL-terminated when `length` is `SQL_NTS`.
+    unsafe fn read(
+        pointer: *const std::ffi::c_void,
+        length: SQLSMALLINT,
+    ) -> Result<Option<String>, ()>;
+}
+
+/// ANSI (`SQLCHAR`) filter arguments in the active code page.
+pub(super) struct AnsiText;
+
+/// Wide (`SQLWCHAR`) filter arguments as UTF-16LE.
+pub(super) struct WideText;
+
+impl OdbcText for AnsiText {
+    unsafe fn read(
+        pointer: *const std::ffi::c_void,
+        length: SQLSMALLINT,
+    ) -> Result<Option<String>, ()> {
+        // SAFETY: forwarded from the caller.
+        unsafe { read_filter(pointer.cast::<SQLCHAR>(), length) }
+    }
+}
+
+impl OdbcText for WideText {
+    unsafe fn read(
+        pointer: *const std::ffi::c_void,
+        length: SQLSMALLINT,
+    ) -> Result<Option<String>, ()> {
+        // SAFETY: forwarded from the caller.
+        unsafe { read_wide_filter(pointer.cast::<SQLWCHAR>(), length) }
+    }
+}
+
+/// Read one catalog filter argument.
+///
+/// A null pointer is the unconstrained (null) filter, distinct from a valid
+/// zero-length filter. `SQL_NTS` and non-negative lengths are read in the
+/// active code page; any other negative length is an invalid buffer length.
+///
+/// # Safety
+///
+/// The caller guarantees a non-null `pointer` is readable for `length` bytes,
+/// or NUL-terminated when `length` is `SQL_NTS`.
+unsafe fn read_filter(pointer: *const SQLCHAR, length: SQLSMALLINT) -> Result<Option<String>, ()> {
+    if pointer.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: forwarded from the caller.
+    unsafe { read_string(pointer, SQLINTEGER::from(length)) }
+        .map(Some)
+        .map_err(|_| ())
+}
+
+/// Read one wide catalog filter argument.
+///
+/// A null pointer is the unconstrained (null) filter and its length is
+/// ignored, distinct from a valid zero-length filter. `SQL_NTS` and
+/// non-negative lengths read that many `SQLWCHAR` units; any other negative
+/// length is an invalid buffer length.
+///
+/// # Safety
+///
+/// The caller guarantees a non-null `pointer` is readable for `length` units,
+/// or NUL-terminated when `length` is `SQL_NTS`.
+unsafe fn read_wide_filter(
+    pointer: *const SQLWCHAR,
+    length: SQLSMALLINT,
+) -> Result<Option<String>, ()> {
+    if pointer.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: forwarded from the caller.
+    unsafe { read_wide_string(pointer, SQLINTEGER::from(length)) }
+        .map(Some)
+        .map_err(|_| ())
+}
+
+/// Read one optional filter, posting `HY090` on an invalid length.
+///
+/// # Safety
+///
+/// Forwarded from [`CatalogCall::read`].
+unsafe fn read_optional<E: OdbcText>(
+    raw: &RawArgs,
+    index: usize,
+) -> Result<Option<String>, SQLRETURN> {
+    let (pointer, length) = raw.arg(index);
+    // SAFETY: forwarded from the caller.
+    match unsafe { E::read(pointer, length) } {
+        Ok(value) => Ok(value),
+        Err(()) => {
+            raw.diags()
+                .set("HY090", 0, "Invalid string or buffer length");
+            Err(SQL_ERROR)
+        }
+    }
+}
+
+/// Read one required filter, posting `HY009` for a null pointer and `HY090`
+/// for an invalid length.
+///
+/// # Safety
+///
+/// Forwarded from [`CatalogCall::read`].
+unsafe fn read_required<E: OdbcText>(
+    raw: &RawArgs,
+    index: usize,
+    name: &str,
+) -> Result<String, SQLRETURN> {
+    let (pointer, length) = raw.arg(index);
+    if pointer.is_null() {
+        raw.diags().set(
+            "HY009",
+            0,
+            format!("Invalid use of null pointer: {name} is required"),
+        );
+        return Err(SQL_ERROR);
+    }
+    // SAFETY: forwarded from the caller.
+    match unsafe { E::read(pointer, length) } {
+        Ok(Some(value)) => Ok(value),
+        _ => {
+            raw.diags()
+                .set("HY090", 0, "Invalid string or buffer length");
+            Err(SQL_ERROR)
+        }
+    }
+}
+
+/// Read a catalog call's filters in the encoding `raw` names.
+///
+/// # Safety
+///
+/// Forwarded from the FFI entrypoint: each non-null filter pointer must be
+/// readable for its length, or NUL-terminated when its length is `SQL_NTS`.
+pub(super) unsafe fn read_filters<C: CatalogCall>(raw: &RawArgs) -> Result<C::Filters, SQLRETURN> {
+    if raw.wide {
+        // SAFETY: forwarded from the caller.
+        unsafe { C::read::<WideText>(raw) }
+    } else {
+        // SAFETY: forwarded from the caller.
+        unsafe { C::read::<AnsiText>(raw) }
+    }
+}
+
+/// Run the shared catalog template for one resolved statement and its filters.
+///
+/// The caller has already cleared diagnostics, applied the open-cursor gate,
+/// and read the filters. This resolves the environment, begins the catalog
+/// call, sends the request built by `C::body`, and maps the reply through
+/// `install_catalog_reply`/`handle_statement_operation`.
+pub(super) fn run_catalog<C: CatalogCall>(cx: StmtCtx, filters: C::Filters) -> SQLRETURN {
+    let StmtCtx { stmt_id, stmt, dbc } = cx;
+    let env = match resolve_env(&stmt, &dbc) {
+        Ok(env) => env,
+        Err(return_code) => return return_code,
+    };
+
+    // A catalog call replaces the statement's query and result state. A
+    // request failure leaves the statement idle; a validation failure
+    // leaves the previous state unchanged.
+    stmt.begin_catalog_call();
+
+    match env.request_with_refresh(
+        &dbc,
+        |connection_id| {
+            C::body(
+                filters,
+                connection_id,
+                WireStmtId::from(stmt_id).get(),
+                stmt.page_rows(),
+                HOST_PAGE_BYTES,
+            )
+        },
+        dbc.attributes().connection_timeout(),
+    ) {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            install_catalog_reply(&stmt, &env, operation, C::NAME)
+        }
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
+        Ok(_) => {
+            stmt.diags().set(
+                "HY000",
+                0,
+                format!("The sidecar returned an unexpected response to {}", C::NAME),
+            );
+            SQL_ERROR
+        }
+        Err(error) => handle_request_failure(
+            stmt.diags(),
+            &env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        ),
+    }
+}
+
+/// `SQLTables` request builder.
+pub(super) struct TablesCall;
+
+impl CatalogCall for TablesCall {
+    const NAME: &'static str = "get_tables";
+    type Filters = handles::TableFilters;
+
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            Ok(handles::TableFilters {
+                catalog: read_optional::<E>(raw, 0)?,
+                schema: read_optional::<E>(raw, 1)?,
+                table: read_optional::<E>(raw, 2)?,
+                table_type: read_optional::<E>(raw, 3)?,
+            })
+        }
+    }
+
+    fn body(
+        filters: Self::Filters,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+        max_bytes: u32,
+    ) -> request::Body {
+        request::Body::GetTables(GetTablesRequest {
+            connection_id,
+            statement_id,
+            catalog: filters.catalog,
+            schema: filters.schema,
+            table: filters.table,
+            table_type: filters.table_type,
+            max_rows,
+            max_bytes,
+        })
+    }
+}
+
+/// `SQLColumns` request builder.
+pub(super) struct ColumnsCall;
+
+impl CatalogCall for ColumnsCall {
+    const NAME: &'static str = "get_columns";
+    type Filters = handles::ColumnFilters;
+
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            Ok(handles::ColumnFilters {
+                catalog: read_optional::<E>(raw, 0)?,
+                schema: read_optional::<E>(raw, 1)?,
+                table: read_optional::<E>(raw, 2)?,
+                column: read_optional::<E>(raw, 3)?,
+            })
+        }
+    }
+
+    fn body(
+        filters: Self::Filters,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+        max_bytes: u32,
+    ) -> request::Body {
+        request::Body::GetColumns(GetColumnsRequest {
+            connection_id,
+            statement_id,
+            catalog: filters.catalog,
+            schema: filters.schema,
+            table: filters.table,
+            column: filters.column,
+            max_rows,
+            max_bytes,
+        })
+    }
+}
+
+/// `SQLPrimaryKeys` request builder.
+pub(super) struct PrimaryKeysCall;
+
+impl CatalogCall for PrimaryKeysCall {
+    const NAME: &'static str = "get_primary_keys";
+    type Filters = handles::PrimaryKeyFilters;
+
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            Ok(handles::PrimaryKeyFilters {
+                catalog: read_optional::<E>(raw, 0)?,
+                schema: read_optional::<E>(raw, 1)?,
+                table: read_required::<E>(raw, 2, "TableName")?,
+            })
+        }
+    }
+
+    fn body(
+        filters: Self::Filters,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+        max_bytes: u32,
+    ) -> request::Body {
+        request::Body::GetPrimaryKeys(GetPrimaryKeysRequest {
+            connection_id,
+            statement_id,
+            catalog: filters.catalog,
+            schema: filters.schema,
+            table: filters.table,
+            max_rows,
+            max_bytes,
+        })
+    }
+}
+
+/// `SQLStatistics` request builder.
+pub(super) struct StatisticsCall;
+
+impl CatalogCall for StatisticsCall {
+    const NAME: &'static str = "get_statistics";
+    type Filters = handles::StatisticsFilters;
+
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            Ok(handles::StatisticsFilters {
+                catalog: read_optional::<E>(raw, 0)?,
+                schema: read_optional::<E>(raw, 1)?,
+                table: read_required::<E>(raw, 2, "TableName")?,
+                unique: raw.unique,
+                reserved: raw.reserved,
+            })
+        }
+    }
+
+    fn body(
+        filters: Self::Filters,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+        max_bytes: u32,
+    ) -> request::Body {
+        request::Body::GetStatistics(GetStatisticsRequest {
+            connection_id,
+            statement_id,
+            catalog: filters.catalog,
+            schema: filters.schema,
+            table: filters.table,
+            unique: u32::from(filters.unique),
+            reserved_option: u32::from(filters.reserved),
+            max_rows,
+            max_bytes,
+        })
+    }
+}
+
+/// `SQLSpecialColumns` request builder.
+pub(super) struct SpecialColumnsCall;
+
+impl CatalogCall for SpecialColumnsCall {
+    const NAME: &'static str = "get_special_columns";
+    type Filters = handles::SpecialColumnFilters;
+
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+        // The reference makes IdentifierType one of two values; the Driver
+        // Manager screens the rest with HY097, which a direct-FFI caller also
+        // sees here.
+        if !matches!(raw.identifier_type, SQL_BEST_ROWID | SQL_ROWVER) {
+            raw.diags().set(
+                "HY097",
+                0,
+                "Column type out of range: IdentifierType must be SQL_BEST_ROWID or SQL_ROWVER",
+            );
+            return Err(SQL_ERROR);
+        }
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            Ok(handles::SpecialColumnFilters {
+                catalog: read_optional::<E>(raw, 0)?,
+                schema: read_optional::<E>(raw, 1)?,
+                table: read_required::<E>(raw, 2, "TableName")?,
+                identifier_type: raw.identifier_type as u16,
+                scope: raw.scope as u16,
+                nullable: raw.nullable as u16,
+            })
+        }
+    }
+
+    fn body(
+        filters: Self::Filters,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+        max_bytes: u32,
+    ) -> request::Body {
+        request::Body::GetSpecialColumns(GetSpecialColumnsRequest {
+            connection_id,
+            statement_id,
+            identifier_type: u32::from(filters.identifier_type),
+            catalog: filters.catalog,
+            schema: filters.schema,
+            table: filters.table,
+            scope: u32::from(filters.scope),
+            nullable: u32::from(filters.nullable),
+            max_rows,
+            max_bytes,
+        })
+    }
+}
+
+/// `SQLForeignKeys` request builder.
+pub(super) struct ForeignKeysCall;
+
+impl CatalogCall for ForeignKeysCall {
+    const NAME: &'static str = "get_foreign_keys";
+    type Filters = handles::ForeignKeyFilters;
+
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            let pk_catalog = read_optional::<E>(raw, 0)?;
+            let pk_schema = read_optional::<E>(raw, 1)?;
+            let pk_table = read_optional::<E>(raw, 2)?;
+            let fk_catalog = read_optional::<E>(raw, 3)?;
+            let fk_schema = read_optional::<E>(raw, 4)?;
+            let fk_table = read_optional::<E>(raw, 5)?;
+            // The reference makes at least one table name required: two null
+            // pointers are HY009, while a single null table selects a mode.
+            if pk_table.is_none() && fk_table.is_none() {
+                raw.diags().set(
+                    "HY009",
+                    0,
+                    "Invalid use of null pointer: PKTableName and FKTableName cannot both be null",
+                );
+                return Err(SQL_ERROR);
+            }
+            Ok(handles::ForeignKeyFilters {
+                pk_catalog,
+                pk_schema,
+                pk_table,
+                fk_catalog,
+                fk_schema,
+                fk_table,
+            })
+        }
+    }
+
+    fn body(
+        filters: Self::Filters,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+        max_bytes: u32,
+    ) -> request::Body {
+        request::Body::GetForeignKeys(GetForeignKeysRequest {
+            connection_id,
+            statement_id,
+            pk_catalog: filters.pk_catalog,
+            pk_schema: filters.pk_schema,
+            pk_table: filters.pk_table,
+            fk_catalog: filters.fk_catalog,
+            fk_schema: filters.fk_schema,
+            fk_table: filters.fk_table,
+            max_rows,
+            max_bytes,
+        })
+    }
+}
+
+/// `SQLProcedures` request builder.
+pub(super) struct ProceduresCall;
+
+impl CatalogCall for ProceduresCall {
+    const NAME: &'static str = "get_procedures";
+    type Filters = handles::ProceduresFilters;
+
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            Ok(handles::ProceduresFilters {
+                catalog: read_optional::<E>(raw, 0)?,
+                schema: read_optional::<E>(raw, 1)?,
+                proc: read_optional::<E>(raw, 2)?,
+            })
+        }
+    }
+
+    fn body(
+        filters: Self::Filters,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+        max_bytes: u32,
+    ) -> request::Body {
+        request::Body::GetProcedures(GetProceduresRequest {
+            connection_id,
+            statement_id,
+            catalog: filters.catalog,
+            schema: filters.schema,
+            proc: filters.proc,
+            max_rows,
+            max_bytes,
+        })
+    }
+}
+
+/// `SQLTablePrivileges` request builder.
+pub(super) struct TablePrivilegesCall;
+
+impl CatalogCall for TablePrivilegesCall {
+    const NAME: &'static str = "get_table_privileges";
+    type Filters = handles::TablePrivilegeFilters;
+
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            Ok(handles::TablePrivilegeFilters {
+                catalog: read_optional::<E>(raw, 0)?,
+                schema: read_optional::<E>(raw, 1)?,
+                table: read_optional::<E>(raw, 2)?,
+            })
+        }
+    }
+
+    fn body(
+        filters: Self::Filters,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+        max_bytes: u32,
+    ) -> request::Body {
+        request::Body::GetTablePrivileges(GetTablePrivilegesRequest {
+            connection_id,
+            statement_id,
+            catalog: filters.catalog,
+            schema: filters.schema,
+            table: filters.table,
+            max_rows,
+            max_bytes,
+        })
+    }
+}
+
+/// `SQLColumnPrivileges` request builder.
+pub(super) struct ColumnPrivilegesCall;
+
+impl CatalogCall for ColumnPrivilegesCall {
+    const NAME: &'static str = "get_column_privileges";
+    type Filters = handles::ColumnPrivilegeFilters;
+
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            Ok(handles::ColumnPrivilegeFilters {
+                catalog: read_optional::<E>(raw, 0)?,
+                schema: read_optional::<E>(raw, 1)?,
+                table: read_required::<E>(raw, 2, "TableName")?,
+                column: read_optional::<E>(raw, 3)?,
+            })
+        }
+    }
+
+    fn body(
+        filters: Self::Filters,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+        max_bytes: u32,
+    ) -> request::Body {
+        request::Body::GetColumnPrivileges(GetColumnPrivilegesRequest {
+            connection_id,
+            statement_id,
+            catalog: filters.catalog,
+            schema: filters.schema,
+            table: Some(filters.table),
+            column: filters.column,
+            max_rows,
+            max_bytes,
+        })
+    }
+}
+
+/// `SQLProcedureColumns` request builder.
+pub(super) struct ProcedureColumnsCall;
+
+impl CatalogCall for ProcedureColumnsCall {
+    const NAME: &'static str = "get_procedure_columns";
+    type Filters = handles::ProcedureColumnFilters;
+
+    unsafe fn read<E: OdbcText>(raw: &RawArgs) -> Result<Self::Filters, SQLRETURN> {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            Ok(handles::ProcedureColumnFilters {
+                catalog: read_optional::<E>(raw, 0)?,
+                schema: read_optional::<E>(raw, 1)?,
+                proc: read_optional::<E>(raw, 2)?,
+                column: read_optional::<E>(raw, 3)?,
+            })
+        }
+    }
+
+    fn body(
+        filters: Self::Filters,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+        max_bytes: u32,
+    ) -> request::Body {
+        request::Body::GetProcedureColumns(GetProcedureColumnsRequest {
+            connection_id,
+            statement_id,
+            catalog: filters.catalog,
+            schema: filters.schema,
+            proc: filters.proc,
+            column: filters.column,
+            max_rows,
+            max_bytes,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn max_bytes(body: request::Body) -> u32 {
+        match body {
+            request::Body::GetTables(request) => request.max_bytes,
+            request::Body::GetColumns(request) => request.max_bytes,
+            request::Body::GetPrimaryKeys(request) => request.max_bytes,
+            request::Body::GetStatistics(request) => request.max_bytes,
+            request::Body::GetSpecialColumns(request) => request.max_bytes,
+            request::Body::GetForeignKeys(request) => request.max_bytes,
+            request::Body::GetProcedures(request) => request.max_bytes,
+            request::Body::GetTablePrivileges(request) => request.max_bytes,
+            request::Body::GetColumnPrivileges(request) => request.max_bytes,
+            request::Body::GetProcedureColumns(request) => request.max_bytes,
+            _ => panic!("unexpected catalog request"),
+        }
+    }
+
+    #[test]
+    fn every_catalog_request_carries_the_page_budget() {
+        let rows = 500;
+        let bytes = HOST_PAGE_BYTES;
+        assert_eq!(
+            max_bytes(TablesCall::body(
+                handles::TableFilters::default(),
+                7,
+                8,
+                rows,
+                bytes
+            )),
+            bytes
+        );
+        assert_eq!(
+            max_bytes(ColumnsCall::body(
+                handles::ColumnFilters::default(),
+                7,
+                8,
+                rows,
+                bytes
+            )),
+            bytes
+        );
+        assert_eq!(
+            max_bytes(PrimaryKeysCall::body(
+                handles::PrimaryKeyFilters::default(),
+                7,
+                8,
+                rows,
+                bytes
+            )),
+            bytes
+        );
+        assert_eq!(
+            max_bytes(StatisticsCall::body(
+                handles::StatisticsFilters::default(),
+                7,
+                8,
+                rows,
+                bytes
+            )),
+            bytes
+        );
+        assert_eq!(
+            max_bytes(SpecialColumnsCall::body(
+                handles::SpecialColumnFilters::default(),
+                7,
+                8,
+                rows,
+                bytes
+            )),
+            bytes
+        );
+        assert_eq!(
+            max_bytes(ProceduresCall::body(
+                handles::ProceduresFilters::default(),
+                7,
+                8,
+                rows,
+                bytes
+            )),
+            bytes
+        );
+        assert_eq!(
+            max_bytes(ProcedureColumnsCall::body(
+                handles::ProcedureColumnFilters::default(),
+                7,
+                8,
+                rows,
+                bytes
+            )),
+            bytes
+        );
+        assert_eq!(
+            max_bytes(TablePrivilegesCall::body(
+                handles::TablePrivilegeFilters::default(),
+                7,
+                8,
+                rows,
+                bytes
+            )),
+            bytes
+        );
+        assert_eq!(
+            max_bytes(ColumnPrivilegesCall::body(
+                handles::ColumnPrivilegeFilters::default(),
+                7,
+                8,
+                rows,
+                bytes
+            )),
+            bytes
+        );
+        assert_eq!(
+            max_bytes(ForeignKeysCall::body(
+                handles::ForeignKeyFilters::default(),
+                7,
+                8,
+                rows,
+                bytes
+            )),
+            bytes
+        );
+    }
+}
