@@ -22,13 +22,14 @@ use crate::sync::MutexExt;
 /// flows do not consume response headers, so the production transport leaves
 /// `headers` empty; a scripted transport may populate it.
 ///
-/// `Debug` prints only the status, header count, and body length: the body can
-/// contain a token, so it is never printed.
+/// `body` is a zeroizing buffer so a response carrying a token is wiped when
+/// the response drops. `Debug` prints only the status, header count, and body
+/// length: the body can contain a token, so it is never printed.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct HttpResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    pub body: Zeroizing<Vec<u8>>,
 }
 
 impl fmt::Debug for HttpResponse {
@@ -245,6 +246,27 @@ pub(crate) fn encode_form(request: &mut FormRequest) -> Zeroizing<String> {
         }
     }
     encoded
+}
+
+/// The request headers for one form POST: `Content-Type` and, when the
+/// request carries HTTP Basic client authentication, `Authorization`.
+///
+/// Both names and values are zeroizing so the Basic credential copy is wiped
+/// when the header list drops after the request.
+pub(crate) fn form_request_headers(
+    request: &FormRequest,
+) -> Vec<(Zeroizing<String>, Zeroizing<String>)> {
+    let mut headers = vec![(
+        Zeroizing::new("Content-Type".to_owned()),
+        Zeroizing::new("application/x-www-form-urlencoded".to_owned()),
+    )];
+    if let Some(authorization) = &request.basic_authorization {
+        headers.push((
+            Zeroizing::new("Authorization".to_owned()),
+            Zeroizing::new(authorization.expose().clone()),
+        ));
+    }
+    headers
 }
 
 /// Map a 3xx response status to a protocol error before parsing its body.
@@ -584,7 +606,7 @@ impl ScriptedTransport {
         Ok(HttpResponse {
             status,
             headers: Vec::new(),
-            body,
+            body: Zeroizing::new(body),
         })
     }
 
@@ -604,14 +626,14 @@ impl ScriptedTransport {
             return Ok(HttpResponse {
                 status: 503,
                 headers: Vec::new(),
-                body: Vec::new(),
+                body: Zeroizing::new(Vec::new()),
             });
         }
         if self.device_authorization == DeviceAuthorizationMode::OAuthError {
             return Ok(HttpResponse {
                 status: 400,
                 headers: Vec::new(),
-                body: br#"{"error":"invalid_client"}"#.to_vec(),
+                body: Zeroizing::new(br#"{"error":"invalid_client"}"#.to_vec()),
             });
         }
 
@@ -647,7 +669,7 @@ impl ScriptedTransport {
                     return Ok(HttpResponse {
                         status: 200,
                         headers: Vec::new(),
-                        body: b"{ this is not JSON".to_vec(),
+                        body: Zeroizing::new(b"{ this is not JSON".to_vec()),
                     });
                 }
                 DeviceAuthorizationMode::HttpError
@@ -658,7 +680,7 @@ impl ScriptedTransport {
         Ok(HttpResponse {
             status: 200,
             headers: Vec::new(),
-            body: body.to_string().into_bytes(),
+            body: Zeroizing::new(body.to_string().into_bytes()),
         })
     }
 
@@ -675,7 +697,7 @@ impl ScriptedTransport {
         HttpResponse {
             status: 200,
             headers: Vec::new(),
-            body: body.to_string().into_bytes(),
+            body: Zeroizing::new(body.to_string().into_bytes()),
         }
     }
 
@@ -692,7 +714,7 @@ impl ScriptedTransport {
         HttpResponse {
             status: 200,
             headers: Vec::new(),
-            body: body.to_string().into_bytes(),
+            body: Zeroizing::new(body.to_string().into_bytes()),
         }
     }
 
@@ -700,7 +722,7 @@ impl ScriptedTransport {
         HttpResponse {
             status: 400,
             headers: Vec::new(),
-            body: format!(r#"{{"error":"{code}"}}"#).into_bytes(),
+            body: Zeroizing::new(format!(r#"{{"error":"{code}"}}"#).into_bytes()),
         }
     }
 
@@ -724,7 +746,7 @@ impl ScriptedTransport {
             TokenMode::DeviceMalformedError => Ok(HttpResponse {
                 status: 200,
                 headers: Vec::new(),
-                body: b"not a JSON object".to_vec(),
+                body: Zeroizing::new(b"not a JSON object".to_vec()),
             }),
             TokenMode::Timeout => Err(HttpError::new(
                 "the scripted token request exceeded its deadline",
@@ -732,12 +754,14 @@ impl ScriptedTransport {
             TokenMode::NonBearerType => Ok(HttpResponse {
                 status: 200,
                 headers: Vec::new(),
-                body: br#"{"access_token":"scripted-access","token_type":"mac"}"#.to_vec(),
+                body: Zeroizing::new(
+                    br#"{"access_token":"scripted-access","token_type":"mac"}"#.to_vec(),
+                ),
             }),
             TokenMode::MalformedToken => Ok(HttpResponse {
                 status: 200,
                 headers: Vec::new(),
-                body: b"not JSON".to_vec(),
+                body: Zeroizing::new(b"not JSON".to_vec()),
             }),
             TokenMode::Success | TokenMode::RotatedRefresh => Ok(self.success_token()),
             TokenMode::RenamedFields => Ok(self.renamed_fields_token()),
@@ -776,12 +800,14 @@ impl ScriptedTransport {
             TokenMode::NonBearerType => Ok(HttpResponse {
                 status: 200,
                 headers: Vec::new(),
-                body: br#"{"access_token":"scripted-access","token_type":"mac"}"#.to_vec(),
+                body: Zeroizing::new(
+                    br#"{"access_token":"scripted-access","token_type":"mac"}"#.to_vec(),
+                ),
             }),
             TokenMode::MalformedToken => Ok(HttpResponse {
                 status: 200,
                 headers: Vec::new(),
-                body: b"not JSON".to_vec(),
+                body: Zeroizing::new(b"not JSON".to_vec()),
             }),
             TokenMode::Timeout => Err(HttpError::new(
                 "the scripted token request exceeded its deadline",
@@ -1037,13 +1063,7 @@ impl HttpTransport for WinHttpTransport {
         cancel: Option<&dyn ExchangeCancel>,
     ) -> Result<HttpResponse, HttpError> {
         let body = encode_form(request);
-        let mut headers = vec![(
-            "Content-Type".to_owned(),
-            "application/x-www-form-urlencoded".to_owned(),
-        )];
-        if let Some(authorization) = &request.basic_authorization {
-            headers.push(("Authorization".to_owned(), authorization.expose().clone()));
-        }
+        let headers = form_request_headers(request);
         let response = crate::platform::winhttp::https_request(
             "POST",
             &request.url,
@@ -1216,5 +1236,66 @@ mod tests {
                 ProxyPolicy::Explicit { .. } => {}
             }
         }
+    }
+
+    #[test]
+    fn http_response_body_is_a_zeroizing_buffer() {
+        let response = HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Zeroizing::new(b"token-sentinel".to_vec()),
+        };
+        let body: &Zeroizing<Vec<u8>> = &response.body;
+        assert_eq!(body.as_slice(), b"token-sentinel");
+    }
+
+    #[test]
+    fn http_response_debug_prints_only_status_header_count_and_body_length() {
+        let response = HttpResponse {
+            status: 200,
+            headers: vec![("X-Test".to_owned(), "header-sentinel".to_owned())],
+            body: Zeroizing::new(b"token-sentinel".to_vec()),
+        };
+        let rendered = format!("{response:?}");
+        assert_eq!(
+            rendered,
+            "HttpResponse { status: 200, header_count: 1, body_len: 14 }"
+        );
+        assert!(!rendered.contains("token-sentinel"), "{rendered}");
+        assert!(!rendered.contains("header-sentinel"), "{rendered}");
+    }
+
+    #[test]
+    fn basic_authorization_header_is_a_zeroizing_buffer() {
+        let request = FormRequest {
+            url: "https://token.flex-odbc.test/token".to_owned(),
+            fields: Vec::new(),
+            basic_authorization: Some(Secret::new("Basic header-sentinel".to_owned())),
+        };
+        let headers: Vec<(Zeroizing<String>, Zeroizing<String>)> = form_request_headers(&request);
+        let content_type = headers
+            .iter()
+            .find(|(name, _)| name.as_str() == "Content-Type")
+            .expect("Content-Type header");
+        assert_eq!(content_type.1.as_str(), "application/x-www-form-urlencoded");
+        let authorization = headers
+            .iter()
+            .find(|(name, _)| name.as_str() == "Authorization")
+            .expect("Authorization header");
+        let value: &Zeroizing<String> = &authorization.1;
+        assert_eq!(value.as_str(), "Basic header-sentinel");
+
+        let request = FormRequest {
+            url: "https://token.flex-odbc.test/token".to_owned(),
+            fields: Vec::new(),
+            basic_authorization: None,
+        };
+        let headers = form_request_headers(&request);
+        assert!(
+            headers
+                .iter()
+                .all(|(name, _)| name.as_str() != "Authorization"),
+            "no Authorization header without Basic credentials"
+        );
     }
 }

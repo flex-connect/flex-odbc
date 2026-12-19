@@ -9,6 +9,8 @@
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
+use crate::secret::Secret;
+
 pub(crate) mod browser;
 pub(crate) mod cache;
 pub(crate) mod config;
@@ -28,7 +30,7 @@ pub(crate) mod token;
 /// rewrites the URL's `redirect_uri` to [`ConsentGrant::redirect_uri`] before
 /// launching the browser, and the token exchange must send the same value.
 pub(crate) struct ConsentGrant {
-    pub code: String,
+    pub code: Secret<String>,
     pub redirect_uri: String,
 }
 
@@ -158,3 +160,24 @@ pub(crate) trait InteractiveConsent {
 
 use crate::odbc::auth::AuthError;
 use crate::sync::{CondvarExt, MutexExt};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consent_grant_debug_redacts_the_code() {
+        let grant = ConsentGrant {
+            code: Secret::new("code-sentinel".to_owned()),
+            redirect_uri: "http://127.0.0.1:45123/callback".to_owned(),
+        };
+        let code: &Secret<String> = &grant.code;
+        assert_eq!(code.expose(), "code-sentinel");
+        let rendered = format!("{grant:?}");
+        assert_eq!(
+            rendered,
+            "ConsentGrant { code: \"***\", redirect_uri: \"http://127.0.0.1:45123/callback\" }"
+        );
+        assert!(!rendered.contains("code-sentinel"));
+    }
+}

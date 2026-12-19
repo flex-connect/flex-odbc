@@ -540,6 +540,7 @@ mod tests {
 
     use super::*;
     use crate::oauth::http::{FormRequest, HttpError, HttpResponse};
+    use zeroize::Zeroizing;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
     const ISSUER: &str = "https://issuer.example";
@@ -570,7 +571,7 @@ mod tests {
         Ok(HttpResponse {
             status: 200,
             headers: Vec::new(),
-            body: body.as_bytes().to_vec(),
+            body: Zeroizing::new(body.as_bytes().to_vec()),
         })
     }
 
@@ -678,7 +679,7 @@ mod tests {
         let transport = FakeTransport::sequence(vec![Ok(HttpResponse {
             status: 307,
             headers: Vec::new(),
-            body: br#"{"issuer":"https://issuer.example"}"#.to_vec(),
+            body: Zeroizing::new(br#"{"issuer":"https://issuer.example"}"#.to_vec()),
         })]);
         let error = discover(&transport, "https://issuer.example")
             .expect_err("a redirect is a protocol error");
@@ -1258,7 +1259,7 @@ mod tests {
             &HttpResponse {
                 status: 500,
                 headers: Vec::new(),
-                body: b"body-sentinel".to_vec(),
+                body: Zeroizing::new(b"body-sentinel".to_vec()),
             },
             &crate::oauth::config::TokenResponseFields::default(),
         )

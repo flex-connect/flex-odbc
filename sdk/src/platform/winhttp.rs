@@ -32,18 +32,21 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
 
+use zeroize::Zeroizing;
+
 use crate::oauth::http::{ExchangeCancel, HttpPolicy, ProxyPolicy};
 
 /// The largest response body the helper buffers.
 const MAX_BODY: usize = 1024 * 1024;
 
 /// One blocking HTTPS response. Response headers are not consumed by the
-/// OAuth2 flows, so `headers` is empty.
+/// OAuth2 flows, so `headers` is empty. `body` is a zeroizing buffer so a
+/// response carrying a token is wiped when the response drops.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct HttpsResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    pub body: Zeroizing<Vec<u8>>,
 }
 
 impl fmt::Debug for HttpsResponse {
@@ -89,7 +92,7 @@ const CANCEL_POLL: Duration = Duration::from_millis(10);
 pub(crate) fn https_request(
     method: &str,
     url: &str,
-    headers: &[(String, String)],
+    headers: &[(Zeroizing<String>, Zeroizing<String>)],
     body: Option<&[u8]>,
     policy: &HttpPolicy,
     timeout: Duration,
@@ -170,16 +173,9 @@ pub(crate) fn https_request(
     )?;
     disable_redirects(request.raw())?;
 
-    let mut header_text = String::new();
-    for (name, value) in headers {
-        header_text.push_str(name);
-        header_text.push_str(": ");
-        header_text.push_str(value);
-        header_text.push_str("\r\n");
-    }
-    let header_text = wide(&header_text);
-    let (header_pointer, header_length) = if header_text.len() > 1 {
-        (header_text.as_ptr(), (header_text.len() - 1) as u32)
+    let (_header_text, header_wide) = encode_header_buffers(headers);
+    let (header_pointer, header_length) = if header_wide.len() > 1 {
+        (header_wide.as_ptr(), (header_wide.len() - 1) as u32)
     } else {
         (ptr::null(), 0)
     };
@@ -245,6 +241,24 @@ pub(crate) fn https_request(
         ));
     }
     result
+}
+
+/// Build the `\r\n`-joined header text and its NUL-terminated UTF-16 form.
+///
+/// Both buffers are zeroizing so a Basic `Authorization` header copy is wiped
+/// when they drop after the request.
+fn encode_header_buffers(
+    headers: &[(Zeroizing<String>, Zeroizing<String>)],
+) -> (Zeroizing<String>, Zeroizing<Vec<u16>>) {
+    let mut text = Zeroizing::new(String::new());
+    for (name, value) in headers {
+        text.push_str(name.as_str());
+        text.push_str(": ");
+        text.push_str(value.as_str());
+        text.push_str("\r\n");
+    }
+    let wide = Zeroizing::new(wide(text.as_str()));
+    (text, wide)
 }
 
 /// Run one watchdog until the main thread finishes, the deadline passes, or
@@ -429,8 +443,8 @@ fn query_status(request: *mut c_void) -> Result<u16, HttpsError> {
     u16::try_from(status).map_err(|_| HttpsError::new("the response status is invalid"))
 }
 
-fn read_body(request: *mut c_void) -> Result<Vec<u8>, HttpsError> {
-    let mut body = Vec::new();
+fn read_body(request: *mut c_void) -> Result<Zeroizing<Vec<u8>>, HttpsError> {
+    let mut body = Zeroizing::new(Vec::new());
     let mut buffer = [0_u8; 8192];
     loop {
         let mut read: u32 = 0;
@@ -693,5 +707,51 @@ mod tests {
         );
         assert!(error.message.contains("canceled"), "{}", error.message);
         drop(server);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn https_response_body_is_a_zeroizing_buffer() {
+        let response = HttpsResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Zeroizing::new(b"token-sentinel".to_vec()),
+        };
+        let body: &Zeroizing<Vec<u8>> = &response.body;
+        assert_eq!(body.as_slice(), b"token-sentinel");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn https_response_debug_prints_only_status_header_count_and_body_length() {
+        let response = HttpsResponse {
+            status: 200,
+            headers: vec![("X-Test".to_owned(), "header-sentinel".to_owned())],
+            body: Zeroizing::new(b"token-sentinel".to_vec()),
+        };
+        let rendered = format!("{response:?}");
+        assert_eq!(
+            rendered,
+            "HttpsResponse { status: 200, header_count: 1, body_len: 14 }"
+        );
+        assert!(!rendered.contains("token-sentinel"), "{rendered}");
+        assert!(!rendered.contains("header-sentinel"), "{rendered}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn winhttp_header_buffers_are_zeroizing() {
+        let headers = vec![(
+            Zeroizing::new("Authorization".to_owned()),
+            Zeroizing::new("Basic header-sentinel".to_owned()),
+        )];
+        let (text, wide): (Zeroizing<String>, Zeroizing<Vec<u16>>) =
+            encode_header_buffers(&headers);
+        assert_eq!(text.as_str(), "Authorization: Basic header-sentinel\r\n");
+        let expected: Vec<u16> = "Authorization: Basic header-sentinel\r\n"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        assert_eq!(wide.as_slice(), expected.as_slice());
     }
 }

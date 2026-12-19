@@ -20,6 +20,7 @@ use crate::oauth::pkce;
 use crate::oauth::{ConnectCancel, ConsentGrant, InteractiveConsent};
 use crate::odbc::SQLUSMALLINT;
 use crate::odbc::auth::AuthError;
+use crate::secret::Secret;
 
 /// How long the accept loop sleeps between non-blocking polls.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -116,7 +117,7 @@ impl InteractiveConsent for LoopbackConsent<'_> {
         stop.store(true, Ordering::SeqCst);
         drop(worker.join());
         result.map(|code| ConsentGrant {
-            code,
+            code: Secret::new(code),
             redirect_uri: effective_redirect_uri,
         })
     }
@@ -556,7 +557,7 @@ mod tests {
         let config = config("http://127.0.0.1:0/callback", 1000);
         let browser = ScriptedBrowser::new();
         let grant = run_consent(&config, &browser).expect("consent");
-        assert_eq!(grant.code, "test-code");
+        assert_eq!(grant.code.expose(), "test-code");
 
         let records = browser.launched();
         assert_eq!(records.len(), 1);
