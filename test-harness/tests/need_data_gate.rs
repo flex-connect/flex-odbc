@@ -35,9 +35,16 @@ fn expect_gate(stmt: SQLHSTMT, what: &str, return_code: SQLRETURN) {
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY010", what);
 }
 
+fn report_count(report: &str, line: &str) -> usize {
+    report
+        .lines()
+        .filter(|candidate| *candidate == line)
+        .count()
+}
+
 #[test]
 fn need_data_blocks_the_statement_entrypoints_through_the_dll() {
-    let _config = SidecarConfig::new(std::path::Path::new(env!(
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
     let (env, dbc, stmt) = statement();
@@ -149,6 +156,46 @@ fn need_data_blocks_the_statement_entrypoints_through_the_dll() {
     assert!(
         !diagnostics(SQL_HANDLE_STMT, stmt).is_empty(),
         "the gated free leaves the handle valid"
+    );
+
+    // The connection-level attribute setters are gated too: a statement on the
+    // connection is in SQL_NEED_DATA, so both the ANSI and wide forms fail on
+    // the DBC handle and send no request.
+    let set_before = report_count(&sidecar.reported(), "request set_attribute");
+    // SAFETY: the connection handle is live and integer attributes are passed
+    // by value in ValuePtr.
+    let ansi_return = unsafe {
+        SQLSetConnectAttr(
+            dbc,
+            SQL_ATTR_ACCESS_MODE,
+            SQL_MODE_READ_ONLY as SQLPOINTER,
+            0,
+        )
+    };
+    assert_eq!(
+        ansi_return, SQL_ERROR,
+        "SQLSetConnectAttr must fail while a statement is in SQL_NEED_DATA"
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY010", "SQLSetConnectAttr");
+    // SAFETY: the connection handle is live and integer attributes are passed
+    // by value in ValuePtr.
+    let wide_return = unsafe {
+        SQLSetConnectAttrW(
+            dbc,
+            SQL_ATTR_ACCESS_MODE,
+            SQL_MODE_READ_ONLY as SQLPOINTER,
+            0,
+        )
+    };
+    assert_eq!(
+        wide_return, SQL_ERROR,
+        "SQLSetConnectAttrW must fail while a statement is in SQL_NEED_DATA"
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY010", "SQLSetConnectAttrW");
+    assert_eq!(
+        report_count(&sidecar.reported(), "request set_attribute"),
+        set_before,
+        "the gated connection-attribute sets send no request"
     );
 
     // The sequence still completes and the handles free.
