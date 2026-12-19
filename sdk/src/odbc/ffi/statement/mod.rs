@@ -198,6 +198,7 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
         return;
     };
     let outcome = env.notify(
+        "free_stmt",
         &dbc,
         |connection_id| {
             request::Body::FreeStmt(FreeStmtRequest {

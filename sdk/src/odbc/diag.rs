@@ -6,7 +6,7 @@
 //! operations.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use flex_odbc_proto::Diagnostic;
 
@@ -328,17 +328,18 @@ struct DiagState {
     last_return_code: SQLRETURN,
 }
 
+#[derive(Clone)]
 pub struct DiagSink {
-    state: Mutex<DiagState>,
+    state: Arc<Mutex<DiagState>>,
 }
 
 impl DiagSink {
     pub fn new() -> Self {
         Self {
-            state: Mutex::new(DiagState {
+            state: Arc::new(Mutex::new(DiagState {
                 records: VecDeque::new(),
                 last_return_code: SQL_SUCCESS,
-            }),
+            })),
         }
     }
 

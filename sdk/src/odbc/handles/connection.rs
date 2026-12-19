@@ -163,6 +163,7 @@ impl Connection {
         if self.take_connected() {
             env.connection_disconnected();
             let outcome = env.notify(
+                "disconnect",
                 self,
                 |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
                 teardown_deadline,
@@ -170,6 +171,7 @@ impl Connection {
             env.record_teardown_failure("disconnect", &outcome);
         }
         let outcome = env.notify(
+            "free_connect",
             self,
             |connection_id| request::Body::FreeConnect(FreeConnectRequest { connection_id }),
             teardown_deadline,

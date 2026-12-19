@@ -173,10 +173,23 @@ pub struct Sidecar {
     capabilities: Mutex<SidecarCapabilities>,
     /// Teardown notices deferred while another request held the round-trip
     /// slot. They are written when the slot is next free, in order.
-    deferred: Mutex<VecDeque<Request>>,
+    deferred: Mutex<VecDeque<DeferredNotice>>,
     /// The number of request bodies the conditional-clone helper has cloned.
     #[cfg(test)]
     refresh_clones: std::sync::atomic::AtomicUsize,
+}
+
+/// Reports a deferred teardown notice whose write failed when the slot freed.
+///
+/// The flush can run on another thread, so the reporter is `Send + Sync +
+/// 'static`. It receives the frame name and the write error.
+pub(crate) type TeardownFailureReporter = Box<dyn Fn(&str, &IpcError) + Send + Sync + 'static>;
+
+/// One teardown notice queued while another request held the round-trip slot.
+struct DeferredNotice {
+    request: Request,
+    frame: &'static str,
+    report: TeardownFailureReporter,
 }
 
 /// The disposition of a notification-only teardown frame.
@@ -434,17 +447,25 @@ impl Sidecar {
     /// The frame uses a non-blocking slot acquisition. When another request
     /// holds the round-trip slot the frame is queued and the caller returns
     /// immediately; the queued frame is written when the slot is next free.
+    /// `frame` names the notice and `report` records a failed deferred write on
+    /// the environment that queued it.
     pub(crate) fn notify(
         &self,
         request_id: u64,
         body: request::Body,
         deadline: Option<Instant>,
+        frame: &'static str,
+        report: TeardownFailureReporter,
     ) -> NotifyOutcome {
         let Some(_slot) = self.session.try_acquire() else {
-            lock(&self.deferred).push_back(Request {
-                protocol_version: PROTOCOL_VERSION,
-                request_id,
-                body: Some(body),
+            lock(&self.deferred).push_back(DeferredNotice {
+                request: Request {
+                    protocol_version: PROTOCOL_VERSION,
+                    request_id,
+                    body: Some(body),
+                },
+                frame,
+                report,
             });
             return NotifyOutcome::Deferred;
         };
@@ -457,19 +478,23 @@ impl Sidecar {
     ///
     /// Called while the caller holds the round-trip slot, so the notices keep
     /// their place ahead of the caller's own frame. A failed write drops the
-    /// notice: its caller already returned `NotifyOutcome::Deferred` and the
-    /// application cannot see the failure, so it is logged to stderr (recorded
-    /// in `docs/deferred.md`).
+    /// notice and invokes its reporter, which records the failure on the
+    /// environment that queued it; a successful write invokes nothing.
     fn flush_deferred(&self) {
         loop {
             let Some(notice) = lock(&self.deferred).pop_front() else {
                 return;
             };
-            let request_id = notice.request_id;
-            if let Err(error) = self.transport.write(notice, None) {
+            let DeferredNotice {
+                request,
+                frame,
+                report,
+            } = notice;
+            if let Err(error) = self.transport.write(request, None) {
                 crate::trace::warn(format_args!(
-                    "flex-odbc: the deferred teardown notice for request {request_id} failed: {error}"
+                    "flex-odbc: the {frame} teardown notice failed: {error}"
                 ));
+                report(frame, &error);
                 return;
             }
         }
@@ -1108,8 +1133,10 @@ mod tests {
     use crate::oauth::config::OAuth2Config;
     use crate::oauth::http::{self, ScriptedTransport, TokenMode};
     use crate::odbc::auth::{RefreshContext, Seams};
+    use crate::odbc::handles;
     use crate::secret::Secret;
     use crate::setup_engine::dsn::ConnectionString;
+    use crate::transport::GrpcClientPlan;
 
     /// Records how often the seam's abort action ran.
     struct RecordingAbort(Arc<AtomicUsize>);
@@ -1132,6 +1159,41 @@ mod tests {
             refresh_clones: std::sync::atomic::AtomicUsize::new(0),
         };
         (sidecar, requests)
+    }
+
+    fn test_plan() -> GrpcClientPlan {
+        GrpcClientPlan {
+            uri_host: "127.0.0.1".to_owned(),
+            port: 443,
+            server_name: "localhost".to_owned(),
+            loopback: true,
+            cert_pem: None,
+            key_pem: None,
+            token: None,
+            token_property: None,
+            idle_timeout: None,
+            max_call: crate::config::DEFAULT_TRANSPORT_MAX_CALL,
+            pin: None,
+            launch: None,
+        }
+    }
+
+    /// Install `sidecar` into a registry environment and allocate one
+    /// connection under it.
+    fn environment_with_test_sidecar(
+        sidecar: Sidecar,
+    ) -> (
+        Arc<handles::Environment>,
+        Arc<handles::Connection>,
+        Arc<Sidecar>,
+    ) {
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("environment");
+        let sidecar = Arc::new(sidecar);
+        env.install_sidecar(Arc::clone(&sidecar), test_plan(), 0);
+        let dbc_id = handles::alloc_dbc(env_id, handles::WireConnId::new(7)).expect("connection");
+        let dbc = handles::get_dbc(dbc_id).expect("connection object");
+        (env, dbc, sidecar)
     }
 
     fn install_capabilities(sidecar: &Sidecar, update: impl FnOnce(&mut SidecarCapabilities)) {
@@ -1652,6 +1714,8 @@ mod tests {
             1,
             free_stmt_body(),
             Some(Instant::now() + Duration::from_secs(1)),
+            "free_stmt",
+            Box::new(|_, _| {}),
         );
         assert_eq!(
             outcome,
@@ -1704,6 +1768,8 @@ mod tests {
             1,
             free_stmt_body(),
             Some(Instant::now() + Duration::from_secs(1)),
+            "free_stmt",
+            Box::new(|_, _| {}),
         );
         assert!(
             matches!(outcome, NotifyOutcome::Failed(_)),
@@ -1713,6 +1779,103 @@ mod tests {
             started.elapsed() < Duration::from_secs(1),
             "the failed send took {:?}",
             started.elapsed()
+        );
+    }
+
+    /// A deferred teardown notice whose write fails when the slot frees records
+    /// the same `08S01` diagnostic on the environment that queued it; a
+    /// successful deferred write records nothing.
+    #[test]
+    fn a_failed_deferred_teardown_notice_records_08s01_on_the_environment() {
+        // Failure case: the writer closes before the deferred notice flushes.
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        let session = Arc::clone(&sidecar.session);
+        let (env, dbc, sidecar) = environment_with_test_sidecar(sidecar);
+        let held = session.request_slot();
+        let outcome = env.notify(
+            "free_stmt",
+            &dbc,
+            |connection_id| {
+                request::Body::FreeStmt(flex_odbc_proto::FreeStmtRequest {
+                    connection_id,
+                    statement_id: 9,
+                })
+            },
+            Some(Duration::from_secs(1)),
+        );
+        assert_eq!(
+            outcome,
+            NotifyOutcome::Deferred,
+            "a busy slot defers the notice instead of waiting"
+        );
+        drop(requests);
+        drop(held);
+        // The following request takes the slot and flushes the deferred notice
+        // first; its write fails because the writer receiver is gone.
+        assert!(matches!(
+            sidecar.request(2, exec_body(), Some(Duration::from_secs(2))),
+            Err(IpcError::Closed)
+        ));
+        let records = env.diags().records();
+        assert_eq!(
+            records.len(),
+            1,
+            "one failed deferred notice records one diagnostic"
+        );
+        assert_eq!(records[0].state_str(), "08S01");
+        assert_eq!(records[0].native_error, 0);
+        assert!(
+            records[0].message.contains("free_stmt"),
+            "the record names the frame: {}",
+            records[0].message
+        );
+        assert!(
+            records[0].message.contains(&IpcError::Closed.to_string()),
+            "the record names the error: {}",
+            records[0].message
+        );
+
+        // Success case: the writer stays alive, the deferred frame precedes the
+        // next frame, and the environment records nothing.
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        let session = Arc::clone(&sidecar.session);
+        let (env, dbc, sidecar) = environment_with_test_sidecar(sidecar);
+        let held = session.request_slot();
+        let outcome = env.notify(
+            "free_stmt",
+            &dbc,
+            |connection_id| {
+                request::Body::FreeStmt(flex_odbc_proto::FreeStmtRequest {
+                    connection_id,
+                    statement_id: 9,
+                })
+            },
+            Some(Duration::from_secs(1)),
+        );
+        assert_eq!(outcome, NotifyOutcome::Deferred);
+        drop(held);
+        std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            scope.spawn(move || {
+                let deferred = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("the deferred free_stmt is written first");
+                assert!(
+                    matches!(deferred.body, Some(request::Body::FreeStmt(_))),
+                    "the deferred notice precedes the next request"
+                );
+                let exec = requests
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("the next request reaches the writer");
+                session.dispatch(ok_operation(exec.request_id));
+            });
+            sidecar
+                .request(2, exec_body(), Some(Duration::from_secs(2)))
+                .expect("the next request completes");
+        });
+        assert!(
+            env.diags().is_empty(),
+            "a successful deferred write records nothing"
         );
     }
 

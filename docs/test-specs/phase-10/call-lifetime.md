@@ -397,7 +397,18 @@ The contract this slice adds:
 4. A failed `SQLDisconnect` notice is observable through the ODBC result (Part
    6 H1, `01002`/`SQL_SUCCESS_WITH_INFO`); a failed `free_stmt`/`free_connect`
    send has no ODBC result surface (the handle is freed), so it is observable
-   as the environment's `08S01` diagnostic and through `NotifyOutcome::Failed`.
+   as the environment's `08S01` diagnostic and, for an immediate send, through
+   `NotifyOutcome::Failed`; a deferred send reports the same diagnostic when
+   the slot frees (item 5).
+5. A deferred notice whose write fails when the slot frees records the same
+   `08S01` diagnostic on the environment handle as
+   `Environment::record_teardown_failure` (frame name and error, message
+   `The {frame} teardown notice failed: {error}`, native error 0) and keeps the
+   stderr log, so `SQLGetDiagRec(SQL_HANDLE_ENV, ...)` observes the leak even
+   though the free call already returned `NotifyOutcome::Deferred`. A
+   successful deferred write records nothing. The deferred notice still goes
+   out ahead of the next frame, and `Sidecar::notify` still returns
+   `NotifyOutcome::Deferred` without blocking.
 
 ## Part 6 H1 — SQLDisconnect result
 
@@ -482,7 +493,10 @@ SQL\_SUCCESS\_WITH\_INFO.)". Therefore:
    applied the error's fate (`transport_applied_fate`), never merely because the
    error is not a server failure.
 9. A notification-only teardown send reports `NotifyOutcome::Failed(error)` on
-   failure and records `08S01` on the environment handle; the local handle is
+   failure and records `08S01` on the environment handle; a deferred notice
+   whose write fails when the slot frees records the same `08S01` diagnostic
+   on the environment handle (frame name and error) and keeps the stderr log,
+   while a successful deferred write records nothing; the local handle is
    still freed, and another connection on the same environment is unaffected.
 10. `SQLDisconnect` posts `01002`/`SQL_SUCCESS_WITH_INFO` after its local
     teardown in the transport and sidecar-error arms; the timeout arm stays
@@ -508,6 +522,7 @@ Unit — `cargo test -p flex-odbc --lib`:
 - `cancel_handle`/`cancel_queued`: `a_queued_request_for_another_target_is_not_tripped` — another statement's cancel leaves the marker waiting; no wait.
 - `set_stmt_attr`/`request_with_refresh_until`: `one_absolute_deadline_covers_the_first_request_and_the_refresh_stage` — a 400 ms entry deadline with 300 ms spent on the first reply and the refresh reply withheld returns under 550 ms; the responder thread uses `recv_timeout(2 s)` and `thread::scope` joins it.
 - `free_handle`/`notify`: `a_teardown_notice_is_deferred_while_the_slot_is_busy_and_delivered_after_release` — `Deferred` under 1 s with nothing written; the deferred `free_stmt` precedes the next frame, received with `recv_timeout(2 s)` inside `thread::scope`.
+- `free_handle`/`notify`: `a_failed_deferred_teardown_notice_records_08s01_on_the_environment` — a `free_stmt` notice deferred while the slot is held and flushed after the writer closes records one `08S01` record on the environment (the sink `SQLGetDiagRec(SQL_HANDLE_ENV, ...)` reads) naming `free_stmt` and the error; a deferred notice flushed with the writer alive records nothing; the deferred frame still precedes the next frame; bounded by `recv_timeout(2 s)` inside `thread::scope`.
 - `set_stmt_attr`/`begin_reopen_until`: `begin_reopen_until_expires_while_another_caller_reopens` — an `IdleClosed` channel whose reopen is claimed returns `IpcError::Timeout` for `Some(now + 50 ms)`; the call is the bounded wait.
 - `cancel_handle`: `cancel_handle_stmt_ends_a_need_data_sequence` — a statement in need-data returns `SQL_SUCCESS` and leaves need-data; no wait.
 - `cancel_handle`: `cancel_leaves_the_original_operation_diagnostics_in_place` — statement and DBC branches preserve the original `HY008` record; no wait.
@@ -583,6 +598,8 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
 | server cancel for a finished request | accepted, `success = true` | empty | n/a | n/a |
 | server second data request while gated | `HY010` (Operation) | `HY010` | n/a | n/a |
 | `notify` with the writer closed | `NotifyOutcome::Failed(_)` under 1 s | n/a | n/a | n/a |
+| deferred `free_stmt` notice, failed flush | `NotifyOutcome::Deferred`; env `08S01` naming `free_stmt` and the error | `08S01` on ENV | ENV | n/a |
+| deferred `free_stmt` notice, successful flush | `NotifyOutcome::Deferred`; env diagnostics empty | none | ENV | n/a |
 | each gated entrypoint in need-data | `SQL_ERROR` | `HY010` | STMT | n/a |
 | `SQLFreeHandle(STMT)` in need-data | `SQL_ERROR`, handle valid | `HY010` | STMT | n/a |
 | `SQLFreeHandle(STMT)` with `free-stmt-fail` | `SQL_SUCCESS`; token invalid; env `08S01`; report has `free_stmt` | `08S01` on ENV | STMT | n/a |
@@ -606,7 +623,9 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
   `test-harness/tests/ipc_deadline.rs`, `statement_execute.rs`,
   `statement_free.rs`, `connection_release.rs`, `transport_failures.rs`, and
   `need_data_gate.rs`; ABI in `sdk/abi-tests/tests/timeouts.rs`. No scenario
-  filter.
+  filter. The deferred-notice test in `sdk/src/sidecar.rs` installs the test
+  sidecar into an `Environment` through the registry and asserts
+  `env.diags().records()`, the sink `SQLGetDiagRec(SQL_HANDLE_ENV, ...)` reads.
   `REQUIRED_SCENARIOS`, the golden `replayable_scenarios_are_the_expected_set`,
   and the `PENDING_REPLAY` table are unchanged. The SQL Server baseline tool is
   not run.
@@ -634,8 +653,12 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
     gates return `SQL_SUCCESS`), the ABI free test, the two revised server
     tests, the completed-cancel server test, the Part 4 SDK conformance test,
     the failed-statement/connection-release conformance tests (the send failure
-    is not observable and the second connection is not asserted), and the three
-    `SQLDisconnect` conformance tests (`08S01`/`HY000` instead of `01002`/SWI).
+    is not observable and the second connection is not asserted), the
+    deferred-teardown-notice test
+    (`a_failed_deferred_teardown_notice_records_08s01_on_the_environment`: the
+    deferred write failure is only logged to stderr, so the environment's
+    diagnostic sink stays empty), and the three `SQLDisconnect` conformance
+    tests (`08S01`/`HY000` instead of `01002`/SWI).
   - Fault injection: the release conformance tests use the fixture's
     `free-stmt-fail` and the new `free-connect-fail`; the disconnect tests use
     `die-after-connect`, `disconnect-wrong-body`, and the new `disconnect-fail`.
@@ -643,7 +666,12 @@ ABI — `sdk/abi-tests/tests/timeouts.rs` (real DLL):
     observation (no `08S01` on the environment; `08S01`/`HY000` instead of
     `01002`), not an unrecognized mode.
   - GREEN before implementation, regression pins (no behavior change in this
-    slice): `second_data_request_while_one_is_in_flight_is_hy010`.
+    slice): `second_data_request_while_one_is_in_flight_is_hy010`,
+    `a_teardown_notice_is_deferred_while_the_slot_is_busy_and_delivered_after_release`
+    (notice order and non-blocking `Deferred` return),
+    `a_failed_teardown_send_reports_failed` (immediate failure value), and the
+    new test's successful-deferred-write case (a successful deferred write
+    already records nothing).
 - Cross-implementation: the SDK conformance tests drive the mock, which is built
   on `flex-odbc-server`, so Part 3's server-side slot rule is exercised through
   the real server crate. The cross-implementation binary has no fault-injection
@@ -683,6 +711,23 @@ final shape; if a name changes, the test changes with it. Every seam is an
 - `NotifyOutcome::Failed(IpcError)` in `sdk/src/sidecar.rs` — a failed
   notification-only send is a value the free paths record; `notify` already
   returns `NotifyOutcome`, so this extends the existing seam.
+- Deferred teardown failure reporting — the deferred queue entry carries the
+  frame name and a failure reporter for the environment that queued the notice
+  (supplied by `Environment::notify`). When `flush_deferred`'s write fails, it
+  invokes the reporter with the `IpcError`; the reporter records the same
+  `08S01` diagnostic as `Environment::record_teardown_failure` (message
+  `The {frame} teardown notice failed: {error}`, native error 0) on the
+  environment's `DiagSink` and keeps the stderr log. A successful deferred
+  write invokes nothing. `Sidecar::notify` still returns
+  `NotifyOutcome::Deferred` without blocking, and the deferred frame still
+  precedes the next frame. This extends the existing `Sidecar::notify` seam.
+  The test installs a `test_sidecar` into an `Environment` via
+  `install_sidecar`, holds `session.request_slot()`, calls
+  `Environment::notify` with a `free_stmt` body, drops the writer receiver,
+  releases the slot, and triggers the flush with a following request; it
+  asserts `env.diags().records()` holds one `08S01` record naming `free_stmt`
+  and the error. The success case keeps the writer alive, flushes the deferred
+  notice, and asserts `env.diags().is_empty()`.
 - The need-data gate is a behavior change, not a new API: after the handle and
   connection gates and `diags.clear`, each named entrypoint (and `fetch_rowset`,
   `set_stmt_attr`, and the `SQL_HANDLE_STMT` arm of `SQLFreeHandle`) checks
@@ -725,3 +770,6 @@ final shape; if a name changes, the test changes with it. Every seam is an
   obligation, `docs/odbc-support.md` `SQLCancel` row, ADR 0002 advisory
   sentences) are the coder's implementation-time edits; this fixture changes no
   docs beyond this spec.
+- This slice resolves `DEF-2026-12-16-a-deferred-teardown-notice-s-failed-writ`
+  (the deferred notice's failed write is now recorded on the environment
+  handle); the deferred entry itself is closed outside this fixture.

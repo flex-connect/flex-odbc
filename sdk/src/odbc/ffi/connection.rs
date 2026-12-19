@@ -761,6 +761,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
             };
 
             match env.notify(
+                "disconnect",
                 &dbc,
                 |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
                 dbc.attributes().connection_timeout(),
