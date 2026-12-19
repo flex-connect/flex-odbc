@@ -162,7 +162,7 @@ impl DescriptorSetError {
             Self::InvalidIndex => "Invalid descriptor index",
             Self::ReadOnly | Self::InvalidIdentifier => "Invalid descriptor field identifier",
             Self::ImplementationRow => "Cannot modify an implementation row descriptor",
-            Self::StringRightTruncated => "String data, right truncated",
+            Self::StringRightTruncated => crate::odbc::diag::STRING_TRUNCATED_MESSAGE,
             Self::InconsistentData => "Inconsistent descriptor information",
             Self::InvalidAttribute => "Invalid attribute/option identifier",
             Self::InvalidValue => "The value was not valid for the field identifier",

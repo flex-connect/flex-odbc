@@ -11,7 +11,7 @@ use crate::config::DriverConfig;
 use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::launcher;
 use crate::odbc::auth::{AuthCapabilities, Seams};
-use crate::odbc::diag::DiagSink;
+use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::info::InfoValue;
 use crate::odbc::{
     SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLINTEGER, SQLRETURN, SQLSMALLINT,
@@ -518,7 +518,7 @@ impl Environment {
     pub fn record_teardown_failure(&self, frame: &str, outcome: &NotifyOutcome) {
         if let NotifyOutcome::Failed(error) = outcome {
             self.diags.set(
-                "08S01",
+                SqlState::CommunicationLinkFailure,
                 0,
                 format!("The {frame} teardown notice failed: {error}"),
             );
@@ -673,7 +673,7 @@ impl Environment {
     pub fn end_tran(&self, completion_type: SQLSMALLINT) -> SQLRETURN {
         if completion_type != SQL_COMMIT && completion_type != SQL_ROLLBACK {
             self.diags.set(
-                "HY012",
+                SqlState::InvalidTransactionOperationCode,
                 0,
                 format!("Invalid transaction operation code {completion_type}"),
             );

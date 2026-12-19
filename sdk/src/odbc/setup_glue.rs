@@ -9,6 +9,7 @@ use crate::odbc::connect::{
     ConnectPlan, alloc_connect, connect, connect_precheck, free_test_connection,
     free_test_environment,
 };
+use crate::odbc::diag::SqlState;
 use crate::odbc::handles::{self, Connection, DbcId, EnvId};
 use crate::odbc::*;
 
@@ -54,8 +55,11 @@ pub(in crate::odbc) fn plan_connect(
     let prompting = driver_completion != SQL_DRIVER_NOPROMPT;
     let Ok(explicit) = ConnectionString::parse(input) else {
         if prompting {
-            dbc.diags()
-                .set("08001", 0, "The connection string could not be parsed");
+            dbc.diags().set(
+                SqlState::UnableToConnect,
+                0,
+                "The connection string could not be parsed",
+            );
             return Err(SQL_ERROR);
         }
         return Ok(ConnectPlan::Raw);
@@ -80,7 +84,7 @@ pub(in crate::odbc) fn plan_connect(
             Err(error) => {
                 if prompting {
                     dbc.diags().set(
-                        "08001",
+                        SqlState::UnableToConnect,
                         0,
                         format!("Could not read the data source: {error}"),
                     );
@@ -100,8 +104,11 @@ pub(in crate::odbc) fn plan_connect(
 
     let Some(engine) = load_setup_engine(identity).ok() else {
         return if driver_completion == SQL_DRIVER_PROMPT {
-            dbc.diags()
-                .set("IM008", 0, "Dialog failed: no setup schema is configured");
+            dbc.diags().set(
+                SqlState::DialogFailed,
+                0,
+                "Dialog failed: no setup schema is configured",
+            );
             Err(SQL_ERROR)
         } else {
             Ok(ConnectPlan::Raw)
@@ -129,7 +136,7 @@ pub(in crate::odbc) fn plan_connect(
         SQL_DRIVER_NOPROMPT => {
             if !completed.is_complete() {
                 dbc.diags().set(
-                    "08001",
+                    SqlState::UnableToConnect,
                     0,
                     missing_required_message(&completed.missing_required),
                 );
@@ -174,8 +181,11 @@ pub(in crate::odbc) fn plan_connect(
         }
         Outcome::Cancelled => Ok(ConnectPlan::Cancel),
         Outcome::Invalid { .. } | Outcome::InvalidDsn { .. } | Outcome::DsnNotFound { .. } => {
-            dbc.diags()
-                .set("08001", 0, "The connection values are invalid");
+            dbc.diags().set(
+                SqlState::UnableToConnect,
+                0,
+                "The connection values are invalid",
+            );
             Err(SQL_ERROR)
         }
         Outcome::Saved { .. } | Outcome::Removed { .. } => {
@@ -281,17 +291,17 @@ fn ordered_values(
 
 /// Map an engine failure to its connect-prompt SQLSTATE.
 #[cfg(windows)]
-fn prompt_error(error: &EngineError) -> (&'static str, String) {
+fn prompt_error(error: &EngineError) -> (SqlState, String) {
     match error {
-        EngineError::Provider(_) => ("IM008", format!("Dialog failed: {error}")),
+        EngineError::Provider(_) => (SqlState::DialogFailed, format!("Dialog failed: {error}")),
         EngineError::ProviderInvalid { .. } | EngineError::Registry(_) => {
-            ("08001", format!("{error}"))
+            (SqlState::UnableToConnect, format!("{error}"))
         }
         EngineError::MissingSchema
         | EngineError::SchemaNotAbsolute { .. }
         | EngineError::SchemaIo { .. }
         | EngineError::Schema(_)
-        | EngineError::EmptyDriver => ("IM008", format!("Dialog failed: {error}")),
+        | EngineError::EmptyDriver => (SqlState::DialogFailed, format!("Dialog failed: {error}")),
     }
 }
 

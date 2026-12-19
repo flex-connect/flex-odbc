@@ -11,12 +11,9 @@ use crate::odbc::SQLSMALLINT;
 use crate::odbc::convert::TargetData;
 use crate::odbc::convert::text::ansi_part_boundary;
 use crate::odbc::convert::types::CType;
-use crate::odbc::convert::{
-    SQL_STATE_FRACTIONAL_TRUNCATION, SQL_STATE_STRING_TRUNCATION, SqlValue, convert,
-    value_from_cell,
-};
+use crate::odbc::convert::{SQL_STATE_FRACTIONAL_TRUNCATION, SqlValue, convert, value_from_cell};
 use crate::odbc::descriptor::ColumnBinding;
-use crate::odbc::diag::DiagSink;
+use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::*;
 use crate::platform::{encode_ansi, is_ansi_lead_byte};
 
@@ -767,7 +764,7 @@ impl ResultSet {
     ) -> SQLRETURN {
         let Some(row) = self.cursor.current_row() else {
             diags.set(
-                "24000",
+                SqlState::InvalidCursorState,
                 0,
                 "Invalid cursor state: SQLFetch has not positioned the cursor on a row",
             );
@@ -789,20 +786,24 @@ impl ResultSet {
             };
         }
         if column > self.result.columns.len() {
-            diags.set("07009", 0, "Invalid descriptor index");
+            diags.set(
+                SqlState::InvalidDescriptorIndex,
+                0,
+                "Invalid descriptor index",
+            );
             return SQL_ERROR;
         }
 
         if CType::try_from(target_type).is_err() {
             diags.set(
-                "HY003",
+                SqlState::InvalidApplicationBufferType,
                 0,
                 format!("Invalid application buffer type: C type {target_type}"),
             );
             return SQL_ERROR;
         }
         if buffer_length < 0 {
-            diags.set("HY090", 0, "Invalid string or buffer length");
+            diags.invalid_length();
             return SQL_ERROR;
         }
 
@@ -811,20 +812,32 @@ impl ResultSet {
             // A fixed target writes the C type's size regardless of BufferLength,
             // so a NULL pointer is never safe.
             if target_value.is_null() {
-                diags.set("HY009", 0, "Invalid use of null pointer");
+                diags.set(
+                    SqlState::InvalidUseOfNullPointer,
+                    0,
+                    "Invalid use of null pointer",
+                );
                 return SQL_ERROR;
             }
         } else if target_value.is_null() {
             // A character target cannot be null at any BufferLength: zero is a
             // legal length only for a real buffer.
-            diags.set("HY009", 0, "Invalid use of null pointer");
+            diags.set(
+                SqlState::InvalidUseOfNullPointer,
+                0,
+                "Invalid use of null pointer",
+            );
             return SQL_ERROR;
         }
 
         // The column bounds check above guarantees this metadata entry exists.
         let column_metadata: &Column = &self.result.columns[column - 1];
         let Some(cell) = row.cells.get(column - 1) else {
-            diags.set("HY000", 0, "The sidecar returned a row with too few cells");
+            diags.set(
+                SqlState::GeneralError,
+                0,
+                "The sidecar returned a row with too few cells",
+            );
             return SQL_ERROR;
         };
 
@@ -884,7 +897,11 @@ impl ResultSet {
                 // The reference's step 2: NULL data requires an indicator, and
                 // the driver returns 22002 rather than success. The column is
                 // not consumed by the failed call.
-                diags.set("22002", 0, "Indicator variable required but not supplied");
+                diags.set(
+                    SqlState::IndicatorVariableRequired,
+                    0,
+                    "Indicator variable required but not supplied",
+                );
                 return SQL_ERROR;
             }
             // SAFETY: the caller supplies a writable SQLLEN when the pointer
@@ -1023,7 +1040,11 @@ impl ResultSet {
     ) -> SQLRETURN {
         let mode = self.bookmark_mode;
         if mode == BookmarkMode::Off {
-            diags.set("07009", 0, "Invalid descriptor index");
+            diags.set(
+                SqlState::InvalidDescriptorIndex,
+                0,
+                "Invalid descriptor index",
+            );
             return SQL_ERROR;
         }
         let expected = match mode {
@@ -1033,18 +1054,22 @@ impl ResultSet {
         };
         if target_type != expected {
             diags.set(
-                "HY003",
+                SqlState::InvalidApplicationBufferType,
                 0,
                 "Program type out of range: column 0 requires the bookmark C type",
             );
             return SQL_ERROR;
         }
         if buffer_length < 0 {
-            diags.set("HY090", 0, "Invalid string or buffer length");
+            diags.invalid_length();
             return SQL_ERROR;
         }
         if target_value.is_null() {
-            diags.set("HY009", 0, "Invalid use of null pointer");
+            diags.set(
+                SqlState::InvalidUseOfNullPointer,
+                0,
+                "Invalid use of null pointer",
+            );
             return SQL_ERROR;
         }
 
@@ -1068,7 +1093,11 @@ impl ResultSet {
         };
         if bookmark == 0 {
             if length_or_indicator.is_null() {
-                diags.set("22002", 0, "Indicator variable required but not supplied");
+                diags.set(
+                    SqlState::IndicatorVariableRequired,
+                    0,
+                    "Indicator variable required but not supplied",
+                );
                 return SQL_ERROR;
             }
             // SAFETY: the caller supplies a writable SQLLEN when non-null.
@@ -1189,13 +1218,21 @@ impl ResultSet {
                 BookmarkMode::Off => {
                     // The bind is rejected when bookmarks are off, so a stored
                     // column-0 binding cannot reach a fetch.
-                    diags.set("07009", 0, "Invalid descriptor index");
+                    diags.set(
+                        SqlState::InvalidDescriptorIndex,
+                        0,
+                        "Invalid descriptor index",
+                    );
                     return BoundRow::FunctionError;
                 }
                 BookmarkMode::Variable | BookmarkMode::Fixed => {
                     if bookmark_value == 0 {
                         if indicator == 0 {
-                            diags.push("22002", 0, "Indicator variable required but not supplied");
+                            diags.push(
+                                SqlState::IndicatorVariableRequired,
+                                0,
+                                "Indicator variable required but not supplied",
+                            );
                             return BoundRow::Row(RowOutcome::Error);
                         }
                         // SAFETY: the application supplied a writable SQLLEN
@@ -1244,7 +1281,7 @@ impl ResultSet {
                             // A bookmark truncated by a fetch is the reference's
                             // 22001, not a success-with-info warning.
                             diags.push(
-                                "22001",
+                                SqlState::StringDataRightTruncation,
                                 0,
                                 "String data, right truncated: the bookmark buffer is too small",
                             );
@@ -1257,13 +1294,21 @@ impl ResultSet {
         for (column_number, binding) in bindings {
             let column_number = *column_number;
             if column_number == 0 || column_number > self.result.columns.len() {
-                diags.set("07009", 0, "Invalid descriptor index");
+                diags.set(
+                    SqlState::InvalidDescriptorIndex,
+                    0,
+                    "Invalid descriptor index",
+                );
                 return BoundRow::FunctionError;
             }
 
             let column = &self.result.columns[column_number - 1];
             let Some(cell) = row.cells.get(column_number - 1) else {
-                diags.set("HY000", 0, "The sidecar returned a row with too few cells");
+                diags.set(
+                    SqlState::GeneralError,
+                    0,
+                    "The sidecar returned a row with too few cells",
+                );
                 return BoundRow::FunctionError;
             };
             let value = match value_from_cell(column, cell) {
@@ -1290,7 +1335,11 @@ impl ResultSet {
 
             if value == SqlValue::Null {
                 if indicator == 0 {
-                    diags.push("22002", 0, "Indicator variable required but not supplied");
+                    diags.push(
+                        SqlState::IndicatorVariableRequired,
+                        0,
+                        "Indicator variable required but not supplied",
+                    );
                     return BoundRow::Row(RowOutcome::Error);
                 }
                 // SAFETY: the binding stores a non-zero indicator address the
@@ -1374,11 +1423,7 @@ impl ResultSet {
                         outcome = RowOutcome::SuccessWithInfo;
                     }
                     if copied < bytes.len() {
-                        diags.push(
-                            SQL_STATE_STRING_TRUNCATION,
-                            0,
-                            "String data, right truncated",
-                        );
+                        diags.truncated();
                         outcome = RowOutcome::SuccessWithInfo;
                     }
                 }
@@ -1396,11 +1441,7 @@ impl ResultSet {
                         )
                     };
                     if truncated {
-                        diags.push(
-                            SQL_STATE_STRING_TRUNCATION,
-                            0,
-                            "String data, right truncated",
-                        );
+                        diags.truncated();
                         outcome = RowOutcome::SuccessWithInfo;
                     }
                 }
@@ -1421,11 +1462,7 @@ impl ResultSet {
                         )
                     };
                     if truncated {
-                        diags.push(
-                            SQL_STATE_STRING_TRUNCATION,
-                            0,
-                            "String data, right truncated",
-                        );
+                        diags.truncated();
                         outcome = RowOutcome::SuccessWithInfo;
                     }
                 }
@@ -1723,13 +1760,21 @@ unsafe fn write_character(
 ) -> SQLRETURN {
     let Some(state) = cursor.read_state.as_mut() else {
         // The caller always installs the state before dispatching here.
-        diags.set("HY000", 0, "Internal error: no SQLGetData read state");
+        diags.set(
+            SqlState::GeneralError,
+            0,
+            "Internal error: no SQLGetData read state",
+        );
         return SQL_ERROR;
     };
     let unit = state.unit;
     let warning = state.warning;
     let Some(encoded) = state.encoded.as_deref() else {
-        diags.set("HY000", 0, "Internal error: no cached character value");
+        diags.set(
+            SqlState::GeneralError,
+            0,
+            "Internal error: no cached character value",
+        );
         return SQL_ERROR;
     };
     if state.offset > encoded.len() {
@@ -1804,11 +1849,7 @@ unsafe fn write_character(
         return SQL_SUCCESS_WITH_INFO;
     }
     if remaining > capacity_bytes || buffer_length < unit as SQLLEN {
-        diags.push(
-            SQL_STATE_STRING_TRUNCATION,
-            0,
-            "String data, right truncated",
-        );
+        diags.truncated();
         return SQL_SUCCESS_WITH_INFO;
     }
     SQL_SUCCESS
@@ -1832,7 +1873,11 @@ unsafe fn write_binary(
     fresh: bool,
 ) -> SQLRETURN {
     let Some(state) = cursor.read_state.as_mut() else {
-        diags.set("HY000", 0, "Internal error: no SQLGetData read state");
+        diags.set(
+            SqlState::GeneralError,
+            0,
+            "Internal error: no SQLGetData read state",
+        );
         return SQL_ERROR;
     };
     if state.offset > bytes.len() {
@@ -1874,11 +1919,7 @@ unsafe fn write_binary(
         return SQL_SUCCESS_WITH_INFO;
     }
     if copied < remaining {
-        diags.push(
-            SQL_STATE_STRING_TRUNCATION,
-            0,
-            "String data, right truncated",
-        );
+        diags.truncated();
         return SQL_SUCCESS_WITH_INFO;
     }
     SQL_SUCCESS

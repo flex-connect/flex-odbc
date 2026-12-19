@@ -17,7 +17,7 @@ use flex_odbc_proto::{
     GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest, request, response,
 };
 
-use crate::odbc::diag::DiagSink;
+use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::handles::{self, WireStmtId};
 use crate::odbc::response::{handle_request_failure, operation_succeeded};
 use crate::odbc::*;
@@ -212,8 +212,7 @@ unsafe fn read_optional<E: OdbcText>(
     match unsafe { E::read(pointer, length) } {
         Ok(value) => Ok(value),
         Err(()) => {
-            raw.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
+            raw.diags().invalid_length();
             Err(SQL_ERROR)
         }
     }
@@ -233,7 +232,7 @@ unsafe fn read_required<E: OdbcText>(
     let (pointer, length) = raw.arg(index);
     if pointer.is_null() {
         raw.diags().set(
-            "HY009",
+            SqlState::InvalidUseOfNullPointer,
             0,
             format!("Invalid use of null pointer: {name} is required"),
         );
@@ -243,8 +242,7 @@ unsafe fn read_required<E: OdbcText>(
     match unsafe { E::read(pointer, length) } {
         Ok(Some(value)) => Ok(value),
         _ => {
-            raw.diags()
-                .set("HY090", 0, "Invalid string or buffer length");
+            raw.diags().invalid_length();
             Err(SQL_ERROR)
         }
     }
@@ -302,20 +300,17 @@ pub(super) fn run_catalog<C: CatalogCall>(cx: StmtCtx, filters: C::Filters) -> S
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, &operation),
         Ok(_) => {
-            stmt.diags().set(
-                "HY000",
-                0,
-                format!("The sidecar returned an unexpected response to {}", C::NAME),
-            );
+            stmt.diags()
+                .unexpected_reply(SqlState::GeneralError, C::NAME);
             SQL_ERROR
         }
         Err(error) => handle_request_failure(
             stmt.diags(),
             &env,
             &error,
-            "HYT01",
-            "08S01",
-            "Sidecar communication failed",
+            SqlState::ConnectionTimeoutExpired,
+            SqlState::CommunicationLinkFailure,
+            "",
         ),
     }
 }
@@ -489,7 +484,7 @@ impl CatalogCall for SpecialColumnsCall {
         // sees here.
         if !matches!(raw.identifier_type, SQL_BEST_ROWID | SQL_ROWVER) {
             raw.diags().set(
-                "HY097",
+                SqlState::ColumnTypeOutOfRange,
                 0,
                 "Column type out of range: IdentifierType must be SQL_BEST_ROWID or SQL_ROWVER",
             );
@@ -550,7 +545,7 @@ impl CatalogCall for ForeignKeysCall {
             // pointers are HY009, while a single null table selects a mode.
             if pk_table.is_none() && fk_table.is_none() {
                 raw.diags().set(
-                    "HY009",
+                    SqlState::InvalidUseOfNullPointer,
                     0,
                     "Invalid use of null pointer: PKTableName and FKTableName cannot both be null",
                 );

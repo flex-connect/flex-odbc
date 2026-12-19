@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::odbc::descriptor::Descriptor;
-use crate::odbc::diag::DiagSink;
+use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::{
     SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
     SQL_INVALID_HANDLE, SQL_SUCCESS, SQLHANDLE, SQLRETURN,
@@ -255,7 +255,7 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
         (SQL_HANDLE_ENV, HandleObject::Env(env)) => {
             if !lock(env.connections()).is_empty() {
                 env.diags().set(
-                    "HY010",
+                    SqlState::FunctionSequenceError,
                     0,
                     "Function sequence error: the environment still has allocated connections",
                 );
@@ -267,7 +267,7 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
         (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => {
             if !lock(dbc.statements()).is_empty() {
                 dbc.diags().set(
-                    "HY010",
+                    SqlState::FunctionSequenceError,
                     0,
                     "Function sequence error: the connection still has allocated statements",
                 );
@@ -275,7 +275,7 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
             }
             if !lock(dbc.descriptors()).is_empty() {
                 dbc.diags().set(
-                    "HY010",
+                    SqlState::FunctionSequenceError,
                     0,
                     "Function sequence error: the connection still has allocated descriptors",
                 );
@@ -311,7 +311,7 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
             // allocated handle, and it stays live.
             if desc.kind().is_some() {
                 desc.diags.set(
-                    "HY017",
+                    SqlState::InvalidUseOfAutoAllocatedDesc,
                     0,
                     "Invalid use of an automatically allocated descriptor handle",
                 );

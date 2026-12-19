@@ -2,15 +2,14 @@
 
 use flex_odbc_proto::{SetEnvAttrRequest, request, response};
 
+use crate::odbc::diag::SqlState;
 use crate::odbc::handles;
 use crate::odbc::*;
 use crate::sidecar::env_handshake_deadline;
 #[cfg(test)]
 use crate::sidecar::{ENV_HANDSHAKE_TIMEOUT, ENV_HANDSHAKE_TIMEOUT_OVERRIDE};
 
-use super::common::{
-    guard, guard_with_handle, handle_operation, handle_operation_ref, operation_succeeded,
-};
+use super::common::{guard, guard_with_handle, handle_operation, operation_succeeded};
 
 /// Set an environment attribute.
 ///
@@ -53,7 +52,7 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                 let version = value as isize as SQLINTEGER;
                 if version != SQL_OV_ODBC2 && version != SQL_OV_ODBC3 {
                     env.diags().set(
-                        "HY024",
+                        SqlState::InvalidAttributeValue,
                         0,
                         format!("Invalid value {version} for SQL_ATTR_ODBC_VERSION"),
                     );
@@ -61,7 +60,7 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                 }
                 if !handles::lock(env.connections()).is_empty() {
                     env.diags().set(
-                        "HY010",
+                        SqlState::FunctionSequenceError,
                         0,
                         "Function sequence error: SQL_ATTR_ODBC_VERSION must be set before allocating connection handles",
                     );
@@ -82,32 +81,25 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                 ) {
                     Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
                         env.set_odbc_version(version);
-                        handle_operation_ref(env.diags(), &operation)
+                        handle_operation(env.diags(), &operation)
                     }
                     Ok(response::Body::Operation(operation)) => {
                         handle_operation(env.diags(), &operation)
                     }
                     Ok(_) => {
-                        env.diags().set(
-                            "08001",
-                            0,
-                            "The sidecar returned an unexpected response to set_env_attr",
-                        );
+                        env.diags()
+                            .unexpected_reply(SqlState::UnableToConnect, "set_env_attr");
                         SQL_ERROR
                     }
                     Err(error) => {
                         let sql_state = if error.is_server_failure() {
-                            "HY000"
+                            SqlState::GeneralError
                         } else if error.is_auth_failure() {
-                            "08S01"
+                            SqlState::CommunicationLinkFailure
                         } else {
-                            "08001"
+                            SqlState::UnableToConnect
                         };
-                        env.diags().set(
-                            sql_state,
-                            0,
-                            format!("Sidecar communication failed: {error}"),
-                        );
+                        env.diags().transport(sql_state, "", &error);
                         if !error.transport_applied_fate() {
                             env.shutdown();
                         }
@@ -125,14 +117,14 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                     SQL_SUCCESS
                 } else if requested == SQL_FALSE as SQLINTEGER {
                     env.diags().set(
-                        "HYC00",
+                        SqlState::OptionalFeatureNotImplemented,
                         0,
                         "Optional feature not implemented: SQL_ATTR_OUTPUT_NTS cannot be SQL_FALSE",
                     );
                     SQL_ERROR
                 } else {
                     env.diags().set(
-                        "HY024",
+                        SqlState::InvalidAttributeValue,
                         0,
                         format!("Invalid value {requested} for SQL_ATTR_OUTPUT_NTS"),
                     );
@@ -144,7 +136,7 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                 // Driver Manager, not the driver. The id is matched before the
                 // value, so any ValuePtr is HYC00 and no state is stored.
                 env.diags().set(
-                    "HYC00",
+                    SqlState::OptionalFeatureNotImplemented,
                     0,
                     "Optional feature not implemented: SQL_ATTR_CP_MATCH is implemented by the Driver Manager",
                 );
@@ -152,7 +144,7 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
             }
             _ => {
                 env.diags().set(
-                    "HY092",
+                    SqlState::InvalidAttributeIdentifier,
                     0,
                     format!("Unsupported environment attribute {attribute}"),
                 );
@@ -196,7 +188,7 @@ pub unsafe extern "system" fn SQLGetEnvAttr(
             SQL_ATTR_OUTPUT_NTS => OUTPUT_NTS_TRUE,
             SQL_ATTR_CP_MATCH => {
                 env.diags().set(
-                    "HYC00",
+                    SqlState::OptionalFeatureNotImplemented,
                     0,
                     "Optional feature not implemented: SQL_ATTR_CP_MATCH is implemented by the Driver Manager",
                 );
@@ -204,7 +196,7 @@ pub unsafe extern "system" fn SQLGetEnvAttr(
             }
             _ => {
                 env.diags().set(
-                    "HY092",
+                    SqlState::InvalidAttributeIdentifier,
                     0,
                     format!("Unsupported environment attribute {attribute}"),
                 );

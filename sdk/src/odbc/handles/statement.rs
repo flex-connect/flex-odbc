@@ -10,7 +10,7 @@ use super::connection::Connection;
 use super::ids::{DbcId, DescId, StmtId};
 use super::lock;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind, ParameterBinding};
-use crate::odbc::diag::DiagSink;
+use crate::odbc::diag::{DiagSink, SqlState};
 use crate::odbc::result_set::{CursorType, FetchScratch, ResultSet};
 use crate::odbc::{
     SQL_ATTR_APP_PARAM_DESC, SQL_ATTR_APP_ROW_DESC, SQL_ATTR_IMP_PARAM_DESC, SQL_ATTR_IMP_ROW_DESC,
@@ -509,11 +509,7 @@ impl Statement {
     /// `SQL_SUCCESS`.
     pub fn ensure_no_open_cursor(&self) -> SQLRETURN {
         if self.has_open_cursor() {
-            self.diags.set(
-                "24000",
-                0,
-                "Invalid cursor state: the statement has an open cursor",
-            );
+            self.diags.open_cursor();
             SQL_ERROR
         } else {
             SQL_SUCCESS
@@ -884,7 +880,7 @@ impl Statement {
             Ok(result_set) => {
                 if !self.ird.materialize(&columns) {
                     self.diags.set(
-                        "HY000",
+                        SqlState::GeneralError,
                         0,
                         "The sidecar returned an invalid column nullability",
                     );
@@ -902,7 +898,7 @@ impl Statement {
             }
             Err(error) => {
                 self.diags.set(
-                    "HY000",
+                    SqlState::GeneralError,
                     0,
                     format!("Malformed static cursor page: {}", error.message),
                 );
@@ -999,7 +995,7 @@ impl Statement {
     ) -> SQLRETURN {
         if self.row_count().is_some() {
             self.diags.set(
-                "24000",
+                SqlState::InvalidCursorState,
                 0,
                 "Invalid cursor state: the statement has been executed",
             );
@@ -1010,7 +1006,8 @@ impl Statement {
             || length > MAX_CURSOR_NAME_LENGTH
             || starts_with_reserved_cursor_prefix(name)
         {
-            self.diags.set("34000", 0, "Invalid cursor name");
+            self.diags
+                .set(SqlState::InvalidCursorName, 0, "Invalid cursor name");
             return SQL_ERROR;
         }
 
@@ -1029,7 +1026,8 @@ impl Statement {
             if let Some(existing) = sibling.cursor_name()
                 && duplicates_cursor_name(&existing, name)
             {
-                self.diags.set("3C000", 0, "Duplicate cursor name");
+                self.diags
+                    .set(SqlState::DuplicateCursorName, 0, "Duplicate cursor name");
                 return SQL_ERROR;
             }
         }
