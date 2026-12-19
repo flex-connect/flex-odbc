@@ -974,8 +974,14 @@ fn diag_sink_constructors_and_truncated_replace_messages() {
             }
         }
         all_tokens.extend(tokens.iter().cloned());
-        if path.ends_with("sdk/src/odbc/ffi/statement.rs") {
-            statement_tokens = Some(tokens.clone());
+        if path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .contains("sdk/src/odbc/ffi/statement/")
+        {
+            statement_tokens
+                .get_or_insert_with(Vec::new)
+                .extend(tokens.iter().cloned());
         }
         if handle_operation_sig.is_none() {
             handle_operation_sig = find_free_fn(tokens, "handle_operation");
@@ -1052,18 +1058,18 @@ fn diag_sink_constructors_and_truncated_replace_messages() {
         "the open-cursor message is still duplicated"
     );
 
-    let statement_tokens = statement_tokens.expect("sdk/src/odbc/ffi/statement.rs not found");
+    let statement_tokens = statement_tokens.expect("sdk/src/odbc/ffi/statement/ not found");
     assert!(
         find_free_fn(&statement_tokens, "saturate_to_smallint").is_some(),
-        "ffi/statement.rs does not define fn saturate_to_smallint"
+        "ffi/statement/ does not define fn saturate_to_smallint"
     );
     assert!(
         find_free_fn(&statement_tokens, "narrow").is_none(),
-        "ffi/statement.rs still defines fn narrow"
+        "ffi/statement/ still defines fn narrow"
     );
     assert!(
         count_call_sites(&statement_tokens, "saturate_to_smallint") >= 1,
-        "saturate_to_smallint is not called in ffi/statement.rs"
+        "saturate_to_smallint is not called in ffi/statement/"
     );
 
     let handle_operation_sig = handle_operation_sig.expect("fn handle_operation is not defined");
@@ -1227,10 +1233,14 @@ fn existing_sqlstate_behavior_unchanged_and_old_helpers_gone() {
         );
     }
     for (path, tokens) in &files {
-        if path.ends_with("sdk/src/odbc/ffi/statement.rs") {
+        if path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .contains("sdk/src/odbc/ffi/statement/")
+        {
             assert!(
                 find_free_fn(tokens, "narrow").is_none(),
-                "ffi/statement.rs still defines fn narrow"
+                "ffi/statement/ still defines fn narrow"
             );
         }
     }

@@ -1,0 +1,2152 @@
+use super::*;
+
+/// Shared execution path behind `SQLExecDirect` and `SQLExecDirectW`.
+///
+/// The caller has already validated the handle, the connection state, the text
+/// pointer, and the length, and decoded the text to `query`. This snapshots the
+/// APD; when any binding is data-at-execution it validates the other bindings,
+/// enters the `SQL_NEED_DATA` state without a request, and retains the text for
+/// the final `SQLParamData`. Otherwise it materializes the parameters and runs
+/// the direct execute.
+pub(super) fn exec_direct(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+    query: String,
+) -> SQLRETURN {
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags().set(
+            SqlState::UnableToConnect,
+            0,
+            "The environment is not available",
+        );
+        return SQL_ERROR;
+    };
+
+    // Snapshot the APD before resetting execution state: a conversion
+    // failure is a validation failure and leaves the previous state alone.
+    let apd = stmt.effective_apd();
+    let bindings = apd.bound_parameters();
+    // Multi-row parameter arrays are not implemented: a set size above one
+    // would make the APD pointers arrays. Reject before any request or state
+    // change. The reference ignores the parameter-set size when no parameter
+    // is bound, so an unused APD array size keeps the single-row behavior; a
+    // size of 0 or 1 does too.
+    if apd.array_size() > 1 && !bindings.is_empty() {
+        stmt.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: multi-row parameter arrays",
+        );
+        return SQL_ERROR;
+    }
+    let has_output = bindings
+        .iter()
+        .any(|(_, binding)| parameter::is_output_capable(binding));
+
+    // SAFETY: SQLBindParameter requires the application buffers to remain
+    // valid until the statement is executed.
+    let data_at_execution = unsafe { parameter::data_at_execution_numbers(&bindings) };
+    if !data_at_execution.is_empty() {
+        // Validate every other binding now; the data-at-execution buffers are
+        // not read until their SQLPutData chunks arrive.
+        // SAFETY: forwarded from the caller; only non-assembled buffers are read.
+        if let Err(error) = unsafe { parameter::validate_parameter_values(&bindings) } {
+            stmt.diags().set(error.sql_state, 0, error.message);
+            return SQL_ERROR;
+        }
+        // An output-capable binding needs a sidecar that returns output values;
+        // reject before entering the need-data state.
+        if has_output && !env.capabilities().supports_output_parameters {
+            stmt.diags().set(
+                SqlState::OptionalFeatureNotImplemented,
+                0,
+                "Optional feature not implemented: the sidecar does not support output parameters",
+            );
+            return SQL_ERROR;
+        }
+        stmt.begin_data_at_execution(handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Direct(query),
+            bindings,
+            data_at_execution,
+        ));
+        return finish(stmt.diags(), &env, Ok(SqlOk::NeedData));
+    }
+
+    // Reserve the envelope and query text in the parameter budget so the
+    // assembled request fits the transport's message bound.
+    let reserve = parameter_reserve(request::Body::ExecDirect(ExecDirectRequest {
+        connection_id: dbc.connection_id().get(),
+        statement_id: WireStmtId::from(statement_id).get(),
+        max_rows: stmt.page_rows(),
+        max_bytes: HOST_PAGE_BYTES,
+        query: query.clone(),
+        parameters: Vec::new(),
+        static_cursor: static_cursor_requested(&env, stmt),
+        row_limit: stmt.attributes().max_rows() as u64,
+    }));
+
+    // SAFETY: SQLBindParameter requires the application buffers to remain
+    // valid until the statement is executed.
+    let values = match unsafe {
+        parameter::parameter_values_with_capabilities(
+            &bindings,
+            env.capabilities().supports_wide_decimal,
+            reserve,
+        )
+    } {
+        Ok(values) => values,
+        Err(error) => {
+            stmt.diags().set(error.sql_state, 0, error.message);
+            return SQL_ERROR;
+        }
+    };
+
+    run_exec_direct(
+        dbc,
+        stmt,
+        statement_id,
+        query,
+        &bindings,
+        values.parameters,
+        values.warning,
+    )
+}
+
+/// Send an `exec_direct` request and install or map its reply.
+fn run_exec_direct(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+    query: String,
+    bindings: &[(usize, ParameterBinding)],
+    parameters: Vec<flex_odbc_proto::Parameter>,
+    parameter_warning: Option<&'static str>,
+) -> SQLRETURN {
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags().set(
+            SqlState::UnableToConnect,
+            0,
+            "The environment is not available",
+        );
+        return SQL_ERROR;
+    };
+
+    // An output-capable binding needs a sidecar that returns output values;
+    // reject before any execute frame.
+    let has_output = bindings
+        .iter()
+        .any(|(_, binding)| parameter::is_output_capable(binding));
+    if has_output && !env.capabilities().supports_output_parameters {
+        stmt.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: the sidecar does not support output parameters",
+        );
+        return SQL_ERROR;
+    }
+
+    // A new execution replaces the previous result and prepared state, and
+    // replaces any open cursor as a close followed by a new open: the
+    // requested attribute values are reinstated so the new cursor installs
+    // from the application's request. A request failure leaves the statement
+    // idle; a validation failure leaves the previous state unchanged.
+    stmt.begin_exec_direct(env.capabilities().supports_static_cursor);
+
+    let static_cursor = static_cursor_requested(&env, stmt);
+    let row_limit = stmt.attributes().max_rows();
+    // Retain the original text (before parameter substitution on the sidecar)
+    // so `SQLDescribeParam` can parse its markers while the cursor is live.
+    let direct_query = query.clone();
+    let query_deadline = stmt.attributes().query_timeout();
+    match env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::ExecDirect(ExecDirectRequest {
+                connection_id,
+                statement_id: WireStmtId::from(statement_id).get(),
+                // The host drives bulk reads with a bounded page size.
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
+                query,
+                parameters,
+                static_cursor,
+                row_limit: row_limit as u64,
+            })
+        },
+        query_deadline,
+    ) {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation(stmt.diags(), &operation);
+            // The row count is fixed when the result is installed: a searched
+            // DML reports its affected rows, an empty initial page is a
+            // zero-row result set, and every other successful execute (a
+            // non-empty result set or a non-query with no page) reports "not
+            // available".
+            let fallback = match operation.page.as_ref() {
+                Some(page) if page.rows.is_empty() && !page.has_more => 0,
+                _ => handles::UNKNOWN_ROW_COUNT,
+            };
+            let Some(row_count) = reply_row_count(stmt, &operation, fallback) else {
+                return SQL_ERROR;
+            };
+            let result = operation.result.unwrap_or_default();
+            // A successful statement without a page has no result set.
+            if let Some(page) = operation.page {
+                // The IRD is the host's column-metadata source and is
+                // materialized from the result the sidecar returned.
+                let cursor_type = if static_cursor {
+                    CursorType::Static
+                } else {
+                    CursorType::ForwardOnly
+                };
+                let installed = install_result(stmt, result, page, row_limit, cursor_type);
+                if installed != SQL_SUCCESS {
+                    return installed;
+                }
+            }
+            // The statement is now in the executed state even when it
+            // produced no result set.
+            stmt.mark_executed(row_count);
+            stmt.mark_direct_executed(direct_query);
+            // SAFETY: every binding in the snapshot was validated at bind
+            // time; the C value and indicator pointers it stores remain the
+            // caller's until the statement is freed or rebound, and the
+            // FFI adapter holds the statement for this write.
+            let output_warning = match unsafe {
+                parameter::write_output_parameters(bindings, &operation.output_parameters)
+            } {
+                Ok(warning) => warning,
+                Err(error) => {
+                    stmt.diags().set(error.sql_state, 0, error.message);
+                    return SQL_ERROR;
+                }
+            };
+            if let Some(state) = output_warning {
+                stmt.diags()
+                    .push(state, 0, conversion_warning_message(state));
+                return SQL_SUCCESS_WITH_INFO;
+            }
+            if let Some(state) = parameter_warning {
+                stmt.diags()
+                    .push(state, 0, conversion_warning_message(state));
+                return SQL_SUCCESS_WITH_INFO;
+            }
+            return_code
+        }
+        Ok(response::Body::Operation(operation)) => {
+            if operation_status(&operation) == OperationStatus::NoData {
+                // SQL_NO_DATA posts no diagnostic. The execution state and
+                // result/IRD were already reset before the request, so the
+                // statement is executed with no result set; a searched DML
+                // reports its affected rows (normally zero for the captured
+                // no-row update and delete).
+                let Some(row_count) = reply_row_count(stmt, &operation, 0) else {
+                    return SQL_ERROR;
+                };
+                stmt.mark_executed(row_count);
+                stmt.mark_direct_executed(direct_query);
+                return finish(stmt.diags(), &env, Ok(SqlOk::NoData));
+            }
+            handle_statement_operation(stmt, &operation)
+        }
+        Ok(_) => {
+            stmt.diags()
+                .unexpected_reply(SqlState::GeneralError, "exec_direct");
+            SQL_ERROR
+        }
+        Err(error) => finish(
+            stmt.diags(),
+            &env,
+            Err(request_failure(
+                error,
+                SqlState::TimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
+        ),
+    }
+}
+
+/// The `22018` error for statement text that is not valid in the active code
+/// page or contains a lone surrogate.
+pub(super) fn invalid_statement_encoding() -> OdbcError {
+    OdbcError::new(
+        SqlState::InvalidCharacterValueForCast,
+        0,
+        "Invalid character value for cast specification",
+    )
+}
+
+/// Normalize ANSI statement text, returning `22018` on invalid `CP_ACP` bytes.
+fn normalize_ansi_statement(bytes: &[u8]) -> Result<String, OdbcError> {
+    mappings::normalize_ansi(bytes).ok_or_else(invalid_statement_encoding)
+}
+
+/// Normalize wide statement units and convert to a `String`, returning `22018`
+/// on a lone surrogate.
+pub(super) fn normalize_wide_statement(units: &[u16]) -> Result<String, OdbcError> {
+    let normalized = mappings::normalize_units(units);
+    String::from_utf16(&normalized).map_err(|_| invalid_statement_encoding())
+}
+
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLExecDirect(
+    statement_handle: SQLHSTMT,
+    statement_text: *mut SQLCHAR,
+    text_length: SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        stmt.diags().clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
+
+        if statement_text.is_null() {
+            stmt.diags().set(
+                SqlState::InvalidUseOfNullPointer,
+                0,
+                "Invalid use of null pointer",
+            );
+            return SQL_ERROR;
+        }
+
+        if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
+            stmt.diags().invalid_length();
+            return SQL_ERROR;
+        }
+
+        // SAFETY: the caller guarantees the buffer is readable for
+        // `text_length` bytes, or NUL-terminated for SQL_NTS.
+        let bytes = match unsafe { read_bytes(statement_text, text_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                stmt.diags().invalid_length_detail(error);
+                return SQL_ERROR;
+            }
+        };
+        // Decode the validated CP_ACP bytes strictly and normalize once before
+        // the wire (ADR 0017 §2, §7). Invalid input is `22018` with no request.
+        let query = match normalize_ansi_statement(&bytes) {
+            Ok(query) => query,
+            Err(error) => return finish_statement_error(&stmt, &dbc, error),
+        };
+
+        exec_direct(&dbc, &stmt, stmt_id, query)
+    })
+}
+
+/// `SQLExecDirectW`: the wide form of `SQLExecDirect`.
+///
+/// `StatementText` arrives as UTF-16LE and `TextLength` counts `SQLWCHAR`
+/// (16-bit) units; the decoded `String` goes through the same validation and
+/// prepare+execute path as the ANSI entrypoint. A null text pointer is
+/// `HY009` before the length check, and a length that is zero or negative other
+/// than `SQL_NTS` is `HY090`. There are no output arguments.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLExecDirectW(
+    statement_handle: SQLHSTMT,
+    statement_text: *mut SQLWCHAR,
+    text_length: SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        stmt.diags().clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
+
+        if statement_text.is_null() {
+            stmt.diags().set(
+                SqlState::InvalidUseOfNullPointer,
+                0,
+                "Invalid use of null pointer",
+            );
+            return SQL_ERROR;
+        }
+
+        if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
+            stmt.diags().invalid_length();
+            return SQL_ERROR;
+        }
+
+        // SAFETY: the caller guarantees the buffer is readable for
+        // `text_length` units, or NUL-terminated for SQL_NTS.
+        let units = match unsafe { read_wide_units(statement_text, text_length) } {
+            Ok(units) => units,
+            Err(error) => {
+                stmt.diags().invalid_length_detail(error);
+                return SQL_ERROR;
+            }
+        };
+        // Normalize the validated code units and convert strictly to UTF-8
+        // (ADR 0017 §2, §7). A lone surrogate is `22018` with no request.
+        let query = match normalize_wide_statement(&units) {
+            Ok(query) => query,
+            Err(error) => return finish_statement_error(&stmt, &dbc, error),
+        };
+
+        exec_direct(&dbc, &stmt, stmt_id, query)
+    })
+}
+
+/// Shared prepare path behind `SQLPrepare` and `SQLPrepareW`.
+///
+/// The caller has already validated the handle, the connection state, the text
+/// pointer, the length, and the open-cursor gate, and decoded the text to
+/// `query`. This resolves the environment, resets the execution and prepared
+/// state, sends the `prepare` request, and installs or maps the reply.
+fn prepare(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+    query: String,
+) -> SQLRETURN {
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags().set(
+            SqlState::UnableToConnect,
+            0,
+            "The environment is not available",
+        );
+        return SQL_ERROR;
+    };
+
+    // A new prepare replaces the previous prepared query and any result
+    // state. A request failure leaves the statement idle; a validation
+    // failure leaves the previous state unchanged.
+    stmt.reset_execution();
+    stmt.clear_prepared();
+    stmt.ird().clear_records();
+
+    let query_deadline = stmt.attributes().query_timeout();
+    match env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::Prepare(PrepareRequest {
+                connection_id,
+                statement_id: WireStmtId::from(statement_id).get(),
+                query: query.clone(),
+            })
+        },
+        query_deadline,
+    ) {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation(stmt.diags(), &operation);
+            let result = operation.result.unwrap_or_default();
+            // The IRD is the host's column-metadata source; a non-query or
+            // an unknown statement returns no result and therefore no
+            // columns. Server-side validation stays deferred to execute.
+            // The columns are retained so a later cursor close restores
+            // the prepared IRD. A malformed nullability installs nothing.
+            if !stmt.ird().materialize(&result.columns) {
+                stmt.diags().set(
+                    SqlState::GeneralError,
+                    0,
+                    "The sidecar returned an invalid column nullability",
+                );
+                return SQL_ERROR;
+            }
+            stmt.mark_prepared(query, result.columns);
+            return_code
+        }
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
+        Ok(_) => {
+            stmt.diags()
+                .unexpected_reply(SqlState::GeneralError, "prepare");
+            SQL_ERROR
+        }
+        Err(error) => finish(
+            stmt.diags(),
+            &env,
+            Err(request_failure(
+                error,
+                SqlState::TimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
+        ),
+    }
+}
+
+/// Prepare a statement for later execution, installing the result metadata the
+/// sidecar returns.
+///
+/// The handle and connection are validated like `SQLExecDirect`: a stale token
+/// or a disconnected connection is `SQL_INVALID_HANDLE`, a null `StatementText`
+/// is `SQL_ERROR`/`HY009`, and a `TextLength` that is zero or negative other
+/// than `SQL_NTS` is `SQL_ERROR`/`HY090`. A positive explicit length selects
+/// that prefix of the text. An open cursor on the statement is
+/// `SQL_ERROR`/`24000` before any request: the application must close the
+/// cursor before preparing again. Otherwise a successful prepare replaces the
+/// prior query and execution state (but not the ARD bindings) with the query
+/// and its IRD; it opens no cursor and caches no row count.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLPrepare(
+    statement_handle: SQLHSTMT,
+    statement_text: *mut SQLCHAR,
+    text_length: SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        stmt.diags().clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
+
+        if statement_text.is_null() {
+            stmt.diags().set(
+                SqlState::InvalidUseOfNullPointer,
+                0,
+                "Invalid use of null pointer",
+            );
+            return SQL_ERROR;
+        }
+
+        if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
+            stmt.diags().invalid_length();
+            return SQL_ERROR;
+        }
+
+        // SAFETY: the caller guarantees the buffer is readable for
+        // `text_length` bytes, or NUL-terminated for SQL_NTS.
+        let bytes = match unsafe { read_bytes(statement_text, text_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                stmt.diags().invalid_length_detail(error);
+                return SQL_ERROR;
+            }
+        };
+        // The reference does not permit preparing over an open cursor, whether
+        // it was fetched or not; close it first.
+        if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
+
+        // Decode the validated CP_ACP bytes strictly and normalize once before
+        // the wire (ADR 0017 §2, §7). Invalid input is `22018` with no request.
+        let query = match normalize_ansi_statement(&bytes) {
+            Ok(query) => query,
+            Err(error) => return finish_statement_error(&stmt, &dbc, error),
+        };
+
+        prepare(&dbc, &stmt, stmt_id, query)
+    })
+}
+
+/// `SQLPrepareW`: the wide form of `SQLPrepare`.
+///
+/// `StatementText` arrives as UTF-16LE and `TextLength` counts `SQLWCHAR`
+/// (16-bit) units; the decoded `String` goes through the same validation and
+/// prepare path as the ANSI entrypoint. A null text pointer is `HY009` before
+/// the length check, and a length that is zero or negative other than
+/// `SQL_NTS` is `HY090`. An open cursor is `24000` before any request, and a
+/// successful prepare installs the IRD without opening a cursor or caching a
+/// row count. There are no output arguments.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLPrepareW(
+    statement_handle: SQLHSTMT,
+    statement_text: *mut SQLWCHAR,
+    text_length: SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        stmt.diags().clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
+
+        if statement_text.is_null() {
+            stmt.diags().set(
+                SqlState::InvalidUseOfNullPointer,
+                0,
+                "Invalid use of null pointer",
+            );
+            return SQL_ERROR;
+        }
+
+        if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
+            stmt.diags().invalid_length();
+            return SQL_ERROR;
+        }
+
+        // SAFETY: the caller guarantees the buffer is readable for
+        // `text_length` units, or NUL-terminated for SQL_NTS.
+        let units = match unsafe { read_wide_units(statement_text, text_length) } {
+            Ok(units) => units,
+            Err(error) => {
+                stmt.diags().invalid_length_detail(error);
+                return SQL_ERROR;
+            }
+        };
+        // The reference does not permit preparing over an open cursor, whether
+        // it was fetched or not; close it first.
+        if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
+
+        // Normalize the validated code units and convert strictly to UTF-8
+        // (ADR 0017 §2, §7). A lone surrogate is `22018` with no request.
+        let query = match normalize_wide_statement(&units) {
+            Ok(query) => query,
+            Err(error) => return finish_statement_error(&stmt, &dbc, error),
+        };
+
+        prepare(&dbc, &stmt, stmt_id, query)
+    })
+}
+
+/// Convert one sidecar parameter record into the descriptor's domain type.
+///
+/// Returns `None` when the record cannot be an ODBC parameter description: an
+/// unknown SQL type, a negative or oversized decimal-digit count, an
+/// unrepresentable column size, or a nullability outside `SQL_NO_NULLS`,
+/// `SQL_NULLABLE`, and `SQL_NULLABLE_UNKNOWN`. Such a reply is malformed.
+fn parameter_metadata(parameter: flex_odbc_proto::ParameterMetadata) -> Option<ParameterMetadata> {
+    let data_type = SQLSMALLINT::try_from(parameter.data_type).ok()?;
+    if !is_known_sql_type(data_type) {
+        return None;
+    }
+    let column_size = SQLLEN::try_from(parameter.column_size).ok()?;
+    let decimal_digits = SQLSMALLINT::try_from(parameter.decimal_digits).ok()?;
+    if decimal_digits < 0 {
+        return None;
+    }
+    let nullable = SQLSMALLINT::try_from(parameter.nullable).ok()?;
+    if !matches!(nullable, SQL_NO_NULLS | SQL_NULLABLE | SQL_NULLABLE_UNKNOWN) {
+        return None;
+    }
+    Some(ParameterMetadata {
+        data_type,
+        column_size,
+        decimal_digits: SQLLEN::from(decimal_digits),
+        nullable,
+    })
+}
+
+/// Execute the statement prepared by `SQLPrepare`.
+///
+/// The handle and connection are validated like `SQLExecDirect`: a stale token
+/// or a disconnected connection is `SQL_INVALID_HANDLE`. A statement that has
+/// not been prepared (a `SQLExecDirect` handle or a failed prepare) is
+/// `SQL_ERROR`/`HY010`, and an open cursor is `SQL_ERROR`/`24000`; both are
+/// checked before any request so direct-FFI callers see the Driver Manager's
+/// sequencing rules. The request re-runs the query the sidecar stored at
+/// prepare; a successful reply installs the result and first page like
+/// `SQLExecDirect` while keeping the prepared state, so the statement can be
+/// executed again after its cursor is closed. The row count is fixed at
+/// execute: `0` for an empty initial page and for a prepared non-query with no
+/// page, and `-1` otherwise. A sidecar failure is mapped from the operation
+/// reply, an unexpected response is `HY000`, and a transport failure is
+/// `08S01` with the sidecar shut down.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        stmt.diags().clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
+
+        // The reference requires a successful prepare; the check comes before
+        // the cursor check so a directly executed SELECT (which has an open
+        // cursor but no prepared query) reports HY010, as captured.
+        if !stmt.is_prepared() {
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the statement has not been prepared",
+            );
+            return SQL_ERROR;
+        }
+
+        // A SELECT's cursor must be closed before it is executed again; a
+        // non-query opens no cursor, so a second execute is not this path.
+        if stmt.ensure_no_open_cursor() != SQL_SUCCESS {
+            return SQL_ERROR;
+        }
+
+        let Some(env) = handles::get_env(dbc.env()) else {
+            stmt.diags().set(
+                SqlState::UnableToConnect,
+                0,
+                "The environment is not available",
+            );
+            return SQL_ERROR;
+        };
+
+        // Snapshot the APD before resetting execution state: a conversion
+        // failure is a validation failure and leaves the previous state alone.
+        let apd = stmt.effective_apd();
+        let bindings = apd.bound_parameters();
+        // Multi-row parameter arrays are not implemented: a set size above one
+        // would make the APD pointers arrays. Reject before any request or
+        // state change. The reference ignores the parameter-set size when no
+        // parameter is bound, so an unused APD array size keeps the single-row
+        // behavior; a size of 0 or 1 does too.
+        if apd.array_size() > 1 && !bindings.is_empty() {
+            stmt.diags().set(
+                SqlState::OptionalFeatureNotImplemented,
+                0,
+                "Optional feature not implemented: multi-row parameter arrays",
+            );
+            return SQL_ERROR;
+        }
+        let has_output = bindings
+            .iter()
+            .any(|(_, binding)| parameter::is_output_capable(binding));
+        // SAFETY: SQLBindParameter requires the application buffers to remain
+        // valid until the statement is executed.
+        let data_at_execution = unsafe { parameter::data_at_execution_numbers(&bindings) };
+        if !data_at_execution.is_empty() {
+            // Validate every other binding now; the data-at-execution buffers
+            // are not read until their SQLPutData chunks arrive.
+            // SAFETY: forwarded from the caller; only non-assembled buffers are
+            // read.
+            if let Err(error) = unsafe { parameter::validate_parameter_values(&bindings) } {
+                stmt.diags().set(error.sql_state, 0, error.message);
+                return SQL_ERROR;
+            }
+            // An output-capable binding needs a sidecar that returns output
+            // values; reject before entering the need-data state.
+            if has_output && !env.capabilities().supports_output_parameters {
+                stmt.diags().set(
+                    SqlState::OptionalFeatureNotImplemented,
+                    0,
+                    "Optional feature not implemented: the sidecar does not support output parameters",
+                );
+                return SQL_ERROR;
+            }
+            stmt.begin_data_at_execution(handles::DataAtExecutionState::new(
+                handles::DataAtExecutionTarget::Prepared,
+                bindings,
+                data_at_execution,
+            ));
+            return finish(stmt.diags(), &env, Ok(SqlOk::NeedData));
+        }
+
+        // The execute request carries no query text; reserve the envelope and
+        // fixed fields in the parameter budget.
+        let reserve = parameter_reserve(request::Body::Execute(ExecuteRequest {
+            connection_id: dbc.connection_id().get(),
+            statement_id: WireStmtId::from(stmt_id).get(),
+            max_rows: stmt.page_rows(),
+            max_bytes: HOST_PAGE_BYTES,
+            parameters: Vec::new(),
+            static_cursor: static_cursor_requested(&env, &stmt),
+            row_limit: stmt.attributes().max_rows() as u64,
+        }));
+
+        // SAFETY: SQLBindParameter requires the application buffers to remain
+        // valid until the statement is executed.
+        let values = match unsafe {
+            parameter::parameter_values_with_capabilities(
+                &bindings,
+                env.capabilities().supports_wide_decimal,
+                reserve,
+            )
+        } {
+            Ok(values) => values,
+            Err(error) => {
+                stmt.diags().set(error.sql_state, 0, error.message);
+                return SQL_ERROR;
+            }
+        };
+
+        run_execute(
+            &dbc,
+            &stmt,
+            stmt_id,
+            &bindings,
+            values.parameters,
+            values.warning,
+        )
+    })
+}
+
+/// Send an `execute` request and install or map its reply.
+fn run_execute(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+    bindings: &[(usize, ParameterBinding)],
+    parameters: Vec<flex_odbc_proto::Parameter>,
+    parameter_warning: Option<&'static str>,
+) -> SQLRETURN {
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags().set(
+            SqlState::UnableToConnect,
+            0,
+            "The environment is not available",
+        );
+        return SQL_ERROR;
+    };
+
+    // An output-capable binding needs a sidecar that returns output values;
+    // reject before any execute frame.
+    let has_output = bindings
+        .iter()
+        .any(|(_, binding)| parameter::is_output_capable(binding));
+    if has_output && !env.capabilities().supports_output_parameters {
+        stmt.diags().set(
+            SqlState::OptionalFeatureNotImplemented,
+            0,
+            "Optional feature not implemented: the sidecar does not support output parameters",
+        );
+        return SQL_ERROR;
+    }
+
+    // A new execution clears the previous execution state but keeps the
+    // prepared query and its IRD, so the statement stays re-executable.
+    stmt.reset_execution();
+
+    let static_cursor = static_cursor_requested(&env, stmt);
+    let row_limit = stmt.attributes().max_rows();
+    let query_deadline = stmt.attributes().query_timeout();
+    match env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::Execute(ExecuteRequest {
+                connection_id,
+                statement_id: WireStmtId::from(statement_id).get(),
+                // The host drives bulk reads with a bounded page size.
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
+                parameters,
+                static_cursor,
+                row_limit: row_limit as u64,
+            })
+        },
+        query_deadline,
+    ) {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs the prepared result
+            // exactly like SUCCESS and then returns the warning code.
+            let return_code = handle_operation(stmt.diags(), &operation);
+            // The row count is fixed when the result is installed: a
+            // searched DML reports its affected rows, an empty initial page
+            // is a zero-row result set, a prepared non-query with no page
+            // is 0 (the captured prepared path differs from SQLExecDirect's
+            // -1), and every other successful execute reports "not
+            // available".
+            let fallback = match operation.page.as_ref() {
+                Some(page) if page.rows.is_empty() && !page.has_more => 0,
+                Some(_) => handles::UNKNOWN_ROW_COUNT,
+                None => 0,
+            };
+            let Some(row_count) = reply_row_count(stmt, &operation, fallback) else {
+                return SQL_ERROR;
+            };
+            let result = operation.result.unwrap_or_default();
+            // A successful statement without a page has no result set.
+            if let Some(page) = operation.page {
+                let cursor_type = if static_cursor {
+                    CursorType::Static
+                } else {
+                    CursorType::ForwardOnly
+                };
+                let installed = install_result(stmt, result, page, row_limit, cursor_type);
+                if installed != SQL_SUCCESS {
+                    return installed;
+                }
+            }
+            // The prepared state is retained so the statement can be
+            // executed again after its cursor is closed.
+            stmt.mark_executed(row_count);
+            // SAFETY: every binding in the snapshot was validated at
+            // bind time; the C value and indicator pointers it stores
+            // remain the caller's until the statement is freed or
+            // rebound, and the FFI adapter holds the statement for this
+            // write.
+            let output_warning = match unsafe {
+                parameter::write_output_parameters(bindings, &operation.output_parameters)
+            } {
+                Ok(warning) => warning,
+                Err(error) => {
+                    stmt.diags().set(error.sql_state, 0, error.message);
+                    return SQL_ERROR;
+                }
+            };
+            if let Some(state) = output_warning {
+                stmt.diags()
+                    .push(state, 0, conversion_warning_message(state));
+                return SQL_SUCCESS_WITH_INFO;
+            }
+            if let Some(state) = parameter_warning {
+                stmt.diags()
+                    .push(state, 0, conversion_warning_message(state));
+                return SQL_SUCCESS_WITH_INFO;
+            }
+            return_code
+        }
+        Ok(response::Body::Operation(operation))
+            if operation_status(&operation) == OperationStatus::NoData =>
+        {
+            // SQL_NO_DATA posts no diagnostic. The prepared state is
+            // retained; the statement is executed with no result set and a
+            // searched DML's affected rows (or 0 when the reply has none).
+            let Some(row_count) = reply_row_count(stmt, &operation, 0) else {
+                return SQL_ERROR;
+            };
+            stmt.mark_executed(row_count);
+            finish(stmt.diags(), &env, Ok(SqlOk::NoData))
+        }
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
+        Ok(_) => {
+            stmt.diags()
+                .unexpected_reply(SqlState::GeneralError, "execute");
+            SQL_ERROR
+        }
+        Err(error) => finish(
+            stmt.diags(),
+            &env,
+            Err(request_failure(
+                error,
+                SqlState::TimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
+        ),
+    }
+}
+
+/// `SQLParamData`: report the next data-at-execution parameter's token, or run
+/// the statement after the last value arrives.
+///
+/// The handle and connection are validated like the other statement calls. A
+/// call with no active data-at-execution session is `SQL_ERROR`/`HY010`; a null
+/// `ValuePtrPtr` while the session is active is `SQL_ERROR`/`HY009`. Each
+/// `SQL_NEED_DATA` return writes the bound `ParameterValuePtr` token in
+/// ascending parameter order. The call after the last value was supplied builds
+/// the parameter snapshot from the assembled chunks and runs the direct or
+/// prepared execution path, returning its code (`SQL_NO_DATA` for a zero-row
+/// searched DML). The session is cleared whether that execution succeeds or
+/// fails.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLParamData(
+    statement_handle: SQLHSTMT,
+    value_ptr_ptr: *mut SQLPOINTER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        stmt.diags().clear();
+
+        // A null output pointer is an invalid argument while a value token
+        // must be reported; outside the session the sequence error wins.
+        if stmt.has_data_at_execution() && value_ptr_ptr.is_null() {
+            stmt.diags().set(
+                SqlState::InvalidUseOfNullPointer,
+                0,
+                "Invalid use of null pointer: ValuePtrPtr is null",
+            );
+            return SQL_ERROR;
+        }
+
+        let outcome = stmt.advance_data_at_execution();
+
+        match outcome {
+            None => {
+                stmt.diags().set(
+                    SqlState::FunctionSequenceError,
+                    0,
+                    "Function sequence error: no SQL_NEED_DATA",
+                );
+                SQL_ERROR
+            }
+            Some(handles::ParamDataOutcome::NeedData(token)) => {
+                // SAFETY: the output pointer was checked non-null above.
+                unsafe { *value_ptr_ptr = token as SQLPOINTER };
+                SQL_NEED_DATA
+            }
+            Some(handles::ParamDataOutcome::Execute(state)) => {
+                finish_data_at_execution(&dbc, &stmt, stmt_id, &state)
+            }
+        }
+    })
+}
+
+/// Assemble the data-at-execution values into the parameter snapshot and run
+/// the statement the session retained.
+fn finish_data_at_execution(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+    state: &handles::DataAtExecutionState,
+) -> SQLRETURN {
+    let assembled = state.assembled_values();
+    let env = handles::get_env(dbc.env());
+    let wide_decimal = env
+        .as_ref()
+        .is_some_and(|env| env.capabilities().supports_wide_decimal);
+    let static_cursor = env
+        .as_ref()
+        .is_some_and(|env| static_cursor_requested(env, stmt));
+    let reserve = match &state.target {
+        handles::DataAtExecutionTarget::Direct(query) => {
+            parameter_reserve(request::Body::ExecDirect(ExecDirectRequest {
+                connection_id: dbc.connection_id().get(),
+                statement_id: WireStmtId::from(statement_id).get(),
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
+                query: query.clone(),
+                parameters: Vec::new(),
+                static_cursor,
+                row_limit: stmt.attributes().max_rows() as u64,
+            }))
+        }
+        handles::DataAtExecutionTarget::Prepared => {
+            parameter_reserve(request::Body::Execute(ExecuteRequest {
+                connection_id: dbc.connection_id().get(),
+                statement_id: WireStmtId::from(statement_id).get(),
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
+                parameters: Vec::new(),
+                static_cursor,
+                row_limit: stmt.attributes().max_rows() as u64,
+            }))
+        }
+    };
+    // SAFETY: the state machine validated each chunk and the binding contract
+    // keeps the remaining application buffers valid until execution completes.
+    let values = match unsafe {
+        parameter::parameter_values_with_data_at_execution(
+            &state.bindings,
+            Some(&assembled),
+            wide_decimal,
+            reserve,
+        )
+    } {
+        Ok(values) => values,
+        Err(error) => {
+            stmt.diags().set(error.sql_state, 0, error.message);
+            return SQL_ERROR;
+        }
+    };
+    let bindings = &state.bindings;
+    match &state.target {
+        handles::DataAtExecutionTarget::Direct(query) => run_exec_direct(
+            dbc,
+            stmt,
+            statement_id,
+            query.clone(),
+            bindings,
+            values.parameters,
+            values.warning,
+        ),
+        handles::DataAtExecutionTarget::Prepared => run_execute(
+            dbc,
+            stmt,
+            statement_id,
+            bindings,
+            values.parameters,
+            values.warning,
+        ),
+    }
+}
+
+/// The fewest wire bytes a chunk can produce. UTF-16LE C data shrinks to
+/// UTF-8 (at most two raw bytes per wire byte); ANSI C data never shrinks
+/// below its byte length; a fixed-width C value's encoded size is not
+/// bounded by its raw size, so it contributes nothing to the conservative
+/// total (the final encoded-length check still covers it).
+fn wire_lower_bound(value_type: SQLSMALLINT, raw_len: usize) -> usize {
+    match value_type {
+        SQL_C_WCHAR => raw_len / 2,
+        _ if CType::try_from(value_type).is_ok_and(CType::is_character) => raw_len,
+        _ => 0,
+    }
+}
+
+/// Read one `SQLPutData` chunk and append it to the current parameter.
+///
+/// A `SQL_NULL_DATA` chunk supplies a NULL value; a `SQL_DEFAULT_PARAM` chunk
+/// is `07S01`; any other negative length except `SQL_NTS` is `HY090`; a null
+/// `DataPtr` with a non-zero length is `HY009`. Data sent after a NULL chunk
+/// (or a NULL chunk after data) is `HY020`. A second chunk is `HY019` unless
+/// the binding sends character C data to a character or binary SQL target.
+pub(super) fn put_data_chunk(
+    state: &mut handles::DataAtExecutionState,
+    data_ptr: SQLPOINTER,
+    length: SQLLEN,
+) -> Result<(), crate::odbc::convert::ConvertError> {
+    use crate::odbc::convert::ConvertError;
+
+    let binding = state
+        .current_binding()
+        .ok_or_else(|| ConvertError::function_sequence("SQLPutData without a pending parameter"))?;
+
+    if length == SQL_NULL_DATA {
+        if state.is_supplied() {
+            return Err(ConvertError::concatenate_null(
+                "SQLPutData supplies NULL after a value chunk",
+            ));
+        }
+        state.set_null();
+        return Ok(());
+    }
+    if length == SQL_DEFAULT_PARAM {
+        if state.is_supplied() {
+            return Err(ConvertError::concatenate_null(
+                "SQLPutData supplies a default after a value chunk",
+            ));
+        }
+        return Err(ConvertError::invalid_default(
+            "a default parameter has no procedure default value",
+        ));
+    }
+    // The reference's HY009 conditions on a null `DataPtr` whatever the
+    // length's sign: it applies whenever the length is not 0,
+    // `SQL_DEFAULT_PARAM`, or `SQL_NULL_DATA` (the last two handled above).
+    // The negative-length HY090 rule is stated only for a non-null pointer.
+    if data_ptr.is_null() && length != 0 {
+        return Err(ConvertError::null_pointer(
+            "Invalid use of null pointer: DataPtr is null with a non-zero length",
+        ));
+    }
+    if length < 0 && length != SQLLEN::from(SQL_NTS) {
+        return Err(ConvertError::invalid_length(format!(
+            "invalid SQLPutData length {length}"
+        )));
+    }
+    if state.is_null() {
+        return Err(ConvertError::concatenate_null(
+            "SQLPutData sends data after a NULL chunk",
+        ));
+    }
+
+    let character = CType::try_from(binding.value_type).is_ok_and(CType::is_character);
+    let chunkable_target = parameter::is_character_sql_type(binding.parameter_type)
+        || parameter::is_binary_sql_type(binding.parameter_type);
+    // Only character C data to a character or binary target may be sent in
+    // pieces; every other repeat is HY019.
+    if state.is_supplied() && !(character && chunkable_target) {
+        return Err(ConvertError::non_character_pieces(
+            "SQLPutData was called more than once for a fixed-width value",
+        ));
+    }
+
+    // SAFETY: the application guarantees DataPtr holds the length it supplied,
+    // or a NUL-terminated buffer for SQL_NTS; a fixed C type reads its size.
+    let bytes = unsafe {
+        if data_ptr.is_null() {
+            Vec::new()
+        } else if character {
+            let unit = if binding.value_type == SQL_C_WCHAR {
+                2
+            } else {
+                1
+            };
+            if length == SQLLEN::from(SQL_NTS) {
+                read_nul_terminated(data_ptr.cast::<u8>(), unit)?
+            } else {
+                read_chunk_exact(data_ptr.cast::<u8>(), length as usize)?
+            }
+        } else {
+            let size = CType::try_from(binding.value_type)
+                .ok()
+                .and_then(CType::size)
+                .ok_or_else(|| {
+                    ConvertError::unsupported(format!(
+                        "SQLPutData C type {} is not implemented",
+                        binding.value_type
+                    ))
+                })?;
+            read_chunk_exact(data_ptr.cast::<u8>(), size)?
+        }
+    };
+    if state.chunks_len().saturating_add(bytes.len()) > parameter::MAX_PARAMETER_BYTES {
+        return Err(ConvertError::invalid_length(
+            "parameter text is longer than 1 MiB",
+        ));
+    }
+    // The wire-size lower bounds held across all parameters are a conservative
+    // bound on the encoded request, so rejecting here cannot refuse a request
+    // the final build would accept.
+    let wire = wire_lower_bound(binding.value_type, bytes.len());
+    if state
+        .assembled_wire_len()
+        .saturating_add(state.chunks_wire_len())
+        .saturating_add(wire)
+        > crate::ipc::grpc::MAX_MESSAGE_SIZE
+    {
+        return Err(ConvertError::invalid_length(
+            "the bound parameters exceed the 64 MiB request limit",
+        ));
+    }
+    state.add_chunk_wire(wire);
+    if bytes.is_empty() {
+        state.mark_supplied();
+    } else {
+        state.append_chunk(&bytes);
+    }
+    Ok(())
+}
+
+/// Read an explicit chunk length, bounded by the parameter size limit.
+///
+/// # Safety
+///
+/// `pointer` must be readable for `length` bytes.
+unsafe fn read_chunk_exact(
+    pointer: *const u8,
+    length: usize,
+) -> Result<Vec<u8>, crate::odbc::convert::ConvertError> {
+    if length > parameter::MAX_PARAMETER_BYTES {
+        return Err(crate::odbc::convert::ConvertError::invalid_length(
+            "parameter text is longer than 1 MiB",
+        ));
+    }
+    // SAFETY: forwarded from the caller.
+    Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec())
+}
+
+/// Read a `SQL_NTS` chunk through its NUL terminator, in whole `unit`s.
+///
+/// # Safety
+///
+/// `pointer` must be a NUL-terminated buffer of `unit`-byte characters, no
+/// longer than the parameter size limit.
+unsafe fn read_nul_terminated(
+    pointer: *const u8,
+    unit: usize,
+) -> Result<Vec<u8>, crate::odbc::convert::ConvertError> {
+    let mut length = 0usize;
+    while length < parameter::MAX_PARAMETER_BYTES {
+        // SAFETY: a NUL-terminated buffer is readable through its terminator.
+        let terminated = (0..unit).all(|offset| unsafe { *pointer.add(length + offset) } == 0);
+        if terminated {
+            // SAFETY: `length` readable bytes precede the terminator.
+            return Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec());
+        }
+        length += unit;
+    }
+    Err(crate::odbc::convert::ConvertError::invalid_length(
+        "parameter text is longer than 1 MiB",
+    ))
+}
+
+/// `SQLPutData`: supply one chunk for the current data-at-execution parameter.
+///
+/// The handle and connection are validated like the other statement calls. A
+/// call with no active data-at-execution session, or before the parameter's
+/// token was reported by `SQLParamData`, is `SQL_ERROR`/`HY010`. The chunk rules
+/// are in [`put_data_chunk`]; an accepted chunk returns `SQL_SUCCESS`.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLPutData(
+    statement_handle: SQLHSTMT,
+    data_ptr: SQLPOINTER,
+    str_len_or_ind: SQLLEN,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        stmt.diags().clear();
+
+        let outcome = stmt.with_data_at_execution(|state| {
+            if !state.is_reported() {
+                return Err(crate::odbc::convert::ConvertError::function_sequence(
+                    "Function sequence error: SQLParamData has not reported a parameter",
+                ));
+            }
+            put_data_chunk(state, data_ptr, str_len_or_ind)
+        });
+        match outcome {
+            None => {
+                let error = crate::odbc::convert::ConvertError::function_sequence(
+                    "Function sequence error: no SQL_NEED_DATA",
+                );
+                stmt.diags().set(error.sql_state, 0, error.message);
+                SQL_ERROR
+            }
+            Some(Ok(())) => SQL_SUCCESS,
+            Some(Err(error)) => {
+                stmt.diags().set(error.sql_state, 0, error.message);
+                SQL_ERROR
+            }
+        }
+    })
+}
+
+/// Shared path behind `SQLMoreResults`: advance the statement to the sidecar's
+/// next result set or row count.
+///
+/// The caller has validated the handle and the connection state and cleared the
+/// diagnostics. A statement with no successful execute (never executed,
+/// prepared but not executed, or whose cursor was closed) is host-local
+/// `SQL_NO_DATA` with no request: the reference has no SQLSTATE for those
+/// states and the capture is the oracle. Otherwise the request carries
+/// `max_rows = page_rows()` and a `HOST_PAGE_BYTES` budget under the query
+/// deadline. A result-set reply replaces
+/// the current result and IRD exactly like an execute, discarding the previous
+/// result and its read state; a row-count-only reply clears both and caches its
+/// count; `NO_DATA` clears both and returns `SQL_NO_DATA`. A sidecar rejection
+/// is mapped through the operation reply, an unexpected response is `HY000`,
+/// and a transport failure is `08S01` with the sidecar shut down.
+fn more_results(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+) -> SQLRETURN {
+    if !stmt.is_executed() {
+        return match handles::get_env(dbc.env()) {
+            Some(env) => finish(stmt.diags(), &env, Ok(SqlOk::NoData)),
+            None => {
+                stmt.diags().record_return(SQL_NO_DATA);
+                SQL_NO_DATA
+            }
+        };
+    }
+    let Some(env) = handles::get_env(dbc.env()) else {
+        stmt.diags().set(
+            SqlState::UnableToConnect,
+            0,
+            "The environment is not available",
+        );
+        return SQL_ERROR;
+    };
+
+    let row_limit = stmt.attributes().max_rows();
+    let query_deadline = stmt.attributes().query_timeout();
+    match env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::MoreResults(MoreResultsRequest {
+                connection_id,
+                statement_id: WireStmtId::from(statement_id).get(),
+                max_rows: stmt.page_rows(),
+                max_bytes: HOST_PAGE_BYTES,
+            })
+        },
+        query_deadline,
+    ) {
+        Ok(response::Body::Operation(mut operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation(stmt.diags(), &operation);
+            // Advancing to another result discards the current one and its
+            // fetch/get-data read state before the next one is installed.
+            let _ = stmt.take_cursor();
+            if let Some(page) = operation.page.take() {
+                // A result-set reply follows the execute row-count rule: an
+                // empty initial page is a zero-row result set and a non-empty
+                // page reports "not available".
+                let fallback = if page.rows.is_empty() && !page.has_more {
+                    0
+                } else {
+                    handles::UNKNOWN_ROW_COUNT
+                };
+                let Some(row_count) = reply_row_count(stmt, &operation, fallback) else {
+                    return SQL_ERROR;
+                };
+                let result = operation.result.take().unwrap_or_default();
+                // A batch result is served by the sidecar's forward-only
+                // cursor; more_results carries no static snapshot position.
+                let installed =
+                    install_result(stmt, result, page, row_limit, CursorType::ForwardOnly);
+                if installed != SQL_SUCCESS {
+                    return installed;
+                }
+                stmt.mark_executed(row_count);
+            } else if operation.affected_rows.is_some()
+                || operation.affected_rows_unavailable == Some(true)
+            {
+                // A row-count-only result carries no result set or page. A
+                // zero-row searched DML is still SQL_SUCCESS here; SQLRowCount
+                // reports SQL_NO_DATA for it.
+                stmt.ird().clear_records();
+                let Some(row_count) = reply_row_count(stmt, &operation, 0) else {
+                    return SQL_ERROR;
+                };
+                stmt.mark_more_results_count(row_count);
+            } else {
+                stmt.ird().clear_records();
+                stmt.diags().set(
+                    SqlState::GeneralError,
+                    0,
+                    "The sidecar returned an empty result to more_results",
+                );
+                return SQL_ERROR;
+            }
+            return_code
+        }
+        Ok(response::Body::Operation(operation))
+            if operation_status(&operation) == OperationStatus::NoData =>
+        {
+            // The batch is exhausted. The statement stays in the executed
+            // state; a repeated call asks again and stays SQL_NO_DATA.
+            let _ = stmt.take_cursor();
+            stmt.ird().clear_records();
+            finish(stmt.diags(), &env, Ok(SqlOk::NoData))
+        }
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, &operation),
+        Ok(_) => {
+            stmt.diags()
+                .unexpected_reply(SqlState::GeneralError, "more_results");
+            SQL_ERROR
+        }
+        Err(error) => finish(
+            stmt.diags(),
+            &env,
+            Err(request_failure(
+                error,
+                SqlState::TimeoutExpired,
+                SqlState::CommunicationLinkFailure,
+                "",
+            )),
+        ),
+    }
+}
+
+/// `SQLMoreResults`: advance to the next result set or row count of a batch.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        stmt.diags().clear();
+        more_results(&dbc, &stmt, stmt_id)
+    })
+}
+
+/// Bind a parameter to an application data buffer.
+///
+/// This is host-local: the binding is APD state that a prepared execution reads
+/// when it sends the parameter values, and no request is sent to the sidecar.
+/// A null `ParameterValuePtr` binds a NULL or data-at-execution parameter when
+/// the indicator says so; it does not unbind (`SQL_RESET_PARAMS` clears the
+/// bindings). The reference's argument rules apply without a sidecar round
+/// trip: `ParameterNumber` below 1 is `SQL_ERROR`/`07009`; an invalid
+/// `InputOutputType` is `SQL_ERROR`/`HY105`; an unknown `ValueType` is
+/// `SQL_ERROR`/`HY003` (the ODBC 2.x numeric identifiers 4, 5, and -6 are in
+/// the parameter's known C set and bind like the 3.x signed types); an invalid
+/// `ParameterType` is `SQL_ERROR`/`HY004`; a
+/// null `StrLen_or_IndPtr` with a non-null value is accepted for input,
+/// input/output, and output (the reference assumes a non-NULL input value;
+/// character data is read NUL-terminated and a fixed C type at its C size);
+/// a null value with an ordinary indicator is `SQL_ERROR`/`HY009`; a negative
+/// `BufferLength` is `SQL_ERROR`/`HY090`. A
+/// `ColumnSize` that does not fit the descriptor's `SQLLEN` is
+/// `SQL_ERROR`/`HY104` only for a type the reference maps it to, and a
+/// negative `DecimalDigits` is `SQL_ERROR`/`HY104` only for a type the
+/// reference maps it to; both arguments are ignored for every other type.
+/// `SQL_PARAM_INPUT_OUTPUT` validates like input; `SQL_PARAM_OUTPUT` validates
+/// like input except that both `ParameterValuePtr` and `StrLen_or_IndPtr` may
+/// be null (the value is discarded). A `ParameterNumber` above
+/// `SQLSMALLINT::MAX` is `SQL_ERROR`/`07009` before any kind or type check, so
+/// neither the APD nor the IPD record list grows. The streamed kinds are
+/// `SQL_ERROR`/`HYC00`. The binding is stored on the APD; a failed bind leaves
+/// the earlier binding unchanged.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn SQLBindParameter(
+    statement_handle: SQLHSTMT,
+    parameter_number: SQLUSMALLINT,
+    input_output_type: SQLSMALLINT,
+    value_type: SQLSMALLINT,
+    parameter_type: SQLSMALLINT,
+    column_size: SQLULEN,
+    decimal_digits: SQLSMALLINT,
+    parameter_value_ptr: SQLPOINTER,
+    buffer_length: SQLLEN,
+    str_len_or_ind_ptr: *mut SQLLEN,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        stmt.diags().clear();
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
+        let target = BindTarget {
+            parameter_number,
+            input_output_type,
+            value_type,
+            parameter_type,
+            column_size,
+            decimal_digits,
+            parameter_value_ptr,
+            buffer_length,
+            str_len_or_ind_ptr,
+        };
+        bind_parameter(&stmt, &target)
+    })
+}
+
+/// The `SQLBindParameter` arguments for one parameter binding.
+struct BindTarget {
+    parameter_number: SQLUSMALLINT,
+    input_output_type: SQLSMALLINT,
+    value_type: SQLSMALLINT,
+    parameter_type: SQLSMALLINT,
+    column_size: SQLULEN,
+    decimal_digits: SQLSMALLINT,
+    parameter_value_ptr: SQLPOINTER,
+    buffer_length: SQLLEN,
+    str_len_or_ind_ptr: *mut SQLLEN,
+}
+
+/// Validate and store one `SQLBindParameter` binding on the APD and IPD.
+fn bind_parameter(stmt: &handles::Statement, target: &BindTarget) -> SQLRETURN {
+    // Parameter numbers are 1-based; less than 1 is an invalid descriptor
+    // index. The APD and IPD `SQL_DESC_COUNT` headers are a `SQLSMALLINT`,
+    // so a number above `SQLSMALLINT::MAX` is an invalid descriptor index
+    // too. The gate runs before the kind and type checks and before either
+    // record list grows.
+    if target.parameter_number < 1 || target.parameter_number > SQLSMALLINT::MAX as SQLUSMALLINT {
+        stmt.diags().set(
+            SqlState::InvalidDescriptorIndex,
+            0,
+            "Invalid descriptor index",
+        );
+        return SQL_ERROR;
+    }
+
+    // Validate the kind first. Input, input/output, and output parameters
+    // bind host-locally; the streamed kinds remain unimplemented, and any
+    // other value is invalid. A null value buffer is then a NULL or
+    // data-at-execution parameter, not an unbind.
+    if let Err(return_code) = bind_parameter_kind(stmt, target.input_output_type) {
+        return return_code;
+    }
+
+    // `SQL_APD_TYPE` selects the C type recorded on the APD record rather
+    // than the call's argument. An unset or zero concise type is HY003.
+    let value_type = match bind_parameter_value_type(stmt, target) {
+        Ok(value_type) => value_type,
+        Err(return_code) => return return_code,
+    };
+
+    if CType::try_from(value_type).is_err() {
+        stmt.diags().set(
+            SqlState::InvalidApplicationBufferType,
+            0,
+            format!("Invalid application buffer type: C type {value_type}"),
+        );
+        return SQL_ERROR;
+    }
+    if !is_known_sql_type(target.parameter_type) {
+        stmt.diags().set(
+            SqlState::InvalidSqlDataType,
+            0,
+            format!("Invalid SQL data type: SQL type {}", target.parameter_type),
+        );
+        return SQL_ERROR;
+    }
+    if let Err(return_code) = bind_parameter_pointers(stmt, target) {
+        return return_code;
+    }
+    if target.buffer_length < 0 {
+        stmt.diags().invalid_length();
+        return SQL_ERROR;
+    }
+    let column_size = match bind_parameter_column_size(stmt, target) {
+        Ok(column_size) => column_size,
+        Err(return_code) => return return_code,
+    };
+    if let Err(return_code) = bind_parameter_null_value(stmt, target) {
+        return return_code;
+    }
+
+    let binding = ParameterBinding {
+        value_type,
+        parameter_type: target.parameter_type,
+        parameter_kind: target.input_output_type,
+        value: target.parameter_value_ptr as usize,
+        buffer_length: target.buffer_length,
+        indicator: target.str_len_or_ind_ptr as usize,
+        column_size,
+        decimal_digits: SQLLEN::from(target.decimal_digits),
+        source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+        source_scale: 0,
+    };
+    let apd = stmt.effective_apd();
+    if let Err(error) = apd.bind_parameter(target.parameter_number, binding) {
+        set_descriptor_set_error(stmt.diags(), error);
+        return SQL_ERROR;
+    }
+    // The IPD mirrors the parameter's SQL description. Its record carries
+    // the parameter type and kind; the count follows the same number.
+    if let Err(error) = stmt.ipd().bind_parameter(target.parameter_number, binding) {
+        set_descriptor_set_error(stmt.diags(), error);
+        return SQL_ERROR;
+    }
+    SQL_SUCCESS
+}
+
+/// Validate the `SQLBindParameter` input/output kind.
+fn bind_parameter_kind(
+    stmt: &handles::Statement,
+    input_output_type: SQLSMALLINT,
+) -> Result<(), SQLRETURN> {
+    match input_output_type {
+        SQL_PARAM_INPUT | SQL_PARAM_INPUT_OUTPUT | SQL_PARAM_OUTPUT => Ok(()),
+        // The reference defines the streamed kinds; this driver does not
+        // implement streaming, so they are unsupported rather than invalid.
+        SQL_PARAM_INPUT_OUTPUT_STREAM | SQL_PARAM_OUTPUT_STREAM => {
+            stmt.diags().set(
+                SqlState::OptionalFeatureNotImplemented,
+                0,
+                "Optional feature not implemented: streamed parameters",
+            );
+            Err(SQL_ERROR)
+        }
+        _ => {
+            stmt.diags()
+                .set(SqlState::InvalidParameterType, 0, "Invalid parameter type");
+            Err(SQL_ERROR)
+        }
+    }
+}
+
+/// Resolve the C type recorded for the binding, honoring `SQL_APD_TYPE`.
+fn bind_parameter_value_type(
+    stmt: &handles::Statement,
+    target: &BindTarget,
+) -> Result<SQLSMALLINT, SQLRETURN> {
+    if target.value_type != SQL_APD_TYPE {
+        return Ok(target.value_type);
+    }
+    let apd = stmt.effective_apd();
+    let resolved = if usize::from(target.parameter_number) > apd.record_count() {
+        None
+    } else {
+        apd.record(target.parameter_number).and_then(|record| {
+            record.descriptor_numeric(Some(DescriptorKind::Apd), SQL_DESC_CONCISE_TYPE)
+        })
+    };
+    match resolved.and_then(|value| SQLSMALLINT::try_from(value).ok()) {
+        Some(0) | None => {
+            stmt.diags().set(
+                SqlState::InvalidApplicationBufferType,
+                0,
+                "Invalid application buffer type: the APD record has no concise type",
+            );
+            Err(SQL_ERROR)
+        }
+        Some(resolved) => Ok(resolved),
+    }
+}
+
+/// Validate the value and indicator pointers for the binding kind.
+fn bind_parameter_pointers(
+    stmt: &handles::Statement,
+    target: &BindTarget,
+) -> Result<(), SQLRETURN> {
+    // A null StrLen_or_IndPtr with a non-null value is accepted for every
+    // kind: the reference assumes the input value is non-NULL and that
+    // character and binary data is NUL-terminated, and an output parameter
+    // ignores the indicator at input. With a null value it is accepted only
+    // for SQL_PARAM_OUTPUT, which discards the output value; the
+    // reference's HY009 covers the both-null input and input/output forms.
+    let discards_output = target.input_output_type == SQL_PARAM_OUTPUT
+        && target.parameter_value_ptr.is_null()
+        && target.str_len_or_ind_ptr.is_null();
+    if target.str_len_or_ind_ptr.is_null()
+        && target.parameter_value_ptr.is_null()
+        && !discards_output
+    {
+        stmt.diags().set(
+            SqlState::InvalidUseOfNullPointer,
+            0,
+            "Invalid argument value: ParameterValuePtr and StrLen_or_IndPtr are null",
+        );
+        return Err(SQL_ERROR);
+    }
+    Ok(())
+}
+
+/// Validate `ColumnSize` and `DecimalDigits` for the binding's SQL type.
+fn bind_parameter_column_size(
+    stmt: &handles::Statement,
+    target: &BindTarget,
+) -> Result<SQLLEN, SQLRETURN> {
+    // ColumnSize maps to SQL_DESC_LENGTH for the character, binary, and
+    // concise datetime/interval types and to SQL_DESC_PRECISION for the
+    // exact and approximate numeric types. Only a mapped type validates
+    // it: this driver's descriptor stores it as `SQLLEN`, so a value that
+    // does not fit is `HY104`. For every other type the argument is
+    // ignored, so an unrepresentable value records a placeholder (0, which
+    // the unused field never reads).
+    let column_size = match SQLLEN::try_from(target.column_size) {
+        Ok(value) => value,
+        Err(_) if column_size_is_mapped(target.parameter_type) => {
+            stmt.diags().set(
+                SqlState::InvalidPrecisionOrScaleValue,
+                0,
+                "Invalid precision or scale value: ColumnSize is out of range",
+            );
+            return Err(SQL_ERROR);
+        }
+        Err(_) => 0,
+    };
+    // DecimalDigits maps to the time/interval seconds precision or the
+    // SQL_NUMERIC/SQL_DECIMAL scale; a negative value is `HY104` only for
+    // those types and is ignored for every other type.
+    if target.decimal_digits < 0 && decimal_digits_is_mapped(target.parameter_type) {
+        stmt.diags().set(
+            SqlState::InvalidPrecisionOrScaleValue,
+            0,
+            "Invalid precision or scale value: DecimalDigits is negative",
+        );
+        return Err(SQL_ERROR);
+    }
+    Ok(column_size)
+}
+
+/// Validate a null value pointer's indicator.
+fn bind_parameter_null_value(
+    stmt: &handles::Statement,
+    target: &BindTarget,
+) -> Result<(), SQLRETURN> {
+    // The reference permits a null value pointer only when the indicator is
+    // SQL_NULL_DATA (a NULL parameter) or a data-at-execution marker; the
+    // value is not an unbind. Clearing every parameter is SQL_RESET_PARAMS.
+    // An SQL_PARAM_OUTPUT binding whose indicator is also null discards its
+    // value, so there is no indicator to read.
+    if target.parameter_value_ptr.is_null() && !target.str_len_or_ind_ptr.is_null() {
+        // SAFETY: the caller supplies a readable SQLLEN indicator; the
+        // pointer was checked non-null above.
+        let indicator = unsafe { *target.str_len_or_ind_ptr };
+        if indicator != SQL_NULL_DATA
+            && indicator != SQL_DATA_AT_EXEC
+            && indicator != SQL_DEFAULT_PARAM
+            && indicator > SQL_LEN_DATA_AT_EXEC_OFFSET
+        {
+            stmt.diags().set(
+                SqlState::InvalidUseOfNullPointer,
+                0,
+                "Invalid argument value: ParameterValuePtr is null but the indicator is not SQL_NULL_DATA, SQL_DEFAULT_PARAM, or a data-at-execution marker",
+            );
+            return Err(SQL_ERROR);
+        }
+    }
+    Ok(())
+}
+
+/// Whether `SQLBindParameter`'s `ColumnSize` maps to an IPD field for this SQL
+/// type: `SQL_DESC_LENGTH` for the character, binary, and datetime/interval
+/// families, and `SQL_DESC_PRECISION` for the exact and approximate numeric
+/// types. Every other type ignores the argument.
+fn column_size_is_mapped(parameter_type: SQLSMALLINT) -> bool {
+    matches!(
+        parameter_type,
+        SQL_CHAR
+            | SQL_VARCHAR
+            | SQL_LONGVARCHAR
+            | SQL_WCHAR
+            | SQL_WVARCHAR
+            | SQL_WLONGVARCHAR
+            | SQL_BINARY
+            | SQL_VARBINARY
+            | SQL_LONGVARBINARY
+            | SQL_NUMERIC
+            | SQL_DECIMAL
+            | SQL_FLOAT
+            | SQL_REAL
+            | SQL_DOUBLE
+            | SQL_DATE
+            | SQL_TIME
+            | SQL_TIMESTAMP
+            | SQL_TYPE_DATE
+            | SQL_TYPE_TIME
+            | SQL_TYPE_TIMESTAMP
+            | SQL_INTERVAL_YEAR
+            | SQL_INTERVAL_MONTH
+            | SQL_INTERVAL_DAY
+            | SQL_INTERVAL_HOUR
+            | SQL_INTERVAL_MINUTE
+            | SQL_INTERVAL_SECOND
+            | SQL_INTERVAL_YEAR_TO_MONTH
+            | SQL_INTERVAL_DAY_TO_HOUR
+            | SQL_INTERVAL_DAY_TO_MINUTE
+            | SQL_INTERVAL_DAY_TO_SECOND
+            | SQL_INTERVAL_HOUR_TO_MINUTE
+            | SQL_INTERVAL_HOUR_TO_SECOND
+            | SQL_INTERVAL_MINUTE_TO_SECOND
+    )
+}
+
+/// Whether `SQLBindParameter`'s `DecimalDigits` maps to an IPD field for this
+/// SQL type: the seconds precision of the time and seconds-bearing interval
+/// types, or the scale of `SQL_NUMERIC`/`SQL_DECIMAL`. Every other type ignores
+/// the argument.
+fn decimal_digits_is_mapped(parameter_type: SQLSMALLINT) -> bool {
+    matches!(
+        parameter_type,
+        SQL_NUMERIC
+            | SQL_DECIMAL
+            | SQL_TYPE_TIME
+            | SQL_TYPE_TIMESTAMP
+            | SQL_INTERVAL_SECOND
+            | SQL_INTERVAL_DAY_TO_SECOND
+            | SQL_INTERVAL_HOUR_TO_SECOND
+            | SQL_INTERVAL_MINUTE_TO_SECOND
+    )
+}
+
+/// Report the number of parameter markers in the statement's prepared SQL.
+///
+/// The host counts the `?` markers in the text it prepared, skipping literals,
+/// quoted and bracketed identifiers, and comments; bindings do not change the
+/// count. A statement that has not completed a successful prepare is
+/// `SQL_ERROR`/`HY010`. A stale handle or disconnected connection is
+/// `SQL_INVALID_HANDLE`, and a null `ParameterCountPtr` is guarded.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLNumParams(
+    statement_handle: SQLHSTMT,
+    parameter_count_ptr: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        stmt.diags().clear();
+
+        if !stmt.is_prepared() {
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the statement has not been prepared",
+            );
+            return SQL_ERROR;
+        }
+
+        if !parameter_count_ptr.is_null() {
+            // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
+            unsafe {
+                *parameter_count_ptr =
+                    parameters::prepared_parameter_count(stmt.prepared_query().as_deref());
+            }
+        }
+        SQL_SUCCESS
+    })
+}
+
+/// Report one parameter's SQL type, size, decimal digits, and nullability.
+///
+/// The values come from a `describe_param` request: the sidecar parses the
+/// statement's parameter markers and answers with one parameter's metadata.
+/// The mock sidecar implements that parsing; the samples answer `HYC00` until
+/// they do. A statement that has neither completed a successful prepare nor
+/// retained a successful direct execute (before any prepare/execute, after its
+/// direct cursor is closed, or after a failed direct execute) is
+/// `SQL_ERROR`/`HY010`; a parameter number below 1 is `07009` and a number the
+/// sidecar does not report is mapped from its reply. A stale handle or
+/// disconnected connection is `SQL_INVALID_HANDLE`, and null output pointers
+/// are guarded.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLDescribeParam(
+    statement_handle: SQLHSTMT,
+    parameter_number: SQLUSMALLINT,
+    data_type_ptr: *mut SQLSMALLINT,
+    parameter_size_ptr: *mut SQLULEN,
+    decimal_digits_ptr: *mut SQLSMALLINT,
+    nullable_ptr: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        stmt.diags().clear();
+
+        if !stmt.can_describe() {
+            stmt.diags().set(
+                SqlState::FunctionSequenceError,
+                0,
+                "Function sequence error: the statement has not been prepared or executed",
+            );
+            return SQL_ERROR;
+        }
+
+        if parameter_number < 1 {
+            stmt.diags().set(
+                SqlState::InvalidDescriptorIndex,
+                0,
+                "Invalid descriptor index",
+            );
+            return SQL_ERROR;
+        }
+
+        let Some(env) = handles::get_env(dbc.env()) else {
+            stmt.diags().set(
+                SqlState::UnableToConnect,
+                0,
+                "The environment is not available",
+            );
+            return SQL_ERROR;
+        };
+
+        let metadata = match env.request_with_connection(
+            &dbc,
+            |connection_id| {
+                request::Body::DescribeParam(DescribeParamRequest {
+                    connection_id,
+                    statement_id: WireStmtId::from(stmt_id).get(),
+                    parameter_number: u32::from(parameter_number),
+                })
+            },
+            dbc.attributes().connection_timeout(),
+        ) {
+            Ok(response::Body::DescribeParam(reply)) if reply.success => match reply.parameter {
+                Some(parameter) => match parameter_metadata(parameter) {
+                    Some(metadata) => metadata,
+                    None => {
+                        stmt.diags().set(
+                            SqlState::GeneralError,
+                            0,
+                            "The sidecar returned malformed parameter metadata",
+                        );
+                        return SQL_ERROR;
+                    }
+                },
+                None => {
+                    stmt.diags().set(
+                        SqlState::GeneralError,
+                        0,
+                        "The sidecar returned no parameter metadata",
+                    );
+                    return SQL_ERROR;
+                }
+            },
+            Ok(response::Body::DescribeParam(reply)) => {
+                let state = if reply.sql_state.is_empty() {
+                    "HY000"
+                } else {
+                    reply.sql_state.as_str()
+                };
+                let message = if reply.error_message.is_empty() {
+                    "The sidecar rejected SQLDescribeParam"
+                } else {
+                    reply.error_message.as_str()
+                };
+                stmt.diags().set_reply(
+                    &reply.diagnostics,
+                    crate::odbc::diag::DiagRecord::new(state, 0, message),
+                    SQL_ERROR,
+                );
+                return SQL_ERROR;
+            }
+            Ok(_) => {
+                stmt.diags()
+                    .unexpected_reply(SqlState::GeneralError, "describe_param");
+                return SQL_ERROR;
+            }
+            Err(error) => {
+                return finish(
+                    stmt.diags(),
+                    &env,
+                    Err(request_failure(
+                        error,
+                        SqlState::ConnectionTimeoutExpired,
+                        SqlState::CommunicationLinkFailure,
+                        "",
+                    )),
+                );
+            }
+        };
+
+        if !data_type_ptr.is_null() {
+            // The ODBC 2.x environment reports the 2.x datetime concise codes.
+            // SAFETY: checked non-null above.
+            unsafe { *data_type_ptr = env.sql_type_for_app(metadata.data_type) };
+        }
+        if !parameter_size_ptr.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe {
+                *parameter_size_ptr =
+                    SQLULEN::try_from(metadata.column_size).unwrap_or(SQLULEN::MAX);
+            }
+        }
+        if !decimal_digits_ptr.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe {
+                *decimal_digits_ptr =
+                    SQLSMALLINT::try_from(metadata.decimal_digits).unwrap_or(SQLSMALLINT::MAX);
+            }
+        }
+        if !nullable_ptr.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe { *nullable_ptr = metadata.nullable };
+        }
+        SQL_SUCCESS
+    })
+}
+
+/// Bind a result column to an application data buffer, or unbind it.
+///
+/// This is host-local: the binding is ARD state that `SQLFetch` applies to the
+/// next row, and no request is sent to the sidecar. A null `TargetValuePtr`
+/// unbinds the column (and succeeds even when it was not bound); otherwise
+/// column 0 and a column past an executed result are `SQL_ERROR`/`07009`, an
+/// unknown C target is `SQL_ERROR`/`HY003`, and a negative `BufferLength` is
+/// `SQL_ERROR`/`HY090`. A real bind at a column above `SQLSMALLINT::MAX` is
+/// also `SQL_ERROR`/`07009` before any record growth, even before an execute
+/// when the result-column check cannot run; a null-target unbind at any column
+/// number is unaffected and succeeds. Known-but-deferred C targets bind
+/// successfully; their conversions remain deferred to the fetch. Before an
+/// execute the column count is unknown, so the binding is stored and the
+/// column check deferred.
+#[cfg_attr(feature = "driver-exports", unsafe(no_mangle))]
+pub unsafe extern "system" fn SQLBindCol(
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    target_type: SQLSMALLINT,
+    target_value: SQLPOINTER,
+    buffer_length: SQLLEN,
+    length_or_indicator: *mut SQLLEN,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        stmt.diags().clear();
+
+        // The reference ignores TargetType and BufferLength when the target
+        // pointer is null: the call unbinds the column. Column 0 releases the
+        // bookmark binding. An unbind grows no record, so the column-number
+        // cap below does not apply to it.
+        let ard = stmt.effective_ard();
+        if target_value.is_null() {
+            if column_number == 0 {
+                ard.unbind_bookmark();
+            } else {
+                ard.unbind_column(column_number);
+            }
+            return SQL_SUCCESS;
+        }
+
+        // Column 0 is the bookmark. For a real bind, the ARD `SQL_DESC_COUNT`
+        // header is a `SQLSMALLINT`, so a bindable column number above
+        // `SQLSMALLINT::MAX` is an invalid descriptor index. The cap is
+        // independent of the result set, so it applies before an execute, and
+        // it runs before any record growth so one high bind cannot size the
+        // list.
+        if column_number > SQLSMALLINT::MAX as SQLUSMALLINT {
+            stmt.diags().set(
+                SqlState::InvalidDescriptorIndex,
+                0,
+                "Invalid descriptor index",
+            );
+            return SQL_ERROR;
+        }
+
+        // Column 0 is the bookmark column. It is valid only with bookmarks
+        // enabled and takes the C target its mode names (ADR 0010 decision 12).
+        if column_number == 0 {
+            if CType::try_from(target_type).is_err() {
+                stmt.diags().set(
+                    SqlState::InvalidApplicationBufferType,
+                    0,
+                    format!("Invalid application buffer type: C type {target_type}"),
+                );
+                return SQL_ERROR;
+            }
+            if buffer_length < 0 {
+                stmt.diags().invalid_length();
+                return SQL_ERROR;
+            }
+            match stmt.attributes().bookmark_mode() {
+                result_set::BookmarkMode::Off => {
+                    stmt.diags().set(
+                        SqlState::InvalidDescriptorIndex,
+                        0,
+                        "Invalid descriptor index",
+                    );
+                    return SQL_ERROR;
+                }
+                result_set::BookmarkMode::Variable => {
+                    if target_type != SQL_C_VARBOOKMARK {
+                        stmt.diags().set(
+                            SqlState::RestrictedDataTypeAttribute,
+                            0,
+                            "Restricted data type attribute violation: a variable bookmark requires SQL_C_VARBOOKMARK",
+                        );
+                        return SQL_ERROR;
+                    }
+                    if buffer_length != 8 {
+                        stmt.diags()
+                            .invalid_length_detail("a variable bookmark buffer must be 8 bytes");
+                        return SQL_ERROR;
+                    }
+                }
+                result_set::BookmarkMode::Fixed => {
+                    if target_type != SQL_C_BOOKMARK {
+                        stmt.diags().set(
+                            SqlState::RestrictedDataTypeAttribute,
+                            0,
+                            "Restricted data type attribute violation: a fixed bookmark requires SQL_C_BOOKMARK",
+                        );
+                        return SQL_ERROR;
+                    }
+                }
+            }
+            ard.bind_bookmark(ColumnBinding {
+                target_type,
+                target_value: target_value as usize,
+                buffer_length,
+                indicator: length_or_indicator as usize,
+                octet_length: 0,
+            });
+            return SQL_SUCCESS;
+        }
+        if let Some(count) = stmt.num_result_cols()
+            && usize::from(column_number) > usize::try_from(count).unwrap_or(0)
+        {
+            stmt.diags().set(
+                SqlState::InvalidDescriptorIndex,
+                0,
+                "Invalid descriptor index",
+            );
+            return SQL_ERROR;
+        }
+
+        if CType::try_from(target_type).is_err() {
+            stmt.diags().set(
+                SqlState::InvalidApplicationBufferType,
+                0,
+                format!("Invalid application buffer type: C type {target_type}"),
+            );
+            return SQL_ERROR;
+        }
+        if buffer_length < 0 {
+            stmt.diags().invalid_length();
+            return SQL_ERROR;
+        }
+
+        // A failed bind leaves the earlier binding and SQL_DESC_COUNT alone;
+        // only a validated bind replaces the column's entry.
+        if let Err(error) = ard.bind_column(
+            column_number,
+            ColumnBinding {
+                target_type,
+                target_value: target_value as usize,
+                buffer_length,
+                indicator: length_or_indicator as usize,
+                octet_length: length_or_indicator as usize,
+            },
+        ) {
+            set_descriptor_set_error(stmt.diags(), error);
+            return SQL_ERROR;
+        }
+        SQL_SUCCESS
+    })
+}
