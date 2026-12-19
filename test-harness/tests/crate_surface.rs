@@ -2164,10 +2164,24 @@ fn repo_hygiene_docs_and_gitattributes() {
                 let normalized = line.split_whitespace().collect::<Vec<_>>().join(" ");
                 patterns.push(normalized);
             }
-            if patterns != vec!["*.ps1 text eol=lf".to_string()] {
-                failures.push(format!(
-                    ".gitattributes must contain only `*.ps1 text eol=lf` (comments allowed), found: {patterns:?}"
-                ));
+            let required = [
+                "* text=auto eol=lf",
+                "*.ps1 text eol=lf",
+                "fuzz/corpus/protobuf/* binary",
+                "*.png binary",
+            ];
+            for rule in required {
+                if !patterns.iter().any(|pattern| pattern == rule) {
+                    failures.push(format!(
+                        ".gitattributes must contain `{rule}` (comments allowed), found: {patterns:?}"
+                    ));
+                }
+            }
+            if patterns.iter().any(|pattern| {
+                pattern.starts_with("fuzz/corpus/config/") && pattern.ends_with(" binary")
+            }) {
+                failures
+                    .push(".gitattributes must not mark `fuzz/corpus/config/*` binary".to_string());
             }
         }
         Err(error) => failures.push(error),
