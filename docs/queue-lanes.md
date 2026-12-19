@@ -341,6 +341,8 @@ write only that lane's sentinel; they do not start a run.
 .\scripts\queue-runner.ps1 -SelfTestTooling
 .\scripts\queue-runner.ps1 -SelfTestGracefulStop
 .\scripts\queue-runner.ps1 -SelfTestTriage
+.\scripts\queue-runner.ps1 -SelfTestProcessReap
+.\scripts\queue-runner.ps1 -SelfTestFixtureFreeze
 ```
 
 ### Queue control
@@ -384,6 +386,15 @@ for `-SetLane`.
 # Deterministic self-tests (no live queue, network, gh, or claude).
 .\scripts\queue-control.ps1 -SelfTest
 ```
+
+`-Checkpoint <id> -Event <slug> -Detail <text>` takes the queue lock and
+appends a progress event. Two events also capture git state from `-RepoRoot`
+(default: the worktree containing the script): `fixture-committed` /
+`fixture_committed` records `commit` (HEAD), and `reviewer-start` records `tip`
+(HEAD) and `status` (`git status --porcelain`, normalized to `\n` line
+endings). Run the checkpoint from the task worktree so the captured HEAD is the
+task branch tip, not the primary checkout's HEAD. The runner's fixture-freeze
+and reviewer-tree guards read these fields.
 
 `-Remove <id>` takes the queue lock, refuses a `claimed` task with an error
 and writes nothing, otherwise drops the record and saves through the same
@@ -572,6 +583,26 @@ once.
 
 The proposer never touches the live queue, so it can run while lanes are
 active. Apply the proposal with queue-control, which takes the lock.
+
+### Script self-tests
+
+The CI job `scripts_selftest` (name `Script self-tests`, `windows-latest`,
+PowerShell 7) runs when the `changes` job reports `scripts=true`: a pull
+request or push that touches `scripts/*`, and the weekly schedule. It discovers
+every `-SelfTest*` switch declared in `scripts/queue-runner.ps1`'s param block
+and requires `-SelfTestFixtureFreeze` among them, then runs
+`scripts/test.ps1 -SelfTestJobTimeout`, `scripts/queue-proposer.ps1 -SelfTest`,
+`scripts/queue-control.ps1 -SelfTest`, `scripts/check-fixture-freeze.ps1
+-SelfTest`, and `scripts/pr-state.ps1 -SelfTest`. It installs PSScriptAnalyzer
+when absent and runs `Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity
+Error,Warning -Settings scripts/PSScriptAnalyzerSettings.psd1`; the settings
+file sets `Severity = @('Error','Warning')` and lists each excluded rule with
+a reason comment. The job must return no analyzer findings.
+
+`scripts_selftest` becomes a required check only after its first green run;
+the operator adds it to branch protection. The local gate does not run these
+self-tests; run the commands in `docs/ai-assisted-development.md` §10.2 or the
+job's list directly.
 
 ## CI check wait
 
@@ -802,6 +833,76 @@ The runner applies the verdict:
 
 The follow-up child cannot edit files, push, create/merge/comment on the PR,
 rewrite the branch, or mutate the queue. The runner still performs the merge.
+
+### PR state helper
+
+`scripts/pr-state.ps1` is the read-only helper for the PR watcher. Parameters:
+`-PrNumber <n>` (required, positive), `-BudgetSeconds <n>` (default `300`),
+`-IntervalSeconds <n>` (default `15`), `-GhPath <path>` (default `gh`), and
+`-SelfTest`. It runs `gh pr checks <n> --watch --interval <interval>` under the
+budget, then `gh pr view <n> --json
+state,mergeable,mergeStateStatus,statusCheckRollup,url`, and prints one compact
+JSON object:
+
+```json
+{"state":"green|pending|failed|conflict|closed|merged","mergeable":"MERGEABLE|CONFLICTING|UNKNOWN","failing":["check name"],"pending":["check name"],"url":"<url>"}
+```
+
+State precedence is `merged > closed > conflict > failed > pending > green`.
+`failing` and `pending` are sorted unique check names. Exit codes: `0` for a
+terminal state (`green`, `failed`, `conflict`, `closed`, `merged`), `3` when
+the budget expires while checks are still pending, `1` when `gh` fails or its
+output cannot be parsed, and `2` for invalid arguments. The architect runs it
+read-only and passes the JSON to `task-pr-watcher`; the watcher has no shell
+when the operator applies `docs/agent-changes/reviewer-readonly-hooks.md`.
+
+## Fixture freeze and reviewer tree check
+
+`scripts/check-fixture-freeze.ps1` guards the frozen fixture surface
+(`test-data/expected/`, `docs/test-specs/`, and
+`tools/sqlserver-baseline/Scenarios/`). It has two modes and `-SelfTest`:
+
+- `-FixtureCommit <sha>` checks the commits after the fixture commit up to
+  `HEAD`. There is no merge-base fallback: an empty, missing, unresolvable, or
+  non-ancestor SHA fails closed. A changed frozen path is a violation unless
+  every offending commit carries a `Fixture-Revision:` trailer line matching
+  `^Fixture-Revision:[ \t]*\S`; a trailer on a different commit does not exempt
+  the path. Violations print
+  `fixture freeze: <path> changed after fixture commit <short-sha> without a Fixture-Revision trailer`
+  (short SHA is the first 12 characters), sorted ordinal, and exit 1. A clean
+  run prints `fixture freeze passed (<n> files checked)` and exits 0.
+- `-PrBase <ref>` is the CI rule. A changed `test-data/expected/*.json`
+  requires either a scenario change under `tools/sqlserver-baseline/Scenarios/`
+  or an added or removed `# query:` line in the diff of
+  `test-data/expected/*.csv`; a `# name:` change alone does not satisfy it. An
+  unresolvable base fails closed.
+- `-SelfTest` runs the deterministic cases in temp repositories.
+
+`queue-control.ps1 -Checkpoint` records `commit` at `fixture-committed` /
+`fixture_committed` and `tip` and `status` at `reviewer-start` (see the
+checkpoint fields above). The runner reads them in two guards:
+
+- `Test-FixtureFreezeForTask` runs `check-fixture-freeze.ps1 -FixtureCommit`
+  with the recorded commit. A missing recorded commit fails with
+  `no recorded fixture commit (fixture-committed event has no commit)`.
+- `Test-ReviewerTreeUnchanged` compares the recorded `tip` and `status` with
+  the current HEAD and `git status --porcelain`. No `reviewer-start` event is
+  skipped; missing fields fail with
+  `reviewer-start has no recorded tip/status`; a tip change reports
+  `tip <recorded> -> <current>`; a status change reports
+  `working tree changed during review`. The reviewer must use `$env:TEMP` for
+  scratch files or clean them up, because untracked files count.
+
+Both guards run before the runner accepts `reviewed` or `pr_open` in the
+post-architect path and the resumed delivery-stage path, and inside
+`Invoke-Delivery` before any push, PR, or merge. On failure the runner blocks
+the task with `last_error = 'fixture freeze: <Reason>'` or
+`last_error = 'reviewer tree changed during review: <Reason>'` and appends a
+`fixture-freeze-blocked` or `reviewer-tree-violation` progress event. A rebase
+or amend after the recorded fixture commit makes the recorded SHA no longer an
+ancestor; the architect must re-checkpoint `fixture-committed` after a
+rebase/amend. Existing in-flight tasks without the recorded fields fail closed
+and block until the operator re-checkpoints or unblocks them.
 
 ## ADR grill
 

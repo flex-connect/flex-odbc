@@ -50,6 +50,7 @@ repeated earlier in the proposal; `update` and `remove` refuse an unknown id;
 [CmdletBinding()]
 param(
     [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) '.local\queue\tasks.json'),
+    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
     [int]$QueueNumber = 0,
     [string]$AddTask,
     [string]$ApplyProposal,
@@ -78,6 +79,7 @@ $ErrorActionPreference = 'Stop'
 # Dot-sourcing the runner rebinds same-named variables from its own param
 # block, so keep our own bound values first and restore them afterwards.
 $controlQueuePath = $QueuePath
+$controlRepoRoot = $RepoRoot
 $controlQueueNumber = $QueueNumber
 $controlQueueNumberSet = $PSBoundParameters.ContainsKey('QueueNumber')
 $controlAddTask = $AddTask
@@ -102,6 +104,7 @@ $controlSelfTest = [bool]$SelfTest
 . (Join-Path $PSScriptRoot 'queue-runner.ps1')
 
 $QueuePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($controlQueuePath)
+$RepoRoot = $controlRepoRoot
 $QueueNumber = $controlQueueNumber
 $script:QueueNumberSet = $controlQueueNumberSet
 $AddTask = $controlAddTask
@@ -120,7 +123,7 @@ $Detail = $controlDetail
 $Stage = $controlStage
 $Notes = $controlNotes
 $SelfTest = $controlSelfTest
-$script:RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
+$script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 
 $script:ProposalUpdateFields = @(
     'title', 'goal', 'phase', 'reference_url', 'spec', 'branch',
@@ -689,6 +692,61 @@ function Invoke-QueueControlSelfTests {
         Write-Host 'PASS checkpoint'
         Write-Host 'PASS checkpoint-omitted-notes'
 
+        # --- checkpoint-fixture-commit --------------------------------------
+        $gitRepo = Join-Path $testDir 'gitrepo'
+        New-Item -ItemType Directory -Path $gitRepo -Force | Out-Null
+        & git -C $gitRepo init -q -b main 2>$null
+        & git -C $gitRepo config user.name 'selftest'
+        & git -C $gitRepo config user.email 'selftest@example.invalid'
+        & git -C $gitRepo config core.autocrlf false
+        Set-Content -LiteralPath (Join-Path $gitRepo 'base.txt') -Value 'base' -Encoding utf8
+        & git -C $gitRepo add -- base.txt
+        & git -C $gitRepo commit -q -m 'base'
+        $head = ((& git -C $gitRepo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $cpQueue = Join-Path $testDir 'checkpoint-git.json'
+        Write-QcJson $cpQueue ([pscustomobject]@{
+                version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
+                    [pscustomobject]@{ id = 'cp'; title = 'cp'; status = 'claimed'; stage = 'fixture'; attempts = 1; queue = 1; notes = '' }
+                )
+            })
+        & $scriptPath -Checkpoint 'cp' -Event 'fixture-committed' -Detail 'fixture' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
+        $task = Get-QcTask (Read-QcQueue $cpQueue) 'cp'
+        Assert-QcEqual $task.progress[-1].commit $head 'checkpoint-fixture-commit' 'fixture-committed records commit = HEAD'
+        & $scriptPath -Checkpoint 'cp' -Event 'fixture_committed' -Detail 'fixture' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
+        $task = Get-QcTask (Read-QcQueue $cpQueue) 'cp'
+        Assert-QcEqual $task.progress[-1].commit $head 'checkpoint-fixture-commit' 'fixture_committed records commit = HEAD'
+        Write-Host 'PASS checkpoint-fixture-commit'
+
+        # --- checkpoint-reviewer-start --------------------------------------
+        & $scriptPath -Checkpoint 'cp' -Event 'reviewer-start' -Detail 'review' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
+        $task = Get-QcTask (Read-QcQueue $cpQueue) 'cp'
+        Assert-QcEqual $task.progress[-1].tip $head 'checkpoint-reviewer-start' 'reviewer-start records tip = HEAD'
+        Assert-QcEqual $task.progress[-1].status '' 'checkpoint-reviewer-start' 'reviewer-start records an empty status when clean'
+        Set-Content -LiteralPath (Join-Path $gitRepo 'dirty.txt') -Value 'dirty' -Encoding utf8
+        & $scriptPath -Checkpoint 'cp' -Event 'reviewer-start' -Detail 'review' -QueuePath $cpQueue -RepoRoot $gitRepo | Out-Null
+        $task = Get-QcTask (Read-QcQueue $cpQueue) 'cp'
+        Assert-QcTrue ([string]$task.progress[-1].status -match '\?\? dirty\.txt') 'checkpoint-reviewer-start' 'reviewer-start records a dirty status'
+        Remove-Item -LiteralPath (Join-Path $gitRepo 'dirty.txt') -Force
+        Write-Host 'PASS checkpoint-reviewer-start'
+
+        # --- checkpoint-non-git ---------------------------------------------
+        $nonGit = Join-Path $testDir 'nongit'
+        New-Item -ItemType Directory -Path $nonGit -Force | Out-Null
+        $nonGitQueue = Join-Path $testDir 'checkpoint-nongit.json'
+        Write-QcJson $nonGitQueue ([pscustomobject]@{
+                version = 1; updated_at = '2026-12-12T00:00:00Z'; tasks = @(
+                    [pscustomobject]@{ id = 'cp'; title = 'cp'; status = 'claimed'; stage = 'fixture'; attempts = 1; queue = 1; notes = '' }
+                )
+            })
+        $bytes = Get-QcBytes $nonGitQueue
+        $threw = $false
+        try {
+            & $scriptPath -Checkpoint 'cp' -Event 'fixture-committed' -Detail 'fixture' -QueuePath $nonGitQueue -RepoRoot $nonGit | Out-Null
+        } catch { $threw = $true }
+        Assert-QcTrue $threw 'checkpoint-non-git' 'a checkpoint in a non-git directory throws'
+        Assert-QcTrue (Test-QcBytesEqual (Get-QcBytes $nonGitQueue) $bytes) 'checkpoint-non-git' 'a failed checkpoint writes nothing'
+        Write-Host 'PASS checkpoint-non-git'
+
         # --- block ----------------------------------------------------------
         & $scriptPath -Block 'op' -Reason 'waiting on a decision' -QueuePath $opQueue | Out-Null
         $queue = Read-QcQueue $opQueue
@@ -745,6 +803,23 @@ function Invoke-QueueControlSelfTests {
         if (Test-Path -LiteralPath $testDir) { Remove-Item -Recurse -Force $testDir }
     }
     Write-Host 'all queue-control self-tests passed'
+}
+
+function Get-CheckpointExtra([string]$EventName) {
+    if ([string]::IsNullOrWhiteSpace($EventName)) { return $null }
+    $isFixture = $EventName -in @('fixture-committed', 'fixture_committed')
+    $isReviewer = $EventName -eq 'reviewer-start'
+    if (-not $isFixture -and -not $isReviewer) { return $null }
+    $headOutput = @(& git -C $script:RepoRoot rev-parse HEAD 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw "checkpoint: git rev-parse HEAD failed in $script:RepoRoot" }
+    $tip = @($headOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
+    if ([string]::IsNullOrWhiteSpace($tip)) { throw "checkpoint: git rev-parse HEAD returned no commit in $script:RepoRoot" }
+    if ($isFixture) { return @{ commit = $tip } }
+    $statusOutput = @(& git -C $script:RepoRoot status --porcelain 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw "checkpoint: git status --porcelain failed in $script:RepoRoot" }
+    $statusText = (@($statusOutput | ForEach-Object { [string]$_ }) -join "`n")
+    $statusText = ($statusText -replace "`r`n", "`n").TrimEnd("`n")
+    return @{ tip = $tip; status = $statusText }
 }
 
 function Invoke-QueueControl {
@@ -892,13 +967,14 @@ function Invoke-QueueControl {
 
     if ($Checkpoint) {
         $now = Get-UtcNow
+        $extra = Get-CheckpointExtra $Event
         $lock = Enter-QueueLock
         try {
             $queue = Read-Queue
             $task = Find-Task $queue $Checkpoint
             if (-not $task) { throw "No task with id '$Checkpoint'." }
             Set-TaskCheckpoint -Task $task -Now $now -Event $Event -Detail $Detail -Stage $Stage `
-                -Notes $Notes -SetNotes ($null -ne $Notes)
+                -Notes $Notes -SetNotes ($null -ne $Notes) -Extra $extra
             Save-Queue $queue
         } finally {
             $lock.Dispose()
