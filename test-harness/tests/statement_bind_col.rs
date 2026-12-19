@@ -1531,17 +1531,21 @@ fn bind_col_indicator_only_descriptor_and_unbind() {
         SQL_SUCCESS
     );
     assert_eq!(descriptor_count(ard), 1);
+    // Record 2 is now past SQL_DESC_COUNT, so SQLGetDescField returns
+    // SQL_NO_DATA (reference: RecNumber greater than the current number of
+    // descriptor records). The cleared-pointer read within the count is
+    // covered by bind_col_unbind_releases_a_descriptor_record_binding.
     assert_eq!(
         get_desc_field_pointer(ard, 2, SQL_DESC_DATA_PTR as SQLSMALLINT),
-        (SQL_SUCCESS, false)
+        (SQL_NO_DATA, false)
     );
     assert_eq!(
         get_desc_field_pointer(ard, 2, SQL_DESC_INDICATOR_PTR as SQLSMALLINT),
-        (SQL_SUCCESS, false)
+        (SQL_NO_DATA, false)
     );
     assert_eq!(
         get_desc_field_pointer(ard, 2, SQL_DESC_OCTET_LENGTH_PTR as SQLSMALLINT),
-        (SQL_SUCCESS, false)
+        (SQL_NO_DATA, false)
     );
 
     // An indicator-only bind at a column above the count grows SQL_DESC_COUNT
@@ -1575,7 +1579,8 @@ fn bind_col_indicator_only_descriptor_and_unbind() {
     );
     assert_eq!(descriptor_count(ard), 1);
 
-    // Full unbind of column 1 drops the count to 0 and clears its pointers.
+    // Full unbind of column 1 drops the count to 0; record 1 is now past
+    // SQL_DESC_COUNT, so SQLGetDescField returns SQL_NO_DATA.
     assert_eq!(
         bind(
             stmt,
@@ -1590,15 +1595,15 @@ fn bind_col_indicator_only_descriptor_and_unbind() {
     assert_eq!(descriptor_count(ard), 0);
     assert_eq!(
         get_desc_field_pointer(ard, 1, SQL_DESC_DATA_PTR as SQLSMALLINT),
-        (SQL_SUCCESS, false)
+        (SQL_NO_DATA, false)
     );
     assert_eq!(
         get_desc_field_pointer(ard, 1, SQL_DESC_INDICATOR_PTR as SQLSMALLINT),
-        (SQL_SUCCESS, false)
+        (SQL_NO_DATA, false)
     );
     assert_eq!(
         get_desc_field_pointer(ard, 1, SQL_DESC_OCTET_LENGTH_PTR as SQLSMALLINT),
-        (SQL_SUCCESS, false)
+        (SQL_NO_DATA, false)
     );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
@@ -1746,17 +1751,19 @@ fn bind_col_indicator_only_validation_and_unbind() {
         get_desc_field_numeric(ard, 0, SQL_DESC_COUNT as SQLSMALLINT),
         (SQL_SUCCESS, 0)
     );
+    // SQL_UNBIND resets SQL_DESC_COUNT to 0, so record 1 is past the count and
+    // SQLGetDescField returns SQL_NO_DATA.
     assert_eq!(
         get_desc_field_pointer(ard, 1, SQL_DESC_DATA_PTR as SQLSMALLINT),
-        (SQL_SUCCESS, false)
+        (SQL_NO_DATA, false)
     );
     assert_eq!(
         get_desc_field_pointer(ard, 1, SQL_DESC_INDICATOR_PTR as SQLSMALLINT),
-        (SQL_SUCCESS, false)
+        (SQL_NO_DATA, false)
     );
     assert_eq!(
         get_desc_field_pointer(ard, 1, SQL_DESC_OCTET_LENGTH_PTR as SQLSMALLINT),
-        (SQL_SUCCESS, false)
+        (SQL_NO_DATA, false)
     );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");

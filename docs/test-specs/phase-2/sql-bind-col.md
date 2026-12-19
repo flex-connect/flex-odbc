@@ -29,6 +29,7 @@ host-local ARD state with no new scenario, baseline, or mock change.
 - https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-timestamp?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdescfield-function?view=sql-server-ver17
 
 ## Reference digest
 
@@ -504,6 +505,18 @@ because no data is written.
   clears the column's binding (data and indicator). Column 0 with a null
   `TargetValuePtr` releases the bookmark binding regardless of
   `StrLen_or_IndPtr`.
+- **Descriptor reads after a full unbind.** A full unbind of the highest bound
+  column trims the record and drops `SQL_DESC_COUNT` to the highest remaining
+  bound column (0 when none remain). Per the SQLGetDescField reference,
+  `SQLGetDescField` on a record past `SQL_DESC_COUNT` returns `SQL_NO_DATA`
+  (the golden scenario `get_desc_field_explicit_descriptor_empty` pins this).
+  The cleared-pointer read within the count is covered by the existing
+  `bind_col_unbind_releases_a_descriptor_record_binding` test, which binds a
+  later column so the unbound record is not trailing. The host-local tests
+  `bind_col_indicator_only_descriptor_and_unbind` and
+  `bind_col_indicator_only_validation_and_unbind` assert `SQL_NO_DATA` for the
+  trimmed record and keep the `SQL_DESC_COUNT` assertions; the cleared binding
+  is also proved by the next fetch leaving the indicator untouched.
 
 ## SQLGetData on a bound column
 
@@ -771,7 +784,11 @@ host-local ARD state), so no mock reply is needed for the new steps.
   reference. A full unbind of the highest bound column drops it to the highest
   remaining bound column, including indicator-only columns; a full unbind below
   the count leaves it unchanged; a full unbind of an unbound column is
-  `SQL_SUCCESS` and changes nothing.
+  `SQL_SUCCESS` and changes nothing. A full unbind of the highest bound column
+  trims the record, so `SQLGetDescField` on that record (now past
+  `SQL_DESC_COUNT`) returns `SQL_NO_DATA` per the SQLGetDescField reference;
+  the cleared-pointer read within the count is covered by
+  `bind_col_unbind_releases_a_descriptor_record_binding`.
 - **`bind_col_unbind_null_target` is an indicator-only capture.** Its two
   null-target calls carry a non-null indicator, so under the reference they are
   indicator-only bindings, not unbinds. The fetch step matches only `return`,
