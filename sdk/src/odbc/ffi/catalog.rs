@@ -400,7 +400,7 @@ pub(super) fn run_catalog<C: CatalogCall>(cx: StmtCtx, filters: C::Filters) -> S
                 HOST_PAGE_BYTES,
             )
         },
-        dbc.attributes().connection_timeout(),
+        stmt.attributes().query_timeout(),
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             install_catalog_reply(&stmt, &env, operation, C::NAME)
@@ -416,7 +416,7 @@ pub(super) fn run_catalog<C: CatalogCall>(cx: StmtCtx, filters: C::Filters) -> S
             &env,
             Err(request_failure(
                 error,
-                SqlState::ConnectionTimeoutExpired,
+                SqlState::TimeoutExpired,
                 SqlState::CommunicationLinkFailure,
                 "",
             )),

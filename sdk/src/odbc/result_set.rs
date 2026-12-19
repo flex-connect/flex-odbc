@@ -5,6 +5,8 @@
 //! are the transport shape, so the result set owns them directly and adds the
 //! cursor behavior on top.
 
+use std::collections::HashSet;
+
 use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
 
 use crate::odbc::SQLSMALLINT;
@@ -362,6 +364,11 @@ pub struct Cursor {
     position: RowsetPosition,
     /// The rowset size used by the previous fetch, for the NEXT rule.
     previous_rowset_size: usize,
+    /// Whether the current row is valid for `SQL_ATTR_ROW_NUMBER`: it was
+    /// fetched and has not been deleted.
+    current_valid: bool,
+    /// Absolute row numbers deleted through `SQLSetPos`.
+    deleted_rows: HashSet<usize>,
 }
 
 /// Outcome of advancing the cursor without a sidecar round-trip.
@@ -409,6 +416,8 @@ impl Cursor {
             current_number: 0,
             position: RowsetPosition::BeforeStart,
             previous_rowset_size: 0,
+            current_valid: false,
+            deleted_rows: HashSet::new(),
         }
     }
 
@@ -439,7 +448,27 @@ impl Cursor {
     pub fn install_rowset_current(&mut self, row: Row, number: usize) {
         self.current = Some(row);
         self.current_number = number;
+        self.current_valid = !self.deleted_rows.contains(&number);
         self.reset_read_position();
+    }
+
+    /// Whether the current row is valid for `SQL_ATTR_ROW_NUMBER`: it was
+    /// fetched and has not been deleted.
+    pub fn current_is_valid(&self) -> bool {
+        self.current.is_some() && self.current_valid
+    }
+
+    /// Mark the current row invalid (it could not be fetched).
+    pub fn mark_current_invalid(&mut self) {
+        self.current_valid = false;
+    }
+
+    /// Record that the absolute row was deleted through `SQLSetPos`.
+    pub fn mark_row_deleted(&mut self, absolute: usize) {
+        self.deleted_rows.insert(absolute);
+        if self.current_number == absolute {
+            self.current_valid = false;
+        }
     }
 
     /// The cursor's positioned rowset (ADR 0010 decision 4).
@@ -466,6 +495,7 @@ impl Cursor {
     /// Clear the positioned row (before start or after end).
     pub fn clear_current(&mut self) {
         self.current = None;
+        self.current_valid = false;
     }
 
     /// Take the row at `absolute_number` from the installed page.
@@ -485,6 +515,7 @@ impl Cursor {
         self.next_row = index + 1;
         self.current = Some(row.clone());
         self.current_number = absolute_number;
+        self.current_valid = !self.deleted_rows.contains(&absolute_number);
         self.reset_read_position();
         Some(row)
     }
@@ -496,6 +527,7 @@ impl Cursor {
     fn finish(&mut self) {
         self.exhausted = true;
         self.current = None;
+        self.current_valid = false;
         self.page.rows.clear();
         self.page.rows.shrink_to_fit();
         self.read_state = None;
@@ -518,6 +550,7 @@ impl Cursor {
             self.delivered += 1;
             self.current = Some(row);
             self.current_number = self.delivered;
+            self.current_valid = !self.deleted_rows.contains(&self.current_number);
             self.reset_read_position();
             return CursorStep::Row;
         }
@@ -572,6 +605,7 @@ impl Cursor {
         if !has_rows {
             self.exhausted = true;
             self.current = None;
+            self.current_valid = false;
         }
         has_rows
     }
@@ -598,6 +632,7 @@ impl Cursor {
             // and later fetches answer `SQL_NO_DATA` without another request.
             self.exhausted = true;
             self.current = None;
+            self.current_valid = false;
         }
         has_rows
     }

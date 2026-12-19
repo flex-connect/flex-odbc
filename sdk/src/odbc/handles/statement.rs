@@ -1,7 +1,7 @@
 //! Statement handle.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
@@ -363,6 +363,25 @@ impl DataAtExecutionState {
             .zip(self.assembled.iter().cloned())
             .collect()
     }
+
+    /// Whether the current parameter is the last one in the session.
+    pub fn is_last_parameter(&self) -> bool {
+        self.current + 1 >= self.parameters.len()
+    }
+
+    /// The assembled values including the current parameter's pending chunks.
+    pub fn pending_assembled_values(&self) -> BTreeMap<usize, Option<Vec<u8>>> {
+        let mut values = self.assembled_values();
+        if let Some(&number) = self.parameters.get(self.current) {
+            let value = if self.null {
+                None
+            } else {
+                Some(self.chunks.clone())
+            };
+            values.insert(number, value);
+        }
+        values
+    }
 }
 
 /// Where an executed statement's result came from.
@@ -398,6 +417,10 @@ impl RowCount {
 }
 
 /// The statement lifecycle state (ODBC Appendix B S1-S10).
+// The state lives behind the statement's mutex and is moved only on a state
+// transition; the executed result set is the dominant state, so boxing it
+// would add an indirection on every access for no benefit.
+#[allow(clippy::large_enum_variant)]
 enum StmtState {
     /// Allocated, not prepared or executed.
     Allocated,
@@ -476,6 +499,18 @@ pub enum ParamDataOutcome {
     Execute(DataAtExecutionState),
 }
 
+/// The `SQL_ATTR_ROW_NUMBER` report for the open cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowNumberState {
+    /// No cursor is open, or the cursor is before the first row or past the
+    /// end of the result set (`24000`).
+    NotPositioned,
+    /// The current row was deleted or could not be fetched (`HY109`).
+    Invalid,
+    /// The cursor is positioned on this 1-based row.
+    Positioned(usize),
+}
+
 pub struct Statement {
     connection: DbcId,
     /// The statement lifecycle state (ODBC Appendix B S1-S10).
@@ -513,6 +548,9 @@ pub struct Statement {
     /// fetch takes them out for its duration and returns them, so the lock is
     /// never held across I/O.
     fetch_scratch: Mutex<FetchScratch>,
+    /// The `SQL_DIAG_ROW_COUNT` header field: the last execute's row count,
+    /// reset to 0 at the start of every nondiagnostic statement call.
+    diag_row_count: AtomicIsize,
     diags: DiagSink,
 }
 
@@ -532,6 +570,7 @@ impl Statement {
             cursor_name: Mutex::new(None),
             generated_cursor_name: generated_cursor_name(handle.get()),
             fetch_scratch: Mutex::new(FetchScratch::default()),
+            diag_row_count: AtomicIsize::new(0),
             diags: DiagSink::new(),
         }
     }
@@ -569,6 +608,26 @@ impl Statement {
     /// The statement's diagnostic sink.
     pub fn diags(&self) -> &DiagSink {
         &self.diags
+    }
+
+    /// Reset the `SQL_DIAG_ROW_COUNT` header field to 0. Called at the start
+    /// of every nondiagnostic statement call.
+    pub fn reset_diag_row_count(&self) {
+        self.diag_row_count.store(0, Ordering::Relaxed);
+    }
+
+    /// Record the `SQL_DIAG_ROW_COUNT` header field after an execute.
+    fn set_diag_row_count(&self, value: SQLLEN) {
+        self.diag_row_count.store(value, Ordering::Relaxed);
+    }
+
+    /// The `SQL_DIAG_ROW_COUNT` header field: the last execute's row count
+    /// while the statement is in S4/S5 (Executed), `None` in S1/S2/S3/S8-S10.
+    pub fn diag_row_count(&self) -> Option<SQLLEN> {
+        match &*lock(&self.state) {
+            StmtState::Executed { .. } => Some(self.diag_row_count.load(Ordering::Relaxed)),
+            _ => None,
+        }
     }
 
     /// Whether a cursor is open on the statement.
@@ -811,11 +870,20 @@ impl Statement {
     }
 
     /// Enter the data-at-execution state returned by `SQL_NEED_DATA`.
+    ///
+    /// A `SQLExecDirect` session cancels back to S1 (Allocated), discarding any
+    /// prior prepared state; a `SQLExecute` session restores the prepared
+    /// state it wrapped.
     pub fn begin_data_at_execution(&self, state: DataAtExecutionState) {
         let mut current = lock(&self.state);
-        let prior = match std::mem::replace(&mut *current, StmtState::Allocated) {
-            StmtState::NeedData { prior, .. } => prior,
-            other => Box::new(other),
+        let prior = match &state.target {
+            DataAtExecutionTarget::Direct(_) => Box::new(StmtState::Allocated),
+            DataAtExecutionTarget::Prepared => {
+                match std::mem::replace(&mut *current, StmtState::Allocated) {
+                    StmtState::NeedData { prior, .. } => prior,
+                    other => Box::new(other),
+                }
+            }
         };
         *current = StmtState::NeedData { prior, dae: state };
     }
@@ -876,6 +944,7 @@ impl Statement {
     /// Record a successful execute and the row count it cached, with or
     /// without a result set.
     pub fn mark_executed(&self, row_count: SQLLEN) {
+        self.set_diag_row_count(row_count);
         let mut state = lock(&self.state);
         update_effective(&mut state, |current| match current {
             StmtState::Executed { origin, cursor, .. } => StmtState::Executed {
@@ -901,6 +970,7 @@ impl Statement {
     /// row-count-only result. A zero-row searched DML sets the state
     /// `SQLRowCount` reports as `SQL_NO_DATA`.
     pub fn mark_more_results_count(&self, row_count: SQLLEN) {
+        self.set_diag_row_count(row_count);
         let count = if row_count == 0 {
             RowCount::ZeroRowSearchedDml
         } else {
@@ -975,22 +1045,24 @@ impl Statement {
         )
     }
 
-    /// The 1-based number of the row the cursor is positioned on, or `None`
-    /// when no cursor is open or the cursor is before the first row or past the
-    /// end of the result set.
-    pub fn row_number(&self) -> Option<usize> {
+    /// The `SQL_ATTR_ROW_NUMBER` report for the open cursor.
+    pub fn row_number_state(&self) -> RowNumberState {
         let state = lock(&self.state);
         let StmtState::Executed {
             cursor: Some(result_set),
             ..
         } = state.effective()
         else {
-            return None;
+            return RowNumberState::NotPositioned;
         };
-        result_set
-            .cursor
-            .current_row()
-            .map(|_| result_set.cursor.row_number())
+        if result_set.cursor.current_row().is_none() {
+            return RowNumberState::NotPositioned;
+        }
+        if result_set.cursor.current_is_valid() {
+            RowNumberState::Positioned(result_set.cursor.row_number())
+        } else {
+            RowNumberState::Invalid
+        }
     }
 
     /// The row count cached by the last successful execute, or `None` when the
@@ -1148,6 +1220,7 @@ impl Statement {
                 let mut result_set = result_set;
                 result_set.bookmark_mode = self.attributes.bookmark_mode();
                 result_set.catalog = true;
+                self.set_diag_row_count(row_count);
                 let mut state = lock(&self.state);
                 update_effective(&mut state, |_| StmtState::Executed {
                     origin: ExecutedOrigin::Catalog,
@@ -1358,16 +1431,35 @@ impl Statement {
         }
     }
 
-    /// Make the absolute row the cursor's current row. `None` means no cursor
-    /// is open; `Some(false)` means the row is not buffered.
+    /// Make the absolute row the cursor's current row and update the
+    /// positioned rowset. `None` means no cursor is open; `Some(false)` means
+    /// the row is not buffered.
     pub fn position_cursor_row(&self, absolute: usize) -> Option<bool> {
         let mut state = lock(&self.state);
         match state.effective_mut() {
             StmtState::Executed {
                 cursor: Some(result_set),
                 ..
-            } => Some(result_set.cursor.take_positioned_row(absolute).is_some()),
+            } => {
+                let positioned = result_set.cursor.take_positioned_row(absolute).is_some();
+                if positioned {
+                    result_set.cursor.set_position(RowsetPosition::At(absolute));
+                }
+                Some(positioned)
+            }
             _ => None,
+        }
+    }
+
+    /// Record that the absolute row was deleted through `SQLSetPos`.
+    pub fn mark_cursor_row_deleted(&self, absolute: usize) {
+        let mut state = lock(&self.state);
+        if let StmtState::Executed {
+            cursor: Some(result_set),
+            ..
+        } = state.effective_mut()
+        {
+            result_set.cursor.mark_row_deleted(absolute);
         }
     }
 

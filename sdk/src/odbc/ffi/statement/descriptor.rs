@@ -1,5 +1,39 @@
 use super::*;
 
+/// The statement whose need-data state gates a descriptor call: the parent
+/// statement for an implicit descriptor, or a statement on the descriptor's
+/// connection that currently associates it as its ARD or APD.
+fn associated_statement(
+    desc: &crate::odbc::descriptor::Descriptor,
+) -> Option<std::sync::Arc<handles::Statement>> {
+    if let Some(stmt) = desc.parent().statement().and_then(handles::get_stmt) {
+        return Some(stmt);
+    }
+    let dbc = desc.parent().connection().and_then(handles::get_dbc)?;
+    let ids: Vec<usize> = {
+        let statements = handles::lock(dbc.statements());
+        statements.iter().copied().collect()
+    };
+    for id in ids {
+        let Some(stmt) = handles::get_stmt(handles::StmtId::from(id)) else {
+            continue;
+        };
+        if std::ptr::eq(std::sync::Arc::as_ptr(&stmt.effective_ard()), desc)
+            || std::ptr::eq(std::sync::Arc::as_ptr(&stmt.effective_apd()), desc)
+        {
+            return Some(stmt);
+        }
+    }
+    None
+}
+
+/// Return `SQL_ERROR`/`HY010` when the descriptor's associated statement is in
+/// need-data, posting on the statement's diagnostics.
+fn descriptor_need_data_gate(desc: &crate::odbc::descriptor::Descriptor) -> Option<SQLRETURN> {
+    let stmt = associated_statement(desc)?;
+    need_data_gate(&stmt)
+}
+
 // -------------------------------------------------------------------------
 // Descriptor field access
 // -------------------------------------------------------------------------
@@ -122,6 +156,9 @@ unsafe fn get_desc_field(request: DescFieldRequest) -> SQLRETURN {
         None => &desc.diags,
     };
     diags.clear();
+    if let Some(return_code) = descriptor_need_data_gate(&desc) {
+        return return_code;
+    }
 
     let field = request.field_identifier as SQLUSMALLINT;
     let record_number = i32::from(request.rec_number);
@@ -498,6 +535,9 @@ unsafe fn get_desc_rec<E: OdbcText>(
     let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
         return SQL_INVALID_HANDLE;
     };
+    if let Some(return_code) = descriptor_need_data_gate(&desc) {
+        return return_code;
+    }
     desc.diags.clear();
 
     let record_number = i32::from(rec_number);
@@ -705,6 +745,9 @@ fn set_desc_rec(
     let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
         return SQL_INVALID_HANDLE;
     };
+    if let Some(return_code) = descriptor_need_data_gate(&desc) {
+        return return_code;
+    }
     desc.diags.clear();
 
     let data_ptr = (!data_pointer.is_null()).then_some(data_pointer as usize);
@@ -829,6 +872,12 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
     let Some(target) = handles::get_desc(handles::DescId::from(target_id)) else {
         return SQL_INVALID_HANDLE;
     };
+    if let Some(return_code) = descriptor_need_data_gate(&source) {
+        return return_code;
+    }
+    if let Some(return_code) = descriptor_need_data_gate(&target) {
+        return return_code;
+    }
     target.diags.clear();
 
     // An IRD cannot be a copy target; the reference spells this out as HY016.
@@ -889,6 +938,9 @@ unsafe fn set_desc_field(
     let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
         return SQL_INVALID_HANDLE;
     };
+    if let Some(return_code) = descriptor_need_data_gate(&desc) {
+        return return_code;
+    }
     desc.diags.clear();
 
     let field = field_identifier as SQLUSMALLINT;

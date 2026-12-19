@@ -301,7 +301,10 @@ pub(super) unsafe fn set_pos(
     let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    stmt.diags().clear();
+    clear_statement_diags(&stmt);
+    if let Some(return_code) = need_data_gate(&stmt) {
+        return return_code;
+    }
 
     // 1. An open cursor at a positioned rowset.
     let Some((cursor_type, position)) = set_pos_cursor_shape(&stmt) else {
@@ -689,6 +692,9 @@ fn set_pos_reply(
             };
             // SAFETY: the status array is the application's contract.
             unsafe { write_row_status(stmt, row_number, status) };
+            if operation_code == SetPosOperation::Delete {
+                stmt.mark_cursor_row_deleted(absolute);
+            }
             result_code
         }
         Ok(response::Body::Operation(operation)) => {
@@ -900,7 +906,7 @@ unsafe fn fetch_forward_only(
     if !dbc.is_connected() {
         return SQL_INVALID_HANDLE;
     }
-    stmt.diags().clear();
+    clear_statement_diags(stmt);
 
     // Consume up to `rowset_size` rows, writing each row into the
     // application's bound buffers as it is consumed. Only the rowset's
@@ -1015,6 +1021,9 @@ unsafe fn fetch_forward_only(
         result_set
             .cursor
             .install_rowset_current(first, first_number);
+        if matches!(scratch.outcomes.first(), Some(RowOutcome::Error)) {
+            result_set.cursor.mark_current_invalid();
+        }
     }
 
     // SAFETY: the application supplied the rowset output buffers.
@@ -1081,6 +1090,7 @@ unsafe fn write_forward_rows(
                     }
                     BoundRow::FunctionError => {
                         result_set.cursor.install_rowset_current(row, number);
+                        result_set.cursor.mark_current_invalid();
                         return Err(SQL_ERROR);
                     }
                 }
@@ -1365,7 +1375,7 @@ unsafe fn fetch_rowset(
     let Ok(StmtCtx { stmt_id, stmt, dbc }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    stmt.diags().clear();
+    clear_statement_diags(&stmt);
     if let Some(return_code) = need_data_gate(&stmt) {
         return return_code;
     }
@@ -1510,22 +1520,28 @@ unsafe fn fetch_rowset(
         return SQL_ERROR;
     }
 
-    // From here on the cursor is positioned by this entrypoint; a later fetch
-    // through the other family is HY010 until the cursor closes.
-    stmt.set_fetch_mode(if contract.is_extended() {
-        FetchMode::Extended
-    } else {
-        FetchMode::Standard
-    });
-
     let plan = FetchPlan::new(&stmt, contract);
-    if cursor_type == CursorType::Static {
+    let return_code = if cursor_type == CursorType::Static {
         // SAFETY: the statement, connection, and environment are live.
         unsafe { fetch_static(&stmt, &dbc, stmt_id, orientation, &plan) }
     } else {
         // SAFETY: the statement, connection, and environment are live.
         unsafe { fetch_forward_only(&stmt, &dbc, stmt_id, &plan) }
+    };
+
+    // The fetch family is recorded only after the fetch succeeds; a failed
+    // fetch clears it so the other family is not poisoned.
+    let mode = if contract.is_extended() {
+        FetchMode::Extended
+    } else {
+        FetchMode::Standard
+    };
+    match return_code {
+        SQL_SUCCESS | SQL_SUCCESS_WITH_INFO | SQL_NO_DATA => stmt.set_fetch_mode(mode),
+        SQL_ERROR => stmt.set_fetch_mode(FetchMode::None),
+        _ => {}
     }
+    return_code
 }
 
 /// The scrollable (static snapshot) fetch path (ADR 0010 decisions 3-5).
@@ -1651,6 +1667,9 @@ unsafe fn fetch_static(
         result_set.cursor.set_position(RowsetPosition::At(start));
         result_set.cursor.set_previous_rowset_size(plan.rowset_size);
         result_set.cursor.install_rowset_current(first, start);
+        if matches!(state.scratch.outcomes.first(), Some(RowOutcome::Error)) {
+            result_set.cursor.mark_current_invalid();
+        }
     }
 
     // SAFETY: the application supplied the rowset output buffers.
@@ -1698,7 +1717,7 @@ unsafe fn fetch_static_host_local(
             state.start,
             state.scratch.outcomes.len(),
         ) {
-            RowsetStep::Row { row, index, .. } => {
+            RowsetStep::Row { row, number, index } => {
                 // `SQL_RD_OFF` consumes the row without touching the bound
                 // buffers (or the bind-offset cell).
                 let outcome = if state.plan.retrieve_data {
@@ -1724,7 +1743,11 @@ unsafe fn fetch_static_host_local(
                         }
                         state.scratch.outcomes.push(outcome);
                     }
-                    BoundRow::FunctionError => return Err(SQL_ERROR),
+                    BoundRow::FunctionError => {
+                        result_set.cursor.install_rowset_current(row, number);
+                        result_set.cursor.mark_current_invalid();
+                        return Err(SQL_ERROR);
+                    }
                 }
             }
             RowsetStep::NeedPage { .. } | RowsetStep::Done => break,
@@ -1809,7 +1832,7 @@ unsafe fn fetch_static_remote(
                 state.start,
                 state.scratch.outcomes.len(),
             ) {
-                RowsetStep::Row { row, index, .. } => {
+                RowsetStep::Row { row, number, index } => {
                     // `SQL_RD_OFF` consumes the row without touching the bound
                     // buffers (or the bind-offset cell).
                     let outcome = if state.plan.retrieve_data {
@@ -1836,7 +1859,11 @@ unsafe fn fetch_static_remote(
                             state.scratch.outcomes.push(outcome);
                             consumed += 1;
                         }
-                        BoundRow::FunctionError => return Err(SQL_ERROR),
+                        BoundRow::FunctionError => {
+                            result_set.cursor.install_rowset_current(row, number);
+                            result_set.cursor.mark_current_invalid();
+                            return Err(SQL_ERROR);
+                        }
                     }
                 }
                 RowsetStep::NeedPage { .. } | RowsetStep::Done => break,
@@ -1866,7 +1893,7 @@ pub unsafe extern "system" fn SQLGetData(
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
         if let Some(return_code) = need_data_gate(&stmt) {
             return return_code;
         }
@@ -1994,7 +2021,10 @@ pub unsafe extern "system" fn SQLNumResultCols(
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         let Some(count) = stmt.num_result_cols() else {
             stmt.diags().set(
@@ -2124,7 +2154,10 @@ unsafe fn describe_col(
     let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    stmt.diags().clear();
+    clear_statement_diags(&stmt);
+    if let Some(return_code) = need_data_gate(&stmt) {
+        return return_code;
+    }
 
     let Some(count) = stmt.num_result_cols() else {
         stmt.diags().set(
@@ -2338,7 +2371,10 @@ unsafe fn col_attribute<E: OdbcText>(
     let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    stmt.diags().clear();
+    clear_statement_diags(&stmt);
+    if let Some(return_code) = need_data_gate(&stmt) {
+        return return_code;
+    }
 
     let Some(count) = stmt.num_result_cols() else {
         stmt.diags().set(
@@ -2482,7 +2518,10 @@ pub unsafe extern "system" fn SQLRowCount(
         let Ok(StmtCtx { stmt, .. }) = StmtCtx::resolve(statement_handle) else {
             return SQL_INVALID_HANDLE;
         };
-        stmt.diags().clear();
+        clear_statement_diags(&stmt);
+        if let Some(return_code) = need_data_gate(&stmt) {
+            return return_code;
+        }
 
         let Some(row_count) = stmt.row_count() else {
             stmt.diags().set(

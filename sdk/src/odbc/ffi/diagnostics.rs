@@ -10,6 +10,7 @@ use super::strings::{write_bytes, write_wide_output_string, write_wide_output_st
 
 const SQL_DIAG_RETURNCODE: SQLSMALLINT = 1;
 const SQL_DIAG_NUMBER: SQLSMALLINT = 2;
+const SQL_DIAG_ROW_COUNT: SQLSMALLINT = 3;
 const SQL_DIAG_SQLSTATE: SQLSMALLINT = 4;
 const SQL_DIAG_NATIVE: SQLSMALLINT = 5;
 const SQL_DIAG_MESSAGE_TEXT: SQLSMALLINT = 6;
@@ -184,6 +185,19 @@ pub unsafe extern "system" fn SQLGetDiagField(
                         *count = stmt.cursor_row_count();
                         SQL_SUCCESS
                     }
+                    SQL_DIAG_ROW_COUNT => {
+                        let HandleObject::Stmt(stmt) = object else {
+                            return SQL_ERROR;
+                        };
+                        let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
+                            return SQL_ERROR;
+                        };
+                        let Some(value) = stmt.diag_row_count() else {
+                            return SQL_ERROR;
+                        };
+                        *count = value;
+                        SQL_SUCCESS
+                    }
                     _ => {
                         if rec_number < 1 {
                             return SQL_ERROR;
@@ -322,6 +336,19 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
                             return SQL_ERROR;
                         };
                         *count = stmt.cursor_row_count();
+                        SQL_SUCCESS
+                    }
+                    SQL_DIAG_ROW_COUNT => {
+                        let HandleObject::Stmt(stmt) = object else {
+                            return SQL_ERROR;
+                        };
+                        let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
+                            return SQL_ERROR;
+                        };
+                        let Some(value) = stmt.diag_row_count() else {
+                            return SQL_ERROR;
+                        };
+                        *count = value;
                         SQL_SUCCESS
                     }
                     _ => {

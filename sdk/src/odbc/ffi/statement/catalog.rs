@@ -19,7 +19,10 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
     let Ok(StmtCtx { stmt, dbc, .. }) = StmtCtx::resolve(statement_handle) else {
         return SQL_INVALID_HANDLE;
     };
-    stmt.diags().clear();
+    clear_statement_diags(&stmt);
+    if let Some(return_code) = need_data_gate(&stmt) {
+        return return_code;
+    }
 
     // The reference does not permit opening a catalog cursor over an open
     // one; the check comes before any state change.
@@ -44,8 +47,7 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
     // A catalog call replaces the prepared query and execution state. The
     // IRD is materialized from the catalog columns so the metadata
     // functions read them like any other result.
-    stmt.reset_execution();
-    stmt.clear_prepared();
+    stmt.begin_catalog_call();
     // The row count is fixed when the result is installed: an empty initial
     // page is a zero-row result set, and a non-empty one reports "not
     // available".
@@ -155,7 +157,10 @@ unsafe fn tables<E: OdbcText>(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
-        cx.stmt.diags().clear();
+        clear_statement_diags(&cx.stmt);
+        if let Some(return_code) = need_data_gate(&cx.stmt) {
+            return return_code;
+        }
 
         // The reference does not permit opening a catalog cursor over an open
         // one; the check comes before any state change.
@@ -264,7 +269,10 @@ unsafe fn columns<E: OdbcText>(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
-        cx.stmt.diags().clear();
+        clear_statement_diags(&cx.stmt);
+        if let Some(return_code) = need_data_gate(&cx.stmt) {
+            return return_code;
+        }
 
         // The reference does not permit opening a catalog cursor over an open
         // one; the check comes before any state change.
@@ -378,7 +386,10 @@ unsafe fn primary_keys<E: OdbcText>(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
-        cx.stmt.diags().clear();
+        clear_statement_diags(&cx.stmt);
+        if let Some(return_code) = need_data_gate(&cx.stmt) {
+            return return_code;
+        }
 
         // The reference does not permit opening a catalog cursor over an open
         // one; the check comes before any state change.
@@ -489,7 +500,10 @@ unsafe fn statistics<E: OdbcText>(
     reserved: SQLUSMALLINT,
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
-        cx.stmt.diags().clear();
+        clear_statement_diags(&cx.stmt);
+        if let Some(return_code) = need_data_gate(&cx.stmt) {
+            return return_code;
+        }
 
         // The reference does not permit opening a catalog cursor over an open
         // one; the check comes before any state change.
@@ -615,7 +629,10 @@ unsafe fn special_columns<E: OdbcText>(
     nullable: SQLSMALLINT,
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
-        cx.stmt.diags().clear();
+        clear_statement_diags(&cx.stmt);
+        if let Some(return_code) = need_data_gate(&cx.stmt) {
+            return return_code;
+        }
 
         // The reference does not permit opening a catalog cursor over an open
         // one; the check comes before any state change.
@@ -738,7 +755,10 @@ unsafe fn foreign_keys<E: OdbcText>(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 6],
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
-        cx.stmt.diags().clear();
+        clear_statement_diags(&cx.stmt);
+        if let Some(return_code) = need_data_gate(&cx.stmt) {
+            return return_code;
+        }
 
         // The reference does not permit opening a catalog cursor over an open
         // one; the check comes before any state change.
@@ -865,7 +885,10 @@ unsafe fn procedures<E: OdbcText>(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
-        cx.stmt.diags().clear();
+        clear_statement_diags(&cx.stmt);
+        if let Some(return_code) = need_data_gate(&cx.stmt) {
+            return return_code;
+        }
 
         // The reference does not permit opening a catalog cursor over an open
         // one; the check comes before any state change.
@@ -978,7 +1001,10 @@ unsafe fn table_privileges<E: OdbcText>(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
-        cx.stmt.diags().clear();
+        clear_statement_diags(&cx.stmt);
+        if let Some(return_code) = need_data_gate(&cx.stmt) {
+            return return_code;
+        }
 
         // The reference does not permit opening a catalog cursor over an open
         // one; the check comes before any state change.
@@ -1093,7 +1119,10 @@ unsafe fn column_privileges<E: OdbcText>(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
-        cx.stmt.diags().clear();
+        clear_statement_diags(&cx.stmt);
+        if let Some(return_code) = need_data_gate(&cx.stmt) {
+            return return_code;
+        }
 
         // The reference does not permit opening a catalog cursor over an open
         // one; the check comes before any state change.
@@ -1214,7 +1243,10 @@ unsafe fn procedure_columns<E: OdbcText>(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
 ) -> SQLRETURN {
     with_stmt(statement_handle, |cx| {
-        cx.stmt.diags().clear();
+        clear_statement_diags(&cx.stmt);
+        if let Some(return_code) = need_data_gate(&cx.stmt) {
+            return return_code;
+        }
 
         // The reference does not permit opening a catalog cursor over an open
         // one; the check comes before any state change.
