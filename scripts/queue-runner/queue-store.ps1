@@ -1,0 +1,529 @@
+
+function Assert-QueueNumber([int]$Number) {
+    if ($Number -ne 1 -and $Number -ne 2) {
+        throw "-QueueNumber must be 1 or 2 (got '$Number')."
+    }
+}
+
+function Get-TaskLane($Task) {
+    if (-not $Task.PSObject.Properties['queue'] -or $null -eq $Task.queue) { return 1 }
+    $value = $Task.queue
+    if ($value -is [bool] -or ($value -isnot [int] -and $value -isnot [long])) {
+        throw "Task '$($Task.id)' has invalid queue '$value'; expected 1 or 2."
+    }
+    $lane = [int]$value
+    if ($lane -ne 1 -and $lane -ne 2) {
+        throw "Task '$($Task.id)' has invalid queue '$value'; expected 1 or 2."
+    }
+    $lane
+}
+
+# A task branch is feat/<slug> for feature work or fix/<slug> for a tooling
+# hotfix. The claim and delivery gates reject every other prefix, so the
+# runner never pushes or merges a branch that is not a queued task's. Returns
+# $null when the branch is acceptable, otherwise the message to record.
+function Get-TaskBranchError([string]$Branch) {
+    if (-not $Branch) { return 'task has no branch' }
+    if ($Branch -match '^(feat|fix)/.') { return $null }
+    "branch '$Branch' is not a feat/ or fix/ branch"
+}
+
+function Get-UtcNow { [DateTime]::UtcNow.ToString('o') }
+
+function Get-LogTimestamp { (Get-Date).ToString('HH:mm:ss') }
+
+# Log4j-style line: "<local time> <actor (padded)>: <stage (padded)> - <message>".
+# The actor and stage are padded so the messages line up; long values are not
+# truncated, they simply push the message out.
+function Format-LogLine([string]$Actor, [string]$Stage, [string]$Message, [string]$Timestamp = '') {
+    if (-not $Timestamp) { $Timestamp = Get-LogTimestamp }
+    if ($Actor -and $Stage) { return ("{0} {1,-9}: {2} - {3}" -f $Timestamp, $Actor, $Stage, $Message) }
+    if ($Actor) { return ("{0} {1} - {2}" -f $Timestamp, $Actor, $Message) }
+    ("{0} {1}" -f $Timestamp, $Message)
+}
+
+# A wide, unmistakable delimiter around every attempt, so consecutive tasks in
+# a lane console or attempt log are easy to tell apart even when an attempt
+# only delivers a task that already reached a delivery stage. The detail names
+# the mode and stage on begin, and the outcome and elapsed time on end.
+function Format-TaskBoundary([string]$Phase, [string]$TaskId, [int]$Attempt, [string]$Detail) {
+    $label = 'task {0} attempt {1}' -f $TaskId, $Attempt
+    if ($Detail) { $label = '{0} ({1})' -f $label, $Detail }
+    '====== {0} {1} ======' -f $Phase, $label
+}
+
+function Write-Stamped([string]$Text) { Write-Host (Format-LogLine 'runner' 'lane' $Text) }
+
+function Ensure-QueueDirectory {
+    $dir = Split-Path -Parent $QueuePath
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+}
+
+function Get-LogDirectory { Join-Path (Split-Path -Parent $QueuePath) 'logs' }
+
+function Ensure-LogDirectory {
+    $dir = Get-LogDirectory
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+}
+
+# Task ids are slugs, but a log path is derived from the id. Sanitize any
+# path separators or other unsafe characters so a malformed id cannot make
+# Start-TaskLog write under a nonexistent subdirectory and kill the lane.
+function Get-SafeTaskLogId([string]$TaskId) {
+    if (-not $TaskId) { return 'task' }
+    $safe = ($TaskId -replace '[^A-Za-z0-9_.-]', '-').Trim('-')
+    if (-not $safe) { return 'task' }
+    $safe
+}
+
+function Start-TaskLog([string]$TaskId, [int]$Attempt) {
+    Ensure-LogDirectory
+    $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+    $safeId = Get-SafeTaskLogId $TaskId
+    $script:LogPath = Join-Path (Get-LogDirectory) ("{0}-attempt{1}-{2}.log" -f $safeId, $Attempt, $stamp)
+    # Per-attempt token and cost totals, accumulated from every claude -p
+    # invocation this attempt makes and written as one usage-total line.
+    $script:UsageTotals = $null
+    $line = Format-LogLine 'runner' 'start' ("task {0} attempt {1}" -f $TaskId, $Attempt)
+    Add-Content -LiteralPath $script:LogPath -Value $line -Encoding utf8
+}
+
+function Write-RunnerLog([string]$Text, [string]$Actor = 'runner', [string]$Stage = 'lane') {
+    $line = Format-LogLine $Actor $Stage $Text
+    Write-Host $line
+    if ($script:LogPath) {
+        try { Add-Content -LiteralPath $script:LogPath -Value $line -Encoding utf8 } catch { }
+    }
+}
+
+function Write-TaskBoundary([string]$Phase, [string]$TaskId, [int]$Attempt, [string]$Detail) {
+    Write-RunnerLog (Format-TaskBoundary $Phase $TaskId $Attempt $Detail) 'runner' 'task'
+}
+
+# Credentials can reach the queue through a provider error URL or a CI log.
+# Keep them out of task records, last_error, and triage output.
+function Remove-CredentialText([string]$Text) {
+    if (-not $Text) { return '' }
+    $value = [string]$Text
+    $value = [regex]::Replace($value, '(?i)(?<![\w-])(sk-[A-Za-z0-9_-]{8,})', '<redacted-key>')
+    $value = [regex]::Replace($value, '(?i)\b(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})\b', '<redacted-token>')
+    $value = [regex]::Replace($value, '(?i)\b(AKIA[0-9A-Z]{16})\b', '<redacted-token>')
+    $value = [regex]::Replace($value, '(?i)([?&;]\s*(?:api[_-]?key|key|token|access_token|auth|sig|signature)=)[^&\s]+', '$1<redacted>')
+    $value = [regex]::Replace($value, '(?i)(authorization:\s*bearer\s+)\S+', '$1<redacted>')
+    $value = [regex]::Replace($value, '(?i)(x-api-key:\s*)\S+', '$1<redacted>')
+    $value = [regex]::Replace($value, '(?i)\b(password|pwd|client_secret|accountkey|sharedaccesskey)\s*=\s*[^;\s]+', '$1=<redacted>')
+    $value = [regex]::Replace($value, '(?i)\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b', '<redacted-jwt>')
+    $value = [regex]::Replace($value, '(?i)(https?://)[^/\s:@]+:[^/\s@]+@', '$1<redacted>@')
+    $value = [regex]::Replace($value, '(?i)\b(ghs_|ghu_)[A-Za-z0-9]{20,}\b', '<redacted-token>')
+    $value
+}
+
+function Read-Queue {
+    if (-not (Test-Path -LiteralPath $QueuePath)) {
+        throw "Queue not found: $QueuePath. Create it with scripts/queue-control.ps1 -AddTask or -ApplyProposal, or plan with scripts/queue-proposer.ps1."
+    }
+    $queue = Get-Content -Raw -LiteralPath $QueuePath | ConvertFrom-Json
+    if ($null -eq $queue.tasks) {
+        $queue | Add-Member -NotePropertyName tasks -NotePropertyValue @() -Force
+    } elseif ($queue.tasks -isnot [System.Array]) {
+        $queue.tasks = @($queue.tasks)
+    }
+    $queue
+}
+
+function Get-TaskDependencyIds($Task, $KnownIds) {
+    if (-not $Task.PSObject.Properties['depends_on'] -or -not $Task.depends_on) { return @() }
+    @(@($Task.depends_on) | ForEach-Object { [string]$_ } | Where-Object { $KnownIds.ContainsKey($_) })
+}
+
+# Returns the ids on one dependency cycle (first id not repeated), or $null.
+# Nodes are ids; Dependencies maps an id to the ids that must come before it.
+# An id that is not a node is ignored. Iterative DFS so a long queue cannot
+# exhaust the call stack.
+function Find-DependencyCycle($Nodes, $Dependencies) {
+    $nodeSet = @{}
+    foreach ($node in @($Nodes)) { $nodeSet[[string]$node] = $true }
+    $color = @{}
+    foreach ($startNode in @($Nodes)) {
+        $start = [string]$startNode
+        if ($color.ContainsKey($start) -and $color[$start] -eq 2) { continue }
+        $stack = [System.Collections.Generic.List[object]]::new()
+        $path = [System.Collections.Generic.List[string]]::new()
+        [void]$stack.Add([pscustomobject]@{ Id = $start; Index = 0 })
+        $color[$start] = 1
+        [void]$path.Add($start)
+        while ($stack.Count -gt 0) {
+            $frame = $stack[$stack.Count - 1]
+            $deps = @()
+            if ($Dependencies.ContainsKey($frame.Id)) {
+                $deps = @($Dependencies[$frame.Id] | ForEach-Object { [string]$_ } | Where-Object { $nodeSet.ContainsKey($_) })
+            }
+            if ($frame.Index -lt $deps.Count) {
+                $next = $deps[$frame.Index]
+                $frame.Index++
+                if (-not $color.ContainsKey($next)) {
+                    $color[$next] = 1
+                    [void]$path.Add($next)
+                    [void]$stack.Add([pscustomobject]@{ Id = $next; Index = 0 })
+                } elseif ($color[$next] -eq 1) {
+                    $cycleStart = $path.IndexOf($next)
+                    if ($cycleStart -ge 0) { return @($path[$cycleStart..($path.Count - 1)]) }
+                }
+            } else {
+                $color[$frame.Id] = 2
+                [void]$stack.RemoveAt($stack.Count - 1)
+                [void]$path.RemoveAt($path.Count - 1)
+            }
+        }
+    }
+    $null
+}
+
+# Pure queue normalizer: queue object in, task order and finished_at values out,
+# no file IO and no mutation. Unfinished tasks are grouped by lane, the lane
+# groups are ordered by their cross-lane depends_on edges (lane number as the
+# tie-break), and each lane is in stable topological order. Done tasks follow as
+# one finished section, oldest derivable finish time first. A dependency cycle
+# throws with the cycle ids, so the caller refuses the write.
+function Get-NormalizedTaskOrder($queue) {
+    $tasks = @($queue.tasks)
+    $unfinished = @($tasks | Where-Object { $_.status -ne 'done' })
+    $finished = @($tasks | Where-Object { $_.status -eq 'done' })
+
+    $unfinishedById = @{}
+    foreach ($task in $unfinished) {
+        if ($task.PSObject.Properties['id'] -and $task.id) { $unfinishedById[[string]$task.id] = $task }
+    }
+
+    $laneOf = @{}
+    $laneTasks = @{}
+    foreach ($task in $unfinished) {
+        $id = [string]$task.id
+        $lane = Get-TaskLane $task
+        $laneOf[$id] = $lane
+        if (-not $laneTasks.ContainsKey($lane)) { $laneTasks[$lane] = [System.Collections.Generic.List[object]]::new() }
+        [void]$laneTasks[$lane].Add($task)
+    }
+
+    $allDeps = @{}
+    $sameLaneDeps = @{}
+    $laneDeps = @{}
+    foreach ($task in $unfinished) {
+        $id = [string]$task.id
+        $taskLane = $laneOf[$id]
+        $deps = @(Get-TaskDependencyIds $task $unfinishedById)
+        if ($deps.Count -gt 0) { $allDeps[$id] = $deps }
+        $localDeps = @($deps | Where-Object { $laneOf[$_] -eq $taskLane })
+        if ($localDeps.Count -gt 0) { $sameLaneDeps[$id] = $localDeps }
+        foreach ($depId in $deps) {
+            $depLane = $laneOf[$depId]
+            if ($depLane -eq $taskLane) { continue }
+            $taskKey = [string]$taskLane
+            $depKey = [string]$depLane
+            if (-not $laneDeps.ContainsKey($taskKey)) { $laneDeps[$taskKey] = @() }
+            if ($laneDeps[$taskKey] -notcontains $depKey) { $laneDeps[$taskKey] = @($laneDeps[$taskKey]) + $depKey }
+        }
+    }
+
+    # A genuine dependency cycle among tasks is a queue error, whether the edges
+    # stay inside one lane or cross lanes.
+    $taskCycle = Find-DependencyCycle @($unfinished | ForEach-Object { [string]$_.id }) $allDeps
+    if ($taskCycle) {
+        throw ('queue dependency cycle among tasks: {0}' -f (@($taskCycle | Select-Object -Unique) -join ', '))
+    }
+
+    # Lane groups: a lane that some unfinished task depends on comes first. When
+    # independent chains point both ways between lanes no lane order satisfies
+    # every edge; the lane number is the tie-break so the queue still writes
+    # (the task graph itself is acyclic).
+    $laneNodes = @($laneTasks.Keys | Sort-Object)
+    $laneOrder = [System.Collections.Generic.List[int]]::new()
+    $remainingLanes = [System.Collections.Generic.List[int]]::new()
+    foreach ($lane in $laneNodes) { [void]$remainingLanes.Add([int]$lane) }
+    $emittedLanes = @{}
+    while ($remainingLanes.Count -gt 0) {
+        $picked = $null
+        foreach ($lane in $remainingLanes) {
+            $ready = $true
+            if ($laneDeps.ContainsKey([string]$lane)) {
+                foreach ($depLane in $laneDeps[[string]$lane]) {
+                    if (-not $emittedLanes.ContainsKey([string]$depLane)) { $ready = $false; break }
+                }
+            }
+            if ($ready) { $picked = $lane; break }
+        }
+        if ($null -eq $picked) { $picked = $remainingLanes[0] }
+        [void]$laneOrder.Add($picked)
+        $emittedLanes[[string]$picked] = $true
+        [void]$remainingLanes.Remove($picked)
+    }
+
+    # Within a lane: stable topological order, dependencies first.
+    $orderedUnfinished = [System.Collections.Generic.List[object]]::new()
+    foreach ($lane in $laneOrder) {
+        $inLane = @($laneTasks[$lane])
+        $remaining = [System.Collections.Generic.List[object]]::new()
+        foreach ($task in $inLane) { [void]$remaining.Add($task) }
+        $emitted = @{}
+        while ($remaining.Count -gt 0) {
+            $picked = $null
+            foreach ($task in $remaining) {
+                $ready = $true
+                if ($sameLaneDeps.ContainsKey([string]$task.id)) {
+                    foreach ($depId in $sameLaneDeps[[string]$task.id]) {
+                        if (-not $emitted.ContainsKey([string]$depId)) { $ready = $false; break }
+                    }
+                }
+                if ($ready) { $picked = $task; break }
+            }
+            if ($null -eq $picked) {
+                $cycle = Find-DependencyCycle @($remaining | ForEach-Object { [string]$_.id }) $sameLaneDeps
+                $ids = if ($cycle) { @($cycle | Select-Object -Unique) } else { @($remaining | ForEach-Object { [string]$_.id }) }
+                throw ('queue dependency cycle among tasks: {0}' -f ($ids -join ', '))
+            }
+            [void]$orderedUnfinished.Add($picked)
+            $emitted[[string]$picked.id] = $true
+            [void]$remaining.Remove($picked)
+        }
+    }
+
+    # Finished section: oldest derivable finish time first, so the task that just
+    # finished is appended at the end. A done record with no finished_at migrates
+    # from the last progress entry's timestamp; one with no derivable time keeps
+    # its relative order at the front of the section.
+    $finishedAt = @{}
+    $untimed = [System.Collections.Generic.List[object]]::new()
+    $timed = [System.Collections.Generic.List[object]]::new()
+    $index = 0
+    foreach ($task in $finished) {
+        $time = $null
+        if ($task.PSObject.Properties['finished_at'] -and $task.finished_at) {
+            # Keep an existing value verbatim; only sort by its instant.
+            try { $time = ConvertTo-UtcDateTime $task.finished_at } catch { $time = $null }
+        } else {
+            $entries = @(Get-TaskProgress $task)
+            if ($entries.Count -gt 0) {
+                try {
+                    $time = ConvertTo-UtcDateTime $entries[$entries.Count - 1].at
+                    $finishedAt[[string]$task.id] = $time.ToString('o')
+                } catch { $time = $null }
+            }
+        }
+        if ($null -eq $time) {
+            [void]$untimed.Add($task)
+        } else {
+            [void]$timed.Add([pscustomobject]@{ Task = $task; Time = $time; Index = $index })
+        }
+        $index++
+    }
+    $orderedTimed = @($timed | Sort-Object -Property Time, Index | ForEach-Object { $_.Task })
+    $orderedFinished = @($untimed) + @($orderedTimed)
+
+    [pscustomobject]@{
+        Tasks      = @($orderedUnfinished) + @($orderedFinished)
+        FinishedAt = $finishedAt
+    }
+}
+
+function Save-Queue($queue) {
+    # Normalize and validate before touching the file, so a dependency cycle
+    # refuses the write and leaves tasks.json unchanged.
+    $normalized = Get-NormalizedTaskOrder $queue
+    foreach ($task in $normalized.Tasks) {
+        $id = if ($task.PSObject.Properties['id']) { [string]$task.id } else { '' }
+        if ($id -and $normalized.FinishedAt.ContainsKey($id)) {
+            $task | Add-Member -NotePropertyName finished_at -NotePropertyValue $normalized.FinishedAt[$id] -Force
+        }
+    }
+    $queue.tasks = @($normalized.Tasks)
+    Ensure-QueueDirectory
+    $queue.updated_at = Get-UtcNow
+    $json = $queue | ConvertTo-Json -Depth 20
+    $temp = "$QueuePath.tmp"
+    [System.IO.File]::WriteAllText($temp, $json, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::Move($temp, $QueuePath, $true)
+}
+
+function Get-Tasks($queue) { @($queue.tasks) }
+
+function Find-Task($queue, [string]$Id) {
+    Get-Tasks $queue | Where-Object { $_.id -eq $Id } | Select-Object -First 1
+}
+
+function Add-QueueTaskRecord($queue, $record, [switch]$AllowSensitiveDeliverable) {
+    # Validate and normalize one new task record, then append it. Save-Queue
+    # owns ordering, so the caller only needs the lock and a re-read.
+    if ($null -eq $record -or $record -is [array]) {
+        throw '-AddTask expects one JSON task object, not an array or an empty file.'
+    }
+    $id = if ($record.PSObject.Properties['id']) { [string]$record.id } else { '' }
+    if (-not $id) { throw '-AddTask task record has no id.' }
+    if ($id -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$') {
+        throw "Task id '$id' must be a slug (letters, digits, '.', '_', '-'); '/' and path separators are not allowed."
+    }
+    [void](Get-TaskLane $record)
+    if ($record.PSObject.Properties['branch'] -and $record.branch) {
+        $branchError = Get-TaskBranchError ([string]$record.branch)
+        if ($branchError) { throw "-AddTask $branchError." }
+    }
+    $sensitive = Get-SensitiveDeliverableReason $record
+    if ($sensitive -and -not $AllowSensitiveDeliverable) {
+        throw "-AddTask refused: $sensitive. Use scripts/queue-control.ps1 -AllowSensitiveDeliverable only to record an operator-applied task; the lane still cannot run it."
+    }
+    if (Find-Task $queue $id) {
+        throw "Task '$id' already exists; use scripts/queue-control.ps1 -Checkpoint to update it or -Remove first."
+    }
+    $status = if ($record.PSObject.Properties['status']) { [string]$record.status } else { 'pending' }
+    if ($status -ne 'pending') {
+        throw "-AddTask adds a pending task (got '$status')."
+    }
+    foreach ($default in @(
+            @('status', 'pending'), @('stage', 'fixture'), @('pr', $null),
+            @('attempts', 0), @('claimed_at', $null),
+            @('claimed_by_pid', $null), @('last_error', $null))) {
+        $name = [string]$default[0]
+        if (-not $record.PSObject.Properties[$name]) {
+            $record | Add-Member -NotePropertyName $name -NotePropertyValue $default[1]
+        }
+    }
+    $record.status = 'pending'
+    $record.attempts = 0
+    $record.claimed_at = $null
+    $record.claimed_by_pid = $null
+    $record.last_error = $null
+    $record.pr = $null
+    $queue.tasks = @(Get-Tasks $queue) + $record
+    $record
+}
+
+function Get-TaskTouches($Task) {
+    if (-not $Task.PSObject.Properties['touches'] -or $null -eq $Task.touches) { return @() }
+    @($Task.touches | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+}
+
+function Test-PathPrefixOverlap([string]$Left, [string]$Right) {
+    $leftPath = $Left.Replace('\', '/').TrimEnd('/')
+    $rightPath = $Right.Replace('\', '/').TrimEnd('/')
+    if (-not $leftPath -or -not $rightPath) { return $false }
+    if ($leftPath -eq $rightPath) { return $true }
+    ($leftPath.StartsWith($rightPath + '/', [StringComparison]::OrdinalIgnoreCase) -or
+        $rightPath.StartsWith($leftPath + '/', [StringComparison]::OrdinalIgnoreCase))
+}
+
+function Test-TouchesDisjoint($Left, $Right) {
+    foreach ($leftPath in @($Left)) {
+        foreach ($rightPath in @($Right)) {
+            if (Test-PathPrefixOverlap $leftPath $rightPath) { return $false }
+        }
+    }
+    $true
+}
+
+function Test-TaskRunnable($queue, $Task) {
+    if ($Task.status -ne 'pending') { return $false }
+    if ($Task.PSObject.Properties['depends_on'] -and $Task.depends_on) {
+        foreach ($dependency in @($Task.depends_on)) {
+            $depTask = Find-Task $queue ([string]$dependency)
+            if (-not $depTask -or $depTask.status -ne 'done') { return $false }
+        }
+    }
+    $true
+}
+
+function Get-MaxAttempts($queue) {
+    if ($queue.PSObject.Properties['max_attempts'] -and $queue.max_attempts) { [int]$queue.max_attempts } else { 3 }
+}
+
+function Get-TaskTimeout($queue) {
+    if ($queue.PSObject.Properties['task_timeout_minutes'] -and $queue.task_timeout_minutes) { return [int]$queue.task_timeout_minutes }
+    return 150
+}
+
+function Get-StageTimeout($queue) {
+    if ($queue.PSObject.Properties['stage_timeout_minutes'] -and $queue.stage_timeout_minutes) { return [int]$queue.stage_timeout_minutes }
+    return 60
+}
+
+function Get-CheckWaitMinutes($queue) {
+    if ($queue.PSObject.Properties['check_wait_minutes'] -and [int]$queue.check_wait_minutes -gt 0) {
+        return [int]$queue.check_wait_minutes
+    }
+    return 15
+}
+
+function Get-ConflictRepairAttempts($queue) {
+    if ($queue.PSObject.Properties['conflict_repair_attempts'] -and $null -ne $queue.conflict_repair_attempts) {
+        return [Math]::Max(0, [int]$queue.conflict_repair_attempts)
+    }
+    return 1
+}
+
+function Get-LeaseMinutes($queue) {
+    if ($queue.PSObject.Properties['lease_minutes'] -and $queue.lease_minutes) { [int]$queue.lease_minutes } else { 180 }
+}
+
+function ConvertTo-UtcDateTime($value) {
+    if ($value -is [DateTime]) { return $value.ToUniversalTime() }
+    if ($value -is [DateTimeOffset]) { return $value.UtcDateTime }
+    [DateTimeOffset]::Parse([string]$value, [System.Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+}
+
+function Get-ClaudePath {
+    $cmd = Get-Command claude -ErrorAction SilentlyContinue
+    if (-not $cmd) { throw 'claude was not found on PATH. Pass -ClaudePath.' }
+    $cmd.Source
+}
+
+function Enter-QueueLock([int]$TimeoutSeconds = 30) {
+    Ensure-QueueDirectory
+    $lockPath = "$QueuePath.lock"
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    do {
+        try {
+            return [System.IO.File]::Open(
+                $lockPath,
+                [System.IO.FileMode]::OpenOrCreate,
+                [System.IO.FileAccess]::ReadWrite,
+                [System.IO.FileShare]::None)
+        } catch [System.IO.IOException] {
+            Start-Sleep -Milliseconds 200
+        }
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Another queue runner holds $lockPath."
+}
+
+function Get-TaskAttemptLogPath([string]$TaskId) {
+    if (-not $TaskId) { return '' }
+    try {
+        $dir = Get-LogDirectory
+        if (-not (Test-Path -LiteralPath $dir)) { return '' }
+        $safeId = Get-SafeTaskLogId $TaskId
+        $log = Get-ChildItem -LiteralPath $dir -Filter ("{0}-attempt*.log" -f $safeId) -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime | Select-Object -Last 1
+        if ($log) { return $log.FullName }
+    } catch { }
+    ''
+}
+
+function Get-TriageLogPath([string]$TaskId) {
+    $attempt = Get-TaskAttemptLogPath $TaskId
+    if ($attempt) { return $attempt }
+    if (-not $TaskId) { return '' }
+    Join-Path (Get-LogDirectory) ("{0}-triage.log" -f (Get-SafeTaskLogId $TaskId))
+}
+
+function Get-RepoHeadAndStatus([string]$RepoRoot) {
+    $headOutput = @(& git -C $RepoRoot rev-parse HEAD 2>$null)
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $tip = @($headOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
+    if ([string]::IsNullOrWhiteSpace($tip)) { return $null }
+    $statusOutput = @(& git -C $RepoRoot status --porcelain 2>$null)
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $statusText = (@($statusOutput | ForEach-Object { [string]$_ }) -join "`n")
+    $statusText = ($statusText -replace "`r`n", "`n").TrimEnd("`n")
+    return [pscustomobject]@{ Tip = $tip; Status = $statusText }
+}

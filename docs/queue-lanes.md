@@ -307,6 +307,31 @@ Each script has one job: `scripts/queue-runner.ps1` runs lanes and reports,
 `-Progress -QueueNumber N` filters the report to one lane. The stop sentinels
 write only that lane's sentinel; they do not start a run.
 
+`scripts/queue-runner.ps1` is the entry point: comment-based help, the
+`[CmdletBinding()]` param block, `#requires`, state setup, the dot-sources of
+`harness-invocation.ps1` and the nine function submodules under
+`scripts/queue-runner/`, `$script:RunnerScriptHash = Get-RunnerScriptHash`,
+`Invoke-QueueRunnerMain`, and the final
+`if ($MyInvocation.InvocationName -ne '.') { Invoke-QueueRunnerMain }` guard.
+The submodules hold only top-level function definitions and comments:
+`queue-store.ps1` (queue I/O, locking, task lookup, settings),
+`task-state.ps1` (task status, progress events, failure fingerprints),
+`claude-invoke.ps1` (the `claude -p` child and job object),
+`lane-loop.ps1` (lane worktree, claim/rebalance, reload and script hash),
+`delivery.ps1` (checks, PR, conflict repair, push, delivery),
+`triage.ps1` (blocked-task triage and repair routing),
+`briefs.ps1` (architect and triage briefs),
+`progress.ps1` (progress reports, summaries, status diagram), and
+`selftest.ps1` (the `-SelfTest*` cases, including `-SelfTestSplit`).
+`scripts/queue-control.ps1`, `scripts/queue-proposer.ps1`,
+`scripts/queue-feeder.ps1`, and `scripts/audit.ps1` dot-source
+`scripts/queue-runner.ps1` and still receive every function. Reload coverage
+matches `scripts/queue-runner.ps1` and any `scripts/queue-runner/*.ps1`
+submodule (`Test-RunnerScriptChanged`), and `$script:RunnerScriptHash` hashes
+the entry point plus every submodule. Lane runners are persistent shells: the
+operator restarts them after a merge that changes the runner layout, because
+a running lane still has the old script loaded.
+
 ```powershell
 # Run one lane (all runnable tasks) or a single task.
 .\scripts\queue-runner.ps1 -QueueNumber 1
@@ -343,6 +368,7 @@ write only that lane's sentinel; they do not start a run.
 .\scripts\queue-runner.ps1 -SelfTestTriage
 .\scripts\queue-runner.ps1 -SelfTestProcessReap
 .\scripts\queue-runner.ps1 -SelfTestFixtureFreeze
+.\scripts\queue-runner.ps1 -SelfTestSplit
 ```
 
 ### Queue control
@@ -590,7 +616,8 @@ The CI job `scripts_selftest` (name `Script self-tests`, `windows-latest`,
 PowerShell 7) runs when the `changes` job reports `scripts=true`: a pull
 request or push that touches `scripts/*`, and the weekly schedule. It discovers
 every `-SelfTest*` switch declared in `scripts/queue-runner.ps1`'s param block
-and requires `-SelfTestFixtureFreeze` among them, then runs
+(including `-SelfTestSplit`) and requires `-SelfTestFixtureFreeze` among them,
+then runs
 `scripts/test.ps1 -SelfTestJobTimeout`, `scripts/queue-proposer.ps1 -SelfTest`,
 `scripts/queue-control.ps1 -SelfTest`, `scripts/check-fixture-freeze.ps1
 -SelfTest`, and `scripts/pr-state.ps1 -SelfTest`. It installs PSScriptAnalyzer
@@ -1043,7 +1070,8 @@ detected conflicting paths.
   blocked. When that fix merges, delivery resets the original task to
   `pending` with `attempts = 0`, clears its claim and `last_error`, and
   records `tooling-fix-merged`. Delivery also sets the reload flag when any
-  merged PR changed `scripts/queue-runner.ps1`, so a runner fix merged by a
+  merged PR changed `scripts/queue-runner.ps1` or any `scripts/queue-runner/*.ps1`
+  submodule, so a runner fix merged by a
   normal feature task is picked up too; the lane reloads from the primary
   checkout only when that checkout is clean and on `main` and the script hash
   actually changed. A `tooling` verdict whose evidence names a substantive spec,

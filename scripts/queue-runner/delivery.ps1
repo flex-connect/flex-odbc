@@ -1,0 +1,1793 @@
+
+function Get-CheckVerdict($Rollup) {
+    if ($null -eq $Rollup) {
+        return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @() }
+    }
+    $checks = @($Rollup)
+    if ($checks.Count -eq 0) {
+        return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @() }
+    }
+    $pending = @()
+    $failures = @()
+    foreach ($check in $checks) {
+        if ($null -eq $check) {
+            $failures += 'null check in rollup'
+            continue
+        }
+        $name = if ($check.name) { [string]$check.name } else { [string]$check.context }
+        if (-not $name) { $name = '(unnamed)' }
+        switch ([string]$check.__typename) {
+            'CheckRun' {
+                $conclusion = [string]$check.conclusion
+                if ([string]$check.status -ne 'COMPLETED') {
+                    $status = if ($check.status) { $check.status } else { 'status missing' }
+                    $pending += ('{0} {1}' -f $name, $status)
+                } elseif ($conclusion -notin @('SUCCESS', 'SKIPPED', 'NEUTRAL')) {
+                    $failures += ('{0} {1}' -f $name, $(if ($conclusion) { $conclusion } else { 'conclusion missing' }))
+                }
+            }
+            'StatusContext' {
+                $state = [string]$check.state
+                if ($state -eq 'PENDING' -or $state -eq 'EXPECTED') {
+                    $pending += ('{0} {1}' -f $name, $state)
+                } elseif ($state -ne 'SUCCESS') {
+                    if ($state -eq 'ERROR' -or $state -eq 'FAILURE') {
+                        $failures += ('{0} {1}' -f $name, $state)
+                    } else {
+                        $pending += ('{0} {1}' -f $name, $(if ($state) { $state } else { 'state missing' }))
+                    }
+                }
+            }
+            default {
+                $failures += ('{0} unknown check type {1}' -f $name, [string]$check.__typename)
+            }
+        }
+    }
+    return [pscustomobject]@{
+        Ok       = ($failures.Count -eq 0 -and $pending.Count -eq 0)
+        Pending  = @($pending)
+        Failures = @($failures)
+    }
+}
+
+# Conservative Rust brace tracking: $true when the given 1-based line sits
+# inside a `#[cfg(test)] mod ... { ... }` block. $null means the file could not
+# be tracked with confidence (an open string, comment, or unbalanced brace), so
+# the caller refuses to dismiss.
+function Test-RustLineInCfgTestModule {
+    param([string[]]$Lines, [int]$Line)
+
+    $stack = [System.Collections.Generic.List[bool]]::new()
+    $pendingCfgTest = $false
+    $pendingMod = $false
+    $inString = $false
+    $inRawString = $false
+    $rawHashes = 0
+    $blockComment = 0
+
+    $target = $Line - 1
+    for ($li = 0; $li -lt $target; $li++) {
+        $text = [string]$Lines[$li]
+        $len = $text.Length
+        $i = 0
+        while ($i -lt $len) {
+            $ch = $text[$i]
+            if ($blockComment -gt 0) {
+                if ($ch -eq '/' -and ($i + 1) -lt $len -and $text[$i + 1] -eq '*') { $blockComment++; $i += 2; continue }
+                if ($ch -eq '*' -and ($i + 1) -lt $len -and $text[$i + 1] -eq '/') { $blockComment--; $i += 2; continue }
+                $i++
+                continue
+            }
+            if ($inRawString) {
+                if ($ch -eq '"') {
+                    $hashes = 0
+                    while (($i + 1 + $hashes) -lt $len -and $text[$i + 1 + $hashes] -eq '#') { $hashes++ }
+                    if ($hashes -ge $rawHashes) { $inRawString = $false; $i += 1 + $rawHashes; continue }
+                }
+                $i++
+                continue
+            }
+            if ($inString) {
+                if ($ch -eq '\') { $i += 2; continue }
+                if ($ch -eq '"') { $inString = $false }
+                $i++
+                continue
+            }
+            if ($ch -eq '/' -and ($i + 1) -lt $len -and $text[$i + 1] -eq '/') { break }
+            if ($ch -eq '/' -and ($i + 1) -lt $len -and $text[$i + 1] -eq '*') { $blockComment = 1; $i += 2; continue }
+            $rest = $text.Substring($i)
+            if ($ch -eq '#') {
+                $attr = [System.Text.RegularExpressions.Regex]::Match($rest, '^#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]')
+                if ($attr.Success) { $pendingCfgTest = $true; $i += $attr.Length; continue }
+            }
+            $atWordStart = ($i -eq 0 -or ($text[$i - 1] -notmatch '[A-Za-z0-9_]'))
+            $raw = [System.Text.RegularExpressions.Regex]::Match($rest, '^(?:br|rb|r)(?<h>#{0,255})"')
+            if ($raw.Success -and $atWordStart) {
+                $inRawString = $true
+                $rawHashes = $raw.Groups['h'].Length
+                $i += $raw.Length
+                continue
+            }
+            if (($ch -eq 'b' -or $ch -eq 'c') -and ($i + 1) -lt $len -and $text[$i + 1] -eq '"' -and $atWordStart) {
+                $inString = $true
+                $i += 2
+                continue
+            }
+            if ($ch -eq '"') { $inString = $true; $i++; continue }
+            if ($ch -eq "'") {
+                $char = [System.Text.RegularExpressions.Regex]::Match($rest, "^'(?:\\.|[^\\'])'")
+                if ($char.Success) { $i += $char.Length; continue }
+            }
+            if ($atWordStart -and $rest.StartsWith('mod') -and (($i + 3) -ge $len -or ($text[$i + 3] -notmatch '[A-Za-z0-9_]'))) {
+                $pendingMod = $true
+                $i += 3
+                continue
+            }
+            if ($ch -eq '{') {
+                $stack.Add(($pendingCfgTest -and $pendingMod))
+                $pendingCfgTest = $false
+                $pendingMod = $false
+                $i++
+                continue
+            }
+            if ($ch -eq '}') {
+                if ($stack.Count -eq 0) { return $null }
+                $stack.RemoveAt($stack.Count - 1)
+                $pendingCfgTest = $false
+                $pendingMod = $false
+                $i++
+                continue
+            }
+            if ($ch -eq ';') {
+                $pendingCfgTest = $false
+                $pendingMod = $false
+                $i++
+                continue
+            }
+            $i++
+        }
+    }
+    if ($inString -or $inRawString -or $blockComment -gt 0) { return $null }
+    return [bool]($stack -contains $true)
+}
+
+# Classifies one code-scanning alert location as 'test', 'shipped', or
+# 'ambiguous'. ReadFile takes a repo-relative path and returns its lines, or
+# $null when the file cannot be read.
+function Get-CodeQlAlertLocationClass {
+    param([string]$Path, [int]$Line, [scriptblock]$ReadFile)
+
+    if (-not $Path) { return 'ambiguous' }
+    $path = $Path -replace '\\', '/'
+    while ($path.StartsWith('./')) { $path = $path.Substring(2) }
+    if ($Line -le 0) { return 'ambiguous' }
+    if ($path -like 'test-harness/tests/*' -or $path -like 'sdk/abi-tests/tests/*') { return 'test' }
+    # Standing 2026-12-13 approval: the perf tool's serve() error path logs an
+    # internal error message, not a credential. Only this rule/location is
+    # approved; any other rule in this file still needs human triage.
+    if ($path -eq 'tools/perf/src/lib.rs') { return 'perf-tool' }
+    if ($path -notlike 'sdk/*') { return 'ambiguous' }
+    if ($path -notlike '*.rs') { return 'shipped' }
+    if (-not $ReadFile) { return 'ambiguous' }
+    $lines = $null
+    try { $lines = & $ReadFile $path } catch { return 'ambiguous' }
+    if ($null -eq $lines) { return 'ambiguous' }
+    $lines = @($lines | ForEach-Object { [string]$_ })
+    if ($Line -gt $lines.Count) { return 'ambiguous' }
+    $inside = Test-RustLineInCfgTestModule -Lines $lines -Line $Line
+    if ($null -eq $inside) { return 'ambiguous' }
+    if ($inside) { return 'test' }
+    return 'shipped'
+}
+
+# The code-scanning check run has the name CodeQL and no Actions workflow; the
+# CodeQL workflow's own job is named Analyze Rust and is not this check.
+function Find-CodeQlCheck($Rollup) {
+    foreach ($check in @($Rollup)) {
+        if ($null -eq $check) { continue }
+        $name = if ($check.name) { [string]$check.name } else { [string]$check.context }
+        $workflow = if ($check.PSObject.Properties['workflowName']) { [string]$check.workflowName } else { '' }
+        if ($name -eq 'CodeQL' -and -not $workflow) { return $check }
+    }
+    return $null
+}
+
+# Returns the failing check when the rollup's only failure is the code-scanning
+# CodeQL check; otherwise $null and the delivery keeps today's behavior.
+function Get-CodeQlOnlyFailure($Rollup) {
+    $verdict = Get-CheckVerdict $Rollup
+    if (@($verdict.Failures).Count -ne 1) { return $null }
+    $check = Find-CodeQlCheck $Rollup
+    if ($null -eq $check) { return $null }
+    $single = Get-CheckVerdict @($check)
+    if (@($single.Failures).Count -ne 1) { return $null }
+    if ([string]$single.Failures[0] -ne [string]$verdict.Failures[0]) { return $null }
+    $name = if ($check.name) { [string]$check.name } else { [string]$check.context }
+    [pscustomobject]@{ Name = $name; Check = $check }
+}
+
+# Pure decision for the standing approvals: dismiss every open alert only when
+# every one is a dismissible rule, attributable to this PR, and either provably
+# test-only (2026-12-12) or the approved perf-tool false positive (2026-12-13).
+# Any refusal leaves Dismiss empty.
+function Get-CodeQlDismissalDecision {
+    param(
+        [object[]]$Alerts,
+        [int]$PrNumber,
+        [scriptblock]$ReadFile
+    )
+
+    $dismissibleRules = @('rust/cleartext-logging', 'rust/hard-coded-cryptographic-value')
+    $refs = @("refs/pull/$PrNumber/merge", "refs/pull/$PrNumber/head")
+    $dismiss = [System.Collections.Generic.List[object]]::new()
+    $refusals = [System.Collections.Generic.List[string]]::new()
+    $items = @($Alerts)
+    if ($items.Count -eq 0) {
+        $refusals.Add('no open code-scanning alerts were listed for this PR')
+    }
+    foreach ($alert in $items) {
+        if ($null -eq $alert) {
+            $refusals.Add('a listed alert was empty')
+            continue
+        }
+        $number = if ($alert.number) { [int]$alert.number } else { 0 }
+        $rule = if ($alert.rule) { [string]$alert.rule.id } else { '' }
+        $instance = $alert.most_recent_instance
+        $ref = if ($instance) { [string]$instance.ref } else { '' }
+        $path = if ($instance -and $instance.location) { [string]$instance.location.path } else { '' }
+        $line = if ($instance -and $instance.location) { [int]$instance.location.start_line } else { 0 }
+        $where = if ($path) { '{0}:{1}' -f $path, $line } else { '(no location)' }
+        if ($refs -notcontains $ref) {
+            $refusals.Add(("alert #{0} is on '{1}', not this PR ({2})" -f $number, $ref, ($refs -join ' or ')))
+            continue
+        }
+        if ($dismissibleRules -notcontains $rule) {
+            $refusals.Add(("alert #{0} rule '{1}' is not a dismissible test-only rule" -f $number, $rule))
+            continue
+        }
+        $class = Get-CodeQlAlertLocationClass -Path $path -Line $line -ReadFile $ReadFile
+        switch ($class) {
+            'test' {
+                $dismiss.Add([pscustomobject]@{ Number = $number; Rule = $rule; Path = $path; Line = $line })
+            }
+            'perf-tool' {
+                if ($rule -eq 'rust/cleartext-logging') {
+                    $dismiss.Add([pscustomobject]@{ Number = $number; Rule = $rule; Path = $path; Line = $line })
+                } else {
+                    $refusals.Add(("alert #{0} ({1}) is not the approved perf-tool false positive at {2}" -f $number, $rule, $where))
+                }
+            }
+            'shipped' {
+                $refusals.Add(("alert #{0} ({1}) is in shipped code at {2}" -f $number, $rule, $where))
+            }
+            default {
+                $refusals.Add(("alert #{0} ({1}) location {2} is ambiguous" -f $number, $rule, $where))
+            }
+        }
+    }
+    [pscustomobject]@{
+        Dismiss  = if ($refusals.Count -eq 0) { @($dismiss) } else { @() }
+        Refusals = @($refusals)
+    }
+}
+
+function Get-CodeQlAlertDismissUrl([int]$Number) {
+    # gh expands {owner}/{repo}; a -f format string would parse them as format
+    # items and throw.
+    "repos/{owner}/{repo}/code-scanning/alerts/$Number"
+}
+
+# Lists this PR's open alerts, dismisses the ones the decision proves test-only,
+# and restarts the analysis. Returns $true when delivery should resume the
+# check wait; on any refusal it records a triage event and returns $false, which
+# keeps today's checks-failed behavior.
+function Invoke-CodeQlAlertDismissal {
+    param(
+        [string]$PrNumber,
+        [string]$TaskId,
+        [scriptblock]$ListAlerts,
+        [scriptblock]$ReadFile,
+        [scriptblock]$DismissAlert,
+        [scriptblock]$RestartAnalysis
+    )
+
+    if (-not $ListAlerts) {
+        $ListAlerts = {
+            param([string]$Pr)
+            $raw = @(gh api --paginate --slurp "repos/{owner}/{repo}/code-scanning/alerts?state=open&pr=$Pr" 2>&1)
+            if ($LASTEXITCODE -ne 0) {
+                return [pscustomobject]@{ Ok = $false; Alerts = @(); Message = ((@($raw) -join ' ').Trim()) }
+            }
+            try { $pages = (@($raw) -join "`n") | ConvertFrom-Json } catch {
+                return [pscustomobject]@{ Ok = $false; Alerts = @(); Message = 'the alert listing was not JSON' }
+            }
+            $listed = @(foreach ($page in @($pages)) { foreach ($a in @($page)) { $a } })
+            [pscustomobject]@{ Ok = $true; Alerts = $listed; Message = '' }
+        }
+    }
+    if (-not $ReadFile) {
+        $ReadFile = {
+            param([string]$Path)
+            $full = Join-Path $script:RepoRoot $Path
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { return $null }
+            try { Get-Content -LiteralPath $full -ErrorAction Stop } catch { return $null }
+        }
+    }
+    if (-not $DismissAlert) {
+        $DismissAlert = {
+            param($Alert)
+            $perfTool = ([string]$Alert.Path -eq 'tools/perf/src/lib.rs')
+            $reason = if ($perfTool) { 'dismissed_reason=false positive' } else { 'dismissed_reason=used in tests' }
+            $comment = if ($perfTool) {
+                'dismissed_comment=Perf-tool CodeQL cleartext-logging false positive dismissed by PR delivery under the standing operator approval of 2026-12-13.'
+            } else {
+                'dismissed_comment=Test-only CodeQL alert dismissed by PR delivery under the standing operator approval of 2026-12-12.'
+            }
+            $raw = @(gh api -X PATCH (Get-CodeQlAlertDismissUrl $Alert.Number) `
+                    -f state=dismissed -f $reason -f $comment 2>&1)
+            [pscustomobject]@{ Ok = ($LASTEXITCODE -eq 0); Message = ((@($raw) -join ' ').Trim()) }
+        }
+    }
+    if (-not $RestartAnalysis) {
+        $RestartAnalysis = {
+            param([string]$Pr)
+            $sha = ([string](@(gh pr view $Pr --json headRefOid --jq '.headRefOid' 2>$null) | Select-Object -First 1)).Trim()
+            if (-not $sha) {
+                return [pscustomobject]@{ Ok = $false; Message = 'could not resolve the PR head SHA' }
+            }
+            $runId = ([string](@(gh run list --workflow CodeQL --commit $sha --limit 1 --json databaseId --jq '.[0].databaseId' 2>$null) | Select-Object -First 1)).Trim()
+            if (-not $runId) {
+                return [pscustomobject]@{ Ok = $false; Message = ("no CodeQL run was found for {0}" -f $sha) }
+            }
+            $failed = @(gh run rerun $runId --failed 2>&1)
+            if ($LASTEXITCODE -eq 0) {
+                return [pscustomobject]@{ Ok = $true; Message = '' }
+            }
+            $whole = @(gh run rerun $runId 2>&1)
+            if ($LASTEXITCODE -eq 0) {
+                return [pscustomobject]@{ Ok = $true; Message = '' }
+            }
+            $status = ([string](@(gh run view $runId --json status --jq '.status' 2>$null) | Select-Object -First 1)).Trim()
+            if ($status -in @('queued', 'in_progress', 'waiting', 'pending')) {
+                return [pscustomobject]@{ Ok = $true; Message = '' }
+            }
+            $message = (@($failed) + @($whole) | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) -join ' '
+            [pscustomobject]@{ Ok = $false; Message = ("gh run rerun {0} failed: {1}" -f $runId, $message) }
+        }
+    }
+
+    $listed = & $ListAlerts $PrNumber
+    if ($null -eq $listed -or -not $listed.Ok) {
+        $message = if ($listed) { $listed.Message } else { 'no result' }
+        Add-DeliveryProgress $TaskId 'triage' ('PR #{0} CodeQL alert listing failed: {1}' -f $PrNumber, $message)
+        return $false
+    }
+    $decision = Get-CodeQlDismissalDecision -Alerts @($listed.Alerts) -PrNumber ([int]$PrNumber) -ReadFile $ReadFile
+    if (@($decision.Refusals).Count -gt 0) {
+        $reason = (@($decision.Refusals) -join '; ')
+        Add-DeliveryProgress $TaskId 'triage' ('PR #{0} CodeQL failure not auto-dismissed: {1}' -f $PrNumber, $reason)
+        return $false
+    }
+    foreach ($alert in @($decision.Dismiss)) {
+        $result = & $DismissAlert $alert
+        if ($null -eq $result -or -not $result.Ok) {
+            $message = if ($result) { $result.Message } else { 'no result' }
+            Add-DeliveryProgress $TaskId 'triage' ('PR #{0} CodeQL alert #{1} dismissal failed: {2}' -f $PrNumber, $alert.Number, $message)
+            return $false
+        }
+        Add-DeliveryProgress $TaskId 'codeql-dismissed' ('alert #{0} {1} {2}:{3}' -f $alert.Number, $alert.Rule, $alert.Path, $alert.Line)
+    }
+    $restarted = & $RestartAnalysis $PrNumber
+    if ($null -eq $restarted -or -not $restarted.Ok) {
+        $message = if ($restarted) { $restarted.Message } else { 'no result' }
+        Add-DeliveryProgress $TaskId 'triage' ('PR #{0} CodeQL analysis restart failed: {1}' -f $PrNumber, $message)
+        return $false
+    }
+    return $true
+}
+
+# After a restart, the rollup can still report the previous completed failure
+# for a few seconds. Wait until the CodeQL check leaves that state so the next
+# rollup read does not mistake the stale result for a fresh failure.
+function Wait-ForCodeQlCheckRestart {
+    param([string]$PrNumber, [int]$WaitMinutes)
+
+    $deadline = [DateTime]::UtcNow.AddMinutes([Math]::Max(1, $WaitMinutes))
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $json = gh pr view $PrNumber --json statusCheckRollup 2>$null
+        if ($LASTEXITCODE -eq 0 -and $json) {
+            $check = Find-CodeQlCheck (($json | ConvertFrom-Json).statusCheckRollup)
+            if ($null -eq $check) { return $true }
+            $status = [string]$check.status
+            $conclusion = [string]$check.conclusion
+            if ($status -ne 'COMPLETED' -or $conclusion -in @('SUCCESS', 'SKIPPED', 'NEUTRAL')) { return $true }
+        }
+        Start-Sleep -Seconds 10
+    }
+    return $false
+}
+
+# A required context that never reports is not pending: GitHub treats it as
+# expected forever, so the PR stays BLOCKED while every reported check passes.
+# A pull-request run uses the workflow file from the PR's own head, so a branch
+# cut before a ci.yml job rename reports the old names and never satisfies the
+# new required ones.
+function Get-MissingCheckContexts {
+    param([string[]]$Required, [string[]]$Reported)
+    $seen = @{}
+    foreach ($name in @($Reported)) {
+        if ($name) { $seen[[string]$name] = $true }
+    }
+    @(@($Required) | Where-Object { $_ -and -not $seen.ContainsKey([string]$_) })
+}
+
+function Get-RequiredCheckContexts([string]$PrNumber) {
+    $base = ([string](gh pr view $PrNumber --json baseRefName --jq '.baseRefName' 2>$null)).Trim()
+    if (-not $base) { return @() }
+    $lines = @(gh api "repos/{owner}/{repo}/branches/$base/protection/required_status_checks" 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $lines.Count -eq 0) { return @() }
+    try { $view = ($lines -join "`n") | ConvertFrom-Json } catch { return @() }
+    # `contexts` is the legacy list; `checks` is the app-scoped form. Take both.
+    @(@($view.contexts) + @($view.checks | ForEach-Object { $_.context }) |
+        Where-Object { $_ } | ForEach-Object { [string]$_ } | Select-Object -Unique)
+}
+
+function Get-ReportedCheckNames([string]$PrNumber) {
+    $lines = @(gh pr checks $PrNumber --json name 2>$null)
+    if ($lines.Count -eq 0) { return @() }
+    try { $view = ($lines -join "`n") | ConvertFrom-Json } catch { return @() }
+    @(@($view) | ForEach-Object { [string]$_.name } | Where-Object { $_ })
+}
+
+function Get-MissingRequiredChecks([string]$PrNumber) {
+    $required = @(Get-RequiredCheckContexts $PrNumber)
+    if ($required.Count -eq 0) { return @() }
+    @(Get-MissingCheckContexts -Required $required -Reported @(Get-ReportedCheckNames $PrNumber))
+}
+
+function Wait-ForCheckRegistration {
+    param(
+        [string]$PrNumber,
+        [int]$WaitMinutes,
+        [scriptblock]$Probe,
+        [scriptblock]$Sleep,
+        [scriptblock]$UtcNow,
+        [scriptblock]$MergeableProbe = $null
+    )
+    $deadline = (& $UtcNow).AddMinutes($WaitMinutes)
+    while ((& $UtcNow) -lt $deadline) {
+        if ($MergeableProbe -and (& $MergeableProbe)) {
+            return [pscustomobject]@{ Conflict = $true; Output = @(); Code = 0 }
+        }
+        $result = & $Probe
+        if ($null -eq $result -or -not (@($result.Output) -match 'no checks reported')) {
+            return $result
+        }
+        $remaining = ($deadline - (& $UtcNow)).TotalSeconds
+        if ($remaining -le 0) { break }
+        & $Sleep ([Math]::Min(10, $remaining))
+    }
+    return $null
+}
+
+function Get-MergeConflictState($Json) {
+    if (-not $Json) { return 'UNKNOWN' }
+    try { $view = $Json | ConvertFrom-Json } catch { return 'UNKNOWN' }
+    $mergeable = [string]$view.mergeable
+    if ($mergeable -eq 'CONFLICTING') { return 'CONFLICTING' }
+    if ([string]$view.mergeStateStatus -eq 'DIRTY' -and $mergeable -and $mergeable -ne 'UNKNOWN') { return 'CONFLICTING' }
+    if ($mergeable -eq 'MERGEABLE') { return 'MERGEABLE' }
+    'UNKNOWN'
+}
+
+# Poll a mergeability probe while GitHub reports UNKNOWN and return the first
+# CONFLICTING or MERGEABLE state, or UNKNOWN once the bounded window expires.
+function Resolve-MergeConflictState {
+    param(
+        [scriptblock]$Probe,
+        [int]$WaitSeconds,
+        [int]$IntervalSeconds,
+        [scriptblock]$Sleep,
+        [scriptblock]$UtcNow
+    )
+    $deadline = (& $UtcNow).AddSeconds($WaitSeconds)
+    while ((& $UtcNow) -lt $deadline) {
+        $json = & $Probe
+        # A failed probe (gh error, no output) is not a reported state: stop
+        # instead of spending the poll window on it.
+        if (-not $json) { return 'UNKNOWN' }
+        $state = Get-MergeConflictState $json
+        if ($state -ne 'UNKNOWN') { return $state }
+        $remaining = ($deadline - (& $UtcNow)).TotalSeconds
+        if ($remaining -le 0) { break }
+        & $Sleep ([Math]::Min($IntervalSeconds, $remaining))
+    }
+    'UNKNOWN'
+}
+
+function Test-PrConflicting {
+    param(
+        [string]$PrNumber,
+        [string]$Branch,
+        [scriptblock]$StateProbe = $null,
+        [scriptblock]$PathProbe = $null
+    )
+    if (-not $StateProbe) {
+        $StateProbe = { gh pr view $PrNumber --json mergeable,mergeStateStatus 2>$null }.GetNewClosure()
+    }
+    if (-not $PathProbe) {
+        # No GetNewClosure() here: it would bind the probe to a new module
+        # where this script's functions are not visible when the runner is
+        # invoked with & (the documented launch form), and the probe would
+        # fail to resolve Get-ConflictingPaths. The probe runs in this
+        # function's scope, so it sees $Branch without a closure.
+        $PathProbe = { Get-ConflictingPaths $Branch }
+    }
+    $sleep = { param($Seconds) Start-Sleep -Milliseconds ([int][Math]::Ceiling(1000 * [double]$Seconds)) }
+    $utcNow = { [DateTime]::UtcNow }
+    $state = Resolve-MergeConflictState -Probe $StateProbe -WaitSeconds $script:MergeConflictWaitSeconds `
+        -IntervalSeconds $script:MergeConflictPollSeconds -Sleep $sleep -UtcNow $utcNow
+    if ($state -ne 'CONFLICTING') { return $false }
+    $paths = @(& $PathProbe | Where-Object { $_ })
+    $paths.Count -gt 0
+}
+
+# Prefer the pushed tip; the local branch can be stale.
+function Get-ConflictMergeRef([string]$Branch, [bool]$RemoteExists) {
+    if (-not $Branch) { return '' }
+    if ($RemoteExists) { return "origin/$Branch" }
+    $Branch
+}
+
+function Get-ConflictPathsFromMergeTree($Output, [int]$ExitCode) {
+    if ($ExitCode -eq 0) { return @() }
+    if ($ExitCode -gt 1) { return @() }   # git error, not a conflict
+    $lines = @($Output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    if ($lines.Count -le 1) { return @() }
+    # The first line is the written tree OID; with --name-only the rest are
+    # paths. Drop informational/conflict messages in case the caller did not
+    # pass --no-messages.
+    $diagnostic = '^(Auto-merging\s|CONFLICT\s*\(|CONFLICT:\s|Merge conflict in\s|warning:\s|fatal:\s|error:\s|hint:\s)'
+    @($lines | Select-Object -Skip 1 | Where-Object { $_ -notmatch $diagnostic })
+}
+
+function Get-ConflictingPaths([string]$Branch) {
+    if (-not $Branch) { return @() }
+    try {
+        # A stale origin/main would hide a conflict; refresh it, but fall back
+        # to the local refs when the fetch fails.
+        & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
+
+        # The remote tip is authoritative. The local branch can be stale, for
+        # example after a delivery resumed at stage pr_open from another
+        # worktree; merging it can miss the real conflict.
+        $remoteRef = "origin/$Branch"
+        $remoteTip = @(& git -C $script:RepoRoot rev-parse --verify --quiet $remoteRef 2>$null)
+        $remoteExists = ($LASTEXITCODE -eq 0 -and $remoteTip.Count -gt 0)
+        $mergeRef = Get-ConflictMergeRef $Branch $remoteExists
+
+        $output = @(& git -C $script:RepoRoot merge-tree --write-tree --name-only --no-messages origin/main $mergeRef 2>$null)
+        if ($LASTEXITCODE -eq 0) { return @() }
+        Get-ConflictPathsFromMergeTree $output $LASTEXITCODE
+    } catch { @() }
+}
+
+# Commit subjects on the branch that origin/main does not already carry, by
+# patch. A repair replay preserves subjects (cherry-pick keeps the message), so
+# these identify the reviewed commits before and after a force-push. A commit
+# whose patch already landed upstream is excluded: its replay is an empty pick
+# that drops it, so it is not a reviewed subject to preserve.
+function Get-BranchCommitSubjects([string]$Branch) {
+    if (-not $Branch) { return @() }
+    try {
+        $output = @(& git -C $script:RepoRoot rev-list --cherry-pick --right-only --format=%s "origin/main...$Branch" 2>$null)
+        if ($LASTEXITCODE -ne 0) { return @() }
+        @($output | ForEach-Object { ([string]$_).Trim() } |
+            Where-Object { $_ -and $_ -notmatch '^commit [0-9a-f]{7,64}$' })
+    } catch { @() }
+}
+
+# Reviewed subjects the replay no longer carries. An empty replayed range has
+# lost every reviewed subject. Pure; the runner uses it before it pushes.
+function Get-MissingReplaySubjects {
+    param([string[]]$Reviewed = @(), [string[]]$Replayed = @())
+    $reviewedSet = @($Reviewed | Where-Object { $_ } | Select-Object -Unique)
+    $replayedSet = @($Replayed | Where-Object { $_ })
+    if ($replayedSet.Count -eq 0) { return $reviewedSet }
+    @($reviewedSet | Where-Object { $replayedSet -notcontains $_ })
+}
+
+# Resolve the replay source and the reviewed subjects before the repair agent
+# runs. The replay starts from the remote tip, never the local branch tip: the
+# local branch can lag origin/<branch> (for example when a replay was pushed
+# from another session), and replaying from it would omit that remote-only
+# commit, so the leased force-push would drop it.
+function Get-RepairReplayPlan([string]$Branch) {
+    if (-not $Branch) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'task branch missing'; SourceTip = ''; Subjects = @() }
+    }
+    $remoteTipOutput = @(& git -C $script:RepoRoot rev-parse --verify "origin/$Branch" 2>$null | Where-Object { $_ })
+    $remoteTip = if ($remoteTipOutput.Count -gt 0) { ([string]$remoteTipOutput[0]).Trim() } else { '' }
+    if (-not $remoteTip) {
+        return [pscustomobject]@{ Ok = $false; Reason = ("could not resolve origin/{0} before repair; refusing to push without a lease" -f $Branch); SourceTip = ''; Subjects = @() }
+    }
+    [pscustomobject]@{
+        Ok = $true
+        Reason = ''
+        SourceTip = $remoteTip
+        Subjects = @(Get-BranchCommitSubjects $remoteTip)
+    }
+}
+
+# The task's last deterministic failure, when a bounded CI excerpt is available
+# and the evidence is not substantive. The task-coder delivery repair may fix
+# it in the same replay. Pure: the caller fetches the excerpt.
+function Get-KnownReplayFailure($Task, [string]$Excerpt) {
+    $info = Get-DeliveryFailureInfo $Task
+    if (-not $info.Fingerprint) {
+        return [pscustomobject]@{ Available = $false; Reason = 'no failure fingerprint'; Fingerprint = ''; Excerpt = '' }
+    }
+    if ($info.Kind -ne 'deterministic') {
+        return [pscustomobject]@{ Available = $false; Reason = ('failure kind is {0}' -f $info.Kind); Fingerprint = $info.Fingerprint; Excerpt = '' }
+    }
+    if (-not $Excerpt) {
+        return [pscustomobject]@{ Available = $false; Reason = 'no failed CI log excerpt'; Fingerprint = $info.Fingerprint; Excerpt = '' }
+    }
+    $markers = @(
+        'test-data/expected/', 'function-baselines.json', 'query-baselines.json',
+        'docs/test-specs/', 'proto/', 'wire protocol', 'protocol conflict',
+        'spec conflict', 'baseline conflict'
+    )
+    foreach ($marker in $markers) {
+        if (Test-SubstantiveMarker $Excerpt $marker) {
+            return [pscustomobject]@{ Available = $false; Reason = ('substantive failure evidence: {0}' -f $marker); Fingerprint = $info.Fingerprint; Excerpt = $Excerpt }
+        }
+    }
+    [pscustomobject]@{ Available = $true; Reason = ''; Fingerprint = $info.Fingerprint; Excerpt = $Excerpt }
+}
+
+# Empty string means the combined replay+fix is acceptable; otherwise a
+# one-line refusal. The replay parent must carry every reviewed subject and the
+# fix must be one allowed commit on top of it.
+function Get-CombinedReplayFixRefusal($Task, [string]$Tip, [string]$ReplayedTip, [string]$TipSubject, [string]$ReplayTipSubject, [string[]]$ReviewedSubjects, [string[]]$ReplayedSubjects, [string[]]$FixPaths, [bool]$TreeClean, [bool]$CommitExists, [bool]$OldTipIsAncestor, [bool]$HeadOnTaskBranch) {
+    if (-not $Tip) { return 'combined repair has no branch tip' }
+    if (-not $ReplayedTip) { return 'combined repair has no replay parent' }
+    if ($Tip -eq $ReplayedTip) { return 'combined repair has no fix commit on top of the replay' }
+    if ($TipSubject -and (@($ReviewedSubjects) -contains $TipSubject)) {
+        return ('the tip is a reviewed commit, not a new fix commit: {0}' -f $TipSubject)
+    }
+    if ($ReplayTipSubject -and (@($ReviewedSubjects) -notcontains $ReplayTipSubject)) {
+        return 'combined repair must add exactly one fix commit on top of the replayed commits'
+    }
+    $missing = @(Get-MissingReplaySubjects -Reviewed $ReviewedSubjects -Replayed $ReplayedSubjects)
+    if ($missing.Count -gt 0) {
+        return ('reviewed commits missing after replay: {0}' -f ($missing -join '; '))
+    }
+    $verdict = [pscustomobject]@{ Action = 'fix'; Commit = $Tip }
+    $refusal = Get-TriageFixRefusal $Task $verdict $ReplayedTip $Tip $FixPaths $TreeClean $CommitExists $OldTipIsAncestor $HeadOnTaskBranch
+    if ($refusal) { return $refusal }
+    ''
+}
+
+function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [string[]]$Paths) {
+    $queue = Read-Queue
+    $task = Find-Task $queue $TaskId
+    if (-not $task) { return [pscustomobject]@{ Ok = $false; Reason = 'task missing' } }
+    $timeout = Get-StageTimeout $queue
+    $branch = [string]$task.branch
+    # Fetch first, then resolve the replay plan. The runner pushes with the
+    # recorded remote tip as an explicit lease, so a branch that moved
+    # meanwhile fails the lease instead of being overwritten.
+    & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
+    $plan = Get-RepairReplayPlan $branch
+    if (-not $plan.Ok) {
+        return [pscustomobject]@{ Ok = $false; Reason = $plan.Reason }
+    }
+    $replaySource = [string]$plan.SourceTip
+    $reviewedSubjects = @($plan.Subjects)
+    $excerpt = if ($PrNumber) { Get-CiFailureExcerpt $PrNumber } else { '' }
+    $known = Get-KnownReplayFailure $task $excerpt
+    $combine = [bool]$known.Available
+    $brief = Build-ArchitectConflictRepairBrief $task $PrNumber $Paths $replaySource ([string]$known.Excerpt) $combine
+    if (-not (Test-ArchitectConflictRepairBrief $brief)) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'conflict-repair brief is not the task-architect delivery-repair brief' }
+    }
+    $denied = @(Get-ConflictRepairDeniedTools)
+    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-architect' 'repair'
+    Write-ProcessOutput $result
+    Write-Tail $result.Stdout
+    if ($result.TimedOut) {
+        return [pscustomobject]@{ Ok = $false; Reason = $result.Reason }
+    }
+    if ($result.ExitCode -ne 0) {
+        $firstError = ($result.Stderr -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1)
+        return [pscustomobject]@{ Ok = $false; Reason = ("repair architect exited {0}: {1}" -f $result.ExitCode, $firstError) }
+    }
+    # A zero exit is not proof the replay kept the reviewed commits. Require a
+    # non-empty replayed range that still contains every pre-repair subject.
+    $replayedSubjects = @(Get-BranchCommitSubjects $branch)
+    if ($replayedSubjects.Count -eq 0) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'reviewed commits missing after replay (branch has no commits over origin/main)' }
+    }
+    $missing = @(Get-MissingReplaySubjects -Reviewed $reviewedSubjects -Replayed $replayedSubjects)
+    if ($missing.Count -gt 0) {
+        return [pscustomobject]@{ Ok = $false; Reason = ('reviewed commits missing after replay: {0}' -f ($missing -join '; ')) }
+    }
+    $fixApplied = $false
+    if ($combine) {
+        $tip = ([string](& git -C $script:RepoRoot rev-parse --verify --quiet $branch 2>$null)).Trim()
+        $replayedTip = ''
+        $tipSubject = ''
+        $replayTipSubject = ''
+        if ($tip) {
+            $replayedTip = ([string](& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}^" -f $tip) 2>$null)).Trim()
+            $tipSubject = ([string](& git -C $script:RepoRoot log -1 --format=%s $tip 2>$null)).Trim()
+        }
+        if ($replayedTip) {
+            $replayTipSubject = ([string](& git -C $script:RepoRoot log -1 --format=%s $replayedTip 2>$null)).Trim()
+        }
+        $fixPaths = @()
+        if ($replayedTip -and $tip) {
+            $fixPaths = @(& git -C $script:RepoRoot diff --name-only ("{0}..{1}" -f $replayedTip, $tip) 2>$null |
+                ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+        }
+        $treeClean = ((@(& git -C $script:RepoRoot status --porcelain --untracked-files=no 2>$null) | Where-Object { $_ }).Count -eq 0)
+        $headBranch = ([string](& git -C $script:RepoRoot symbolic-ref --short -q HEAD 2>$null)).Trim()
+        $headOnTaskBranch = ($headBranch -eq $branch)
+        $commitExists = [bool]$tip
+        $oldTipIsAncestor = $false
+        if ($replayedTip -and $tip) {
+            & git -C $script:RepoRoot merge-base --is-ancestor $replayedTip $tip 2>$null
+            $oldTipIsAncestor = ($LASTEXITCODE -eq 0)
+        }
+        $replayedRange = @(Get-BranchCommitSubjects $replayedTip)
+        $refusal = Get-CombinedReplayFixRefusal $task $tip $replayedTip $tipSubject $replayTipSubject $reviewedSubjects $replayedRange $fixPaths $treeClean $commitExists $oldTipIsAncestor $headOnTaskBranch
+        if ($refusal) {
+            return [pscustomobject]@{ Ok = $false; Reason = ('combined replay fix refused: {0}' -f $refusal) }
+        }
+        $gateResult = Invoke-TriageFixGate $tip -Paths $fixPaths
+        if (-not $gateResult.Ok) {
+            return [pscustomobject]@{ Ok = $false; Reason = ('combined replay fix gate failed: {0}' -f $gateResult.Message) }
+        }
+        $fixApplied = $true
+    }
+    $lease = 'refs/heads/{0}:{1}' -f $branch, $replaySource
+    $pushOutput = @(& git -C $script:RepoRoot push "--force-with-lease=$lease" origin $branch 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        $firstPushError = ($pushOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -First 1)
+        return [pscustomobject]@{ Ok = $false; Reason = ('push failed (lease {0}): {1}' -f $replaySource, $firstPushError) }
+    }
+    [pscustomobject]@{
+        Ok          = $true
+        Reason      = if ($fixApplied) { 'conflict repair plus known-failure fix succeeded' } else { 'conflict repair succeeded' }
+        FixApplied  = $fixApplied
+        Fingerprint = [string]$known.Fingerprint
+    }
+}
+
+function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
+    $queue = Read-Queue
+    $task = Find-Task $queue $TaskId
+    if (-not $task) { return 'task missing' }
+    $limit = Get-ConflictRepairAttempts $queue
+    $paths = @(Get-ConflictingPaths ([string]$task.branch))
+    if ($paths.Count -eq 0) {
+        $unverified = 'PR #{0} mergeability reported a conflict but no local paths were found' -f $PrNumber
+        Add-DeliveryProgress $TaskId 'pr-conflict-unverified' $unverified
+        Write-RunnerLog ('    PR #{0}: mergeability reported a conflict but the local merge-tree found no paths; not spending a repair attempt' -f $PrNumber)
+        Start-Sleep -Seconds $script:MergeConflictPollSeconds
+        return $null
+    }
+    $pathText = $paths -join ', '
+    $detail = 'PR #{0} conflicts with origin/main in: {1}' -f $PrNumber, $pathText
+    Add-DeliveryProgress $TaskId 'pr-conflict' $detail
+    if ($script:ConflictRepairsUsed -ge $limit) {
+        $message = 'conflict repair attempts exhausted ({0}); {1}' -f $limit, $detail
+        Add-DeliveryProgress $TaskId 'pr-repair' $message
+        Write-RunnerLog ('    PR #{0}: {1}' -f $PrNumber, $message)
+        return $message
+    }
+    $script:ConflictRepairsUsed++
+    Write-RunnerLog ('    PR #{0}: conflict repair {1}/{2} for {3}' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $pathText)
+    $result = Invoke-ArchitectConflictRepair $TaskId $PrNumber $paths
+    $summary = if ($result.Ok) {
+        $base = if ($result.PSObject.Properties['FixApplied'] -and $result.FixApplied) { 'pushed a replay plus the known failure fix' } else { 'pushed a replay of the reviewed commits' }
+        if ($result.PSObject.Properties['Fingerprint'] -and $result.Fingerprint) { $base + ' (fp ' + $result.Fingerprint + ')' } else { $base }
+    } else {
+        $result.Reason
+    }
+    Add-DeliveryProgress $TaskId 'pr-repair' ('PR #{0} repair {1}/{2}: {3}' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $summary)
+    Write-RunnerLog ('    PR #{0}: repair {1}/{2} - {3} (log: {4})' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $summary, $script:LogPath)
+    if ($result.Ok) { return $null }
+    return $summary
+}
+
+# The identity a commit keeps across an amend: its parent set and subject. An
+# amend changes only the tree and the commit id, so a remote-only commit with a
+# local counterpart under this key is an earlier version of reviewed work, not
+# a commit the local branch would drop.
+function Get-CommitRewriteKey([string]$Commit) {
+    if (-not $Commit) { return '' }
+    $line = @(& git -C $script:RepoRoot show -s --format='%P%x09%s' $Commit 2>$null | Select-Object -First 1)
+    ([string]$line).Trim()
+}
+
+# The subject a commit keeps across a cherry-pick replay. A replay rewrites the
+# parent set, so the amend key cannot match; the runner's replay verification
+# compares subjects, so a local-only commit with the same subject is the
+# replayed counterpart of a remote-only one.
+function Get-CommitSubject([string]$Commit) {
+    if (-not $Commit) { return '' }
+    $line = @(& git -C $script:RepoRoot show -s --format='%s' $Commit 2>$null | Select-Object -First 1)
+    ([string]$line).Trim()
+}
+
+# Remote commits whose patch already landed on origin/main. A replay
+# cherry-picks such a commit empty and drops it, so it is upstream work, not
+# work the local branch would drop. `git cherry` prints '-' for an
+# upstream-equivalent commit and '+' otherwise.
+function Get-UpstreamEquivalentCommits([string]$Tip) {
+    if (-not $Tip) { return @() }
+    $output = @(& git -C $script:RepoRoot cherry origin/main $Tip 2>$null)
+    @($output | ForEach-Object {
+        $line = ([string]$_).Trim()
+        if ($line -match '^- ([0-9a-f]{7,64})$') { $Matches[1] }
+    })
+}
+
+# Classify a rejected delivery push against the fetched origin/<branch>.
+# `amended` means every remote-only commit has a local counterpart with the
+# same parents and subject (the signature of a reviewed tip rewritten after the
+# early PR push). `diverged` means at least one remote-only commit has no such
+# counterpart and must never be forced over.
+function Get-DeliveryPushState([string]$Branch) {
+    $localTip = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet "refs/heads/$Branch" 2>$null) | Select-Object -First 1)).Trim()
+    if (-not $localTip) {
+        return [pscustomobject]@{ Kind = 'missing-local'; LocalTip = ''; RemoteTip = ''; LocalOnly = @(); RemoteOnly = @(); Unmatched = @() }
+    }
+    $remoteTip = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet "refs/remotes/origin/$Branch" 2>$null) | Select-Object -First 1)).Trim()
+
+    $state = {
+        param([string]$Kind)
+        [pscustomobject]@{
+            Kind = $Kind; LocalTip = $localTip; RemoteTip = $remoteTip
+            LocalOnly = @(); RemoteOnly = @(); Unmatched = @()
+        }
+    }
+    if (-not $remoteTip) { return (& $state 'new') }
+    if ($localTip -eq $remoteTip) { return (& $state 'up-to-date') }
+    & git -C $script:RepoRoot merge-base --is-ancestor $localTip $remoteTip 2>$null
+    if ($LASTEXITCODE -eq 0) { return (& $state 'behind') }
+    & git -C $script:RepoRoot merge-base --is-ancestor $remoteTip $localTip 2>$null
+    if ($LASTEXITCODE -eq 0) { return (& $state 'ahead') }
+
+    $localOnly = @(& git -C $script:RepoRoot rev-list "$remoteTip..$localTip" 2>$null | Where-Object { $_ })
+    $remoteOnly = @(& git -C $script:RepoRoot rev-list "$localTip..$remoteTip" 2>$null | Where-Object { $_ })
+    $localKeys = @($localOnly | ForEach-Object { Get-CommitRewriteKey ([string]$_) })
+    $remoteKeys = @($remoteOnly | ForEach-Object { Get-CommitRewriteKey ([string]$_) })
+    # An unreadable signature is not a match: fail closed.
+    $unmatched = @($remoteKeys | Where-Object { -not $_ -or ($localKeys -notcontains $_) })
+    $kind = if ($remoteOnly.Count -gt 0 -and $unmatched.Count -eq 0) { 'amended' } else { 'diverged' }
+    $unreplayed = @()
+    if ($kind -eq 'diverged' -and $remoteOnly.Count -gt 0 -and $localOnly.Count -gt 0) {
+        # A cherry-pick replay changes every parent, so the amend key cannot
+        # match. Account for each remote-only commit by subject (the identity
+        # the replay verification uses) or as an upstream-equivalent patch the
+        # replay drops as an empty pick.
+        $localSubjects = @($localOnly | ForEach-Object { Get-CommitSubject ([string]$_) } | Where-Object { $_ })
+        $upstream = @(Get-UpstreamEquivalentCommits $remoteTip)
+        $unreplayed = @($remoteOnly | Where-Object {
+            $sha = [string]$_
+            $subject = Get-CommitSubject $sha
+            (-not $subject -or ($localSubjects -notcontains $subject)) -and ($upstream -notcontains $sha)
+        })
+        if ($unreplayed.Count -eq 0) { $kind = 'replayed' }
+    }
+    [pscustomobject]@{
+        Kind = $kind; LocalTip = $localTip; RemoteTip = $remoteTip
+        LocalOnly = $localOnly; RemoteOnly = $remoteOnly; Unmatched = $unmatched
+        Unreplayed = $unreplayed
+    }
+}
+
+function Invoke-PlainDeliveryPush([string]$Branch) {
+    $output = @(& git -C $script:RepoRoot push -u origin $Branch 2>&1)
+    [pscustomobject]@{
+        Ok = ($LASTEXITCODE -eq 0)
+        Error = ((@($output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+    }
+}
+
+function Push-BranchWithLease([string]$Branch, [string]$LeaseTip) {
+    $lease = 'refs/heads/{0}:{1}' -f $Branch, $LeaseTip
+    $output = @(& git -C $script:RepoRoot push "--force-with-lease=$lease" origin $Branch 2>&1)
+    [pscustomobject]@{
+        Ok = ($LASTEXITCODE -eq 0)
+        Error = ((@($output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+    }
+}
+
+# Replace a pushed tip that a review fix amended locally. The local-only
+# commits are replayed onto origin/main and pushed under a lease on the fetched
+# remote tip; the lease tip and the replay source are deliberately separate.
+# If the replay conflicts with origin/main, the amended tip itself is pushed
+# unchanged so the task-coder delivery-repair path can integrate main without
+# dropping the reviewed work.
+function Invoke-AmendedTipReplay([string]$Branch, $State) {
+    $reviewedTip = [string]$State.LocalTip
+    $leaseTip = [string]$State.RemoteTip
+    $reviewedSubjects = @(Get-BranchCommitSubjects $Branch)
+    $commits = @(& git -C $script:RepoRoot rev-list --reverse "origin/main..$reviewedTip" 2>$null | Where-Object { $_ })
+    if ($commits.Count -eq 0) {
+        return [pscustomobject]@{ Ok = $false; Message = ("the amended tip {0} has no commits over origin/main to replay" -f $reviewedTip) }
+    }
+
+    $checkout = @(& git -C $script:RepoRoot checkout -B $Branch origin/main 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        $checkoutError = ((@($checkout | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+        return [pscustomobject]@{ Ok = $false; Message = ("could not reset {0} to origin/main for the replay: {1}" -f $Branch, $checkoutError) }
+    }
+
+    foreach ($commit in $commits) {
+        $pick = @(& git -C $script:RepoRoot cherry-pick $commit 2>&1)
+        if ($LASTEXITCODE -eq 0) { continue }
+        $pickError = ((@($pick | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+        # Only an unresolved index conflict may fall back to pushing the
+        # amended tip. A missing identity, a signing failure, or a hook is a
+        # real replay error and must report itself.
+        $unmerged = @(& git -C $script:RepoRoot diff --name-only --diff-filter=U 2>$null | Where-Object { $_ })
+        & git -C $script:RepoRoot cherry-pick --abort 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { & git -C $script:RepoRoot cherry-pick --quit 2>$null | Out-Null }
+        & git -C $script:RepoRoot checkout -B $Branch $reviewedTip 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            return [pscustomobject]@{ Ok = $false; Message = ("the amended tip could not be restored after a failed replay: {0}" -f $pickError) }
+        }
+        if ($unmerged.Count -eq 0) {
+            return [pscustomobject]@{ Ok = $false; Message = ("replaying {0} onto origin/main failed: {1}" -f $commit, $pickError) }
+        }
+        $restore = Push-BranchWithLease $Branch $leaseTip
+        if (-not $restore.Ok) {
+            return [pscustomobject]@{ Ok = $false; Message = ("the reviewed tip conflicts with origin/main during replay and the fallback push failed: {0}" -f $restore.Error) }
+        }
+        return [pscustomobject]@{
+            Ok = $true
+            Detail = ("replaced the amended pushed tip {0}; the replay onto origin/main conflicts, so conflict repair will integrate main" -f $leaseTip.Substring(0, [Math]::Min(12, $leaseTip.Length)))
+        }
+    }
+
+    $replayedSubjects = @(Get-BranchCommitSubjects $Branch)
+    $missing = @(Get-MissingReplaySubjects -Reviewed $reviewedSubjects -Replayed $replayedSubjects)
+    if ($missing.Count -gt 0) {
+        & git -C $script:RepoRoot checkout -B $Branch $reviewedTip 2>$null | Out-Null
+        return [pscustomobject]@{ Ok = $false; Message = ('reviewed commits missing after replay: {0}' -f ($missing -join '; ')) }
+    }
+
+    $push = Push-BranchWithLease $Branch $leaseTip
+    if (-not $push.Ok) {
+        & git -C $script:RepoRoot checkout -B $Branch $reviewedTip 2>$null | Out-Null
+        return [pscustomobject]@{ Ok = $false; Message = ('push failed (lease {0}): {1}' -f $leaseTip, $push.Error) }
+    }
+    [pscustomobject]@{
+        Ok = $true
+        Detail = ("replayed the reviewed commits onto origin/main and replaced the amended pushed tip {0}" -f $leaseTip.Substring(0, [Math]::Min(12, $leaseTip.Length)))
+    }
+}
+
+# Push the reviewed branch, tolerating a pushed tip that a review fix rewrote
+# after the early PR submission. A fast-forward or an up-to-date branch is
+# retried; a local branch behind its remote ref is fast-forwarded; an amended
+# tip is replayed. A genuine divergence is returned as a failure so no
+# remote-only commit is ever dropped.
+function Sync-DeliveryBranch([string]$Branch) {
+    $first = Invoke-PlainDeliveryPush $Branch
+    if ($first.Ok) { return [pscustomobject]@{ Ok = $true; Detail = '' } }
+
+    $fetchOutput = @(& git -C $script:RepoRoot fetch --quiet origin 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        $fetchError = ((@($fetchOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+        return [pscustomobject]@{ Ok = $false; Message = ("git push {0} failed: {1}; git fetch origin failed: {2}" -f $Branch, $first.Error, $fetchError) }
+    }
+
+    $state = Get-DeliveryPushState $Branch
+    switch ($state.Kind) {
+        'up-to-date' { return [pscustomobject]@{ Ok = $true; Detail = '' } }
+        'new' {
+            $retry = Invoke-PlainDeliveryPush $Branch
+            if ($retry.Ok) { return [pscustomobject]@{ Ok = $true; Detail = '' } }
+            return [pscustomobject]@{ Ok = $false; Message = ("git push {0} failed: {1}" -f $Branch, $retry.Error) }
+        }
+        'ahead' {
+            $retry = Invoke-PlainDeliveryPush $Branch
+            if ($retry.Ok) { return [pscustomobject]@{ Ok = $true; Detail = '' } }
+            return [pscustomobject]@{ Ok = $false; Message = ("git push {0} failed: {1}" -f $Branch, $retry.Error) }
+        }
+        'behind' {
+            $current = ([string](& git -C $script:RepoRoot rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+            if ($current -ne $Branch) {
+                return [pscustomobject]@{ Ok = $false; Message = ("refusing to fast-forward {0}: HEAD is '{1}'" -f $Branch, $current) }
+            }
+            $pull = @(& git -C $script:RepoRoot pull --ff-only origin $Branch 2>&1)
+            if ($LASTEXITCODE -ne 0) {
+                $pullError = ((@($pull | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+                return [pscustomobject]@{ Ok = $false; Message = ("the local branch is behind origin/{0} and cannot fast-forward: {1}" -f $Branch, $pullError) }
+            }
+            $retry = Invoke-PlainDeliveryPush $Branch
+            if (-not $retry.Ok) {
+                return [pscustomobject]@{ Ok = $false; Message = ("git push {0} failed after fast-forward: {1}" -f $Branch, $retry.Error) }
+            }
+            return [pscustomobject]@{ Ok = $true; Detail = ("fast-forwarded {0} to origin/{0}" -f $Branch) }
+        }
+        'amended' {
+            $replay = Invoke-AmendedTipReplay $Branch $state
+            if ($replay.Ok) { return [pscustomobject]@{ Ok = $true; Detail = $replay.Detail } }
+            return [pscustomobject]@{ Ok = $false; Message = $replay.Message }
+        }
+        'replayed' {
+            # The local tip is a replay of the remote tip: its reviewed
+            # commits already carry every remote-only subject. Re-replaying
+            # would duplicate the conflict resolution, so replace the remote
+            # tip with the replay under an explicit lease after confirming the
+            # replay still carries the reviewed subjects.
+            $commits = @(& git -C $script:RepoRoot rev-list "origin/main..$($state.LocalTip)" 2>$null | Where-Object { $_ })
+            if ($commits.Count -eq 0) {
+                return [pscustomobject]@{ Ok = $false; Message = ("the replayed tip {0} has no commits over origin/main" -f $state.LocalTip) }
+            }
+            $reviewedSubjects = @(Get-BranchCommitSubjects ([string]$state.RemoteTip))
+            $replayedSubjects = @(Get-BranchCommitSubjects ([string]$state.LocalTip))
+            $missing = @(Get-MissingReplaySubjects -Reviewed $reviewedSubjects -Replayed $replayedSubjects)
+            if ($missing.Count -gt 0) {
+                return [pscustomobject]@{ Ok = $false; Message = ('the replayed tip drops reviewed commits: {0}' -f ($missing -join '; ')) }
+            }
+            $push = Push-BranchWithLease $Branch ([string]$state.RemoteTip)
+            if (-not $push.Ok) {
+                return [pscustomobject]@{ Ok = $false; Message = ('push failed (lease {0}): {1}' -f $state.RemoteTip, $push.Error) }
+            }
+            return [pscustomobject]@{
+                Ok = $true
+                Detail = ("pushed the replayed reviewed commits and replaced the remote tip {0}" -f $state.RemoteTip.Substring(0, [Math]::Min(12, $state.RemoteTip.Length)))
+            }
+        }
+        default {
+            $remote = @($state.RemoteOnly | ForEach-Object { ([string]$_).Substring(0, [Math]::Min(12, ([string]$_).Length)) })
+            return [pscustomobject]@{
+                Ok = $false
+                Message = ("git push {0} was rejected and the branch has diverged: origin/{0} carries commit(s) the local branch does not ({1}); refusing to force-push" -f $Branch, ($remote -join ', '))
+            }
+        }
+    }
+}
+
+# True when the fetched PR head (origin/<branch>) does not contain origin/main.
+# A failed fetch or a missing remote branch is "not behind": there is nothing
+# to update, so it is never treated as an update attempt.
+function Test-BranchBehindBase {
+    param(
+        [string]$Branch,
+        [scriptblock]$Fetch = $null,
+        [scriptblock]$ContainsProbe = $null
+    )
+    if (-not $Fetch) {
+        $Fetch = {
+            [pscustomobject]@{
+                Output = @(& git -C $script:RepoRoot fetch --quiet origin 2>&1)
+                Code   = $LASTEXITCODE
+            }
+        }
+    }
+    if (-not $ContainsProbe) {
+        $ContainsProbe = {
+            param([string]$BranchName)
+            $head = [string](@(& git -C $script:RepoRoot rev-parse --verify --quiet "refs/remotes/origin/$BranchName" 2>$null) | Select-Object -First 1)
+            $base = [string](@(& git -C $script:RepoRoot rev-parse --verify --quiet 'refs/remotes/origin/main' 2>$null) | Select-Object -First 1)
+            if (-not $head -or -not $base) { return $false }
+            & git -C $script:RepoRoot merge-base --is-ancestor 'origin/main' "origin/$BranchName" 2>$null
+            return ($LASTEXITCODE -eq 1)
+        }
+    }
+    $fetched = & $Fetch
+    if ($null -eq $fetched -or [int]$fetched.Code -ne 0) { return $false }
+    return [bool](& $ContainsProbe $Branch)
+}
+
+# A check failure on a branch that does not contain origin/main is a stale
+# base, not a branch failure: GitHub does not re-run a PR's merge-ref checks
+# when main moves. Update the branch once per delivery; an up-to-date branch,
+# or a second failure after an update, is a genuine failure with no update.
+function Get-StaleBaseRefreshDecision {
+    param(
+        [bool]$Behind,
+        [int]$AttemptsUsed,
+        [int]$Limit = 1
+    )
+    if (-not $Behind) {
+        return [pscustomobject]@{ Action = 'fail'; Update = $false; Reason = 'the branch contains origin/main' }
+    }
+    if ($AttemptsUsed -ge $Limit) {
+        return [pscustomobject]@{ Action = 'fail'; Update = $false; Reason = 'the stale-base update was already attempted for this delivery' }
+    }
+    [pscustomobject]@{ Action = 'update'; Update = $true; Reason = '' }
+}
+
+# Run one stale-base refresh: update the PR branch server-side, then
+# fast-forward the lane worktree so the local tip matches the new remote head.
+# Both probes are injected so a failure is deterministic in the self-tests.
+function Invoke-StaleBaseRefresh {
+    param(
+        [string]$PrNumber,
+        [string]$Branch,
+        [scriptblock]$UpdateProbe = $null,
+        [scriptblock]$FastForward = $null
+    )
+    if (-not $UpdateProbe) {
+        $UpdateProbe = {
+            [pscustomobject]@{
+                Output = @(gh pr update-branch $PrNumber 2>&1)
+                Code   = $LASTEXITCODE
+            }
+        }
+    }
+    if (-not $FastForward) {
+        $FastForward = {
+            [pscustomobject]@{
+                Output = @(& git -C $script:RepoRoot pull --ff-only origin $Branch 2>&1)
+                Code   = $LASTEXITCODE
+            }
+        }
+    }
+    $update = & $UpdateProbe
+    if ($null -eq $update -or [int]$update.Code -ne 0) {
+        $text = if ($update) { ((@($update.Output) | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ' } else { '' }
+        return [pscustomobject]@{ Ok = $false; Message = ('gh pr update-branch {0} failed: {1}' -f $PrNumber, $text) }
+    }
+    $pull = & $FastForward
+    if ($null -eq $pull -or [int]$pull.Code -ne 0) {
+        $text = if ($pull) { ((@($pull.Output) | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ' } else { '' }
+        return [pscustomobject]@{ Ok = $false; Message = ('the lane worktree could not fast-forward to origin/{0}: {1}' -f $Branch, $text) }
+    }
+    [pscustomobject]@{
+        Ok      = $true
+        Message = ''
+        Detail  = ('PR #{0} was behind origin/main: updated the branch and fast-forwarded the lane' -f $PrNumber)
+    }
+}
+
+# The architect follows up after PR submission: it spawns task-pr-watcher and
+# returns a verdict the runner applies. A missing or unparseable verdict is not
+# fatal; the runner falls back to its mechanical check wait.
+function Invoke-ArchitectPrFollowUp([string]$TaskId, [string]$PrNumber) {
+    $queue = Read-Queue
+    $task = Find-Task $queue $TaskId
+    if (-not $task) {
+        return [pscustomobject]@{ Action = 'blocked'; Reason = 'task missing'; Evidence = '' }
+    }
+    # The watcher poll budget is a few minutes; cap the follow-up well below the
+    # stage timeout so a stalled architect does not hold the lane.
+    $timeout = [Math]::Min((Get-StageTimeout $queue), 10)
+    $brief = Build-ArchitectPrFollowUpBrief $task $PrNumber
+    $denied = @(Get-PrFollowUpDeniedTools)
+    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied 'task-architect' 'pr-followup'
+    Write-ProcessOutput $result
+    Write-Tail $result.Stdout
+    if ($result.TimedOut) {
+        return [pscustomobject]@{ Action = 'pending'; Reason = $result.Reason; Evidence = '' }
+    }
+    $verdict = ConvertFrom-PrFollowUpVerdict $result.Stdout
+    if (-not $verdict) {
+        $detail = 'PR #{0} architect follow-up returned no parseable verdict; continuing the mechanical check wait' -f $PrNumber
+        Add-DeliveryProgress $TaskId 'pr-followup' $detail
+        Write-RunnerLog ('    ' + $detail)
+        return [pscustomobject]@{ Action = 'pending'; Reason = 'no parseable verdict'; Evidence = '' }
+    }
+    $suffix = if ($verdict.Reason) { ' - ' + $verdict.Reason } else { '' }
+    Add-DeliveryProgress $TaskId 'pr-followup' ('PR #{0} architect follow-up: {1}{2}' -f $PrNumber, $verdict.Action, $suffix)
+    Write-RunnerLog ('    PR #{0}: architect follow-up {1}{2}' -f $PrNumber, $verdict.Action, $suffix)
+    [pscustomobject]@{
+        Action      = $verdict.Action
+        Reason      = $verdict.Reason
+        Evidence    = $verdict.Evidence
+        Substantive = $verdict.Substantive
+    }
+}
+
+function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
+    $queue = Read-Queue
+    $task = Find-Task $queue $TaskId
+    $branch = if ($task) { [string]$task.branch } else { '' }
+    $n = Get-CheckWaitMinutes $queue
+    $script:ConflictRepairsUsed = 0
+    $script:CodeQlDismissalsUsed = $false
+
+    $probe = {
+        $lines = @(gh pr checks $PrNumber 2>&1)
+        [pscustomobject]@{ Output = $lines; Code = $LASTEXITCODE }
+    }
+    $sleep = { param($Seconds) Start-Sleep -Milliseconds ([int][Math]::Ceiling(1000 * [double]$Seconds)) }
+    $utcNow = { [DateTime]::UtcNow }
+    $mergeableProbe = { Test-PrConflicting $PrNumber $branch }
+
+    $ghCommand = Get-Command gh -ErrorAction SilentlyContinue
+    if (-not $ghCommand) { throw 'gh was not found on PATH.' }
+
+    while ($true) {
+        $registration = Wait-ForCheckRegistration -PrNumber $PrNumber -WaitMinutes $n `
+            -Probe $probe -Sleep $sleep -UtcNow $utcNow -MergeableProbe $mergeableProbe
+        if ($registration -and $registration.PSObject.Properties['Conflict'] -and $registration.Conflict) {
+            $reason = Invoke-ConflictRepairCycle $TaskId $PrNumber
+            if ($null -ne $reason) { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
+            continue
+        }
+        if ($null -eq $registration) {
+            throw "CI checks did not register for PR #$PrNumber within $n minute(s)"
+        }
+
+        $completionDeadline = ([DateTime]::UtcNow).AddMinutes($n)
+        $watch = Start-Process -FilePath $ghCommand.Source `
+            -ArgumentList @('pr', 'checks', $PrNumber, '--watch', '--interval', '10') `
+            -NoNewWindow -PassThru
+        $conflict = $false
+        while (-not $watch.HasExited) {
+            $remainingMs = ($completionDeadline - [DateTime]::UtcNow).TotalMilliseconds
+            if ($remainingMs -le 0) { break }
+            $sliceMs = [int][Math]::Min(10000, $remainingMs)
+            if ($watch.WaitForExit($sliceMs)) { break }
+            if (Test-PrConflicting $PrNumber $branch) { $conflict = $true; break }
+        }
+        $watchExited = $watch.HasExited
+        if (-not $watchExited) {
+            try { $watch.Kill() } catch { }
+            $watch.WaitForExit()
+            Write-RunnerLog ('    PR #{0}: gh pr checks --watch did not finish within {1} minute(s); checking the rollup' -f $PrNumber, $n)
+        }
+        $watchCode = if ($watchExited) { $watch.ExitCode } else { $null }
+
+        if ($conflict) {
+            $reason = Invoke-ConflictRepairCycle $TaskId $PrNumber
+            if ($null -ne $reason) { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
+            continue
+        }
+
+        if ($watchExited -and $watchCode -ne 0) {
+            Write-RunnerLog ('    PR #{0}: gh pr checks --watch exited {1}' -f $PrNumber, $watchCode)
+        }
+
+        # The rollup is the final verdict. A check still IN_PROGRESS or QUEUED
+        # when the watch budget expires is pending, not failed: keep polling
+        # until the hard cap of one more check_wait_minutes.
+        $hardDeadline = ([DateTime]::UtcNow).AddMinutes($n)
+        while ($true) {
+            if (Test-PrConflicting $PrNumber $branch) { $conflict = $true; break }
+            $json = gh pr view $PrNumber --json statusCheckRollup 2>$null
+            $viewCode = $LASTEXITCODE
+            if ($viewCode -ne 0 -or -not $json) {
+                $failure = ('could not read the check rollup (gh pr view exit {0})' -f $viewCode)
+                Write-RunnerLog ('    PR #{0}: {1}' -f $PrNumber, $failure)
+                Add-ChecksFailedProgress $TaskId $PrNumber $branch @($failure) 'unknown' ('PR #{0} checks failed: {1}' -f $PrNumber, $failure)
+                return $false
+            }
+            $rollup = ($json | ConvertFrom-Json).statusCheckRollup
+            $verdict = Get-CheckVerdict $rollup
+            if ($verdict.Failures.Count -gt 0) {
+                $names = ($verdict.Failures -join ', ')
+                $codeQl = Get-CodeQlOnlyFailure $rollup
+                if ($null -ne $codeQl -and -not $script:CodeQlDismissalsUsed) {
+                    $script:CodeQlDismissalsUsed = $true
+                    if (Invoke-CodeQlAlertDismissal -PrNumber $PrNumber -TaskId $TaskId) {
+                        if (Wait-ForCodeQlCheckRestart -PrNumber $PrNumber -WaitMinutes ([Math]::Max(1, [Math]::Min(5, [int]$n)))) {
+                            break
+                        }
+                        Add-DeliveryProgress $TaskId 'triage' ('PR #{0} CodeQL check stayed failed after the analysis restart' -f $PrNumber)
+                    }
+                }
+                # A failure on a branch that does not contain origin/main is a
+                # stale base, not a branch failure. Update the branch once,
+                # fast-forward the lane, and wait for the fresh merge-ref run.
+                $behind = Test-BranchBehindBase $branch
+                $decision = Get-StaleBaseRefreshDecision -Behind $behind -AttemptsUsed ([int]$script:StaleBaseRefreshesUsed)
+                if ($decision.Update) {
+                    $script:StaleBaseRefreshesUsed = [int]$script:StaleBaseRefreshesUsed + 1
+                    $refresh = Invoke-StaleBaseRefresh -PrNumber $PrNumber -Branch $branch
+                    if (-not $refresh.Ok) {
+                        Write-RunnerLog ('    PR #{0}: checks failed - {1}; stale-base update failed: {2}' -f $PrNumber, $names, $refresh.Message)
+                        Add-ChecksFailedProgress $TaskId $PrNumber $branch @($verdict.Failures) 'stale-base' ('PR #{0} checks failed: {1}; stale-base update failed: {2}' -f $PrNumber, $names, $refresh.Message)
+                        return $false
+                    }
+                    Write-RunnerLog ('    PR #{0}: {1}' -f $PrNumber, $refresh.Detail)
+                    Add-DeliveryProgress $TaskId 'branch-updated' $refresh.Detail
+                    break
+                }
+                Write-RunnerLog ('    PR #{0}: checks failed - {1}' -f $PrNumber, $names)
+                Add-ChecksFailedProgress $TaskId $PrNumber $branch @($verdict.Failures) 'deterministic' ('PR #{0} checks failed: {1}' -f $PrNumber, $names)
+                return $false
+            }
+            if ($verdict.Ok) {
+                Add-DeliveryProgress $TaskId 'checks-passed' ('PR #{0} checks passed' -f $PrNumber)
+                return $true
+            }
+            $remaining = ($hardDeadline - [DateTime]::UtcNow).TotalSeconds
+            if ($remaining -le 0) {
+                $names = (@($verdict.Pending) -join ', ')
+                Write-RunnerLog ('    PR #{0}: checks still pending at the hard cap - {1}' -f $PrNumber, $names)
+                Add-ChecksFailedProgress $TaskId $PrNumber $branch @($verdict.Pending) 'check-wait' ('PR #{0} checks still pending after {1} extra minute(s): {2}' -f $PrNumber, $n, $names)
+                return $false
+            }
+            Start-Sleep -Seconds ([int][Math]::Min(10, [Math]::Max(1, $remaining)))
+        }
+        if ($conflict) {
+            $reason = Invoke-ConflictRepairCycle $TaskId $PrNumber
+            if ($null -ne $reason) { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
+            continue
+        }
+    }
+}
+
+# True when the task is claimed and checked in at 'implemented' with no PR yet.
+# Delivery overlap submits the PR here so checks run during review, but the
+# stage is deliberately left alone: only 'reviewed' may deliver.
+function Test-EarlyPrSubmit($Task, [bool]$AlreadySubmitted) {
+    if ($AlreadySubmitted) { return $false }
+    if ($null -eq $Task) { return $false }
+    if ([string]$Task.status -ne 'claimed') { return $false }
+    if ([string]$Task.stage -ne 'implemented') { return $false }
+    $pr = if ($Task.PSObject.Properties['pr']) { [string]$Task.pr } else { '' }
+    if ($pr) { return $false }
+    $branch = if ($Task.PSObject.Properties['branch']) { [string]$Task.branch } else { '' }
+    if (-not $branch) { return $false }
+    return $true
+}
+
+# Push the task branch and open (or find) its PR without advancing the stage.
+# Any failure is logged and returns $false so the poll retries; delivery
+# repeats the push and PR lookup, so a miss only costs the overlap.
+function Invoke-EarlyPrSubmit([string]$TaskId) {
+    $task = $null
+    try {
+        $task = Find-Task (Read-Queue) $TaskId
+    } catch {
+        Write-RunnerLog ("    early pr submit skipped for {0}: {1}" -f $TaskId, $_.Exception.Message)
+        return $false
+    }
+    if (-not (Test-EarlyPrSubmit $task $false)) { return $false }
+
+    $branch = [string]$task.branch
+    $pushed = $false
+    try {
+        Push-Location $script:RepoRoot
+        $pushed = $true
+        $currentBranch = ([string](git rev-parse --abbrev-ref HEAD)).Trim()
+        if ($LASTEXITCODE -ne 0) { throw 'git rev-parse --abbrev-ref HEAD failed' }
+        if ($currentBranch -ne $branch) {
+            Write-RunnerLog ("    early pr submit deferred: worktree is on '{0}', not '{1}'" -f $currentBranch, $branch)
+            return $false
+        }
+
+        git push --quiet -u origin $branch
+        if ($LASTEXITCODE -ne 0) { throw "git push $branch failed" }
+
+        $prNumber = ([string](gh pr list --head $branch --state open --json number --jq '.[0].number' 2>$null)).Trim()
+        $prUrl = ''
+        $opened = $false
+        if (-not $prNumber) {
+            $body = @"
+$($task.goal)
+
+Generated by the task queue.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+"@
+            $prUrl = ([string](gh pr create --base main --head $branch --title ([string]$task.title) --body $body)).Trim()
+            if ($LASTEXITCODE -ne 0 -or -not $prUrl) { throw 'gh pr create failed' }
+            $prNumber = ($prUrl -replace '^.*/', '').Trim()
+            $opened = $true
+        } else {
+            $prUrl = ([string](gh pr view $prNumber --json url --jq '.url' 2>$null)).Trim()
+        }
+        if (-not $prUrl) {
+            $prUrl = "https://github.com/flex-connect/flex-odbc/pull/$prNumber"
+        }
+
+        $detail = 'PR #{0} submitted at stage implemented; checks run during review' -f $prNumber
+        $lock = Enter-QueueLock
+        try {
+            $queue = Read-Queue
+            $current = Find-Task $queue $TaskId
+            if ($current -and [string]$current.stage -eq 'implemented' -and -not [string]$current.pr) {
+                $current.pr = $prUrl
+                Add-TaskProgressEvent $current 'pr-submitted' $detail
+                Save-Queue $queue
+            }
+        } finally {
+            $lock.Dispose()
+        }
+        if ($opened) { Write-RunnerLog ('    PR #{0} opened early' -f $prNumber) }
+        Write-RunnerLog $detail 'architect' 'pr'
+        return $true
+    } catch {
+        Write-RunnerLog ("    early pr submit failed for {0}: {1}" -f $TaskId, $_.Exception.Message)
+        return $false
+    } finally {
+        if ($pushed) { Pop-Location }
+    }
+}
+
+function Test-FixtureFreezeForTask($Task, [string]$RepoRoot = $script:RepoRoot) {
+    $entry = $null
+    if ($Task -and $Task.PSObject.Properties['progress'] -and $Task.progress) {
+        $entries = @($Task.progress)
+        for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+            $candidate = $entries[$i]
+            if ($null -eq $candidate) { continue }
+            $eventName = [string]$candidate.event
+            if ($eventName -eq 'fixture-committed' -or $eventName -eq 'fixture_committed') {
+                $entry = $candidate
+                break
+            }
+        }
+    }
+    $commit = ''
+    if ($entry -and $entry.PSObject.Properties['commit']) { $commit = ([string]$entry.commit).Trim() }
+    if ([string]::IsNullOrWhiteSpace($commit)) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'no recorded fixture commit (fixture-committed event has no commit)' }
+    }
+    $scriptPath = Join-Path $script:ScriptRoot 'check-fixture-freeze.ps1'
+    try {
+        $output = @(& $scriptPath -FixtureCommit $commit -RepoRoot $RepoRoot 2>&1)
+        $code = $LASTEXITCODE
+    } catch {
+        return [pscustomobject]@{ Ok = $false; Reason = (Remove-CredentialText $_.Exception.Message) }
+    }
+    if ($code -eq 0) { return [pscustomobject]@{ Ok = $true; Reason = '' } }
+    $first = @($output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -First 1
+    if ([string]::IsNullOrWhiteSpace($first)) { $first = "check-fixture-freeze.ps1 exited $code" }
+    return [pscustomobject]@{ Ok = $false; Reason = $first }
+}
+
+function Test-ReviewerTreeUnchanged($Task, [string]$RepoRoot = $script:RepoRoot) {
+    $entry = $null
+    if ($Task -and $Task.PSObject.Properties['progress'] -and $Task.progress) {
+        $entries = @($Task.progress)
+        for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+            $candidate = $entries[$i]
+            if ($null -eq $candidate) { continue }
+            if ([string]$candidate.event -eq 'reviewer-start') { $entry = $candidate; break }
+        }
+    }
+    if ($null -eq $entry) {
+        return [pscustomobject]@{ Ok = $true; Skipped = $true; Reason = 'no reviewer-start' }
+    }
+    $hasTip = $entry.PSObject.Properties['tip'] -and $null -ne $entry.tip -and -not [string]::IsNullOrWhiteSpace([string]$entry.tip)
+    $hasStatus = $entry.PSObject.Properties['status'] -and $null -ne $entry.status
+    if (-not $hasTip -or -not $hasStatus) {
+        return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = 'reviewer-start has no recorded tip/status' }
+    }
+    $recordedTip = ([string]$entry.tip).Trim()
+    $recordedStatus = (([string]$entry.status) -replace "`r`n", "`n").TrimEnd("`n")
+    $current = Get-RepoHeadAndStatus $RepoRoot
+    if ($null -eq $current) {
+        return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = 'cannot read git state' }
+    }
+    if ($current.Tip -ne $recordedTip) {
+        return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = ("tip {0} -> {1}" -f $recordedTip, $current.Tip) }
+    }
+    if ($current.Status -ne $recordedStatus) {
+        return [pscustomobject]@{ Ok = $false; Skipped = $false; Reason = 'working tree changed during review' }
+    }
+    return [pscustomobject]@{ Ok = $true; Skipped = $false; Reason = '' }
+}
+
+function Set-TaskGuardBlock([string]$TaskId, [string]$Message, [string]$Event) {
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $current = Find-Task $queue $TaskId
+        if ($current) {
+            $current.status = 'blocked'
+            $current | Add-Member -NotePropertyName last_error -NotePropertyValue $Message -Force
+            $current | Add-Member -NotePropertyName claimed_at -NotePropertyValue $null -Force
+            $current | Add-Member -NotePropertyName claimed_by_pid -NotePropertyValue $null -Force
+            Add-TaskProgressEvent $current $Event $Message
+            Save-Queue $queue
+        }
+    } finally {
+        $lock.Dispose()
+    }
+}
+
+function Test-DeliveryGuard([string]$TaskId, [string]$RepoRoot = $script:RepoRoot) {
+    $task = Find-Task (Read-Queue) $TaskId
+    if (-not $task) { return [pscustomobject]@{ Ok = $false; Message = 'task missing' } }
+    $freeze = Test-FixtureFreezeForTask $task $RepoRoot
+    if (-not $freeze.Ok) {
+        $message = 'fixture freeze: ' + $freeze.Reason
+        Set-TaskGuardBlock $TaskId $message 'fixture-freeze-blocked'
+        return [pscustomobject]@{ Ok = $false; Message = $message }
+    }
+    $review = Test-ReviewerTreeUnchanged $task $RepoRoot
+    if (-not $review.Ok) {
+        $message = 'reviewer tree changed during review: ' + $review.Reason
+        Set-TaskGuardBlock $TaskId $message 'reviewer-tree-violation'
+        return [pscustomobject]@{ Ok = $false; Message = $message }
+    }
+    return [pscustomobject]@{ Ok = $true; Message = '' }
+}
+
+function Invoke-Delivery([string]$TaskId) {
+    $queue = Read-Queue
+    $task = Find-Task $queue $TaskId
+    if (-not $task) { return [pscustomobject]@{ Ok = $false; Message = 'task missing' } }
+    $branch = [string]$task.branch
+    $branchError = Get-TaskBranchError $branch
+    if ($branchError) {
+        $message = $branchError
+        $lock = Enter-QueueLock
+        try {
+            $queue = Read-Queue
+            $current = Find-Task $queue $TaskId
+            if ($current) {
+                $current.status = 'blocked'
+                $current.last_error = $message
+                Save-Queue $queue
+            }
+        } finally {
+            $lock.Dispose()
+        }
+        return [pscustomobject]@{ Ok = $false; Message = $message }
+    }
+
+    Push-Location $script:RepoRoot
+    try {
+        $prNumber = ''
+        $changed = @()
+        if ($task.pr) { $prNumber = ([string]$task.pr -replace '^.*/', '') }
+        # A repair changes the branch tip; never reuse the previous failure
+        # excerpt for the next delivery of the same PR.
+        if ($prNumber -and $script:CiExcerptCache.ContainsKey("pr:$prNumber")) {
+            $script:CiExcerptCache.Remove("pr:$prNumber")
+        }
+        $prState = ''
+        if ($prNumber) {
+            $prState = ([string](& gh pr view $prNumber --json state --jq '.state' 2>$null)).Trim()
+        }
+        $alreadyMerged = ($prState -eq 'MERGED')
+
+        if ($prState -eq 'CLOSED') {
+            $message = "PR #$prNumber was closed without merging"
+            $lock = Enter-QueueLock
+            try {
+                $queue = Read-Queue
+                $current = Find-Task $queue $TaskId
+                if ($current) {
+                    $current.status = 'blocked'
+                    $current.last_error = $message
+                    $current.claimed_at = $null
+                    $current.claimed_by_pid = $null
+                    Save-Queue $queue
+                }
+            } finally {
+                $lock.Dispose()
+            }
+            throw $message
+        }
+
+        if (-not $alreadyMerged) {
+            $current = (git rev-parse --abbrev-ref HEAD).Trim()
+            if ($current -ne $branch) {
+                git checkout --quiet $branch
+                if ($LASTEXITCODE -ne 0) {
+                    $holders = (@(& git -C $script:RepoRoot worktree list) -join '; ')
+                    throw "git checkout $branch failed in '$script:RepoRoot'; a branch can be checked out in only one worktree. Worktrees: $holders"
+                }
+            }
+
+            $guard = Test-DeliveryGuard $TaskId
+            if (-not $guard.Ok) {
+                return [pscustomobject]@{ Ok = $false; Message = $guard.Message }
+            }
+
+            $push = Sync-DeliveryBranch $branch
+            if (-not $push.Ok) { throw $push.Message }
+            if ($push.Detail) {
+                Add-DeliveryProgress $TaskId 'tip-replayed' $push.Detail
+            }
+
+            if (-not $prNumber) {
+                $existing = gh pr list --head $branch --state open --json number --jq '.[0].number' 2>$null
+                if ($LASTEXITCODE -eq 0 -and $existing) { $prNumber = ([string]$existing).Trim() }
+            }
+            $opened = $false
+            $prUrl = ''
+            if (-not $prNumber) {
+                $body = @"
+$($task.goal)
+
+Generated by the task queue.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+"@
+                $prUrl = ([string](gh pr create --base main --head $branch --title ([string]$task.title) --body $body)).Trim()
+                if ($LASTEXITCODE -ne 0) { throw 'gh pr create failed' }
+                $prNumber = ($prUrl -replace '^.*/', '').Trim()
+                $opened = $true
+            }
+
+            $lock = Enter-QueueLock
+            try {
+                $queue = Read-Queue
+                $current = Find-Task $queue $TaskId
+                if ($current) {
+                    if ($prUrl) { $current.pr = $prUrl }
+                    $current.stage = 'pr_open'
+                    Add-TaskProgressEvent $current 'pr-submitted' ('PR #{0} submitted' -f $prNumber)
+                    Save-Queue $queue
+                }
+            } finally {
+                $lock.Dispose()
+            }
+            if ($opened) { Write-RunnerLog ('    PR #{0} opened' -f $prNumber) }
+            Write-RunnerLog ('PR #{0} submitted' -f $prNumber) 'architect' 'pr'
+
+            # The runner executes delivery; the architect follows up. It reads
+            # the PR through task-pr-watcher and tells the runner whether to
+            # wait, merge, or stop. The mechanical wait below still re-verifies
+            # every check before the merge.
+            $followUp = Invoke-ArchitectPrFollowUp $TaskId $prNumber
+            $stop = Get-PrFollowUpDeliveryStop $followUp.Action
+            if ($stop) {
+                throw ('PR follow-up {0} for PR #{1}: {2}' -f $stop, $prNumber, $followUp.Reason)
+            }
+            $followUpRepair = $followUp.Action -eq 'repair'
+            if ($followUpRepair) {
+                # The mechanical check wait below runs first: it dismisses a
+                # CodeQL-only failure and refreshes a stale base. A surviving
+                # failure then routes to the architect repair brief.
+                $detail = 'PR follow-up requested repair for PR #{0}; running the mechanical check wait: {1}' -f $prNumber, $followUp.Reason
+                Write-RunnerLog ('    ' + $detail)
+                Add-DeliveryProgress $TaskId 'pr-followup' $detail
+            }
+
+            # One stale-base refresh per delivery, shared by both waits below.
+            $script:StaleBaseRefreshesUsed = 0
+            if (-not (Wait-ForChecks $prNumber $TaskId)) {
+                # The follow-up judged the failure code-fixable. Route it through
+                # the same architect repair transition as the triage verdict,
+                # under a fresh queue lock, so the budget and the identical-
+                # failure guard stay shared. A refusal still blocks the task.
+                if ($followUpRepair) {
+                    $route = $null
+                    $lock = Enter-QueueLock
+                    try {
+                        $queue = Read-Queue
+                        $current = Find-Task $queue $TaskId
+                        if ($current) {
+                            $route = Invoke-ArchitectRepairRoute $current $followUp
+                            if ($route.Routed) { Save-Queue $queue }
+                        }
+                    } finally {
+                        $lock.Dispose()
+                    }
+                    if ($route -and $route.Routed) {
+                        $detail = 'PR follow-up requested repair for PR #{0}; routed to the architect repair brief: {1}' -f $prNumber, $route.Detail
+                        Write-RunnerLog ('    ' + $detail)
+                        return [pscustomobject]@{ Ok = $false; Requeued = $true; Message = $detail }
+                    }
+                    $refusal = if ($route) { [string]$route.Refusal } else { 'task missing' }
+                    throw ('PR follow-up requested repair for PR #{0}; repair refused: {1}' -f $prNumber, $refusal)
+                }
+                throw "checks failed for PR #$prNumber"
+            }
+
+            $missing = @(Get-MissingRequiredChecks $prNumber)
+            if ($missing.Count -gt 0) {
+                $detail = 'PR #{0} is missing required check contexts ({1}); updating the branch' -f $prNumber, ($missing -join ', ')
+                Write-RunnerLog ('    ' + $detail)
+                Add-DeliveryProgress $TaskId 'branch-updated' $detail
+                $update = @(gh pr update-branch $prNumber 2>&1)
+                if ($LASTEXITCODE -ne 0) {
+                    Write-RunnerLog ('    PR #{0}: gh pr update-branch exited {1}: {2}' -f $prNumber, $LASTEXITCODE, ((@($update) | Where-Object { $_ }) -join ' '))
+                }
+                if (-not (Wait-ForChecks $prNumber $TaskId)) { throw "checks failed for PR #$prNumber" }
+                $missing = @(Get-MissingRequiredChecks $prNumber)
+                if ($missing.Count -gt 0) {
+                    throw ('required check contexts never reported for PR #{0}: {1}' -f $prNumber, ($missing -join ', '))
+                }
+            }
+
+            $changed = @(gh pr diff $prNumber --name-only 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+            if ($task.PSObject.Properties['tooling_fix_for'] -and $task.tooling_fix_for) {
+                if (-not (Test-ToolingFixDiff $changed)) {
+                    $outside = @($changed | Where-Object { (([string]$_).Trim() -replace '\\', '/') -notmatch '^(scripts|docs)/' })
+                    $why = if ($changed.Count -eq 0) { 'the changed-file list could not be read' } else { 'paths outside scripts/ and docs/: ' + ($outside -join ', ') }
+                    throw ('tooling fix PR #{0} refused: {1}' -f $prNumber, $why)
+                }
+                $diffText = @(gh pr diff $prNumber 2>$null) -join "`n"
+                foreach ($pattern in @('dismissibleRules =', 'standing operator approval of 2026-12-12', 'standing operator approval of 2026-12-13')) {
+                    if ($diffText -match [regex]::Escape($pattern)) {
+                        throw ('tooling fix PR #{0} refused: it changes the CodeQL dismissal policy ({1})' -f $prNumber, $pattern)
+                    }
+                }
+            }
+
+            $mergeOutput = @(gh pr merge $prNumber --squash --delete-branch 2>&1)
+            if ($LASTEXITCODE -ne 0) {
+                $text = (@($mergeOutput) | Where-Object { $_ }) -join ' '
+                if ($text) { Write-RunnerLog ('    PR #{0}: gh pr merge exited {1}: {2}' -f $prNumber, $LASTEXITCODE, $text) }
+                throw "merge failed for PR #$prNumber"
+            }
+        } else {
+            Write-RunnerLog ('    PR #{0} is already merged on GitHub' -f $prNumber)
+        }
+
+        # A runner-script change merged by any task (not only a tooling fix)
+        # must reload the running lane. The merge path above already read the
+        # PR's files on the fresh-merge branch; an already-merged PR needs its
+        # file list fetched here. The reload itself stays hash-gated.
+        if ($alreadyMerged -and $prNumber) {
+            $changed = @(gh pr diff $prNumber --name-only 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+        }
+        if (Test-RunnerScriptChanged $changed) {
+            $script:ReloadCheckPending = $true
+        }
+
+        git fetch origin --quiet
+        if ($LASTEXITCODE -ne 0) { throw 'git fetch origin failed after merge' }
+
+        $detail = if ($alreadyMerged) { "PR #$prNumber was already merged on GitHub" } else { "PR #$prNumber merged" }
+        $lock = Enter-QueueLock
+        try {
+            $queue = Read-Queue
+            $current = Find-Task $queue $TaskId
+            if ($current) {
+                $current.status = 'done'
+                $current.stage = 'merged'
+                $current.last_error = $null
+                $current.claimed_at = $null
+                $current.claimed_by_pid = $null
+                $current | Add-Member -NotePropertyName finished_at -NotePropertyValue (Get-UtcNow) -Force
+                Add-TaskProgressEvent $current 'merged' $detail
+                if ($current.PSObject.Properties['tooling_fix_for'] -and $current.tooling_fix_for) {
+                    $origin = Find-Task $queue ([string]$current.tooling_fix_for)
+                    if ($origin -and $origin.status -eq 'blocked') {
+                        $origin.status = 'pending'
+                        $origin.attempts = 0
+                        $origin.claimed_at = $null
+                        $origin.claimed_by_pid = $null
+                        $origin.last_error = $null
+                        Add-TaskProgressEvent $origin 'tooling-fix-merged' ('tooling fix {0} merged in PR #{1}; retrying' -f $current.id, $prNumber)
+                    }
+                }
+                Save-Queue $queue
+            }
+        } finally {
+            $lock.Dispose()
+        }
+        Write-RunnerLog $detail 'architect' 'merged'
+        return [pscustomobject]@{ Ok = $true; Message = $detail }
+    } catch {
+        $message = Remove-CredentialText $_.Exception.Message
+        $lock = Enter-QueueLock
+        try {
+            $queue = Read-Queue
+            $current = Find-Task $queue $TaskId
+            if ($current) {
+                $current.last_error = $message
+                $current.claimed_at = $null
+                $current.claimed_by_pid = $null
+                # A failed merge-conflict repair is substantive, not a
+                # transient CI flake: block it now and let triage decide.
+                $conflictFailure = $message -match '^merge conflict repair failed for PR #\d+'
+                $toolingFailure = $message -match '^tooling fix PR #\d+ refused'
+                $followUpStop = $message -match '^PR follow-up (blocked|escalate|requested repair) for PR #\d+'
+                if ($conflictFailure -or $toolingFailure -or $followUpStop -or [int]$current.attempts -ge (Get-MaxAttempts $queue)) {
+                    $current.status = 'blocked'
+                } else {
+                    $current.status = 'pending'
+                }
+                Save-Queue $queue
+            }
+        } finally {
+            $lock.Dispose()
+        }
+        return [pscustomobject]@{ Ok = $false; Message = $message }
+    } finally {
+        Pop-Location
+    }
+}
