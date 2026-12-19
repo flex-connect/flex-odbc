@@ -9,10 +9,27 @@ refactor with no ODBC reference. There is no SQL Server scenario, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no baseline JSON, no
 `PENDING_REPLAY` work, and no `docs/deferred.md` change. Nothing under
 `tools/sqlserver-baseline/`, `test-data/expected/`, or `docs/deferred.md`
-changes. The tester changes only this spec and
-`test-harness/tests/stmt_state.rs`; the coder implements the `StmtState` sum
-type, replaces the ad-hoc statement flags, and updates the `Statement` unit
-tests and call sites that use the old accessors.
+changes. The tester changes this spec,
+`test-harness/tests/stmt_state.rs`, and
+`test-harness/tests/handle_encapsulation.rs`; the coder implements the
+`StmtState` sum type, replaces the ad-hoc statement flags, and updates the
+`Statement` unit tests and call sites that use the old accessors.
+
+## Fixture revision
+
+The earlier `11-handle-encapsulation` fixture in
+`test-harness/tests/handle_encapsulation.rs` carried two assertions that this
+spec supersedes:
+
+- It required `Statement::with_cursor` to exist. This spec requires the old
+  closure-based `with_cursor` accessor to be gone, so the requirement is
+  removed; `ensure_no_open_cursor` remains required.
+- It asserted that `StmtState` was absent from `sdk/src/odbc/`. This spec
+  requires `enum StmtState` under `sdk/src`, so the absence assertion is
+  removed.
+
+No new red assertion is added to `handle_encapsulation.rs`; the `StmtState`
+contract is covered by `test-harness/tests/stmt_state.rs`.
 
 ## Scope
 
