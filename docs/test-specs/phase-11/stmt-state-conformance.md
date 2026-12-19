@@ -327,6 +327,10 @@ contract.
 | `diag_header_fields_ignore_rec_number` | 13 | `SQL_DIAG_NUMBER`, `SQL_DIAG_RETURNCODE`, `SQL_DIAG_CURSOR_ROW_COUNT`, and `SQL_DIAG_ROW_COUNT` ignore `RecNumber`; `SQL_DIAG_CURSOR_ROW_COUNT`/`SQL_DIAG_ROW_COUNT` on non-statement handles are `SQL_ERROR` |
 | `set_pos_position_updates_rowset_position` | 14 | After `SQL_POSITION` on row 2 of a 3-row rowset, `SQL_ATTR_ROW_NUMBER` is 2 and `SQL_REFRESH` with `RowNumber` 1 refreshes absolute row 2 |
 
+Scenario 11 waits out the mock's 2 s bounded hold after each `HYT00` and uses a
+fresh environment for the `SQLDescribeParam` phase, because the mock fixes its
+mode per process and keeps the data slot until the timed-out handler returns.
+
 ## Replay plan
 
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, and no

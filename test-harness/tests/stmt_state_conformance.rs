@@ -23,6 +23,8 @@ const SQL_INDEX_ALL: SQLUSMALLINT = 1;
 const SQL_QUICK: SQLUSMALLINT = 0;
 const SQL_SCOPE_SESSION: SQLSMALLINT = 2;
 const SENTINEL: SQLLEN = -424242;
+/// The mock's bounded hold for a `hang-<operation>` mode.
+const MOCK_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
 
 const NULLABLE: &[u8] = b"select cast(null as int) as nullable_value where 1 = ?\0";
 const SELECT: &[u8] = b"select customer_id from customers order by customer_id\0";
@@ -52,6 +54,19 @@ fn statement(dbc: SQLHDBC) -> SQLHSTMT {
     let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
     assert_eq!(return_code, SQL_SUCCESS, "alloc STMT");
     stmt
+}
+
+/// Wait for a mock sidecar that exits on `free_env` to be reaped, so the next
+/// environment spawns a fresh process with the current mode.
+fn wait_for_exit(pid: u32) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if process_exited(pid) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the mock sidecar {pid} did not exit after free_env");
 }
 
 fn set_attribute(stmt: SQLHSTMT, attribute: SQLINTEGER, value: isize) -> SQLRETURN {
@@ -1587,10 +1602,8 @@ fn catalog_and_describe_param_use_query_timeout() {
         started.elapsed()
     );
     expect_success(close_cursor(stmt), "close catalog cursor");
-    config.clear_mode();
 
     // A query timeout expires a catalog call with HYT00.
-    config.set_mode("hang-get-tables");
     assert_eq!(
         set_connect_attr(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 30 as SQLPOINTER, 0),
         SQL_SUCCESS
@@ -1611,10 +1624,25 @@ fn catalog_and_describe_param_use_query_timeout() {
         started.elapsed()
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYT00", "SQLTables query deadline");
-    config.clear_mode();
 
-    // SQLDescribeParam uses the query timeout too.
+    // The mock's handler keeps the data slot for its 2 s bounded hold after
+    // the 1 s deadline; wait it out so teardown is not queued behind it.
+    std::thread::sleep(MOCK_HOLD);
+    let pid = config.read_pid();
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+    // The mock exits on free_env; wait for it so the next environment spawns
+    // a fresh process with the new mode.
+    wait_for_exit(pid);
+
+    // SQLDescribeParam uses the query timeout too. The mock fixes its mode per
+    // process, so this phase needs a fresh environment.
     config.set_mode("hang-describe-param");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let stmt = statement(dbc);
     let mut query = NULLABLE.to_vec();
     assert_eq!(
         prepare(stmt, Some(query.as_mut_slice()), NTS),
@@ -1640,6 +1668,9 @@ fn catalog_and_describe_param_use_query_timeout() {
         "HYT00",
         "SQLDescribeParam query deadline",
     );
+
+    // Wait out the mock's bounded hold before teardown.
+    std::thread::sleep(MOCK_HOLD);
     config.clear_mode();
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
