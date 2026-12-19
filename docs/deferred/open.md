@@ -23,11 +23,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: decide whether to keep the task-goal behavior (documented deviation) or set the fetch mode on the first call regardless of success; update the spec/test if changed.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-failed-fetch-clears-the-fetch-family`
 
-### DEF-2026-12-19-sqlsetconnectattr-need-data-gate — `SQLSetConnectAttr` lacks the need-data gate — open
-- Function: SQLSetConnectAttr
-- Needed: add the gate (the `has_pending_need_data` helper already exists for `SQLDisconnect`) and a conformance test in a follow-up.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sqlsetconnectattr-need-data-gate`
-
 ### DEF-2026-12-19-sql-describe-param-timeout-sqlstate — `SQLDescribeParam` timeout SQLSTATE `HYT00` vs the reference's `HYT01` — open
 - Function: SQLDescribeParam
 - Needed: decide whether to keep `HYT00` (documented deviation) or switch to `HYT01`; update the spec/test if changed.
@@ -153,11 +148,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Function: cross-cutting
 - Needed: an operator applies the rule edits outside the lane (a follow-up docs PR; the l…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-claude-rules-call-lifetime-statements-ar`
-
-### DEF-2026-12-16-need-data-hy010-gate-covers-the-nine-lis — Need-data `HY010` gate covers the nine … — open
-- Function: cross-cutting
-- Needed: a follow-up extends the gate matrix to the remaining entrypoints (fixture + cod…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-16-need-data-hy010-gate-covers-the-nine-lis`
 
 ### DEF-2026-12-15-claude-rules-odbc-behavior-md-rowset-siz — `.claude/rules/odbc-behavior.md` rowset… — open
 - Function: docs
