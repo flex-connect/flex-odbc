@@ -491,6 +491,12 @@ fn tokenize(text: &str) -> Vec<String> {
                 index += 1;
             }
             tokens.push(text[start..index].to_string());
+        } else if bytes[index].is_ascii_digit() {
+            let start = index;
+            while index < bytes.len() && bytes[index].is_ascii_digit() {
+                index += 1;
+            }
+            tokens.push(text[start..index].to_string());
         } else {
             let ch = text[index..].chars().next().unwrap_or('\0');
             if !ch.is_whitespace() {
@@ -510,6 +516,12 @@ fn tokenize_with_strings(text: &str) -> Vec<String> {
         if is_ident_start(bytes[index]) {
             let start = index;
             while index < bytes.len() && is_ident_char(bytes[index]) {
+                index += 1;
+            }
+            tokens.push(text[start..index].to_string());
+        } else if bytes[index].is_ascii_digit() {
+            let start = index;
+            while index < bytes.len() && bytes[index].is_ascii_digit() {
                 index += 1;
             }
             tokens.push(text[start..index].to_string());
@@ -1841,7 +1853,23 @@ fn parse_basic_rows(
     while i + 1 < tokens.len() {
         if tokens[i] == "const" && tokens[i + 1] == "BASIC" {
             let mut j = i + 2;
-            while j < tokens.len() && tokens[j] != "=" && tokens[j] != ";" {
+            let mut bracket = 0usize;
+            let mut paren = 0usize;
+            let mut brace = 0usize;
+            let mut angle = 0usize;
+            while j < tokens.len() {
+                match tokens[j].as_str() {
+                    "[" => bracket += 1,
+                    "]" => bracket = bracket.saturating_sub(1),
+                    "(" => paren += 1,
+                    ")" => paren = paren.saturating_sub(1),
+                    "{" => brace += 1,
+                    "}" => brace = brace.saturating_sub(1),
+                    "<" => angle += 1,
+                    ">" => angle = angle.saturating_sub(1),
+                    "=" | ";" if bracket == 0 && paren == 0 && brace == 0 && angle == 0 => break,
+                    _ => {}
+                }
                 j += 1;
             }
             if j < tokens.len() && tokens[j] == "=" {
