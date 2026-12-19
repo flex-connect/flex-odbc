@@ -275,16 +275,18 @@ any changed path matches `scripts/*` (or `scripts/**`). Computation:
             if ($switches -notcontains $required) { throw "missing $required" }
           }
           foreach ($switch in $switches) {
-            & .\scripts\queue-runner.ps1 $switch
+            $params = @{ $switch.TrimStart('-') = $true }
+            & .\scripts\queue-runner.ps1 @params
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           foreach ($command in @(
-              @('.\scripts\test.ps1', '-SelfTestJobTimeout'),
-              @('.\scripts\queue-proposer.ps1', '-SelfTest'),
-              @('.\scripts\queue-control.ps1', '-SelfTest'),
-              @('.\scripts\check-fixture-freeze.ps1', '-SelfTest'),
-              @('.\scripts\pr-state.ps1', '-SelfTest'))) {
-            & $command[0] $command[1]
+              @('.\scripts\test.ps1', 'SelfTestJobTimeout'),
+              @('.\scripts\queue-proposer.ps1', 'SelfTest'),
+              @('.\scripts\queue-control.ps1', 'SelfTest'),
+              @('.\scripts\check-fixture-freeze.ps1', 'SelfTest'),
+              @('.\scripts\pr-state.ps1', 'SelfTest'))) {
+            $params = @{ $command[1] = $true }
+            & $command[0] @params
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: PSScriptAnalyzer
@@ -302,6 +304,9 @@ The discovery parses the `queue-runner.ps1` param block and runs every
 `-SelfTest*` switch; the required list guards against a renamed or dropped
 switch. The explicit extra commands cover `test.ps1`, `queue-proposer.ps1`,
 `queue-control.ps1`, `check-fixture-freeze.ps1`, and `pr-state.ps1`.
+PowerShell does not bind a string variable whose value starts with `-` as a
+named switch (it becomes a positional argument), so the job uses hashtable
+splatting (`@{ <name> = $true }` with `@params`).
 
 **`scripts/PSScriptAnalyzerSettings.psd1`.** New file:
 
