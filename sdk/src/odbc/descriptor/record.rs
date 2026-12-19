@@ -48,6 +48,20 @@ impl RecordOverrides {
         self.octet_length_ptr = None;
     }
 }
+/// The application binding a descriptor record carries, if any. A record is
+/// either metadata-only, an ARD column binding, or an APD parameter binding;
+/// the two binding kinds never coexist on one record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecordBinding {
+    /// No application binding (a metadata-only record).
+    #[default]
+    None,
+    /// An ARD application-buffer binding for this column.
+    Column(ColumnBinding),
+    /// An APD parameter binding for this parameter.
+    Parameter(ParameterBinding),
+}
+
 /// One descriptor record. The wire `Column` payload is the metadata source;
 /// the derived descriptor fields are computed from it on demand. A record for
 /// an application-buffer descriptor also carries the binding the application
@@ -57,12 +71,10 @@ impl RecordOverrides {
 #[derive(Debug, Clone)]
 pub struct DescriptorRecord {
     pub column: Column,
-    /// The ARD application-buffer binding for this column, when one exists.
-    /// The IRD never sets this; the ARD sets it through `bind_column`.
-    pub binding: Option<ColumnBinding>,
-    /// The APD parameter binding for this parameter, when one exists. The IRD,
-    /// IPD, and ARD never set this; the APD sets it through `bind_parameter`.
-    pub parameter: Option<ParameterBinding>,
+    /// The application binding this record carries, if any. The IRD never sets
+    /// one; the ARD sets a column binding through `bind_column` and the APD a
+    /// parameter binding through `bind_parameter`.
+    pub binding: RecordBinding,
     /// Fields the application set directly with `SQLSetDescField`.
     pub overrides: RecordOverrides,
 }
@@ -87,8 +99,7 @@ impl DescriptorRecord {
     pub fn metadata(column: Column) -> Self {
         Self {
             column,
-            binding: None,
-            parameter: None,
+            binding: RecordBinding::None,
             overrides: RecordOverrides::default(),
         }
     }
@@ -105,7 +116,7 @@ impl DescriptorRecord {
     /// `SQLBindParameter` write the binding into the descriptor record so the
     /// ARD/APD record is the single store for a bound column.
     pub fn with_binding(mut self, binding: ColumnBinding) -> Self {
-        self.binding = Some(binding);
+        self.binding = RecordBinding::Column(binding);
         self
     }
 
@@ -114,14 +125,17 @@ impl DescriptorRecord {
     /// synthesizes a binding; per-record type and pointer overrides win over
     /// the `SQLBindCol` binding.
     pub(super) fn effective_column_binding(&self) -> Option<ColumnBinding> {
+        let binding = match self.binding {
+            RecordBinding::Column(binding) => Some(binding),
+            _ => None,
+        };
         let data_ptr = self
             .overrides
             .data_ptr
-            .or_else(|| self.binding.map(|binding| binding.target_value))?;
+            .or_else(|| binding.map(|binding| binding.target_value))?;
         if data_ptr == 0 {
             return None;
         }
-        let binding = self.binding;
         Some(ColumnBinding {
             target_type: self
                 .overrides
@@ -147,8 +161,7 @@ impl DescriptorRecord {
     /// binding or a field override. A record with none carries only metadata,
     /// so releasing an application record can trim the trailing empty ones.
     pub(super) fn has_application_state(&self) -> bool {
-        self.binding.is_some()
-            || self.parameter.is_some()
+        !matches!(self.binding, RecordBinding::None)
             || self.overrides.concise_type.is_some()
             || self.overrides.octet_length.is_some()
             || self.overrides.precision.is_some()
@@ -318,7 +331,7 @@ impl DescriptorRecord {
         }
         match kind {
             Some(DescriptorKind::Ard) => {
-                if let Some(binding) = self.binding {
+                if let RecordBinding::Column(binding) = self.binding {
                     match field {
                         SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
                             return Some(SQLLEN::from(binding.target_type));
@@ -333,7 +346,7 @@ impl DescriptorRecord {
                 }
             }
             Some(DescriptorKind::Apd) => {
-                if let Some(parameter) = self.parameter {
+                if let RecordBinding::Parameter(parameter) = self.binding {
                     match field {
                         SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
                             return Some(SQLLEN::from(parameter.value_type));
@@ -351,7 +364,7 @@ impl DescriptorRecord {
                 }
             }
             Some(DescriptorKind::Ipd) => {
-                if let Some(parameter) = self.parameter {
+                if let RecordBinding::Parameter(parameter) = self.binding {
                     match field {
                         SQL_DESC_PARAMETER_TYPE => {
                             return Some(SQLLEN::from(parameter.parameter_kind));
@@ -394,7 +407,9 @@ impl DescriptorRecord {
         }
         let (value, indicator, octet_length) = match kind {
             Some(DescriptorKind::Ard) => {
-                let binding = self.binding?;
+                let RecordBinding::Column(binding) = self.binding else {
+                    return None;
+                };
                 (
                     binding.target_value,
                     binding.indicator,
@@ -402,7 +417,9 @@ impl DescriptorRecord {
                 )
             }
             Some(DescriptorKind::Apd) => {
-                let parameter = self.parameter?;
+                let RecordBinding::Parameter(parameter) = self.binding else {
+                    return None;
+                };
                 (parameter.value, parameter.indicator, parameter.indicator)
             }
             _ => return None,

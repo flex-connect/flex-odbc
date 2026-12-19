@@ -150,11 +150,11 @@ fn static_cursor_attributes2(set_pos_supported: bool) -> SQLUINTEGER {
 /// require an open connection like any other connection-scoped value.
 fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> {
     let static_supported =
-        handles::get_env(dbc.env()).is_some_and(|env| env.supports_static_cursor());
-    let bookmarks_supported =
-        static_supported && handles::get_env(dbc.env()).is_some_and(|env| env.supports_bookmarks());
-    let set_pos_supported =
-        static_supported && handles::get_env(dbc.env()).is_some_and(|env| env.supports_set_pos());
+        handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().supports_static_cursor);
+    let bookmarks_supported = static_supported
+        && handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().bookmarks());
+    let set_pos_supported = static_supported
+        && handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().supports_set_pos);
     let static_bits = if static_supported { SQL_SO_STATIC } else { 0 };
     let fetch_direction = SQL_FD_FETCH_NEXT
         | if static_supported {

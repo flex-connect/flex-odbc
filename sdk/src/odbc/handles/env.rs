@@ -18,7 +18,10 @@ use crate::odbc::{
     SQLUSMALLINT,
 };
 use crate::session::{CallDeadline, bounded_instant};
-use crate::sidecar::{self, CancelOutcome, CancelTarget, EstablishFailure, NotifyOutcome, Sidecar};
+use crate::sidecar::{
+    self, CancelOutcome, CancelTarget, EstablishFailure, NotifyOutcome, Sidecar,
+    SidecarCapabilities,
+};
 use crate::transport::GrpcClientPlan;
 
 use super::channel::{Active, Channel, Reopen, Reservation};
@@ -273,70 +276,26 @@ impl Environment {
         lock(&self.config_failure).clone()
     }
 
-    /// The sidecar's advertised auth capabilities, or neither bit when the
-    /// environment is host-only or idle-closed.
-    pub fn auth_capabilities(&self) -> AuthCapabilities {
+    /// The connected sidecar's advertised capabilities, or the default (all
+    /// false) when the environment is host-only or idle-closed.
+    pub fn capabilities(&self) -> SidecarCapabilities {
         self.channel
             .sidecar()
-            .map(|sidecar| sidecar.auth_capabilities())
+            .map(|sidecar| sidecar.capabilities())
             .unwrap_or_default()
     }
 
-    /// Whether the connected sidecar advertised a static cursor. A host-only
-    /// or idle-closed environment has no channel and reports false.
-    pub fn supports_static_cursor(&self) -> bool {
-        self.channel
-            .sidecar()
-            .is_some_and(|sidecar| sidecar.supports_static_cursor())
-    }
-
-    /// Whether the connected sidecar advertised wide decimals
-    /// (`DecimalValue.unscaled_be`). A host-only or idle-closed environment
-    /// reports false.
-    pub fn supports_wide_decimal(&self) -> bool {
-        self.channel
-            .sidecar()
-            .is_some_and(|sidecar| sidecar.supports_wide_decimal())
+    /// The sidecar's advertised auth capabilities, or neither bit when the
+    /// environment is host-only or idle-closed.
+    pub fn auth_capabilities(&self) -> AuthCapabilities {
+        self.capabilities().auth()
     }
 
     /// The ODBC functions the connected sidecar advertised as unimplemented. A
     /// host-only or idle-closed environment has no channel and reports an
     /// empty list.
     pub fn unimplemented_functions(&self) -> Vec<String> {
-        self.channel
-            .sidecar()
-            .map(|sidecar| sidecar.unimplemented_functions())
-            .unwrap_or_default()
-    }
-
-    /// Whether the connected sidecar advertised bookmarks on its static
-    /// snapshot. Bookmarks ride on the static snapshot, so both capability
-    /// bits are required (ADR 0010 decision 12). A host-only or idle-closed
-    /// environment has no channel and reports false.
-    pub fn supports_bookmarks(&self) -> bool {
-        self.channel.sidecar().is_some_and(|sidecar| {
-            bookmarks_supported(
-                sidecar.supports_static_cursor(),
-                sidecar.supports_bookmarks(),
-            )
-        })
-    }
-
-    /// Whether the connected sidecar advertised output-parameter support. A
-    /// host-only or idle-closed environment has no channel and reports false.
-    pub fn supports_output_parameters(&self) -> bool {
-        self.channel
-            .sidecar()
-            .is_some_and(|sidecar| sidecar.supports_output_parameters())
-    }
-
-    /// Whether the connected sidecar advertised positioned
-    /// update/delete/refresh on its static snapshot. A host-only or idle-closed
-    /// environment has no channel and reports false.
-    pub fn supports_set_pos(&self) -> bool {
-        self.channel
-            .sidecar()
-            .is_some_and(|sidecar| sidecar.supports_set_pos())
+        self.capabilities().unimplemented_names()
     }
 
     fn next_request_id(&self) -> u64 {
@@ -629,7 +588,7 @@ impl Environment {
         let (result, _cloned) = crate::odbc::auth::RetryPolicy::run(
             connection_id,
             refresh.as_deref(),
-            sidecar.supports_auth_refresh(),
+            sidecar.capabilities().supports_auth_refresh,
             build(connection_id),
             send,
             || sidecar.shutdown(),
@@ -776,13 +735,6 @@ impl Drop for ReopenClaim<'_> {
     }
 }
 
-/// Whether bookmarks are usable: they are positions in the static snapshot, so
-/// the sidecar must advertise both the static cursor and bookmarks
-/// (ADR 0010 decision 12).
-fn bookmarks_supported(static_cursor: bool, bookmarks: bool) -> bool {
-    static_cursor && bookmarks
-}
-
 /// Whether the reply is a successful outcome, an `UNSPECIFIED` status falling
 /// back to its `success` bit.
 fn operation_succeeded(operation: &flex_odbc_proto::OperationResponse) -> bool {
@@ -811,16 +763,24 @@ mod tests {
         // A sidecar that advertises bookmarks without a static snapshot must
         // not accept SQL_UB_VARIABLE, because SQLGetInfo reports no bookmark
         // bits without static support (ADR 0010 decision 12).
-        assert!(!bookmarks_supported(false, true));
-        assert!(!bookmarks_supported(false, false));
-        assert!(!bookmarks_supported(true, false));
-        assert!(bookmarks_supported(true, true));
+        let bookmarks = |static_cursor, bookmarks| {
+            SidecarCapabilities {
+                supports_static_cursor: static_cursor,
+                supports_bookmarks: bookmarks,
+                ..Default::default()
+            }
+            .bookmarks()
+        };
+        assert!(!bookmarks(false, true));
+        assert!(!bookmarks(false, false));
+        assert!(!bookmarks(true, false));
+        assert!(bookmarks(true, true));
     }
 
     #[test]
     fn a_host_only_environment_supports_no_bookmarks() {
         let env = Environment::new();
-        assert!(!env.supports_bookmarks());
+        assert!(!env.capabilities().bookmarks());
     }
 
     #[test]
