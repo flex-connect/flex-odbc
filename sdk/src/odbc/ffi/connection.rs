@@ -882,8 +882,7 @@ fn driver_completion_is_valid(driver_completion: SQLUSMALLINT) -> bool {
 fn has_pending_result_set(dbc: &Connection) -> bool {
     let statements: Vec<usize> = handles::lock(dbc.statements()).iter().copied().collect();
     statements.into_iter().any(|id| {
-        handles::get_stmt(handles::StmtId::from(id))
-            .is_some_and(|stmt| stmt.lock_result().is_some())
+        handles::get_stmt(handles::StmtId::from(id)).is_some_and(|stmt| stmt.has_open_cursor())
     })
 }
 

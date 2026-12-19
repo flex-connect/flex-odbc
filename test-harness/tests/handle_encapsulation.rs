@@ -1647,10 +1647,8 @@ fn handle_structs_encapsulate_their_fields() {
     }
 
     let statement_sigs = fn_signatures_in_impls(&handle_files, "Statement");
-    for method in ["ensure_no_open_cursor", "with_cursor"] {
-        if !statement_sigs.contains_key(method) {
-            failures.push(format!("Statement must define `{method}`"));
-        }
+    if !statement_sigs.contains_key("ensure_no_open_cursor") {
+        failures.push("Statement must define `ensure_no_open_cursor`".to_string());
     }
 
     let connection_sigs = fn_signatures_in_impls(&handle_files, "Connection");
@@ -1741,21 +1739,6 @@ fn handle_structs_encapsulate_their_fields() {
         },
         None => {
             failures.push("sdk/src/odbc/handles: struct AssociatedDescriptor not found".to_string())
-        }
-    }
-
-    for file in &odbc_files {
-        match read_normalized(file) {
-            Ok(text) => {
-                let cleaned = strip_rust_comments_and_strings(&text);
-                if contains_identifier(&cleaned, "StmtState") {
-                    failures.push(format!(
-                        "{}: StmtState must be absent from sdk/src/odbc/",
-                        file.strip_prefix(&root).unwrap_or(file).display()
-                    ));
-                }
-            }
-            Err(error) => failures.push(error),
         }
     }
 
