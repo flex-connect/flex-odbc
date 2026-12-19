@@ -3,6 +3,11 @@
 Open items only. Full history and detail: `docs/deferred/archive/YYYY-MM.md`.
 Record new items in this file using the format in `docs/deferred.md`.
 
+### DEF-2026-12-18-sql-normalization-seam-adr — SQL normalization extension seam and si… — open
+- Function: cross-cutting
+- Needed: S2 is ADR-pending: ADR 0022 decides the seam, profiles, and opt-out.
+- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-sql-normalization-seam-adr`
+
 ### DEF-2026-12-18-oauth-token-buffers — OAuth token/device response buffers and… — open
 - Function: security
 - Needed: wrap response bodies in `Zeroizing`, parse without retaining secret `Value` str…
