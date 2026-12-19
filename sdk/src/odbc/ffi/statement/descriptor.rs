@@ -28,10 +28,36 @@ fn associated_statement(
 }
 
 /// Return `SQL_ERROR`/`HY010` when the descriptor's associated statement is in
-/// need-data, posting on the statement's diagnostics.
+/// need-data. An implicit descriptor posts on its parent statement's
+/// diagnostics; an explicit descriptor has no statement handle and posts on its
+/// own sink.
 fn descriptor_need_data_gate(desc: &crate::odbc::descriptor::Descriptor) -> Option<SQLRETURN> {
     let stmt = associated_statement(desc)?;
-    need_data_gate(&stmt)
+    if !stmt.has_data_at_execution() {
+        return None;
+    }
+    let diags = match desc.kind() {
+        Some(_) => stmt.diags(),
+        None => &desc.diags,
+    };
+    diags.set(
+        SqlState::FunctionSequenceError,
+        0,
+        "Function sequence error: the statement is in SQL_NEED_DATA",
+    );
+    Some(SQL_ERROR)
+}
+
+/// Reset the associated statement's `SQL_DIAG_ROW_COUNT` header field for an
+/// implicit descriptor. A descriptor call is a nondiagnostic call on the
+/// statement, so the reference resets the field; an explicit descriptor has no
+/// statement handle of its own.
+fn reset_implicit_statement_row_count(desc: &crate::odbc::descriptor::Descriptor) {
+    if desc.kind().is_some()
+        && let Some(stmt) = desc.parent().statement().and_then(handles::get_stmt)
+    {
+        stmt.reset_diag_row_count();
+    }
 }
 
 // -------------------------------------------------------------------------
@@ -144,6 +170,7 @@ unsafe fn get_desc_field(request: DescFieldRequest) -> SQLRETURN {
     let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
         return SQL_INVALID_HANDLE;
     };
+    reset_implicit_statement_row_count(&desc);
     // A descriptor associated with a statement (the four implicit descriptors)
     // posts its diagnostics on the parent statement, where the reference says
     // SQLGetDiagRec reads them. A standalone explicit descriptor has no
@@ -535,6 +562,7 @@ unsafe fn get_desc_rec<E: OdbcText>(
     let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
         return SQL_INVALID_HANDLE;
     };
+    reset_implicit_statement_row_count(&desc);
     if let Some(return_code) = descriptor_need_data_gate(&desc) {
         return return_code;
     }
@@ -745,6 +773,7 @@ fn set_desc_rec(
     let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
         return SQL_INVALID_HANDLE;
     };
+    reset_implicit_statement_row_count(&desc);
     if let Some(return_code) = descriptor_need_data_gate(&desc) {
         return return_code;
     }
@@ -872,6 +901,7 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
     let Some(target) = handles::get_desc(handles::DescId::from(target_id)) else {
         return SQL_INVALID_HANDLE;
     };
+    reset_implicit_statement_row_count(&target);
     if let Some(return_code) = descriptor_need_data_gate(&source) {
         return return_code;
     }
@@ -938,6 +968,7 @@ unsafe fn set_desc_field(
     let Some(desc) = handles::get_desc(handles::DescId::from(desc_id)) else {
         return SQL_INVALID_HANDLE;
     };
+    reset_implicit_statement_row_count(&desc);
     if let Some(return_code) = descriptor_need_data_gate(&desc) {
         return return_code;
     }
