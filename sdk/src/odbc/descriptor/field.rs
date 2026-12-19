@@ -45,9 +45,9 @@ pub(super) fn verbose_type(type_code: SQLSMALLINT) -> SQLSMALLINT {
 /// Every other type derives 0.
 pub(super) fn derived_datetime_interval_code(type_code: SQLSMALLINT) -> SQLSMALLINT {
     match type_code {
-        SQL_TYPE_DATE => SQL_CODE_DATE,
-        SQL_TYPE_TIME => SQL_CODE_TIME,
-        SQL_TYPE_TIMESTAMP => SQL_CODE_TIMESTAMP,
+        SQL_TYPE_DATE | SQL_DATE => SQL_CODE_DATE,
+        SQL_TYPE_TIME | SQL_TIME => SQL_CODE_TIME,
+        SQL_TYPE_TIMESTAMP | SQL_TIMESTAMP => SQL_CODE_TIMESTAMP,
         type_code if is_interval_type(type_code) => {
             (type_code - SQL_INTERVAL_YEAR + 1) as SQLSMALLINT
         }

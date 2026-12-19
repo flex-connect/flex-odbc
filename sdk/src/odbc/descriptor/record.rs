@@ -332,6 +332,11 @@ impl DescriptorRecord {
         {
             return Some(value);
         }
+        if field == SQL_DESC_DATETIME_INTERVAL_CODE
+            && let Some(type_code) = self.overrides.concise_type
+        {
+            return Some(SQLLEN::from(derived_datetime_interval_code(type_code)));
+        }
         if field == SQL_DESC_PARAMETER_TYPE
             && let Some(value) = self.overrides.parameter_type
         {
@@ -342,56 +347,69 @@ impl DescriptorRecord {
         {
             return Some(value);
         }
+        if let Some(value) = self.binding_numeric(kind, field) {
+            return Some(value);
+        }
+        self.numeric_attribute(field)
+    }
+
+    /// The binding-derived numeric fields of an ARD, APD, or IPD record, or
+    /// `None` when the record has no binding or the field is not one of them.
+    fn binding_numeric(&self, kind: Option<DescriptorKind>, field: SQLUSMALLINT) -> Option<SQLLEN> {
         match kind {
             Some(DescriptorKind::Ard) => {
-                if let RecordBinding::Column(binding) = self.binding {
-                    match field {
-                        SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
-                            return Some(SQLLEN::from(binding.target_type));
-                        }
-                        SQL_DESC_OCTET_LENGTH => {
-                            let size = descriptor_c_type_size(binding.target_type)
-                                .map_or(binding.buffer_length, |size| size as SQLLEN);
-                            return Some(size);
-                        }
-                        _ => {}
+                let RecordBinding::Column(binding) = self.binding else {
+                    return None;
+                };
+                match field {
+                    SQL_DESC_CONCISE_TYPE => Some(SQLLEN::from(binding.target_type)),
+                    SQL_DESC_TYPE => Some(SQLLEN::from(verbose_type(binding.target_type))),
+                    SQL_DESC_DATETIME_INTERVAL_CODE => Some(SQLLEN::from(
+                        derived_datetime_interval_code(binding.target_type),
+                    )),
+                    SQL_DESC_OCTET_LENGTH => {
+                        let size = descriptor_c_type_size(binding.target_type)
+                            .map_or(binding.buffer_length, |size| size as SQLLEN);
+                        Some(size)
                     }
+                    _ => None,
                 }
             }
             Some(DescriptorKind::Apd) => {
-                if let RecordBinding::Parameter(parameter) = self.binding {
-                    match field {
-                        SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
-                            return Some(SQLLEN::from(parameter.value_type));
-                        }
-                        SQL_DESC_OCTET_LENGTH => {
-                            let size = descriptor_c_type_size(parameter.value_type)
-                                .map_or(parameter.buffer_length, |size| size as SQLLEN);
-                            return Some(size);
-                        }
-                        SQL_DESC_PARAMETER_TYPE => {
-                            return Some(SQLLEN::from(parameter.parameter_kind));
-                        }
-                        _ => {}
+                let RecordBinding::Parameter(parameter) = self.binding else {
+                    return None;
+                };
+                match field {
+                    SQL_DESC_CONCISE_TYPE => Some(SQLLEN::from(parameter.value_type)),
+                    SQL_DESC_TYPE => Some(SQLLEN::from(verbose_type(parameter.value_type))),
+                    SQL_DESC_DATETIME_INTERVAL_CODE => Some(SQLLEN::from(
+                        derived_datetime_interval_code(parameter.value_type),
+                    )),
+                    SQL_DESC_OCTET_LENGTH => {
+                        let size = descriptor_c_type_size(parameter.value_type)
+                            .map_or(parameter.buffer_length, |size| size as SQLLEN);
+                        Some(size)
                     }
+                    SQL_DESC_PARAMETER_TYPE => Some(SQLLEN::from(parameter.parameter_kind)),
+                    _ => None,
                 }
             }
             Some(DescriptorKind::Ipd) => {
-                if let RecordBinding::Parameter(parameter) = self.binding {
-                    match field {
-                        SQL_DESC_PARAMETER_TYPE => {
-                            return Some(SQLLEN::from(parameter.parameter_kind));
-                        }
-                        SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
-                            return Some(SQLLEN::from(parameter.parameter_type));
-                        }
-                        _ => {}
-                    }
+                let RecordBinding::Parameter(parameter) = self.binding else {
+                    return None;
+                };
+                match field {
+                    SQL_DESC_PARAMETER_TYPE => Some(SQLLEN::from(parameter.parameter_kind)),
+                    SQL_DESC_CONCISE_TYPE => Some(SQLLEN::from(parameter.parameter_type)),
+                    SQL_DESC_TYPE => Some(SQLLEN::from(verbose_type(parameter.parameter_type))),
+                    SQL_DESC_DATETIME_INTERVAL_CODE => Some(SQLLEN::from(
+                        derived_datetime_interval_code(parameter.parameter_type),
+                    )),
+                    _ => None,
                 }
             }
-            None | Some(DescriptorKind::Ird) => {}
+            None | Some(DescriptorKind::Ird) => None,
         }
-        self.numeric_attribute(field)
     }
 
     /// The pointer value a descriptor field read reports for this record. Only

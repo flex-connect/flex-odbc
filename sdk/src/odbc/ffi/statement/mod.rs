@@ -463,7 +463,8 @@ mod tests {
     use crate::odbc::attributes;
     use crate::odbc::convert::types::{
         SQL_C_DATE, SQL_C_LONG, SQL_C_SHORT, SQL_C_SLONG, SQL_C_TIME, SQL_C_TIMESTAMP,
-        SQL_C_TINYINT, SQL_INTEGER, SQL_SMALLINT, SQL_TINYINT,
+        SQL_C_TINYINT, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATETIME, SQL_INTEGER,
+        SQL_SMALLINT, SQL_TINYINT,
     };
 
     #[test]
@@ -952,10 +953,16 @@ mod tests {
         let apd =
             handles::to_handle(handles::get_stmt(stmt).expect("stmt").descriptor_handles()[1]);
 
-        for (value_type, parameter_type, column_size, expected_octet_length) in [
-            (SQL_C_DATE, SQL_TYPE_DATE, 10, 6),
-            (SQL_C_TIME, SQL_TYPE_TIME, 8, 6),
-            (SQL_C_TIMESTAMP, SQL_TYPE_TIMESTAMP, 23, 16),
+        for (value_type, parameter_type, column_size, expected_code, expected_octet_length) in [
+            (SQL_C_DATE, SQL_TYPE_DATE, 10, SQL_CODE_DATE, 6),
+            (SQL_C_TIME, SQL_TYPE_TIME, 8, SQL_CODE_TIME, 6),
+            (
+                SQL_C_TIMESTAMP,
+                SQL_TYPE_TIMESTAMP,
+                23,
+                SQL_CODE_TIMESTAMP,
+                16,
+            ),
         ] {
             assert_eq!(
                 bind_parameter(stmt, value_type, parameter_type, column_size, 0),
@@ -977,6 +984,39 @@ mod tests {
             };
             assert_eq!(return_code, SQL_SUCCESS);
             assert_eq!(concise_type, SQLUSMALLINT::try_from(value_type).unwrap());
+
+            let mut type_code: SQLUSMALLINT = SQLUSMALLINT::MAX;
+            // SAFETY: SQL_DESC_TYPE writes one SQLUSMALLINT.
+            let return_code = unsafe {
+                SQLGetDescField(
+                    apd,
+                    1,
+                    SQL_DESC_TYPE as SQLSMALLINT,
+                    std::ptr::addr_of_mut!(type_code).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(type_code, SQLUSMALLINT::try_from(SQL_DATETIME).unwrap());
+
+            let mut datetime_interval_code: SQLUSMALLINT = SQLUSMALLINT::MAX;
+            // SAFETY: SQL_DESC_DATETIME_INTERVAL_CODE writes one SQLUSMALLINT.
+            let return_code = unsafe {
+                SQLGetDescField(
+                    apd,
+                    1,
+                    SQL_DESC_DATETIME_INTERVAL_CODE as SQLSMALLINT,
+                    std::ptr::addr_of_mut!(datetime_interval_code).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(
+                datetime_interval_code,
+                SQLUSMALLINT::try_from(expected_code).unwrap()
+            );
 
             let mut octet_length: SQLULEN = 0;
             // SAFETY: SQL_DESC_OCTET_LENGTH writes one SQLULEN.

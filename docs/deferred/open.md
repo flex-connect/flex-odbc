@@ -164,11 +164,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: drop the value from the conversion messages (or redact it) in a separate fix PR…
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-conversion-error-messages-echo-the-bound`
 
-### DEF-2026-12-15-the-apd-reports-the-concise-type-for-sql — The APD reports the concise type for `S… — open
-- Function: SQLBindParameter
-- Needed: a descriptor-reporting change in `sdk/src/odbc/descriptor.rs` and the `SQLGetDe…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-15-the-apd-reports-the-concise-type-for-sql`
-
 ### DEF-2026-12-15-sqlsrv32-rejects-the-sql-type-date-sql-t — SQLSRV32 rejects the SQL_TYPE_DATE/SQL_… — open (capture limitation)
 - Function: SQLBindParameter
 - Needed: open as a documented capture limitation.

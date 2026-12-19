@@ -5290,3 +5290,429 @@ fn set_desc_bookmark_record_through_the_dll() {
         }
     });
 }
+
+/// The four descriptor read entrypoints the datetime assertions exercise.
+struct DescriptorReaders {
+    field: GetDescFieldFn,
+    field_w: GetDescFieldWFn,
+    rec: GetDescRecFn,
+    rec_w: GetDescRecWFn,
+}
+
+/// Assert the datetime descriptor fields on record 1 through both the ANSI and
+/// wide field and record entrypoints.
+fn assert_datetime_descriptor_record(
+    readers: &DescriptorReaders,
+    desc: SqlHandle,
+    concise: i16,
+    code: i16,
+    octet_length: Option<isize>,
+    label: &str,
+) {
+    for (entrypoint, read) in [
+        ("SQLGetDescField", readers.field),
+        ("SQLGetDescFieldW", readers.field_w),
+    ] {
+        let mut value: i16 = -1;
+        assert_eq!(
+            unsafe {
+                read(
+                    desc,
+                    1,
+                    SQL_DESC_TYPE,
+                    (&mut value as *mut i16).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_SUCCESS,
+            "{label}: {entrypoint} SQL_DESC_TYPE"
+        );
+        assert_eq!(value, SQL_DATETIME, "{label}: {entrypoint} SQL_DESC_TYPE");
+
+        value = -1;
+        assert_eq!(
+            unsafe {
+                read(
+                    desc,
+                    1,
+                    SQL_DESC_CONCISE_TYPE,
+                    (&mut value as *mut i16).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_SUCCESS,
+            "{label}: {entrypoint} SQL_DESC_CONCISE_TYPE"
+        );
+        assert_eq!(
+            value, concise,
+            "{label}: {entrypoint} SQL_DESC_CONCISE_TYPE"
+        );
+
+        value = -1;
+        assert_eq!(
+            unsafe {
+                read(
+                    desc,
+                    1,
+                    SQL_DESC_DATETIME_INTERVAL_CODE,
+                    (&mut value as *mut i16).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_SUCCESS,
+            "{label}: {entrypoint} SQL_DESC_DATETIME_INTERVAL_CODE"
+        );
+        assert_eq!(
+            value, code,
+            "{label}: {entrypoint} SQL_DESC_DATETIME_INTERVAL_CODE"
+        );
+
+        if let Some(expected) = octet_length {
+            let mut length: isize = -1;
+            assert_eq!(
+                unsafe {
+                    read(
+                        desc,
+                        1,
+                        SQL_DESC_OCTET_LENGTH,
+                        (&mut length as *mut isize).cast(),
+                        0,
+                        std::ptr::null_mut(),
+                    )
+                },
+                SQL_SUCCESS,
+                "{label}: {entrypoint} SQL_DESC_OCTET_LENGTH"
+            );
+            assert_eq!(
+                length, expected,
+                "{label}: {entrypoint} SQL_DESC_OCTET_LENGTH"
+            );
+        }
+    }
+
+    let mut record_type: i16 = -1;
+    let mut sub_type: i16 = -1;
+    let mut length: isize = -1;
+    assert_eq!(
+        unsafe {
+            (readers.rec)(
+                desc,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut record_type,
+                &mut sub_type,
+                &mut length,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        },
+        SQL_SUCCESS,
+        "{label}: SQLGetDescRec"
+    );
+    assert_eq!(record_type, SQL_DATETIME, "{label}: SQLGetDescRec TypePtr");
+    assert_eq!(sub_type, code, "{label}: SQLGetDescRec SubTypePtr");
+    if let Some(expected) = octet_length {
+        assert_eq!(length, expected, "{label}: SQLGetDescRec LengthPtr");
+    }
+
+    let mut record_type_w: i16 = -1;
+    let mut sub_type_w: i16 = -1;
+    let mut length_w: isize = -1;
+    assert_eq!(
+        unsafe {
+            (readers.rec_w)(
+                desc,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut record_type_w,
+                &mut sub_type_w,
+                &mut length_w,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        },
+        SQL_SUCCESS,
+        "{label}: SQLGetDescRecW"
+    );
+    assert_eq!(
+        record_type_w, SQL_DATETIME,
+        "{label}: SQLGetDescRecW TypePtr"
+    );
+    assert_eq!(sub_type_w, code, "{label}: SQLGetDescRecW SubTypePtr");
+    if let Some(expected) = octet_length {
+        assert_eq!(length_w, expected, "{label}: SQLGetDescRecW LengthPtr");
+    }
+}
+
+/// Datetime descriptor reporting through the real DLL: `SQLBindParameter` and
+/// `SQLBindCol` record a datetime C or SQL type as `SQL_DATETIME` plus the
+/// concise type and `SQL_DESC_DATETIME_INTERVAL_CODE` on the APD, ARD, and IPD
+/// for both the ODBC 3.x (91/92/93) and 2.x (9/10/11) identifiers, and
+/// `SQLGetDescField`/`W` and `SQLGetDescRec`/`W` report the same fields.
+#[test]
+fn datetime_descriptor_fields_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let bind_parameter: Symbol<'_, BindParameterFn> =
+        unsafe { library.get(b"SQLBindParameter\0") }.expect("SQLBindParameter");
+    let bind_col: Symbol<'_, BindColFn> =
+        unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+    let get_stmt_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+    let get_desc_field: Symbol<'_, GetDescFieldFn> =
+        unsafe { library.get(b"SQLGetDescField\0") }.expect("SQLGetDescField");
+    let get_desc_field_w: Symbol<'_, GetDescFieldWFn> =
+        unsafe { library.get(b"SQLGetDescFieldW\0") }.expect("SQLGetDescFieldW");
+    let get_desc_rec: Symbol<'_, GetDescRecFn> =
+        unsafe { library.get(b"SQLGetDescRec\0") }.expect("SQLGetDescRec");
+    let get_desc_rec_w: Symbol<'_, GetDescRecWFn> =
+        unsafe { library.get(b"SQLGetDescRecW\0") }.expect("SQLGetDescRecW");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates; every handle is freed
+    // below (the statement before the connection).
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        let mut ard: SqlHandle = std::ptr::null_mut();
+        let mut apd: SqlHandle = std::ptr::null_mut();
+        let mut ipd: SqlHandle = std::ptr::null_mut();
+        for (attribute, slot) in [
+            (SQL_ATTR_APP_ROW_DESC, &mut ard as *mut SqlHandle),
+            (SQL_ATTR_APP_PARAM_DESC, &mut apd as *mut SqlHandle),
+            (SQL_ATTR_IMP_PARAM_DESC, &mut ipd as *mut SqlHandle),
+        ] {
+            assert_eq!(
+                get_stmt_attr(stmt, attribute, slot.cast(), 0, std::ptr::null_mut()),
+                SQL_SUCCESS
+            );
+            assert!(!(*slot).is_null(), "attribute {attribute} handle");
+        }
+
+        let mut data = [0u8; 16];
+        let mut indicator: isize = 0;
+        let readers = DescriptorReaders {
+            field: *get_desc_field,
+            field_w: *get_desc_field_w,
+            rec: *get_desc_rec,
+            rec_w: *get_desc_rec_w,
+        };
+
+        // APD: ValueType for both identifier families.
+        for (value_type, parameter_type, column_size, concise, code, octet_length) in [
+            (
+                SQL_C_TYPE_DATE,
+                SQL_TYPE_DATE,
+                10,
+                SQL_C_TYPE_DATE,
+                SQL_CODE_DATE,
+                6,
+            ),
+            (
+                SQL_C_TYPE_TIME,
+                SQL_TYPE_TIME,
+                8,
+                SQL_C_TYPE_TIME,
+                SQL_CODE_TIME,
+                6,
+            ),
+            (
+                SQL_C_TYPE_TIMESTAMP,
+                SQL_TYPE_TIMESTAMP,
+                23,
+                SQL_C_TYPE_TIMESTAMP,
+                SQL_CODE_TIMESTAMP,
+                16,
+            ),
+            (SQL_C_DATE, SQL_TYPE_DATE, 10, SQL_C_DATE, SQL_CODE_DATE, 6),
+            (SQL_C_TIME, SQL_TYPE_TIME, 8, SQL_C_TIME, SQL_CODE_TIME, 6),
+            (
+                SQL_C_TIMESTAMP,
+                SQL_TYPE_TIMESTAMP,
+                23,
+                SQL_C_TIMESTAMP,
+                SQL_CODE_TIMESTAMP,
+                16,
+            ),
+        ] {
+            assert_eq!(
+                bind_parameter(
+                    stmt,
+                    1,
+                    SQL_PARAM_INPUT,
+                    value_type,
+                    parameter_type,
+                    column_size,
+                    0,
+                    data.as_mut_ptr().cast(),
+                    data.len() as isize,
+                    &mut indicator,
+                ),
+                SQL_SUCCESS,
+                "bind ValueType {value_type}"
+            );
+            assert_datetime_descriptor_record(
+                &readers,
+                apd,
+                concise,
+                code,
+                Some(octet_length),
+                &format!("APD ValueType {value_type}"),
+            );
+        }
+
+        // ARD: TargetType for both identifier families.
+        for (target_type, concise, code, octet_length) in [
+            (SQL_C_TYPE_DATE, SQL_C_TYPE_DATE, SQL_CODE_DATE, 6),
+            (SQL_C_TYPE_TIME, SQL_C_TYPE_TIME, SQL_CODE_TIME, 6),
+            (
+                SQL_C_TYPE_TIMESTAMP,
+                SQL_C_TYPE_TIMESTAMP,
+                SQL_CODE_TIMESTAMP,
+                16,
+            ),
+            (SQL_C_DATE, SQL_C_DATE, SQL_CODE_DATE, 6),
+            (SQL_C_TIME, SQL_C_TIME, SQL_CODE_TIME, 6),
+            (SQL_C_TIMESTAMP, SQL_C_TIMESTAMP, SQL_CODE_TIMESTAMP, 16),
+        ] {
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    1,
+                    target_type,
+                    data.as_mut_ptr().cast(),
+                    data.len() as isize,
+                    &mut indicator,
+                ),
+                SQL_SUCCESS,
+                "bind TargetType {target_type}"
+            );
+            assert_datetime_descriptor_record(
+                &readers,
+                ard,
+                concise,
+                code,
+                Some(octet_length),
+                &format!("ARD TargetType {target_type}"),
+            );
+        }
+
+        // IPD: ParameterType for both identifier families.
+        for (value_type, parameter_type, column_size, concise, code) in [
+            (
+                SQL_C_TYPE_DATE,
+                SQL_TYPE_DATE,
+                10,
+                SQL_TYPE_DATE,
+                SQL_CODE_DATE,
+            ),
+            (
+                SQL_C_TYPE_TIME,
+                SQL_TYPE_TIME,
+                8,
+                SQL_TYPE_TIME,
+                SQL_CODE_TIME,
+            ),
+            (
+                SQL_C_TYPE_TIMESTAMP,
+                SQL_TYPE_TIMESTAMP,
+                23,
+                SQL_TYPE_TIMESTAMP,
+                SQL_CODE_TIMESTAMP,
+            ),
+            (SQL_C_DATE, SQL_DATE, 10, SQL_DATE, SQL_CODE_DATE),
+            (SQL_C_TIME, SQL_TIME, 8, SQL_TIME, SQL_CODE_TIME),
+            (
+                SQL_C_TIMESTAMP,
+                SQL_TIMESTAMP,
+                23,
+                SQL_TIMESTAMP,
+                SQL_CODE_TIMESTAMP,
+            ),
+        ] {
+            assert_eq!(
+                bind_parameter(
+                    stmt,
+                    1,
+                    SQL_PARAM_INPUT,
+                    value_type,
+                    parameter_type,
+                    column_size,
+                    0,
+                    data.as_mut_ptr().cast(),
+                    data.len() as isize,
+                    &mut indicator,
+                ),
+                SQL_SUCCESS,
+                "bind ParameterType {parameter_type}"
+            );
+            assert_datetime_descriptor_record(
+                &readers,
+                ipd,
+                concise,
+                code,
+                None,
+                &format!("IPD ParameterType {parameter_type}"),
+            );
+        }
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
