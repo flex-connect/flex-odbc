@@ -116,7 +116,7 @@ fn column(name: &str, type_code: i16, column_size: u64, decimal_digits: i32) -> 
 
 /// Build the pristine result metadata and page. The caller keeps clones for
 /// the per-iteration reinstall.
-pub fn build() -> (ResultMeta, Page) {
+pub(crate) fn build() -> (ResultMeta, Page) {
     let columns = vec![
         column("varchar_col", SQL_VARCHAR, 512, 0),
         column("wvarchar_col", SQL_WVARCHAR, 64, 0),

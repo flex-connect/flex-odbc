@@ -195,10 +195,8 @@ impl SidecarService {
             )),
             WaitOutcome::Result(Ok(CallOutcome::Reply(reply))) => {
                 let mut response = reply.response;
-                if is_hello {
-                    if let Some(response::Body::Hello(hello)) = &mut response.body {
-                        hello.supports_cancel = self.config.advertise_cancel;
-                    }
+                if is_hello && let Some(response::Body::Hello(hello)) = &mut response.body {
+                    hello.supports_cancel = self.config.advertise_cancel;
                 }
                 Ok(response)
             }

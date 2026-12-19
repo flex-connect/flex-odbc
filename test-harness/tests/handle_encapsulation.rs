@@ -414,11 +414,12 @@ fn strip_test_code(cleaned: &str) -> String {
             let mut cursor = attr_end;
             loop {
                 cursor = skip_ws(bytes, cursor);
-                if cursor < bytes.len() && bytes[cursor] == b'#' {
-                    if let Some(end) = skip_attribute(cleaned, cursor) {
-                        cursor = end;
-                        continue;
-                    }
+                if cursor < bytes.len()
+                    && bytes[cursor] == b'#'
+                    && let Some(end) = skip_attribute(cleaned, cursor)
+                {
+                    cursor = end;
+                    continue;
                 }
                 break;
             }
@@ -501,10 +502,10 @@ fn collect_definitions(cleaned: &str) -> BTreeSet<String> {
                 index += 1;
                 continue;
             }
-            if let Some(name) = tokens.get(index + 1) {
-                if is_ident_start(name.as_bytes()[0]) {
-                    defined.insert(name.clone());
-                }
+            if let Some(name) = tokens.get(index + 1)
+                && is_ident_start(name.as_bytes()[0])
+            {
+                defined.insert(name.clone());
             }
         }
         index += 1;
@@ -768,18 +769,21 @@ fn parse_fields(body: &[String]) -> BTreeMap<String, String> {
     let mut fields = BTreeMap::new();
     let mut i = 0;
     while i < body.len() {
-        if body[i] == "#" && i + 1 < body.len() && body[i + 1] == "[" {
-            if let Some(end) = matching_close(body, i + 1, "[", "]") {
-                i = end + 1;
-                continue;
-            }
+        if body[i] == "#"
+            && i + 1 < body.len()
+            && body[i + 1] == "["
+            && let Some(end) = matching_close(body, i + 1, "[", "]")
+        {
+            i = end + 1;
+            continue;
         }
         if body[i] == "pub" {
             i += 1;
-            if i < body.len() && body[i] == "(" {
-                if let Some(end) = matching_close(body, i, "(", ")") {
-                    i = end + 1;
-                }
+            if i < body.len()
+                && body[i] == "("
+                && let Some(end) = matching_close(body, i, "(", ")")
+            {
+                i = end + 1;
             }
             continue;
         }
@@ -832,18 +836,21 @@ fn parse_tuple_fields(body: &[String]) -> Vec<String> {
     let mut fields = Vec::new();
     let mut i = 0;
     while i < body.len() {
-        if body[i] == "#" && i + 1 < body.len() && body[i + 1] == "[" {
-            if let Some(end) = matching_close(body, i + 1, "[", "]") {
-                i = end + 1;
-                continue;
-            }
+        if body[i] == "#"
+            && i + 1 < body.len()
+            && body[i + 1] == "["
+            && let Some(end) = matching_close(body, i + 1, "[", "]")
+        {
+            i = end + 1;
+            continue;
         }
         if body[i] == "pub" {
             i += 1;
-            if i < body.len() && body[i] == "(" {
-                if let Some(end) = matching_close(body, i, "(", ")") {
-                    i = end + 1;
-                }
+            if i < body.len()
+                && body[i] == "("
+                && let Some(end) = matching_close(body, i, "(", ")")
+            {
+                i = end + 1;
             }
             continue;
         }
@@ -913,11 +920,13 @@ fn find_enum_variants(tokens: &[String], name: &str) -> Option<BTreeMap<String, 
             let mut variants = BTreeMap::new();
             let mut k = 0;
             while k < body.len() {
-                if body[k] == "#" && k + 1 < body.len() && body[k + 1] == "[" {
-                    if let Some(attr_end) = matching_close(body, k + 1, "[", "]") {
-                        k = attr_end + 1;
-                        continue;
-                    }
+                if body[k] == "#"
+                    && k + 1 < body.len()
+                    && body[k + 1] == "["
+                    && let Some(attr_end) = matching_close(body, k + 1, "[", "]")
+                {
+                    k = attr_end + 1;
+                    continue;
                 }
                 if !is_ident_start(body[k].as_bytes()[0]) {
                     k += 1;
@@ -1175,12 +1184,14 @@ fn impl_blocks_tokens(tokens: &[String], type_name: &str) -> Vec<Vec<String>> {
         let has_type = header.iter().any(|t| t == type_name);
         let has_for = header.iter().any(|t| t == "for");
         let has_arrow = header.windows(2).any(|w| w[0] == "-" && w[1] == ">");
-        if has_type && !has_for && !has_arrow {
-            if let Some(end) = matching_close(tokens, brace_index, "{", "}") {
-                blocks.push(tokens[brace_index + 1..end].to_vec());
-                i = end + 1;
-                continue;
-            }
+        if has_type
+            && !has_for
+            && !has_arrow
+            && let Some(end) = matching_close(tokens, brace_index, "{", "}")
+        {
+            blocks.push(tokens[brace_index + 1..end].to_vec());
+            i = end + 1;
+            continue;
         }
         i = brace_index + 1;
     }
@@ -1254,15 +1265,17 @@ fn struct_body_tokens(path: &Path, name: &str) -> Result<Vec<String>, String> {
                     j += 1;
                 }
             }
-            if j < tokens.len() && tokens[j] == "{" {
-                if let Some(end) = matching_close(&tokens, j, "{", "}") {
-                    return Ok(tokens[j + 1..end].to_vec());
-                }
+            if j < tokens.len()
+                && tokens[j] == "{"
+                && let Some(end) = matching_close(&tokens, j, "{", "}")
+            {
+                return Ok(tokens[j + 1..end].to_vec());
             }
-            if j < tokens.len() && tokens[j] == "(" {
-                if let Some(end) = matching_close(&tokens, j, "(", ")") {
-                    return Ok(tokens[j + 1..end].to_vec());
-                }
+            if j < tokens.len()
+                && tokens[j] == "("
+                && let Some(end) = matching_close(&tokens, j, "(", ")")
+            {
+                return Ok(tokens[j + 1..end].to_vec());
             }
             if j < tokens.len() && tokens[j] == ";" {
                 return Ok(Vec::new());

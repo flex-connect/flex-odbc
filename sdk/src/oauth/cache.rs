@@ -350,6 +350,7 @@ impl TokenCache {
     }
 
     /// Clear the in-memory tier (a conformance-test seam).
+    #[cfg(any(test, feature = "test-seams"))]
     pub(crate) fn clear(&self) {
         self.entries
             .lock()
@@ -1080,6 +1081,7 @@ mod tests {
                 interactive: None,
                 device: None,
                 cancel: None,
+                discovery_clock: &|| Duration::ZERO,
             },
         )
         .expect("explicit token");

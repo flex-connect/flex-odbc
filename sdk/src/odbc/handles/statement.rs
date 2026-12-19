@@ -1253,11 +1253,11 @@ impl Statement {
             let Some(sibling) = super::get_stmt(StmtId::from(id)) else {
                 continue;
             };
-            if let Some(existing) = sibling.cursor_name() {
-                if duplicates_cursor_name(&existing, name) {
-                    self.diags.set("3C000", 0, "Duplicate cursor name");
-                    return SQL_ERROR;
-                }
+            if let Some(existing) = sibling.cursor_name()
+                && duplicates_cursor_name(&existing, name)
+            {
+                self.diags.set("3C000", 0, "Duplicate cursor name");
+                return SQL_ERROR;
             }
         }
 

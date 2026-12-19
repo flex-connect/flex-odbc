@@ -274,10 +274,12 @@ fn drive_callback(
 
 /// Test seam: the headless launcher the consent path uses instead of the
 /// system browser. Production never installs one.
+#[cfg(any(test, feature = "test-seams"))]
 static SCRIPTED_BROWSER: Mutex<Option<Arc<ScriptedBrowser>>> = Mutex::new(None);
 
 /// Install a scripted browser for the next consent and return a handle the
 /// caller keeps to inspect what it recorded.
+#[cfg(any(test, feature = "test-seams"))]
 pub fn install_scripted_browser(browser: ScriptedBrowser) -> Arc<ScriptedBrowser> {
     let browser = Arc::new(browser);
     *SCRIPTED_BROWSER
@@ -287,6 +289,7 @@ pub fn install_scripted_browser(browser: ScriptedBrowser) -> Arc<ScriptedBrowser
 }
 
 /// Remove and return the installed scripted browser, if any.
+#[cfg(any(test, feature = "test-seams"))]
 pub fn take_scripted_browser() -> Option<Arc<ScriptedBrowser>> {
     SCRIPTED_BROWSER
         .lock()
@@ -294,13 +297,18 @@ pub fn take_scripted_browser() -> Option<Arc<ScriptedBrowser>> {
         .take()
 }
 
-/// The launcher the consent path uses: the installed scripted browser,
-/// otherwise the system browser.
-pub(crate) fn browser_launcher() -> Box<dyn BrowserLauncher> {
-    let scripted = SCRIPTED_BROWSER
+/// The installed scripted browser, captured into an environment's seams.
+#[cfg(any(test, feature = "test-seams"))]
+pub(crate) fn installed_browser() -> Option<Arc<ScriptedBrowser>> {
+    SCRIPTED_BROWSER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
+        .clone()
+}
+
+/// The launcher the consent path uses: the captured scripted browser,
+/// otherwise the system browser.
+pub(crate) fn launcher_with(scripted: Option<Arc<ScriptedBrowser>>) -> Box<dyn BrowserLauncher> {
     match scripted {
         Some(browser) => Box::new(browser),
         None => Box::new(SystemBrowser),

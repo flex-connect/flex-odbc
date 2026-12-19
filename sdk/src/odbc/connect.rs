@@ -495,10 +495,10 @@ fn connect_forwarded_with_deadline(
         Ok(response::Body::Operation(operation)) => {
             // A token the sidecar rejected must not be served from the cache
             // to the next connect.
-            if operation.sql_state == auth::STATE_AUTHORIZATION {
-                if let Some(key) = cache_key {
-                    crate::oauth::cache::TokenCache::global().evict(&key);
-                }
+            if operation.sql_state == auth::STATE_AUTHORIZATION
+                && let Some(key) = cache_key
+            {
+                crate::oauth::cache::TokenCache::global().evict(&key);
             }
             handle_operation(dbc.diags(), &operation)
         }
@@ -545,10 +545,15 @@ fn acquire_oauth2(
     cancel: &ConnectCancel,
 ) -> Result<(AuthMaterial, Option<CacheKey>, auth::RefreshContext), SQLRETURN> {
     let explicit = parsed.cloned().unwrap_or_else(empty_connection_string);
-    auth::oauth2_material(&explicit, provider, allow_interactive, Some(cancel)).map_err(|error| {
-        dbc.diags().set(error.sql_state, 0, error.message);
-        SQL_ERROR
-    })
+    let seams = handles::get_env(dbc.env())
+        .map(|env| env.seams().clone())
+        .unwrap_or_default();
+    auth::oauth2_material(&explicit, provider, allow_interactive, Some(cancel), &seams).map_err(
+        |error| {
+            dbc.diags().set(error.sql_state, 0, error.message);
+            SQL_ERROR
+        },
+    )
 }
 
 /// An empty connection string, used when the sidecar selects OAuth2 and the

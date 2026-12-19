@@ -1423,6 +1423,7 @@ mod tests {
                 interactive: None,
                 device: None,
                 cancel: None,
+                discovery_clock: &|| Duration::ZERO,
             },
         )
         .expect("pre-acquired token");

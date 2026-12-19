@@ -14,7 +14,7 @@ type SetTrustRoots = unsafe extern "system" fn(*const u8, usize) -> i32;
 type ClearTrustRoots = unsafe extern "system" fn();
 
 /// The environment variable the gate and CI pin to the test DLL.
-pub const DLL_ENV: &str = "FLEX_ODBC_DLL";
+pub(crate) const DLL_ENV: &str = "FLEX_ODBC_DLL";
 
 /// Trust roots injected into one loaded driver DLL, cleared on drop.
 pub struct DllTrustRootsGuard {

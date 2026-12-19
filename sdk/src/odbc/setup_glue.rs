@@ -26,10 +26,9 @@ use crate::setup_engine::dialog::{
 #[cfg(windows)]
 use crate::setup_engine::dsn;
 #[cfg(windows)]
-use crate::setup_engine::engine::{
-    EngineError, Mode, Outcome, RunOptions, SetupEngine, install_scripted_dialog,
-    take_scripted_dialog,
-};
+use crate::setup_engine::engine::{EngineError, Mode, Outcome, RunOptions, SetupEngine};
+#[cfg(all(windows, any(test, feature = "test-seams")))]
+use crate::setup_engine::engine::{install_scripted_dialog, take_scripted_dialog};
 #[cfg(windows)]
 use crate::setup_engine::enumerate::{EnumerateLimits, EnumerateOutcome};
 #[cfg(windows)]
@@ -233,20 +232,23 @@ fn run_prompt(
     options.hwnd = Some((window_handle as usize).to_string());
     options.required_only = required_only;
 
-    if let Some(mut dialog) = take_scripted_dialog() {
-        let mut enumerator = HostEnumerator::new();
-        let outcome = engine.run_with_enumerator(ini, &options, Some(&mut dialog), &mut enumerator);
-        install_scripted_dialog(dialog);
-        outcome
-    } else {
-        let mut dialog = Win32Dialog::new(
-            window_handle as isize,
-            Box::new(HostConnectionTester::new()),
-            Box::new(HostEnumerator::new()),
-        );
-        let mut enumerator = HostEnumerator::new();
-        engine.run_with_enumerator(ini, &options, Some(&mut dialog), &mut enumerator)
+    #[cfg(any(test, feature = "test-seams"))]
+    {
+        if let Some(mut dialog) = take_scripted_dialog() {
+            let mut enumerator = HostEnumerator::new();
+            let outcome =
+                engine.run_with_enumerator(ini, &options, Some(&mut dialog), &mut enumerator);
+            install_scripted_dialog(dialog);
+            return outcome;
+        }
     }
+    let mut dialog = Win32Dialog::new(
+        window_handle as isize,
+        Box::new(HostConnectionTester::new()),
+        Box::new(HostEnumerator::new()),
+    );
+    let mut enumerator = HostEnumerator::new();
+    engine.run_with_enumerator(ini, &options, Some(&mut dialog), &mut enumerator)
 }
 
 /// Load the setup engine for a driver identity, or `MissingSchema` when the

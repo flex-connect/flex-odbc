@@ -22,18 +22,97 @@ compile_error!(
      are decorated and would need explicit export aliases"
 );
 
+pub mod api;
+
+#[cfg(feature = "sdk-internals")]
 pub mod config;
-pub mod connstr;
+#[cfg(not(feature = "sdk-internals"))]
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod config;
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod connstr;
+#[cfg(feature = "sdk-internals")]
 pub mod error;
+#[cfg(not(feature = "sdk-internals"))]
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod error;
+#[cfg(feature = "sdk-internals")]
 pub mod ipc;
+#[cfg(not(feature = "sdk-internals"))]
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod ipc;
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
 pub(crate) mod launcher;
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
 pub(crate) mod oauth;
+#[cfg(feature = "sdk-internals")]
 pub mod odbc;
+#[cfg(not(feature = "sdk-internals"))]
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod odbc;
+#[cfg(feature = "sdk-internals")]
 pub mod platform;
-pub mod secret;
+#[cfg(not(feature = "sdk-internals"))]
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod platform;
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod secret;
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
 pub(crate) mod session;
+#[cfg(feature = "sdk-internals")]
 pub mod setup_engine;
-pub mod sidecar;
+#[cfg(not(feature = "sdk-internals"))]
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod setup_engine;
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod sidecar;
 #[cfg(test)]
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
 pub(crate) mod test_certs;
+#[cfg(feature = "sdk-internals")]
 pub mod transport;
+#[cfg(not(feature = "sdk-internals"))]
+#[cfg_attr(
+    not(feature = "sdk-internals"),
+    allow(unreachable_pub, unused_imports, dead_code)
+)]
+pub(crate) mod transport;

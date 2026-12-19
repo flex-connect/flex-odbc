@@ -16,7 +16,7 @@ name = "client-simulator"
 path = "src/main.rs"
 
 [dependencies]
-flex-odbc = { path = "../../sdk" }
+flex-odbc = { path = "../../sdk", features = ["sdk-internals"] }
 flex-odbc-test-harness = { path = "../../test-harness" }
 libloading.workspace = true
 serde.workspace = true

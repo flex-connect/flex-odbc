@@ -32,7 +32,7 @@ const ATTRIBUTE_SQL: &[u8] = b"select name from customers where 1 = 0";
 
 /// Run the eleven wide-entrypoint scenarios, printing the three required
 /// `PASS` lines and reporting every failure.
-pub fn run_coverage(
+pub(crate) fn run_coverage(
     manager: &DriverManager,
     env: SQLHANDLE,
     dbc: SQLHANDLE,

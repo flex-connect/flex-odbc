@@ -972,10 +972,12 @@ impl HttpTransport for PolicyTransport {
 
 /// Test seam: the scripted OIDC server the OAuth2 engine uses instead of the
 /// production transport. Production never installs one.
+#[cfg(any(test, feature = "test-seams"))]
 static SCRIPTED_TRANSPORT: Mutex<Option<Arc<ScriptedTransport>>> = Mutex::new(None);
 
 /// Install a scripted transport for the next connect and return a handle the
 /// caller keeps to inspect what it recorded.
+#[cfg(any(test, feature = "test-seams"))]
 pub fn install_scripted_transport(transport: ScriptedTransport) -> Arc<ScriptedTransport> {
     let transport = Arc::new(transport);
     *SCRIPTED_TRANSPORT
@@ -985,6 +987,7 @@ pub fn install_scripted_transport(transport: ScriptedTransport) -> Arc<ScriptedT
 }
 
 /// Remove and return the installed scripted transport, if any.
+#[cfg(any(test, feature = "test-seams"))]
 pub fn take_scripted_transport() -> Option<Arc<ScriptedTransport>> {
     SCRIPTED_TRANSPORT
         .lock()
@@ -992,14 +995,21 @@ pub fn take_scripted_transport() -> Option<Arc<ScriptedTransport>> {
         .take()
 }
 
-/// The transport the engine uses: the installed scripted transport in tests,
-/// otherwise the production WinHTTP client. Both apply `policy` to every
-/// request.
-pub(crate) fn transport(policy: &HttpPolicy) -> Box<dyn HttpTransport> {
-    let scripted = SCRIPTED_TRANSPORT
+/// The installed scripted transport, captured into an environment's seams.
+#[cfg(any(test, feature = "test-seams"))]
+pub(crate) fn installed_transport() -> Option<Arc<ScriptedTransport>> {
+    SCRIPTED_TRANSPORT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
+        .clone()
+}
+
+/// The transport the engine uses: the captured scripted transport, otherwise
+/// the production WinHTTP client. Both apply `policy` to every request.
+pub(crate) fn transport_with(
+    policy: &HttpPolicy,
+    scripted: Option<Arc<ScriptedTransport>>,
+) -> Box<dyn HttpTransport> {
     match scripted {
         Some(transport) => Box::new(PolicyTransport {
             inner: transport,

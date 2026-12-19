@@ -447,10 +447,10 @@ impl SessionSlot {
     /// Release the listener's live-session slot once, when the session was
     /// created.
     fn release_live(&self) {
-        if self.created.swap(false, Ordering::AcqRel) {
-            if let Some(launcher) = &self.launcher {
-                launcher.release();
-            }
+        if self.created.swap(false, Ordering::AcqRel)
+            && let Some(launcher) = &self.launcher
+        {
+            launcher.release();
         }
     }
 }

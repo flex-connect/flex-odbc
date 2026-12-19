@@ -288,7 +288,7 @@ pub(super) fn fraction_truncated(nanosecond: u32, decimal_digits: SQLLEN) -> boo
         return false;
     }
     let unit = 10u32.pow((9 - precision) as u32);
-    nanosecond % unit != 0
+    !nanosecond.is_multiple_of(unit)
 }
 
 /// Convert character text to a date target. A date literal and a timestamp

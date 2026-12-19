@@ -167,10 +167,11 @@ fn qualifier_type(qualifier: &str) -> Option<u32> {
 fn strip_seconds_precision(qualifier: &str) -> &str {
     if let Some(open) = qualifier.find('(') {
         let precision = &qualifier[open + 1..];
-        if let Some(digits) = precision.strip_suffix(')') {
-            if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
-                return qualifier[..open].trim_end();
-            }
+        if let Some(digits) = precision.strip_suffix(')')
+            && !digits.is_empty()
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return qualifier[..open].trim_end();
         }
     }
     qualifier

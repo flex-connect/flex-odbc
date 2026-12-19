@@ -14,10 +14,11 @@ use serde_json::Value;
 use thiserror::Error;
 
 /// ODBC `SQLSMALLINT` width used by the connection-string length rules.
-pub type SQLSMALLINT = i16;
+#[allow(clippy::upper_case_acronyms)]
+pub(crate) type SQLSMALLINT = i16;
 
 /// ODBC `SQL_NTS`: the length argument says the string is NUL-terminated.
-pub const SQL_NTS: SQLSMALLINT = -3;
+pub(crate) const SQL_NTS: SQLSMALLINT = -3;
 
 /// One connection-string segment with its original text spans.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -724,15 +725,15 @@ fn validate_property(
             kind: kind.name(),
         });
     }
-    if let (Some(min), Some(max)) = (raw.min, raw.max) {
-        if min > max {
-            return Err(SchemaError::MinGreaterThanMax {
-                group: group.to_owned(),
-                key: raw.key,
-                min,
-                max,
-            });
-        }
+    if let (Some(min), Some(max)) = (raw.min, raw.max)
+        && min > max
+    {
+        return Err(SchemaError::MinGreaterThanMax {
+            group: group.to_owned(),
+            key: raw.key,
+            min,
+            max,
+        });
     }
 
     let default = match raw.default {
@@ -770,16 +771,15 @@ fn validate_property(
         }
     };
 
-    if kind == PropertyType::Enum {
-        if let Some(PropertyValue::String(value)) = &default {
-            if !choices.contains(value) {
-                return Err(SchemaError::EnumDefaultNotChoice {
-                    group: group.to_owned(),
-                    key: raw.key,
-                    value: value.clone(),
-                });
-            }
-        }
+    if kind == PropertyType::Enum
+        && let Some(PropertyValue::String(value)) = &default
+        && !choices.contains(value)
+    {
+        return Err(SchemaError::EnumDefaultNotChoice {
+            group: group.to_owned(),
+            key: raw.key,
+            value: value.clone(),
+        });
     }
 
     Ok(Property {

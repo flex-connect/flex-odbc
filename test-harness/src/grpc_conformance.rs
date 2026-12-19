@@ -1199,15 +1199,15 @@ pub fn run_cli_sidecars(
         } else {
             None
         };
-        if let Some(declared) = &declarations {
-            if declared.is_empty() {
-                println!(
-                    "sidecar {command} declares no unimplemented functions; \
+        if let Some(declared) = &declarations
+            && declared.is_empty()
+        {
+            println!(
+                "sidecar {command} declares no unimplemented functions; \
                      --allow-unsupported is legal only for a starter"
-                );
-                failed_commands += 1;
-                continue;
-            }
+            );
+            failed_commands += 1;
+            continue;
         }
         let (_config, _roots) = grpc_registry(mode, &server)?;
 

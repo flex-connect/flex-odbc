@@ -1095,10 +1095,10 @@ impl Descriptor {
             return Err(DescriptorSetError::InconsistentData);
         }
         if let Some((max_precision, scale_rule)) = numeric_consistency_bounds(type_code) {
-            if let Some(precision) = precision {
-                if precision < 0 || precision > max_precision {
-                    return Err(DescriptorSetError::InconsistentData);
-                }
+            if let Some(precision) = precision
+                && (precision < 0 || precision > max_precision)
+            {
+                return Err(DescriptorSetError::InconsistentData);
             }
             if let Some(scale) = scale {
                 match scale_rule {
@@ -1118,12 +1118,11 @@ impl Descriptor {
                 }
             }
         }
-        if has_seconds_precision(concise_type) {
-            if let Some(precision) = precision {
-                if !(0..=9).contains(&precision) {
-                    return Err(DescriptorSetError::InconsistentData);
-                }
-            }
+        if has_seconds_precision(concise_type)
+            && let Some(precision) = precision
+            && !(0..=9).contains(&precision)
+        {
+            return Err(DescriptorSetError::InconsistentData);
         }
         Ok(())
     }

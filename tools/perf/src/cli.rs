@@ -67,10 +67,10 @@ pub enum Parsed {
     Serve(ServeOptions),
 }
 
-pub const DEFAULT_ITERATIONS: usize = 30;
-pub const DEFAULT_WARMUP: usize = 5;
-pub const DEFAULT_SCAN_ROWS: usize = 1_000_000;
-pub const DEFAULT_ENVIRONMENTS: usize = 4;
+pub(crate) const DEFAULT_ITERATIONS: usize = 30;
+pub(crate) const DEFAULT_WARMUP: usize = 5;
+pub(crate) const DEFAULT_SCAN_ROWS: usize = 1_000_000;
+pub(crate) const DEFAULT_ENVIRONMENTS: usize = 4;
 
 /// Parse the process arguments. The first element is the program name.
 pub fn parse_args<I>(args: I) -> Result<Parsed, String>

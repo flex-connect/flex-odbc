@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+#[cfg(any(test, feature = "test-seams"))]
 use std::sync::Mutex;
 
 use thiserror::Error;
@@ -211,9 +212,11 @@ impl SetupDialog for ScriptedDialog {
 
 /// Test seam: the headless dialog the connect-prompt path uses instead of the
 /// built-in Win32 dialog. Production never installs one.
+#[cfg(any(test, feature = "test-seams"))]
 static SCRIPTED_DIALOG: Mutex<Option<ScriptedDialog>> = Mutex::new(None);
 
 /// Install the scripted dialog for the next connect prompt.
+#[cfg(any(test, feature = "test-seams"))]
 pub fn install_scripted_dialog(dialog: ScriptedDialog) {
     *SCRIPTED_DIALOG
         .lock()
@@ -221,6 +224,7 @@ pub fn install_scripted_dialog(dialog: ScriptedDialog) {
 }
 
 /// Remove and return the installed scripted dialog, if any.
+#[cfg(any(test, feature = "test-seams"))]
 pub fn take_scripted_dialog() -> Option<ScriptedDialog> {
     SCRIPTED_DIALOG
         .lock()

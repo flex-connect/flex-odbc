@@ -8,15 +8,10 @@
 
 use std::collections::BTreeMap;
 
-use flex_odbc::config::DriverConfig;
-use flex_odbc::error::ConfigError;
-use flex_odbc::odbc::connect::{HostConnectionTester, HostEnumerator};
-use flex_odbc::setup_engine::dsn;
-use flex_odbc::setup_engine::engine::{
-    Confirmation, EngineError, Mode, Outcome, PWD_KEY, RunOptions, SetupConfirm, SetupDialog,
-    SetupEngine,
+use flex_odbc::api::{
+    ConfigError, Confirmation, DriverConfig, EngineError, HostConnectionTester, HostEnumerator,
+    Mode, OdbcIni, Outcome, PWD_KEY, RunOptions, SetupConfirm, SetupDialog, SetupEngine, dsn,
 };
-use flex_odbc::setup_engine::registry::OdbcIni;
 
 use crate::attributes::{Attributes, DRIVER_KEY, DSN_KEY, SCOPE_KEY};
 use crate::installer::{
@@ -87,7 +82,7 @@ pub fn config_dsn(
 ) -> Result<(), ConfigDsnError> {
     match hwnd {
         Some(handle) => {
-            let mut dialog = flex_odbc::setup_engine::dialog::Win32Dialog::new(
+            let mut dialog = flex_odbc::api::Win32Dialog::new(
                 handle,
                 Box::new(HostConnectionTester::new()),
                 Box::new(HostEnumerator::new()),
@@ -301,9 +296,8 @@ mod tests {
     use std::ffi::OsString;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use flex_odbc::platform::registry as platform_registry;
-    use flex_odbc::setup_engine::engine::{DialogOutcome, NameField, ScriptedDialog};
-    use flex_odbc::setup_engine::registry::{ODBCINI_ROOT_ENV, Scope};
+    use flex_odbc::api::registry as platform_registry;
+    use flex_odbc::api::{DialogOutcome, NameField, ODBCINI_ROOT_ENV, Scope, ScriptedDialog};
     use flex_odbc_test_support::DriverConfigFixture;
 
     use super::*;

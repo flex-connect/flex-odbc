@@ -8,7 +8,7 @@
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use flex_odbc::platform::decode_ansi;
+use flex_odbc::api::decode_ansi;
 
 use crate::attributes::{Attributes, MAX_SETUP_STRING_BYTES};
 use crate::config_dsn::{ConfigDsnError, config_dsn, request_mode};

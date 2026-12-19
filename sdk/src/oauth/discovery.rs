@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 
@@ -252,20 +252,6 @@ pub(crate) fn global_cache() -> &'static DiscoveryCache {
     CACHE.get_or_init(DiscoveryCache::new)
 }
 
-/// The monotonic time the discovery TTL uses: the installed scripted clock in
-/// tests, otherwise a process-global monotonic system clock.
-pub(crate) fn now() -> Duration {
-    if let Some(clock) = SCRIPTED_DISCOVERY_CLOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-    {
-        return clock.now();
-    }
-    static ORIGIN: OnceLock<Instant> = OnceLock::new();
-    ORIGIN.get_or_init(Instant::now).elapsed()
-}
-
 /// The discovery point metadata is fetched from (ADR 0009 decision 6, §2).
 ///
 /// An explicit discovery URL is fetched exactly as supplied; otherwise an
@@ -319,8 +305,9 @@ pub(crate) fn discover(
     point: &DiscoveryPoint,
     transport: &dyn HttpTransport,
     timeout: Duration,
+    clock: &dyn Fn() -> Duration,
 ) -> Result<DiscoveryMetadata, AuthError> {
-    discover_with_cache(global_cache(), point, transport, timeout, &now)
+    discover_with_cache(global_cache(), point, transport, timeout, clock)
 }
 
 /// Fetch or reuse metadata against an explicit cache and clock source.
@@ -471,10 +458,12 @@ impl ScriptedDiscoveryClock {
 }
 
 /// Test seam: the clock the discovery TTL uses instead of the system clock.
+#[cfg(any(test, feature = "test-seams"))]
 static SCRIPTED_DISCOVERY_CLOCK: Mutex<Option<Arc<ScriptedDiscoveryClock>>> = Mutex::new(None);
 
 /// Install a scripted discovery clock and return a handle the caller keeps to
 /// advance it.
+#[cfg(any(test, feature = "test-seams"))]
 pub fn install_scripted_discovery_clock(
     clock: ScriptedDiscoveryClock,
 ) -> Arc<ScriptedDiscoveryClock> {
@@ -486,11 +475,22 @@ pub fn install_scripted_discovery_clock(
 }
 
 /// Remove and return the installed scripted discovery clock, if any.
+#[cfg(any(test, feature = "test-seams"))]
 pub fn take_scripted_discovery_clock() -> Option<Arc<ScriptedDiscoveryClock>> {
     SCRIPTED_DISCOVERY_CLOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take()
+}
+
+/// The installed scripted discovery clock, captured into an environment's
+/// seams.
+#[cfg(any(test, feature = "test-seams"))]
+pub(crate) fn installed_clock() -> Option<Arc<ScriptedDiscoveryClock>> {
+    SCRIPTED_DISCOVERY_CLOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 /// Remove exactly one trailing `/` (the spec's trailing-slash rule).
@@ -1431,7 +1431,8 @@ mod tests {
             r#"{"issuer":"https://issuer.example","token_endpoint":"https://issuer.example/token","device_authorization_endpoint":"https://issuer.example/device"}"#,
         );
         let endpoints =
-            crate::odbc::auth::resolve_endpoints(&config, &transport).expect("device discovery");
+            crate::odbc::auth::resolve_endpoints(&config, &transport, &|| Duration::ZERO)
+                .expect("device discovery");
         assert_eq!(
             transport.requests(),
             vec![discovery_url.to_owned()],
@@ -1461,7 +1462,8 @@ mod tests {
         .expect("complete device provider config");
         let transport = FakeTransport::responding("{}");
         let endpoints =
-            crate::odbc::auth::resolve_endpoints(&config, &transport).expect("complete endpoints");
+            crate::odbc::auth::resolve_endpoints(&config, &transport, &|| Duration::ZERO)
+                .expect("complete endpoints");
         assert!(
             transport.requests().is_empty(),
             "complete provider endpoints must not run discovery"

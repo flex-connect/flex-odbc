@@ -273,7 +273,7 @@ pub(super) fn interval_fraction_truncated(fraction: u32, precision: usize) -> bo
         return false;
     }
     let unit = 10u32.pow((9 - precision) as u32);
-    fraction % unit != 0
+    !fraction.is_multiple_of(unit)
 }
 
 /// A truncated interval field (`22015`).

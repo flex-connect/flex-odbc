@@ -11,6 +11,10 @@
 // ABI test helpers are test-only; clippy's test allowances do not cover
 // helper functions outside `#[test]`, and the DLL calls are raw C ABI.
 #![allow(clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks)]
+// This shared test module is included as a private child of each ABI test
+// crate; its `pub` items are the parent test's view of the helpers, not a
+// published API.
+#![allow(unreachable_pub)]
 
 pub use std::collections::BTreeMap;
 pub use std::ffi::c_void;

@@ -104,7 +104,7 @@ mod platform {
         Some(unsafe { std::mem::transmute_copy::<_, T>(&address) })
     }
 
-    pub fn get_config_mode() -> Option<u16> {
+    pub(super) fn get_config_mode() -> Option<u16> {
         config_mode_from(api().get_config_mode)
     }
 
@@ -117,8 +117,8 @@ mod platform {
         (result != 0).then_some(mode)
     }
 
-    pub fn post_installer_error(code: u32, message: &str) {
-        let mut text = flex_odbc::platform::encode_ansi(message);
+    pub(super) fn post_installer_error(code: u32, message: &str) {
+        let mut text = flex_odbc::api::encode_ansi(message);
         text.push(0);
         let post = api().post_installer_error.map(|post| {
             move |code: u32, text: *const u8| {

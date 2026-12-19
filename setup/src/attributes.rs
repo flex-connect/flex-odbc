@@ -6,7 +6,7 @@
 //! occurrence. Values are otherwise used verbatim: no trimming, and a value may
 //! contain `=`.
 
-use flex_odbc::platform::decode_ansi;
+use flex_odbc::api::decode_ansi;
 use thiserror::Error;
 
 /// The maximum bytes read from an ANSI list; a wide list is read as at most

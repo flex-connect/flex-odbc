@@ -19,13 +19,17 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100.1"
 license = "Apache-2.0"
 
 [workspace.lints.rust]
 # Every operation inside an `unsafe fn` needs its own `unsafe` block, so each
 # one carries an auditable SAFETY comment.
 unsafe_op_in_unsafe_fn = "deny"
+# Flag `pub` items that are not reachable from outside the crate, so the
+# curated `api` facade and the `sdk-internals` feature stay the only public
+# surface.
+unreachable_pub = "warn"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"

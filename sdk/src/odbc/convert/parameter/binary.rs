@@ -318,7 +318,7 @@ pub(super) fn character_binary_target(
         )));
     }
     let mut bytes = Vec::with_capacity(produced);
-    for pair in units.chunks_exact(2) {
+    for pair in units.as_chunks::<2>().0 {
         let high = hex_digit(pair[0]).ok_or_else(non_hexadecimal_pair)?;
         let low = hex_digit(pair[1]).ok_or_else(non_hexadecimal_pair)?;
         bytes.push((high << 4) | low);
