@@ -23,6 +23,11 @@ impl StmtId {
     }
 }
 
+/// Build a statement id from a raw token.
+///
+/// # Panics
+///
+/// Panics when `value` is zero; handle tokens are non-zero.
 impl From<usize> for StmtId {
     fn from(value: usize) -> Self {
         Self(NonZeroUsize::new(value).unwrap_or_else(|| unreachable!("handle token is non-zero")))
@@ -45,6 +50,11 @@ impl DbcId {
     }
 }
 
+/// Build a connection id from a raw token.
+///
+/// # Panics
+///
+/// Panics when `value` is zero; handle tokens are non-zero.
 impl From<usize> for DbcId {
     fn from(value: usize) -> Self {
         Self(NonZeroUsize::new(value).unwrap_or_else(|| unreachable!("handle token is non-zero")))
@@ -67,6 +77,11 @@ impl EnvId {
     }
 }
 
+/// Build an environment id from a raw token.
+///
+/// # Panics
+///
+/// Panics when `value` is zero; handle tokens are non-zero.
 impl From<usize> for EnvId {
     fn from(value: usize) -> Self {
         Self(NonZeroUsize::new(value).unwrap_or_else(|| unreachable!("handle token is non-zero")))
@@ -89,6 +104,11 @@ impl DescId {
     }
 }
 
+/// Build a descriptor id from a raw token.
+///
+/// # Panics
+///
+/// Panics when `value` is zero; handle tokens are non-zero.
 impl From<usize> for DescId {
     fn from(value: usize) -> Self {
         Self(NonZeroUsize::new(value).unwrap_or_else(|| unreachable!("handle token is non-zero")))
@@ -188,5 +208,37 @@ impl DescriptorParent {
             Self::Connection(id) => Some(id),
             Self::Statement(_) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handle_ids_reject_zero() {
+        assert!(StmtId::new(0).is_none());
+        assert!(DbcId::new(0).is_none());
+        assert!(EnvId::new(0).is_none());
+        assert!(DescId::new(0).is_none());
+        assert_eq!(StmtId::new(1).expect("non-zero").get(), 1);
+        assert_eq!(DbcId::new(2).expect("non-zero").get(), 2);
+        assert_eq!(EnvId::new(3).expect("non-zero").get(), 3);
+        assert_eq!(DescId::new(4).expect("non-zero").get(), 4);
+    }
+
+    #[test]
+    #[should_panic(expected = "handle token is non-zero")]
+    fn from_zero_token_panics() {
+        let _ = StmtId::from(0);
+    }
+
+    #[test]
+    fn wire_ids_convert_from_handle_and_raw_values() {
+        let stmt = StmtId::new(7).expect("non-zero");
+        assert_eq!(WireStmtId::from(stmt).get(), 7);
+        assert_eq!(u64::from(WireStmtId::from(stmt)), 7);
+        assert_eq!(WireConnId::new(42).get(), 42);
+        assert_eq!(u64::from(WireConnId::new(42)), 42);
     }
 }
