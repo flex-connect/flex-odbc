@@ -606,15 +606,150 @@ send path.
 `sdk/src/ipc/mod.rs`, `sdk/src/ipc/grpc.rs`, `sdk/src/sidecar.rs`,
 `sdk/src/transport.rs`, `sdk/src/platform/winhttp.rs`,
 `sdk/src/oauth/http.rs`, `sdk/src/oauth/token.rs`, `sdk/src/oauth/device.rs`,
-`crates/flex-odbc-proto/build.rs`,
+`sdk/src/oauth/mod.rs`, `sdk/src/oauth/interactive.rs`,
+`sdk/src/oauth/discovery.rs`, `sdk/src/oauth/config.rs` (only if the
+`HttpResponse.body` type ripple requires it; no behavior change),
+`sdk/src/odbc/auth.rs` (test-support `DiscoveryTransport` constructor ripple),
+`sdk/src/odbc/auth/oauth_flow.rs` (`ConsentGrant.code` consumer and test
+constructor), `crates/flex-odbc-proto/build.rs`,
 `crates/flex-odbc-proto/src/lib.rs` (manual `Debug` impls),
-`sdk/abi-tests/tests/wire_redaction.rs`. No proto field changes.
+`sdk/abi-tests/tests/wire_redaction.rs`. No proto field changes. Part 4a below
+is the follow-up contract for `DEF-2026-12-18-oauth-token-buffers`.
 
 ### Security-review checklist points
 
 Items 1 (no secret in a `Debug`, log, diagnostic, or report) and 2 (zeroize on
 token paths; no token copied into a longer-lived `String`). The prost
 `skip_debug` change is the compile-time guard for item 1.
+
+## Part 4a — OAuth token-buffer zeroization (DEF-2026-12-18-oauth-token-buffers)
+
+Closes `DEF-2026-12-18-oauth-token-buffers` (recorded in
+`docs/deferred/archive/2026-12.md` and `docs/deferred/open.md`; the architect
+closes the deferred entry). Host-only security hardening: no SQL Server baseline
+scenarios and no capture; `test-data/expected/*`,
+`tools/sqlserver-baseline/`, `REQUIRED_SCENARIOS`, and the baseline JSON files
+are unchanged. No wire, proto, or baseline change. The session-lifetime bearer
+`AsciiMetadataValue` remains the documented accepted limitation (Part 4 item 2
+and Accepted limitations row 3).
+
+### Contract
+
+1. **Response bodies.** `HttpResponse.body` (`sdk/src/oauth/http.rs`) is
+   `Zeroizing<Vec<u8>>`; `HttpsResponse.body` (`sdk/src/platform/winhttp.rs`)
+   is `Zeroizing<Vec<u8>>` and is moved into `HttpResponse.body` without a
+   copy. `HttpResponse` `Debug` still prints only `status`, `header_count`, and
+   `body_len`; `HttpsResponse` `Debug` likewise. No response body or header
+   value is printed.
+2. **Parsed JSON.** `parse_token_response` (`sdk/src/oauth/token.rs`),
+   `parse_authorization_response` and `parse_poll_response`
+   (`sdk/src/oauth/device.rs`), and `oauth_error` (`sdk/src/oauth/token.rs`)
+   parse without retaining secret `serde_json::Value` strings:
+   - move every string the returned struct keeps out of the `Value` (secret
+     strings into `Secret<String>` without copying, for example with
+     `Map::remove`/`Value::take` rather than `as_str().to_owned()`; non-secret
+     strings such as `token_type` and `scope` moved or copied);
+   - zeroize every remaining `Value` string (including unknown fields such as
+     `id_token` and `error_description`) before the `Value` drops;
+   - keep the existing classification, field-map, and error behavior
+     unchanged. `parse_poll_response`'s inline error-code parse and
+     `parse_authorization_response`'s error path follow the same rule.
+   The zeroization of the remaining `Value` strings is a code-review
+   requirement; the frozen tests do not read memory after drop (undefined
+   behavior). They assert the observable `Secret<String>` types, redaction, and
+   unchanged behavior.
+3. **Basic `Authorization` header copies.** The Basic client-secret
+   `Authorization` header copy is zeroized after the request:
+   - `sdk/src/oauth/http.rs` factors
+     `pub(crate) fn form_request_headers(request: &FormRequest) -> Vec<(Zeroizing<String>, Zeroizing<String>)>`
+     returning `Content-Type: application/x-www-form-urlencoded` and, when
+     `request.basic_authorization` is `Some`, `Authorization: <value>`; both
+     name and value are `Zeroizing<String>`. `WinHttpTransport` uses it and
+     passes the headers to `https_request`; the header list drops (zeroizing)
+     after the request.
+   - `sdk/src/platform/winhttp.rs` takes
+     `headers: &[(Zeroizing<String>, Zeroizing<String>)]` in `https_request`
+     and factors
+     `fn encode_header_buffers(headers: &[(Zeroizing<String>, Zeroizing<String>)]) -> (Zeroizing<String>, Zeroizing<Vec<u16>>)`
+     building the `\r\n`-joined header text and its NUL-terminated UTF-16 form;
+     both buffers are `Zeroizing` and drop after the request.
+4. **Consent code.** `ConsentGrant.code` (`sdk/src/oauth/mod.rs`) becomes
+   `Secret<String>`. `sdk/src/oauth/interactive.rs` constructs it as
+   `Secret::new(code)`; `sdk/src/odbc/auth/oauth_flow.rs` consumes it with
+   `grant.code.expose()` (the actual consumer; `sdk/src/odbc/auth.rs` only
+   re-exports the flow). `ConsentGrant` `Debug` still redacts the code as
+   `"***"`.
+5. **Unchanged behavior.** The existing no-logging contract and every OAuth2
+   flow behavior are unchanged. No wire, proto, or baseline change. The
+   session-lifetime bearer `AsciiMetadataValue` stays the documented accepted
+   limitation.
+
+### Test contract
+
+New tests (all hermetic; no live network; no memory read after drop). The
+response-body tests follow the existing `read_material_returns_a_zeroizing_buffer`
+pattern (`sdk/src/transport.rs`): bind the field to the explicit
+`Zeroizing<Vec<u8>>` type and compare the bytes before drop.
+
+| Tier | Test | Assertion |
+|---|---|---|
+| unit `sdk/src/oauth/http.rs` | `http_response_body_is_a_zeroizing_buffer` | `let body: &Zeroizing<Vec<u8>> = &response.body;` and `body.as_slice() == b"token-sentinel"` |
+| unit `sdk/src/oauth/http.rs` | `http_response_debug_prints_only_status_header_count_and_body_length` | exact `HttpResponse { status: 200, header_count: 1, body_len: 14 }`; neither the body sentinel nor the header sentinel appears |
+| unit `sdk/src/oauth/http.rs` | `basic_authorization_header_is_a_zeroizing_buffer` | `form_request_headers` returns `Vec<(Zeroizing<String>, Zeroizing<String>)>`; with `basic_authorization: Some(Secret::new("Basic header-sentinel"))` the `Authorization` value is `&Zeroizing<String>` equal to `"Basic header-sentinel"` and the `Content-Type` header is present; with `None` no `Authorization` header is returned |
+| unit `sdk/src/platform/winhttp.rs` (`#[cfg(windows)]`) | `https_response_body_is_a_zeroizing_buffer` | `let body: &Zeroizing<Vec<u8>> = &response.body;` and `body.as_slice() == b"token-sentinel"` |
+| unit `sdk/src/platform/winhttp.rs` (`#[cfg(windows)]`) | `https_response_debug_prints_only_status_header_count_and_body_length` | exact `HttpsResponse { status: 200, header_count: 1, body_len: 14 }`; neither the body sentinel nor the header sentinel appears |
+| unit `sdk/src/platform/winhttp.rs` (`#[cfg(windows)]`) | `winhttp_header_buffers_are_zeroizing` | `encode_header_buffers` returns `(Zeroizing<String>, Zeroizing<Vec<u16>>)`; text is `"Authorization: Basic header-sentinel\r\n"`; UTF-16 is the same text plus a trailing NUL |
+| unit `sdk/src/oauth/mod.rs` | `consent_grant_debug_redacts_the_code` | `let code: &Secret<String> = &grant.code;`; `code.expose() == "code-sentinel"`; exact `ConsentGrant { code: "***", redirect_uri: "http://127.0.0.1:45123/callback" }`; `code-sentinel` absent |
+| unit `sdk/src/oauth/token.rs` | `parsed_token_response_secrets_stay_secret_and_redacted` | `parse_token_response` returns `access_token: Secret<String>` and `refresh_token: Option<Secret<String>>`; `expose()` returns the sentinels; `format!("{token:?}")` contains `Secret(***)` and none of `access-sentinel`, `refresh-sentinel`, `id-token-sentinel`, `error-description-sentinel` |
+| unit `sdk/src/oauth/device.rs` | `parsed_device_authorization_secrets_stay_secret_and_redacted` | `parse_authorization_response` returns `device_code`, `user_code`, `verification_uri`, and `verification_uri_complete` as `Secret<String>`; `expose()` returns the sentinels; `format!("{authorization:?}")` contains `Secret(***)` and none of the sentinels (including an unknown `id_token` sentinel) |
+| unit `sdk/src/oauth/device.rs` | `parsed_device_poll_token_secrets_stay_secret_and_redacted` | `parse_poll_response` returns `PollOutcome::Token` with `access_token: Secret<String>` and `refresh_token: Option<Secret<String>>`; `expose()` returns the sentinels; `format!("{outcome:?}")` contains `Secret(***)` and none of the sentinels (including an unknown `id_token` sentinel) |
+
+Existing tests that must stay green (the `HttpResponse.body` type ripple
+updates test constructors to `Zeroizing::new(...)`; the `ConsentGrant.code`
+type ripple updates `interactive.rs`'s
+`loopback_listener_binds_127_0_0_1_on_an_ephemeral_port_and_serves_one_request`
+assertion to `grant.code.expose() == "test-code"` and `oauth_flow.rs`'s
+`FakeConsent` constructor to `Secret::new(...)`; no assertion changes other
+than that):
+
+| Tier | Existing test | Covers |
+|---|---|---|
+| unit `sdk/src/oauth/http.rs` | `oauth_form_secret_fields_are_zeroized_after_encoding` | form secret zeroization unchanged |
+| unit `sdk/src/oauth/http.rs` | `scripted_transport_records_the_tls_and_proxy_policy`, `recorded_policy_is_system_trust_and_never_trust_material`, `tls_and_proxy_policy_have_no_custom_or_insecure_variant` | transport policy and no-logging unchanged |
+| unit `sdk/src/oauth/token.rs` | `client_credentials_posts_grant_type_scope_and_client_auth`, `basic_client_authentication_uses_form_urlencoded_credentials`, `authorization_code_exchanges_code_with_verifier_and_configured_secret` | request construction and Basic encoding unchanged |
+| unit `sdk/src/oauth/token.rs` | `token_response_requires_access_token_and_bearer_type`, `token_response_uses_the_standard_field_names_by_default`, `token_response_renamed_fields_are_parsed_for_every_grant`, `missing_expires_in_keeps_unknown_expiry`, `missing_refresh_token_keeps_the_fresh_or_interactive_fallback` | classification, field map, and parsing unchanged |
+| unit `sdk/src/oauth/token.rs` | `token_error_is_classified_by_error_code_never_the_body`, `redirect_status_is_protocol_error`, `provider_http_timeout_bounds_the_request` | error classification, redirect, and timeout unchanged |
+| unit `sdk/src/oauth/device.rs` | `device_authorization_request_posts_client_id_and_scope`, `device_authorization_response_requires_device_code_user_code_verification_uri_and_expires_in`, `device_authorization_interval_defaults_to_5`, `device_authorization_network_or_tls_failure_is_08001`, `device_authorization_oauth_error_is_28000` | device authorization parsing and errors unchanged |
+| unit `sdk/src/oauth/device.rs` | `redirect_status_is_protocol_error`, `device_poll_uses_the_device_code_grant_and_client_id`, `device_poll_waits_interval_before_the_first_request_and_between_requests`, `authorization_pending_keeps_polling`, `slow_down_adds_5_seconds_to_the_interval`, `access_denied_is_28000`, `expired_token_is_28000`, `device_code_expiry_stops_polling_as_28000`, `interactive_timeout_stops_polling_as_hy008`, `device_token_requires_access_token_and_bearer_type`, `token_response_renamed_fields_are_parsed_for_the_device_poll` | device poll behavior unchanged |
+| unit `sdk/src/oauth/device.rs` | `device_token_caches_under_the_device_code_flow`, `device_refresh_token_refreshes_silently`, `device_flow_values_never_appear_in_a_diagnostic`, `presenter_shows_user_code_and_verification_uri`, `verification_uri_complete_launches_the_browser`, `presenter_failure_is_hy000`, `verification_uri_complete_launch_failure_falls_back_to_the_base_uri` | cache, refresh, presenter, and no-logging unchanged |
+| unit `sdk/src/oauth/discovery.rs` | `redirect_status_is_protocol_error`, `discovery_fetches_the_well_known_document`, `discovery_issuer_must_match_exactly_with_trailing_slash_normalized`, `discovery_requires_https_present_endpoints`, `malformed_discovery_metadata_is_hy000`, `discovery_network_or_tls_failure_is_08001`, `discovery_supplies_the_device_authorization_endpoint`, `discovery_without_a_device_authorization_endpoint_is_hy000`, `discovery_non_https_device_authorization_endpoint_is_hy000`, `discovery_metadata_is_cached_per_issuer_for_the_ttl`, `discovery_metadata_is_refetched_at_the_ttl_boundary`, `expired_discovery_refetch_failure_surfaces_the_discovery_mapping`, `discovery_refetch_is_single_flight_per_issuer`, `discovery_leader_panic_releases_the_flight`, `token_transport_failure_refetches_discovery_once_without_retrying_the_token_request`, `token_transport_failure_with_a_failed_refetch_keeps_the_previous_metadata`, `non_transport_token_failure_does_not_refetch_discovery`, `provider_token_endpoint_does_not_refetch_discovery`, `discovery_url_fetches_the_exact_supplied_url`, `sidecar_discovery_url_wins_over_sidecar_issuer`, `non_https_discovery_url_is_im001`, `device_code_discovery_url_fetches_the_exact_supplied_url`, `device_code_non_https_discovery_url_is_im001`, `sidecar_default_scope_is_the_full_space_delimited_string`, `discovery_url_issuer_must_match_when_supplied`, `discovery_url_without_an_issuer_adopts_the_document_issuer`, `discovery_cache_key_is_the_normalized_issuer_or_the_discovery_url`, `token_transport_failure_refetches_the_same_discovery_url`, `discovery_cache_entries_are_bounded_to_the_cap`, `discovery_cache_evicts_the_oldest_entry_at_the_cap` | discovery behavior unchanged |
+| unit `sdk/src/oauth/config.rs` | `token_response_field_map_defaults_to_the_standard_names`, `invalid_token_response_field_name_is_im001`, `reserved_or_duplicate_token_response_field_name_is_im001`, `reserved_cross_name_token_response_field_name_is_im001`, `token_response_field_map_is_validated_without_a_token_request`, `pre_acquired_access_token_requires_no_issuer_endpoints_or_client_id`, `host_side_oauth2_keys_remain_available` | Part 2(a) and config behavior unchanged |
+| unit `sdk/src/oauth/interactive.rs` | `loopback_listener_binds_127_0_0_1_on_an_ephemeral_port_and_serves_one_request` (assertion updated to `grant.code.expose()`), `fixed_redirect_port_is_honored`, `callback_state_mismatch_is_28000`, `interactive_timeout_is_hy008`, `interactive_timeout_interrupts_a_dribbling_callback`, `browser_launch_failure_is_hy000`, `consent_returns_a_minimal_html_page_and_closes`, `noprompt_is_never_interactive`, `access_denied_is_28000` | consent behavior unchanged |
+| unit `sdk/src/odbc/auth/oauth_flow.rs` | `oauth2_secrets_never_appear_in_diagnostics_trace_debug_or_recorded_http_bodies`, `authorization_code_discovery_without_an_authorization_endpoint_is_hy000`, `authorization_code_exchange_uses_the_consent_redirect_uri`, `the_host_side_acquisition_carries_the_connection_cancel_window`, `cancel_before_the_token_post_skips_the_exchange_and_returns_hy008`, `retry_policy_maps_refresh_failures_to_sqlstates` | flow, consent consumption, and no-logging unchanged |
+| unit `sdk/src/odbc/auth/material.rs` | `sidecar_discovery_url_wins_over_sidecar_issuer` | `DiscoveryTransport` ripple unchanged |
+| unit `sdk/src/platform/winhttp.rs` | `winhttp_sets_disable_redirects_before_send`, `one_configured_deadline_bounds_the_host_side_exchange` | redirect option and deadline unchanged |
+| unit `sdk/src/secret.rs` | `debug_is_redacted`, `clone_keeps_the_value_but_not_the_debug` | `Secret` redaction unchanged |
+| unit `sdk/src/transport.rs` | `read_material_returns_a_zeroizing_buffer` | the zeroizing-buffer test pattern; unchanged |
+
+### Files the coder may touch
+
+`sdk/src/oauth/http.rs`, `sdk/src/oauth/token.rs`, `sdk/src/oauth/device.rs`,
+`sdk/src/oauth/mod.rs`, `sdk/src/oauth/interactive.rs`,
+`sdk/src/oauth/discovery.rs`, `sdk/src/oauth/config.rs` (only if the
+`HttpResponse.body` type ripple requires it; no behavior change),
+`sdk/src/odbc/auth.rs` (test-support `DiscoveryTransport` constructor ripple),
+`sdk/src/odbc/auth/oauth_flow.rs` (`ConsentGrant.code` consumer and test
+constructor), `sdk/src/platform/winhttp.rs`. No wire, proto, or baseline
+change. `docs/deferred/open.md` and `docs/deferred/archive/2026-12.md` are
+architect-owned; the architect closes `DEF-2026-12-18-oauth-token-buffers`.
+
+### Security-review checklist points
+
+Items 1 (no secret in a `Debug`, log, diagnostic, or report; the response-body
+`Debug` prints only lengths) and 2 (zeroize on token paths; no token copied into
+a longer-lived `String`; the Basic header copies and the consent code are
+wiped). The `Value`-string zeroization is verified by inspection because a
+memory-after-drop test is undefined behavior.
 
 ## Part 5 — Launch token and launch-argument diagnostics (G6-7)
 
@@ -871,6 +1006,7 @@ an ADR decision, or the frozen contract above. `Match` is exact unless stated.
 | Cross-mapped token-response name (already satisfied on main) | `SQL_ERROR` | `IM001` | no `connect`, no token request; message names the category |
 | OAuth endpoint answers `307` | `SQL_ERROR` | `HY000` | exactly one request; body not re-sent (seam in the default gate; real-listener row deferred) |
 | Any auth `Debug` rendering with a sentinel | — | — | `<redacted>`; sentinel absent |
+| OAuth response body, parsed secret, Basic header copy, or `ConsentGrant.code` with a sentinel | — | — | zeroizing buffer or `Secret<String>`; `Debug` prints only lengths or `***`/`Secret(***)`; sentinel absent |
 | Launch token | — | — | 43 chars, base64url, no `=`, last char in the sixteen-char set above; entropy buffer zeroed |
 | `InvalidLaunchArgs` with a sentinel value | `SQL_ERROR` | `IM001` | reason only; sentinel absent |
 | Launch path with a foreign write ACE or NULL DACL | `SQL_ERROR` | `IM001` | refused before spawn |
@@ -893,7 +1029,9 @@ an ADR decision, or the frozen contract above. `Match` is exact unless stated.
   and the C#/Java sample suites.
 - Scenario outcomes: not applicable (zero scenarios); there is no flex/portable
   scenario to replay green or mark pending. State this in the PR body so a
-  reviewer does not look for a baseline diff.
+  reviewer does not look for a baseline diff. Part 4a adds only
+  `sdk/src/oauth/*` and `sdk/src/platform/winhttp.rs` unit tests; no scenario,
+  no `PENDING_REPLAY` entry, and no `REQUIRED_SCENARIOS` change.
 - Assertions: exact SQLSTATE and return code; sentinel absence; exact `Debug`
   renderings; exact token alphabet/length; exact gRPC status for the
   `body: None` case. No server message text is matched.
@@ -953,6 +1091,16 @@ next approved batch.
   `fdbaccda`); the bearer metadata is sensitive; every listed `Debug` prints
   `<redacted>`; the form secret fields, including `device_code`, are zeroized
   after encoding.
+- Part 4a: `HttpResponse.body` and `HttpsResponse.body` are
+  `Zeroizing<Vec<u8>>` and their `Debug` prints only status, header count, and
+  body length; `parse_token_response`, `parse_authorization_response`,
+  `parse_poll_response`, and `oauth_error` move secret strings into
+  `Secret<String>` without copying and zeroize every remaining `Value` string
+  before drop; the Basic `Authorization` header copies in `http.rs` and the
+  `String`/UTF-16 header buffers in `winhttp.rs` are zeroizing; `ConsentGrant.code`
+  is `Secret<String>` and its `Debug` still prints `"***"`; the new tests pass
+  and the existing tests listed in Part 4a stay green; no memory-after-drop test
+  and no live network.
 - Part 5: the launch token is 43 base64url characters from 32 CSPRNG bytes and
   the entropy buffer is zeroed; `InvalidLaunchArgs` prints the reason only.
 - Part 6: a foreign write ACE (including one carried by an object ACE) or a

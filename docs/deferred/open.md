@@ -18,11 +18,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: S2 is ADR-pending: ADR 0022 decides the seam, profiles, and opt-out.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-sql-normalization-seam-adr`
 
-### DEF-2026-12-18-oauth-token-buffers — OAuth token/device response buffers and… — open
-- Function: security
-- Needed: wrap response bodies in `Zeroizing`, parse without retaining secret `Value` str…
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-18-oauth-token-buffers`
-
 ### DEF-2026-12-18-wire-rule-needs-the-rewrite-safety-amend — Wire rule needs the rewrite-safety amen… — open
 - Function: docs
 - Needed: an operator edit to `.claude/rules/wire-protocol.md`; documentation only, no be…

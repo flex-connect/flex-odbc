@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
+use zeroize::Zeroize;
 
 use crate::oauth::ConnectCancel;
 use crate::oauth::browser::BrowserLauncher;
@@ -19,7 +20,7 @@ use crate::oauth::config::{OAuth2Config, TokenResponseFields};
 use crate::oauth::http::{
     DEVICE_GRANT_TYPE, ExchangeCancel, FormRequest, HttpResponse, HttpTransport, reject_redirect,
 };
-use crate::oauth::token::{self, AccessToken};
+use crate::oauth::token::{self, AccessToken, ZeroizingValue, take_string_from_object};
 use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
 use crate::sync::MutexExt;
@@ -349,33 +350,29 @@ fn parse_poll_response(
     fields: &TokenResponseFields,
 ) -> Result<PollOutcome, AuthError> {
     reject_redirect(response.status)?;
-    let error_code = serde_json::from_slice::<Value>(&response.body)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("error")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
+    {
+        let parsed = ZeroizingValue::parse(response.body.as_slice()).ok();
+        let error_code = parsed.as_ref().and_then(|value| value.string("error"));
 
-    if !(200..300).contains(&response.status) {
-        return match error_code.as_deref() {
-            Some("authorization_pending") => Ok(PollOutcome::Pending),
-            Some("slow_down") => Ok(PollOutcome::SlowDown),
-            Some(code) => Err(device_error(code)),
-            None => Err(AuthError::protocol(format!(
-                "the OAuth2 device token endpoint returned HTTP {} without an OAuth error",
-                response.status
-            ))),
-        };
-    }
+        if !(200..300).contains(&response.status) {
+            return match error_code {
+                Some("authorization_pending") => Ok(PollOutcome::Pending),
+                Some("slow_down") => Ok(PollOutcome::SlowDown),
+                Some(code) => Err(device_error(code)),
+                None => Err(AuthError::protocol(format!(
+                    "the OAuth2 device token endpoint returned HTTP {} without an OAuth error",
+                    response.status
+                ))),
+            };
+        }
 
-    if let Some(code) = error_code {
-        return match code.as_str() {
-            "authorization_pending" => Ok(PollOutcome::Pending),
-            "slow_down" => Ok(PollOutcome::SlowDown),
-            other => Err(device_error(other)),
-        };
+        if let Some(code) = error_code {
+            return match code {
+                "authorization_pending" => Ok(PollOutcome::Pending),
+                "slow_down" => Ok(PollOutcome::SlowDown),
+                other => Err(device_error(other)),
+            };
+        }
     }
 
     token::parse_token_response(response, fields).map(PollOutcome::Token)
@@ -396,10 +393,12 @@ fn cancelled_wait() -> AuthError {
 fn parse_authorization_response(response: &HttpResponse) -> Result<DeviceAuthorization, AuthError> {
     reject_redirect(response.status)?;
     if !(200..300).contains(&response.status) {
-        if let Ok(value) = serde_json::from_slice::<Value>(&response.body)
-            && let Some(code) = value.get("error").and_then(Value::as_str)
+        if let Ok(mut value) = ZeroizingValue::parse(response.body.as_slice())
+            && let Some(mut code) = value.take_string("error")
         {
-            return Err(device_error(code));
+            let error = device_error(&code);
+            code.zeroize();
+            return Err(error);
         }
         return Err(AuthError::protocol(format!(
             "the OAuth2 device authorization endpoint returned HTTP {}",
@@ -407,9 +406,9 @@ fn parse_authorization_response(response: &HttpResponse) -> Result<DeviceAuthori
         )));
     }
 
-    let value: Value = serde_json::from_slice(&response.body)
+    let mut value = ZeroizingValue::parse(response.body.as_slice())
         .map_err(|_| AuthError::protocol("the device authorization response is not valid JSON"))?;
-    let object = value.as_object().ok_or_else(|| {
+    let object = value.as_object_mut().ok_or_else(|| {
         AuthError::protocol("the device authorization response is not a JSON object")
     })?;
 
@@ -433,25 +432,33 @@ fn parse_authorization_response(response: &HttpResponse) -> Result<DeviceAuthori
     })
 }
 
-fn required_secret(object: &Map<String, Value>, field: &str) -> Result<Secret<String>, AuthError> {
-    object
-        .get(field)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(|value| Secret::new(value.to_owned()))
-        .ok_or_else(|| {
-            AuthError::protocol(format!(
+fn required_secret(
+    object: &mut Map<String, Value>,
+    field: &str,
+) -> Result<Secret<String>, AuthError> {
+    match take_string_from_object(object, field) {
+        Some(text) if !text.is_empty() => Ok(Secret::new(text)),
+        Some(mut text) => {
+            text.zeroize();
+            Err(AuthError::protocol(format!(
                 "the device authorization response is missing the required '{field}' field"
-            ))
-        })
+            )))
+        }
+        None => Err(AuthError::protocol(format!(
+            "the device authorization response is missing the required '{field}' field"
+        ))),
+    }
 }
 
-fn optional_secret(object: &Map<String, Value>, field: &str) -> Option<Secret<String>> {
-    object
-        .get(field)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(|value| Secret::new(value.to_owned()))
+fn optional_secret(object: &mut Map<String, Value>, field: &str) -> Option<Secret<String>> {
+    match take_string_from_object(object, field) {
+        Some(text) if !text.is_empty() => Some(Secret::new(text)),
+        Some(mut text) => {
+            text.zeroize();
+            None
+        }
+        None => None,
+    }
 }
 
 fn positive_seconds(
@@ -667,6 +674,7 @@ mod tests {
     use crate::odbc::auth::{DeviceFlowSeams, acquire_oauth2};
     use crate::setup_engine::dsn::ConnectionString;
     use flex_odbc_proto::{OAuth2Flow, OAuth2Provider};
+    use zeroize::Zeroizing;
 
     fn device_provider(interactive_ms: u64) -> OAuth2Provider {
         OAuth2Provider {
@@ -872,7 +880,7 @@ mod tests {
                 Ok(HttpResponse {
                     status: 307,
                     headers: Vec::new(),
-                    body: br#"{"error":"authorization_pending"}"#.to_vec(),
+                    body: Zeroizing::new(br#"{"error":"authorization_pending"}"#.to_vec()),
                 })
             }
         }
@@ -1178,7 +1186,7 @@ mod tests {
         let response = HttpResponse {
             status: 200,
             headers: Vec::new(),
-            body: br#"{"token_type":"Bearer"}"#.to_vec(),
+            body: Zeroizing::new(br#"{"token_type":"Bearer"}"#.to_vec()),
         };
         let error = parse_poll_response(&response, &TokenResponseFields::default())
             .expect_err("missing access token");
@@ -1198,7 +1206,9 @@ mod tests {
         let response = HttpResponse {
             status: 200,
             headers: Vec::new(),
-            body: br#"{"renamed_access_token":"access","renamed_token_type":"Bearer","renamed_expires_in":"3600","renamed_refresh_token":"refresh","renamed_scope":"read"}"#.to_vec(),
+            body: Zeroizing::new(
+                br#"{"renamed_access_token":"access","renamed_token_type":"Bearer","renamed_expires_in":"3600","renamed_refresh_token":"refresh","renamed_scope":"read"}"#.to_vec(),
+            ),
         };
         match parse_poll_response(&response, &fields).expect("renamed poll") {
             PollOutcome::Token(token) => {
@@ -1390,5 +1400,68 @@ mod tests {
             .expect("a failed launch is not fatal");
         assert_eq!(presenter.presented().len(), 1);
         assert_eq!(polls(&transport).len(), 1);
+    }
+
+    #[test]
+    fn parsed_device_authorization_secrets_stay_secret_and_redacted() {
+        let response = HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Zeroizing::new(
+                br#"{"device_code":"device-sentinel","user_code":"user-sentinel","verification_uri":"https://verify.example/device-sentinel","verification_uri_complete":"https://verify.example/device?user_code=user-sentinel","expires_in":3600,"interval":5,"id_token":"id-token-sentinel"}"#.to_vec(),
+            ),
+        };
+        let authorization = parse_authorization_response(&response).expect("device authorization");
+        let device_code: &Secret<String> = &authorization.device_code;
+        assert_eq!(device_code.expose(), "device-sentinel");
+        let user_code: &Secret<String> = &authorization.user_code;
+        assert_eq!(user_code.expose(), "user-sentinel");
+        let verification_uri: &Secret<String> = &authorization.verification_uri;
+        assert_eq!(
+            verification_uri.expose(),
+            "https://verify.example/device-sentinel"
+        );
+        let verification_uri_complete: &Option<Secret<String>> =
+            &authorization.verification_uri_complete;
+        assert_eq!(
+            verification_uri_complete
+                .as_ref()
+                .expect("complete URI")
+                .expose(),
+            "https://verify.example/device?user_code=user-sentinel"
+        );
+        let rendered = format!("{authorization:?}");
+        assert!(rendered.contains("Secret(***)"), "{rendered}");
+        for sentinel in ["device-sentinel", "user-sentinel", "id-token-sentinel"] {
+            assert!(!rendered.contains(sentinel), "{rendered}");
+        }
+    }
+
+    #[test]
+    fn parsed_device_poll_token_secrets_stay_secret_and_redacted() {
+        let response = HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Zeroizing::new(
+                br#"{"access_token":"access-sentinel","token_type":"Bearer","refresh_token":"refresh-sentinel","id_token":"id-token-sentinel"}"#.to_vec(),
+            ),
+        };
+        let outcome =
+            parse_poll_response(&response, &TokenResponseFields::default()).expect("poll outcome");
+        let rendered = format!("{outcome:?}");
+        assert!(rendered.contains("Secret(***)"), "{rendered}");
+        for sentinel in ["access-sentinel", "refresh-sentinel", "id-token-sentinel"] {
+            assert!(!rendered.contains(sentinel), "{rendered}");
+        }
+        let PollOutcome::Token(token) = outcome else {
+            panic!("expected a token outcome");
+        };
+        let access_token: &Secret<String> = &token.access_token;
+        assert_eq!(access_token.expose(), "access-sentinel");
+        let refresh_token: &Option<Secret<String>> = &token.refresh_token;
+        assert_eq!(
+            refresh_token.as_ref().expect("refresh token").expose(),
+            "refresh-sentinel"
+        );
     }
 }

@@ -11,7 +11,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::oauth::config::{ClientAuth, ExpiryMode, OAuth2Config, TokenResponseFields};
 use crate::oauth::http::{
@@ -172,6 +172,72 @@ pub(crate) fn exchange(
     parse_token_response(&response, fields)
 }
 
+/// A parsed JSON value whose remaining strings are zeroized on drop.
+///
+/// Secret strings are moved out of the value into [`Secret`] without copying;
+/// every string left behind (unknown fields such as `id_token` and
+/// `error_description` included) is wiped before the value drops.
+pub(crate) struct ZeroizingValue(Value);
+
+impl ZeroizingValue {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        serde_json::from_slice(bytes).map(Self)
+    }
+
+    pub(crate) fn as_object_mut(&mut self) -> Option<&mut Map<String, Value>> {
+        self.0.as_object_mut()
+    }
+
+    pub(crate) fn string(&self, key: &str) -> Option<&str> {
+        self.0.get(key).and_then(Value::as_str)
+    }
+
+    pub(crate) fn take_string(&mut self, key: &str) -> Option<String> {
+        take_string_from_object(self.0.as_object_mut()?, key)
+    }
+}
+
+impl Drop for ZeroizingValue {
+    fn drop(&mut self) {
+        let value = std::mem::replace(&mut self.0, Value::Null);
+        zeroize_value(value);
+    }
+}
+
+/// Move one string field out of `object`, zeroizing a non-string value.
+pub(crate) fn take_string_from_object(
+    object: &mut Map<String, Value>,
+    key: &str,
+) -> Option<String> {
+    match object.remove(key) {
+        Some(Value::String(text)) => Some(text),
+        Some(other) => {
+            zeroize_value(other);
+            None
+        }
+        None => None,
+    }
+}
+
+/// Zeroize every string in `value`, including object keys.
+pub(crate) fn zeroize_value(value: Value) {
+    match value {
+        Value::String(mut text) => text.zeroize(),
+        Value::Array(items) => {
+            for item in items {
+                zeroize_value(item);
+            }
+        }
+        Value::Object(map) => {
+            for (mut key, item) in map {
+                key.zeroize();
+                zeroize_value(item);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
 /// Parse one token response through the effective field map, classifying an
 /// OAuth error by its code.
 pub(crate) fn parse_token_response(
@@ -180,8 +246,10 @@ pub(crate) fn parse_token_response(
 ) -> Result<AccessToken, AuthError> {
     reject_redirect(response.status)?;
     if !(200..300).contains(&response.status) {
-        if let Some(code) = oauth_error(&response.body) {
-            return Err(classify(&code));
+        if let Some(mut code) = oauth_error(response.body.as_slice()) {
+            let error = classify(&code);
+            code.zeroize();
+            return Err(error);
         }
         return Err(AuthError::connection(format!(
             "the OAuth2 token endpoint returned HTTP {}",
@@ -189,18 +257,28 @@ pub(crate) fn parse_token_response(
         )));
     }
 
-    let value: Value = serde_json::from_slice(&response.body)
+    let mut value = ZeroizingValue::parse(response.body.as_slice())
         .map_err(|_| AuthError::protocol("the OAuth2 token response is not valid JSON"))?;
     let object = value
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| AuthError::protocol("the OAuth2 token response is not a JSON object"))?;
 
-    if let Some(code) = object.get("error").and_then(Value::as_str) {
-        return Err(classify(code));
+    match object.remove("error") {
+        Some(Value::String(mut code)) => {
+            let error = classify(&code);
+            code.zeroize();
+            return Err(error);
+        }
+        Some(other) => zeroize_value(other),
+        None => {}
     }
 
-    let access_token = required_string(object, &fields.access_token, "access token")?;
-    let token_type = required_string(object, &fields.token_type, "token type")?;
+    let access_token = Secret::new(take_required_string(
+        object,
+        &fields.access_token,
+        "access token",
+    )?);
+    let token_type = take_required_string(object, &fields.token_type, "token type")?;
     if !token_type.eq_ignore_ascii_case("Bearer") {
         return Err(AuthError::protocol(
             "the OAuth2 token_type must be Bearer (case-insensitive)",
@@ -221,18 +299,11 @@ pub(crate) fn parse_token_response(
             ));
         }
     };
-    let refresh_token = object
-        .get(&fields.refresh_token)
-        .and_then(Value::as_str)
-        .filter(|token| !token.is_empty())
-        .map(|token| Secret::new(token.to_owned()));
-    let scope = object
-        .get(&fields.scope)
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let refresh_token = take_optional_secret(object, &fields.refresh_token);
+    let scope = take_optional_string(object, &fields.scope);
 
     Ok(AccessToken {
-        access_token: Secret::new(access_token),
+        access_token,
         token_type,
         expires_in,
         expiry_mode: fields.expiry_mode,
@@ -241,29 +312,43 @@ pub(crate) fn parse_token_response(
     })
 }
 
-fn required_string(
-    object: &Map<String, Value>,
+fn take_required_string(
+    object: &mut Map<String, Value>,
     key: &str,
     category: &str,
 ) -> Result<String, AuthError> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            AuthError::protocol(format!(
+    match take_string_from_object(object, key) {
+        Some(text) if !text.is_empty() => Ok(text),
+        Some(mut text) => {
+            text.zeroize();
+            Err(AuthError::protocol(format!(
                 "the OAuth2 token response is missing the required {category}"
-            ))
-        })
+            )))
+        }
+        None => Err(AuthError::protocol(format!(
+            "the OAuth2 token response is missing the required {category}"
+        ))),
+    }
+}
+
+fn take_optional_secret(object: &mut Map<String, Value>, key: &str) -> Option<Secret<String>> {
+    match take_string_from_object(object, key) {
+        Some(text) if !text.is_empty() => Some(Secret::new(text)),
+        Some(mut text) => {
+            text.zeroize();
+            None
+        }
+        None => None,
+    }
+}
+
+fn take_optional_string(object: &mut Map<String, Value>, key: &str) -> Option<String> {
+    take_string_from_object(object, key)
 }
 
 fn oauth_error(body: &[u8]) -> Option<String> {
-    let value: Value = serde_json::from_slice(body).ok()?;
-    value
-        .get("error")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
+    let mut value = ZeroizingValue::parse(body).ok()?;
+    value.take_string("error")
 }
 
 fn classify(code: &str) -> AuthError {
@@ -458,7 +543,7 @@ mod tests {
             let response = HttpResponse {
                 status: 200,
                 headers: Vec::new(),
-                body: body.as_bytes().to_vec(),
+                body: Zeroizing::new(body.as_bytes().to_vec()),
             };
             let error =
                 parse_token_response(&response, &TokenResponseFields::default()).expect_err(body);
@@ -468,7 +553,9 @@ mod tests {
         let response = HttpResponse {
             status: 200,
             headers: Vec::new(),
-            body: br#"{"access_token":"a","token_type":"bearer","expires_in":60}"#.to_vec(),
+            body: Zeroizing::new(
+                br#"{"access_token":"a","token_type":"bearer","expires_in":60}"#.to_vec(),
+            ),
         };
         let token =
             parse_token_response(&response, &TokenResponseFields::default()).expect("valid");
@@ -482,7 +569,9 @@ mod tests {
         let response = HttpResponse {
             status: 200,
             headers: Vec::new(),
-            body: br#"{"access_token":"a","token_type":"Bearer","expires_in":60,"refresh_token":"r","scope":"read"}"#.to_vec(),
+            body: Zeroizing::new(
+                br#"{"access_token":"a","token_type":"Bearer","expires_in":60,"refresh_token":"r","scope":"read"}"#.to_vec(),
+            ),
         };
         let token = parse_token_response(&response, &TokenResponseFields::default())
             .expect("standard names");
@@ -573,7 +662,7 @@ mod tests {
             let response = HttpResponse {
                 status: 200,
                 headers: Vec::new(),
-                body: body.as_bytes().to_vec(),
+                body: Zeroizing::new(body.as_bytes().to_vec()),
             };
             let token = parse_token_response(&response, &fields).expect(body);
             assert_eq!(token.expires_in, None, "{body}");
@@ -586,7 +675,9 @@ mod tests {
         let response = HttpResponse {
             status: 200,
             headers: Vec::new(),
-            body: br#"{"renamed_access_token":"a","renamed_token_type":"Bearer","refresh_token":"ignored"}"#.to_vec(),
+            body: Zeroizing::new(
+                br#"{"renamed_access_token":"a","renamed_token_type":"Bearer","refresh_token":"ignored"}"#.to_vec(),
+            ),
         };
         let token = parse_token_response(&response, &fields).expect("token");
         assert!(
@@ -600,7 +691,9 @@ mod tests {
         let invalid_grant = HttpResponse {
             status: 400,
             headers: Vec::new(),
-            body: br#"{"error":"invalid_grant","error_description":"body-sentinel"}"#.to_vec(),
+            body: Zeroizing::new(
+                br#"{"error":"invalid_grant","error_description":"body-sentinel"}"#.to_vec(),
+            ),
         };
         let error = parse_token_response(&invalid_grant, &TokenResponseFields::default())
             .expect_err("invalid grant");
@@ -616,7 +709,7 @@ mod tests {
         let access_denied = HttpResponse {
             status: 400,
             headers: Vec::new(),
-            body: br#"{"error":"access_denied"}"#.to_vec(),
+            body: Zeroizing::new(br#"{"error":"access_denied"}"#.to_vec()),
         };
         let error = parse_token_response(&access_denied, &TokenResponseFields::default())
             .expect_err("access denied");
@@ -628,7 +721,7 @@ mod tests {
         let body_sentinel = HttpResponse {
             status: 500,
             headers: Vec::new(),
-            body: b"body-sentinel".to_vec(),
+            body: Zeroizing::new(b"body-sentinel".to_vec()),
         };
         let error = parse_token_response(&body_sentinel, &TokenResponseFields::default())
             .expect_err("http error");
@@ -718,7 +811,7 @@ mod tests {
                 Ok(HttpResponse {
                     status: 307,
                     headers: Vec::new(),
-                    body: br#"{"error":"invalid_grant"}"#.to_vec(),
+                    body: Zeroizing::new(br#"{"error":"invalid_grant"}"#.to_vec()),
                 })
             }
         }
@@ -794,8 +887,38 @@ mod tests {
             Ok(HttpResponse {
                 status: self.status,
                 headers: Vec::new(),
-                body: self.body.as_bytes().to_vec(),
+                body: Zeroizing::new(self.body.as_bytes().to_vec()),
             })
+        }
+    }
+
+    #[test]
+    fn parsed_token_response_secrets_stay_secret_and_redacted() {
+        let response = HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Zeroizing::new(
+                br#"{"access_token":"access-sentinel","token_type":"Bearer","refresh_token":"refresh-sentinel","id_token":"id-token-sentinel","error_description":"error-description-sentinel"}"#.to_vec(),
+            ),
+        };
+        let token = parse_token_response(&response, &TokenResponseFields::default())
+            .expect("token response");
+        let access_token: &Secret<String> = &token.access_token;
+        assert_eq!(access_token.expose(), "access-sentinel");
+        let refresh_token: &Option<Secret<String>> = &token.refresh_token;
+        assert_eq!(
+            refresh_token.as_ref().expect("refresh token").expose(),
+            "refresh-sentinel"
+        );
+        let rendered = format!("{token:?}");
+        assert!(rendered.contains("Secret(***)"), "{rendered}");
+        for sentinel in [
+            "access-sentinel",
+            "refresh-sentinel",
+            "id-token-sentinel",
+            "error-description-sentinel",
+        ] {
+            assert!(!rendered.contains(sentinel), "{rendered}");
         }
     }
 }

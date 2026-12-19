@@ -369,7 +369,7 @@ impl TokenExchange<'_> {
         let mut request = token::authorization_code_request(
             &exchange_config,
             self.token_endpoint,
-            &grant.code,
+            grant.code.expose(),
             verifier.expose(),
         )?;
         self.guarded(self.exchange_request(&mut request))
@@ -1123,6 +1123,7 @@ mod tests {
     use crate::oauth::ConsentGrant;
     use crate::oauth::config::{ClientAuth, TokenResponseFields};
     use crate::oauth::http::{FormRequest, HttpError, HttpResponse};
+    use zeroize::Zeroizing;
 
     #[test]
     fn oauth2_secrets_never_appear_in_diagnostics_trace_debug_or_recorded_http_bodies() {
@@ -1220,7 +1221,9 @@ mod tests {
                 response: HttpResponse {
                     status: 200,
                     headers: Vec::new(),
-                    body: br#"{"access_token":"access","token_type":"Bearer"}"#.to_vec(),
+                    body: Zeroizing::new(
+                        br#"{"access_token":"access","token_type":"Bearer"}"#.to_vec(),
+                    ),
                 },
                 request: Mutex::new(None),
             }
@@ -1254,7 +1257,7 @@ mod tests {
     }
 
     struct FakeConsent {
-        code: String,
+        code: Secret<String>,
         redirect_uri: String,
         observed: Mutex<Option<(String, String, String)>>,
     }
@@ -1262,7 +1265,7 @@ mod tests {
     impl FakeConsent {
         fn new(code: &str, redirect_uri: &str) -> Self {
             Self {
-                code: code.to_owned(),
+                code: Secret::new(code.to_owned()),
                 redirect_uri: redirect_uri.to_owned(),
                 observed: Mutex::new(None),
             }

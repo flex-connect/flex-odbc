@@ -178,6 +178,7 @@ mod test_support {
     use std::time::Duration;
 
     use flex_odbc_proto::{AuthMaterial, auth_material};
+    use zeroize::Zeroizing;
 
     use crate::connstr::ConnectionString;
     use crate::oauth::http::{FormRequest, HttpError, HttpResponse, HttpTransport};
@@ -243,7 +244,7 @@ mod test_support {
             Ok(HttpResponse {
                 status: 200,
                 headers: Vec::new(),
-                body: self.body.to_vec(),
+                body: Zeroizing::new(self.body.to_vec()),
             })
         }
 
