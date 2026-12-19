@@ -39,6 +39,7 @@ use flex_odbc_proto::{Diagnostic, Response, request, response};
 
 use crate::error::IpcError;
 use crate::ipc::PROTOCOL_VERSION;
+use crate::sidecar::SidecarCapabilities;
 
 type Waiter = Sender<Result<Response, IpcError>>;
 
@@ -433,8 +434,8 @@ pub(crate) struct Session {
     in_flight: Mutex<Option<InFlight>>,
     /// At most one cancel control request outstanding (ADR 0002 decision 4).
     cancel_slot: Mutex<()>,
-    /// Whether the sidecar advertised `HelloResponse.supports_cancel`.
-    supports_cancel: AtomicBool,
+    /// The capability bits the handshake reply advertised.
+    capabilities: Mutex<SidecarCapabilities>,
     /// Set when a peer rejected the client's credentials. The fatal transport
     /// error is reported to the in-flight waiter as `Unauthenticated` instead
     /// of the generic closed-session error.
@@ -462,7 +463,7 @@ impl Session {
             next_queued: AtomicU64::new(0),
             in_flight: Mutex::new(None),
             cancel_slot: Mutex::new(()),
-            supports_cancel: AtomicBool::new(false),
+            capabilities: Mutex::new(SidecarCapabilities::default()),
             auth_failed: AtomicBool::new(false),
             backstop,
         }
@@ -629,9 +630,9 @@ impl Session {
         }
     }
 
-    /// Record the capability the handshake reply advertised.
-    pub(crate) fn set_supports_cancel(&self, supported: bool) {
-        self.supports_cancel.store(supported, Ordering::Release);
+    /// Install the capabilities the handshake reply advertised.
+    pub(crate) fn install_capabilities(&self, capabilities: SidecarCapabilities) {
+        *lock(&self.capabilities) = capabilities;
     }
 
     /// Decide what a cancel call does after reading the in-flight record.
@@ -639,7 +640,7 @@ impl Session {
         plan_cancel(
             *lock(&self.in_flight),
             target,
-            self.supports_cancel.load(Ordering::Acquire),
+            lock(&self.capabilities).supports_cancel,
         )
     }
 

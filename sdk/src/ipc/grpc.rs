@@ -987,7 +987,7 @@ mod tests {
     use super::test_support::{TestServer, WAIT};
     use crate::config::{DriverConfig, GrpcAuthKeys};
     use crate::error::SidecarError;
-    use crate::sidecar::{CancelOutcome, CancelTarget, Sidecar as Session};
+    use crate::sidecar::{CancelOutcome, CancelTarget, Sidecar as Session, SidecarCapabilities};
     use crate::test_certs::TlsIdentity;
     use crate::transport::GrpcClientPlan;
 
@@ -1504,7 +1504,10 @@ mod tests {
         };
         let plan = plan_for(server.endpoint(), dir.path(), auth);
         let session = Session::connect_grpc(&plan).expect("connect");
-        session.set_supports_cancel(true);
+        session.install_capabilities(SidecarCapabilities {
+            supports_cancel: true,
+            ..Default::default()
+        });
 
         session.request(0, hello_body(), Some(WAIT)).expect("hello");
         let data_error = std::thread::scope(|scope| {

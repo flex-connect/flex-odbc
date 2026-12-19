@@ -25,14 +25,15 @@ use flex_odbc_proto::Column;
 
 use crate::odbc::attributes::MAX_ROW_ARRAY_SIZE;
 use crate::odbc::convert::types::{
-    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_DEFAULT, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT,
-    SQL_C_STINYINT, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT, SQL_CHAR,
-    SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATE, SQL_DATETIME, SQL_DECIMAL,
-    SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER, SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR_TO_SECOND,
-    SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_SECOND, SQL_INTERVAL_YEAR, SQL_LONGVARBINARY,
-    SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT,
-    SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR,
-    SQL_WLONGVARCHAR, SQL_WVARCHAR, descriptor_c_type_size, is_known_c_type, is_known_sql_type,
+    CType, SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_DEFAULT, SQL_C_SBIGINT, SQL_C_SLONG,
+    SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT,
+    SQL_CHAR, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATE, SQL_DATETIME,
+    SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER, SQL_INTERVAL_DAY_TO_SECOND,
+    SQL_INTERVAL_HOUR_TO_SECOND, SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_SECOND,
+    SQL_INTERVAL_YEAR, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT,
+    SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP,
+    SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, descriptor_c_type_size,
+    is_known_sql_type,
 };
 use crate::odbc::diag::DiagSink;
 use crate::odbc::handles::{DbcId, DescriptorParent, StmtId, lock};
@@ -85,6 +86,17 @@ pub enum DescriptorKind {
     Ipd,
 }
 
+/// Whether a descriptor is one of the four implicit statement descriptors or
+/// an explicitly allocated descriptor whose role is assigned when it is bound
+/// to a statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DescriptorRole {
+    /// An implicit statement descriptor with its fixed role.
+    Implicit(DescriptorKind),
+    /// An explicitly allocated descriptor with no fixed role.
+    Explicit,
+}
+
 /// Header fields the application can write through `SQLSetDescField`. The
 /// record count is not stored here; it is the length of the record list.
 #[derive(Debug, Clone, Copy)]
@@ -100,8 +112,12 @@ struct HeaderFields {
 }
 
 impl HeaderFields {
-    fn defaults(kind: Option<DescriptorKind>) -> Self {
-        let implementation = matches!(kind, Some(DescriptorKind::Ird) | Some(DescriptorKind::Ipd));
+    fn defaults(role: DescriptorRole) -> Self {
+        let implementation = matches!(
+            role,
+            DescriptorRole::Implicit(DescriptorKind::Ird)
+                | DescriptorRole::Implicit(DescriptorKind::Ipd)
+        );
         Self {
             array_size: 1,
             bind_type: 0,
@@ -156,7 +172,7 @@ impl BookmarkRecordFields {
 
 /// A descriptor object with its own diagnostics and parent token.
 pub struct Descriptor {
-    kind: Option<DescriptorKind>,
+    kind: DescriptorRole,
     parent: DescriptorParent,
     /// One record per descriptor column. A record owns the column metadata and,
     /// for an application descriptor, the application's binding.
@@ -182,10 +198,10 @@ impl Descriptor {
     /// One of the four implicit descriptors owned by a statement.
     pub fn implicit(kind: DescriptorKind, statement: StmtId) -> Self {
         Self {
-            kind: Some(kind),
+            kind: DescriptorRole::Implicit(kind),
             parent: DescriptorParent::Statement(statement),
             records: Mutex::new(Vec::new()),
-            header: Mutex::new(HeaderFields::defaults(Some(kind))),
+            header: Mutex::new(HeaderFields::defaults(DescriptorRole::Implicit(kind))),
             bookmark: Mutex::new(BookmarkRecordFields::default()),
             diags: DiagSink::new(),
         }
@@ -195,17 +211,20 @@ impl Descriptor {
     /// role is assigned when it is bound to a statement.
     pub fn explicit(connection: DbcId) -> Self {
         Self {
-            kind: None,
+            kind: DescriptorRole::Explicit,
             parent: DescriptorParent::Connection(connection),
             records: Mutex::new(Vec::new()),
-            header: Mutex::new(HeaderFields::defaults(None)),
+            header: Mutex::new(HeaderFields::defaults(DescriptorRole::Explicit)),
             bookmark: Mutex::new(BookmarkRecordFields::default()),
             diags: DiagSink::new(),
         }
     }
 
     pub fn kind(&self) -> Option<DescriptorKind> {
-        self.kind
+        match self.kind {
+            DescriptorRole::Implicit(kind) => Some(kind),
+            DescriptorRole::Explicit => None,
+        }
     }
 
     /// The parent handle: the statement for an implicit descriptor, the
@@ -217,7 +236,7 @@ impl Descriptor {
     /// `SQL_DESC_ALLOC_TYPE`: automatic for an implicit descriptor, user for an
     /// explicitly allocated one.
     pub fn alloc_type(&self) -> SQLSMALLINT {
-        if self.kind.is_some() {
+        if matches!(self.kind, DescriptorRole::Implicit(_)) {
             SQL_DESC_ALLOC_AUTO
         } else {
             SQL_DESC_ALLOC_USER
@@ -244,7 +263,7 @@ impl Descriptor {
                 Some(SQLLEN::from(self.datetime_interval_code(record)))
             }
             SQL_DESC_OCTET_LENGTH | SQL_DESC_PRECISION | SQL_DESC_SCALE | SQL_DESC_NULLABLE => {
-                record.descriptor_numeric(self.kind, field)
+                record.descriptor_numeric(self.kind(), field)
             }
             _ => None,
         }
@@ -257,10 +276,19 @@ impl Descriptor {
         if let Some(type_code) = record.overrides.concise_type {
             return Some(type_code);
         }
-        match self.kind {
-            Some(DescriptorKind::Ard) => record.binding.map(|binding| binding.target_type),
-            Some(DescriptorKind::Apd) => record.parameter.map(|parameter| parameter.value_type),
-            Some(DescriptorKind::Ipd) => record.parameter.map(|parameter| parameter.parameter_type),
+        match self.kind() {
+            Some(DescriptorKind::Ard) => match record.binding {
+                RecordBinding::Column(binding) => Some(binding.target_type),
+                _ => None,
+            },
+            Some(DescriptorKind::Apd) => match record.binding {
+                RecordBinding::Parameter(parameter) => Some(parameter.value_type),
+                _ => None,
+            },
+            Some(DescriptorKind::Ipd) => match record.binding {
+                RecordBinding::Parameter(parameter) => Some(parameter.parameter_type),
+                _ => None,
+            },
             Some(DescriptorKind::Ird) => Some(concise_type(record.column.type_code)),
             None => None,
         }
@@ -392,7 +420,7 @@ impl Descriptor {
     /// the APD, and an explicit descriptor whose role is not yet assigned.
     fn supports_bind_fields(&self) -> bool {
         matches!(
-            self.kind,
+            self.kind(),
             Some(DescriptorKind::Ard) | Some(DescriptorKind::Apd) | None
         )
     }
@@ -546,7 +574,7 @@ impl Descriptor {
                         )
                     },
                 );
-            record.parameter = Some(ParameterBinding {
+            record.binding = RecordBinding::Parameter(ParameterBinding {
                 value_type,
                 parameter_type,
                 parameter_kind,
@@ -621,7 +649,7 @@ impl Descriptor {
         while records.len() <= index {
             records.push(DescriptorRecord::metadata(Column::default()));
         }
-        records[index].binding = Some(binding);
+        records[index].binding = RecordBinding::Column(binding);
         // A new binding replaces the whole application buffer binding, so a
         // stale `SQLSetDescRec`/`SQLSetDescField` override cannot keep the old
         // type, length, or pointers in front of it.
@@ -674,7 +702,7 @@ impl Descriptor {
     /// descriptor record reports its stored application fields, defaulting to
     /// `SQL_C_DEFAULT`, octet length 0, and null pointers.
     pub fn bookmark_record(&self, mode: BookmarkMode) -> DescriptorRecord {
-        if self.kind == Some(DescriptorKind::Ird) {
+        if self.kind() == Some(DescriptorKind::Ird) {
             let variable = mode == BookmarkMode::Variable;
             let column = Column {
                 type_code: i32::from(if variable { SQL_BINARY } else { SQL_INTEGER }),
@@ -698,10 +726,10 @@ impl Descriptor {
     /// A numeric record-0 field, or `None` when this descriptor has no bookmark
     /// record or the field is not one of its numeric fields.
     pub fn bookmark_numeric(&self, mode: BookmarkMode, field: SQLUSMALLINT) -> Option<SQLLEN> {
-        if self.kind == Some(DescriptorKind::Ird) {
+        if self.kind() == Some(DescriptorKind::Ird) {
             return self.bookmark_record(mode).numeric_attribute(field);
         }
-        if !matches!(self.kind, Some(DescriptorKind::Ard) | None) {
+        if !matches!(self.kind(), Some(DescriptorKind::Ard) | None) {
             return None;
         }
         let stored = *lock(&self.bookmark);
@@ -722,7 +750,7 @@ impl Descriptor {
     /// A pointer record-0 field of an application descriptor. The three pointer
     /// fields are exposed separately; the IRD has none.
     pub fn bookmark_pointer(&self, field: SQLUSMALLINT) -> Option<usize> {
-        if !matches!(self.kind, Some(DescriptorKind::Ard) | None) {
+        if !matches!(self.kind(), Some(DescriptorKind::Ard) | None) {
             return None;
         }
         let stored = *lock(&self.bookmark);
@@ -743,7 +771,7 @@ impl Descriptor {
         field: SQLUSMALLINT,
         value: &DescriptorFieldValue,
     ) -> Result<(), DescriptorSetError> {
-        if !matches!(self.kind, Some(DescriptorKind::Ard) | None) {
+        if !matches!(self.kind(), Some(DescriptorKind::Ard) | None) {
             return Err(DescriptorSetError::InvalidIndex);
         }
         match value {
@@ -792,7 +820,7 @@ impl Descriptor {
         octet_length_ptr: Option<usize>,
         indicator_ptr: Option<usize>,
     ) -> Result<(), DescriptorSetError> {
-        if !matches!(self.kind, Some(DescriptorKind::Ard) | None) {
+        if !matches!(self.kind(), Some(DescriptorKind::Ard) | None) {
             return Err(DescriptorSetError::InvalidIndex);
         }
         let datetime_interval_code =
@@ -851,7 +879,7 @@ impl Descriptor {
         while records.len() <= index {
             records.push(DescriptorRecord::metadata(Column::default()));
         }
-        records[index].parameter = Some(binding);
+        records[index].binding = RecordBinding::Parameter(binding);
         Ok(())
     }
 
@@ -862,7 +890,7 @@ impl Descriptor {
             return;
         };
         if let Some(record) = lock(&self.records).get_mut(index) {
-            record.parameter = None;
+            record.binding = RecordBinding::None;
         }
     }
 
@@ -881,12 +909,13 @@ impl Descriptor {
         lock(&self.records)
             .iter()
             .enumerate()
-            .filter_map(|(index, record)| {
-                record.parameter.map(|mut binding| {
+            .filter_map(|(index, record)| match record.binding {
+                RecordBinding::Parameter(mut binding) => {
                     binding.source_precision = record.source_precision();
                     binding.source_scale = record.source_scale();
-                    (index + 1, binding)
-                })
+                    Some((index + 1, binding))
+                }
+                _ => None,
             })
             .collect()
     }
@@ -906,7 +935,7 @@ impl Descriptor {
             // Release the whole application buffer binding: a record bound
             // through `SQLSetDescRec`/`SQLSetDescField` carries its binding in
             // `overrides`, so clearing only `binding` would leave it effective.
-            record.binding = None;
+            record.binding = RecordBinding::None;
             record.overrides.clear_binding();
         }
         if usize::from(column_number) == records.len() {
@@ -958,13 +987,13 @@ impl Descriptor {
         rec_number: i32,
         buffer_length: SQLINTEGER,
     ) -> Result<(), DescriptorSetError> {
-        if self.kind == Some(DescriptorKind::Ird) {
+        if self.kind() == Some(DescriptorKind::Ird) {
             return Err(DescriptorSetError::ImplementationRow);
         }
         if rec_number <= 0 {
             return Err(DescriptorSetError::InvalidIndex);
         }
-        if self.kind != Some(DescriptorKind::Ipd) {
+        if self.kind() != Some(DescriptorKind::Ipd) {
             return Err(DescriptorSetError::InvalidIdentifier);
         }
         if buffer_length != SQLINTEGER::from(SQL_NTS) && buffer_length > MAX_IDENTIFIER_LEN {
@@ -990,7 +1019,7 @@ impl Descriptor {
     pub fn check_data_ptr_record(&self, rec_number: i32) -> Result<(), DescriptorSetError> {
         self.check_data_ptr_index(rec_number)?;
         if rec_number == 0 {
-            if !matches!(self.kind, Some(DescriptorKind::Ard) | None) {
+            if !matches!(self.kind(), Some(DescriptorKind::Ard) | None) {
                 return Err(DescriptorSetError::InvalidIndex);
             }
             return self.check_bookmark_data_ptr();
@@ -1018,7 +1047,7 @@ impl Descriptor {
     /// `HY016` for an IRD, then `07009` for a negative record. Record 0 (the
     /// bookmark record) is resolved by the caller.
     fn check_data_ptr_index(&self, rec_number: i32) -> Result<(), DescriptorSetError> {
-        if self.kind == Some(DescriptorKind::Ird) {
+        if self.kind() == Some(DescriptorKind::Ird) {
             return Err(DescriptorSetError::ImplementationRow);
         }
         if rec_number < 0 {
@@ -1036,7 +1065,7 @@ impl Descriptor {
     ///
     /// The reference's valid-type rule admits ODBC C or SQL types; the verbose
     /// `SQL_DATETIME`/`SQL_INTERVAL` `SQL_DESC_TYPE` codes are accepted here
-    /// rather than widening `is_known_c_type`, whose outcome `SQLBindCol`'s
+    /// rather than widening `CType`, whose outcome `SQLBindCol`'s
     /// `HY003` depends on. A declared precision of 0 is the C API's unset
     /// default and makes no range comparison; an absent value skips its rule.
     fn check_data_ptr_values(
@@ -1047,7 +1076,7 @@ impl Descriptor {
         precision: Option<SQLLEN>,
         scale: Option<SQLLEN>,
     ) -> Result<(), DescriptorSetError> {
-        let ipd = self.kind == Some(DescriptorKind::Ipd);
+        let ipd = self.kind() == Some(DescriptorKind::Ipd);
         let type_code = match type_code {
             Some(type_code) => type_code,
             // An IPD record has no `SQL_C_DEFAULT`; it must declare a SQL type.
@@ -1057,7 +1086,8 @@ impl Descriptor {
         let valid = if ipd {
             is_known_sql_type(type_code)
         } else {
-            is_known_c_type(type_code) || matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE)
+            CType::try_from(type_code).is_ok()
+                || matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE)
         };
         if !valid {
             return Err(DescriptorSetError::InconsistentData);
@@ -1140,15 +1170,19 @@ impl Descriptor {
         if let Some(length) = record.overrides.octet_length {
             return Some(length);
         }
-        match self.kind {
-            Some(DescriptorKind::Ard) => record.binding.map(|binding| {
-                descriptor_c_type_size(binding.target_type)
+        match self.kind() {
+            Some(DescriptorKind::Ard) => match record.binding {
+                RecordBinding::Column(binding) => descriptor_c_type_size(binding.target_type)
                     .map_or(binding.buffer_length, |size| size as SQLLEN)
-            }),
-            Some(DescriptorKind::Apd) => record.parameter.map(|parameter| {
-                descriptor_c_type_size(parameter.value_type)
+                    .into(),
+                _ => None,
+            },
+            Some(DescriptorKind::Apd) => match record.binding {
+                RecordBinding::Parameter(parameter) => descriptor_c_type_size(parameter.value_type)
                     .map_or(parameter.buffer_length, |size| size as SQLLEN)
-            }),
+                    .into(),
+                _ => None,
+            },
             None | Some(DescriptorKind::Ird) | Some(DescriptorKind::Ipd) => None,
         }
     }
@@ -1161,10 +1195,11 @@ impl Descriptor {
         if let Some(precision) = record.overrides.precision {
             return Some(precision);
         }
-        match self.kind {
-            Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => {
-                record.parameter.map(|parameter| parameter.column_size)
-            }
+        match self.kind() {
+            Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => match record.binding {
+                RecordBinding::Parameter(parameter) => Some(parameter.column_size),
+                _ => None,
+            },
             Some(DescriptorKind::Ard) | Some(DescriptorKind::Ird) | None => None,
         }
     }
@@ -1176,12 +1211,28 @@ impl Descriptor {
         if let Some(scale) = record.overrides.scale {
             return Some(scale);
         }
-        match self.kind {
-            Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => {
-                record.parameter.map(|parameter| parameter.decimal_digits)
-            }
+        match self.kind() {
+            Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => match record.binding {
+                RecordBinding::Parameter(parameter) => Some(parameter.decimal_digits),
+                _ => None,
+            },
             Some(DescriptorKind::Ard) | Some(DescriptorKind::Ird) | None => None,
         }
+    }
+
+    /// Reject a write to an implementation row descriptor, which is read-only
+    /// except for its two pointer headers (`HY016`). This is the one role check
+    /// every descriptor write goes through.
+    pub fn require_writable(&self, field: SQLUSMALLINT) -> Result<(), DescriptorSetError> {
+        if self.kind() == Some(DescriptorKind::Ird)
+            && !matches!(
+                field,
+                SQL_DESC_ARRAY_STATUS_PTR | SQL_DESC_ROWS_PROCESSED_PTR
+            )
+        {
+            return Err(DescriptorSetError::ImplementationRow);
+        }
+        Ok(())
     }
 
     /// `SQLSetDescField`: write one header or record field.
@@ -1200,14 +1251,7 @@ impl Descriptor {
     ) -> Result<(), DescriptorSetError> {
         // An IRD is read-only except for its two pointer headers. The reference
         // spells this out as HY016 and names the two exceptions.
-        if self.kind == Some(DescriptorKind::Ird)
-            && !matches!(
-                field,
-                SQL_DESC_ARRAY_STATUS_PTR | SQL_DESC_ROWS_PROCESSED_PTR
-            )
-        {
-            return Err(DescriptorSetError::ImplementationRow);
-        }
+        self.require_writable(field)?;
 
         if is_header_field(field) {
             return self.set_header_field(field, &value);
@@ -1227,7 +1271,7 @@ impl Descriptor {
         // their field-validity outcome.
         if field == SQL_DESC_DATA_PTR {
             self.check_data_ptr_record(rec_number)?;
-            if self.kind == Some(DescriptorKind::Ipd) {
+            if self.kind() == Some(DescriptorKind::Ipd) {
                 return Ok(());
             }
         }
@@ -1261,7 +1305,7 @@ impl Descriptor {
             }
             SQL_DESC_ARRAY_SIZE => {
                 // The IPD does not define ARRAY_SIZE.
-                if self.kind == Some(DescriptorKind::Ipd) {
+                if self.kind() == Some(DescriptorKind::Ipd) {
                     return Err(DescriptorSetError::InvalidIdentifier);
                 }
                 let DescriptorFieldValue::Integer(size) = value else {
@@ -1368,13 +1412,13 @@ impl Descriptor {
             }
             // PARAMETER_TYPE and UNNAMED are IPD-only record fields; the ARD,
             // APD, and an explicit application descriptor report HY091.
-            SQL_DESC_PARAMETER_TYPE if self.kind == Some(DescriptorKind::Ipd) => {
+            SQL_DESC_PARAMETER_TYPE if self.kind() == Some(DescriptorKind::Ipd) => {
                 let mut records = lock(&self.records);
                 grow_records(&mut records, index);
                 records[index].overrides.parameter_type = Some(value);
                 Ok(())
             }
-            SQL_DESC_UNNAMED if self.kind == Some(DescriptorKind::Ipd) => {
+            SQL_DESC_UNNAMED if self.kind() == Some(DescriptorKind::Ipd) => {
                 // The reference's SQLSTATE table: SQL_NAMED is HY092.
                 if value == SQL_NAMED {
                     return Err(DescriptorSetError::InvalidAttribute);
@@ -1397,7 +1441,7 @@ impl Descriptor {
         // The record pointer fields belong to the application descriptors; an
         // explicit descriptor stores them in the same shape.
         if !matches!(
-            self.kind,
+            self.kind(),
             Some(DescriptorKind::Ard) | Some(DescriptorKind::Apd) | None
         ) {
             return Err(DescriptorSetError::InvalidIdentifier);
@@ -1420,7 +1464,7 @@ impl Descriptor {
         text: String,
     ) -> Result<(), DescriptorSetError> {
         // SQL_DESC_NAME is writable only on an IPD (a named parameter).
-        if field != SQL_DESC_NAME || self.kind != Some(DescriptorKind::Ipd) {
+        if field != SQL_DESC_NAME || self.kind() != Some(DescriptorKind::Ipd) {
             return Err(DescriptorSetError::InvalidIdentifier);
         }
         // A `BufferLength` that counts the terminator includes the caller's
@@ -1493,7 +1537,7 @@ impl Descriptor {
             Some(SQLLEN::from(scale)),
         )?;
         let index = (rec_number as usize) - 1;
-        if data_ptr.is_none() && matches!(self.kind, Some(DescriptorKind::Ard) | None) {
+        if data_ptr.is_none() && matches!(self.kind(), Some(DescriptorKind::Ard) | None) {
             self.unbind_record(index);
             return Ok(());
         }
@@ -1517,7 +1561,7 @@ impl Descriptor {
         record.overrides.scale = Some(SQLLEN::from(scale));
         // The IPD's `DATA_PTR` only forces the consistency check; the reference
         // says its value is not stored and cannot be retrieved.
-        if self.kind != Some(DescriptorKind::Ipd) {
+        if self.kind() != Some(DescriptorKind::Ipd) {
             record.overrides.data_ptr = Some(data_ptr.unwrap_or(0));
         }
         record.overrides.octet_length_ptr = Some(octet_length_ptr.unwrap_or(0));
@@ -1530,8 +1574,7 @@ impl Descriptor {
     fn unbind_record(&self, index: usize) {
         let mut records = lock(&self.records);
         if let Some(record) = records.get_mut(index) {
-            record.binding = None;
-            record.parameter = None;
+            record.binding = RecordBinding::None;
             record.overrides = RecordOverrides::default();
         }
         while records
@@ -1550,8 +1593,8 @@ mod tests {
     use super::{
         ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
         DescriptorSetError, HeaderSnapshot, MAX_IDENTIFIER_LEN, NUMERIC_SOURCE_PRECISION_DEFAULT,
-        ParameterBinding, SQL_INTERVAL_TYPE_CODE, SQL_INTERVAL_YEAR, SQL_TYPE_TIMESTAMP,
-        set_field_value_kind,
+        ParameterBinding, RecordBinding, SQL_INTERVAL_TYPE_CODE, SQL_INTERVAL_YEAR,
+        SQL_TYPE_TIMESTAMP, set_field_value_kind,
     };
     use crate::odbc::convert::types::{
         SQL_BINARY, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_NUMERIC, SQL_C_SLONG,
@@ -2008,7 +2051,10 @@ mod tests {
         // The binding is an ARD record, so the descriptor count follows the
         // highest bound column.
         assert_eq!(ard.record_count(), 3);
-        assert_eq!(ard.record(1).expect("column 1").binding, Some(first));
+        assert_eq!(
+            ard.record(1).expect("column 1").binding,
+            RecordBinding::Column(first)
+        );
 
         // Rebinding replaces rather than duplicating, and the order stays by
         // column number.
@@ -2021,7 +2067,10 @@ mod tests {
         ard.unbind_column(1);
         assert_eq!(ard.bound_columns(), vec![(3, first)]);
         assert_eq!(ard.record_count(), 3);
-        assert_eq!(ard.record(1).expect("column 1").binding, None);
+        assert_eq!(
+            ard.record(1).expect("column 1").binding,
+            RecordBinding::None
+        );
 
         // Unbinding the highest bound column drops SQL_DESC_COUNT to the
         // highest remaining binding.
@@ -2195,7 +2244,7 @@ mod tests {
         assert_eq!(ard.record_count(), usize::from(highest));
         assert_eq!(
             ard.record(highest).expect("highest column").binding,
-            Some(binding)
+            RecordBinding::Column(binding)
         );
 
         // One past the cap is an invalid descriptor index, and the record list
@@ -2276,8 +2325,8 @@ mod tests {
         assert_eq!(apd.bind_parameter(highest, binding), Ok(()));
         assert_eq!(apd.record_count(), usize::from(highest));
         assert_eq!(
-            apd.record(highest).expect("highest parameter").parameter,
-            Some(binding)
+            apd.record(highest).expect("highest parameter").binding,
+            RecordBinding::Parameter(binding)
         );
 
         // One past the cap is an invalid descriptor index, and the record list
@@ -2354,7 +2403,10 @@ mod tests {
 
         descriptor.materialize(&[integer()]);
         assert_eq!(descriptor.record_count(), 1);
-        assert_eq!(descriptor.record(1).expect("column 1").binding, None);
+        assert_eq!(
+            descriptor.record(1).expect("column 1").binding,
+            RecordBinding::None
+        );
     }
 
     #[test]
@@ -3832,7 +3884,7 @@ mod tests {
     fn set_desc_rec_accepts_verbose_datetime_and_interval_type_codes() {
         // `SQL_DESC_TYPE` may name a valid ODBC SQL type; the datetime and
         // interval verbose codes are not C targets, so the check accepts them
-        // without widening `is_known_c_type`.
+        // without widening `CType`.
         let descriptor = Descriptor::explicit(DbcId::from(3));
         assert_eq!(
             descriptor.set_desc_rec(1, SQL_DATETIME, 3, 16, 0, 0, Some(1), Some(2), Some(3)),

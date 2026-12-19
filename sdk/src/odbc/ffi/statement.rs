@@ -8,18 +8,17 @@ use flex_odbc_proto::{
     set_attribute_request, value,
 };
 
-use crate::odbc::attributes::{self, AttributeSet, AttributeValue};
+use crate::odbc::attributes::{self, AttributeSet, AttributeValue, CursorCapabilities};
 use crate::odbc::convert::parameter;
 use crate::odbc::convert::types::{
-    SQL_APD_TYPE, SQL_ARD_TYPE, SQL_BINARY, SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL,
+    CType, SQL_APD_TYPE, SQL_ARD_TYPE, SQL_BINARY, SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL,
     SQL_DOUBLE, SQL_FLOAT, SQL_INTERVAL_DAY, SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_DAY_TO_MINUTE,
     SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR, SQL_INTERVAL_HOUR_TO_MINUTE,
     SQL_INTERVAL_HOUR_TO_SECOND, SQL_INTERVAL_MINUTE, SQL_INTERVAL_MINUTE_TO_SECOND,
     SQL_INTERVAL_MONTH, SQL_INTERVAL_SECOND, SQL_INTERVAL_YEAR, SQL_INTERVAL_YEAR_TO_MONTH,
     SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_TIME, SQL_TIMESTAMP,
     SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR,
-    SQL_WLONGVARCHAR, SQL_WVARCHAR, c_type_size, is_character_c_type, is_known_c_type,
-    is_known_parameter_c_type, is_known_sql_type,
+    SQL_WLONGVARCHAR, SQL_WVARCHAR, is_known_sql_type,
 };
 use crate::odbc::descriptor::{
     ColumnBinding, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
@@ -157,7 +156,8 @@ fn install_catalog_reply(
     // list is empty.
     let mut page = operation.page.unwrap_or_default();
     map_catalog_page(env, &result.columns, &mut page);
-    let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
+    let installed =
+        stmt.install_catalog_result(result, page, env.capabilities().supports_static_cursor);
     if installed != SQL_SUCCESS {
         return installed;
     }
@@ -290,7 +290,8 @@ fn release_cursor(
 /// A sidecar that did not advertise support never receives `static_cursor =
 /// true` or a position-addressed fetch.
 fn static_cursor_requested(env: &handles::Environment, stmt: &handles::Statement) -> bool {
-    stmt.attributes().cursor_type() == CursorType::Static && env.supports_static_cursor()
+    stmt.attributes().cursor_type() == CursorType::Static
+        && env.capabilities().supports_static_cursor
 }
 
 /// The encoded length of a page-carrying request with no parameters.
@@ -439,7 +440,7 @@ fn exec_direct(
         }
         // An output-capable binding needs a sidecar that returns output values;
         // reject before entering the need-data state.
-        if has_output && !env.supports_output_parameters() {
+        if has_output && !env.capabilities().supports_output_parameters {
             stmt.diags().set(
                 "HYC00",
                 0,
@@ -473,7 +474,7 @@ fn exec_direct(
     let values = match unsafe {
         parameter::parameter_values_with_capabilities(
             &bindings,
-            env.supports_wide_decimal(),
+            env.capabilities().supports_wide_decimal,
             reserve,
         )
     } {
@@ -516,7 +517,7 @@ fn run_exec_direct(
     let has_output = bindings
         .iter()
         .any(|(_, binding)| parameter::is_output_capable(binding));
-    if has_output && !env.supports_output_parameters() {
+    if has_output && !env.capabilities().supports_output_parameters {
         stmt.diags().set(
             "HYC00",
             0,
@@ -530,7 +531,7 @@ fn run_exec_direct(
     // requested attribute values are reinstated so the new cursor installs
     // from the application's request. A request failure leaves the statement
     // idle; a validation failure leaves the previous state unchanged.
-    stmt.begin_exec_direct(env.supports_static_cursor());
+    stmt.begin_exec_direct(env.capabilities().supports_static_cursor);
 
     let static_cursor = static_cursor_requested(&env, stmt);
     let row_limit = stmt.attributes().max_rows();
@@ -1165,7 +1166,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             }
             // An output-capable binding needs a sidecar that returns output
             // values; reject before entering the need-data state.
-            if has_output && !env.supports_output_parameters() {
+            if has_output && !env.capabilities().supports_output_parameters {
                 stmt.diags().set(
                     "HYC00",
                     0,
@@ -1198,7 +1199,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         let values = match unsafe {
             parameter::parameter_values_with_capabilities(
                 &bindings,
-                env.supports_wide_decimal(),
+                env.capabilities().supports_wide_decimal,
                 reserve,
             )
         } {
@@ -1240,7 +1241,7 @@ fn run_execute(
     let has_output = bindings
         .iter()
         .any(|(_, binding)| parameter::is_output_capable(binding));
-    if has_output && !env.supports_output_parameters() {
+    if has_output && !env.capabilities().supports_output_parameters {
         stmt.diags().set(
             "HYC00",
             0,
@@ -1448,7 +1449,9 @@ fn finish_data_at_execution(
 ) -> SQLRETURN {
     let assembled = state.assembled_values();
     let env = handles::get_env(dbc.env());
-    let wide_decimal = env.as_ref().is_some_and(|env| env.supports_wide_decimal());
+    let wide_decimal = env
+        .as_ref()
+        .is_some_and(|env| env.capabilities().supports_wide_decimal);
     let static_cursor = env
         .as_ref()
         .is_some_and(|env| static_cursor_requested(env, stmt));
@@ -1523,7 +1526,7 @@ fn finish_data_at_execution(
 fn wire_lower_bound(value_type: SQLSMALLINT, raw_len: usize) -> usize {
     match value_type {
         SQL_C_WCHAR => raw_len / 2,
-        _ if is_character_c_type(value_type) => raw_len,
+        _ if CType::try_from(value_type).is_ok_and(CType::is_character) => raw_len,
         _ => 0,
     }
 }
@@ -1585,7 +1588,7 @@ fn put_data_chunk(
         ));
     }
 
-    let character = is_character_c_type(binding.value_type);
+    let character = CType::try_from(binding.value_type).is_ok_and(CType::is_character);
     let chunkable_target = parameter::is_character_sql_type(binding.parameter_type)
         || parameter::is_binary_sql_type(binding.parameter_type);
     // Only character C data to a character or binary target may be sent in
@@ -1613,12 +1616,15 @@ fn put_data_chunk(
                 read_chunk_exact(data_ptr.cast::<u8>(), length as usize)?
             }
         } else {
-            let size = c_type_size(binding.value_type).ok_or_else(|| {
-                ConvertError::unsupported(format!(
-                    "SQLPutData C type {} is not implemented",
-                    binding.value_type
-                ))
-            })?;
+            let size = CType::try_from(binding.value_type)
+                .ok()
+                .and_then(CType::size)
+                .ok_or_else(|| {
+                    ConvertError::unsupported(format!(
+                        "SQLPutData C type {} is not implemented",
+                        binding.value_type
+                    ))
+                })?;
             read_chunk_exact(data_ptr.cast::<u8>(), size)?
         }
     };
@@ -2010,7 +2016,7 @@ pub unsafe extern "system" fn SQLBindParameter(
             value_type
         };
 
-        if !is_known_parameter_c_type(value_type) {
+        if CType::try_from(value_type).is_err() {
             stmt.diags().set(
                 "HY003",
                 0,
@@ -2456,7 +2462,7 @@ pub unsafe extern "system" fn SQLBindCol(
         // Column 0 is the bookmark column. It is valid only with bookmarks
         // enabled and takes the C target its mode names (ADR 0010 decision 12).
         if column_number == 0 {
-            if !is_known_c_type(target_type) {
+            if CType::try_from(target_type).is_err() {
                 stmt.diags().set(
                     "HY003",
                     0,
@@ -2519,7 +2525,7 @@ pub unsafe extern "system" fn SQLBindCol(
             return SQL_ERROR;
         }
 
-        if !is_known_c_type(target_type) {
+        if CType::try_from(target_type).is_err() {
             stmt.diags().set(
                 "HY003",
                 0,
@@ -4875,12 +4881,13 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
-    let cursor_type =
-        if env.supports_static_cursor() && stmt.attributes().cursor_type() == CursorType::Static {
-            CursorType::Static
-        } else {
-            CursorType::ForwardOnly
-        };
+    let cursor_type = if env.capabilities().supports_static_cursor
+        && stmt.attributes().cursor_type() == CursorType::Static
+    {
+        CursorType::Static
+    } else {
+        CursorType::ForwardOnly
+    };
     let columns = catalog.result.columns.clone();
     match ResultSet::with_cursor(
         catalog.result,
@@ -8029,17 +8036,19 @@ unsafe fn set_stmt_attr(
     let cursor_open = matches!(attribute, SQL_ATTR_MAX_ROWS | SQL_ATTR_KEYSET_SIZE)
         && stmt.lock_result().is_some();
     let static_supported =
-        handles::get_env(dbc.env()).is_some_and(|env| env.supports_static_cursor());
+        handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().supports_static_cursor);
     let bookmarks_supported =
-        handles::get_env(dbc.env()).is_some_and(|env| env.supports_bookmarks());
-    let set_pos_supported =
-        static_supported && handles::get_env(dbc.env()).is_some_and(|env| env.supports_set_pos());
-    match stmt.attributes().set_with_all_cursor_capabilities(
+        handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().bookmarks());
+    let set_pos_supported = static_supported
+        && handles::get_env(dbc.env()).is_some_and(|env| env.capabilities().supports_set_pos);
+    match stmt.attributes().set(
         attribute,
         value_pointer as isize,
-        static_supported,
-        bookmarks_supported,
-        set_pos_supported,
+        CursorCapabilities {
+            static_cursor: static_supported,
+            bookmarks: bookmarks_supported,
+            set_pos: set_pos_supported,
+        },
         cursor_open,
     ) {
         Ok(AttributeSet::Applied) => SQL_SUCCESS,

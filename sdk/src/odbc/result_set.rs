@@ -10,7 +10,7 @@ use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
 use crate::odbc::SQLSMALLINT;
 use crate::odbc::convert::TargetData;
 use crate::odbc::convert::text::ansi_part_boundary;
-use crate::odbc::convert::types::{c_type_size, is_known_c_type};
+use crate::odbc::convert::types::CType;
 use crate::odbc::convert::{
     SQL_STATE_FRACTIONAL_TRUNCATION, SQL_STATE_STRING_TRUNCATION, SqlValue, convert,
     value_from_cell,
@@ -793,7 +793,7 @@ impl ResultSet {
             return SQL_ERROR;
         }
 
-        if !is_known_c_type(target_type) {
+        if CType::try_from(target_type).is_err() {
             diags.set(
                 "HY003",
                 0,
@@ -806,7 +806,7 @@ impl ResultSet {
             return SQL_ERROR;
         }
 
-        let fixed_size = c_type_size(target_type);
+        let fixed_size = CType::try_from(target_type).ok().and_then(CType::size);
         if fixed_size.is_some() {
             // A fixed target writes the C type's size regardless of BufferLength,
             // so a NULL pointer is never safe.
@@ -1571,7 +1571,10 @@ pub(crate) fn binding_element_size(
     if is_variable_c_type(target_type) {
         buffer_length
     } else {
-        c_type_size(target_type).unwrap_or(0) as SQLLEN
+        CType::try_from(target_type)
+            .ok()
+            .and_then(CType::size)
+            .unwrap_or(0) as SQLLEN
     }
 }
 

@@ -140,7 +140,7 @@ pub(super) fn binary_cell(bytes: &[u8], binding: &ParameterBinding) -> Result<Ce
 /// The SQL data length a binary C value must have for a fixed target. The
 /// reference leaves this driver-defined for the exact numeric targets; the host
 /// uses the 19-byte `SQL_NUMERIC_STRUCT` layout, matching
-/// `c_type_size(SQL_C_NUMERIC)`.
+/// `CType::Numeric.size()`.
 pub(super) fn binary_sql_length(sql_type: SQLSMALLINT) -> Option<usize> {
     match sql_type {
         SQL_TINYINT | SQL_BIT => Some(1),

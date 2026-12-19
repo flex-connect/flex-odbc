@@ -159,7 +159,7 @@ impl ConvertError {
 #[cfg(test)]
 mod tests {
     use super::types::{
-        SQL_DECIMAL, SQL_INTEGER, SQL_TYPE_TIMESTAMP, SQL_VARCHAR, SQL_WVARCHAR, c_type_size,
+        CType, SQL_DECIMAL, SQL_INTEGER, SQL_TYPE_TIMESTAMP, SQL_VARCHAR, SQL_WVARCHAR,
     };
 
     #[test]
@@ -173,13 +173,14 @@ mod tests {
 
     #[test]
     fn fixed_c_targets_have_their_odbc_sizes() {
-        assert_eq!(c_type_size(super::types::SQL_C_BIT), Some(1));
-        assert_eq!(c_type_size(super::types::SQL_C_SBIGINT), Some(8));
-        assert_eq!(c_type_size(super::types::SQL_C_DOUBLE), Some(8));
-        assert_eq!(c_type_size(super::types::SQL_C_TYPE_DATE), Some(6));
-        assert_eq!(c_type_size(super::types::SQL_C_TYPE_TIME), Some(6));
-        assert_eq!(c_type_size(super::types::SQL_C_TYPE_TIMESTAMP), Some(16));
-        assert_eq!(c_type_size(super::types::SQL_C_CHAR), None);
-        assert_eq!(c_type_size(super::types::SQL_C_WCHAR), None);
+        let size = |c_type| CType::try_from(c_type).unwrap().size();
+        assert_eq!(size(super::types::SQL_C_BIT), Some(1));
+        assert_eq!(size(super::types::SQL_C_SBIGINT), Some(8));
+        assert_eq!(size(super::types::SQL_C_DOUBLE), Some(8));
+        assert_eq!(size(super::types::SQL_C_TYPE_DATE), Some(6));
+        assert_eq!(size(super::types::SQL_C_TYPE_TIME), Some(6));
+        assert_eq!(size(super::types::SQL_C_TYPE_TIMESTAMP), Some(16));
+        assert_eq!(size(super::types::SQL_C_CHAR), None);
+        assert_eq!(size(super::types::SQL_C_WCHAR), None);
     }
 }
