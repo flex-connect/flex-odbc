@@ -123,7 +123,7 @@ exactly once across the entry point plus submodules; no function is dropped,
 duplicated, or renamed. `Invoke-QueueRunnerMain` stays in the entry point. Two
 new functions are required: `Get-RunnerScriptHash` (in `lane-loop.ps1`) and
 `Invoke-SplitSelfTests` (in `selftest.ps1`). The expected top-level function
-set is therefore 218 names: the 216 existing names below plus those two.
+set is therefore 219 names: the 217 existing names below plus those two.
 
 | Module | Count | Functions |
 | --- | --- | --- |
@@ -131,24 +131,24 @@ set is therefore 218 names: the 216 existing names below plus those two.
 | `queue-store.ps1` | 40 | `Assert-QueueNumber`, `Get-TaskLane`, `Get-TaskBranchError`, `Get-UtcNow`, `Get-LogTimestamp`, `Format-LogLine`, `Format-TaskBoundary`, `Write-Stamped`, `Ensure-QueueDirectory`, `Get-LogDirectory`, `Ensure-LogDirectory`, `Get-SafeTaskLogId`, `Start-TaskLog`, `Write-RunnerLog`, `Write-TaskBoundary`, `Remove-CredentialText`, `Read-Queue`, `Get-TaskDependencyIds`, `Find-DependencyCycle`, `Get-NormalizedTaskOrder`, `Save-Queue`, `Get-Tasks`, `Find-Task`, `Add-QueueTaskRecord`, `Get-TaskTouches`, `Test-PathPrefixOverlap`, `Test-TouchesDisjoint`, `Test-TaskRunnable`, `Get-MaxAttempts`, `Get-TaskTimeout`, `Get-StageTimeout`, `Get-CheckWaitMinutes`, `Get-ConflictRepairAttempts`, `Get-LeaseMinutes`, `ConvertTo-UtcDateTime`, `Get-ClaudePath`, `Enter-QueueLock`, `Get-TaskAttemptLogPath`, `Get-TriageLogPath`, `Get-RepoHeadAndStatus` |
 | `task-state.ps1` | 24 | `Get-ArchitectBlockReason`, `Format-ArchitectBlockReason`, `Get-TaskDisplayState`, `Get-TaskStatusColor`, `Get-ReviewFixActor`, `Get-EventLogFields`, `Add-TaskProgressEvent`, `Set-TaskCheckpoint`, `Set-TaskBlocked`, `Set-TaskDone`, `Clear-FailureFields`, `Add-DeliveryProgress`, `Get-MeaningfulError`, `Get-TaskBranchTip`, `Get-CiFailureExcerpt`, `Get-NormalizedFailureLine`, `Get-CiFailureFingerprint`, `Add-ChecksFailedProgress`, `Get-DeliveryFailureInfo`, `Get-IdenticalDeliveryBlock`, `Test-SensitivePath`, `Test-NegatedPrefix`, `Get-SensitiveDeliverableReason`, `Set-TaskFailure` |
 | `claude-invoke.ps1` | 9 | `Write-ProcessOutput`, `New-FlexJobObject`, `Add-ProcessToFlexJobObject`, `Invoke-LanePreflightSweep`, `ConvertFrom-ClaudeOutput`, `Get-UsageNumber`, `Add-ClaudeUsage`, `Format-UsageTotal`, `Invoke-Claude` |
-| `lane-loop.ps1` | 12 | `Get-LaneStopPath`, `Get-GracefulStopDecision`, `Sync-LocalSettings`, `Use-LaneWorktree`, `Reset-StaleClaims`, `Block-Exhausted`, `Get-RunnableTask`, `Get-StealableTask`, `Get-RunnerReloadDecision`, `Test-RunnerScriptChanged`, `Update-RunnerScript`, `Get-RunnerScriptHash` (new) |
+| `lane-loop.ps1` | 13 | `Get-LaneStopPath`, `Get-GracefulStopDecision`, `Sync-LocalSettings`, `Use-LaneWorktree`, `Reset-StaleClaims`, `Block-Exhausted`, `Get-RunnableTask`, `Get-StealableTask`, `Get-RunnerReloadDecision`, `Test-RunnerScriptChanged`, `Sync-PrimaryMain`, `Sync-LaneEnvironment`, `Get-RunnerScriptHash` (new) |
 | `delivery.ps1` | 47 | `Get-CheckVerdict`, `Test-RustLineInCfgTestModule`, `Get-CodeQlAlertLocationClass`, `Find-CodeQlCheck`, `Get-CodeQlOnlyFailure`, `Get-CodeQlDismissalDecision`, `Get-CodeQlAlertDismissUrl`, `Invoke-CodeQlAlertDismissal`, `Wait-ForCodeQlCheckRestart`, `Get-MissingCheckContexts`, `Get-RequiredCheckContexts`, `Get-ReportedCheckNames`, `Get-MissingRequiredChecks`, `Wait-ForCheckRegistration`, `Get-MergeConflictState`, `Resolve-MergeConflictState`, `Test-PrConflicting`, `Get-ConflictMergeRef`, `Get-ConflictPathsFromMergeTree`, `Get-ConflictingPaths`, `Get-BranchCommitSubjects`, `Get-MissingReplaySubjects`, `Get-RepairReplayPlan`, `Get-KnownReplayFailure`, `Get-CombinedReplayFixRefusal`, `Invoke-ArchitectConflictRepair`, `Invoke-ConflictRepairCycle`, `Get-CommitRewriteKey`, `Get-CommitSubject`, `Get-UpstreamEquivalentCommits`, `Get-DeliveryPushState`, `Invoke-PlainDeliveryPush`, `Push-BranchWithLease`, `Invoke-AmendedTipReplay`, `Sync-DeliveryBranch`, `Test-BranchBehindBase`, `Get-StaleBaseRefreshDecision`, `Invoke-StaleBaseRefresh`, `Invoke-ArchitectPrFollowUp`, `Wait-ForChecks`, `Test-EarlyPrSubmit`, `Invoke-EarlyPrSubmit`, `Test-FixtureFreezeForTask`, `Test-ReviewerTreeUnchanged`, `Set-TaskGuardBlock`, `Test-DeliveryGuard`, `Invoke-Delivery` |
 | `triage.ps1` | 34 | `Get-TriageFixRefusal`, `Test-SubstantiveMarker`, `Get-ArchitectRepairFingerprints`, `Get-ToolingRepairRefusal`, `Get-ToolingFixSlug`, `New-ToolingFixTask`, `Test-ToolingFixDiff`, `Test-PendingArchitectRepair`, `Get-ArchitectBriefKind`, `Get-ArchitectRepairRefusal`, `Invoke-ArchitectRepairRoute`, `Get-TriageGatePlan`, `Format-TriageFixRefusalDetail`, `Invoke-TriageFixGate`, `Get-JsonObjectFromText`, `Get-JsonObjectsFromText`, `ConvertFrom-TriageVerdict`, `ConvertFrom-PrFollowUpVerdict`, `Get-PrFollowUpDeliveryStop`, `Add-AttemptLogLine`, `Add-TriageOutputToLog`, `Invoke-TriageFixVerdict`, `Invoke-TriageVerdict`, `Register-InvalidTriageVerdict`, `Invoke-TriageTask`, `Get-TriageCandidates`, `Invoke-TriageForTask`, `Invoke-TriageCycle`, `Test-LastProgressTriage`, `Test-TaskNeedsTriage`, `Get-TriageRetryCount`, `Get-ConsecutiveInvalidTriageCount`, `Get-ArchitectRepairCount`, `Get-ToolingRepairCount` |
 | `briefs.ps1` | 13 | `Build-ArchitectRepairBrief`, `Build-ArchitectBrief`, `Build-ArchitectConflictRepairBrief`, `Test-ArchitectConflictRepairBrief`, `Build-ArchitectPrFollowUpBrief`, `Get-BaseDeniedTools`, `Get-ConflictRepairDeniedTools`, `Get-PrFollowUpDeniedTools`, `Build-ArchitectRecoveryBrief`, `Get-ArchitectContext`, `Get-TaskCompact`, `Get-TriageTimeline`, `Get-LastCiConclusion` |
 | `progress.ps1` | 28 | `Write-Tail`, `Format-TimeSpan`, `Get-TaskProgress`, `Get-ProgressTime`, `Get-FirstProgressIndex`, `Get-LastProgressIndex`, `Get-ProgressInterval`, `Get-PrCommitHash`, `Get-TaskSamplesFlag`, `Get-AttemptSummary`, `Test-ProgressCheckWaitDetail`, `Test-ProgressRemediationEvent`, `Get-ProgressFailingContexts`, `Test-ProgressAllContextsRetired`, `Get-ProgressDetailPrNumber`, `Find-ProgressRecovery`, `Get-ProgressDeliveryClassification`, `Format-ChecksClassification`, `Get-ChecksSummaryText`, `Write-ChecksSummary`, `Write-CompletionSummary`, `Write-ProgressReport`, `Get-DependencyOrder`, `Test-TransitivelyDepends`, `Get-DiagramLaneOrder`, `Get-DiagramLaneCell`, `Get-DiagramLines`, `Write-StatusDiagram` |
 | `selftest.ps1` | 10 | `Invoke-CheckWaitSelfTests`, `Invoke-RebalanceSelfTests`, `Invoke-LaneWorktreeSelfTests`, `Invoke-RepairSelfTests`, `Invoke-ToolingSelfTests`, `Invoke-GracefulStopSelfTests`, `Invoke-ProcessReapSelfTests`, `Invoke-TriageSelfTests`, `Invoke-FixtureFreezeSelfTests`, `Invoke-SplitSelfTests` (new) |
 
-Counts: 40 + 24 + 9 + 12 + 47 + 34 + 13 + 28 + 10 = 217 submodule functions,
-plus 1 entry-point function = 218. The 216 existing functions are the 217
+Counts: 40 + 24 + 9 + 13 + 47 + 34 + 13 + 28 + 10 = 218 submodule functions,
+plus 1 entry-point function = 219. The 217 existing functions are the 218
 submodule functions above minus `Get-RunnerScriptHash` and
-`Invoke-SplitSelfTests` (215), plus `Invoke-QueueRunnerMain` (1).
+`Invoke-SplitSelfTests` (216), plus `Invoke-QueueRunnerMain` (1).
 
 ## Dot-source contract
 
 - `scripts/queue-control.ps1`, `scripts/queue-proposer.ps1`,
   `scripts/queue-feeder.ps1`, and `scripts/audit.ps1` keep their existing
   `. (Join-Path $PSScriptRoot 'queue-runner.ps1')` line; do not edit them.
-- Dot-sourcing `scripts/queue-runner.ps1` must define all 218 functions in the
+- Dot-sourcing `scripts/queue-runner.ps1` must define all 219 functions in the
   caller's scope and must not run `Invoke-QueueRunnerMain` (the final guard
   checks `$MyInvocation.InvocationName -ne '.'`).
 - Their self-tests/smoke checks must pass: `queue-control.ps1 -SelfTest`,
@@ -159,32 +159,43 @@ submodule functions above minus `Get-RunnerScriptHash` and
 
 - `Test-RunnerScriptChanged([string[]]$Paths)` returns `$true` when any path,
   trimmed and with `\` normalized to `/`, matches
-  `^scripts/queue-runner\.ps1$` or `^scripts/queue-runner/.*\.ps1$`; otherwise
-  `$false`. Keep the existing cases.
+  `^scripts/queue-runner\.ps1$`, `^scripts/queue-runner/.*\.ps1$`, or
+  `^scripts/harness-invocation\.ps1$`; otherwise `$false`. Keep the existing
+  cases.
 - New `Get-RunnerScriptHash` in `lane-loop.ps1`:
   `param([string]$ScriptRoot = $script:ScriptRoot, [string]$EntryPath = $script:RunnerScriptPath)`.
-  It enumerates the entry script plus every `*.ps1` file directly under
-  `Join-Path $ScriptRoot 'queue-runner'`, sorted ordinal by normalized relative
-  path (`scripts/queue-runner.ps1` first, then
+  It enumerates the entry script, `Join-Path $ScriptRoot 'harness-invocation.ps1'`,
+  and every `*.ps1` file directly under `Join-Path $ScriptRoot 'queue-runner'`,
+  sorted ordinal by normalized relative path (`scripts/queue-runner.ps1` first,
+  then `scripts/harness-invocation.ps1`, then
   `scripts/queue-runner/<name>.ps1`). For each file it computes the SHA256 hex
   of the file bytes and builds a line `<normalized-relative-path>:<hash>`; the
   lines are joined with `\n` and the function returns the SHA256 hex of the
-  UTF-8 bytes of that string. It throws if the entry script or the submodule
-  directory is missing. The result is deterministic and covers the entry point
-  plus every submodule.
+  UTF-8 bytes of that string. It throws if the entry script, the harness helper,
+  or the submodule directory is missing. The result is deterministic and covers
+  the entry point, the shared harness helper, and every submodule.
 - The entry point sets `$script:RunnerScriptHash = Get-RunnerScriptHash` after
   dot-sourcing the submodules.
-- `Update-RunnerScript` recomputes `$after = Get-RunnerScriptHash` (not just
-  the entry file) so a submodule change triggers a reload.
-  `Get-RunnerReloadDecision` is unchanged.
+- `Sync-LaneEnvironment` recomputes `$after = Get-RunnerScriptHash` (not just
+  the entry file) so a submodule or harness-helper change triggers a reload.
+  `Get-RunnerReloadDecision` is unchanged. `Sync-PrimaryMain` fast-forwards the
+  primary checkout's `main` branch to `origin/main` when clean and on `main`,
+  or fast-forwards the local `main` ref without touching the working tree when
+  the primary is on another branch; a dirty primary on `main`, local commits
+  ahead of origin, or a failed fetch leaves `main` as it is.
 - Self-test cases: the five existing `runner-script-reload` cases stay; add
   `scripts/queue-runner/delivery.ps1` → true,
   `scripts\queue-runner\delivery.ps1` → true, a mixed list containing a
   submodule → true, `scripts/queue-runner/readme.txt` → false,
-  `scripts/queue-runner-other/x.ps1` → false, and `scripts/other.ps1` → false.
+  `scripts/queue-runner-other/x.ps1` → false, `scripts/other.ps1` → false, and
+  `scripts/harness-invocation.ps1` → true.
   Add `Get-RunnerScriptHash` cases: returns 64 hex characters; a temp copy of
-  the entry point and submodules changes hash when a submodule is modified and
-  when a submodule is added or removed.
+  the entry point, harness helper, and submodules changes hash when a submodule
+  or the harness helper is modified and when a submodule is added or removed.
+  Add `Sync-PrimaryMain` cases (clean update, dirty skip, other-branch local
+  ref update, local commits ahead) and `Sync-LaneEnvironment` cases (settings
+  refresh, reload on a changed script, restart on a dirty primary without
+  advancing the loaded hash, reload once the primary is clean).
 
 ## Self-tests and analyzer
 
@@ -217,11 +228,11 @@ expiry.
 
 | Case | Assertion |
 | --- | --- |
-| `split-function-coverage` | Parse the entry point and every `scripts/queue-runner/*.ps1` with `[System.Management.Automation.Language.Parser]::ParseFile`; collect top-level function definitions (`$ast.EndBlock.Statements` filtered to `FunctionDefinitionAst`). The multiset equals the expected 218 names (the 216 existing names in the mapping table plus `Get-RunnerScriptHash` and `Invoke-SplitSelfTests`), each defined exactly once. `Invoke-QueueRunnerMain` is defined in the entry point only. Every submodule defines at least one function. No unexpected top-level function names. |
+| `split-function-coverage` | Parse the entry point and every `scripts/queue-runner/*.ps1` with `[System.Management.Automation.Language.Parser]::ParseFile`; collect top-level function definitions (`$ast.EndBlock.Statements` filtered to `FunctionDefinitionAst`). The multiset equals the expected 219 names (the 217 existing names in the mapping table plus `Get-RunnerScriptHash` and `Invoke-SplitSelfTests`), each defined exactly once. `Invoke-QueueRunnerMain` is defined in the entry point only. Every submodule defines at least one function. No unexpected top-level function names. |
 | `split-submodule-purity` | For every `scripts/queue-runner/*.ps1`: `$ast.ParamBlock`, `$ast.BeginBlock`, `$ast.ProcessBlock`, and `$ast.DynamicParamBlock` are `$null`; every statement in `$ast.EndBlock.Statements` is a `FunctionDefinitionAst`; no top-level executable statements. Comments are allowed. |
 | `split-entrypoint-contract` | The entry point has the comment-based help (leading `<# ... #>` with `.SYNOPSIS`), `[CmdletBinding()]`, the 21-parameter param block listed above, `#requires -Version 7`, `$ErrorActionPreference = 'Stop'`, the git env cleanup names, the dot-source of `harness-invocation.ps1`, `$script:ScriptRoot`, `$RepoRoot`, `$script:PrimaryRoot`, `$script:RunnerScriptPath`, `$script:RunnerScriptHash`, `$QueuePath`, `$script:QueueNumberSet`, a dot-source of every submodule file exactly once, the `Invoke-QueueRunnerMain` definition, and the final `if ($MyInvocation.InvocationName -ne '.') { Invoke-QueueRunnerMain }` guard. |
-| `split-dot-source-contract` | A child `pwsh -NoProfile -NonInteractive` dot-sources `scripts/queue-runner.ps1` and asserts all 218 expected functions are available via `Get-Command -Name <name> -CommandType Function`; the child exits 0 and `Invoke-QueueRunnerMain` did not run (the child prints a sentinel after dot-sourcing; no queue file is created or modified). Also assert `queue-control.ps1`, `queue-proposer.ps1`, `queue-feeder.ps1`, and `audit.ps1` each contain a dot-source of `queue-runner.ps1`. |
-| `split-reload-coverage` | `Test-RunnerScriptChanged` returns true for `scripts/queue-runner.ps1`, `scripts/queue-runner/delivery.ps1`, and `scripts\queue-runner\delivery.ps1`, and false for `scripts/other.ps1`, `scripts/queue-runner/readme.txt`, `scripts/queue-runner-other/x.ps1`, `docs/x.md`, and an empty list. `Get-RunnerScriptHash` returns 64 hex characters; on a temp copy of the entry point and submodules the hash changes when a submodule is modified and when a submodule is added or removed. |
+| `split-dot-source-contract` | A child `pwsh -NoProfile -NonInteractive` dot-sources `scripts/queue-runner.ps1` and asserts all 219 expected functions are available via `Get-Command -Name <name> -CommandType Function`; the child exits 0 and `Invoke-QueueRunnerMain` did not run (the child prints a sentinel after dot-sourcing; no queue file is created or modified). Also assert `queue-control.ps1`, `queue-proposer.ps1`, `queue-feeder.ps1`, and `audit.ps1` each contain a dot-source of `queue-runner.ps1`. |
+| `split-reload-coverage` | `Test-RunnerScriptChanged` returns true for `scripts/queue-runner.ps1`, `scripts/queue-runner/delivery.ps1`, `scripts\queue-runner\delivery.ps1`, and `scripts/harness-invocation.ps1`, and false for `scripts/other.ps1`, `scripts/queue-runner/readme.txt`, `scripts/queue-runner-other/x.ps1`, `docs/x.md`, and an empty list. `Get-RunnerScriptHash` returns 64 hex characters; on a temp copy of the entry point, harness helper, and submodules the hash changes when a submodule or the harness helper is modified and when a submodule is added or removed. |
 | `split-selftest-switches` | The entry point param block declares the nine existing `-SelfTest*` switches plus `-SelfTestSplit` (ten total), and `Invoke-QueueRunnerMain` dispatches each to its `Invoke-*SelfTests` function. |
 
 ## Documentation updates

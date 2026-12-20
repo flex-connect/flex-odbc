@@ -358,6 +358,7 @@ function Invoke-LaneWorktreeSelfTests {
     }
 
     $savedRoot = $script:RepoRoot
+    $savedPrimaryRoot = $script:PrimaryRoot
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-lane-wt-' + [guid]::NewGuid().ToString('N'))
     $repo = Join-Path $temp 'repo'
     $remote = Join-Path $temp 'remote.git'
@@ -369,9 +370,12 @@ function Invoke-LaneWorktreeSelfTests {
         & git init --quiet $repo
         Assert-LaneTrue ($LASTEXITCODE -eq 0) 'init' 'git init failed'
         Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'test' -Encoding utf8
-        & git -C $repo add README.md
+        Set-Content -LiteralPath (Join-Path $repo '.gitignore') -Value @('.claude/settings.local.json', '.worktrees/') -Encoding utf8
+        & git -C $repo add README.md .gitignore
         & git -C $repo -c user.name=test -c user.email=test@example.com commit -qm init
         Assert-LaneTrue ($LASTEXITCODE -eq 0) 'commit' 'git commit failed'
+        & git -C $repo branch -M main
+        Assert-LaneTrue ($LASTEXITCODE -eq 0) 'branch-main' 'git branch -M main failed'
         & git -C $repo remote add origin $remote
         & git -C $repo push --quiet -u origin HEAD:main
         Assert-LaneTrue ($LASTEXITCODE -eq 0) 'push' 'git push failed'
@@ -397,8 +401,113 @@ function Invoke-LaneWorktreeSelfTests {
         Use-LaneWorktree 1
         Assert-LaneTrue ((Get-Content -LiteralPath $copiedSettings -Raw) -match '"2"') 'settings-refreshed' 'a stale settings.local.json was not refreshed'
         Write-Host 'PASS settings-sync'
+
+        # --- primary-main-sync ------------------------------------------------
+        # A second clone advances origin/main; the primary checkout's main
+        # follows it when clean and on main.
+        $other = Join-Path $temp 'other'
+        & git clone --quiet -b main $remote $other
+        Assert-LaneTrue ($LASTEXITCODE -eq 0) 'primary-main-sync' 'git clone failed'
+        Set-Content -LiteralPath (Join-Path $other 'README.md') -Value 'remote-1' -Encoding utf8
+        & git -C $other add README.md
+        & git -C $other -c user.name=test -c user.email=test@example.com commit -qm 'remote 1'
+        & git -C $other push --quiet origin HEAD:main
+        Assert-LaneTrue ($LASTEXITCODE -eq 0) 'primary-main-sync' 'git push failed'
+        $remoteTip = ([string](& git -C $other rev-parse HEAD)).Trim()
+        $sync = Sync-PrimaryMain -Primary $repo
+        Assert-LaneTrue ($sync.Status -eq 'updated') 'primary-main-sync' ("expected updated, got '{0}'" -f $sync.Status)
+        Assert-LaneTrue (([string](& git -C $repo rev-parse HEAD)).Trim() -eq $remoteTip) 'primary-main-sync' 'primary main did not fast-forward to origin/main'
+        $sync = Sync-PrimaryMain -Primary $repo
+        Assert-LaneTrue ($sync.Status -eq 'current') 'primary-main-sync' ("expected current, got '{0}'" -f $sync.Status)
+        Write-Host 'PASS primary-main-sync'
+
+        # A dirty primary on main is left alone.
+        Set-Content -LiteralPath (Join-Path $other 'README.md') -Value 'remote-2' -Encoding utf8
+        & git -C $other add README.md
+        & git -C $other -c user.name=test -c user.email=test@example.com commit -qm 'remote 2'
+        & git -C $other push --quiet origin HEAD:main
+        $remoteTip2 = ([string](& git -C $other rev-parse HEAD)).Trim()
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'dirty' -Encoding utf8
+        $sync = Sync-PrimaryMain -Primary $repo
+        Assert-LaneTrue ($sync.Status -eq 'skipped') 'primary-main-sync-dirty' ("expected skipped, got '{0}'" -f $sync.Status)
+        Assert-LaneTrue (([string](& git -C $repo rev-parse HEAD)).Trim() -ne $remoteTip2) 'primary-main-sync-dirty' 'a dirty primary main was moved'
+        & git -C $repo checkout -- README.md
+        Write-Host 'PASS primary-main-sync-dirty'
+
+        # On another branch, the local main ref still fast-forwards without
+        # touching the working tree.
+        & git -C $repo checkout --quiet -b other-branch
+        $sync = Sync-PrimaryMain -Primary $repo
+        Assert-LaneTrue ($sync.Status -eq 'updated') 'primary-main-sync-other-branch' ("expected updated, got '{0}'" -f $sync.Status)
+        Assert-LaneTrue (([string](& git -C $repo rev-parse refs/heads/main)).Trim() -eq $remoteTip2) 'primary-main-sync-other-branch' 'local main did not fast-forward while on another branch'
+        Assert-LaneTrue (([string](& git -C $repo rev-parse --abbrev-ref HEAD)).Trim() -eq 'other-branch') 'primary-main-sync-other-branch' 'the primary branch changed'
+        & git -C $repo checkout --quiet main
+        Write-Host 'PASS primary-main-sync-other-branch'
+
+        # --- lane-environment-sync -------------------------------------------
+        $savedScriptRoot = $script:ScriptRoot
+        $savedRunnerPath = $script:RunnerScriptPath
+        $savedHash = $script:RunnerScriptHash
+        $savedRestartNotice = $script:LastRestartNoticeHash
+        $savedSyncFailure = $script:LastSyncFailure
+        $tempScripts = Join-Path $temp 'scripts'
+        $tempSub = Join-Path $tempScripts 'queue-runner'
+        New-Item -ItemType Directory -Path $tempSub -Force | Out-Null
+        Copy-Item -LiteralPath $savedRunnerPath -Destination (Join-Path $tempScripts 'queue-runner.ps1')
+        Copy-Item -LiteralPath (Join-Path $savedScriptRoot 'harness-invocation.ps1') -Destination (Join-Path $tempScripts 'harness-invocation.ps1')
+        foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $savedScriptRoot 'queue-runner') -Filter '*.ps1' -File)) {
+            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $tempSub $file.Name)
+        }
+        try {
+            $script:ScriptRoot = $tempScripts
+            $script:RunnerScriptPath = Join-Path $tempScripts 'queue-runner.ps1'
+            $script:RunnerScriptHash = Get-RunnerScriptHash
+            $script:PrimaryRoot = $repo
+            $script:RepoRoot = $lane
+            $script:LastRestartNoticeHash = ''
+            $script:LastSyncFailure = ''
+            Set-Content -LiteralPath $primarySettings -Value '{"env":{"A":"3"}}' -Encoding utf8
+            $decision = Sync-LaneEnvironment
+            Assert-LaneTrue ($decision -eq 'none') 'lane-environment-sync' ("expected none, got '{0}'" -f $decision)
+            Assert-LaneTrue ((Get-Content -LiteralPath $copiedSettings -Raw) -match '"3"') 'lane-environment-sync' 'settings.local.json was not refreshed'
+            Add-Content -LiteralPath (Join-Path $tempSub 'delivery.ps1') -Value '# changed'
+            $decision = Sync-LaneEnvironment
+            Assert-LaneTrue ($decision -eq 'reload') 'lane-environment-sync' ("expected reload, got '{0}'" -f $decision)
+            Assert-LaneTrue ($script:RunnerScriptHash -eq (Get-RunnerScriptHash)) 'lane-environment-sync' 'the runner hash was not updated after reload'
+            # A dirty primary with a changed script asks for a restart and keeps
+            # the loaded hash so the change is still detected once it is clean.
+            Add-Content -LiteralPath (Join-Path $tempSub 'delivery.ps1') -Value '# changed again'
+            Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'dirty' -Encoding utf8
+            $loadedHash = $script:RunnerScriptHash
+            $decision = Sync-LaneEnvironment
+            Assert-LaneTrue ($decision -eq 'restart') 'lane-environment-sync' ("expected restart, got '{0}'" -f $decision)
+            Assert-LaneTrue ($script:RunnerScriptHash -eq $loadedHash) 'lane-environment-sync' 'a restart decision must not advance the loaded hash'
+            & git -C $repo checkout -- README.md
+            $decision = Sync-LaneEnvironment
+            Assert-LaneTrue ($decision -eq 'reload') 'lane-environment-sync' ("expected reload after the primary is clean, got '{0}'" -f $decision)
+        } finally {
+            $script:ScriptRoot = $savedScriptRoot
+            $script:RunnerScriptPath = $savedRunnerPath
+            $script:RunnerScriptHash = $savedHash
+            $script:PrimaryRoot = $savedPrimaryRoot
+            $script:RepoRoot = $savedRoot
+            $script:LastRestartNoticeHash = $savedRestartNotice
+            $script:LastSyncFailure = $savedSyncFailure
+        }
+        Write-Host 'PASS lane-environment-sync'
+
+        # Local commits ahead of origin are not discarded.
+        Set-Content -LiteralPath (Join-Path $repo 'local.txt') -Value 'local' -Encoding utf8
+        & git -C $repo add local.txt
+        & git -C $repo -c user.name=test -c user.email=test@example.com commit -qm 'local ahead'
+        $localTip = ([string](& git -C $repo rev-parse HEAD)).Trim()
+        $sync = Sync-PrimaryMain -Primary $repo
+        Assert-LaneTrue ($sync.Status -eq 'current') 'primary-main-sync-ahead' ("expected current, got '{0}'" -f $sync.Status)
+        Assert-LaneTrue (([string](& git -C $repo rev-parse HEAD)).Trim() -eq $localTip) 'primary-main-sync-ahead' 'a local commit ahead of origin was lost'
+        Write-Host 'PASS primary-main-sync-ahead'
     } finally {
         $script:RepoRoot = $savedRoot
+        $script:PrimaryRoot = $savedPrimaryRoot
         if (Test-Path -LiteralPath $repo) {
             & git -C $repo worktree remove --force $lane 2>$null
         }
@@ -1517,6 +1626,8 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue (-not (Test-RunnerScriptChanged @('scripts/queue-runner/readme.txt'))) 'runner-script-reload' 'a non-ps1 file under queue-runner does not reload'
     Assert-TlTrue (-not (Test-RunnerScriptChanged @('scripts/queue-runner-other/x.ps1'))) 'runner-script-reload' 'a sibling directory does not reload'
     Assert-TlTrue (-not (Test-RunnerScriptChanged @('scripts/other.ps1'))) 'runner-script-reload' 'another scripts file does not reload'
+    Assert-TlTrue (Test-RunnerScriptChanged @('scripts/harness-invocation.ps1')) 'runner-script-reload' 'the shared harness helper triggers a reload'
+    Assert-TlTrue (Test-RunnerScriptChanged @('scripts\harness-invocation.ps1')) 'runner-script-reload' 'a backslash harness helper path is normalized'
     Write-Host 'PASS runner-script-reload'
 
     # --- runner-script-hash ------------------------------------------------
@@ -1528,6 +1639,7 @@ function Invoke-ToolingSelfTests {
         $tempSub = Join-Path $tempScripts 'queue-runner'
         New-Item -ItemType Directory -Path $tempSub -Force | Out-Null
         Copy-Item -LiteralPath $script:RunnerScriptPath -Destination (Join-Path $tempScripts 'queue-runner.ps1')
+        Copy-Item -LiteralPath (Join-Path $script:ScriptRoot 'harness-invocation.ps1') -Destination (Join-Path $tempScripts 'harness-invocation.ps1')
         foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $script:ScriptRoot 'queue-runner') -Filter '*.ps1' -File)) {
             Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $tempSub $file.Name)
         }
@@ -1546,6 +1658,9 @@ function Invoke-ToolingSelfTests {
         $removedHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
         Assert-TlTrue ($removedHash -ne $addedHash) 'runner-script-hash' 'removing a submodule changes the hash'
         Assert-TlEqual $removedHash $modifiedHash 'runner-script-hash' 'removing the added submodule restores the modified hash'
+        Add-Content -LiteralPath (Join-Path $tempScripts 'harness-invocation.ps1') -Value '# changed'
+        $harnessHash = Get-RunnerScriptHash -ScriptRoot $tempScripts -EntryPath $tempEntry
+        Assert-TlTrue ($harnessHash -ne $removedHash) 'runner-script-hash' 'modifying harness-invocation.ps1 changes the hash'
     } finally {
         if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -3215,7 +3330,7 @@ function Invoke-SplitSelfTests {
             'Get-LaneStopPath', 'Get-GracefulStopDecision', 'Sync-LocalSettings',
             'Use-LaneWorktree', 'Reset-StaleClaims', 'Block-Exhausted', 'Get-RunnableTask',
             'Get-StealableTask', 'Get-RunnerReloadDecision', 'Test-RunnerScriptChanged',
-            'Update-RunnerScript', 'Get-RunnerScriptHash'
+            'Sync-PrimaryMain', 'Sync-LaneEnvironment', 'Get-RunnerScriptHash'
         )
         'delivery.ps1' = @(
             'Get-CheckVerdict', 'Test-RustLineInCfgTestModule', 'Get-CodeQlAlertLocationClass',
@@ -3306,7 +3421,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 218'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 219'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })
@@ -3489,6 +3604,7 @@ Start-Sleep -Seconds 30
     Assert-SpTrue (-not (Test-RunnerScriptChanged @('scripts/queue-runner-other/x.ps1'))) 'split-reload-coverage' 'sibling directory does not reload'
     Assert-SpTrue (-not (Test-RunnerScriptChanged @('docs/x.md'))) 'split-reload-coverage' 'docs file does not reload'
     Assert-SpTrue (-not (Test-RunnerScriptChanged @())) 'split-reload-coverage' 'empty list does not reload'
+    Assert-SpTrue (Test-RunnerScriptChanged @('scripts/harness-invocation.ps1')) 'split-reload-coverage' 'harness helper path triggers reload'
     $hash = Get-RunnerScriptHash
     Assert-SpTrue ($hash -match '^[0-9A-Fa-f]{64}$') 'split-reload-coverage' 'the runner hash is 64 hex characters'
     $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-split-hash-' + [guid]::NewGuid().ToString('N'))
@@ -3497,6 +3613,7 @@ Start-Sleep -Seconds 30
         $tempSub = Join-Path $tempScripts 'queue-runner'
         New-Item -ItemType Directory -Path $tempSub -Force | Out-Null
         Copy-Item -LiteralPath $entryPath -Destination (Join-Path $tempScripts 'queue-runner.ps1')
+        Copy-Item -LiteralPath (Join-Path $scriptRoot 'harness-invocation.ps1') -Destination (Join-Path $tempScripts 'harness-invocation.ps1')
         foreach ($file in (Get-ChildItem -LiteralPath $subDir -Filter '*.ps1' -File)) {
             Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $tempSub $file.Name)
         }
@@ -3527,6 +3644,7 @@ Start-Sleep -Seconds 30
         New-Item -ItemType Directory -Path $noSubScripts -Force | Out-Null
         $noSubEntry = Join-Path $noSubScripts 'queue-runner.ps1'
         Set-Content -LiteralPath $noSubEntry -Value '# entry'
+        Set-Content -LiteralPath (Join-Path $noSubScripts 'harness-invocation.ps1') -Value '# harness'
         $threwMissingSub = $false
         try {
             Get-RunnerScriptHash -ScriptRoot $noSubScripts -EntryPath $noSubEntry | Out-Null
@@ -3534,6 +3652,18 @@ Start-Sleep -Seconds 30
             $threwMissingSub = $true
         }
         Assert-SpTrue $threwMissingSub 'split-reload-coverage' 'a missing submodule directory throws'
+        $noHarnessScripts = Join-Path $tempRoot 'noharness\scripts'
+        $noHarnessSub = Join-Path $noHarnessScripts 'queue-runner'
+        New-Item -ItemType Directory -Path $noHarnessSub -Force | Out-Null
+        $noHarnessEntry = Join-Path $noHarnessScripts 'queue-runner.ps1'
+        Set-Content -LiteralPath $noHarnessEntry -Value '# entry'
+        $threwMissingHarness = $false
+        try {
+            Get-RunnerScriptHash -ScriptRoot $noHarnessScripts -EntryPath $noHarnessEntry | Out-Null
+        } catch {
+            $threwMissingHarness = $true
+        }
+        Assert-SpTrue $threwMissingHarness 'split-reload-coverage' 'a missing harness helper throws'
     } finally {
         if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }

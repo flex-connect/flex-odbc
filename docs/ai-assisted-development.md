@@ -816,7 +816,10 @@ Run these before merging a workflow change; all must exit 0.
       PSScriptAnalyzer is clean.
 - [ ] Run every self-test in 10.2 and `gate.ps1 -Base origin/main`.
 - [ ] Open a PR; do not push to `main`.
-- [ ] After merging, restart the lane shells so they load the new script.
+- [ ] After merging, a running lane reloads the new script after its next task
+      (or while idle) when the primary checkout is clean and on `main`; restart
+      the lane shells only if the primary is dirty or on another branch, or to
+      change the window's OS environment.
 
 ### 10.5 What divergence looks like
 
