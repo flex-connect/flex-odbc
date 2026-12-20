@@ -195,6 +195,60 @@ operator cannot pin a port. A relative/missing executable, args absent or
 without `{port}`, or an unparseable timeout is `IM001`. See
 [docs/grpc-deployment.md](docs/grpc-deployment.md#host-launched-sidecar).
 
+### Windows installer
+
+`installer/flex-odbc.wxs` is the WiX Toolset v5 MSI project. WiX 5.0.2 is
+pinned in `.config/dotnet-tools.json`; the build needs the .NET SDK 10 and
+`dotnet tool restore`. The MSI is per-machine 64-bit and installs
+`flex_odbc.dll`, `flex_odbc_setup.dll`, `config\setup-schema.json`, and
+`LICENSE` under `%ProgramFiles%\flex-odbc` (default `INSTALLDIR`). It installs
+no sidecar, sample data, DSN, or 32-bit binary.
+
+```powershell
+.\scripts\build-installer.ps1
+# -> target\installer\flex-odbc-<version>-x64.msi
+# -> target\installer\flex-odbc-<version>-x64.msi.sha256
+```
+
+The script builds the release driver and setup DLLs unless `-SkipBuild` is
+passed, stages the payload, builds the Rust validation custom action in
+`installer/custom-action`, runs `wix build`, and writes the MSI and its SHA-256
+file. The version is the workspace `Cargo.toml` version unless `-Version`
+overrides it. `-SignThumbprint <thumbprint>` or `-SignPfx <pfx>` (with optional
+`-SignPfxPassword`) signs the MSI with `signtool`; the MSI is unsigned
+otherwise.
+
+The installer writes the same driver key as `.\scripts\build-sdk.ps1 -Register`
+under `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<DRIVERNAME>` (default `flex-odbc`) and
+the `ODBC Drivers` entry. Remote mode uses `TRANSPORTENDPOINT`,
+`TRANSPORTTLSSERVERNAME` (default `localhost`), `TRANSPORTTOKENFILE`,
+`TRANSPORTTLSCERT`, `TRANSPORTTLSKEY`, `TRANSPORTIDLETIMEOUTMS`, and
+`TRANSPORTMAXCALLMS`; launch mode uses `SIDECARLAUNCH`, `SIDECARLAUNCHARGS`,
+`SIDECARLAUNCHTIMEOUTMS`, and `SIDECARIDLETIMEOUTMS`. The installer removes the
+stale pre-gRPC values (`SidecarCommand`, `TransportType`, `IpcTimeoutMs`,
+`TransportTlsCa`) and the other mode's values, matching
+`Get-DriverValueRemovals` in `scripts/build-sdk.ps1`. Validation runs before
+any registry write and aborts with a message naming the offending property when
+the mode is missing or ambiguous, the endpoint is invalid, a credential is
+missing or half a certificate pair, launch arguments lack `{port}`, a named
+file does not exist, or `DRIVERNAME` is invalid.
+
+```powershell
+msiexec /i target\installer\flex-odbc-0.1.0-x64.msi /qn `
+  DRIVERNAME=flex-odbc TRANSPORTENDPOINT=https://127.0.0.1:8443 `
+  TRANSPORTTOKENFILE=C:\path\to\token.txt
+```
+
+The MSI has a minimal UI (welcome/license, configuration, install directory,
+finish) and a stable `UpgradeCode`; a major upgrade replaces an older installed
+version, and uninstall removes the files, driver-key values, and `ODBC Drivers`
+entry. `.\scripts\test-installer.ps1 -Msi <msi>` requires an elevated 64-bit
+PowerShell for the HKLM registration and uninstall assertions; it skips with a
+clear message when not elevated, and `-RequireRun` turns the skip into a
+failure. It checks the build artifact, value-map parity with
+`scripts/build-sdk.ps1`, remote and launch installs, validation failures,
+uninstall, major upgrade, and a Driver Manager smoke through `odbc32.dll`.
+
 ### `SQLGetInfo` overrides
 
 The same driver key may override the values the host answers itself by adding

@@ -1,0 +1,12 @@
+[package]
+name = "flex-odbc-installer-ca"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# Standalone crate: the installer custom action is not part of the driver
+# workspace and has no dependencies.
+[workspace]

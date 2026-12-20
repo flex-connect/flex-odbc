@@ -101,6 +101,18 @@ The `SidecarLaunch*` values enable a host-launched sidecar (see
 for the retired `SidecarCommand`, `TransportType`, or `IpcTimeoutMs`, which stay
 unknown and ignored. A key with no launch value behaves exactly as before.
 
+The Windows installer (`.\scripts\build-installer.ps1`, see
+[BUILD.md](../BUILD.md#windows-installer)) writes the same driver key and
+`ODBC Drivers` entry as `.\scripts\build-sdk.ps1 -Register`. Remote mode takes
+`TRANSPORTENDPOINT`, `TRANSPORTTLSSERVERNAME` (default `localhost`),
+`TRANSPORTTOKENFILE`, `TRANSPORTTLSCERT`, `TRANSPORTTLSKEY`,
+`TRANSPORTIDLETIMEOUTMS`, and `TRANSPORTMAXCALLMS`; launch mode takes
+`SIDECARLAUNCH`, `SIDECARLAUNCHARGS`, `SIDECARLAUNCHTIMEOUTMS`, and
+`SIDECARIDLETIMEOUTMS`. The installer validates the mode, endpoint, credential
+pair, `{port}` token, file paths, and driver name before writing the registry,
+and removes the stale pre-gRPC values and the other mode's values. It installs
+no sidecar, DSN, or 32-bit binary.
+
 ### Trust roots and private CAs
 
 Outside launch mode, server authentication uses the **Windows system trust

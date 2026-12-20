@@ -1,0 +1,351 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="flex-odbc"
+           Manufacturer="flex-connect"
+           Version="$(var.Version)"
+           UpgradeCode="8F3C2A1B-4D5E-4F6A-9B7C-1D2E3F4A5B6C"
+           Scope="perMachine"
+           Language="1033">
+    <MajorUpgrade Schedule="afterInstallValidate" DowngradeErrorMessage="A newer version of flex-odbc is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Public properties for silent install and the configuration page. -->
+    <Property Id="DRIVERNAME" Value="flex-odbc" Secure="yes" />
+    <Property Id="INSTALLDIR" Secure="yes" />
+    <Property Id="TRANSPORTENDPOINT" Secure="yes" />
+    <Property Id="TRANSPORTTLSSERVERNAME" Value="localhost" Secure="yes" />
+    <Property Id="TRANSPORTTOKENFILE" Secure="yes" />
+    <Property Id="TRANSPORTTLSCERT" Secure="yes" />
+    <Property Id="TRANSPORTTLSKEY" Secure="yes" />
+    <Property Id="TRANSPORTIDLETIMEOUTMS" Secure="yes" />
+    <Property Id="TRANSPORTMAXCALLMS" Secure="yes" />
+    <Property Id="SIDECARLAUNCH" Secure="yes" />
+    <Property Id="SIDECARLAUNCHARGS" Secure="yes" />
+    <Property Id="SIDECARLAUNCHTIMEOUTMS" Secure="yes" />
+    <Property Id="SIDECARIDLETIMEOUTMS" Secure="yes" />
+    <Property Id="LAUNCHMODE" Secure="yes" />
+    <Property Id="ACCEPTLICENSE" Secure="yes" />
+    <Property Id="DefaultUIFont" Value="FlexFont" />
+    <Property Id="ErrorDialog" Value="ErrorDlg" />
+
+    <!-- Validation runs before InstallInitialize, so no registry write or file
+         copy happens when a property is invalid. -->
+    <Binary Id="ValidationCA" SourceFile="$(var.CustomActionDll)" />
+    <CustomAction Id="ValidateConfiguration"
+                  BinaryRef="ValidationCA"
+                  DllEntry="CustomAction"
+                  Execute="immediate"
+                  Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="ValidateConfiguration" Before="InstallInitialize" />
+    </InstallExecuteSequence>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLDIR" Name="flex-odbc">
+        <Directory Id="ConfigDir" Name="config" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="flex-odbc" Level="1">
+      <ComponentGroupRef Id="Payload" />
+      <ComponentGroupRef Id="Registry" />
+    </Feature>
+
+    <UI>
+      <TextStyle Id="FlexFont" FaceName="Tahoma" Size="8" />
+      <Dialog Id="WelcomeDlg" Width="370" Height="270" Title="flex-odbc Setup">
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="330" Height="15" Text="Welcome to the flex-odbc Setup Wizard" />
+        <Control Id="Text" Type="Text" X="20" Y="60" Width="330" Height="60" Text="This wizard installs the flex-odbc ODBC driver framework: the host DLL, the setup DLL, the setup schema, and the license." />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="Next">
+          <Publish Event="NewDialog" Value="LicenseDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="LicenseDlg" Width="370" Height="270" Title="License Agreement">
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="330" Height="15" Text="License Agreement" />
+        <Control Id="LicenseText" Type="ScrollableText" X="20" Y="30" Width="330" Height="160" Sunken="yes" TabSkip="no" Text="flex-odbc is licensed under the Apache License, Version 2.0.&#xD;&#xA;&#xD;&#xA;You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0.&#xD;&#xA;&#xD;&#xA;Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an &quot;AS IS&quot; BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.&#xD;&#xA;&#xD;&#xA;The full license text is installed as LICENSE in the installation directory." />
+        <Control Id="AcceptCheck" Type="CheckBox" X="20" Y="200" Width="330" Height="18" Property="ACCEPTLICENSE" CheckBoxValue="1" Text="I accept the terms in the License Agreement" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="Back">
+          <Publish Event="NewDialog" Value="WelcomeDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="Next">
+          <Publish Condition="ACCEPTLICENSE = &quot;1&quot;" Event="NewDialog" Value="ConfigDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="ConfigDlg" Width="500" Height="400" Title="Driver Configuration">
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="460" Height="15" Text="Driver Configuration" />
+        <Control Id="LaunchCheck" Type="CheckBox" X="20" Y="30" Width="300" Height="18" Property="LAUNCHMODE" CheckBoxValue="1" Text="Launch mode (the host starts the sidecar)" />
+
+        <Control Id="EndpointLabel" Type="Text" X="20" Y="60" Width="460" Height="12" Text="Transport endpoint (https://host:port):" ShowCondition="NOT LAUNCHMODE" />
+        <Control Id="EndpointEdit" Type="Edit" X="20" Y="74" Width="460" Height="18" Property="TRANSPORTENDPOINT" ShowCondition="NOT LAUNCHMODE" />
+        <Control Id="ServerNameLabel" Type="Text" X="20" Y="98" Width="460" Height="12" Text="TLS server name (default localhost):" ShowCondition="NOT LAUNCHMODE" />
+        <Control Id="ServerNameEdit" Type="Edit" X="20" Y="112" Width="460" Height="18" Property="TRANSPORTTLSSERVERNAME" ShowCondition="NOT LAUNCHMODE" />
+        <Control Id="TokenLabel" Type="Text" X="20" Y="136" Width="460" Height="12" Text="Bearer token file:" ShowCondition="NOT LAUNCHMODE" />
+        <Control Id="TokenEdit" Type="Edit" X="20" Y="150" Width="460" Height="18" Property="TRANSPORTTOKENFILE" ShowCondition="NOT LAUNCHMODE" />
+        <Control Id="CertLabel" Type="Text" X="20" Y="174" Width="460" Height="12" Text="Client certificate file (optional pair):" ShowCondition="NOT LAUNCHMODE" />
+        <Control Id="CertEdit" Type="Edit" X="20" Y="188" Width="460" Height="18" Property="TRANSPORTTLSCERT" ShowCondition="NOT LAUNCHMODE" />
+        <Control Id="KeyLabel" Type="Text" X="20" Y="212" Width="460" Height="12" Text="Client key file (optional pair):" ShowCondition="NOT LAUNCHMODE" />
+        <Control Id="KeyEdit" Type="Edit" X="20" Y="226" Width="460" Height="18" Property="TRANSPORTTLSKEY" ShowCondition="NOT LAUNCHMODE" />
+        <Control Id="IdleLabel" Type="Text" X="20" Y="250" Width="460" Height="12" Text="Idle timeout ms (optional):" ShowCondition="NOT LAUNCHMODE" />
+        <Control Id="IdleEdit" Type="Edit" X="20" Y="264" Width="460" Height="18" Property="TRANSPORTIDLETIMEOUTMS" ShowCondition="NOT LAUNCHMODE" />
+        <Control Id="MaxCallLabel" Type="Text" X="20" Y="288" Width="460" Height="12" Text="Max call ms (optional):" ShowCondition="NOT LAUNCHMODE" />
+        <Control Id="MaxCallEdit" Type="Edit" X="20" Y="302" Width="460" Height="18" Property="TRANSPORTMAXCALLMS" ShowCondition="NOT LAUNCHMODE" />
+
+        <Control Id="LaunchLabel" Type="Text" X="20" Y="60" Width="460" Height="12" Text="Sidecar executable:" ShowCondition="LAUNCHMODE" />
+        <Control Id="LaunchEdit" Type="Edit" X="20" Y="74" Width="460" Height="18" Property="SIDECARLAUNCH" ShowCondition="LAUNCHMODE" />
+        <Control Id="LaunchArgsLabel" Type="Text" X="20" Y="98" Width="460" Height="12" Text="Launch arguments (must contain {port}):" ShowCondition="LAUNCHMODE" />
+        <Control Id="LaunchArgsEdit" Type="Edit" X="20" Y="112" Width="460" Height="18" Property="SIDECARLAUNCHARGS" ShowCondition="LAUNCHMODE" />
+        <Control Id="LaunchTimeoutLabel" Type="Text" X="20" Y="136" Width="460" Height="12" Text="Launch timeout ms (optional):" ShowCondition="LAUNCHMODE" />
+        <Control Id="LaunchTimeoutEdit" Type="Edit" X="20" Y="150" Width="460" Height="18" Property="SIDECARLAUNCHTIMEOUTMS" ShowCondition="LAUNCHMODE" />
+        <Control Id="LaunchIdleLabel" Type="Text" X="20" Y="174" Width="460" Height="12" Text="Idle timeout ms (optional):" ShowCondition="LAUNCHMODE" />
+        <Control Id="LaunchIdleEdit" Type="Edit" X="20" Y="188" Width="460" Height="18" Property="SIDECARIDLETIMEOUTMS" ShowCondition="LAUNCHMODE" />
+
+        <Control Id="Back" Type="PushButton" X="310" Y="363" Width="56" Height="17" Text="Back">
+          <Publish Event="NewDialog" Value="LicenseDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="366" Y="363" Width="56" Height="17" Default="yes" Text="Next">
+          <Publish Property="TRANSPORTENDPOINT" Value="{}" Order="1" Condition="LAUNCHMODE" />
+          <Publish Property="TRANSPORTTLSSERVERNAME" Value="{}" Order="2" Condition="LAUNCHMODE" />
+          <Publish Property="TRANSPORTTOKENFILE" Value="{}" Order="3" Condition="LAUNCHMODE" />
+          <Publish Property="TRANSPORTTLSCERT" Value="{}" Order="4" Condition="LAUNCHMODE" />
+          <Publish Property="TRANSPORTTLSKEY" Value="{}" Order="5" Condition="LAUNCHMODE" />
+          <Publish Property="TRANSPORTIDLETIMEOUTMS" Value="{}" Order="6" Condition="LAUNCHMODE" />
+          <Publish Property="TRANSPORTMAXCALLMS" Value="{}" Order="7" Condition="LAUNCHMODE" />
+          <Publish Property="SIDECARLAUNCH" Value="{}" Order="8" Condition="NOT LAUNCHMODE" />
+          <Publish Property="SIDECARLAUNCHARGS" Value="{}" Order="9" Condition="NOT LAUNCHMODE" />
+          <Publish Property="SIDECARLAUNCHTIMEOUTMS" Value="{}" Order="10" Condition="NOT LAUNCHMODE" />
+          <Publish Property="SIDECARIDLETIMEOUTMS" Value="{}" Order="11" Condition="NOT LAUNCHMODE" />
+          <Publish Event="NewDialog" Value="InstallDirDlg" Order="12" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="434" Y="363" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="InstallDirDlg" Width="370" Height="270" Title="Destination Folder">
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="330" Height="15" Text="Destination Folder" />
+        <Control Id="Text" Type="Text" X="20" Y="40" Width="330" Height="30" Text="Install flex-odbc in the following folder." />
+        <Control Id="DirLabel" Type="Text" X="20" Y="90" Width="330" Height="12" Text="Install directory:" />
+        <Control Id="DirEdit" Type="Edit" X="20" Y="104" Width="330" Height="18" Property="INSTALLDIR" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="Back">
+          <Publish Event="NewDialog" Value="ConfigDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="Next">
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="VerifyReadyDlg" Width="370" Height="270" Title="Ready to Install">
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="330" Height="15" Text="Ready to Install" />
+        <Control Id="Text" Type="Text" X="20" Y="60" Width="330" Height="60" Text="Click Install to begin the installation of flex-odbc." />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="Back">
+          <Publish Event="NewDialog" Value="InstallDirDlg" />
+        </Control>
+        <Control Id="Install" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="Install">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="ProgressDlg" Width="370" Height="270" Modeless="yes" Title="Installing flex-odbc">
+        <Control Id="ActionText" Type="Text" X="20" Y="100" Width="330" Height="20" TabSkip="no">
+          <Subscribe Event="ActionText" Attribute="Text" />
+        </Control>
+        <Control Id="ProgressBar" Type="ProgressBar" X="20" Y="130" Width="330" Height="10" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Text="Cancel" Cancel="yes">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="ExitDialog" Width="370" Height="270" Title="flex-odbc Setup Complete">
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="330" Height="15" Text="Setup Complete" />
+        <Control Id="Text" Type="Text" X="20" Y="60" Width="330" Height="40" Text="flex-odbc has been installed." />
+        <Control Id="Finish" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="Finish">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="ErrorDlg" Width="270" Height="105" ErrorDialog="yes" Title="flex-odbc Setup">
+        <Control Id="ErrorText" Type="Text" X="48" Y="15" Width="205" Height="60" Text="Information text" NoPrefix="yes" TabSkip="no" />
+        <Control Id="Y" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="Yes" TabSkip="yes">
+          <Publish Event="EndDialog" Value="ErrorYes" />
+        </Control>
+        <Control Id="A" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="Cancel" TabSkip="yes">
+          <Publish Event="EndDialog" Value="ErrorAbort" />
+        </Control>
+        <Control Id="C" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="Cancel" TabSkip="yes">
+          <Publish Event="EndDialog" Value="ErrorCancel" />
+        </Control>
+        <Control Id="I" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="Ignore" TabSkip="yes">
+          <Publish Event="EndDialog" Value="ErrorIgnore" />
+        </Control>
+        <Control Id="N" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="No" TabSkip="yes">
+          <Publish Event="EndDialog" Value="ErrorNo" />
+        </Control>
+        <Control Id="O" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="OK" TabSkip="yes">
+          <Publish Event="EndDialog" Value="ErrorOk" />
+        </Control>
+        <Control Id="R" Type="PushButton" X="100" Y="80" Width="56" Height="17" Text="Retry" TabSkip="yes">
+          <Publish Event="EndDialog" Value="ErrorRetry" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="FatalError" Width="370" Height="270" Title="flex-odbc Setup Failed">
+        <Control Id="ErrorText" Type="Text" X="20" Y="60" Width="330" Height="60" Text="The flex-odbc installation failed. Review the installer log for the validation message." TabSkip="no" />
+        <Control Id="Finish" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="Finish">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="UserExit" Width="370" Height="270" Title="flex-odbc Setup Cancelled">
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="330" Height="15" Text="Setup Cancelled" />
+        <Control Id="Text" Type="Text" X="20" Y="60" Width="330" Height="40" Text="The flex-odbc installation was cancelled." />
+        <Control Id="Finish" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="Finish">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="CancelDlg" Width="370" Height="270" Title="flex-odbc Setup">
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="330" Height="15" Text="Cancel Setup?" />
+        <Control Id="Text" Type="Text" X="20" Y="60" Width="330" Height="40" Text="Are you sure you want to cancel the flex-odbc installation?" />
+        <Control Id="Yes" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="Yes">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="No" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="No">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="FilesInUse" Width="370" Height="270" KeepModeless="yes" Title="flex-odbc Setup">
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="330" Height="15" Text="Files in Use" />
+        <Control Id="Text" Type="Text" X="20" Y="60" Width="330" Height="40" Text="Some files that need to be updated are currently in use." />
+        <Control Id="List" Type="ListBox" X="20" Y="100" Width="330" Height="100" Sunken="yes" Property="FileInUseProcess" TabSkip="yes" />
+        <Control Id="Retry" Type="PushButton" X="304" Y="243" Width="56" Height="17" Default="yes" Cancel="yes" Text="Retry">
+          <Publish Event="EndDialog" Value="Retry" />
+        </Control>
+        <Control Id="Ignore" Type="PushButton" X="235" Y="243" Width="56" Height="17" Text="Ignore">
+          <Publish Event="EndDialog" Value="Ignore" />
+        </Control>
+        <Control Id="Exit" Type="PushButton" X="166" Y="243" Width="56" Height="17" Text="Exit">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+    </UI>
+
+    <InstallUISequence>
+      <Show Dialog="WelcomeDlg" Before="ProgressDlg" />
+      <Show Dialog="ProgressDlg" Before="ExecuteAction" />
+      <Show Dialog="ExitDialog" OnExit="success" />
+      <Show Dialog="FatalError" OnExit="error" />
+      <Show Dialog="UserExit" OnExit="cancel" />
+    </InstallUISequence>
+
+    <AdminUISequence>
+      <Show Dialog="ExitDialog" OnExit="success" />
+      <Show Dialog="FatalError" OnExit="error" />
+      <Show Dialog="UserExit" OnExit="cancel" />
+    </AdminUISequence>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="Payload">
+      <Component Id="DriverDll" Directory="INSTALLDIR" Guid="*" Bitness="always64">
+        <File Id="DriverDllFile" Source="$(var.PayloadDir)\flex_odbc.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="SetupDll" Directory="INSTALLDIR" Guid="*" Bitness="always64">
+        <File Id="SetupDllFile" Source="$(var.PayloadDir)\flex_odbc_setup.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="LicenseFile" Directory="INSTALLDIR" Guid="*" Bitness="always64">
+        <File Id="LicenseFileEntry" Source="$(var.PayloadDir)\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component Id="SetupSchema" Directory="ConfigDir" Guid="*" Bitness="always64">
+        <File Id="SetupSchemaFile" Source="$(var.PayloadDir)\config\setup-schema.json" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Registry" Directory="INSTALLDIR">
+      <Component Id="DriverKey" Guid="*" Bitness="always64">
+        <RegistryKey Root="HKLM"
+                     Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]"
+                     ForceCreateOnInstall="yes"
+                     ForceDeleteOnUninstall="yes">
+          <RegistryValue Name="Driver" Type="string" Value="[INSTALLDIR]flex_odbc.dll" KeyPath="yes" />
+          <RegistryValue Name="Setup" Type="string" Value="[INSTALLDIR]flex_odbc_setup.dll" />
+          <RegistryValue Name="SetupSchema" Type="string" Value="[INSTALLDIR]config\setup-schema.json" />
+          <RegistryValue Name="APILevel" Type="string" Value="1" />
+          <RegistryValue Name="ConnectFunctions" Type="string" Value="YYN" />
+          <RegistryValue Name="DriverODBCVer" Type="string" Value="03.50" />
+          <RegistryValue Name="FileUsage" Type="string" Value="0" />
+          <RegistryValue Name="SQLLevel" Type="string" Value="0" />
+          <RegistryValue Name="ProtocolType" Type="string" Value="protobuf" />
+        </RegistryKey>
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarCommand" />
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportType" />
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="IpcTimeoutMs" />
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsCa" />
+      </Component>
+
+      <Component Id="RemoteValues" Guid="*" Bitness="always64" Condition="TRANSPORTENDPOINT">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportEndpoint" Type="string" Value="[TRANSPORTENDPOINT]" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsServerName" Type="string" Value="[TRANSPORTTLSSERVERNAME]" />
+      </Component>
+      <Component Id="RemoteTokenFile" Guid="*" Bitness="always64" Condition="TRANSPORTTOKENFILE">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTokenFile" Type="string" Value="[TRANSPORTTOKENFILE]" KeyPath="yes" />
+      </Component>
+      <Component Id="RemoteTlsCert" Guid="*" Bitness="always64" Condition="TRANSPORTTLSCERT">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsCert" Type="string" Value="[TRANSPORTTLSCERT]" KeyPath="yes" />
+      </Component>
+      <Component Id="RemoteTlsKey" Guid="*" Bitness="always64" Condition="TRANSPORTTLSKEY">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsKey" Type="string" Value="[TRANSPORTTLSKEY]" KeyPath="yes" />
+      </Component>
+      <Component Id="RemoteIdleTimeout" Guid="*" Bitness="always64" Condition="TRANSPORTIDLETIMEOUTMS">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportIdleTimeoutMs" Type="string" Value="[TRANSPORTIDLETIMEOUTMS]" KeyPath="yes" />
+      </Component>
+      <Component Id="RemoteMaxCall" Guid="*" Bitness="always64" Condition="TRANSPORTMAXCALLMS">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportMaxCallMs" Type="string" Value="[TRANSPORTMAXCALLMS]" KeyPath="yes" />
+      </Component>
+
+      <Component Id="LaunchValues" Guid="*" Bitness="always64" Condition="SIDECARLAUNCH">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarLaunch" Type="string" Value="[SIDECARLAUNCH]" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarLaunchArgs" Type="string" Value="[SIDECARLAUNCHARGS]" />
+      </Component>
+      <Component Id="LaunchTimeout" Guid="*" Bitness="always64" Condition="SIDECARLAUNCHTIMEOUTMS">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarLaunchTimeoutMs" Type="string" Value="[SIDECARLAUNCHTIMEOUTMS]" KeyPath="yes" />
+      </Component>
+      <Component Id="LaunchIdleTimeout" Guid="*" Bitness="always64" Condition="SIDECARIDLETIMEOUTMS">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarIdleTimeoutMs" Type="string" Value="[SIDECARIDLETIMEOUTMS]" KeyPath="yes" />
+      </Component>
+
+      <Component Id="RemoveLaunchValues" Guid="A1B2C3D4-1111-4222-8333-444455556666" Bitness="always64" Condition="TRANSPORTENDPOINT">
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarLaunch" />
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarLaunchArgs" />
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarLaunchTimeoutMs" />
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="SidecarIdleTimeoutMs" />
+      </Component>
+      <Component Id="RemoveRemoteValues" Guid="B2C3D4E5-2222-4333-8444-555566667777" Bitness="always64" Condition="SIDECARLAUNCH">
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportEndpoint" />
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTlsServerName" />
+        <RemoveRegistryValue Root="HKLM" Key="SOFTWARE\ODBC\ODBCINST.INI\[DRIVERNAME]" Name="TransportTokenFile" />
+      </Component>
+
+      <Component Id="DriverList" Guid="*" Bitness="always64">
+        <RegistryKey Root="HKLM"
+                     Key="SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers"
+                     ForceCreateOnInstall="yes">
+          <RegistryValue Name="[DRIVERNAME]" Type="string" Value="Installed" KeyPath="yes" />
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>
