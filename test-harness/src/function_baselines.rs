@@ -1126,9 +1126,9 @@ pub struct ActualOutcome {
 
 /// Path to the checked-in function baselines.
 pub fn baselines_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("test-data/expected/function-baselines.json")
+    crate::query_baselines::data_dir()
+        .join("expected")
+        .join("function-baselines.json")
 }
 
 /// Read and deserialize a baseline document.

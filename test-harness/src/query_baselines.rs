@@ -15,6 +15,7 @@
 //! accumulated rows with the captured ones.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use flex_odbc::odbc::convert::cell_text;
@@ -84,11 +85,42 @@ pub struct QueryCase {
     pub parameters: Vec<ParameterBinding>,
 }
 
+/// Environment variable naming the fixture directory explicitly.
+pub const TEST_DATA_ENV: &str = "FLEX_ODBC_TEST_DATA";
+
+/// Resolve the fixture directory from the environment value, the executable
+/// directory, and the crate manifest directory.
+///
+/// Order: a set and non-empty `FLEX_ODBC_TEST_DATA` (used unconditionally, with
+/// no existence check or fallback), `exe_dir/test-data` when it is a directory,
+/// `exe_dir/../test-data` when it is a directory, then
+/// `manifest_dir/../test-data`.
+pub fn resolve_data_dir(env_value: Option<&OsStr>, exe_dir: &Path, manifest_dir: &Path) -> PathBuf {
+    if let Some(value) = env_value
+        && !value.is_empty()
+    {
+        return PathBuf::from(value);
+    }
+    let beside_exe = exe_dir.join("test-data");
+    if beside_exe.is_dir() {
+        return beside_exe;
+    }
+    let above_exe = exe_dir.join("..").join("test-data");
+    if above_exe.is_dir() {
+        return above_exe;
+    }
+    manifest_dir.join("..").join("test-data")
+}
+
 /// The shared fixture directory that also holds the samples' source CSVs.
 pub fn data_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("test-data")
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let env_value = std::env::var_os(TEST_DATA_ENV);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| manifest_dir.to_path_buf());
+    resolve_data_dir(env_value.as_deref(), &exe_dir, manifest_dir)
 }
 
 /// Path to the checked-in query baselines.
@@ -846,5 +878,97 @@ mod tests {
         let expected = option_rows(&[&[None], &[Some("1")]]);
         let actual = option_rows(&[&[Some("1")], &[None]]);
         compare_query_rows(&actual, &expected, false).expect("unordered rows match");
+    }
+
+    #[test]
+    fn resolve_data_dir_uses_non_empty_env_unconditionally() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let exe_dir = temp.path().join("bin");
+        let manifest_dir = temp.path().join("crate");
+        std::fs::create_dir_all(exe_dir.join("test-data")).expect("beside-exe fixture");
+        let selected = temp.path().join("does-not-exist");
+        assert_eq!(
+            resolve_data_dir(Some(selected.as_os_str()), &exe_dir, &manifest_dir),
+            selected,
+            "a non-empty env value wins even when it does not exist"
+        );
+    }
+
+    #[test]
+    fn resolve_data_dir_treats_empty_env_as_unset() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let exe_dir = temp.path().join("bin");
+        let manifest_dir = temp.path().join("crate");
+        std::fs::create_dir_all(exe_dir.join("test-data")).expect("beside-exe fixture");
+        assert_eq!(
+            resolve_data_dir(Some(std::ffi::OsStr::new("")), &exe_dir, &manifest_dir),
+            exe_dir.join("test-data"),
+            "an empty env value falls through to the beside-exe directory"
+        );
+    }
+
+    #[test]
+    fn resolve_data_dir_finds_beside_exe_directory() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let exe_dir = temp.path().join("bin");
+        let manifest_dir = temp.path().join("crate");
+        std::fs::create_dir_all(exe_dir.join("test-data")).expect("beside-exe fixture");
+        assert_eq!(
+            resolve_data_dir(None, &exe_dir, &manifest_dir),
+            exe_dir.join("test-data")
+        );
+    }
+
+    #[test]
+    fn resolve_data_dir_finds_parent_directory() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let exe_dir = temp.path().join("bin");
+        let manifest_dir = temp.path().join("crate");
+        std::fs::create_dir_all(temp.path().join("test-data")).expect("parent fixture");
+        assert_eq!(
+            resolve_data_dir(None, &exe_dir, &manifest_dir),
+            exe_dir.join("..").join("test-data")
+        );
+    }
+
+    #[test]
+    fn resolve_data_dir_prefers_beside_exe_over_parent() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let exe_dir = temp.path().join("bin");
+        let manifest_dir = temp.path().join("crate");
+        std::fs::create_dir_all(exe_dir.join("test-data")).expect("beside-exe fixture");
+        std::fs::create_dir_all(temp.path().join("test-data")).expect("parent fixture");
+        assert_eq!(
+            resolve_data_dir(None, &exe_dir, &manifest_dir),
+            exe_dir.join("test-data")
+        );
+    }
+
+    #[test]
+    fn resolve_data_dir_falls_back_to_manifest_directory() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let exe_dir = temp.path().join("elsewhere").join("bin");
+        let manifest_dir = temp.path().join("repo").join("test-harness");
+        let manifest_data = temp.path().join("repo").join("test-data");
+        std::fs::create_dir_all(&manifest_data).expect("manifest fixture");
+        assert_eq!(
+            resolve_data_dir(None, &exe_dir, &manifest_dir),
+            manifest_dir.join("..").join("test-data")
+        );
+    }
+
+    #[test]
+    fn resolve_data_dir_ignores_a_non_directory_test_data_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let exe_dir = temp.path().join("bin");
+        let manifest_dir = temp.path().join("repo").join("test-harness");
+        let manifest_data = temp.path().join("repo").join("test-data");
+        std::fs::create_dir_all(&exe_dir).expect("exe dir");
+        std::fs::create_dir_all(&manifest_data).expect("manifest fixture");
+        std::fs::write(exe_dir.join("test-data"), "not a directory").expect("file fixture");
+        assert_eq!(
+            resolve_data_dir(None, &exe_dir, &manifest_dir),
+            manifest_dir.join("..").join("test-data")
+        );
     }
 }
