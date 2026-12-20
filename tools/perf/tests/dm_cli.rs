@@ -1,5 +1,7 @@
 //! Usage-error matrix and the missing-DLL-environment failure for `--dm`.
 
+#![allow(clippy::expect_used, clippy::panic)]
+
 use std::ffi::OsString;
 use std::process::{Command, Output};
 

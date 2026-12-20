@@ -1,5 +1,7 @@
 //! Usage-error matrix for the `--target sidecar` command line.
 
+#![allow(clippy::expect_used, clippy::panic)]
+
 use std::process::{Command, Output};
 
 fn run(args: &[&str]) -> Output {

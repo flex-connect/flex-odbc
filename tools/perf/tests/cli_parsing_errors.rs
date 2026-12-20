@@ -1,5 +1,7 @@
 //! Usage-error behavior of the `flex-odbc-perf` binary.
 
+#![allow(clippy::expect_used, clippy::panic)]
+
 use std::process::{Command, Output};
 
 fn run(args: &[&str]) -> Output {

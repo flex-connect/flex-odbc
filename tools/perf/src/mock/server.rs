@@ -289,21 +289,20 @@ impl PerfSession {
         query: &str,
         page_size: usize,
         max_bytes: u32,
-    ) -> (flex_odbc_proto::Result, flex_odbc_proto::Page, u64) {
+    ) -> Option<(flex_odbc_proto::Result, flex_odbc_proto::Page, u64)> {
         let key = (query.trim().to_lowercase(), page_size, max_bytes);
         if let Some(entry) = self.bench.get(&key) {
-            return entry.clone();
+            return Some(entry.clone());
         }
-        let result = result::result(query).expect("a known query result");
-        let (page, next_row) = result::page_at(query, 1, page_size, max_bytes, self.scan_rows)
-            .expect("page 1 of a known query");
+        let result = result::result(query)?;
+        let (page, next_row) = result::page_at(query, 1, page_size, max_bytes, self.scan_rows)?;
         #[cfg(test)]
         {
             self.bench_builds += 1;
         }
         let entry = (result, page, next_row);
         self.bench.insert(key, entry.clone());
-        entry
+        Some(entry)
     }
 
     /// The result metadata the cache holds for a query, or the pure
@@ -321,6 +320,8 @@ impl PerfSession {
 }
 
 impl SessionHandler for PerfSession {
+    #[allow(clippy::too_many_lines)]
+    // The dispatch match mirrors the protocol envelope, one arm per request.
     fn call(&mut self, request: Request, _token: CancelToken) -> SessionReply {
         let Request {
             protocol_version,
@@ -496,14 +497,15 @@ impl SessionHandler for PerfSession {
                     return self.error(request_id, "HY010", "no cursor", connection_id);
                 };
                 let page_size = Self::page_size(max_rows);
-                let (page, next_row) = result::page_at(
+                let Some((page, next_row)) = result::page_at(
                     &cursor.query,
                     cursor.next_row,
                     page_size,
                     max_bytes,
                     self.scan_rows,
-                )
-                .expect("a known query page");
+                ) else {
+                    return self.error(request_id, "HY000", "unknown query", connection_id);
+                };
                 cursor.next_row = next_row;
                 operation_reply(
                     request_id,
@@ -612,12 +614,19 @@ impl PerfSession {
         let page_size = Self::page_size(max_rows);
         let (result, page, next_row) = match self.mode {
             Mode::BenchFloor => return self.ok(request_id, connection_id),
-            Mode::Bench => self.bench_entry(query, page_size, max_bytes),
+            Mode::Bench => match self.bench_entry(query, page_size, max_bytes) {
+                Some(entry) => entry,
+                None => return self.error(request_id, "HY000", "unknown query", connection_id),
+            },
             Mode::Ok => {
-                let result = result::result(query).expect("a known query result");
-                let (page, next_row) =
+                let Some(result) = result::result(query) else {
+                    return self.error(request_id, "HY000", "unknown query", connection_id);
+                };
+                let Some((page, next_row)) =
                     result::page_at(query, 1, page_size, max_bytes, self.scan_rows)
-                        .expect("page 1 of a known query");
+                else {
+                    return self.error(request_id, "HY000", "unknown query", connection_id);
+                };
                 (result, page, next_row)
             }
         };
@@ -658,7 +667,7 @@ mod tests {
             }
         }
         match kind(&cells[2]) {
-            value::Kind::Bit(bit) => assert_eq!(*bit, i % 2 == 0, "bit_col"),
+            value::Kind::Bit(bit) => assert_eq!(*bit, i.is_multiple_of(2), "bit_col"),
             _ => panic!("column 2 is not bit"),
         }
         match kind(&cells[3]) {

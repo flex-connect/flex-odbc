@@ -25,7 +25,7 @@ use crate::machine;
 use crate::report::{self, PhaseReport, PhaseSamples};
 
 /// Every mock phase name, in report order.
-pub const PHASES: [&str; 20] = [
+pub const PHASES: [&str; 21] = [
     "mock.env.handshake",
     "mock.connect",
     "mock.prepare",
@@ -38,6 +38,7 @@ pub const PHASES: [&str; 20] = [
     "mock.wide.exec_direct",
     "mock.wide.info",
     "mock.env.parallel",
+    "mock.calibrate.cpu",
     "mock.convert.query",
     "mock.convert.page",
     "mock.scan.getdata.call",
@@ -50,11 +51,17 @@ pub const PHASES: [&str; 20] = [
 
 /// The phase that scales a comparison to the baseline's machine speed.
 ///
-/// It is the heaviest phase and tracks both CPU and syscall speed, so the
-/// other phases' ratios to it are stable across runner CPU models.
-pub const CALIBRATOR: &str = "mock.env.parallel";
+/// It runs fixed CPU work in the benchmark process with no driver call, so a
+/// driver-wide slowdown raises every compared phase's ratio.
+pub const CALIBRATOR: &str = "mock.calibrate.cpu";
+
+/// The legacy calibrator phase, used when a baseline predates the host-side
+/// calibration phase.
+pub const LEGACY_CALIBRATOR: &str = "mock.env.parallel";
 
 /// Run the mock target and return the process exit code.
+#[allow(clippy::expect_used)]
+// The CLI rejects `--dm` without `--dsn` before the target runs.
 pub fn run(options: &Options) -> Result<u8, String> {
     let baseline = match &options.compare {
         Some(path) => Some(load_baseline(path)?),
@@ -166,7 +173,7 @@ pub fn run(options: &Options) -> Result<u8, String> {
             &machine_tag,
             &phases,
             baseline,
-            Some(CALIBRATOR),
+            &[CALIBRATOR, LEGACY_CALIBRATOR],
         )?),
         None => None,
     };
@@ -203,10 +210,11 @@ fn load_baseline(path: &PathBuf) -> Result<report::Baseline, String> {
 
 /// Turn a panic from the phase run into an error message naming the failure.
 pub(crate) fn capture_panic<T>(run: impl FnOnce() -> T) -> Result<T, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(panic_message)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+        .map_err(|payload| panic_message(payload.as_ref()))
 }
 
-fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<String>() {
         message.clone()
     } else if let Some(message) = payload.downcast_ref::<&str>() {
@@ -238,5 +246,47 @@ mod tests {
     #[test]
     fn capture_panic_passes_through_success() {
         assert_eq!(capture_panic(|| 7), Ok(7));
+    }
+
+    #[test]
+    fn mock_phase_table() {
+        assert_eq!(crate::mock::PHASES.len(), 21);
+        assert_eq!(crate::mock::CALIBRATOR, "mock.calibrate.cpu");
+        assert_eq!(crate::mock::workload::PHASES.len(), 13);
+        assert_eq!(
+            crate::mock::PHASES,
+            [
+                "mock.env.handshake",
+                "mock.connect",
+                "mock.prepare",
+                "mock.execute",
+                "mock.fetch.page",
+                "mock.getdata.small",
+                "mock.bindcol.small",
+                "mock.catalog.tables",
+                "mock.info.dbms",
+                "mock.wide.exec_direct",
+                "mock.wide.info",
+                "mock.env.parallel",
+                "mock.calibrate.cpu",
+                "mock.convert.query",
+                "mock.convert.page",
+                "mock.scan.getdata.call",
+                "mock.scan.getdata.page",
+                "mock.scan.bindcol.call",
+                "mock.scan.bindcol.page",
+                "mock.lob.getdata.page",
+                "mock.lob.getdata.call",
+            ]
+        );
+        let parallel = crate::mock::PHASES
+            .iter()
+            .position(|name| *name == "mock.env.parallel")
+            .expect("mock.env.parallel is present");
+        assert_eq!(crate::mock::PHASES[parallel + 1], "mock.calibrate.cpu");
+        assert_eq!(
+            &crate::mock::PHASES[19..],
+            ["mock.lob.getdata.page", "mock.lob.getdata.call"]
+        );
     }
 }

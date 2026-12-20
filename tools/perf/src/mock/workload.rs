@@ -19,8 +19,8 @@ use crate::cli::TransportChoice;
 use crate::local::TimestampStruct;
 use crate::report::PhaseSamples;
 
-/// The twelve non-scan phase names, in report order.
-pub const PHASES: [&str; 12] = [
+/// The thirteen non-scan phase names, in report order.
+pub const PHASES: [&str; 13] = [
     "mock.env.handshake",
     "mock.connect",
     "mock.prepare",
@@ -33,6 +33,7 @@ pub const PHASES: [&str; 12] = [
     "mock.wide.exec_direct",
     "mock.wide.info",
     "mock.env.parallel",
+    "mock.calibrate.cpu",
 ];
 
 const SMALL_QUERY: &str = "select n from perf_small\0";
@@ -82,6 +83,8 @@ pub fn driver_connect(transport: &dyn Transport, dbc: SQLHDBC, text: &[u8]) {
 
 /// The NUL-terminated connection text: `DSN=<dsn>;` for `--dm`, `DSN=mock;`
 /// for the linked or built DLL.
+#[allow(clippy::expect_used)]
+// The CLI rejects `--dm` without `--dsn` before the target runs.
 pub fn connection_text(choice: &TransportChoice, dsn: Option<&str>) -> Vec<u8> {
     let mut text = match choice {
         TransportChoice::Dm => {
@@ -656,6 +659,34 @@ fn phase_env_parallel(
     }
 }
 
+/// Fixed host-side CPU work for the calibration phase: a deterministic
+/// xorshift64 loop with no driver call, no I/O, and no allocation.
+fn cpu_work() {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    for _ in 0..CPU_WORK_ITERATIONS {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state = std::hint::black_box(state);
+    }
+    std::hint::black_box(state);
+}
+
+/// The fixed iteration count that lands the calibration phase's p95 in the
+/// millisecond range, comparable to `env.parallel`.
+const CPU_WORK_ITERATIONS: u64 = 1_000_000;
+
+/// The host-side calibration phase: fixed CPU work in the benchmark process,
+/// measured with the same `measure` helper as every other phase.
+pub(crate) fn phase_calibrate_cpu(
+    name: &'static str,
+    iterations: usize,
+    warmup: usize,
+) -> PhaseSamples {
+    let samples = measure(iterations, warmup, || {}, cpu_work);
+    PhaseSamples { name, samples }
+}
+
 /// Run the non-scan phases in report order.
 pub fn run(
     transport: &dyn Transport,
@@ -684,6 +715,7 @@ pub fn run(
         phase_wide_exec_direct(transport, dbc, iterations, warmup),
         phase_wide_info(transport, dbc, iterations, warmup),
         phase_env_parallel(transport, connection_text, iterations, warmup, environments),
+        phase_calibrate_cpu("mock.calibrate.cpu", iterations, warmup),
     ];
 
     check(transport.disconnect(dbc), "SQLDisconnect (shared)");
@@ -865,10 +897,11 @@ mod tests {
             b"DSN=mock;\0"
         );
 
-        // The phase tables and their order are unchanged.
-        assert_eq!(PHASES.len(), 12);
-        assert_eq!(crate::mock::PHASES.len(), 20);
-        assert_eq!(crate::sidecar::PHASES.len(), 11);
+        // The phase tables and their order are unchanged apart from the
+        // host-side calibrator.
+        assert_eq!(PHASES.len(), 13);
+        assert_eq!(crate::mock::PHASES.len(), 21);
+        assert_eq!(crate::sidecar::PHASES.len(), 12);
 
         let recorder = Recorder::default();
         let text = connection_text(&TransportChoice::Dm, Some("perf"));

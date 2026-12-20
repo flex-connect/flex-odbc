@@ -351,11 +351,11 @@ fn convert_row(index: u64) -> Option<Vec<Cell>> {
 /// The deterministic ASCII text of one P9 LOB value: exactly
 /// [`LOB_ROW_BYTES`] bytes, prefixed with the row number.
 fn lob_text(index: u64) -> String {
-    const CHUNK: &[u8] = b"flex-odbc-perf-lob-0123456789-";
+    const CHUNK: &str = "flex-odbc-perf-lob-0123456789-";
     let mut text = format!("row-{index}:");
     while text.len() < LOB_ROW_BYTES {
         let take = (LOB_ROW_BYTES - text.len()).min(CHUNK.len());
-        let chunk = std::str::from_utf8(&CHUNK[..take]).expect("an ASCII chunk");
+        let chunk = CHUNK.get(..take).unwrap_or(CHUNK);
         text.push_str(chunk);
     }
     text
@@ -380,7 +380,7 @@ pub fn row(query: &str, index: u64) -> Option<Row> {
             vec![
                 text(&format!("row-{i}")),
                 text(&format!("row-{i}")),
-                bit(i % 2 == 0),
+                bit(i.is_multiple_of(2)),
                 decimal((i % 1_000_000) as i64, 2),
                 integer(i as i64),
                 double(i as f64 / 8.0),
@@ -486,7 +486,7 @@ pub fn page_at(
     let mut row_lens = Vec::with_capacity((end - start + 1) as usize);
     let mut next = start;
     for index in start..=end {
-        let row = row(query, index).expect("a known query row");
+        let row = row(query, index)?;
         row_lens.push(row.encoded_len());
         let has_more = index < total;
         if budget != 0
@@ -579,7 +579,7 @@ mod tests {
                 }
             }
             match kind(row, 2) {
-                value::Kind::Bit(bit) => assert_eq!(*bit, i % 2 == 0, "bit of row {i}"),
+                value::Kind::Bit(bit) => assert_eq!(*bit, i.is_multiple_of(2), "bit of row {i}"),
                 _ => panic!("column 2 of row {i} is not bit"),
             }
             match kind(row, 3) {
@@ -675,6 +675,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn server_customers_queries() {
         // SMALL: one integer column and six rows in customer_id order.
         let small = result(CUSTOMERS_SMALL).expect("SMALL result");
@@ -896,7 +897,7 @@ mod tests {
         texts: [&'static str; 4],
     }
 
-    fn assert_convert_row(index: u64, anchors: ConvertAnchors) {
+    fn assert_convert_row(index: u64, anchors: &ConvertAnchors) {
         let row = row(QUERY_CONVERT, index).expect("a convert row");
         assert_eq!(row.cells.len(), 16, "row {index} has sixteen cells");
 
@@ -1051,7 +1052,7 @@ mod tests {
     fn convert_deterministic_rows() {
         assert_convert_row(
             1,
-            ConvertAnchors {
+            &ConvertAnchors {
                 integers: [1_000_010, 8_020, 20, 0],
                 decimals: [(1_287, 2), (2_500_118, 2)],
                 timestamp: (2024, 1, 1, 8, 31, 0, 0),
@@ -1062,7 +1063,7 @@ mod tests {
         );
         assert_convert_row(
             366,
-            ConvertAnchors {
+            &ConvertAnchors {
                 integers: [366_001_105, 2_898_455, 6_225, 5],
                 decimals: [(14_792, 2), (915_007_053, 2)],
                 timestamp: (2024, 12, 31, 14, 36, 0, 0),
@@ -1073,7 +1074,7 @@ mod tests {
         );
         assert_convert_row(
             500,
-            ConvertAnchors {
+            &ConvertAnchors {
                 integers: [500_001_507, 3_959_601, 8_503, 3],
                 decimals: [(19_750, 2), (1_250_009_599, 2)],
                 timestamp: (2025, 5, 14, 16, 50, 0, 0),

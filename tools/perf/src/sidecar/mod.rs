@@ -24,7 +24,7 @@ use crate::mock::workload::connection_text;
 use crate::report::{self, PhaseReport, PhaseSamples};
 
 /// Every sidecar phase name, in report order.
-pub const PHASES: [&str; 11] = [
+pub const PHASES: [&str; 12] = [
     "sidecar.env.handshake",
     "sidecar.connect",
     "sidecar.prepare",
@@ -36,15 +36,22 @@ pub const PHASES: [&str; 11] = [
     "sidecar.wide.exec_direct",
     "sidecar.wide.info",
     "sidecar.env.parallel",
+    "sidecar.calibrate.cpu",
 ];
 
 /// The phase that scales a comparison to the baseline's machine speed.
 ///
-/// It is the heaviest phase and tracks both CPU and syscall speed, so the
-/// other phases' ratios to it are stable across runner CPU models.
-pub const CALIBRATOR: &str = "sidecar.env.parallel";
+/// It runs fixed CPU work in the benchmark process with no driver call, so a
+/// driver-wide slowdown raises every compared phase's ratio.
+pub const CALIBRATOR: &str = "sidecar.calibrate.cpu";
+
+/// The legacy calibrator phase, used when a baseline predates the host-side
+/// calibration phase.
+pub const LEGACY_CALIBRATOR: &str = "sidecar.env.parallel";
 
 /// Run the sidecar target and return the process exit code.
+#[allow(clippy::expect_used)]
+// The CLI rejects `--dm` without `--dsn` before the target runs.
 pub fn run(options: &Options) -> Result<u8, String> {
     let baseline = match &options.compare {
         Some(path) => Some(load_baseline(path)?),
@@ -139,7 +146,7 @@ pub fn run(options: &Options) -> Result<u8, String> {
             &machine_tag,
             &phases,
             baseline,
-            Some(CALIBRATOR),
+            &[CALIBRATOR, LEGACY_CALIBRATOR],
         )?),
         None => None,
     };
@@ -172,4 +179,39 @@ fn load_baseline(path: &PathBuf) -> Result<report::Baseline, String> {
         .map_err(|error| format!("failed to read baseline {}: {error}", path.display()))?;
     report::parse_baseline(&text)
         .map_err(|error| format!("invalid baseline {}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sidecar_phase_table() {
+        assert_eq!(crate::sidecar::PHASES.len(), 12);
+        assert_eq!(crate::sidecar::CALIBRATOR, "sidecar.calibrate.cpu");
+        assert_eq!(crate::sidecar::workload::PHASES.len(), 12);
+        assert_eq!(
+            crate::sidecar::PHASES,
+            [
+                "sidecar.env.handshake",
+                "sidecar.connect",
+                "sidecar.prepare",
+                "sidecar.execute",
+                "sidecar.getdata.row",
+                "sidecar.bindcol.row",
+                "sidecar.catalog.tables",
+                "sidecar.info.dbms",
+                "sidecar.wide.exec_direct",
+                "sidecar.wide.info",
+                "sidecar.env.parallel",
+                "sidecar.calibrate.cpu",
+            ]
+        );
+        let parallel = crate::sidecar::PHASES
+            .iter()
+            .position(|name| *name == "sidecar.env.parallel")
+            .expect("sidecar.env.parallel is present");
+        assert_eq!(
+            crate::sidecar::PHASES[parallel + 1],
+            "sidecar.calibrate.cpu"
+        );
+    }
 }

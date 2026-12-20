@@ -1,5 +1,7 @@
 //! End-to-end acceptance for the `--local` benchmark.
 
+#![allow(clippy::expect_used, clippy::panic)]
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -139,7 +141,7 @@ fn local_report_covers_phases() {
     // A negative tolerance with a baseline at the gate floor regresses every
     // phase: the baseline is gated and any delta exceeds the tolerance, even
     // on a runner whose measured p95s are all below the floor.
-    let mut regression = report.clone();
+    let mut regression = report;
     regression["tolerance_percent"] = Value::from(-1000.0);
     for phase in regression["phases"]
         .as_array_mut()

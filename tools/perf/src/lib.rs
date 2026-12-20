@@ -94,7 +94,7 @@ fn run_local(options: &Options) -> Result<u8, String> {
         .map(report::PhaseSamples::to_report)
         .collect();
     let comparison = match &baseline {
-        Some(baseline) => Some(report::compare(&machine_tag, &phases, baseline, None)?),
+        Some(baseline) => Some(report::compare(&machine_tag, &phases, baseline, &[])?),
         None => None,
     };
 
