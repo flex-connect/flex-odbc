@@ -1468,10 +1468,11 @@
   // ---------------------------------------------------------------- render root
   function render() {
     if (!state.data) return;
-    // The priority and status selections are lenses on the Items list only:
-    // the KPI row and charts keep showing the full distribution so the open
-    // total, priority counts, and status counts stay stable while you toggle.
-    const summaryItems = filteredItems({ ignore: ['priority', 'status'] });
+    // The priority, status, source, and category selections are lenses on the
+    // Items list only: the KPI row and charts keep showing the full
+    // distribution so the counts stay stable and the charts do not
+    // cross-filter each other while you toggle.
+    const summaryItems = filteredItems({ ignore: ['priority', 'status', 'source', 'category'] });
     const tableItems = filteredItems();
     updateMultiSelects();
     renderBanner();
