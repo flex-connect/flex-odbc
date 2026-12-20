@@ -18,11 +18,6 @@ Record new items in this file using the format in `docs/deferred.md`.
 - Needed: derive `SQL_DESC_CONCISE_TYPE` from the subcode for any datetime/interval effective type (not only a verbose `SQL_DESC_TYPE` write), update the phase-5 spec's override rule, and add a test; separate fix PR per D4.
 - Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-datetime-interval-code-write-does-not-rederive-the-concise-type`
 
-### DEF-2026-12-19-sql-desc-type-accepts-concise-datetime-types — `SQL_DESC_TYPE` accepts concise datetime/interval types instead of `HY021` — open
-- Function: SQLSetDescField
-- Needed: reject a `SQL_DESC_TYPE` write of a concise datetime/interval type (11, 91/92/93, 101-113) with `HY021` per the reference, and add a test; separate fix PR per D4.
-- Detail: `docs/deferred/archive/2026-12.md#def-2026-12-19-sql-desc-type-accepts-concise-datetime-types`
-
 ### DEF-2026-12-19-ipd-does-not-report-column-size-and-decimal-digits — The IPD does not report `ColumnSize`/`DecimalDigits` as `SQL_DESC_LENGTH`/`SQL_DESC_PRECISION` — open
 - Function: SQLBindParameter
 - Needed: add the IPD `SQL_DESC_LENGTH`/`SQL_DESC_PRECISION` arms from the binding's `ColumnSize`/`DecimalDigits` (and the APD equivalents the reference assigns), with tests; separate fix PR per D4.

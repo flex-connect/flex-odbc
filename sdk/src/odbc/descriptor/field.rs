@@ -29,6 +29,17 @@ pub(super) fn concise_type_for_subtype(
 pub(super) fn is_interval_type(type_code: SQLSMALLINT) -> bool {
     (SQL_INTERVAL_YEAR..=SQL_INTERVAL_MINUTE_TO_SECOND).contains(&type_code)
 }
+/// Whether a `SQL_DESC_TYPE` value is one of the concise datetime or interval
+/// types the reference rejects with HY021: `SQL_TIMESTAMP` (11), the ODBC 3.x
+/// date/time/timestamp types (91/92/93), and the thirteen interval types
+/// (101..=113). The verbose `SQL_DATETIME` (9) and `SQL_INTERVAL` (10) are not
+/// concise datetime/interval values in the `SQL_DESC_TYPE` argument position.
+pub(super) fn is_concise_datetime_or_interval_type(type_code: SQLSMALLINT) -> bool {
+    matches!(
+        type_code,
+        SQL_TIMESTAMP | SQL_TYPE_DATE | SQL_TYPE_TIME | SQL_TYPE_TIMESTAMP
+    ) || is_interval_type(type_code)
+}
 /// The verbose `SQL_DESC_TYPE` a concise type reports: the datetime family reads
 /// as `SQL_DATETIME` and the interval types read as `SQL_INTERVAL`.
 pub(super) fn verbose_type(type_code: SQLSMALLINT) -> SQLSMALLINT {
