@@ -930,6 +930,11 @@ impl Descriptor {
             records.push(DescriptorRecord::metadata(Column::default()));
         }
         records[index].binding = RecordBinding::Parameter(binding);
+        // A new binding replaces the whole application buffer binding, so a
+        // stale `SQLSetDescRec`/`SQLSetDescField` override (including a null
+        // `SQL_DESC_DATA_PTR` clear) cannot keep the old pointers in front of
+        // it.
+        records[index].overrides.clear_binding();
         Ok(())
     }
 
@@ -954,13 +959,16 @@ impl Descriptor {
     /// The bound parameters in ascending number order. Each binding carries
     /// the record's effective APD source precision and scale, which govern a
     /// `SQL_C_NUMERIC` input value; `ColumnSize`/`DecimalDigits` describe the
-    /// IPD target and do not supply the source scale.
+    /// IPD target and do not supply the source scale. A record whose effective
+    /// `SQL_DESC_DATA_PTR` is null (a direct null write or a type-change clear)
+    /// is unbound and not returned; a NULL parameter bound with a null value
+    /// pointer and a non-null indicator is still returned.
     pub fn bound_parameters(&self) -> Vec<(usize, ParameterBinding)> {
         lock(&self.records)
             .iter()
             .enumerate()
             .filter_map(|(index, record)| match record.binding {
-                RecordBinding::Parameter(mut binding) => {
+                RecordBinding::Parameter(mut binding) if record.overrides.data_ptr != Some(0) => {
                     binding.source_precision = record.source_precision();
                     binding.source_scale = record.source_scale();
                     Some((index + 1, binding))
@@ -1377,19 +1385,29 @@ impl Descriptor {
     /// the rule is a no-op there. On an application descriptor the clear is
     /// the same override a null `SQL_DESC_DATA_PTR` write stores: an ARD
     /// binding with indicator/octet-length pointers becomes indicator-only,
-    /// and one without becomes fully unbound.
+    /// and one without becomes fully unbound. An explicitly allocated
+    /// descriptor (`kind == None`) has no implicit binding read path, so its
+    /// `SQLBindCol`/`SQLBindParameter` binding also counts as an effective
+    /// data pointer.
     fn clear_record_data_ptr(&self, index: usize) {
         if self.kind() == Some(DescriptorKind::Ipd) {
             return;
         }
         let mut records = lock(&self.records);
-        let Some(record) = records.get_mut(index) else {
-            return;
-        };
-        if record
+        let record = &mut records[index];
+        let pointer = record
             .descriptor_pointer(self.kind(), SQL_DESC_DATA_PTR)
-            .is_some_and(|pointer| pointer != 0)
-        {
+            .or_else(|| {
+                if self.kind().is_some() {
+                    return None;
+                }
+                match record.binding {
+                    RecordBinding::Column(binding) => Some(binding.target_value),
+                    RecordBinding::Parameter(parameter) => Some(parameter.value),
+                    RecordBinding::None => None,
+                }
+            });
+        if pointer.is_some_and(|pointer| pointer != 0) {
             record.overrides.data_ptr = Some(0);
         }
     }
@@ -2782,10 +2800,30 @@ mod tests {
         assert_eq!(bindings[0].1.source_scale, 0);
 
         // An effective precision/scale override is threaded into the snapshot.
+        // Both are type-attribute trigger fields, so the write clears the
+        // parameter's data pointer; rebinding keeps the overrides and makes
+        // the parameter usable again.
         apd.set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(38))
             .expect("precision");
         apd.set_field(1, SQL_DESC_SCALE, DescriptorFieldValue::Integer(2))
             .expect("scale");
+        assert!(apd.bound_parameters().is_empty());
+        apd.bind_parameter(
+            1,
+            super::ParameterBinding {
+                value_type: crate::odbc::convert::types::SQL_C_NUMERIC,
+                parameter_type: crate::odbc::convert::types::SQL_NUMERIC,
+                parameter_kind: 1,
+                value: 0x1000,
+                buffer_length: 19,
+                indicator: 0,
+                column_size: 10,
+                decimal_digits: 2,
+                source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+                source_scale: 0,
+            },
+        )
+        .expect("rebind parameter");
         let bindings = apd.bound_parameters();
         assert_eq!(bindings[0].1.source_precision, 38);
         assert_eq!(bindings[0].1.source_scale, 2);
@@ -2795,6 +2833,22 @@ mod tests {
             .expect("precision");
         apd.set_field(1, SQL_DESC_SCALE, DescriptorFieldValue::Integer(0))
             .expect("scale");
+        apd.bind_parameter(
+            1,
+            super::ParameterBinding {
+                value_type: crate::odbc::convert::types::SQL_C_NUMERIC,
+                parameter_type: crate::odbc::convert::types::SQL_NUMERIC,
+                parameter_kind: 1,
+                value: 0x1000,
+                buffer_length: 19,
+                indicator: 0,
+                column_size: 10,
+                decimal_digits: 2,
+                source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+                source_scale: 0,
+            },
+        )
+        .expect("rebind parameter");
         let bindings = apd.bound_parameters();
         assert_eq!(
             bindings[0].1.source_precision,
@@ -5573,6 +5627,91 @@ mod tests {
             );
         }
 
+        // An explicitly allocated descriptor's SQLBindCol binding is an
+        // effective data pointer too: a trigger write clears it. With
+        // indicator/octet-length pointers it becomes indicator-only; without
+        // them it is fully unbound.
+        let explicit_column = Descriptor::explicit(DbcId::from(5));
+        explicit_column
+            .bind_column(
+                1,
+                ColumnBinding {
+                    target_type: SQL_C_SLONG,
+                    target_value: 0x1000,
+                    buffer_length: 4,
+                    indicator: 0x2000,
+                    octet_length: 0x3000,
+                },
+            )
+            .expect("bind column");
+        assert_eq!(
+            explicit_column.set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10)),
+            Ok(())
+        );
+        assert_eq!(
+            explicit_column.bound_columns(),
+            vec![(
+                1,
+                ColumnBinding {
+                    target_type: SQL_C_SLONG,
+                    target_value: 0,
+                    buffer_length: 4,
+                    indicator: 0x2000,
+                    octet_length: 0x3000,
+                }
+            )]
+        );
+        let explicit_unbound = Descriptor::explicit(DbcId::from(6));
+        explicit_unbound
+            .bind_column(
+                1,
+                ColumnBinding {
+                    target_type: SQL_C_SLONG,
+                    target_value: 0x1000,
+                    buffer_length: 4,
+                    indicator: 0,
+                    octet_length: 0,
+                },
+            )
+            .expect("bind column");
+        assert_eq!(
+            explicit_unbound.set_field(1, SQL_DESC_SCALE, DescriptorFieldValue::Integer(2)),
+            Ok(())
+        );
+        assert!(explicit_unbound.bound_columns().is_empty());
+
+        // An explicitly allocated descriptor's SQLBindParameter binding is
+        // cleared by a trigger write, and a later rebind makes it usable again.
+        let explicit_parameter = Descriptor::explicit(DbcId::from(7));
+        let parameter = ParameterBinding {
+            value_type: SQL_C_SLONG,
+            parameter_type: SQL_INTEGER,
+            parameter_kind: SQL_PARAM_INPUT,
+            value: 0x1000,
+            buffer_length: 4,
+            indicator: 0x2000,
+            column_size: 10,
+            decimal_digits: 0,
+            source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+            source_scale: 0,
+        };
+        explicit_parameter
+            .bind_parameter(1, parameter)
+            .expect("bind parameter");
+        assert_eq!(
+            explicit_parameter.set_field(
+                1,
+                SQL_DESC_OCTET_LENGTH,
+                DescriptorFieldValue::Integer(4)
+            ),
+            Ok(())
+        );
+        assert!(explicit_parameter.bound_parameters().is_empty());
+        explicit_parameter
+            .bind_parameter(1, parameter)
+            .expect("rebind parameter");
+        assert_eq!(explicit_parameter.bound_parameters(), vec![(1, parameter)]);
+
         // An ARD binding with indicator/octet-length pointers becomes the
         // host's indicator-only binding; the other fields are unchanged.
         let ard = Descriptor::implicit(DescriptorKind::Ard, StmtId::from(1));
@@ -5734,6 +5873,54 @@ mod tests {
                 .pointer_attribute(Some(DescriptorKind::Apd), SQL_DESC_DATA_PTR),
             Some(0)
         );
+        // The cleared parameter is not usable until rebound.
+        assert!(apd.bound_parameters().is_empty());
+
+        // A direct null SQL_DESC_DATA_PTR write is equivalent: it unbinds the
+        // parameter too.
+        let direct_null = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(5));
+        direct_null
+            .bind_parameter(
+                1,
+                ParameterBinding {
+                    value_type: SQL_C_SLONG,
+                    parameter_type: SQL_INTEGER,
+                    parameter_kind: SQL_PARAM_INPUT,
+                    value: 0x1000,
+                    buffer_length: 4,
+                    indicator: 0x2000,
+                    column_size: 10,
+                    decimal_digits: 0,
+                    source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+                    source_scale: 0,
+                },
+            )
+            .expect("bind parameter");
+        assert_eq!(
+            direct_null.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0)),
+            Ok(())
+        );
+        assert!(direct_null.bound_parameters().is_empty());
+
+        // A NULL parameter bound with a null value pointer and a non-null
+        // indicator is still sent: only a null effective data pointer unbinds.
+        let null_parameter = Descriptor::implicit(DescriptorKind::Apd, StmtId::from(6));
+        let null_binding = ParameterBinding {
+            value_type: SQL_C_SLONG,
+            parameter_type: SQL_INTEGER,
+            parameter_kind: SQL_PARAM_INPUT,
+            value: 0,
+            buffer_length: 4,
+            indicator: 0x2000,
+            column_size: 10,
+            decimal_digits: 0,
+            source_precision: NUMERIC_SOURCE_PRECISION_DEFAULT,
+            source_scale: 0,
+        };
+        null_parameter
+            .bind_parameter(1, null_binding)
+            .expect("bind null parameter");
+        assert_eq!(null_parameter.bound_parameters(), vec![(1, null_binding)]);
 
         // An IPD never stores SQL_DESC_DATA_PTR, so the rule is a no-op there.
         let ipd = Descriptor::implicit(DescriptorKind::Ipd, StmtId::from(4));
