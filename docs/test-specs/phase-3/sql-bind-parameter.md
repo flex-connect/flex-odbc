@@ -1573,17 +1573,22 @@ host processes `output_parameters` in ascending `number` order:
 
 ### Sidecar convention (mock and the three samples)
 
-Both the mock and the three samples return deterministic, type-correct output
-values over `output_parameters`:
+The mock and the Java sample (`samples/java-sample/`, the strict-acceptance
+sidecar that replays the golden set) return deterministic, type-correct output
+values over `output_parameters`. The Rust and C# starters are reduced: they
+advertise `supports_output_parameters` but return no output records, and they
+do not run the function replay.
 
-- Only input-capable parameters (`SQL_PARAM_INPUT`, absent/`0`, or
-  `SQL_PARAM_INPUT_OUTPUT`) supply an input value and take part in `?` marker
-  substitution and the marker-count check. An output-only parameter
-  (`SQL_PARAM_OUTPUT`) carries no `value` and is ignored for substitution and
-  the count.
-- After a successful execute reply, the sidecar returns one `OutputParameter`
-  per output-capable parameter, in ascending number order. A failed reply carries
-  none.
+- Marker alignment (mock and Java sample): when the number of bound parameters
+  equals the number of `?` markers and the bound numbers are contiguous from 1,
+  each binding aligns with its marker by number; an output-only binding
+  (`SQL_PARAM_OUTPUT`) carries no input value and leaves its marker as `?`.
+  Otherwise, only input-capable parameters (`SQL_PARAM_INPUT`, absent/`0`, or
+  `SQL_PARAM_INPUT_OUTPUT`) take part in `?` marker substitution and the
+  marker-count check, and a mismatch is `07002`.
+- After a successful execute reply, the mock and the Java sample return one
+  `OutputParameter` per output-capable parameter, in ascending number order. A
+  failed reply carries none.
 - Unless the statement text contains the case-sensitive token `OUTPUT_NULL`, the
   value is chosen by the binding's `sql_type`:
   - character family (`SQL_CHAR`, `SQL_VARCHAR`, `SQL_LONGVARCHAR`, `SQL_WCHAR`,
@@ -1601,13 +1606,14 @@ values over `output_parameters`:
 - If the statement text contains `OUTPUT_NULL`, every output-capable parameter's
   record carries a NULL cell.
 
-### Bound-value execute statement modeling (mock)
+### Bound-value execute statement modeling (mock and Java sample)
 
-The mock models the bound-value execute statements by substituting each `?`
-marker with the bound value's SQL literal and matching the substituted literal
-against the `customers` fixture (Alice, Bob, Carol, Dan, Eve, Frank). The
-existing `select name from customers where customer_id = ?` lookup is joined by
-four shapes, each matching its capture:
+The mock and the Java sample (`samples/java-sample/`) model the bound-value
+execute statements by substituting each `?` marker with the bound value's SQL
+literal and matching the substituted literal against the `customers` fixture
+(Alice, Bob, Carol, Dan, Eve, Frank). The existing
+`select name from customers where customer_id = ?` lookup is joined by four
+shapes, each matching its capture:
 
 - `select name from customers where name = ?` — text equality predicate; the
   substituted literal matches the customer name (Alice, Bob, Carol, Dan, Eve,
@@ -1627,6 +1633,13 @@ four shapes, each matching its capture:
   and `drop procedure dbo.usp_parameter_echo` are setup DDL (`role: "setup"`,
   skipped by the matcher). The capture binds input 3 and output/input-output
   parameter 2 and reads output 4 (`04000000`, indicator 4).
+
+The Java sample (`samples/java-sample/`) models the same three predicates
+(`name = ?`, `created_at = ?`, `cast(created_at as date) = ?`) and the
+`{call usp_parameter_echo(?, ?)}` echo procedure (output parameter 2 = input
+parameter 1 + 1), with the create/drop procedure setup DDL as non-queries and
+the output-only marker alignment above, so `replay-java` and `lifecycle-java`
+stay green under `--strict-acceptance`.
 
 The date/time-target scenarios (`bind_parameter_execute_date` and
 `bind_parameter_execute_time`) stop at the SQLSRV32 `HYC00` bind, so the
@@ -2002,13 +2015,13 @@ only on `return`.
 | `bind_parameter_execute_double_to_decimal` | flex / portable | green in the golden set |
 | `bind_parameter_execute_float` | flex / portable | green in the golden set |
 | `bind_parameter_execute_null` | flex / portable | green in the golden set |
-| `bind_parameter_execute_character_varchar` | flex / portable | golden; replays green once the mock models the `name = ?` predicate (coder removes the `PENDING_REPLAY` entry) |
-| `bind_parameter_execute_timestamp` | flex / portable | golden; replays green once the mock models the `created_at = ?` predicate (coder removes the `PENDING_REPLAY` entry) |
-| `bind_parameter_execute_date_to_timestamp` | flex / portable | golden; replays green once the mock models the date-cast predicate (coder removes the `PENDING_REPLAY` entry) |
+| `bind_parameter_execute_character_varchar` | flex / portable | golden; replays green once the mock and the Java sample model the `name = ?` predicate (coder removes the `PENDING_REPLAY` entry) |
+| `bind_parameter_execute_timestamp` | flex / portable | golden; replays green once the mock and the Java sample model the `created_at = ?` predicate (coder removes the `PENDING_REPLAY` entry) |
+| `bind_parameter_execute_date_to_timestamp` | flex / portable | golden; replays green once the mock and the Java sample model the date-cast predicate (coder removes the `PENDING_REPLAY` entry) |
 | `bind_parameter_execute_date` | flex / portable | `PENDING_REPLAY`: SQLSRV32 `HYC00` at bind, host `SQL_SUCCESS` (capture deviation) |
 | `bind_parameter_execute_time` | flex / portable | `PENDING_REPLAY`: SQLSRV32 `HYC00` at bind, host `SQL_SUCCESS` (capture deviation) |
-| `bind_parameter_execute_input_output_value` | flex / portable | golden; replays green once the mock models the `{call}` echo procedure (coder removes the `PENDING_REPLAY` entry) |
-| `bind_parameter_execute_output_value` | flex / portable | golden; replays green once the mock models the `{call}` echo procedure (coder removes the `PENDING_REPLAY` entry) |
+| `bind_parameter_execute_input_output_value` | flex / portable | golden; replays green once the mock and the Java sample model the `{call}` echo procedure (coder removes the `PENDING_REPLAY` entry) |
+| `bind_parameter_execute_output_value` | flex / portable | golden; replays green once the mock and the Java sample model the `{call}` echo procedure (coder removes the `PENDING_REPLAY` entry) |
 
 - **Bound-value execute capture (2026-12-15, task
   `3-sql-bind-parameter-execute-capture`).** Thirteen scenarios in
@@ -2024,7 +2037,9 @@ only on `return`.
   golden list; the seven in the table above are added to `PENDING_REPLAY`.
   The mock-modeling slice moves five of the seven (`character_varchar`,
   `timestamp`, `date_to_timestamp`, `input_output_value`, `output_value`) to
-  the golden set; the two date/time capture deviations stay `PENDING_REPLAY`.
+  the golden set; the golden set replays against both the mock and the Java
+  sample, which model the same shapes. The two date/time capture deviations
+  stay `PENDING_REPLAY`.
   The `SQL_TYPE_DATE`/`SQL_TYPE_TIME` bind rejection is a documented SQLSRV32
   limitation (`docs/deferred.md`), not a host expectation.
   Reconciliation against the frozen matrix: the character-to-`SQL_INTEGER`
@@ -2258,11 +2273,14 @@ only on `return`.
   `DEF-2026-12-15-the-apd-reports-the-concise-type-for-sql` in the
   implementation commit. This is a host-versus-reference gap, not a capture
   deviation, so no `PENDING_REPLAY` entry, capture, or baseline change applies.
-- **Bound-value execute mock modeling (resolved).** The mock sidecar now
-  models the text-equality (`name = ?`), timestamp-equality (`created_at = ?`),
-  date-cast (`cast(created_at as date) = ?`), and `{call usp_parameter_echo(?, ?)}`
-  echo-procedure shapes under "Bound-value execute statement modeling (mock)".
-  The five scenarios those shapes cover (`bind_parameter_execute_character_varchar`,
+- **Bound-value execute mock modeling (resolved).** The mock sidecar and the
+  Java sample (`samples/java-sample/`) now model the text-equality
+  (`name = ?`), timestamp-equality (`created_at = ?`), date-cast
+  (`cast(created_at as date) = ?`), and `{call usp_parameter_echo(?, ?)}`
+  echo-procedure shapes under "Bound-value execute statement modeling (mock and
+  Java sample)"; the Java sample models the same shapes so `replay-java` and
+  `lifecycle-java` stay green under `--strict-acceptance`. The five scenarios
+  those shapes cover (`bind_parameter_execute_character_varchar`,
   `bind_parameter_execute_timestamp`, `bind_parameter_execute_date_to_timestamp`,
   `bind_parameter_execute_input_output_value`, and
   `bind_parameter_execute_output_value`) move from `PENDING_REPLAY` to the
